@@ -475,6 +475,10 @@ public sealed class CrewController
             ApplyConductorState(c.Emergency, c.ReOpen, c.Joukou, c.Buzzer);
             switch (c.Action)
             {
+                case { Length: > 0 } when c.Action.StartsWith("DoorOpn") && s != null && s.Speed > 0.05f:
+                    // 走っている間は、車掌のドアの開を効かせない（車掌がゲームの車掌スイッチを直接触ったときなど、操作盤のロックを通らない開もあるため）
+                    Message?.Invoke("走行中なので、車掌のドアの開は効かせませんでした");
+                    break;
                 case { Length: > 0 }:
                     _ = _tci.PressAsync(c.Action, 50);
                     if (c.Action.StartsWith("DoorOpn")) _lastOpenAction = c.Action;
@@ -690,6 +694,12 @@ public sealed class CrewController
             _driverBuzzer = driverBuzzer;
             UpdateLocalBuzzer();
         }
+
+        // 運転士の列車が走っている間は、操作盤のドアの開をロックする（車掌のゲームが先に止まっても、運転士のゲームで走行中にドアが開かないように）。
+        // 速度はサーバー経由で届く運転士の値で決める。届かなくなっても運転士が乗っていれば、最後に届いた値のまま。
+        // 運転士がいない（［自動運転］など）ときだけ、自分のゲームの速度で決める
+        var driverKnown = _auto == null && input != null && (age < StaleMs || _crew.Status is { Drivers: > 0 });
+        _panel?.SetOpenLocked(driverKnown ? input!.Speed > 0.05f : s.Speed > 0.05f);
 
         // 自動運転: 運転士がいない間だけ。運転士が乗ってきたら切って、運転士の操作に従う
         if (_auto != null && !rider)
