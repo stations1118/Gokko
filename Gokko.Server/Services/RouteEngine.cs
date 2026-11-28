@@ -384,6 +384,8 @@ public sealed partial class RouteEngine
     {
         if (_central.Order(stationId, dir) is { } manual) return manual;
         if (!DiaMode) return null;
+        // 確定させる地点を過ぎた列車の前後は固めた順（RouteEngine.OrderPlan.cs の UpdateOrderLocks）
+        if (_lockedDepart.TryGetValue((stationId, dir), out var locked)) return locked.Count > 0 ? locked : null;
         if (_orderPlan is { } op) return op.Depart.TryGetValue((stationId, dir), out var planned) && planned.Count > 0 ? planned : null;
         var list = _runs.Values.Where(r => r.Dir == dir && r.Dia != null && r.Stations.Any(s => s.St.Id == stationId && !s.Done))
             .Select(r => (r.Train, T: DiaSec(r, stationId, depart: true))).Where(x => x.T != null).OrderBy(x => x.T).Select(x => x.Train).ToList();
@@ -1128,6 +1130,7 @@ public sealed partial class RouteEngine
 
             SyncOrders();
             RefreshOrderPlan(now);
+            UpdateOrderLocks();
 
             // 進路の要求（手前の駅を通過した順）
             var pending = _runs.Values

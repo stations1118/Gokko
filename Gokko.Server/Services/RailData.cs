@@ -286,6 +286,12 @@ public sealed class RailData
     public Dictionary<(string Station, Dir Dir), string> ApproachFirstHome { get; } = new();
 
     /// <summary>
+    /// 出発順序を確定させる地点（RouteRules.json の orderLock。駅・向き → 軌道回路）。列車がこの回路に入ったら（駅に着いた・場内を取ったときも）、
+    /// その駅の出発順序でのほかの確定した列車との前後を固める。書いていない駅・向きは、場内の進路の接近の回路（Interlockings.json の approach）を使う。
+    /// </summary>
+    public Dictionary<(string Station, Dir Dir), HashSet<string>> OrderLockCircuits { get; } = new();
+
+    /// <summary>
     /// 第1場内を先に取る駅のうち、第2場内も第1場内と同じ位置でまとめて取る駅・向き
     /// （firstHome に { "signal": "信号機名", "withSecond": true } と書いたもの）。
     /// 通過列車は出発も一緒に取る。
@@ -636,6 +642,12 @@ public sealed class RailData
                             data.ApproachFirstHomeWithSecond.Add((st.Name, d));
                     }
             }
+
+            if (root.TryGetProperty("orderLock", out var ol) && ol.ValueKind == JsonValueKind.Object)
+                foreach (var st in ol.EnumerateObject())
+                foreach (var (label, d) in new[] { ("下り", Dir.Down), ("上り", Dir.Up) })
+                    if (st.Value.TryGetProperty(label, out var v) && v.ValueKind == JsonValueKind.Array)
+                        data.OrderLockCircuits[(st.Name, d)] = v.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => x.Length > 0).ToHashSet();
 
             if (root.TryGetProperty("departDelaySeconds", out var dd))
                 foreach (var st in dd.EnumerateObject())
