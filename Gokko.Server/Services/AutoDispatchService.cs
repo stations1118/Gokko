@@ -20,8 +20,11 @@ public sealed class AutoDispatchOptions
     /// <summary>ユーザー（人が運転する）列車の遅れの重み。自動運転列車は 1。</summary>
     public double UserTrainWeight { get; set; } = 2;
 
-    /// <summary>折返（後運用）の遅れも数えるか。まだ数えない（true にしても今は効かない）。</summary>
-    public bool CountTurnback { get; set; }
+    /// <summary>折返（後運用）の遅れも数えるか。終点に遅れて着いて、折り返して走る列車が遅れて出る分を数える。</summary>
+    public bool CountTurnback { get; set; } = true;
+
+    /// <summary>折り返しの最短の時間（ロープレ秒）。終点に着いてから、これより早くは後運用の列車として出られないとみる。</summary>
+    public double TurnbackMinSeconds { get; set; } = 180;
 
     /// <summary>案にする下限（重みつきの遅れの合計が、これ以上縮むときだけ。秒）。</summary>
     public double MinGainSeconds { get; set; } = 120;

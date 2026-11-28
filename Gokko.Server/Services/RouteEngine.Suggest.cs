@@ -67,9 +67,39 @@ public sealed partial class RouteEngine
             }
             if (terminalOnly) sum = last;
             per[r.Train] = sum;
-            total += sum * (IsAiRun(r) ? 1 : o.UserTrainWeight);
+            var weight = IsAiRun(r) ? 1 : o.UserTrainWeight;
+            total += sum * weight;
+
+            // 折返（後運用）: 終点に遅れて着けば、折り返して走る列車も遅れて出る。その列車の遅れも数える（重みは折り返す前の列車と同じ）
+            if (o.CountTurnback && TurnbackDelay(r, p, now, o) is { } tb)
+            {
+                per[tb.Train] = per.GetValueOrDefault(tb.Train) + tb.Seconds;
+                total += tb.Seconds * weight;
+            }
         }
         return (total, per);
+    }
+
+    /// <summary>
+    /// 折返（後運用）の遅れ。終点に着く見込み ＋ 折り返しの最短の時間（TurnbackMinSeconds）が、後運用のダイヤの発より遅ければ、その分だけ後運用が遅れて出るとみる。
+    /// 数えるのは、後運用の列車の、線区の中の停車駅の数だけ（Measure が「終着の着」なら1回）。遅れは途中で取り戻さないとみる。
+    /// まだ走っていない後運用だけ（もう走っていれば、その列車の見込みの線で数える）。打ち切り・直接折返・途中折返しの列車は数えない
+    /// </summary>
+    private (string Train, double Seconds)? TurnbackDelay(TrainRun r, PlanResult p, DateTime now, AutoDispatchOptions o)
+    {
+        if (r.Dia == null || _data.Turns.TurnOf(r.Dia) is not { Kind: "折返", Number: { Length: > 0 } number }) return null;
+        if (RunByTrain(number) != null || _data.Turns.DirectOf(r.Dia.Number) != null || _data.DiaOf(number) is not { } nd) return null;
+        if (r.Dia.TerminalId is not { } turn || r.Stations.FirstOrDefault(s => s.St.Id == turn) is not { } ts || ts.Done || IsCutOff(r, ts)) return null;
+        if (PlanEnd(r) is { } end && end != ts.Zone) return null;
+        if (!p.ArrAt.TryGetValue(ts.Zone, out var at)) return null;
+        var i = nd.Stops.FindIndex(s => s.StationId == turn);
+        if (i < 0 || DaySec(nd.Stops[i].Dep) is not { } dep) return null;
+        var arr = NowSec() + (at - now).TotalSeconds * ClockSpeed;
+        var delay = arr + o.TurnbackMinSeconds - dep;
+        if (delay <= 0) return null;
+        var stops = o.Measure == AutoDispatchOptions.MeasureTerminal ? 1
+            : nd.Stops.Skip(i + 1).Count(s => s.StationId is { } sid && _data.Line.ZoneOfStation(sid) >= 0 && s.Stop != "通");
+        return stops > 0 ? (number, delay * stops) : null;
     }
 
     private static bool IsAiRun(TrainRun r) => r.ConnId.StartsWith(PlayerRegistry.AiPrefix);
@@ -299,7 +329,7 @@ public sealed partial class RouteEngine
                     maxLockMs = Math.Round(maxLockMs, 1),
                     totalMs = Math.Round(total.Elapsed.TotalMilliseconds)
                 },
-                weights = new { measure = o.Measure, userTrainWeight = o.UserTrainWeight, countTurnback = o.CountTurnback, minGainSeconds = o.MinGainSeconds, maxAddedDelaySeconds = o.MaxAddedDelaySeconds }
+                weights = new { measure = o.Measure, userTrainWeight = o.UserTrainWeight, countTurnback = o.CountTurnback, turnbackMinSeconds = o.TurnbackMinSeconds, minGainSeconds = o.MinGainSeconds, maxAddedDelaySeconds = o.MaxAddedDelaySeconds }
             };
             var note = ok
                 ? $"運転整理の案: 縮む遅れ 約{Math.Round(gain / 60, 1)}分（重みつき）: {string.Join("／", steps.Select(s => s.C.Label))}"
