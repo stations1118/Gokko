@@ -303,12 +303,19 @@ public sealed partial class RouteEngine
         return _lockCircuits[(st.Id, dir)] = c;
     }
 
-    /// <summary>列車が、駅 s の出発順序を確定させる地点を過ぎたか。番線にいる始発列車（入換で入る前の列車を除く）は、もう確定している。</summary>
+    /// <summary>
+    /// 列車が、駅 s の出発順序を確定させる地点を過ぎたか。番線にいる始発列車（入換で入る前の列車を除く）は、もう確定している。
+    /// 手前の駅（進路を扱う駅）を出た列車（出発信号機を過ぎた）も確定する: 次にこの駅に来ることが決まっていて、ほかに入れ替わる所がない。
+    /// 確定させる地点（接近の回路）だけで見ると、手前の駅を出たダイヤで先の列車がまだ地点に来ないうちに、始発列車が先に出て前をふさいでいた
+    /// （試験 12:00: 日野森始発の 1251 が、西赤山を出た 1103A より先に出て、大道寺で 1103A・1251・Y線の 1299C が待ち合った）。
+    /// </summary>
     private bool OrderLocked(TrainRun r, StationRun s)
     {
         if (s.IsStart) return s.ShuntFrom == null;
         if (!r.HasPosition) return false;
         if ((r.Front - s.Zone) * r.Dir.Step() >= 0 || s.Arrive == GroupState.Requested) return true;
+        if (r.Stations.TakeWhile(x => x != s).LastOrDefault() is { } prev && !IsCutOff(r, prev)
+            && (prev.Done || DepartedFrom(r, prev))) return true;
         var lockAt = LockCircuitsOf(s.St, r.Dir);
         return r.Player.TrackCircuits.Any(lockAt.Contains);
     }
