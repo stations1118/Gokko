@@ -280,12 +280,6 @@ public sealed class RailData
     public int ApproachTriggerMargin { get; set; } = 1;
 
     /// <summary>
-    /// 抜けたらすぐ次を取る（RouteRules.json の approachTrigger.afterPrevious）。列車が手前の駅（進路を扱う駅）の出発信号機を過ぎたら、
-    /// 取り始める信号機の前でも、この駅の場内（通過なら出発も）を取る。安全の決まり（競合・鎖錠・単線の走行順・待避）は今までどおり見る。
-    /// </summary>
-    public bool ApproachAfterPrevious { get; set; }
-
-    /// <summary>
     /// 第1場内を先に取る駅・向き → 第1場内を取り始める信号機（RouteRules.json の approachTrigger.firstHome）。
     /// 第2場内（とその先）は、第1場内が開いている前提で計算した位置で取る（withSecond の駅は第2場内も一緒に取る）。
     /// </summary>
@@ -628,7 +622,6 @@ public sealed class RailData
             {
                 if (at.TryGetProperty("enabled", out var ae)) data.ApproachTriggerEnabled = ae.GetBoolean();
                 if (at.TryGetProperty("margin", out var am)) data.ApproachTriggerMargin = Math.Max(0, am.GetInt32());
-                if (at.TryGetProperty("afterPrevious", out var ap)) data.ApproachAfterPrevious = ap.GetBoolean();
                 if (at.TryGetProperty("firstHome", out var fh) && fh.ValueKind == JsonValueKind.Object)
                     foreach (var st in fh.EnumerateObject())
                     foreach (var (label, d) in new[] { ("下り", Dir.Down), ("上り", Dir.Up) })

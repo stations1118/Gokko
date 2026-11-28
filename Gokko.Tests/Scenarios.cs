@@ -245,6 +245,25 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         [
             new(5, "自動運転列車をナシにする", async d => { await d.PostAsync("ai-trains/mode", new { on = false }); d.Log("ナシにした"); }),
             new(6, "自動運転列車をアリに戻す", async d => { await d.PostAsync("ai-trains/mode", new { on = true }); d.Log("アリに戻した"); })
+        ]),
+
+        // 11/28 本番: 津崎1番線（待避線）で 1310A に抜かれる 1274 が、待避中に浜園の出発 3R を取り、浜園1番線に入る 1310A の出発をふさいでいた
+        // （浜園は出発も場内と一緒に開ける駅。手前の駅の出発が先、の決まりが出発に効いていなかった）。
+        // 1274: 津崎 13:03:45 着・13:06:30 発（1番線）、1310A: 津崎 13:05:10 通過・浜園 13:06:05 通過（1番線）
+        new("津崎で待避する列車は浜園の出発を取らない", "12:58", 12, "津崎1番線で 1310A の通過を待つ 1274 が、浜園の出発を先に取らない。1310A が先に浜園を通る",
+        [
+            new(6.75, "待避中の 1274 が浜園の出発を取っていない", async d =>
+            {
+                var status = await d.StatusAtAsync("1274", "TH70");
+                if (status != null && (status.Contains("出発開通") || status.Contains("出発要求中")))
+                    throw new InvalidOperationException($"津崎で待避中の 1274 が浜園の出発を取っています（{status}）");
+                d.Log($"1274 の浜園: {status ?? "なし"}・津崎: {await d.StatusAtAsync("1274", "TH71") ?? "なし"}");
+            }),
+            new(10.5, "1310A が浜園を通った", async d =>
+            {
+                if (await d.StatusAtAsync("1310A", "TH70") is { } st) throw new InvalidOperationException($"1310A がまだ浜園を通っていません（{st}）");
+                d.Log($"1310A は浜園を通った。1274 の浜園: {await d.StatusAtAsync("1274", "TH70") ?? "なし"}");
+            })
         ])
     ];
 
@@ -341,6 +360,16 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
     /// <summary>その列車のまだ扱いを終えていない駅（列車別設定と同じもの）。その列車がいなければ null。</summary>
     public async Task<List<StationInfo>?> StationsOfAsync(string train) =>
         (await UpcomingAsync(minStations: 0)).Where(t => t.Train == train).Select(t => t.Stations).FirstOrDefault();
+
+    /// <summary>列車別設定のその駅の状態（「出発開通／場内開通」など）。その列車がいない・その駅をもう扱い終えたなら null。</summary>
+    public async Task<string?> StatusAtAsync(string train, string stationId)
+    {
+        var routes = await http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/routes");
+        foreach (var t in routes.GetProperty("trains").EnumerateArray().Where(t => t.GetProperty("train").GetString() == train))
+        foreach (var s in t.GetProperty("stations").EnumerateArray().Where(s => s.GetProperty("stationId").GetString() == stationId))
+            return s.GetProperty("status").GetString();
+        return null;
+    }
 
     /// <summary>在線位置の画面の、単線区間 a〜b の走行順（列番の並び）。</summary>
     public async Task<List<string>> SectionOrderAsync(string a, string b)

@@ -574,22 +574,7 @@ public sealed partial class RouteEngine
         || run.GameTrain.Length > 0 && RinjiPendingAt?.Invoke(run.GameTrain, st.St.Id) == true;
 
     private string? ApproachHold(TrainRun run, StationRun st) =>
-        ApproachOf(run, st) is { } a && !PassedApproach(run, st, a) && !PassedPrevDepart(run, st)
-            ? $"取り始め待ち（{string.Join("・", a.Triggers)} を過ぎたら）" : null;
-
-    /// <summary>
-    /// 抜けたらすぐ次を取る（RouteRules.json の approachTrigger.afterPrevious）: 列車が手前の駅（進路を扱う駅）の出発信号機を過ぎた
-    /// （出発の進路に入った・手前の駅を出た）か。過ぎていれば、取り始める信号機の前でも、この駅の場内（通過なら出発も）を取り始めてよい
-    /// （2026-11-29 ユーザーの決まり「1場内抜けたらバシバシ取る」）。
-    /// 安全の決まり（在線・進路の重なり・前を走る列車・単線区間の走行順・待避・手前の駅の出発が先）は、それぞれの判断で今までどおり見る。
-    /// </summary>
-    private bool PassedPrevDepart(TrainRun run, StationRun st)
-    {
-        if (!_data.ApproachAfterPrevious || st.IsStart) return false;
-        if (run.Stations.TakeWhile(s => s != st).LastOrDefault() is not { } prev || IsCutOff(run, prev)) return false;
-        if (prev.Done || (run.Front - prev.Zone) * run.Dir.Step() > 0) return true;
-        return run.Requests.Any(r => r.Station == prev && r.Entered && r.CancelledUtc == null && r.Def.IsDepartureSignal);
-    }
+        ApproachOf(run, st) is { } a && !PassedApproach(run, st, a) ? $"取り始め待ち（{string.Join("・", a.Triggers)} を過ぎたら）" : null;
 
     // =========================================================================================
     // 列車・駅ごとの状態
@@ -2051,9 +2036,8 @@ public sealed partial class RouteEngine
             {
                 var triggerZone = st.Zone - 2 * TriggerAhead(run, st) * step;
                 // 取り始める信号機（ApproachTrigger）を先に過ぎたら、そこで番線を確定する（駅が近く、2つ手前の駅より手前になる所）
-                // 抜けたらすぐ次を取る駅では、手前の駅の出発信号機を過ぎたところでも確定する（PassedPrevDepart）
                 if ((run.Front - triggerZone) * step >= 0 || ApproachOf(run, st) is { } ap && PassedApproach(run, st, ap)
-                    || PassedFirstHomeAnyTrack(run, st) || PassedPrevDepart(run, st))
+                    || PassedFirstHomeAnyTrack(run, st))
                 {
                     st.Triggered = true;
                     st.TriggeredUtc = now;
@@ -2770,10 +2754,15 @@ public sealed partial class RouteEngine
             if (RunByTrain(name) is not { HasPosition: true } p || HasPassed(p, st)) continue;
             if ((_central.Hold(name, st.St.Id) & HoldKind.Depart) != 0) continue; // 出発抑止中の列車は待たない（ほかの列車を先に出す）
             if (p.Stations.FirstOrDefault(s => s.St.Id == st.St.Id && !s.Done) is not { } ps || IsCutOff(p, ps)) continue; // その駅を通らない
+            if (DepartedFrom(p, ps)) continue; // 先の列車はもう出発信号機を過ぎた（最後尾が構内に残っていても、順番は済んでいる）
             if (SameTrackBehind(run, st, p)) continue; // 同じ番線の後ろの列車は追い越させられない
             // 後ろを走る列車は、ダイヤ・司令員が決めた追い越しでなければ待たない（遅れで順序が入れ替わっていても、前の列車が先。
             // 後ろの列車は AheadHold で前の列車を待つので、ここで待つとお互いに動けなくなる）
-            if (p.Dir == run.Dir && IsAheadOf(run, p) && !MayOvertake(p, run, st)) continue;
+            // ただし自分がこの駅の始発（番線で発車を待っている）なら、前を走っているわけではないので、ダイヤの順で先の列車を待つ
+            // （新野崎4番線・駒野5・6番線の始発が、遅れて来る先の列車より先に出て、そのあとの駅でも前をふさいでいた。2026-11-29 平地線）
+            // （先の列車は AheadHold で、ダイヤで先なら始発列車を待たない。ダイヤのない列車どうしは今までどおり待たない＝お互いに待たないように）
+            var startWaits = st.IsStart && run.Dia != null && p.Dia != null;
+            if (p.Dir == run.Dir && !startWaits && IsAheadOf(run, p) && !MayOvertake(p, run, st)) continue;
             if (!Circuits(PendingPaths(p, ps)).Any(mine.Contains)) continue; // 競合しない
             waiting.Add(name);
         }
@@ -3744,7 +3733,7 @@ public sealed partial class RouteEngine
         var approaching = run.Front == st.Zone - step;             // 手前の駅間
         // 進路を取り始める位置（ApproachTrigger）が入っていれば、そこを過ぎたら判断する
         // （通過列車の場内・出発をまとめて開けられるように。水越の上りが、藤江を通過する前に出発まで開くように）
-        var approachPassed = ApproachOf(run, st) is { } ap && PassedApproach(run, st, ap) || PassedPrevDepart(run, st);
+        var approachPassed = ApproachOf(run, st) is { } ap && PassedApproach(run, st, ap);
         if (!st.IsStart && !here && !approaching && !approachPassed) return "交換の判断待ち（駅に近づくまで）";
 
         var nextZone = _data.Line.ZoneOfStation(next);
@@ -3979,6 +3968,14 @@ public sealed partial class RouteEngine
         return oa <= rd && rd < od;
     }
 
+    /// <summary>
+    /// 列車が駅 os の出発信号機を過ぎたか（出発信号機の進路に入った。通過の進路も、出発信号機の進路に入ったら）。先頭が駅より先に出ていても過ぎた。
+    /// 最後尾がまだ構内にいても、この駅での順番はもう済んでいる。
+    /// </summary>
+    private static bool DepartedFrom(TrainRun t, StationRun os) =>
+        t.HasPosition && (t.Front - os.Zone) * t.Dir.Step() > 0
+        || t.Requests.Any(r => r.Station == os && r.Entered && r.CancelledUtc == null && r.Def.IsDepartureSignal);
+
     /// <summary>同じ向きの列車が、駅 st を出て、その先の駅間に入ったか（先頭が駅より先にある）。</summary>
     private static bool EnteredSection(TrainRun p, StationRun st) => p.HasPosition && (p.Front - st.Zone) * p.Dir.Step() > 0;
 
@@ -4070,6 +4067,9 @@ public sealed partial class RouteEngine
                 if (os.IsStart || os.InTrackUtc != null) continue;
                 return $"先行列車（{other.Train}）が先";
             }
+            // 前の列車が出発信号機を過ぎた（出発の進路に入った）なら、最後尾がまだ構内にいても待たない。
+            // 番線・進路のふさがりは在線・進路の重なり・前方在線で見る（続行の2本目が、前の列車が駅を抜けきるまで場内を取れなかった。2026-11-29）
+            if (DepartedFrom(other, os)) continue;
             if (WaitingForRequest(other, os)) continue; // 出発要求をしないまま止まっている列車（始発・待避線）は追い越してよい
             // ダイヤ運転中: ダイヤでこちらが先に出る（通る）始発列車は待たない（江ノ原検車区から出る列車より先に、本線の列車を通す）
             if (os.IsStart && DiaMode && DiaSec(other, st.St.Id, depart: true) is { } od && DiaSec(run, st.St.Id, depart: true) is { } rd && rd < od) continue;
