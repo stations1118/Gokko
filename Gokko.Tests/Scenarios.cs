@@ -128,7 +128,11 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             {
                 if (await d.AppearReasonAsync("1325A") is { } reason) throw new InvalidOperationException($"1325A がまだ出現待ちです: {reason}");
                 if (await d.AiTrainsAsync() is var ai && ai.Contains("1325A")) throw new InvalidOperationException("自動運転の 1325A が残っています");
-                d.Log("1325A を引き継いだ。ユーザーの代わりは運転画面を出る（継続乗務の在線を残し、3分で自動運転の列車が引き継ぐ）");
+                // 引き継いだ列車のゲームに、赤山町の出発の進路を送っている（自動運転の列車のときに開いた進路を、外してしまわない）
+                var routes = d.PlayerRoutes();
+                if (!routes.Any(r => r.Interlocking.StartsWith("赤山町", StringComparison.Ordinal) && r.RouteName == "5L"))
+                    throw new InvalidOperationException($"引き継いだ 1325A のゲームに、赤山町の出発 5L が来ていません（来ている進路: {string.Join(" ", routes.Select(r => r.Interlocking + " " + r.RouteName))}）");
+                d.Log("1325A を引き継いだ（赤山町の出発 5L が来ている）。ユーザーの代わりは運転画面を出る（継続乗務の在線を残し、3分で自動運転の列車が引き継ぐ）");
                 d.LeavePlayer();
             })
         ]),
@@ -339,6 +343,9 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
         _player = await FakePlayer.StartAsync(url, login.GetProperty("token").GetString() ?? "", train, circuits, inGame);
     }
 
+    /// <summary>ユーザーの代わりのゲームに、サーバーが今送っている進路。</summary>
+    public List<RouteCommand> PlayerRoutes() => _player?.Routes ?? new();
+
     /// <summary>列番を確定しただけのユーザーの代わりが、その回路で運転画面に入る。</summary>
     public void EnterPlayer(List<string> circuits) => _player?.Enter(circuits);
 
@@ -440,6 +447,8 @@ public sealed class FakePlayer : IAsyncDisposable
     public static async Task<FakePlayer> StartAsync(string url, string crewToken, string train, List<string> circuits, bool inGame = true)
     {
         var hub = new HubConnectionBuilder().WithUrl(url + Protocol.HubPath).Build();
+        FakePlayer? self = null;
+        hub.On<ClientState>(Protocol.ReceiveState, st => { if (self != null) self.Routes = st.Routes; });
         await hub.StartAsync();
         var join = await hub.InvokeAsync<JoinResult>(Protocol.Join, new JoinRequest
         {
@@ -450,9 +459,13 @@ public sealed class FakePlayer : IAsyncDisposable
         {
             TrainNumber = train, TrainNumberTyped = true, TrainCrewConnected = true, InGame = inGame, TrackCircuits = circuits, Speed = 0
         });
+        self = p;
         p._loop = p.LoopAsync();
         return p;
     }
+
+    /// <summary>サーバーがこのゲームに送っている進路（状態の配信の Routes）。</summary>
+    public List<RouteCommand> Routes { get; private set; } = new();
 
     public void Enter(List<string> circuits)
     {
