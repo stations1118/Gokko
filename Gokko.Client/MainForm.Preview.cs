@@ -63,30 +63,41 @@ public sealed partial class MainForm
             Shot();
             if (i == form._trainPage)
             {
-                form._messageStrip.Visible = false;
-                form._messageRow.Height = 0;
+                form._messageShown = false;
+                form.UpdateBar();
             }
+        }
+
+        // 画像に写すと重なり順が反映されないので、重ねたポップは別に写して上に重ねる
+        void Overlay(Control popup)
+        {
+            using var pop = new Bitmap(popup.Width, popup.Height);
+            using var g = Graphics.FromImage(shots[^1]);
+            popup.DrawToBitmap(pop, new Rectangle(0, 0, popup.Width, popup.Height));
+            var at = popup.PointToScreen(Point.Empty);
+            g.DrawImage(pop, at.X - form.Left, at.Y - form.Top);
         }
 
         // 特発のポップ（どの画面の上にも重ねて出す）
         form.ShowPage(form._routePage);
         form.ShowIncidentPopup(true);
         Shot();
-        // 画像に写すと重なり順が反映されないので、ポップは別に写して上に重ねる
-        var popup = form._incidentPopup;
-        using (var pop = new Bitmap(popup.Width, popup.Height))
-        using (var g = Graphics.FromImage(shots[^1]))
-        {
-            popup.DrawToBitmap(pop, new Rectangle(0, 0, popup.Width, popup.Height));
-            var at = popup.PointToScreen(Point.Empty);
-            g.DrawImage(pop, at.X - form.Left, at.Y - form.Top);
-        }
-
+        Overlay(form._incidentPopup);
         form.ShowIncidentPopup(false);
+
+        // 説明のポップ（［説明］キー）と、特発を閉じたあとの［特発］キー
+        form.ShowPage(form._trainPage);
+        form._incidentKey.Visible = true;
+        form.ShowHelp(true);
+        Shot();
+        Overlay(form._helpPopup);
+        form.ShowHelp(false);
+        form._incidentKey.Visible = false;
 
         // 在線の報告を受け付けていないとき（理由を赤字で出し、［確認］を出す）
         form.ShowPage(form._routePage);
-        form._routeMessage.Text = "出現待ち: ワープの疑い（前の在線から離れた軌道回路に現れました）。運転画面を出てやり直すか、［確認］を押して続けてください";
+        form._routeMessage.Text = RouteMessageText("出現待ち: ワープの疑い: 1215A の在線が 駒野2番線 に残っています（その在線の番線で始めると引き継げます）");
+
 
         form._routeMessage.ForeColor = Mon.Red;
         form._routeMessageRow.Height = 2 * form.Font.Height + 10;

@@ -130,8 +130,9 @@ public sealed partial class MainForm : Form
         }
 
         Text = (_role == CrewRole.Conductor ? "特発共有クライアント（車掌）" : _role == CrewRole.Rider ? "特発共有クライアント（添乗）" : mode == ShareMode.Shared ? "特発共有クライアント（在線共有）" : "特発共有クライアント（特発のみ）") + $"  ID:{crew.Id}";
-        ClientSize = new Size(560, 640);
-        MinimumSize = new Size(480, 560);
+        // 運転台のモニターのような横長の1画面（中身はスクロールせず、全部この中に収める）
+        ClientSize = new Size(660, 480);
+        MinimumSize = SizeFromClientSize(new Size(660, 480));
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font(PreviewFont ?? "Yu Gothic UI", 10f);
 
@@ -228,7 +229,7 @@ public sealed partial class MainForm : Form
         }
     }
 
-    // ---- モニターの画面（上の段・見出しの帯・中身・お知らせ・切替キー） ----
+    // ---- モニターの画面（上の段・見出しの帯・中身・切替キー）。横長の1画面に全部収める（スクロールしない） ----
     private readonly Label _trainTitle = new() { AutoSize = true, Anchor = AnchorStyles.Left | AnchorStyles.Bottom, Cursor = Cursors.Hand };
     private readonly Label _clockTitle = new() { AutoSize = true, Anchor = AnchorStyles.Right | AnchorStyles.Bottom };
     private readonly MonitorLamp _serverLamp = new() { Text = "サーバー" };
@@ -236,19 +237,23 @@ public sealed partial class MainForm : Form
     private readonly MonitorLamp _linkLamp = new() { Text = "通信", Cursor = Cursors.Hand };
     private readonly Label _pageTitle = new();
     private readonly Panel _pageHost = new() { Dock = DockStyle.Fill };
-    private readonly List<(MonitorKey Key, Control Page, string Title)> _pages = new();
+    private readonly List<(MonitorKey Key, Control Page, string Title, string Help)> _pages = new();
     private int _pageIndex = -1;
     private int _trainPage, _routePage, _settingsPage;
     private bool _blink;
 
-    // 特発のポップ（画面の上に重ねて出す）と、上の段の「特発」ランプ
+    // 特発のポップ（画面の上に重ねて出す）、上の段の「特発」ランプ、閉じたあとにまた開く［特発］キー
     private readonly Panel _incidentPopup = new() { Visible = false, BackColor = Mon.Red, Padding = new Padding(3) };
     private readonly MonitorLamp _incidentLamp = new() { Text = "特発", Cursor = Cursors.Hand };
-    private string _incidentDismissed = ""; // ［閉じる］で閉じた特発（同じ特発のあいだは、また出さない）
+    private readonly MonitorKey _incidentKey = new() { Text = "特発", Visible = false };
+    private string _incidentDismissed = ""; // ［閉じる］で閉じた特発（同じ特発のあいだは、ひとりでには出さない）
 
-    // お知らせの段（お知らせがあるときだけ出す）
-    private readonly Panel _messageStrip = new() { Dock = DockStyle.Fill, BackColor = Mon.Ok, Padding = new Padding(1), Margin = new Padding(10, 4, 10, 0), Visible = false };
-    private readonly RowStyle _messageRow = new(SizeType.Absolute, 0);
+    // 説明のポップ（［説明］キーで、いま出している画面の説明を重ねて出す）
+    private readonly Panel _helpPopup = new() { Visible = false, BackColor = Mon.Line, Padding = new Padding(2) };
+    private readonly Label _helpTitle = new();
+    private readonly Label _helpText = new();
+
+    private bool _messageShown; // お知らせを見出しの帯に出しているか
     private bool _wasJoined;
     private readonly ToolTip _tips = new();
 
@@ -264,62 +269,76 @@ public sealed partial class MainForm : Form
         {
             Dock = DockStyle.Fill, ColumnCount = 1, BackColor = Mon.Screen, ForeColor = Mon.Text, Margin = Padding.Empty, Padding = new Padding(0, 0, 0, 4)
         };
-        screen.RowStyles.Add(new RowStyle(SizeType.AutoSize));                      // 上の段（列番・時刻・ランプ）
-        screen.RowStyles.Add(new RowStyle(SizeType.Absolute, Font.Height + 18));    // 見出しの帯
+        screen.RowStyles.Add(new RowStyle(SizeType.AutoSize));                      // 上の段（列車番号・時刻・ランプ）
+        screen.RowStyles.Add(new RowStyle(SizeType.Absolute, Font.Height + 14));    // 見出しの帯（お知らせもここに出す）
         screen.RowStyles.Add(new RowStyle(SizeType.Percent, 100));                 // 中身
-        screen.RowStyles.Add(_messageRow);                                          // お知らせ（あるときだけ）
-        screen.RowStyles.Add(new RowStyle(SizeType.Absolute, KeyHeight + 12));      // 切替キー
+        screen.RowStyles.Add(new RowStyle(SizeType.Absolute, KeyHeight + 10));      // 切替キー
 
         screen.Controls.Add(BuildHeader(), 0, 0);
 
         _pageTitle.Dock = DockStyle.Fill;
         _pageTitle.BackColor = Mon.Bar;
         _pageTitle.ForeColor = Mon.Text;
-        _pageTitle.Font = new Font(Font.FontFamily, 14f);
+        _pageTitle.Font = new Font(Font.FontFamily, 13f);
         _pageTitle.TextAlign = ContentAlignment.MiddleCenter;
-        _pageTitle.Margin = new Padding(0, 2, 0, 8);
+        _pageTitle.AutoEllipsis = true;
+        _pageTitle.Margin = new Padding(0, 2, 0, 6);
         screen.Controls.Add(_pageTitle, 0, 1);
 
         _pageHost.Margin = new Padding(10, 0, 10, 0);
         screen.Controls.Add(_pageHost, 0, 2);
 
-        // お知らせ（緑の枠の1行）
-        var strip = _messageStrip;
-        _messageLabel.Dock = DockStyle.Fill;
-        _messageLabel.BackColor = Mon.Screen;
-        _messageLabel.ForeColor = Mon.Ok;
-        _messageLabel.TextAlign = ContentAlignment.MiddleLeft;
-        _messageLabel.AutoEllipsis = true;
-        _messageLabel.Padding = new Padding(6, 0, 0, 0);
-        strip.Controls.Add(_messageLabel);
-        screen.Controls.Add(strip, 0, 3);
-
-        // 中身の画面と、それを出す切替キー
-        _trainPage = AddPage("運行設定", "運行設定", BuildTrainInputPage());
-        _routePage = AddPage("進路", "進路情報", BuildRoutePage());
-        AddPage("列車無線", "列車無線", BuildTrainRadioTab());
-        if (_mode == ShareMode.Shared) AddPage("放送", "車内放送", BuildOnboardTab()); // 列車ごとの放送装置（在線共有のときだけ。同じ列番の中で使う）
-        _settingsPage = AddPage("設定", "接続設定", BuildSettingsPage());
+        // 中身の画面と、それを出す切替キー（説明は［説明］キーで出す）
+        _trainPage = AddPage("運行設定", "運行設定", BuildTrainInputPage(), TrainInputHelp);
+        _routePage = AddPage("進路", "進路情報", BuildRoutePage(),
+            "この先の駅ごとの番線と状態です。黄色の番線は、手前の駅を通過するまで選べます。\n\n" +
+            "出発要求: 出発信号機の進路を要求します。\n\n" +
+            "継続乗務: 入れたまま運転画面を出ると、在線位置を5分間残します。同じ番線から次のシナリオを始めると、この列番で続けます。\n\n" +
+            "在線の報告を受け付けていないときは、理由を赤字で出します。［確認］が出たら、押すと、そのまま続けるかを選べます。");
+        AddPage("列車無線", "列車無線", BuildTrainRadioTab(), TrainRadioHelp);
+        if (_mode == ShareMode.Shared) // 列車ごとの放送装置（在線共有のときだけ。同じ列番の中で使う）
+            AddPage("放送", "車内放送", BuildOnboardTab(), _role is CrewRole.Driver or CrewRole.Conductor ? OnboardTexts.CrewHelp : OnboardTexts.RiderHelp);
+        _settingsPage = AddPage("設定", "接続設定", BuildSettingsPage(),
+            "接続: 合言葉を入れて、サーバーにつなぎます。\n\n" +
+            "ゲーム接続・切断: TRAIN CREW とのつなぎを、手で切ったりつなぎ直したりします。\n\n" +
+            "乗務タブレットはクライアントの中の窓、ブラウザメニューはふつうのブラウザで開きます。\n\n" +
+            "モード選択へ: クライアントを起動し直さずに、運転士・車掌・司令などを選び直します。");
         BuildIncidentPopup(); // 特発は、どの画面の上にも重ねて出す
+        BuildHelpPopup();
 
-        var keys = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Margin = new Padding(6, 6, 6, 0) };
+        // 切替キー: 左に［説明］（と、特発を閉じたときの［特発］）、右に画面のキー
+        var keyRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = new Padding(6, 4, 6, 0) };
+        keyRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        keyRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        var left = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, Margin = Padding.Empty };
+        var help = new MonitorKey { Text = "説明", Size = new Size(70, KeyHeight), Margin = new Padding(0, 0, 5, 0) };
+        help.Click += (_, _) => ShowHelp(!_helpPopup.Visible);
+        _incidentKey.Size = new Size(70, KeyHeight);
+        _incidentKey.Margin = new Padding(0, 0, 5, 0);
+        _incidentKey.BackColor = Mon.Red;
+        _incidentKey.Click += (_, _) => ReopenIncident();
+        left.Controls.Add(help);
+        left.Controls.Add(_incidentKey);
+        keyRow.Controls.Add(left, 0, 0);
+        var keys = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Margin = Padding.Empty };
         for (var i = _pages.Count - 1; i >= 0; i--) keys.Controls.Add(_pages[i].Key); // 右から積むので、逆の順に足す
-        screen.Controls.Add(keys, 0, 4);
+        keyRow.Controls.Add(keys, 1, 0);
+        screen.Controls.Add(keyRow, 0, 3);
 
-        ShowPage(_settingsPage); // 最初は接続の画面（接続したら、進路か特発の画面に切り替える）
+        ShowPage(_settingsPage); // 最初は接続の画面（接続したら、進路の画面などに切り替える）
         return screen;
     }
 
-    private int AddPage(string key, string title, Control page)
+    private int AddPage(string key, string title, Control page, string help)
     {
         var index = _pages.Count;
         var button = new MonitorKey { Text = key, Height = KeyHeight, Margin = new Padding(5, 0, 0, 0) };
-        button.Width = Math.Max(76, TextRenderer.MeasureText(key, button.Font).Width + 26);
+        button.Width = Math.Max(70, TextRenderer.MeasureText(key, button.Font).Width + 22);
         button.Click += (_, _) => ShowPage(index);
         page.Dock = DockStyle.Fill;
         page.Visible = false;
         _pageHost.Controls.Add(page);
-        _pages.Add((button, page, title));
+        _pages.Add((button, page, title, help));
         return index;
     }
 
@@ -330,10 +349,30 @@ public sealed partial class MainForm : Form
         {
             _pageIndex = index;
             for (var i = 0; i < _pages.Count; i++) _pages[i].Page.Visible = i == index;
-            _pageTitle.Text = "◆　" + string.Join(" ", _pages[index].Title.ToCharArray());
+            if (_helpPopup.Visible) ShowHelp(true); // 説明を出していれば、その画面の説明に替える
         }
 
+        UpdateBar();
         UpdateKeyColors();
+    }
+
+    /// <summary>見出しの帯: ふだんは画面の名前。お知らせがあるあいだ（5秒）は、緑の帯でお知らせを出す。</summary>
+    private void UpdateBar()
+    {
+        if (_messageShown)
+        {
+            _pageTitle.BackColor = Color.FromArgb(0, 96, 48);
+            _pageTitle.TextAlign = ContentAlignment.MiddleLeft;
+            _pageTitle.Font = new Font(Font.FontFamily, 10.5f);
+            _pageTitle.Text = "▶ " + _messageLabel.Text;
+        }
+        else if (_pageIndex >= 0)
+        {
+            _pageTitle.BackColor = Mon.Bar;
+            _pageTitle.TextAlign = ContentAlignment.MiddleCenter;
+            _pageTitle.Font = new Font(Font.FontFamily, 13f);
+            _pageTitle.Text = "◆　" + string.Join(" ", _pages[_pageIndex].Title.ToCharArray());
+        }
     }
 
     /// <summary>切替キーの色: 選んでいる画面は水色。</summary>
@@ -350,6 +389,65 @@ public sealed partial class MainForm : Form
         }
     }
 
+    /// <summary>説明のポップ: いま出している画面の説明を、画面の上に重ねて出す。</summary>
+    private void BuildHelpPopup()
+    {
+        _helpTitle.Dock = DockStyle.Top;
+        _helpTitle.Height = Font.Height + 12;
+        _helpTitle.BackColor = Mon.Bar;
+        _helpTitle.ForeColor = Mon.Text;
+        _helpTitle.TextAlign = ContentAlignment.MiddleCenter;
+        var inner = new TableLayoutPanel { Dock = DockStyle.Fill, BackColor = Mon.Screen, ColumnCount = 2, RowCount = 2, Padding = new Padding(12, 8, 12, 10) };
+        inner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        inner.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 100));
+        inner.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        inner.RowStyles.Add(new RowStyle(SizeType.Absolute, KeyHeight));
+        _helpText.Dock = DockStyle.Fill;
+        _helpText.ForeColor = Mon.Text;
+        _helpText.Margin = Padding.Empty;
+        inner.Controls.Add(_helpText, 0, 0);
+        inner.SetColumnSpan(_helpText, 2);
+        var close = new MonitorKey { Text = "閉じる", Dock = DockStyle.Fill, Margin = Padding.Empty };
+        close.Click += (_, _) => ShowHelp(false);
+        inner.Controls.Add(close, 1, 1);
+        _helpPopup.Controls.Add(inner);
+        _helpPopup.Controls.Add(_helpTitle);
+        _pageHost.Controls.Add(_helpPopup);
+        _pageHost.Resize += (_, _) => { if (_helpPopup.Visible) _helpPopup.Bounds = PopupBounds(); };
+    }
+
+    private void ShowHelp(bool show)
+    {
+        if (show && _pageIndex >= 0)
+        {
+            _helpTitle.Text = "説明　―　" + _pages[_pageIndex].Title;
+            _helpText.Text = _pages[_pageIndex].Help;
+            _helpPopup.Bounds = PopupBounds();
+            _helpPopup.BringToFront();
+            if (_incidentPopup.Visible) _incidentPopup.BringToFront(); // 特発は説明より手前
+        }
+
+        _helpPopup.Visible = show;
+    }
+
+    /// <summary>重ねて出すポップの場所（中身の欄の中に、少し余白をとって）。</summary>
+    private Rectangle PopupBounds()
+    {
+        var host = _pageHost.ClientSize;
+        var w = Math.Max(200, host.Width - 16);
+        var h = Math.Max(150, host.Height - 12);
+        return new Rectangle((host.Width - w) / 2, Math.Max(0, (host.Height - h) / 2), w, h);
+    }
+
+    /// <summary>閉じた特発のポップを、また出す（上の段の「特発」ランプ・下の［特発］キー）。</summary>
+    private void ReopenIncident()
+    {
+        if (_incidentLamp.LampColor == Mon.Ng) { ShowMessage("この区間に、作動中の特発はありません"); return; }
+        _incidentDismissed = "";
+        ShowIncidentPopup(true);
+        _incidentKey.Visible = false;
+    }
+
     /// <summary>上の段: 左に列番と現在地、右に時刻とランプ（サーバー・TRAIN CREW・通信）。</summary>
     private Control BuildHeader()
     {
@@ -363,11 +461,11 @@ public sealed partial class MainForm : Form
         header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         header.RowStyles.Add(new RowStyle(SizeType.Absolute, Font.Height + 8));
 
-        _trainTitle.Font = new Font(Font.FontFamily, 15f);
+        _trainTitle.Font = new Font(Font.FontFamily, 14f);
         _trainTitle.Margin = new Padding(0, 0, 8, 0);
         _trainTitle.Click += (_, _) => ShowTrainInput();
         _tips.SetToolTip(_trainTitle, "押すと、列車番号を入れる画面を出します");
-        _clockTitle.Font = new Font(Font.FontFamily, 20f);
+        _clockTitle.Font = new Font(Font.FontFamily, 18f);
         _clockTitle.Margin = Padding.Empty;
         header.Controls.Add(_trainTitle, 0, 0);
         header.Controls.Add(_clockTitle, 1, 0);
@@ -388,12 +486,7 @@ public sealed partial class MainForm : Form
         }
 
         _linkLamp.Click += (_, _) => OpenLinkStatus();
-        _incidentLamp.Click += (_, _) =>
-        {
-            if (_incidentLamp.LampColor == Mon.Ng) { ShowMessage("この区間に、作動中の特発はありません"); return; }
-            _incidentDismissed = "";
-            ShowIncidentPopup(true);
-        };
+        _incidentLamp.Click += (_, _) => ReopenIncident();
         _tips.SetToolTip(_incidentLamp, "特発（作動中は赤く点滅。押すと、閉じたポップをまた出します）");
         _tips.SetToolTip(_linkLamp, "通信状況（押すと開きます）");
         header.Controls.Add(lamps, 1, 1);
@@ -418,7 +511,7 @@ public sealed partial class MainForm : Form
     /// <summary>接続設定: 合言葉・接続、ほかの窓を開くキー、モード、サーバーと TRAIN CREW の詳しい状態。</summary>
     private Control BuildSettingsPage()
     {
-        var page = new Panel { AutoScroll = true };
+        var page = new Panel();
         var layout = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2, Padding = new Padding(0, 2, 0, 4) };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 84));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -483,16 +576,18 @@ public sealed partial class MainForm : Form
         // 段: 接続と通信状況 ／ 運転士の扱い（運転士のキー・車掌スイッチ・車掌乗務を許可） ／ ほかの窓 ／ モードを選ぶ画面に戻る
         // 運転士（在線共有）: 「車掌乗務を許可」を入れているときだけ、車掌の乗務の申し込みが届く（車掌・特発のみのモードでは出さない）
         // 乗務タブレットはクライアントの中の窓、ブラウザメニューはふつうのブラウザ。［モード選択へ］はクライアントを起動し直さずに選び直す
-        var rows = new List<Control[]> { new Control[] { _connectButton, _gameButton, _linkButton } };
+        // 横長の画面に収まるよう、1段に5つずつ並べる
+        var all = new List<Control> { _connectButton, _gameButton, _linkButton };
         if (connectKeys.Count > 2)
         {
             _allowConductorButton.Font = Font;
-            rows.Add([connectKeys[2], connectKeys[3], _allowConductorButton]);
+            all.AddRange([connectKeys[2], connectKeys[3], _allowConductorButton]);
         }
 
-        rows.Add([_tabletButton, _menuButton, _clockButton]);
-        rows.Add([_backButton]);
-        var keyWidth = Math.Max(128, rows.SelectMany(r => r).Max(b => TextRenderer.MeasureText(b.Text, b.Font).Width + 28));
+        all.AddRange([_tabletButton, _menuButton, _clockButton, _backButton]);
+        var rows = all.Chunk(5).ToList();
+        var keyWidth = Math.Clamp(all.Max(b => TextRenderer.MeasureText(b.Text, b.Font).Width + 16), 100, 112); // 5つで画面の幅に収まる大きさ
+
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 6)); // 合言葉とキーの間
         layout.Controls.Add(new Panel { Margin = Padding.Empty, Height = 6 });
         layout.SetColumnSpan(layout.Controls[^1], 2);
@@ -631,10 +726,22 @@ public sealed partial class MainForm : Form
         _routeTab.Controls.Add(routeLayout);
         // 窓が低くて入りきらないときは、スクロールする（進路の表と下のボタンがつぶれない高さを残す）。
         // 最小の窓でも下のボタン（出発要求・X線入換・継続乗務）が見えるよう、表のほうを縮める
-        _routeTab.AutoScroll = true;
-        _routeTab.AutoScrollMinSize = new Size(0, 170);
         return _routeTab;
     }
+
+    /// <summary>
+    /// 進路の欄に出す文。在線の報告を受け付けていないとき（「出現待ち: ワープの疑い: …」など）は、
+    /// 頭の「出現待ち」と見出し（ワープの疑い・交代前・踏みつぶし・鎖錠中・入換中など）を外して、後ろの文だけにする。
+    /// </summary>
+    private static string? RouteMessageText(string? raw)
+    {
+        const string waiting = "出現待ち: ";
+        if (raw == null || !raw.StartsWith(waiting, StringComparison.Ordinal)) return raw;
+        var text = raw[waiting.Length..];
+        var colon = text.IndexOf(": ", StringComparison.Ordinal);
+        return colon is > 0 and <= 12 ? text[(colon + 2)..] : text;
+    }
+
 
     private void BuildPlanGrid()
     {
@@ -1269,6 +1376,7 @@ public sealed partial class MainForm : Form
         _trainBox.BackColor = pending ? Mon.FieldPending : Mon.Field;
         _confirmButton.BackColor = pending ? Mon.Orange : Mon.Key;
         _confirmButton.ForeColor = pending ? Color.Black : Mon.Text;
+        _trainConfirmedLabel.Text = "確定中　" + (_confirmedTrain.Length > 0 ? _confirmedTrain : "（シナリオの列番）");
     }
 
     // =====================================================================================
@@ -1389,6 +1497,8 @@ public sealed partial class MainForm : Form
         if (visible.Count == 0) _incidentDismissed = "";
         var showPopup = visible.Count > 0 && incidentKey != _incidentDismissed;
         if (showPopup != _incidentPopup.Visible) ShowIncidentPopup(showPopup);
+        _incidentKey.Visible = visible.Count > 0 && !_incidentPopup.Visible; // 閉じたあとも、ここからまた開ける
+        if (_incidentKey.Visible) _incidentKey.BackColor = _blink ? Mon.Red : Color.FromArgb(110, 20, 20);
         _incidentLamp.LampColor = visible.Count == 0 ? Mon.Ng : _blink ? Mon.Red : Color.FromArgb(110, 20, 20);
 
         // 進路
@@ -1410,7 +1520,7 @@ public sealed partial class MainForm : Form
             // ダイヤ運転中は、列車から進路に触れない（番線はダイヤどおり。選んだ番線も送らない）
             _diaLock = state?.DiaMode == true;
             if (_diaLock) { _trackChoices.Clear(); _endChoices.Clear(); }
-            _routeMessage.Text = state?.RouteMessage ?? (_diaLock ? "ダイヤ運転中は、番線・進路はダイヤどおりに自動で扱います（列車からは変えられません）"
+            _routeMessage.Text = RouteMessageText(state?.RouteMessage) ?? (_diaLock ? "ダイヤ運転中は、番線・進路はダイヤどおりに自動で扱います（列車からは変えられません）"
                 : state?.Plan.Count > 0 ? "番線は、手前の駅を通過するまで選べます" : "この先に、進路を扱う駅はありません");
             UpdatePlan(state?.Plan ?? new List<StationPlanView>());
             // 出発要求は運転士が出す（車掌でも、自動運転の間はサーバーが運転士と同じに数えているので出せる）
@@ -1443,11 +1553,11 @@ public sealed partial class MainForm : Form
             _continueButton.Enabled = !dia && _role == CrewRole.Driver;
         }
 
-        if (DateTime.UtcNow > _messageUntil && _messageStrip.Visible)
+        if (DateTime.UtcNow > _messageUntil && _messageShown)
         {
             _messageLabel.Text = "";
-            _messageStrip.Visible = false;
-            _messageRow.Height = 0;
+            _messageShown = false;
+            UpdateBar();
         }
     }
 
@@ -1597,11 +1707,8 @@ public sealed partial class MainForm : Form
     {
         _messageLabel.Text = message;
         _messageUntil = DateTime.UtcNow.AddSeconds(5);
-        if (message.Length > 0 && !_messageStrip.Visible)
-        {
-            _messageRow.Height = Font.Height + 12;
-            _messageStrip.Visible = true;
-        }
+        _messageShown = message.Length > 0;
+        UpdateBar();
     }
 
     /// <summary>サーバーへ送る自分の状態（毎周期の報告と、防護無線の発報で使う）。</summary>
@@ -1740,10 +1847,16 @@ public sealed partial class MainForm : Form
     private Panel BuildTrainRadioTab()
     {
         var page = new Panel { Padding = new Padding(2, 2, 2, 8) };
-        var open = new MonitorKey { Text = "無線機を開く", Dock = DockStyle.Top, Height = KeyHeight + 14, Font = new Font(Font.FontFamily, 12f) };
+        // 無線機と内線電話のキーを横に並べる（説明は［説明］キー）
+        var openRow = new TableLayoutPanel { Dock = DockStyle.Top, Height = 2 * KeyHeight, ColumnCount = 2, Margin = Padding.Empty };
+        openRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        openRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        var open = new MonitorKey { Text = "無線機を開く", Dock = DockStyle.Fill, Margin = new Padding(0, 0, 5, 0), Font = new Font(Font.FontFamily, 13f) };
         open.Click += (_, _) => _voiceConsole?.OpenConsole(this);
-        var phone = new MonitorKey { Text = "内線電話（携帯）を開く", Dock = DockStyle.Top, Height = KeyHeight + 4 };
+        var phone = new MonitorKey { Text = "内線電話（携帯）を開く", Dock = DockStyle.Fill, Margin = new Padding(5, 0, 0, 0), Font = new Font(Font.FontFamily, 12f) };
         phone.Click += (_, _) => _extPhone?.OpenPhone();
+        openRow.Controls.Add(open, 0, 0);
+        openRow.Controls.Add(phone, 1, 0);
 
         // 列車無線の音量: 話しているとき（無線機のつまみ・［音の設定］と同じ値）と、聞いているだけのとき
         var volumeRow = new TableLayoutPanel { Dock = DockStyle.Top, Height = 104, ColumnCount = 3, RowCount = 2, Padding = new Padding(0, 8, 0, 0), BackColor = Mon.Screen };
@@ -1783,28 +1896,21 @@ public sealed partial class MainForm : Form
 
         VolumeBar(0, "話しているとき", () => _config.Radio.Volume, v => _config.Radio.Volume = v);
         VolumeBar(1, "聞いているだけのとき", () => _config.Radio.ListenVolume, v => _config.Radio.ListenVolume = v);
-        // 説明もいちばん下に積む。窓が狭くて入りきらないときは、タブ全体をスクロールする
-        var help = new Label
-        {
-            Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(0, 12, 0, 0), ForeColor = Mon.Dim,
-            Text = "F6：司令を呼び出す（送話キーではありません）。無線機も開きます。\n\n" +
-                   "司令員が応答すると、通話を終えるまでマイクが開きます。受話器を戻すか［終了］で終えます。\n\n" +
-                   "共通通話は全員に、個別通話は当事者だけに聞こえます。司令からの一斉通告は全員に届きます。\n\n" +
-                   "無線機を閉じていても、聞こえる通話・一斉通告・呼出音は流れます。\n\n" +
-                   "音量: 「話しているとき」は自分が通話に入っているときの相手の声、「聞いているだけのとき」はほかの人の通話や、応答していない一斉通告の声です。\n\n" +
-                   "マイクの感度・エコー除去・無線風の音・人ごとの音量は、無線機の［音の設定］で変えられます。"
-        };
-        page.AutoScroll = true;
-        page.ClientSizeChanged += (_, _) => help.MaximumSize = new Size(Math.Max(100, page.ClientSize.Width - page.Padding.Horizontal - 4), 0);
-        page.Controls.Add(help);
         page.Controls.Add(volumeRow);
-        page.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 6 }); // キーとキーの間
-        page.Controls.Add(phone);
-        page.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 6 });
-        page.Controls.Add(open);
-
+        page.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 10 }); // キーと音量の間
+        page.Controls.Add(openRow);
         return page;
     }
+
+    /// <summary>列車無線の説明（［説明］キーで出す）。</summary>
+    private const string TrainRadioHelp =
+        "F6：司令を呼び出す（送話キーではありません）。無線機も開きます。\n" +
+        "司令員が応答すると、通話を終えるまでマイクが開きます。受話器を戻すか［終了］で終えます。\n\n" +
+        "共通通話は全員に、個別通話は当事者だけに聞こえます。司令からの一斉通告は全員に届きます。" +
+        "無線機を閉じていても、聞こえる通話・一斉通告・呼出音は流れます。\n\n" +
+        "音量: 「話しているとき」は自分が通話に入っているときの相手の声、「聞いているだけのとき」はほかの人の通話や、応答していない一斉通告の声です。\n\n" +
+        "マイクの感度・エコー除去・無線風の音・人ごとの音量は、無線機の［音の設定］で変えられます。";
+
 
     private async Task ToggleProtectionRadioAsync()
     {

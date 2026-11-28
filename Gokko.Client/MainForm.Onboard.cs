@@ -163,7 +163,8 @@ public sealed partial class MainForm
         var popup = new TableLayoutPanel { Dock = DockStyle.Top, Height = Font.Height + 22, ColumnCount = 2, Visible = talk };
         popup.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 70));
         popup.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30));
-        var open = new MonitorKey { Text = "放送装置を開く（最前面の小さな窓）", Dock = DockStyle.Fill, Margin = new Padding(3) };
+        var open = new MonitorKey { Text = "放送装置を開く", Dock = DockStyle.Fill, Margin = new Padding(3) }; // 最前面の小さな窓
+
         open.Click += (_, _) => OpenOnboardPopup();
         var keys = new MonitorKey { Text = "キー設定", Dock = DockStyle.Fill, Margin = new Padding(3) };
         keys.Click += (_, _) => EditOnboardKeys();
@@ -171,9 +172,9 @@ public sealed partial class MainForm
         sound.Click += (_, _) => _voiceConsole?.OpenSoundSettings();
         popup.ColumnCount = 3;
         popup.ColumnStyles.Clear();
-        popup.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 56));
-        popup.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 22));
-        popup.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 22));
+        popup.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 46));
+        popup.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 27));
+        popup.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 27));
         popup.Controls.Add(open, 0, 0);
         popup.Controls.Add(keys, 1, 0);
         popup.Controls.Add(sound, 2, 0);
@@ -193,9 +194,9 @@ public sealed partial class MainForm
         {
             Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 3, Padding = new Padding(0, 6, 0, 0)
         };
-        volumes.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120));
+        volumes.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 76));
         volumes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        volumes.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 48));
+        volumes.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 56));
         void Volume(string label, Func<float> get, Action<float> set, int row)
         {
             var bar = new TrackBar { Minimum = 0, Maximum = 200, TickFrequency = 20, SmallChange = 5, LargeChange = 10, Dock = DockStyle.Fill, AccessibleName = label };
@@ -223,18 +224,27 @@ public sealed partial class MainForm
         Volume("連絡音量", () => _config.Radio.IntercomVolume, v => _config.Radio.IntercomVolume = v, 1);
         if (talk) Volume("送る音量", () => _config.Radio.OnboardSendGain, v => _config.Radio.OnboardSendGain = v, 2);
 
-        // 説明もいちばん下に積む。窓が狭くて入りきらないときは、タブ全体をスクロールする（操作・音量・説明のどれも切れない）
-        var helpText = new Label
-        {
-            Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(0, 10, 0, 0), ForeColor = Mon.Dim,
-            Text = talk ? OnboardTexts.CrewHelp : OnboardTexts.RiderHelp // 文言は OnboardTexts.cs
-        };
-        page.AutoScroll = true;
-        page.ClientSizeChanged += (_, _) => helpText.MaximumSize = new Size(Math.Max(100, page.ClientSize.Width - page.Padding.Horizontal - 4), 0);
+        // 横長の画面に収まるよう、左右2列にする（説明は［説明］キー。文言は OnboardTexts.cs）
+        // 左: 状態・乗っている人・車内／車外／連絡・放送装置を開く・送話。右: 音量・自分の声を聞く・形式・乗客として乗る
+        var columns = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = Padding.Empty };
+        columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 52));
+        columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48));
+        var left = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 8, 0) };
+        var right = new Panel { Dock = DockStyle.Fill, Margin = new Padding(8, 0, 0, 0) };
+        columns.Controls.Add(left, 0, 0);
+        columns.Controls.Add(right, 1, 0);
+        page.Controls.Add(columns);
+        _onboardStatus.Height = Font.Height + 10;
+        _onboardMembers.Height = 2 * Font.Height + 4;
+        buttons.Height = KeyHeight + 14;
+        _onboardSend.Height = Font.Height + 6;
+        _onboardMonitorBox.Height = 2 * Font.Height + 6; // 長い文は2行に折り返す
+        _onboardMonitorBox.CheckAlign = ContentAlignment.TopLeft;
+        _onboardMonitorBox.TextAlign = ContentAlignment.TopLeft;
 
-        page.Controls.Add(helpText);
-        page.Controls.Add(volumes);
-        page.Controls.Add(_onboardModel);
+
+        right.Controls.Add(_passengerBox);
+        right.Controls.Add(_onboardModel);
         _onboardMonitorBox.Visible = talk;
         _onboardMonitorBox.Checked = _config.Radio.OnboardMonitor;
         _onboardMonitorBox.CheckedChanged += (_, _) =>
@@ -243,14 +253,14 @@ public sealed partial class MainForm
             _config.Radio.OnboardMonitor = _onboardMonitorBox.Checked;
             _config.Save();
         };
-        page.Controls.Add(_onboardMonitorBox);
-        page.Controls.Add(_onboardMic);
-        page.Controls.Add(_onboardSend);
-        page.Controls.Add(_passengerBox);
-        page.Controls.Add(popup);
-        page.Controls.Add(buttons);
-        page.Controls.Add(_onboardMembers);
-        page.Controls.Add(_onboardStatus);
+        right.Controls.Add(_onboardMonitorBox);
+        right.Controls.Add(volumes);
+        left.Controls.Add(_onboardMic);
+        left.Controls.Add(_onboardSend);
+        left.Controls.Add(popup);
+        left.Controls.Add(buttons);
+        left.Controls.Add(_onboardMembers);
+        left.Controls.Add(_onboardStatus);
         return page;
     }
 

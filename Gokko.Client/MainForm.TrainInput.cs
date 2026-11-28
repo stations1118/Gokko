@@ -14,13 +14,23 @@ public sealed partial class MainForm
     /// <summary>列番の頭に付ける字（この順に並べる）。</summary>
     private static readonly string[] TrainPrefixes = ["臨", "回", "試"];
 
+    /// <summary>運行設定の説明（［説明］キーで出す）。</summary>
+    private const string TrainInputHelp =
+        "列車番号を、テンキーと英字のキーで入れて、SET で確定します。\n\n" +
+        "臨・回・試は、押すたびに列番の頭に付け外しします。英字は列番の後ろに付ける種別です。\n\n" +
+        "← で1字、CLR で全部消します。空欄のまま確定すると、シナリオの列番を使います。\n\n" +
+        "確定していない入力があると、欄が黄色くなり、SET が橙に光ります。";
+
+    private readonly Label _trainConfirmedLabel = new();
+
+
     private Control BuildTrainInputPage()
     {
-        var page = new Panel { AutoScroll = true, AutoScrollMinSize = new Size(0, 300) };
+        var page = new Panel();
         var gap = 4;
 
         // 表示（＝入力欄）: 「列車番号」の札と、大きな文字の欄
-        var top = new TableLayoutPanel { Dock = DockStyle.Top, Height = 58, ColumnCount = 2, Margin = Padding.Empty, Padding = new Padding(0, 2, 0, 6) };
+        var top = new TableLayoutPanel { Dock = DockStyle.Top, Height = 52, ColumnCount = 2, Margin = Padding.Empty, Padding = new Padding(0, 0, 0, 6) };
         top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         var tag = new Label
@@ -96,24 +106,16 @@ public sealed partial class MainForm
             pad.Controls.Add(Key(l, () => TypeTrain(l), 13f), 4 + i % 5, 1 + i / 5);
         }
 
-        var guide = new Label
-        {
-            Text = "臨・回・試は、押すたびに付け外しします。\n英字は列番の後ろに付ける種別です。", Dock = DockStyle.Fill, ForeColor = Mon.Dim,
-            TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(4, 0, 0, 0)
-        };
-        pad.Controls.Add(guide, 4, 3);
-        pad.SetColumnSpan(guide, 5);
-
-
-        var help = new Label
-        {
-            Dock = DockStyle.Bottom, Height = Font.Height + 6, ForeColor = Mon.Dim, TextAlign = ContentAlignment.MiddleLeft,
-            Text = "空欄のまま確定すると、シナリオの列番を使います"
-
-        };
+        // 右下: いま確定している列車番号（SET で確定すると変わる）
+        _trainConfirmedLabel.Dock = DockStyle.Fill;
+        _trainConfirmedLabel.TextAlign = ContentAlignment.MiddleCenter;
+        _trainConfirmedLabel.ForeColor = Mon.Caption;
+        _trainConfirmedLabel.Font = new Font(Font.FontFamily, 12f);
+        _trainConfirmedLabel.Margin = new Padding(gap / 2);
+        pad.Controls.Add(_trainConfirmedLabel, 4, 3);
+        pad.SetColumnSpan(_trainConfirmedLabel, 5);
 
         page.Controls.Add(pad);
-        page.Controls.Add(help);
         page.Controls.Add(top);
         page.VisibleChanged += (_, _) =>
         {
