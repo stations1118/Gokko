@@ -408,7 +408,7 @@ public sealed partial class MainForm : Form
             layout.SetColumnSpan(control, 2);
         }
 
-        FlowLayoutPanel KeyRow(params Button[] buttons)
+        FlowLayoutPanel KeyRow(params Control[] buttons)
         {
             var row = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = false, Margin = Padding.Empty };
             foreach (var b in buttons)
@@ -447,6 +447,8 @@ public sealed partial class MainForm : Form
         }
 
         AddWide(KeyRow(connectKeys.ToArray()), KeyHeight + 8);
+        // 運転士（在線共有）: 「車掌乗務を許可」を入れているときだけ、車掌の乗務の申し込みが届く（車掌・特発のみのモードでは出さない）
+        if (_crewPanel != null && _role == CrewRole.Driver) AddWide(KeyRow(_allowConductorButton), KeyHeight + 8);
         // 画面を開くキー（乗務タブレットはクライアントの中の窓、ブラウザメニューはふつうのブラウザ）
         AddWide(KeyRow(_tabletButton, _menuButton, _clockButton), KeyHeight + 8);
         // 通信状況と、モードを選ぶ画面に戻るキー（クライアントを起動し直さずに、運転士・車掌・司令などを選び直す）
@@ -514,7 +516,6 @@ public sealed partial class MainForm : Form
         // 行の高さを決めておく（決めていないと、ボタンが欄より高く（100px）なり、真ん中に描く文字が欄の外に出て見えなくなっていた）
         bottom.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         // 運転士: 「車掌乗務を許可」を入れているときだけ、車掌の乗務の申し込みが届く（車掌・特発のみのモードでは出さない）
-        _allowConductorButton.Dock = DockStyle.Fill;
         _allowConductorButton.Font = new Font(Font.FontFamily, 9.5f, FontStyle.Bold);
         _allowConductorButton.CheckedChanged += (_, _) =>
         {
@@ -525,11 +526,9 @@ public sealed partial class MainForm : Form
                 ? "車掌乗務を許可: 車掌が乗務を申し込むと、乗せてよいか確かめる窓が出ます"
                 : "車掌乗務の許可を切りました（新しい申し込みは届きません。乗っている車掌はそのまま）");
         };
-        var showAllow = _crewPanel != null && _role == CrewRole.Driver;
-        bottom.ColumnCount = showAllow ? 3 : 2;
-        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, showAllow ? 50 : 72));
-        if (showAllow) bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 26));
-        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, showAllow ? 24 : 28));
+        // 車掌乗務の許可のキーは、接続設定の画面に置く
+        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 72));
+        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 28));
         // 出発要求の欄の右に、入換で動かすボタン（出すときだけ）
         var departCell = new Panel { Dock = DockStyle.Fill, Margin = new Padding(3) };
         _shuntButton.Dock = DockStyle.Right;
@@ -540,8 +539,8 @@ public sealed partial class MainForm : Form
         _shuntCancelButton.Width = 64;
         departCell.Controls.Add(_shuntCancelButton); // 後に足したものから右に寄せるので、取消がいちばん右
         bottom.Controls.Add(departCell, 0, 0);
-        if (showAllow) bottom.Controls.Add(_allowConductorButton, 1, 0);
-        bottom.Controls.Add(_continueButton, showAllow ? 2 : 1, 0);
+        bottom.Controls.Add(_continueButton, 1, 0);
+
         routeLayout.Controls.Add(bottom);
         _routeTab.Controls.Add(routeLayout);
         // 窓が低くて入りきらないときは、スクロールする（進路の表と下のボタンがつぶれない高さを残す）。

@@ -44,11 +44,11 @@ public sealed partial class MainForm
         top.Controls.Add(_trainBox, 1, 0);
 
         // キー: 左にテンキー（7 8 9 / 4 5 6 / 1 2 3 / CLR 0 SET）、右に頭の字と英字
-        var pad = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 8, RowCount = 5, Margin = Padding.Empty };
+        var pad = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 8, RowCount = 4, Margin = Padding.Empty };
         for (var c = 0; c < 3; c++) pad.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 14));
         pad.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 14)); // テンキーと英字の間
         for (var c = 0; c < 4; c++) pad.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 10.5f));
-        for (var r = 0; r < 5; r++) pad.RowStyles.Add(new RowStyle(SizeType.Percent, 20));
+        for (var r = 0; r < 4; r++) pad.RowStyles.Add(new RowStyle(SizeType.Percent, 25)); // 左右のキーは同じ段・同じ高さ
 
         MonitorKey Key(string text, Action click, float size = 14f)
         {
@@ -66,18 +66,18 @@ public sealed partial class MainForm
         for (var c = 0; c < 3; c++)
         {
             var d = digits[r][c];
-            pad.Controls.Add(Key(d, () => TypeTrain(d), 18f), c, r + 1);
+            pad.Controls.Add(Key(d, () => TypeTrain(d), 18f), c, r);
         }
 
-        pad.Controls.Add(Key("CLR", () => _trainBox.Clear(), 12f), 0, 4);
-        pad.Controls.Add(Key("0", () => TypeTrain("0"), 18f), 1, 4);
+        pad.Controls.Add(Key("CLR", () => _trainBox.Clear(), 12f), 0, 3);
+        pad.Controls.Add(Key("0", () => TypeTrain("0"), 18f), 1, 3);
         // SET は、これまでの［確定］のキー（確定していない入力があると橙に光る）
         _confirmButton.Text = "SET";
         _confirmButton.Font = new Font(Font.FontFamily, 12f, FontStyle.Bold);
         _confirmButton.Dock = DockStyle.Fill;
         _confirmButton.Margin = new Padding(gap / 2);
         ((MonitorKey)_confirmButton).TakesFocus = false;
-        pad.Controls.Add(_confirmButton, 2, 4);
+        pad.Controls.Add(_confirmButton, 2, 3);
 
         // いちばん上の段: 頭の字（押すたびに付ける・外す）と、1字消す
         for (var i = 0; i < TrainPrefixes.Length; i++)
@@ -87,12 +87,6 @@ public sealed partial class MainForm
         }
 
         pad.Controls.Add(Key("←", BackspaceTrain, 14f), 7, 0); // 1字消す
-        var hint = new Label
-        {
-            Text = "キーボードでも入力できます", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Mon.Caption, Margin = Padding.Empty
-        };
-        pad.Controls.Add(hint, 0, 0);
-        pad.SetColumnSpan(hint, 3);
 
         for (var i = 0; i < TrainLetters.Length; i++)
         {
@@ -107,12 +101,12 @@ public sealed partial class MainForm
         };
         pad.Controls.Add(guide, 4, 3);
         pad.SetColumnSpan(guide, 4);
-        pad.SetRowSpan(guide, 2);
 
         var help = new Label
         {
             Dock = DockStyle.Bottom, Height = Font.Height + 6, ForeColor = Mon.Dim, TextAlign = ContentAlignment.MiddleLeft,
-            Text = "Enter：確定　Esc：全部消す　空欄のまま確定すると、シナリオの列番を使います"
+            Text = "空欄のまま確定すると、シナリオの列番を使います"
+
         };
 
         page.Controls.Add(pad);
