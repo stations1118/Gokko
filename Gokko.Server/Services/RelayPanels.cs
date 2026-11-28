@@ -230,8 +230,10 @@ public sealed class RelayStation
     /// <param name="adminLocal">管理画面でこの駅が「駅扱い」になっているか</param>
     private readonly SectionClaims _claims;
 
-    public RelayStation(RelayStationData data, string dataJson, Func<bool> adminLocal, Action<bool>? keyChanged = null, Func<(string, string), Dir?>? sectionDir = null, Action<string>? note = null, SectionClaims? claims = null)
+    public RelayStation(RelayStationData data, string dataJson, Func<bool> adminLocal, Action<bool>? keyChanged = null, Func<(string, string), Dir?>? sectionDir = null, Action<string>? note = null, SectionClaims? claims = null,
+        Func<string, string>? indicatorOf = null)
     {
+        _indicatorOf = indicatorOf ?? (_ => "");
         _claims = claims ?? new SectionClaims();
         _note = note ?? (_ => { });
         _adminLocal = adminLocal;
@@ -488,6 +490,7 @@ public sealed class RelayStation
     private static long _gameIdSeq = 9_000_000_000_000;
     private readonly Dictionary<string, long> _gameIds = new();
     private List<RouteCommand> _gameRoutes = new();
+    private readonly Func<string, string> _indicatorOf;   // 進路名 → 進路表示器の値（進路のデータ Interlockings.json の indicator）
 
     public IReadOnlyList<RouteCommand> GameRoutes { get { lock (_lock) return _gameRoutes; } }
 
@@ -499,7 +502,9 @@ public sealed class RelayStation
         {
             if (!Ready(r)) { _gameIds.Remove(r.Name); continue; }
             if (!_gameIds.TryGetValue(r.Name, out var id)) _gameIds[r.Name] = id = Interlocked.Increment(ref _gameIdSeq);
-            list.Add(new RouteCommand { Id = id, Interlocking = Data.Interlock, RouteName = r.Name, UseTrainType = r.Departure, StopType = "停車" });
+            // 進路表示器（場内・入換・誘導の進路）の値も、自動の進路と同じく進路のデータから付ける。付けないと、ゲームの進路表示器が点かない
+            // （出発は列選。クライアントがゲームの種別から作る）
+            list.Add(new RouteCommand { Id = id, Interlocking = Data.Interlock, RouteName = r.Name, Indicator = r.Departure ? "" : _indicatorOf(r.Name), UseTrainType = r.Departure, StopType = "停車" });
         }
         _gameRoutes = list;
     }
@@ -1124,7 +1129,7 @@ public sealed class RelayPanels : IDisposable
     private readonly CentralControl _central;
     private readonly Timer _timer;
 
-    public RelayPanels(IWebHostEnvironment env, PlayerRegistry players, CentralControl central, IncidentManager incidents, ILogger<RelayPanels> logger)
+    public RelayPanels(IWebHostEnvironment env, PlayerRegistry players, CentralControl central, IncidentManager incidents, ILogger<RelayPanels> logger, RailData rail)
     {
         _players = players;
         _central = central;
@@ -1146,7 +1151,9 @@ public sealed class RelayPanels : IDisposable
                     // 電子連動装置の駅データは、渡り線の両端を 52イ・52ロ のように分けて数えるので、表と合わない）
                     if (dir.EndsWith("stations") && dir.Contains("relaypanel"))
                         _routePoints[id] = data.Routes.GroupBy(r => r.Name).ToDictionary(g => g.Key, g => g.First().Points);
-                    _stations[id] = new RelayStation(data, text, () => central.IsLocal(id), turned => central.SetPanelKey(id, turned), central.SectionDir, incidents.Note, _sectionClaims);
+                    var interlock = data.Interlock;
+                    _stations[id] = new RelayStation(data, text, () => central.IsLocal(id), turned => central.SetPanelKey(id, turned), central.SectionDir, incidents.Note, _sectionClaims,
+                        route => rail.Routes.TryGetValue((interlock, route), out var def) ? def.Indicator : "");
                 }
                 catch (Exception e)
                 {
