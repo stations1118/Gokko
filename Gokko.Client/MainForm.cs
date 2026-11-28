@@ -312,7 +312,7 @@ public sealed partial class MainForm : Form
             "在線の報告を受け付けていないときは、理由を赤字で出します。［確認］が出たら、押すと、そのまま続けるかを選べます。");
         if (_mode == ShareMode.Shared) // 列車ごとの放送装置（在線共有のときだけ。同じ列番の中で使う）
             AddPage("車掌", "車掌", BuildOnboardTab(), (_role is CrewRole.Driver or CrewRole.Conductor ? OnboardTexts.CrewHelp : OnboardTexts.RiderHelp)
-                + (_crewPanel != null && _role == CrewRole.Driver ? "\n\n車掌乗務を許可: 入れているときだけ、車掌の乗務の申し込みが届きます。" : ""));
+                + (_crewPanel != null && _role == CrewRole.Driver ? "\n\n車掌乗務を許可: 入れているときだけ、車掌の乗務の申し込みが届きます。\n車掌スイッチ: 運転台からドア・ブザーを扱う窓を開きます（ワンマンなど）。" : ""));
         AddPage("列車無線", "列車無線", BuildTrainRadioTab(), TrainRadioHelp);
         _settingsPage = AddPage("設定", "接続設定", BuildSettingsPage(),
             "接続: 合言葉を入れて、サーバーにつなぎます。\n\n" +
@@ -574,11 +574,7 @@ public sealed partial class MainForm : Form
                 _crewPanel.SetDriverKeys(dialog.Result);
                 ShowMessage("運転士のキーを保存しました（押すと、乗っている車掌のゲームでも同じボタンを押します）");
             };
-            // 運転台の車掌スイッチ（自分のゲームのドア・ブザーを扱う。ワンマンや、運転台側からドアを扱うとき）
-            var driverPanel = new MonitorKey { Text = "車掌スイッチ" };
-            driverPanel.Click += (_, _) => _crewPanel.ToggleDriverPanel();
-            connectKeys.Add(driverKeys);
-            connectKeys.Add(driverPanel);
+            connectKeys.Add(driverKeys); // 車掌スイッチは［車掌］の画面
         }
 
         // 段: 接続と通信状況 ／ 運転士の扱い（運転士のキー・車掌スイッチ・車掌乗務を許可） ／ ほかの窓 ／ モードを選ぶ画面に戻る
@@ -587,7 +583,8 @@ public sealed partial class MainForm : Form
         // 横長の画面に収まるよう、1段に5つずつ並べる
         // 1段に3つずつ、ゆったり並べる（車掌乗務を許可は［車掌］の画面）
         var all = new List<Control> { _connectButton, _gameButton, _linkButton };
-        if (connectKeys.Count > 2) all.AddRange([connectKeys[2], connectKeys[3]]);
+        all.AddRange(connectKeys.Skip(2));
+
         all.AddRange([_tabletButton, _menuButton, _clockButton, _backButton]);
         var rows = all.Chunk(3).ToList();
         const int keyWidth = 170;

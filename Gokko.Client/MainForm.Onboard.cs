@@ -253,15 +253,24 @@ public sealed partial class MainForm
         };
         right.Controls.Add(_onboardMonitorBox);
         right.Controls.Add(volumes);
-        // 運転士（在線共有）: 車掌乗務を許可（入れているときだけ、車掌の乗務の申し込みが届く）
-        if (_crewPanel != null && _role == CrewRole.Driver)
+        // 運転士（在線共有）: 車掌乗務を許可（入れているときだけ、車掌の乗務の申し込みが届く）と、
+        // 運転台の車掌スイッチ（自分のゲームのドア・ブザーを扱う。ワンマンや、運転台側からドアを扱うとき）
+        if (_crewPanel is { } crewPanel && _role == CrewRole.Driver)
         {
-            _allowConductorButton.Dock = DockStyle.Top;
-            _allowConductorButton.Height = KeyHeight + 4;
+            var crewRow = new TableLayoutPanel { Dock = DockStyle.Top, Height = KeyHeight + 4, ColumnCount = 2, Margin = Padding.Empty };
+            crewRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            crewRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            _allowConductorButton.Dock = DockStyle.Fill;
             _allowConductorButton.Font = Font;
-            left.Controls.Add(_allowConductorButton);
+            _allowConductorButton.Margin = new Padding(3, 0, 3, 0);
+            var driverPanel = new MonitorKey { Text = "車掌スイッチ", Dock = DockStyle.Fill, Margin = new Padding(3, 0, 3, 0) };
+            driverPanel.Click += (_, _) => crewPanel.ToggleDriverPanel();
+            crewRow.Controls.Add(_allowConductorButton, 0, 0);
+            crewRow.Controls.Add(driverPanel, 1, 0);
+            left.Controls.Add(crewRow);
             left.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 8 });
         }
+
 
         left.Controls.Add(_onboardMic);
 
