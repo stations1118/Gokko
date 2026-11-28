@@ -8,8 +8,12 @@ namespace Gokko.Client;
 /// </summary>
 public sealed partial class MainForm
 {
+    /// <summary>開発用: 見本だけ、画面の文字の書体を変える（GOKKO_MAIN_FONT。ふつうに起動したときは使わない）。</summary>
+    internal static string? PreviewFont;
+
     internal static void SavePreview(string path)
     {
+        PreviewFont = Environment.GetEnvironmentVariable("GOKKO_MAIN_FONT") is { Length: > 0 } f ? f : null;
         var config = new ClientConfig { TrainNumber = "1215A" };
         using var form = new MainForm(config, ShareMode.Shared, new CrewSession("00000000", ""), CrewRole.Driver) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) };
         form._previewMode = true;
@@ -33,27 +37,57 @@ public sealed partial class MainForm
         ]);
         form._departButton.Enabled = true;
         form._departButton.BackColor = Mon.Green;
-        form._incidentAlarm = true;
+        form._incidentLamp.LampColor = Mon.Red;
         form._incidentLabel.ForeColor = Mon.Red;
         form._incidentLabel.Text = "◆ 赤山町1号踏切\n　踏切支障（12:48:10）";
         form._restoreButton.Enabled = true;
         form._restoreButton.BackColor = Mon.Red;
-        form.ShowMessage("ダイヤどおりの番線で進路を構成します");
-
         var shots = new List<Bitmap>();
-        for (var i = 0; i < form._pages.Count; i++)
+        void Shot()
         {
-            form.ShowPage(i);
-            if (i == form._trainPage) form._trainBox.Text = "回1215A";
             Application.DoEvents();
             var bmp = new Bitmap(form.Width, form.Height);
             form.DrawToBitmap(bmp, new Rectangle(0, 0, form.Width, form.Height));
             shots.Add(bmp);
         }
 
-        // 在線の報告を受け付けていないとき（理由を赤字で出し、［無視して続ける］を出す）
+        for (var i = 0; i < form._pages.Count; i++)
+        {
+            form.ShowPage(i);
+            if (i == form._trainPage)
+            {
+                form._trainBox.Text = "回1215A";
+                form.ShowMessage("列車番号を 1215A に確定しました"); // お知らせは、あるときだけ出る（見本では運行設定の画面だけ）
+            }
+
+            Shot();
+            if (i == form._trainPage)
+            {
+                form._messageStrip.Visible = false;
+                form._messageRow.Height = 0;
+            }
+        }
+
+        // 特発のポップ（どの画面の上にも重ねて出す）
         form.ShowPage(form._routePage);
-        form._routeMessage.Text = "出現待ち: ワープの疑い（前の在線から離れた軌道回路に現れました）。運転画面を出てやり直すか、［無視して続ける］を押してください";
+        form.ShowIncidentPopup(true);
+        Shot();
+        // 画像に写すと重なり順が反映されないので、ポップは別に写して上に重ねる
+        var popup = form._incidentPopup;
+        using (var pop = new Bitmap(popup.Width, popup.Height))
+        using (var g = Graphics.FromImage(shots[^1]))
+        {
+            popup.DrawToBitmap(pop, new Rectangle(0, 0, popup.Width, popup.Height));
+            var at = popup.PointToScreen(Point.Empty);
+            g.DrawImage(pop, at.X - form.Left, at.Y - form.Top);
+        }
+
+        form.ShowIncidentPopup(false);
+
+        // 在線の報告を受け付けていないとき（理由を赤字で出し、［確認］を出す）
+        form.ShowPage(form._routePage);
+        form._routeMessage.Text = "出現待ち: ワープの疑い（前の在線から離れた軌道回路に現れました）。運転画面を出てやり直すか、［確認］を押して続けてください";
+
         form._routeMessage.ForeColor = Mon.Red;
         form._routeMessageRow.Height = 2 * form.Font.Height + 10;
         form._ignoreAppearButton.Width = Math.Max(130, TextRenderer.MeasureText(form._ignoreAppearButton.Text, form._ignoreAppearButton.Font).Width + 20);

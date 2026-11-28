@@ -9,7 +9,7 @@ namespace Gokko.Client;
 public sealed partial class MainForm
 {
     /// <summary>種別の英字（ダイヤの列番に出てくるもの）。</summary>
-    private static readonly string[] TrainLetters = ["A", "B", "C", "D", "K", "S", "T", "X"];
+    private static readonly string[] TrainLetters = ["A", "B", "C", "D", "K", "S", "T", "X", "Y", "Z"];
 
     /// <summary>列番の頭に付ける字（この順に並べる）。</summary>
     private static readonly string[] TrainPrefixes = ["臨", "回", "試"];
@@ -44,10 +44,10 @@ public sealed partial class MainForm
         top.Controls.Add(_trainBox, 1, 0);
 
         // キー: 左にテンキー（7 8 9 / 4 5 6 / 1 2 3 / CLR 0 SET）、右に頭の字と英字
-        var pad = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 8, RowCount = 4, Margin = Padding.Empty };
+        var pad = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 9, RowCount = 4, Margin = Padding.Empty };
         for (var c = 0; c < 3; c++) pad.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 14));
         pad.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 14)); // テンキーと英字の間
-        for (var c = 0; c < 4; c++) pad.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 10.5f));
+        for (var c = 0; c < 5; c++) pad.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 11.6f));
         for (var r = 0; r < 4; r++) pad.RowStyles.Add(new RowStyle(SizeType.Percent, 25)); // 左右のキーは同じ段・同じ高さ
 
         MonitorKey Key(string text, Action click, float size = 14f)
@@ -86,12 +86,14 @@ public sealed partial class MainForm
             pad.Controls.Add(Key(p, () => TogglePrefix(p), 14f), 4 + i, 0);
         }
 
-        pad.Controls.Add(Key("←", BackspaceTrain, 14f), 7, 0); // 1字消す
+        var back = Key("←", BackspaceTrain, 14f); // 1字消す
+        pad.Controls.Add(back, 7, 0);
+        pad.SetColumnSpan(back, 2);
 
         for (var i = 0; i < TrainLetters.Length; i++)
         {
             var l = TrainLetters[i];
-            pad.Controls.Add(Key(l, () => TypeTrain(l), 13f), 4 + i % 4, 1 + i / 4);
+            pad.Controls.Add(Key(l, () => TypeTrain(l), 13f), 4 + i % 5, 1 + i / 5);
         }
 
         var guide = new Label
@@ -100,7 +102,8 @@ public sealed partial class MainForm
             TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(4, 0, 0, 0)
         };
         pad.Controls.Add(guide, 4, 3);
-        pad.SetColumnSpan(guide, 4);
+        pad.SetColumnSpan(guide, 5);
+
 
         var help = new Label
         {
