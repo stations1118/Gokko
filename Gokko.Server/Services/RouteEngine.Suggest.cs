@@ -1,0 +1,321 @@
+using System.Diagnostics;
+using Gokko.Common;
+
+namespace Gokko.Server.Services;
+
+// 運転整理の案（段階2。案を出すだけで、何も動かさない）。
+// ・整理の候補（単線区間の行き違いの順番・駅の出発順序（待避を足す・やめる）・着発線）を作り、
+//   それぞれを仮の指示（RouteEngine.WhatIf.cs）として見込みの線で先まで走らせ、遅れの点数が一番小さくなる案を探す
+// ・一番よい1つを仮に入れて、もう一度候補を作って試す、を MaxRounds 回まで（欲張りのやり方）
+// ・1回のロックで、いまの点数と、時間の許す数の候補を試す（何秒もロックを持つと進路が止まるので、1回は数十ミリ秒まで）
+// ・点数の重みは AutoDispatchOptions（appsettings の Gokko:AutoDispatch）で変えられる
+public sealed partial class RouteEngine
+{
+    /// <summary>整理の1つ。Kind は「走行順」「出発順序」「番線」。入れるときは司令員の操作と同じもの（SetSectionOrder・SetOrder・SetTrack）を呼ぶ。</summary>
+    public sealed record DispatchChange(string Kind, string Station, string? Station2, Dir? Dir, string Train, string? Other,
+        int? Track, IReadOnlyList<string>? Order, string Label)
+    {
+        public string Key => Kind switch
+        {
+            "走行順" => $"走行順:{WhatIf.SectionKey(Station, Station2!)}",
+            "出発順序" => $"出発順序:{Station}:{Dir}",
+            _ => $"番線:{Train}:{Station}"
+        };
+
+        public void ApplyTo(WhatIf w)
+        {
+            switch (Kind)
+            {
+                case "走行順": w.SectionOrders[WhatIf.SectionKey(Station, Station2!)] = Order!; break;
+                case "出発順序": w.Orders[(Station, Dir!.Value)] = Order!; break;
+                default: w.Tracks[(Train, Station)] = Track!.Value; break;
+            }
+        }
+    }
+
+    /// <summary>最後に計算した案（画面・API が読む。作ったあとは書き換えない）。</summary>
+    private volatile object _suggestion = new { status = "まだ計算していません" };
+    private string _suggestionNote = "";
+
+    /// <summary>最後に計算した運転整理の案。</summary>
+    public object SuggestionView() => _suggestion;
+
+    /// <summary>
+    /// 遅れの点数（重みつきの秒）と、列車ごとの遅れ（重みなしの秒）。
+    /// 停車駅ごとの着の遅れの合計（Measure が「終着の着」なら、見込みの線の最後の駅の着だけ）。遅れ = 見込みの着 − ダイヤの着（早着は 0）。
+    /// もう着いている駅・始発駅は数えない。ダイヤのない列車は数えない。ユーザーの列車は UserTrainWeight 倍。_lock の中で呼ぶ
+    /// </summary>
+    private (double Score, Dictionary<string, double> PerTrain) DelayScore(Dictionary<TrainRun, PlanResult> plans, DateTime now, AutoDispatchOptions o)
+    {
+        var nowSec = NowSec();
+        var speed = ClockSpeed;
+        var per = new Dictionary<string, double>();
+        double total = 0;
+        var terminalOnly = o.Measure == AutoDispatchOptions.MeasureTerminal;
+        foreach (var (r, p) in plans)
+        {
+            if (r.Dia == null) continue;
+            double sum = 0, last = 0;
+            foreach (var s in r.Stations)
+            {
+                if (s.Done || s.IsStart || r.Front == s.Zone || IsCutOff(r, s)) continue;
+                if (!terminalOnly && s.StopType == "通過" && !s.Terminal && !IsTurnbackTrack(r, s)) continue;
+                if (!p.ArrAt.TryGetValue(s.Zone, out var at) || DiaDaySec(r, s.St.Id, depart: false) is not { } da) continue;
+                var delay = Math.Max(0, nowSec + (at - now).TotalSeconds * speed - da);
+                sum += delay;
+                last = delay;
+            }
+            if (terminalOnly) sum = last;
+            per[r.Train] = sum;
+            total += sum * (IsAiRun(r) ? 1 : o.UserTrainWeight);
+        }
+        return (total, per);
+    }
+
+    private static bool IsAiRun(TrainRun r) => r.ConnId.StartsWith(PlayerRegistry.AiPrefix);
+
+    /// <summary>見込みの線で、この先の駅の着の遅れのうち一番大きいもの（秒）。候補を遅れている列車にしぼるのに使う。</summary>
+    private double MaxDelayAhead(TrainRun r, PlanResult p, DateTime now)
+    {
+        if (r.Dia == null) return 0;
+        var nowSec = NowSec();
+        var speed = ClockSpeed;
+        double max = 0;
+        foreach (var s in r.Stations)
+        {
+            if (s.Done || s.IsStart || !p.ArrAt.TryGetValue(s.Zone, out var at) || DiaDaySec(r, s.St.Id, depart: false) is not { } da) continue;
+            max = Math.Max(max, nowSec + (at - now).TotalSeconds * speed - da);
+        }
+        return max;
+    }
+
+    /// <summary>その駅での番線（試算の番線 ＞ 決まった番線 ＞ ダイヤの番線）。分からなければ null。</summary>
+    private int? TrackAt(TrainRun r, StationRun s) =>
+        WhatIfTrack(r, s.St.Id) ?? s.Track ?? r.Dia?.Stops.FirstOrDefault(x => x.StationId == s.St.Id)?.Track;
+
+    /// <summary>
+    /// 整理の候補。仮の指示を重ねた状態（WithWhatIf の中）で呼ぶ。plans はその状態の見込みの線。
+    /// どれも、かかわる列車のどちらかが MinDelaySeconds 以上遅れていて、かかわる駅に HorizonMinutes 以内に着く（出る）ものだけ
+    /// </summary>
+    private List<DispatchChange> SuggestCandidates(DateTime now, Dictionary<TrainRun, PlanResult> plans, AutoDispatchOptions o)
+    {
+        var list = new List<DispatchChange>();
+        var horizon = now.AddSeconds(o.HorizonMinutes * 60 / ClockSpeed);
+        var delayed = plans.Where(kv => MaxDelayAhead(kv.Key, kv.Value, now) >= o.MinDelaySeconds).Select(kv => kv.Key).ToHashSet();
+        if (delayed.Count == 0) return list;
+        bool Soon(TrainRun r, int zone, bool dep) =>
+            plans.TryGetValue(r, out var p) && (dep ? p.DepAt : p.ArrAt).TryGetValue(zone, out var t) && t <= horizon;
+        string Name(string id) => _data.Line.StationName(id);
+
+        // ---- 単線区間の行き違いの順番（向きの違う、隣り合う2本を入れ替える） ----
+        foreach (var (a, b) in _data.SingleTrackSections)
+        {
+            if (string.CompareOrdinal(a, b) > 0 && _data.SingleTrackSections.Contains((b, a))) continue; // 同じ区間を2回見ない
+            if (EffectiveSectionOrder(a, b) is not { Count: >= 2 } order) continue;
+            for (var i = 0; i < Math.Min(order.Count - 1, o.MaxPairsPerPlace); i++)
+            {
+                if (RunByTrain(order[i]) is not { } x || RunByTrain(order[i + 1]) is not { } y || x.Dir == y.Dir) continue;
+                if (!delayed.Contains(x) && !delayed.Contains(y)) continue;
+                // それぞれが区間に入る駅（まだ区間に入っていない・出発の進路を取っていない）
+                var ex = SectionEntry(x, a, b);
+                var ey = SectionEntry(y, a, b);
+                if (ex == null || ey == null || ex.Depart == GroupState.Requested || ey.Depart == GroupState.Requested) continue;
+                if (!Soon(x, ex.Zone, true)) continue;
+                // 入れ替えると、x は区間に入る駅で y を待つ。そこに y が x と別の番線で入れなければ、お互いに動けなくなる
+                if (y.Stations.FirstOrDefault(s => s.St.Id == ex.St.Id && !s.Done) is not { } yAt) continue;
+                if (TrackAt(x, ex) is not { } xt || TrackAt(y, yAt) is not { } yt || xt == yt) continue;
+                var swapped = order.ToList();
+                (swapped[i], swapped[i + 1]) = (swapped[i + 1], swapped[i]);
+                list.Add(new DispatchChange("走行順", a, b, null, y.Train, x.Train, null, swapped,
+                    $"{Name(a)}〜{Name(b)} の走行順: {y.Train} を {x.Train} より先に（{x.Train} は{Name(ex.St.Id)}{xt}番線で待つ）"));
+            }
+        }
+
+        // ---- 駅の出発順序（同じ向きの、隣り合う2本を入れ替える。待避を足す・やめる） ----
+        foreach (var station in _data.ControlStations)
+        foreach (var dir in new[] { Dir.Down, Dir.Up })
+        {
+            if (EffectiveOrder(station.Id, dir) is not { Count: >= 2 } order) continue;
+            for (var i = 0; i < Math.Min(order.Count - 1, o.MaxPairsPerPlace); i++)
+            {
+                if (RunByTrain(order[i]) is not { } p || RunByTrain(order[i + 1]) is not { } q || p.Dir != dir || q.Dir != dir) continue;
+                if (!delayed.Contains(p) && !delayed.Contains(q)) continue;
+                var sp = p.Stations.FirstOrDefault(s => s.St.Id == station.Id && !s.Done);
+                var sq = q.Stations.FirstOrDefault(s => s.St.Id == station.Id && !s.Done);
+                if (sp == null || sq == null || sp.Depart == GroupState.Requested || sq.Depart == GroupState.Requested) continue;
+                if (sp.Terminal || sq.Terminal || IsTurnbackTrack(p, sp) || IsTurnbackTrack(q, sq) || IsCutOff(p, sp) || IsCutOff(q, sq)) continue;
+                if (!Soon(p, sp.Zone, true)) continue;
+                // 追い越すには、2本が別の番線にいなければならない
+                if (TrackAt(p, sp) is not { } pt || TrackAt(q, sq) is not { } qt || pt == qt) continue;
+                var swapped = order.ToList();
+                (swapped[i], swapped[i + 1]) = (swapped[i + 1], swapped[i]);
+                list.Add(new DispatchChange("出発順序", station.Id, null, dir, q.Train, p.Train, null, swapped,
+                    $"{station.Name} の出発順序（{dir.Label()}）: {q.Train} を {p.Train} より先に（{p.Train} は{pt}番線で待つ）"));
+            }
+        }
+
+        // ---- 着発線（同じ番線の先の列車が出るのを待って遅れる列車を、ほかの選べる番線へ） ----
+        if (_orderPlan is { } op)
+            foreach (var r in delayed)
+            foreach (var s in r.Stations)
+            {
+                if (s.Done || s.IsStart || s.Arrive == GroupState.Requested || s.Options.Count < 2 || IsCutOff(r, s)) continue;
+                if (!op.Times.TryGetValue((r.Train, s.St.Id), out var ot) || ot.TrackLeader == null) continue;
+                if (!Soon(r, s.Zone, false) || TrackAt(r, s) is not { } cur) continue;
+                var routes = s.St.Routes[r.Dir];
+                foreach (var alt in s.Options)
+                {
+                    if (alt == cur || (!s.Terminal && routes.Turnback.Contains(alt))) continue;
+                    // 向きの違う列車が使う番線には入れない（お互いに動けなくなる。番線変更の取り消しと同じ形）
+                    if (_runs.Values.Any(x => x != r && x.Dir != r.Dir && x.Stations.FirstOrDefault(y => y.St.Id == s.St.Id && !y.Done) is { } xs && TrackAt(x, xs) == alt))
+                        continue;
+                    list.Add(new DispatchChange("番線", s.St.Id, null, r.Dir, r.Train, ot.TrackLeader, alt, null,
+                        $"{s.St.Name} の番線: {r.Train} を {cur}番線から {alt}番線へ（{ot.TrackLeader} が出るのを待たない）"));
+                }
+            }
+
+        return list;
+    }
+
+    /// <summary>列車が単線区間 a〜b に入る駅（まだ抜けていない）。区間を通らない・もう区間に入ったなら null。</summary>
+    private StationRun? SectionEntry(TrainRun r, string a, string b) =>
+        r.Stations.FirstOrDefault(s => !s.Done && (s.St.Id == a || s.St.Id == b) && NextControlStation(r, s) is { } nx && (nx == a || nx == b) && nx != s.St.Id);
+
+    /// <summary>
+    /// 運転整理の案を計算し直す（AutoDispatchService が決めた間隔で呼ぶ）。ロックは細切れに取る（1回 LockBudgetMs まで）。
+    /// 結果は SuggestionView で読む。何も動かさない
+    /// </summary>
+    public async Task SearchSuggestionAsync(AutoDispatchOptions o, CancellationToken ct)
+    {
+        var total = Stopwatch.StartNew();
+        var evals = 0;
+        double evalMs = 0, maxLockMs = 0;
+        var applied = new WhatIf();
+        var steps = new List<(DispatchChange C, double Gain)>();
+        var firstRound = new List<(DispatchChange C, double Gain)>();
+        var candidateCount = 0;
+
+        for (var round = 0; round < o.MaxRounds; round++)
+        {
+            List<DispatchChange> cands;
+            lock (_lock)
+            {
+                if (!DiaMode)
+                {
+                    Publish(new { status = "ダイヤ運転でないので計算していません", computedAt = DateTime.UtcNow }, "", DateTime.UtcNow);
+                    return;
+                }
+                var now = DateTime.UtcNow;
+                var runs = ForecastRuns();
+                var lockStart = Stopwatch.StartNew();
+                cands = WithWhatIf(applied, now, () => SuggestCandidates(now, ForecastPlans(now, runs), o));
+                maxLockMs = Math.Max(maxLockMs, lockStart.Elapsed.TotalMilliseconds);
+            }
+            var done = steps.Select(s => s.C.Key).ToHashSet();
+            cands = cands.Where(c => !done.Contains(c.Key)).Take(o.MaxCandidates).ToList();
+            if (round == 0) candidateCount = cands.Count;
+            if (cands.Count == 0) break;
+
+            DispatchChange? best = null;
+            var bestGain = double.MinValue;
+            var idx = 0;
+            while (idx < cands.Count)
+            {
+                ct.ThrowIfCancellationRequested();
+                lock (_lock)
+                {
+                    var lockStart = Stopwatch.StartNew();
+                    var now = DateTime.UtcNow;
+                    var runs = ForecastRuns();
+                    var baseScore = DelayScore(ForecastWith(applied, now, runs), now, o).Score;
+                    do
+                    {
+                        var w = applied.Copy();
+                        cands[idx].ApplyTo(w);
+                        var t0 = Stopwatch.GetTimestamp();
+                        var score = DelayScore(ForecastWith(w, now, runs), now, o).Score;
+                        evalMs += Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+                        evals++;
+                        var gain = baseScore - score;
+                        if (round == 0) firstRound.Add((cands[idx], gain));
+                        if (gain > bestGain) (best, bestGain) = (cands[idx], gain);
+                        idx++;
+                    } while (idx < cands.Count && lockStart.Elapsed.TotalMilliseconds < o.LockBudgetMs);
+                    maxLockMs = Math.Max(maxLockMs, lockStart.Elapsed.TotalMilliseconds);
+                }
+                await Task.Delay(30, ct);
+            }
+            if (best == null || bestGain < o.MinStepGainSeconds) break;
+            best.ApplyTo(applied);
+            steps.Add((best, bestGain));
+        }
+
+        // まとめ: 整理なしと、選んだ整理を全部入れたときを、同じロックの中で比べる
+        lock (_lock)
+        {
+            var now = DateTime.UtcNow;
+            var runs = ForecastRuns();
+            var (before, perBefore) = DelayScore(ForecastWith(null, now, runs), now, o);
+            var (after, perAfter) = steps.Count > 0 ? DelayScore(ForecastWith(applied, now, runs), now, o) : (before, perBefore);
+            var gain = before - after;
+            var worse = perAfter.Where(kv => kv.Value - perBefore.GetValueOrDefault(kv.Key) >= 30).Select(kv => kv.Key).ToHashSet();
+            var maxAdded = perAfter.Select(kv => kv.Value - perBefore.GetValueOrDefault(kv.Key)).DefaultIfEmpty(0).Max();
+            var capOk = o.MaxAddedDelaySeconds is not { } cap || maxAdded <= cap;
+            var ok = steps.Count > 0 && gain >= o.MinGainSeconds && capOk;
+            var status = ok ? "案あり"
+                : steps.Count > 0 && !capOk ? $"案なし（1本の遅れが {Math.Round(maxAdded / 60, 1)}分増えるため）"
+                : steps.Count > 0 ? $"案なし（縮む遅れが {Math.Round(gain / 60, 1)}分で、{Math.Round(o.MinGainSeconds / 60, 1)}分に届かない）"
+                : candidateCount == 0 ? "案なし（遅れている列車にかかわる整理の候補がない）"
+                : "案なし（遅れが縮む整理がない）";
+            var result = new
+            {
+                status,
+                computedAt = now,
+                gameTime = _clock.TextAt(now),
+                suggested = ok,
+                // 点数（重みつきの遅れの合計。秒）と縮む分
+                scoreBefore = Math.Round(before),
+                scoreAfter = Math.Round(after),
+                gainSeconds = Math.Round(gain),
+                changes = steps.Select(s => new
+                {
+                    kind = s.C.Kind, station = s.C.Station, station2 = s.C.Station2, direction = s.C.Dir?.Label(), train = s.C.Train, other = s.C.Other,
+                    track = s.C.Track, order = s.C.Order, label = s.C.Label, gainSeconds = Math.Round(s.Gain)
+                }).ToList(),
+                // 遅れ（重みなし。秒）が30秒以上変わる列車
+                trains = perBefore.Keys.Union(perAfter.Keys)
+                    .Select(t => (t, b: perBefore.GetValueOrDefault(t), a: perAfter.GetValueOrDefault(t)))
+                    .Where(x => Math.Abs(x.a - x.b) >= 30).OrderBy(x => x.a - x.b)
+                    .Select(x => new { train = x.t, before = Math.Round(x.b), after = Math.Round(x.a), user = RunByTrain(x.t) is { } rr && !IsAiRun(rr), worse = worse.Contains(x.t) })
+                    .ToList(),
+                // 1回目に試した候補（縮む順に上位）。案の妥当さを見るため
+                candidates = firstRound.OrderByDescending(x => x.Gain).Take(10)
+                    .Select(x => new { kind = x.C.Kind, label = x.C.Label, gainSeconds = Math.Round(x.Gain) }).ToList(),
+                stats = new
+                {
+                    candidates = candidateCount,
+                    evaluations = evals,
+                    evalMsAvg = evals > 0 ? Math.Round(evalMs / evals, 1) : 0,
+                    maxLockMs = Math.Round(maxLockMs, 1),
+                    totalMs = Math.Round(total.Elapsed.TotalMilliseconds)
+                },
+                weights = new { measure = o.Measure, userTrainWeight = o.UserTrainWeight, countTurnback = o.CountTurnback, minGainSeconds = o.MinGainSeconds, maxAddedDelaySeconds = o.MaxAddedDelaySeconds }
+            };
+            var note = ok
+                ? $"運転整理の案: 縮む遅れ 約{Math.Round(gain / 60, 1)}分（重みつき）: {string.Join("／", steps.Select(s => s.C.Label))}"
+                : $"運転整理の案: {status}";
+            Publish(result, note + $"（候補 {candidateCount}・試算 {evals}回・1回 平均{(evals > 0 ? Math.Round(evalMs / evals, 1) : 0)}ms・ロック最大 {Math.Round(maxLockMs, 1)}ms・計 {Math.Round(total.Elapsed.TotalMilliseconds)}ms）", now,
+                logKey: note);
+        }
+    }
+
+    /// <summary>案を置き換え、中身が変わったときだけ進路の記録に残す。_lock の中で呼ぶ。</summary>
+    private void Publish(object result, string line, DateTime now, string? logKey = null)
+    {
+        _suggestion = result;
+        var key = logKey ?? line;
+        if (line.Length == 0 || key == _suggestionNote) return;
+        _suggestionNote = key;
+        RouteLogLine(now, line);
+    }
+}

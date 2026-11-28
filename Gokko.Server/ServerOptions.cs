@@ -35,6 +35,9 @@ public sealed class ServerOptions
 
     public RandomOptions Random { get; set; } = new();
 
+    /// <summary>運転整理の案（RouteEngine.Suggest.cs）。点数の重みなど。</summary>
+    public Services.AutoDispatchOptions AutoDispatch { get; set; } = new();
+
     public DiscordOptions Discord { get; set; } = new();
 }
 

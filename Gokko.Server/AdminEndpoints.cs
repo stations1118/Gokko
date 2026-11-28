@@ -891,6 +891,8 @@ public static class AdminEndpoints
     {
         TokuhatsuRinjiEndpoints.MapTokuhatsuRinji(g); // 特発臨（運転整理のために、その場で立てる臨時列車）
         g.MapEventStops(); // 催物用臨停設定（EventStopEndpoints.cs）
+        // 運転整理の案（RouteEngine.Suggest.cs。裏で決めた間隔で計算したもの。読むだけで、何も動かさない）
+        g.MapGet("/auto-dispatch", (RouteEngine engine) => Results.Ok(engine.SuggestionView()));
 
         // にぎやかしの列車（サーバーだけで走る列車）。出す・消す・一覧
         // 一覧と、自動運転列車のアリ/ナシ（アリなら、ダイヤの列車を時刻に合わせて自動で出す。ユーザーの列車は出さない）
