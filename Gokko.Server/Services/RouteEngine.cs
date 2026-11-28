@@ -593,7 +593,7 @@ public sealed partial class RouteEngine
         public required long Id { get; init; }
         public required StationRun Station { get; init; }
         public required bool Departure { get; init; }
-        public DateTime RequestedUtc { get; init; } = DateTime.UtcNow;
+        public DateTime RequestedUtc { get; set; } = DateTime.UtcNow;
         public bool Seen { get; set; }
         /// <summary>ゲームで開通を確かめた時刻（現示時素に使う）。</summary>
         public DateTime? SeenUtc { get; set; }
@@ -1003,7 +1003,15 @@ public sealed partial class RouteEngine
             {
                 var from = p.TakesOver!;
                 if (snapshot.All(q => q.ConnectionId != from) && _runs.TryGetValue(from, out var r1) && r1.Player.TrainNumber == p.TrainNumber)
-                    MoveRun(from, p.ConnectionId, "継続乗務の在線を自動運転の列車が引き継いだ", now);
+                {
+                    var toUser = !PlayerRegistry.IsVirtual(p.ConnectionId);
+                    MoveRun(from, p.ConnectionId, toUser ? "前の列車（自動運転の列車・継続乗務の在線）をユーザーの列車が引き継いだ" : "継続乗務の在線を自動運転の列車が引き継いだ", now);
+                    // ユーザーのゲームが引き継いだ: 前の列車のゲームで開通を確かめた進路も、このゲームにはまだない。確かめ直す
+                    // （確かめたままにすると、このゲームにないので「列車が使い終わった」とみなして外し、出発信号機が開かなかった。赤山町で自動運転の列車から乗り継いだとき）
+                    if (toUser)
+                        foreach (var req in r1.Requests.Where(q => !q.Released && !q.Entered && q.CancelledUtc == null))
+                            (req.Seen, req.SeenUtc, req.RequestedUtc) = (false, null, now);
+                }
             }
 
             // 列車の入れ替わり
@@ -1065,9 +1073,12 @@ public sealed partial class RouteEngine
                     continue;
                 }
 
-                if (AppearBlocker(p) is { } blocker)
+                if (AppearBlocker(p) is var (blocker, onTrain) && blocker != null)
                 {
-                    _appear[p.ConnectionId] = (number, $"{blocker.Train} がいる・{blocker.Train} の進路がある軌道回路に現れました（{blocker.Train} が抜けたら始まります）");
+                    // 踏みつぶし（ほかの列車がいる回路）・鎖錠中（ほかの列車の進路がかかった回路）: 在線として受け付けない。運転士には理由を出す（無視はできない）
+                    _appear[p.ConnectionId] = (number, onTrain
+                        ? $"踏みつぶし: {blocker.Train} がいる軌道回路に現れました（{blocker.Train} が抜けたら始まります）"
+                        : $"鎖錠中: {blocker.Train} の進路がかかっている軌道回路に現れました（{blocker.Train} が抜けたら始まります）");
                     if (_appearLogged.Add((p.ConnectionId, number)))
                         RouteLogLine(now, $"出現待ち: {number}（{string.Join(" ", p.TrackCircuits)}）に {blocker.Train} の在線・進路（{string.Join(" ", blocker.Requests.Where(q => !q.Released && !q.Entered && q.CancelledUtc == null).Select(q => q.Def.Name))}）");
                     continue;
@@ -1239,22 +1250,22 @@ public sealed partial class RouteEngine
     /// 現れた列車（まだサーバーの列車になっていない）の踏んでいる軌道回路に、他の列車がいる、
     /// または他の列車がまだ入っていない（これから通る）開通中・要求中の進路がかかっていれば、その列車。
     /// </summary>
-    private TrainRun? AppearBlocker(PlayerInfo p)
+    private (TrainRun? Run, bool Occupied) AppearBlocker(PlayerInfo p)
     {
         var mine = p.TrackCircuits.ToHashSet();
-        if (mine.Count == 0) return null;
+        if (mine.Count == 0) return (null, false);
         foreach (var r in _runs.Values)
         {
             if (r.ConnId == p.ConnectionId) continue;
             // 切り離した車両（解874・そこから折り返した 回933）は、元の列車（874・975）と同じ番線に現れる
             if ((SplitOriginOf(RailData.NormalizeTrain(p.TrainNumber)) != null) != (SplitOriginOf(r.Train) != null)) continue;
-            if (r.Player.TrackCircuits.Any(mine.Contains)) return r;
+            if (r.Player.TrackCircuits.Any(mine.Contains)) return (r, true);
             // 進路に入ったあとも、列車がまだ通っていない回路（番線に入りきるまでの番線など）にいれば待つ。入った進路を見ないと、
             // 遅れて館浜に入ってくる列車が場内に入ったとたん、その番線に出した自動運転の列車が始まって出発進路を要求し、入ってくる列車が番線に入れない
-            if (r.Requests.Any(q => !q.Released && q.CancelledUtc == null && LiveCircuits(r, q).Any(mine.Contains))) return r;
+            if (r.Requests.Any(q => !q.Released && q.CancelledUtc == null && LiveCircuits(r, q).Any(mine.Contains))) return (r, false);
         }
 
-        return null;
+        return (null, false);
     }
 
     /// <summary>列車が要求している・開いている進路の、まだ使う軌道回路（自動運転の列車を出す番線を選ぶため。ゲームにまだ開いていない進路も含む）。</summary>

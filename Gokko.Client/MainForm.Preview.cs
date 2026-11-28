@@ -51,6 +51,18 @@ public sealed partial class MainForm
             shots.Add(bmp);
         }
 
+        // 在線の報告を受け付けていないとき（理由を赤字で出し、［無視して続ける］を出す）
+        form.ShowPage(form._routePage);
+        form._routeMessage.Text = "出現待ち: ワープの疑い（前の在線から離れた軌道回路に現れました）。運転画面を出てやり直すか、［無視して続ける］を押してください";
+        form._routeMessage.ForeColor = Mon.Red;
+        form._routeMessageRow.Height = 2 * form.Font.Height + 10;
+        form._ignoreAppearButton.Width = Math.Max(130, TextRenderer.MeasureText(form._ignoreAppearButton.Text, form._ignoreAppearButton.Font).Width + 20);
+        form._ignoreAppearButton.Visible = true;
+        Application.DoEvents();
+        var rejected = new Bitmap(form.Width, form.Height);
+        form.DrawToBitmap(rejected, new Rectangle(0, 0, form.Width, form.Height));
+        shots.Add(rejected);
+
         const int perRow = 3;
         var w = shots[0].Width;
         var h = shots[0].Height;

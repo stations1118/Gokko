@@ -246,6 +246,7 @@ public sealed class StateBroadcaster : BackgroundService
                     state.CanRequestDeparture = output.CanRequestDeparture;
                     state.DepartureLabel = output.DepartureLabel;
                     state.RouteMessage = output.Message;
+                    state.AppearIgnorable = !ai && PlayerRegistry.IsIgnorable(p.AppearReason);
                 }
                 else
                 {

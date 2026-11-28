@@ -164,6 +164,21 @@ public sealed partial class ServerLink
         }
     }
 
+    /// <summary>在線の報告を受け付けていない理由（ワープの疑い・交代前）を無視して続ける。</summary>
+    public async Task<string> IgnoreAppearCheckAsync()
+    {
+        var conn = _conn;
+        if (conn == null || !_joined) return "サーバーに接続していません";
+        try
+        {
+            return await conn.InvokeAsync<string>(Protocol.IgnoreAppearCheck);
+        }
+        catch (Exception)
+        {
+            return "送れませんでした";
+        }
+    }
+
     /// <summary>入換で動かすのを取り消す（取消ボタン）。</summary>
     public async Task<string> ShuntCancelAsync()
     {

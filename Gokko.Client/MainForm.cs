@@ -81,9 +81,15 @@ public sealed partial class MainForm : Form
 
     // 入換で動かしている途中（X線入換を押してから、つなぎ直すまで）だけ出す、取り消しのボタン
     private readonly Button _shuntCancelButton = new MonitorKey { Text = "取消", Visible = false };
+    /// <summary>在線の報告を受け付けていないとき（ワープの疑い・交代前）、運転士がそのまま続けるボタン。</summary>
+    private readonly Button _ignoreAppearButton = new MonitorKey { Text = "無視して続ける", Visible = false };
 
     // 進路タブの下のボタンの段（入換の2行の表示が入るよう、高さを変える）
     private readonly RowStyle _routeBottomRow = new(SizeType.Absolute, 44);
+
+    // 進路の画面のいちばん上の、お知らせの段（受け付けていない理由を赤字で出すときは2行にする）
+    private readonly RowStyle _routeMessageRow = new(SizeType.Absolute, 26);
+
 
     // 継続乗務: 押している間に運転画面を出ると、サーバーが最後の在線位置を5分間残す（同じ番線から次のシナリオを始めると、その列番で続ける）
     private readonly CheckBox _continueButton = new MonitorToggle { Text = "継続乗務" };
@@ -182,6 +188,18 @@ public sealed partial class MainForm : Form
             _shuntCancelButton.Enabled = false;
             ShowMessage(await _server.ShuntCancelAsync());
             _shuntCancelButton.Enabled = true;
+        };
+
+        _ignoreAppearButton.Font = new Font(Font.FontFamily, 9.5f, FontStyle.Bold);
+        _ignoreAppearButton.BackColor = Mon.Orange;
+        _ignoreAppearButton.ForeColor = Color.Black;
+        _ignoreAppearButton.Click += async (_, _) =>
+        {
+            if (MessageBox.Show(this, $"{_routeMessage.Text}\n\nこのまま在線に出しますか？\n同じ列車が2本になったり、在線が飛んだりして、進路が乱れることがあります。",
+                    "無視して続ける", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            _ignoreAppearButton.Enabled = false;
+            ShowMessage(await _server.IgnoreAppearCheckAsync());
+            _ignoreAppearButton.Enabled = true;
         };
 
         Controls.Add(BuildLayout());
@@ -507,7 +525,8 @@ public sealed partial class MainForm : Form
     private Control BuildRoutePage()
     {
         var routeLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1 };
-        routeLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, Font.Height + 8));
+        _routeMessageRow.Height = Font.Height + 8;
+        routeLayout.RowStyles.Add(_routeMessageRow);
         routeLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         routeLayout.RowStyles.Add(_routeBottomRow);
         _routeMessage.Dock = DockStyle.Fill;
@@ -554,6 +573,9 @@ public sealed partial class MainForm : Form
         _shuntCancelButton.Dock = DockStyle.Right;
         _shuntCancelButton.Width = 64;
         departCell.Controls.Add(_shuntCancelButton); // 後に足したものから右に寄せるので、取消がいちばん右
+        _ignoreAppearButton.Dock = DockStyle.Right;
+        _ignoreAppearButton.Width = 130;
+        departCell.Controls.Add(_ignoreAppearButton);
         bottom.Controls.Add(departCell, 0, 0);
         bottom.Controls.Add(_continueButton, 1, 0);
 
@@ -1322,10 +1344,13 @@ public sealed partial class MainForm : Form
         if (!shared)
         {
             _routeMessage.Text = "進路は、在線を共有するモードで接続したときに使えます";
+            _routeMessage.ForeColor = Mon.Caption;
+            _routeMessageRow.Height = Font.Height + 8;
             _planGrid.Rows.Clear();
             _planKey = "";
             _departButton.Enabled = false;
             ApplyShunt(null, false, false);
+            _ignoreAppearButton.Visible = false;
         }
         else
         {
@@ -1342,6 +1367,16 @@ public sealed partial class MainForm : Form
             _departButton.ForeColor = Mon.Text;
             // 入換で動かすのは運転士が扱う
             ApplyShunt(_role == CrewRole.Driver ? state?.ShuntButtonLabel : null, state?.ShuntButtonEnabled == true, state?.ShuntCancelVisible == true);
+            // 在線の報告を受け付けていない（ワープの疑い・交代前）: 理由は進路の欄に出し、運転士は無視して続けられる
+            var ignorable = _role == CrewRole.Driver && state?.AppearIgnorable == true;
+            if (ignorable && !_ignoreAppearButton.Visible)
+                _ignoreAppearButton.Width = Math.Max(130, TextRenderer.MeasureText(_ignoreAppearButton.Text, _ignoreAppearButton.Font).Width + 20);
+            _ignoreAppearButton.Visible = ignorable;
+            // 受け付けていない理由（赤字）は長いことがあるので、2行の高さにする
+            var rejected = state?.RouteMessage?.StartsWith("出現待ち", StringComparison.Ordinal) == true;
+            _routeMessage.ForeColor = rejected ? Mon.Red : Mon.Caption;
+            _routeMessageRow.Height = rejected ? 2 * Font.Height + 10 : Font.Height + 8;
+
         }
 
         // ダイヤ運転中は継続乗務を常に入（ボタンは押せない）。フリー運転に戻ったら、元の入・切に戻す
