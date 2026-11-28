@@ -322,27 +322,30 @@ public sealed partial class MainForm : Form
         BuildIncidentPopup(); // 特発は、どの画面の上にも重ねて出す
         BuildHelpPopup();
 
-        // 切替キー: 同じ幅のキーを、中身の欄と同じ左右の端まで並べる（中身の下の段のキーと幅がそろう）
-        var keyRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = _pages.Count, Margin = new Padding(10, 4, 10, 0) };
-        for (var i = 0; i < _pages.Count; i++)
-        {
-            keyRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / _pages.Count));
-            _pages[i].Key.Dock = DockStyle.Fill;
-            _pages[i].Key.Margin = new Padding(3, 0, 3, 0);
-            keyRow.Controls.Add(_pages[i].Key, i, 0);
-        }
-
+        // 切替キー: 右に寄せて並べる。運転士の画面の［継続乗務］は右の2つ（列車無線・設定）と、［出発要求］はその左と区切りをそろえる
+        var keyRow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Margin = new Padding(10, 4, 10, 0) };
+        for (var i = _pages.Count - 1; i >= 0; i--) keyRow.Controls.Add(_pages[i].Key); // 右から積むので、逆の順に足す
         screen.Controls.Add(keyRow, 0, 3);
+        _continueColumn.Width = _pages[^1].Key.Width + KeyGap + _pages[^2].Key.Width;
+        _departColumn.Width = _pages.Take(_pages.Count - 2).Sum(p => p.Key.Width + KeyGap); // 左のキーの分（右に1つ分の間を含む）
 
         ShowPage(_settingsPage); // 最初は接続の画面（接続したら、進路の画面などに切り替える）
         return screen;
     }
 
+    private const int KeyGap = 5; // 切替キーの間（運転士の画面の下の段も、同じ間をあける）
+
+    /// <summary>運転士の画面の下の段で、［継続乗務］の欄の幅（右の2つの切替キーと同じ幅にする）。</summary>
+    private readonly ColumnStyle _continueColumn = new(SizeType.Absolute, 160);
+
+    /// <summary>運転士の画面の下の段で、［出発要求］の欄の幅（継続乗務より左の切替キーと同じ幅にする）。</summary>
+    private readonly ColumnStyle _departColumn = new(SizeType.Absolute, 240);
+
     private int AddPage(string key, string title, Control page, string help)
     {
         var index = _pages.Count;
-        var button = new MonitorKey { Text = key, Height = KeyHeight, Margin = new Padding(5, 0, 0, 0) };
-        button.Width = Math.Max(70, TextRenderer.MeasureText(key, button.Font).Width + 22);
+        var button = new MonitorKey { Text = key, Height = KeyHeight, Margin = new Padding(KeyGap, 0, 0, 0) };
+        button.Width = Math.Max(78, TextRenderer.MeasureText(key, button.Font).Width + 22);
         button.Click += (_, _) => ShowPage(index);
         page.Dock = DockStyle.Fill;
         page.Visible = false;
@@ -710,13 +713,15 @@ public sealed partial class MainForm : Form
                 : "車掌乗務の許可を切りました（新しい申し込みは届きません。乗っている車掌はそのまま）");
         };
         // 車掌乗務の許可のキーは、接続設定の画面に置く
-        // 下の切替キーと幅をそろえる: 出発要求は左から（キーの数−2）つ分、継続乗務は右の2つ分
-        var keyCount = _mode == ShareMode.Shared ? 5 : 4;
-        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f * (keyCount - 2) / keyCount));
-        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f * 2 / keyCount));
+        // 下の切替キーと区切りをそろえる: 継続乗務は右の2つのキーと同じ幅（BuildLayout で決める）、出発要求は残り
+        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); // 左の空き（切替キーの左と同じ）
+        bottom.ColumnStyles.Add(_departColumn);
+        bottom.ColumnStyles.Add(_continueColumn);
+        bottom.ColumnCount = 3;
         // 出発要求の欄の右に、入換で動かすボタン（出すときだけ）
-        var departCell = new Panel { Dock = DockStyle.Fill, Margin = new Padding(3, 3, 3, 3) };
-        _continueButton.Margin = new Padding(3, 3, 3, 3);
+        var departCell = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 3, KeyGap, 3) };
+        _continueButton.Margin = new Padding(0, 3, 0, 3);
+
         _shuntButton.Dock = DockStyle.Right;
         _shuntButton.Width = 130;
         departCell.Controls.Add(_departButton);
@@ -727,8 +732,9 @@ public sealed partial class MainForm : Form
         _ignoreAppearButton.Dock = DockStyle.Right;
         _ignoreAppearButton.Width = 130;
         departCell.Controls.Add(_ignoreAppearButton);
-        bottom.Controls.Add(departCell, 0, 0);
-        bottom.Controls.Add(_continueButton, 1, 0);
+        bottom.Controls.Add(departCell, 1, 0);
+        bottom.Controls.Add(_continueButton, 2, 0);
+
 
         routeLayout.Controls.Add(bottom);
         _routeTab.Controls.Add(routeLayout);

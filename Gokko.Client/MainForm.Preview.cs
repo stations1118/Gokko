@@ -108,6 +108,17 @@ public sealed partial class MainForm
         form.DrawToBitmap(rejected, new Rectangle(0, 0, form.Width, form.Height));
         shots.Add(rejected);
 
+        // X線入換: 止まっていて押せるとき（出発要求の右に橙のキー）と、入換で動かしている途中（2行の表示と［取消］）
+        form._ignoreAppearButton.Visible = false;
+        form._routeMessage.ForeColor = Mon.Caption;
+        form._routeMessageRow.Height = form.Font.Height + 8;
+        form._routeMessage.Text = "番線は、手前の駅を通過するまで選べます";
+        form.ApplyShunt("X線入換", true, false);
+        Shot();
+        form._routeMessage.Text = "X線入換: シナリオを終了して、藤江2番線のシナリオを始めてください（在線はX線に残します）";
+        form.ApplyShunt("X線入換中\nシナリオを終了", false, true);
+        Shot();
+
         const int perRow = 3;
         var w = shots[0].Width;
         var h = shots[0].Height;
