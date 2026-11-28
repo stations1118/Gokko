@@ -82,6 +82,8 @@ public sealed partial class MainForm : Form
 
     // 入換で動かしている途中（X線入換を押してから、つなぎ直すまで）だけ出す、取り消しのボタン
     private readonly Button _shuntCancelButton = new() { Text = "取消", Visible = false };
+    /// <summary>在線の報告を受け付けていないとき（ワープの疑い・交代前）、運転士がそのまま続けるボタン。</summary>
+    private readonly Button _ignoreAppearButton = new() { Text = "無視して続ける", Visible = false };
 
     // 進路タブの下のボタンの段（入換の2行の表示が入るよう、高さを変える）
     private readonly RowStyle _routeBottomRow = new(SizeType.Absolute, 44);
@@ -182,6 +184,18 @@ public sealed partial class MainForm : Form
             _shuntCancelButton.Enabled = false;
             ShowMessage(await _server.ShuntCancelAsync());
             _shuntCancelButton.Enabled = true;
+        };
+
+        _ignoreAppearButton.Font = new Font(Font.FontFamily, 9.5f, FontStyle.Bold);
+        _ignoreAppearButton.BackColor = Color.DarkOrange;
+        _ignoreAppearButton.ForeColor = Color.White;
+        _ignoreAppearButton.Click += async (_, _) =>
+        {
+            if (MessageBox.Show(this, $"{_routeMessage.Text}\n\nこのまま在線に出しますか？\n同じ列車が2本になったり、在線が飛んだりして、進路が乱れることがあります。",
+                    "無視して続ける", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            _ignoreAppearButton.Enabled = false;
+            ShowMessage(await _server.IgnoreAppearCheckAsync());
+            _ignoreAppearButton.Enabled = true;
         };
 
         Controls.Add(BuildLayout());
@@ -368,6 +382,9 @@ public sealed partial class MainForm : Form
         _shuntCancelButton.Dock = DockStyle.Right;
         _shuntCancelButton.Width = 64;
         departCell.Controls.Add(_shuntCancelButton); // 後に足したものから右に寄せるので、取消がいちばん右
+        _ignoreAppearButton.Dock = DockStyle.Right;
+        _ignoreAppearButton.Width = 130;
+        departCell.Controls.Add(_ignoreAppearButton);
         bottom.Controls.Add(departCell, 0, 0);
         if (showAllow) bottom.Controls.Add(_allowConductorButton, 1, 0);
         bottom.Controls.Add(_continueButton, showAllow ? 2 : 1, 0);
@@ -1115,6 +1132,7 @@ public sealed partial class MainForm : Form
             _planKey = "";
             _departButton.Enabled = false;
             ApplyShunt(null, false, false);
+            _ignoreAppearButton.Visible = false;
         }
         else
         {
@@ -1131,6 +1149,12 @@ public sealed partial class MainForm : Form
             _departButton.ForeColor = _departButton.Enabled ? Color.White : SystemColors.GrayText;
             // 入換で動かすのは運転士が扱う
             ApplyShunt(_role == CrewRole.Driver ? state?.ShuntButtonLabel : null, state?.ShuntButtonEnabled == true, state?.ShuntCancelVisible == true);
+            // 在線の報告を受け付けていない（ワープの疑い・交代前）: 理由は進路の欄に出し、運転士は無視して続けられる
+            var ignorable = _role == CrewRole.Driver && state?.AppearIgnorable == true;
+            if (ignorable && !_ignoreAppearButton.Visible)
+                _ignoreAppearButton.Width = Math.Max(130, TextRenderer.MeasureText(_ignoreAppearButton.Text, _ignoreAppearButton.Font).Width + 20);
+            _ignoreAppearButton.Visible = ignorable;
+            _routeMessage.ForeColor = state?.RouteMessage?.StartsWith("出現待ち", StringComparison.Ordinal) == true ? Color.Firebrick : SystemColors.ControlText;
         }
 
         // ダイヤ運転中は継続乗務を常に入（ボタンは押せない）。フリー運転に戻ったら、元の入・切に戻す
