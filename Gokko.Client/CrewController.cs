@@ -1223,8 +1223,10 @@ public sealed class CrewController
         return adj > 0 ? (adj, 0) : (0, -adj);
     }
 
-    /// <summary>寄せ方（"time" タイミング優先・"distance" 距離優先・"off" 切）。</summary>
-    private string CatchUpMode => !_config.CrewCatchUp ? "off" : _config.CrewCatchUpMode == "distance" ? "distance" : "time";
+    /// <summary>寄せ方（"time" タイミング優先・"distance" 距離優先・"off" 切）。
+    /// 添乗（乗客モード）は距離優先に固定する（選べない。車掌のときに操作盤で選んだ寄せ方は使わない）。</summary>
+    private string CatchUpMode => _role == CrewRole.Rider ? "distance"
+        : !_config.CrewCatchUp ? "off" : _config.CrewCatchUpMode == "distance" ? "distance" : "time";
 
     private static string CatchUpModeText(string mode) => mode switch { "distance" => "距離優先", "off" => "切", _ => "タイミング優先" };
 

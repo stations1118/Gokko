@@ -308,9 +308,13 @@
     if (!data) return "";
     let lastHour = null;
     const rows = [];
-    data.stops.forEach((s, i) => {
+    // 通過する駅のうち、連動のない駅（進路を扱わない駅）は省く。停車する駅（臨時停車も）は、連動がなくても残す
+    const shown = data.stops.map((s, i) => ({ s, i })).filter(({ s }) => s.stop !== "通" || s.control);
+    // 次の駅を省いたときは、その先でいちばん近い、出している駅に印を付ける
+    const nowIndex = data.next >= 0 ? (shown.find(({ i }) => i >= data.next) || { i: -1 }).i : -1;
+    shown.forEach(({ s, i }) => {
       const stopping = s.stop !== "通";
-      const isNow = i === data.next;
+      const isNow = i === nowIndex;
       const cls = (s.passed ? "done " : "") + (isNow ? "now " : "");
       const name = stopping ? esc(s.name) : `（${esc(s.name)}）`;
       const stCls = `st ${stopping ? "stop" : "pass"} ${s.control ? "" : "off"}`;
