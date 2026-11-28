@@ -87,7 +87,13 @@ internal sealed class MonitorKey : Button
 
     protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
     protected override void OnMouseLeave(EventArgs e) { _hover = false; _down = false; Invalidate(); base.OnMouseLeave(e); }
-    protected override void OnMouseDown(MouseEventArgs e) { _down = e.Button == MouseButtons.Left; Invalidate(); base.OnMouseDown(e); }
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        _down = e.Button == MouseButtons.Left;
+        if (_down && Enabled) KeyBeep.Play(); // 押した瞬間に「ピッ」
+        Invalidate();
+        base.OnMouseDown(e);
+    }
     protected override void OnMouseUp(MouseEventArgs e) { _down = false; Invalidate(); base.OnMouseUp(e); }
     protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
     protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
@@ -118,6 +124,12 @@ internal sealed class MonitorToggle : CheckBox
     }
 
     protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Left && Enabled) KeyBeep.Play(); // 押した瞬間に「ピッ」
+        base.OnMouseDown(e);
+    }
 
     protected override void OnPaint(PaintEventArgs e)
     {
