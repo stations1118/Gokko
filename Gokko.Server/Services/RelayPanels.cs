@@ -498,9 +498,16 @@ public sealed class RelayStation
     {
         if (Data.Interlock.Length == 0) return;
         var list = new List<RouteCommand>();
-        foreach (var r in Data.Routes)
+        // 総括制御（第一場内の着点で、第一場内と場内をいっしょに取る）は、場内を先にゲームへ送り、場内ができるまで第一場内は送らない。
+        // ゲームは第一場内の現示を、送られた時点の場内の現示で決め、あとで場内が開いても直さない
+        // （大道寺の館浜方から2番線: 1RA を先に送ると、2R がまだ停止なので第一場内が警戒のまま。正しくは注意（2R が警戒））
+        var seconds = Data.Routes.SelectMany(r => r.Through.Values).ToHashSet();
+        foreach (var r in Data.Routes.OrderBy(r => seconds.Contains(r.Name) ? 0 : 1))
         {
             if (!Ready(r)) { _gameIds.Remove(r.Name); continue; }
+            if (r.Through.Values.Any(sn => _through.TryGetValue(sn, out var lv) && lv == r.Lever
+                    || _set.TryGetValue(sn, out var s2) && s2.Hold && !Ready(_routes[sn])))
+            { _gameIds.Remove(r.Name); continue; }
             if (!_gameIds.TryGetValue(r.Name, out var id)) _gameIds[r.Name] = id = Interlocked.Increment(ref _gameIdSeq);
             // 進路表示器（場内・入換・誘導の進路）の値も、自動の進路と同じく進路のデータから付ける。付けないと、ゲームの進路表示器が点かない
             // （出発は列選。クライアントがゲームの種別から作る）
