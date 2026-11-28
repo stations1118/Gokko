@@ -408,18 +408,20 @@ public sealed partial class MainForm : Form
             layout.SetColumnSpan(control, 2);
         }
 
-        FlowLayoutPanel KeyRow(params Control[] buttons)
+        // キーの段: どのキーも同じ大きさにして、段ごとに中揃え（3つの段は列もそろう）
+        void AddKeyRow(Control[] keys, int width)
         {
-            var row = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = false, Margin = Padding.Empty };
-            foreach (var b in buttons)
+            var row = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = false, AutoSize = true, Margin = Padding.Empty, Anchor = AnchorStyles.Top };
+            foreach (var b in keys)
             {
-                b.Height = KeyHeight;
-                b.Width = Math.Max(96, TextRenderer.MeasureText(b.Text, b.Font).Width + 26);
-                b.Margin = new Padding(0, 3, 6, 3);
+                b.Size = new Size(width, KeyHeight);
+                b.Margin = new Padding(4, 4, 4, 4);
                 row.Controls.Add(b);
             }
 
-            return row;
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, KeyHeight + 8));
+            layout.Controls.Add(row);
+            layout.SetColumnSpan(row, 2);
         }
 
         StyleField(_passwordBox);
@@ -446,13 +448,27 @@ public sealed partial class MainForm : Form
             connectKeys.Add(driverPanel);
         }
 
-        AddWide(KeyRow(connectKeys.ToArray()), KeyHeight + 8);
+        // 段: 接続と通信状況 ／ 運転士の扱い（運転士のキー・車掌スイッチ・車掌乗務を許可） ／ ほかの窓 ／ モードを選ぶ画面に戻る
         // 運転士（在線共有）: 「車掌乗務を許可」を入れているときだけ、車掌の乗務の申し込みが届く（車掌・特発のみのモードでは出さない）
-        if (_crewPanel != null && _role == CrewRole.Driver) AddWide(KeyRow(_allowConductorButton), KeyHeight + 8);
-        // 画面を開くキー（乗務タブレットはクライアントの中の窓、ブラウザメニューはふつうのブラウザ）
-        AddWide(KeyRow(_tabletButton, _menuButton, _clockButton), KeyHeight + 8);
-        // 通信状況と、モードを選ぶ画面に戻るキー（クライアントを起動し直さずに、運転士・車掌・司令などを選び直す）
-        AddWide(KeyRow(_linkButton, _backButton), KeyHeight + 8);
+        // 乗務タブレットはクライアントの中の窓、ブラウザメニューはふつうのブラウザ。［モード選択へ］はクライアントを起動し直さずに選び直す
+        var rows = new List<Control[]> { new Control[] { _connectButton, _gameButton, _linkButton } };
+        if (connectKeys.Count > 2)
+        {
+            _allowConductorButton.Font = Font;
+            rows.Add([connectKeys[2], connectKeys[3], _allowConductorButton]);
+        }
+
+        rows.Add([_tabletButton, _menuButton, _clockButton]);
+        rows.Add([_backButton]);
+        var keyWidth = Math.Max(128, rows.SelectMany(r => r).Max(b => TextRenderer.MeasureText(b.Text, b.Font).Width + 28));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 6)); // 合言葉とキーの間
+        layout.Controls.Add(new Panel { Margin = Padding.Empty, Height = 6 });
+        layout.SetColumnSpan(layout.Controls[^1], 2);
+        foreach (var r in rows) AddKeyRow(r, keyWidth);
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 8));
+        layout.Controls.Add(new Panel { Margin = Padding.Empty, Height = 8 });
+        layout.SetColumnSpan(layout.Controls[^1], 2);
+
 
         foreach (var l in new[] { _modeLabel, _serverLabel, _gameLabel })
         {
