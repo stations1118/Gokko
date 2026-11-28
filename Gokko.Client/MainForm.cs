@@ -317,14 +317,23 @@ public sealed partial class MainForm : Form
         _settingsPage = AddPage("設定", "接続設定", BuildSettingsPage(),
             "接続: 合言葉を入れて、サーバーにつなぎます。\n\n" +
             "ゲーム接続・切断: TRAIN CREW とのつなぎを、手で切ったりつなぎ直したりします。\n\n" +
-            "乗務タブレットはクライアントの中の窓、ブラウザメニューはふつうのブラウザで開きます。\n\n" +
+            "左下の［タブレット］は乗務タブレットをクライアントの中の窓で、ブラウザメニューはふつうのブラウザで開きます。\n\n" +
             "モード選択へ: クライアントを起動し直さずに、運転士・車掌・司令などを選び直します。");
         BuildIncidentPopup(); // 特発は、どの画面の上にも重ねて出す
         BuildHelpPopup();
 
         // 切替キー: 右に寄せて並べる。運転士の画面の［継続乗務］は右の2つ（列車無線・設定）と、［出発要求］はその左と区切りをそろえる
-        var keyRow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Margin = new Padding(10, 4, 10, 0) };
-        for (var i = _pages.Count - 1; i >= 0; i--) keyRow.Controls.Add(_pages[i].Key); // 右から積むので、逆の順に足す
+        // 左下には［タブレット］（乗務タブレットの窓を開く）
+        var keyRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = new Padding(10, 4, 10, 0) };
+        keyRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        keyRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        _tabletButton.Text = "タブレット";
+        _tabletButton.Size = new Size(Math.Max(78, TextRenderer.MeasureText(_tabletButton.Text, _tabletButton.Font).Width + 22), KeyHeight);
+        _tabletButton.Margin = Padding.Empty;
+        keyRow.Controls.Add(_tabletButton, 0, 0);
+        var pageKeys = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Margin = Padding.Empty };
+        for (var i = _pages.Count - 1; i >= 0; i--) pageKeys.Controls.Add(_pages[i].Key); // 右から積むので、逆の順に足す
+        keyRow.Controls.Add(pageKeys, 1, 0);
         screen.Controls.Add(keyRow, 0, 3);
         _continueColumn.Width = _pages[^1].Key.Width + KeyGap + _pages[^2].Key.Width;
         // 出発要求は左端から（継続乗務だけ右の2つのキーにそろえる）
@@ -585,7 +594,8 @@ public sealed partial class MainForm : Form
         var all = new List<Control> { _connectButton, _gameButton, _linkButton };
         all.AddRange(connectKeys.Skip(2));
 
-        all.AddRange([_tabletButton, _menuButton, _clockButton, _backButton]);
+        all.AddRange([_menuButton, _clockButton, _backButton]); // タブレットは左下のキー
+
         var rows = all.Chunk(3).ToList();
         const int keyWidth = 170;
 
