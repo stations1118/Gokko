@@ -327,7 +327,7 @@ public sealed partial class MainForm : Form
         for (var i = _pages.Count - 1; i >= 0; i--) keyRow.Controls.Add(_pages[i].Key); // 右から積むので、逆の順に足す
         screen.Controls.Add(keyRow, 0, 3);
         _continueColumn.Width = _pages[^1].Key.Width + KeyGap + _pages[^2].Key.Width;
-        _departColumn.Width = _pages.Take(_pages.Count - 2).Sum(p => p.Key.Width + KeyGap); // 左のキーの分（右に1つ分の間を含む）
+        // 出発要求は左端から（継続乗務だけ右の2つのキーにそろえる）
 
         ShowPage(_settingsPage); // 最初は接続の画面（接続したら、進路の画面などに切り替える）
         return screen;
@@ -337,9 +337,6 @@ public sealed partial class MainForm : Form
 
     /// <summary>運転士の画面の下の段で、［継続乗務］の欄の幅（右の2つの切替キーと同じ幅にする）。</summary>
     private readonly ColumnStyle _continueColumn = new(SizeType.Absolute, 160);
-
-    /// <summary>運転士の画面の下の段で、［出発要求］の欄の幅（継続乗務より左の切替キーと同じ幅にする）。</summary>
-    private readonly ColumnStyle _departColumn = new(SizeType.Absolute, 240);
 
     private int AddPage(string key, string title, Control page, string help)
     {
@@ -714,10 +711,8 @@ public sealed partial class MainForm : Form
         };
         // 車掌乗務の許可のキーは、接続設定の画面に置く
         // 下の切替キーと区切りをそろえる: 継続乗務は右の2つのキーと同じ幅（BuildLayout で決める）、出発要求は残り
-        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); // 左の空き（切替キーの左と同じ）
-        bottom.ColumnStyles.Add(_departColumn);
+        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); // 出発要求（と、その右に並ぶ確認・入換）は左端から
         bottom.ColumnStyles.Add(_continueColumn);
-        bottom.ColumnCount = 3;
         // 出発要求の欄の右に、入換で動かすボタン（出すときだけ）
         var departCell = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 3, KeyGap, 3) };
         _continueButton.Margin = new Padding(0, 3, 0, 3);
@@ -732,8 +727,12 @@ public sealed partial class MainForm : Form
         _ignoreAppearButton.Dock = DockStyle.Right;
         _ignoreAppearButton.Width = 130;
         departCell.Controls.Add(_ignoreAppearButton);
-        bottom.Controls.Add(departCell, 1, 0);
-        bottom.Controls.Add(_continueButton, 2, 0);
+        bottom.Controls.Add(departCell, 0, 0);
+        bottom.Controls.Add(_continueButton, 1, 0);
+        // 出発要求の右に並ぶキー（確認・X線入換・取消）は、左にすき間をあけて描く
+        ((MonitorKey)_ignoreAppearButton).LeadingGap = KeyGap;
+        ((MonitorKey)_shuntCancelButton).LeadingGap = KeyGap;
+        ((MonitorKey)_shuntButton).LeadingGap = KeyGap;
 
 
         routeLayout.Controls.Add(bottom);
@@ -1420,6 +1419,8 @@ public sealed partial class MainForm : Form
         if (busy) _shuntCancelButton.Width = Math.Max(48, TextRenderer.MeasureText(_shuntCancelButton.Text, _shuntCancelButton.Font).Width + 12);
         _shuntButton.Text = label;
         _shuntButton.Dock = busy ? DockStyle.Fill : DockStyle.Right;
+        ((MonitorKey)_shuntButton).LeadingGap = busy ? 0 : KeyGap; // 欄いっぱいのときは、左端を出発要求とそろえる
+
         if (!busy)
         {
             // 文字が入りきる幅にする（高 DPI で文字が大きいと 130 に入らないことがある）。出発要求のぶん（60）は残す

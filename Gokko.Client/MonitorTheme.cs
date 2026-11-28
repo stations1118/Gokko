@@ -69,6 +69,15 @@ internal sealed class MonitorKey : Button
         Cursor = Cursors.Hand;
     }
 
+    /// <summary>左にあけて描くすき間（隣のキーにくっつけて並べるときに使う）。</summary>
+    public int LeadingGap
+    {
+        get => _gap;
+        set { if (_gap == value) return; _gap = value; Invalidate(); }
+    }
+
+    private int _gap;
+
     /// <summary>押してもフォーカスを取らない（テンキーなど。入力欄にカーソルを置いたまま押せる）。</summary>
     public bool TakesFocus
     {
@@ -88,7 +97,10 @@ internal sealed class MonitorKey : Button
         var back = _down ? Mon.KeyLit : _hover && BackColor == Mon.Key ? Mon.KeyHover : BackColor;
         var fore = _down ? Mon.KeyLitText : ForeColor;
         e.Graphics.Clear(Parent?.BackColor ?? Mon.Screen);
-        Mon.PaintKey(e.Graphics, ClientRectangle, Text, Font, back, fore, Enabled, Focused && ShowFocusCues);
+        var r = ClientRectangle;
+        r.X += _gap;
+        r.Width -= _gap;
+        Mon.PaintKey(e.Graphics, r, Text, Font, back, fore, Enabled, Focused && ShowFocusCues);
     }
 }
 
