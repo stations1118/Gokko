@@ -888,9 +888,21 @@
       if (!layout) {
         layout = expand(await (await fetch("tid-layout.json", { cache: "no-store" })).json()); buildGraphs(); buildCuts();
         try { paths = (await (await fetch("tid-paths.json", { cache: "no-store" })).json()).paths || []; } catch (e) { paths = []; }
-        try { links = new Map(); for (const l of (await (await fetch("point-links.json", { cache: "no-store" })).json()).links || []) (links.get(l.c) || links.set(l.c, []).get(l.c)).push(l); } catch (e) { links = new Map(); }
-        try { routePoints = await (await fetch("/api/tid/route-points", { cache: "no-store" })).json(); } catch (e) { routePoints = {}; }
         buildNear();
+      }
+      // 転てつ器の向きの表と進路の向き。読めなかったら（サーバーの再起動中など）、次の読み込みで読み直す。
+      // 読めないままだと、進路の線が前の推し量りの描き方に戻る（大道寺の 1RA を 2番へ引いた）
+      if (links.size === 0) {
+        try {
+          const res = await fetch("point-links.json", { cache: "no-store" });
+          if (res.ok) { const m = new Map(); for (const l of (await res.json()).links || []) (m.get(l.c) || m.set(l.c, []).get(l.c)).push(l); links = m; pointCache.clear(); }
+        } catch (e) {}
+      }
+      if (Object.keys(routePoints).length === 0) {
+        try {
+          const res = await fetch("/api/tid/route-points", { cache: "no-store" });
+          if (res.ok) { routePoints = await res.json(); pointCache.clear(); }
+        } catch (e) {}
       }
       if (NAMES && signals.length === 0) { try { signals = await (await fetch("/api/tid/signals", { cache: "no-store" })).json(); } catch (e) {} }
       const res = await fetch("/api/tid/state", { cache: "no-store" });
