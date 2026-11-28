@@ -238,9 +238,7 @@ public sealed partial class MainForm
         _onboardMembers.Height = 2 * Font.Height + 4;
         buttons.Height = KeyHeight + 14;
         _onboardSend.Height = Font.Height + 6;
-        _onboardMonitorBox.Height = 2 * Font.Height + 6; // 長い文は2行に折り返す
-        _onboardMonitorBox.CheckAlign = ContentAlignment.TopLeft;
-        _onboardMonitorBox.TextAlign = ContentAlignment.TopLeft;
+        _onboardMonitorBox.Text = "モニター"; // 自分が話した声を自分でも聞く（音量の確認用）
 
 
         right.Controls.Add(_passengerBox);
@@ -255,7 +253,18 @@ public sealed partial class MainForm
         };
         right.Controls.Add(_onboardMonitorBox);
         right.Controls.Add(volumes);
+        // 運転士（在線共有）: 車掌乗務を許可（入れているときだけ、車掌の乗務の申し込みが届く）
+        if (_crewPanel != null && _role == CrewRole.Driver)
+        {
+            _allowConductorButton.Dock = DockStyle.Top;
+            _allowConductorButton.Height = KeyHeight + 4;
+            _allowConductorButton.Font = Font;
+            left.Controls.Add(_allowConductorButton);
+            left.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 8 });
+        }
+
         left.Controls.Add(_onboardMic);
+
         left.Controls.Add(_onboardSend);
         left.Controls.Add(popup);
         left.Controls.Add(buttons);
