@@ -241,6 +241,29 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             })
         ]),
 
+        // 赤山町を通過する特急（1209A）でも、ユーザーは赤山町3番線からしか始められない。列番を確定していれば、三郷を出る前に
+        // 赤山町3番線の臨時停車にし、自動運転の列車がそこで止まってユーザーに引き継ぐ
+        new("赤山町で通過の特急を始める", "13:10", 22, "赤山町を通過する 1209A の列番を確定しておき、赤山町3番線で運転画面に入る。自動運転の 1209A は赤山町3番線に臨時停車して引き継ぐ",
+        [
+            new(0.5, "1209A の列番を確定する（運転画面にはまだ入らない）", async d =>
+            {
+                await d.JoinPlayerAsync("1209A", [], inGame: false);
+                d.Log("1209A を確定した（運転画面の外）");
+            }),
+            new(14, "ユーザーが赤山町3番線で運転画面に入る", async d =>
+            {
+                d.EnterPlayer(["TH58_9LCT"]);
+                d.Log($"1209A（ユーザーの代わり）が赤山町3番線で運転画面に入った。出現待ち: {await d.AppearReasonAsync("1209A") ?? "なし"}");
+            }),
+            new(20, "1209A を引き継いだ（自動運転の 1209A が赤山町3番線に止まった）", async d =>
+            {
+                if (await d.AppearReasonAsync("1209A") is { } reason) throw new InvalidOperationException($"1209A がまだ出現待ちです: {reason}");
+                if ((await d.AiTrainsAsync()).Contains("1209A")) throw new InvalidOperationException($"自動運転の 1209A が残っています: {await d.AiStatusAsync("1209A")}");
+                d.Log("1209A を引き継いだ。ユーザーの代わりは運転画面を出る");
+                d.LeavePlayer();
+            })
+        ]),
+
         new("自動運転の切り入れ", "12:00", 30, "自動運転列車をナシにして全部消し、1分後にアリに戻す",
         [
             new(5, "自動運転列車をナシにする", async d => { await d.PostAsync("ai-trains/mode", new { on = false }); d.Log("ナシにした"); }),
