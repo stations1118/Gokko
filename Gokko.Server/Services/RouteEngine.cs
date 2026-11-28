@@ -363,7 +363,7 @@ public sealed partial class RouteEngine
         if (run.Stations.TakeWhile(s => s != st).LastOrDefault() is { } prev && _data.IsSingleTrack(prev.St.Id, st.St.Id))
         {
             var (lo, hi) = (Math.Min(prev.Zone, st.Zone), Math.Max(prev.Zone, st.Zone));
-            if (prev.Depart == GroupState.Requested || prev.Done || run.Player.Zones.Any(z => z > lo && z < hi)) return null;
+            if (prev.Depart == GroupState.Requested || prev.Done || InSection(run, lo, hi)) return null;
         }
         var path = Circuits(st.ArrivePath).ToHashSet();
         foreach (var other in _runs.Values.Where(o => o != run && o.Dia != null && o.HasPosition))
@@ -574,7 +574,22 @@ public sealed partial class RouteEngine
         || run.GameTrain.Length > 0 && RinjiPendingAt?.Invoke(run.GameTrain, st.St.Id) == true;
 
     private string? ApproachHold(TrainRun run, StationRun st) =>
-        ApproachOf(run, st) is { } a && !PassedApproach(run, st, a) ? $"取り始め待ち（{string.Join("・", a.Triggers)} を過ぎたら）" : null;
+        ApproachOf(run, st) is { } a && !PassedApproach(run, st, a) && !PassedPrevDepart(run, st)
+            ? $"取り始め待ち（{string.Join("・", a.Triggers)} を過ぎたら）" : null;
+
+    /// <summary>
+    /// 抜けたらすぐ次を取る（RouteRules.json の approachTrigger.afterPrevious）: 列車が手前の駅（進路を扱う駅）の出発信号機を過ぎた
+    /// （出発の進路に入った・手前の駅を出た）か。過ぎていれば、取り始める信号機の前でも、この駅の場内（通過なら出発も）を取り始めてよい
+    /// （2026-11-29 ユーザーの決まり「1場内抜けたらバシバシ取る」）。
+    /// 安全の決まり（在線・進路の重なり・前を走る列車・単線区間の走行順・待避・手前の駅の出発が先）は、それぞれの判断で今までどおり見る。
+    /// </summary>
+    private bool PassedPrevDepart(TrainRun run, StationRun st)
+    {
+        if (!_data.ApproachAfterPrevious || st.IsStart) return false;
+        if (run.Stations.TakeWhile(s => s != st).LastOrDefault() is not { } prev || IsCutOff(run, prev)) return false;
+        if (prev.Done || (run.Front - prev.Zone) * run.Dir.Step() > 0) return true;
+        return run.Requests.Any(r => r.Station == prev && r.Entered && r.CancelledUtc == null && r.Def.IsDepartureSignal);
+    }
 
     // =========================================================================================
     // 列車・駅ごとの状態
@@ -1190,7 +1205,7 @@ public sealed partial class RouteEngine
             Dir? fixedDir = panel.TryGetValue((a, b), out var pd) || panel.TryGetValue((b, a), out pd) ? pd : null;
             // 区間の中にいる列車を先に見る。出発を要求している列車（向かいの駅で待っている列車など）より先に決めないと、
             // 列車を見る順番しだいで、区間を走っている列車と逆向きに倒れ、その列車が閉塞信号機の停止で動けなくなる
-            var inSection = _runs.Values.FirstOrDefault(r => r.HasPosition && r.Player.Zones.Any(z => z > lo && z < hi));
+            var inSection = _runs.Values.FirstOrDefault(r => r.HasPosition && InSection(r, lo, hi));
             if (inSection != null) use = inSection.Dir;
             else if (fixedDir == null)
                 foreach (var run in _runs.Values.Where(r => r.HasPosition))
@@ -2036,8 +2051,9 @@ public sealed partial class RouteEngine
             {
                 var triggerZone = st.Zone - 2 * TriggerAhead(run, st) * step;
                 // 取り始める信号機（ApproachTrigger）を先に過ぎたら、そこで番線を確定する（駅が近く、2つ手前の駅より手前になる所）
+                // 抜けたらすぐ次を取る駅では、手前の駅の出発信号機を過ぎたところでも確定する（PassedPrevDepart）
                 if ((run.Front - triggerZone) * step >= 0 || ApproachOf(run, st) is { } ap && PassedApproach(run, st, ap)
-                    || PassedFirstHomeAnyTrack(run, st))
+                    || PassedFirstHomeAnyTrack(run, st) || PassedPrevDepart(run, st))
                 {
                     st.Triggered = true;
                     st.TriggeredUtc = now;
@@ -2523,7 +2539,7 @@ public sealed partial class RouteEngine
                         return $"{train}: {routeName} は開通させません（方向てこが{lv.Dir.Label()}向きに鎖錠中: {secName}）";
                     var (za, zb) = (_data.Line.ZoneOfStation(ds.Section.Item1), _data.Line.ZoneOfStation(ds.Section.Item2));
                     // 同じ向きの列車がいても続行できる（逆向きの列車がいるときだけ断る）
-                    if (_runs.Values.FirstOrDefault(o => o != run && o.Dir != ds.Dir && o.Player.Zones.Any(z => z > Math.Min(za, zb) && z < Math.Max(za, zb))) is { } inSec)
+                    if (_runs.Values.FirstOrDefault(o => o != run && o.Dir != ds.Dir && InSection(o, Math.Min(za, zb), Math.Max(za, zb))) is { } inSec)
                         return $"{train}: {routeName} は開通させません（単線区間 {secName} に {inSec.Train} がいます）";
                     _levers[ds.Section] = (ds.Dir, true); // すぐに倒す（次の周期を待たずに、対向の出発を止める）
                 }
@@ -3143,7 +3159,9 @@ public sealed partial class RouteEngine
             else if (central) wait = "集中扱い（開通指示待ち）";
             else if (timeWait != null) wait = timeWait;
             else if (st.IsStart && !st.DepartureRequested) wait = "出発要求待ち";
-            else if (DepartBeforeArrive(st) && !st.IsStart && ApproachHold(run, st) is { } aw) wait = aw;
+            // 出発も場内と一緒に開ける駅（浜園）でも、手前の駅の出発がまだなら（待避線で待っているなど）出発を取らない。
+            // 津崎で待避する上りが浜園の出発 3R を先に取り、浜園1番に入る追い越しの列車の出発をふさいでいた（2026-11-29）
+            else if (DepartBeforeArrive(st) && !st.IsStart && (PrevDepartHold(run, st) ?? ApproachHold(run, st)) is { } aw) wait = aw;
             else if (needArrive && arriveWait != null && !DepartBeforeArrive(st)) wait = $"場内待ち（{arriveWait}）";
             else if (st.CouplePartner != null || st.CoupleWaiting != null) wait = "連結待ち";
             else if (needArrive && LeadsToSingleTrack(run, st)) wait = "単線区間のため、場内の開通後に判断";
@@ -3726,7 +3744,7 @@ public sealed partial class RouteEngine
         var approaching = run.Front == st.Zone - step;             // 手前の駅間
         // 進路を取り始める位置（ApproachTrigger）が入っていれば、そこを過ぎたら判断する
         // （通過列車の場内・出発をまとめて開けられるように。水越の上りが、藤江を通過する前に出発まで開くように）
-        var approachPassed = ApproachOf(run, st) is { } ap && PassedApproach(run, st, ap);
+        var approachPassed = ApproachOf(run, st) is { } ap && PassedApproach(run, st, ap) || PassedPrevDepart(run, st);
         if (!st.IsStart && !here && !approaching && !approachPassed) return "交換の判断待ち（駅に近づくまで）";
 
         var nextZone = _data.Line.ZoneOfStation(next);
@@ -3735,7 +3753,7 @@ public sealed partial class RouteEngine
         // ---- 必ず待つ: 区間に対向列車がいる、相手の駅で対向列車の出発進路が出ている ----
         foreach (var other in _runs.Values.Where(o => o != run && o.HasPosition && o.Dir != run.Dir))
         {
-            if (other.Player.Zones.Any(z => z > lo && z < hi)) return $"単線区間に対向列車（{other.Train}）";
+            if (InSection(other, lo, hi)) return $"単線区間に対向列車（{other.Train}）";
             // 相手がもう区間を通り終えて（こちらの駅に入りきって）いれば、相手の出発進路の記録が残っていても待たない
             if (other.Requests.Any(r => !r.Released && r.CancelledUtc == null && r.Departure && r.Station.St.Id == next)
                 && !SectionCleared(other, st.St.Id, next))
@@ -3964,13 +3982,65 @@ public sealed partial class RouteEngine
     /// <summary>同じ向きの列車が、駅 st を出て、その先の駅間に入ったか（先頭が駅より先にある）。</summary>
     private static bool EnteredSection(TrainRun p, StationRun st) => p.HasPosition && (p.Front - st.Zone) * p.Dir.Step() > 0;
 
+    /// <summary>
+    /// 列車が単線区間（ゾーン lo〜hi の間の駅間）にいるか。大道寺の Y線・E線へ出入りする入換（側線の回路を通る入換の進路）で、
+    /// 駅間に入れてある分岐の回路（44T・47T など）を踏んでいるだけなら、区間にはいない（駅構内の入換）。
+    /// Y線・E線への入換が、藤江〜大道寺の走行順・対向列車・方向てこに入っていた（2026-11-29）
+    /// </summary>
+    private bool InSection(TrainRun p, int lo, int hi)
+    {
+        var zones = p.Player.Zones.Where(z => z > lo && z < hi).ToList();
+        if (zones.Count == 0) return false;
+        var tc = p.Player.TrackCircuits;
+        if (tc.Count == 0) return true;
+        var siding = SidingShuntCircuits(p);
+        if (siding.Count == 0) return true;
+        // その駅間の回路のうち、Y線・E線の入換の進路の回路でないものを踏んでいれば、区間にいる
+        return tc.Any(c => _data.Line.ZoneOfCircuit(c) is { } z && zones.Contains(z) && !siding.Contains(c));
+    }
+
+    /// <summary>列車が今使っている（サーバーが要求した・ゲームで開いている）入換の進路のうち、側線（Y線・E線）へ出入りするものの回路。</summary>
+    private HashSet<string> SidingShuntCircuits(TrainRun p)
+    {
+        var set = new HashSet<string>();
+        var defs = p.Requests.Where(r => !r.Released && r.CancelledUtc == null).Select(r => r.Def)
+            .Concat(p.Player.GameRoutes.Select(k => _data.Routes.GetValueOrDefault(k)).OfType<RouteDef>());
+        foreach (var d in defs)
+            if (SidingShuntRoutes().Contains(d)) set.UnionWith(d.Circuits);
+        return set;
+    }
+
+    private HashSet<RouteDef>? _sidingShuntRoutes;
+
+    /// <summary>
+    /// 側線（LineData.json の sidings。大道寺の Y線・E線）へ出入りする入換の進路。TrackRoutes.json の始発の入換（shunt）・終着の入換（shuntOut）のうち、
+    /// 元が側線の回路か、進路が側線の回路を通るもの（2つ目の進路を含む。番線→E線→Y線、Y線→E線→番線、5番線→Y線→番線）。
+    /// </summary>
+    private HashSet<RouteDef> SidingShuntRoutes()
+    {
+        if (_sidingShuntRoutes != null) return _sidingShuntRoutes;
+        var set = new HashSet<RouteDef>();
+        bool Touches(IEnumerable<RouteDef> rs) => rs.Any(r => r.Circuits.Any(_data.Line.IsSiding));
+        foreach (var st in _data.Stations.Values)
+        foreach (var routes in st.Routes.Values)
+        {
+            foreach (var s in routes.Shunts)
+                if (s.FromCircuit is { } fc && _data.Line.IsSiding(fc) || Touches(s.Routes.Concat(s.ThenRoutes)))
+                    set.UnionWith(s.Routes.Concat(s.ThenRoutes).Where(r => r.Kind.Contains("入換")));
+            foreach (var o in routes.ShuntOuts)
+                if (Touches(o.Routes.Concat(o.ThenRoutes)))
+                    set.UnionWith(o.Routes.Concat(o.ThenRoutes).Where(r => r.Kind.Contains("入換")));
+        }
+        return _sidingShuntRoutes = set;
+    }
+
     /// <summary>その列車が、駅 a〜b の単線区間を通り終えたか（もう通らない列車も含む）。</summary>
     private bool SectionCleared(TrainRun p, string a, string b)
     {
         var za = _data.Line.ZoneOfStation(a);
         var zb = _data.Line.ZoneOfStation(b);
         var (lo, hi) = (Math.Min(za, zb), Math.Max(za, zb));
-        if (p.Player.Zones.Any(z => z > lo && z < hi)) return false; // 区間内
+        if (InSection(p, lo, hi)) return false; // 区間内
         var exit = p.Dir == Dir.Down ? hi : lo;
         // 区間の出口の駅まで来ていれば通り終えた。区間をこれから通る（入口の駅より手前）なら、まだ
         if ((p.Front - exit) * p.Dir.Step() >= 0) return true;
@@ -4662,7 +4732,7 @@ public sealed partial class RouteEngine
             {
                 if (!plans.TryGetValue(r, out var pl) || !pl.ArrAt.TryGetValue(z, out var rArr) || rArr <= dep) continue;
                 // 区間に入るのが、この列車が先の駅に着くより前か（もう区間にいる・先の駅を出る見込みが早い）
-                var inSection = r.Player.Zones.Any(x => x > lo && x < hi);
+                var inSection = InSection(r, lo, hi);
                 var enters = inSection || (pl.DepAt.TryGetValue(zb, out var rDep) && rDep < arrive);
                 if (enters && (until == null || rArr > until)) until = rArr;
             }
