@@ -1,0 +1,73 @@
+using Gokko.Common;
+
+namespace Gokko.Client;
+
+/// <summary>
+/// 開発用: メイン画面の見本の画像（どの画面も並べた1枚の PNG）。環境変数 GOKKO_MAIN_PREVIEW に PNG のパスを入れて起動すると作って終わる。
+/// サーバーにはつながない。表の中身・列番は見本の値。
+/// </summary>
+public sealed partial class MainForm
+{
+    internal static void SavePreview(string path)
+    {
+        var config = new ClientConfig { TrainNumber = "1215A" };
+        using var form = new MainForm(config, ShareMode.Shared, new CrewSession("00000000", ""), CrewRole.Driver) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) };
+        form._previewMode = true;
+        form.Show();
+        Application.DoEvents();
+
+        // 見本の値（サーバーにつながっていないので、表と上の段は手で入れる）
+        SetText(form._clockTitle, "時刻　12:51:44");
+        SetText(form._infoLabel, "現在地　駒野〜赤山町");
+        form._serverLamp.LampColor = Mon.Ok;
+        form._gameLamp.LampColor = Mon.Ok;
+        form._linkLamp.LampColor = Mon.Wait;
+        form._routeTab.Enabled = true;
+        form._routeMessage.Text = "番線は、手前の駅を通過するまで選べます";
+        form.UpdatePlan(
+        [
+            new StationPlanView { StationId = "a", Name = "赤山町", StopType = "停車", Track = 2, TrackOptions = [1, 2], TrackSource = "ダイヤ", Status = "開通" },
+            new StationPlanView { StationId = "b", Name = "江ノ原", StopType = "通過", Track = 1, TrackOptions = [1, 2], TrackSource = "選択", Status = "先行列車待ち" },
+            new StationPlanView { StationId = "c", Name = "大道寺", StopType = "停車", Track = 3, TrackOptions = [3], TrackSource = "ダイヤ", Locked = true, Status = "未構成" },
+            new StationPlanView { StationId = "d", Name = "館浜", StopType = "終着", Track = 4, TrackOptions = [4], TrackSource = "ダイヤ", Status = "未構成" }
+        ]);
+        form._departButton.Enabled = true;
+        form._departButton.BackColor = Mon.Green;
+        form._incidentAlarm = true;
+        form._incidentLabel.ForeColor = Mon.Red;
+        form._incidentLabel.Text = "◆ 赤山町1号踏切\n　踏切支障（12:48:10）";
+        form._restoreButton.Enabled = true;
+        form._restoreButton.BackColor = Mon.Red;
+        form.ShowMessage("ダイヤどおりの番線で進路を構成します");
+
+        var shots = new List<Bitmap>();
+        for (var i = 0; i < form._pages.Count; i++)
+        {
+            form.ShowPage(i);
+            if (i == form._trainPage) form._trainBox.Text = "回1215A";
+            Application.DoEvents();
+            var bmp = new Bitmap(form.Width, form.Height);
+            form.DrawToBitmap(bmp, new Rectangle(0, 0, form.Width, form.Height));
+            shots.Add(bmp);
+        }
+
+        const int perRow = 3;
+        var w = shots[0].Width;
+        var h = shots[0].Height;
+        var rows = (shots.Count + perRow - 1) / perRow;
+        using var all = new Bitmap(perRow * (w + 8) + 8, rows * (h + 8) + 8);
+        using (var g = Graphics.FromImage(all))
+        {
+            g.Clear(Color.FromArgb(200, 200, 200));
+            for (var i = 0; i < shots.Count; i++) g.DrawImage(shots[i], 8 + i % perRow * (w + 8), 8 + i / perRow * (h + 8));
+        }
+
+        all.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+        foreach (var b in shots) b.Dispose();
+        form._closing = true;
+        Environment.Exit(0); // 無線・ゲームの見張りなどは止めずに、そのまま終わる
+    }
+
+    /// <summary>見本を作っている間は、0.5秒ごとの表示の書き換えで見本の値を消さない。</summary>
+    private bool _previewMode;
+}

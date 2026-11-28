@@ -19,7 +19,7 @@ public sealed partial class MainForm
     private OnboardAudio? _onboardAudio;
     private readonly System.Windows.Forms.Timer _onboardTimer = new() { Interval = 100 };
     private readonly Label _onboardStatus = new() { Dock = DockStyle.Top, Height = 46, Font = new Font("Yu Gothic UI", 10.5f, FontStyle.Bold) };
-    private readonly Label _onboardMembers = new() { Dock = DockStyle.Top, Height = 40, ForeColor = Color.FromArgb(90, 96, 108) };
+    private readonly Label _onboardMembers = new() { Dock = DockStyle.Top, Height = 40, ForeColor = Mon.Dim };
     private readonly CheckBox _insideButton = OnboardToggle("車内放送");
     private readonly CheckBox _outsideButton = OnboardToggle("車外放送");
     private readonly CheckBox _intercomButton = OnboardToggle("連絡");
@@ -31,13 +31,12 @@ public sealed partial class MainForm
         Text = OnboardTexts.MonitorCheck, Dock = DockStyle.Top, Height = 30
     };
 
-    private readonly Label _onboardModel = new() { Dock = DockStyle.Top, Height = 24, ForeColor = Color.FromArgb(90, 96, 108) };
+    private readonly Label _onboardModel = new() { Dock = DockStyle.Top, Height = 24, ForeColor = Mon.Dim };
     private bool _onboardBusy;
 
-    private static CheckBox OnboardToggle(string text) => new()
+    private static CheckBox OnboardToggle(string text) => new MonitorToggle
     {
-        Text = text, Appearance = Appearance.Button, AutoCheck = false, Dock = DockStyle.Fill, FlatStyle = FlatStyle.Flat,
-        TextAlign = ContentAlignment.MiddleCenter, Font = new Font("Yu Gothic UI", 11f, FontStyle.Bold), Margin = new Padding(3)
+        Text = text, AutoCheck = false, Dock = DockStyle.Fill, Font = new Font("Yu Gothic UI", 11f, FontStyle.Bold), Margin = new Padding(3)
     };
 
     private void StartOnboard()
@@ -146,9 +145,9 @@ public sealed partial class MainForm
         _onboardPopup = null;
     }
 
-    private TabPage BuildOnboardTab()
+    private Panel BuildOnboardTab()
     {
-        var page = new TabPage { Text = "車内放送", Padding = new Padding(12), BackColor = Color.White };
+        var page = new Panel { Padding = new Padding(2, 2, 2, 8) };
         var talk = _role is CrewRole.Driver or CrewRole.Conductor;
 
         var buttons = new TableLayoutPanel { Dock = DockStyle.Top, Height = 58, ColumnCount = 3, Visible = talk };
@@ -161,14 +160,14 @@ public sealed partial class MainForm
         _intercomButton.Click += async (_, _) => await ToggleIntercomAsync();
 
         // 放送装置のポップ（最前面の小さな窓。ゲームの画面の上で放送・インターホンを扱う）
-        var popup = new TableLayoutPanel { Dock = DockStyle.Top, Height = 38, ColumnCount = 2, Visible = talk };
+        var popup = new TableLayoutPanel { Dock = DockStyle.Top, Height = Font.Height + 22, ColumnCount = 2, Visible = talk };
         popup.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 70));
         popup.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30));
-        var open = new Button { Text = "放送装置を開く（最前面の小さな窓）", Dock = DockStyle.Fill, Margin = new Padding(3) };
+        var open = new MonitorKey { Text = "放送装置を開く（最前面の小さな窓）", Dock = DockStyle.Fill, Margin = new Padding(3) };
         open.Click += (_, _) => OpenOnboardPopup();
-        var keys = new Button { Text = "キー設定", Dock = DockStyle.Fill, Margin = new Padding(3) };
+        var keys = new MonitorKey { Text = "キー設定", Dock = DockStyle.Fill, Margin = new Padding(3) };
         keys.Click += (_, _) => EditOnboardKeys();
-        var sound = new Button { Text = "音の設定", Dock = DockStyle.Fill, Margin = new Padding(3) }; // マイクの感度・ブースト（列車無線と共通）
+        var sound = new MonitorKey { Text = "音の設定", Dock = DockStyle.Fill, Margin = new Padding(3) }; // マイクの感度・ブースト（列車無線と共通）
         sound.Click += (_, _) => _voiceConsole?.OpenSoundSettings();
         popup.ColumnCount = 3;
         popup.ColumnStyles.Clear();
@@ -215,7 +214,7 @@ public sealed partial class MainForm
                 _config.Save();
             };
             volumes.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            volumes.Controls.Add(new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left }, 0, row);
+            volumes.Controls.Add(new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left, ForeColor = Mon.Caption }, 0, row);
             volumes.Controls.Add(bar, 1, row);
             volumes.Controls.Add(value, 2, row);
         }
@@ -227,7 +226,7 @@ public sealed partial class MainForm
         // 説明もいちばん下に積む。窓が狭くて入りきらないときは、タブ全体をスクロールする（操作・音量・説明のどれも切れない）
         var helpText = new Label
         {
-            Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(0, 10, 0, 0), ForeColor = Color.FromArgb(90, 96, 108),
+            Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(0, 10, 0, 0), ForeColor = Mon.Dim,
             Text = talk ? OnboardTexts.CrewHelp : OnboardTexts.RiderHelp // 文言は OnboardTexts.cs
         };
         page.AutoScroll = true;
@@ -352,7 +351,7 @@ public sealed partial class MainForm
             : send != OnboardChannel.None ? ($"マイク待機中（{ChannelName(send)}", Color.FromArgb(90, 96, 108))
             : (canTalk ? "マイクOFF" : st?.HearsIntercom == true ? "聞くだけ（放送・インターホン）" : st != null ? "聞くだけ（放送）" : "", Color.Gray);
         if (_onboardSend.Text != text) _onboardSend.Text = text;
-        _onboardSend.ForeColor = color;
+        _onboardSend.ForeColor = color == Color.FromArgb(90, 96, 108) ? Mon.Dim : Mon.OnBlack(color);
         _onboardMic.Value = (int)Math.Round(Math.Clamp(audio?.MicLevel ?? 0, 0, 1) * 100);
 
         // ポップ: 列車に乗ったら一度だけ自動で出す（前に閉じていたら出さない）。出ていれば同じ表示に合わせる
@@ -377,22 +376,27 @@ public sealed partial class MainForm
         }
 
         if (_onboardPopup is { Visible: true } popup2)
-            popup2.ShowState(_onboardStatus.Text.Replace("　● ", "　"), _onboardStatus.ForeColor, st, text, color, audio?.MicLevel ?? 0);
+            popup2.ShowState(_onboardStatus.Text.Replace("　● ", "　"), _onboardStatusColor, st, text, color, audio?.MicLevel ?? 0);
     }
+
+    private Color _onboardStatusColor = Color.Gray; // 状態の色（放送装置のポップへはこの色のまま渡す。ポップが自分の地に合わせて変える）
 
     private void SetOnboardStatus(string text, Color color)
     {
         if (_onboardStatus.Text != text) _onboardStatus.Text = text;
-        _onboardStatus.ForeColor = color;
+        _onboardStatusColor = color;
+        // 黒い地のメイン画面で読める色にする（ポップと同じ考え方）
+        _onboardStatus.ForeColor = color == InsideColor ? Color.FromArgb(147, 197, 253)
+            : color == OutsideColor ? Color.FromArgb(252, 211, 77)
+            : color == Color.Gray ? Mon.Ng : Mon.Text;
     }
 
     private static void SetToggle(CheckBox b, bool on, bool enabled, Color color)
     {
         b.Checked = on;
         b.Enabled = enabled || on;
-        b.BackColor = on ? color : Color.FromArgb(243, 244, 246);
-        b.ForeColor = on ? PressedText : enabled ? Color.FromArgb(32, 36, 44) : Color.Gray;
-        b.FlatAppearance.BorderColor = on ? color : Color.FromArgb(209, 213, 219);
-        b.FlatAppearance.CheckedBackColor = b.BackColor; // 入のときもこの色（既定の淡い色にしない）
+        b.BackColor = on ? color : Mon.Key;
+        b.ForeColor = on ? PressedText : Mon.Text; // 押せないときは、キーが暗く描く
+
     }
 }
