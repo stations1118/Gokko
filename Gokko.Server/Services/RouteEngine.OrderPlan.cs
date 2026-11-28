@@ -133,7 +133,7 @@ public sealed partial class RouteEngine
                     if (PlanTimes(r, s, z, nowSec) is not { } pt) continue;
                     var (a, d) = pt;
                     if (d < a) d = a;
-                    var track = s.Track ?? r.Dia?.Stops.FirstOrDefault(x => x.StationId == station.Id)?.Track;
+                    var track = WhatIfTrack(r, station.Id) ?? s.Track ?? r.Dia?.Stops.FirstOrDefault(x => x.StationId == station.Id)?.Track;
                     here.Add((r, s, a, d, track, s.Terminal || IsTurnbackTrack(r, s)));
                 }
                 if (here.Count == 0) continue;
@@ -166,7 +166,7 @@ public sealed partial class RouteEngine
                     sequence.Add((c, 1));
                 }
                 while (pendingShunt.Count > 0) sequence.Add((pendingShunt.Dequeue(), 2));
-                var manual = _central.Order(station.Id, dir);
+                var manual = CentralOrder(station.Id, dir);
                 var floor = new Dictionary<TrainRun, double>(); // 手で決めた出発順序で、先の列車を待つ発
                 var times = new Dictionary<TrainRun, OrderTimes>();
                 List<string> order = new();
