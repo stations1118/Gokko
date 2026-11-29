@@ -60,6 +60,10 @@
   section.conn-alert { border: 2px solid var(--danger); }
   tr.conn-alert td { background: color-mix(in srgb, var(--danger) 14%, transparent); }
   tr.conn-cut td { opacity: .55; }
+  section.suggest-on { border: 2px solid var(--accent); }
+  #suggest ol { margin: 4px 0 8px; padding-left: 1.6em; }
+  #suggest details { margin-top: 8px; }
+  #suggest .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 </style>
 <script src="menulink.js"></script>
 <script src="crewsession.js"></script>
@@ -94,6 +98,10 @@
   <section class="wide" id="connSection" style="--h:220px">
     <h2>接続待ち</h2>
     <div id="connections"></div>
+  </section>
+  <section class="wide" id="suggestSection" style="--h:300px">
+    <h2>運転整理の案 <span id="suggestNote" class="muted"></span></h2>
+    <div id="suggest" class="muted">読み込み中…</div>
   </section>
   <section id="rinjiSection" style="--h:360px">
     <div id="rinji"></div>
@@ -316,6 +324,61 @@
     await act("POST", "/route/connection", { key: b.dataset.conn, cut });
   });
   $("connAlert").onclick = () => $("connSection").scrollIntoView({ behavior: "smooth" });
+
+  // ---- 運転整理の案（サーバーが2分ごとに裏で計算した案。/api/dia/auto-dispatch）。出すだけで、押すまで何も変えない ----
+  // 「この案を入れる」は、司令員が手でする操作（走行順・出発順序・番線）と同じ API を順に呼ぶ
+  let suggestion = null, appliedAt = null;
+  const minutes = (s) => `${(Math.round(s / 6) / 10).toFixed(1)}分`;
+  const sign = (s) => (s > 0 ? "+" : s < 0 ? "−" : "±") + minutes(Math.abs(s));
+  function renderSuggestion(s) {
+    suggestion = s;
+    const ok = !!(s && s.suggested);
+    $("suggestSection").classList.toggle("suggest-on", ok && appliedAt !== s.computedAt);
+    const ageMin = s && s.computedAt ? (Date.now() - Date.parse(s.computedAt)) / 60000 : null;
+    $("suggestNote").textContent = !s ? "" : s.gameTime ? `${s.gameTime} 時点の計算${ageMin != null && ageMin >= 5 ? `（${Math.floor(ageMin)}分前）` : ""}` : "";
+    if (!s || !s.computedAt) { setHtml($("suggest"), `<div class="muted">${esc((s && s.status) || "まだ計算していません")}（2分ごとに計算します）</div>`); return; }
+    const applied = appliedAt === s.computedAt;
+    const changes = s.changes || [];
+    const trains = s.trains || [];
+    const head = ok
+      ? `<div class="row"><b>遅れが約${minutes(s.gainSeconds)}縮む見込み</b><span class="muted">（重みつきの遅れの合計 ${minutes(s.scoreBefore)} → ${minutes(s.scoreAfter)}）</span>
+           ${applied ? `<span class="ok">入れました（次の計算で更新します）</span>` : `<button id="suggestApply" class="primary">この案を入れる</button>`}</div>`
+      : `<div class="row"><span>${esc(s.status)}</span><span class="muted">（重みつきの遅れの合計 ${minutes(s.scoreBefore)}）</span></div>`;
+    const list = changes.length === 0 ? "" : `${ok ? "" : `<div class="muted">試した整理（案にはしない）</div>`}<ol>${changes.map((c) => `<li>${esc(c.label)} <span class="muted">（約${minutes(c.gainSeconds)}縮む）</span></li>`).join("")}</ol>`;
+    const table = trains.length === 0 ? "" : `<table><tr class="muted"><td>列車</td><td class="num">いまの見込み</td><td class="num">案のあと</td><td class="num">差</td><td></td></tr>${trains.map((t) => `
+        <tr><td><b>${esc(t.train)}</b>${t.user ? ` <span class="muted">（ユーザー）</span>` : ""}</td>
+          <td class="num">${minutes(t.before)}</td><td class="num">${minutes(t.after)}</td>
+          <td class="num ${t.after > t.before ? "ng" : "ok"}">${sign(t.after - t.before)}</td>
+          <td>${t.worse ? `<b class="ng">遅れが増える</b>` : ""}</td></tr>`).join("")}</table>
+        <div class="muted" style="font-size:12px">遅れは停車駅ごとの着の遅れの合計（折返の後運用の分を含む）。重みなし</div>`;
+    const cands = (s.candidates || []).length === 0 ? "" : `<details><summary class="muted">試した候補（縮む順に上位 ${s.candidates.length}件・候補 ${s.stats ? s.stats.candidates : "?"}件）</summary>
+        <table>${s.candidates.map((c) => `<tr><td>${esc(c.label)}</td><td class="num ${c.gainSeconds > 0 ? "ok" : c.gainSeconds < 0 ? "ng" : "muted"}">${sign(-c.gainSeconds)}</td></tr>`).join("")}</table></details>`;
+    setHtml($("suggest"), head + list + table + cands);
+  }
+  async function loadSuggestion() {
+    try { renderSuggestion(await api("GET", "/auto-dispatch")); } catch (e) { /* 読めないときは前のまま（接続の表示はほかの欄に任せる） */ }
+  }
+  $("suggest").addEventListener("click", async (ev) => {
+    if (!ev.target.closest("#suggestApply") || !suggestion || !suggestion.suggested) return;
+    const s = suggestion;
+    const ageMin = (Date.now() - Date.parse(s.computedAt)) / 60000;
+    // 確かめる窓は改行を出さないので、整理は「／」で区切る
+    const detail = s.changes.map((c, i) => `${"①②③④⑤"[i] || i + 1} ${c.label}`).join(" ／ ")
+      + (ageMin >= 3 ? `（${Math.floor(ageMin)}分前の計算です。列車の位置が変わっているかもしれません）` : "");
+    if (!(await GokkoDia.ask("この運転整理を入れますか？", detail))) return;
+    try {
+      for (const c of s.changes) {
+        if (c.kind === "走行順") await api("POST", "/route/section-order", { a: c.station, b: c.station2, trains: c.order });
+        else if (c.kind === "出発順序") await api("POST", "/route/order", { station: c.station, direction: c.direction, trains: c.order });
+        else await api("POST", "/route/track", { train: c.train, station: c.station, track: c.track });
+      }
+      appliedAt = s.computedAt;
+      $("error").textContent = "";
+    } catch (e) { $("error").textContent = "運転整理の案を入れる途中で失敗しました: " + e.message; }
+    renderSuggestion(s);
+    await refresh();
+  });
+  loadSuggestion(); setInterval(loadSuggestion, 5000);
 
   function renderDiagram(d) {
     renderConnections(d.connections);
