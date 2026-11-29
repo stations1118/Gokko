@@ -10136,7 +10136,7 @@
       ]
     },
     {
-      "number": "995C", "type": "準急", "label": "準急", "dest": "大道寺", "unyo": 94,
+      "number": "895C", "type": "準急", "label": "準急", "dest": "大道寺", "unyo": 94,
       "next": { "number": "回1095", "st": "TH65", "name": "大道寺" },
       "stops": [
         { "st": "TH46", "name": "新大路", "stop": "停", "arr": null, "dep": "09:49:00", "track": 4 },

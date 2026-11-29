@@ -498,7 +498,7 @@
     const go = (t) => `<button data-train="${esc(t)}">${esc(t)}</button>`;
     document.getElementById("app").innerHTML = `<div class="pick">
       <div class="pane"><h5>出勤者（司令員・信号扱い）</h5><div id="role-attendees"><span class="t-muted">読み込み中…</span></div></div>
-      <div class="pane"><h5>列番を入れて開く</h5><div class="row"><input id="no" placeholder="例: 995C" style="flex:1;padding:6px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--fg)"><button id="open">開く</button></div></div>
+      <div class="pane"><h5>列番を入れて開く</h5><div class="row"><input id="no" placeholder="例: 895C" style="flex:1;padding:6px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--fg)"><button id="open">開く</button></div></div>
       <div class="pane"><h5>走っている列車</h5><div class="row">${trains.length ? trains.map(go).join("") : "<span class='t-muted'>いません</span>"}</div></div>
       <div class="pane"><h5>行路（運転士・車掌）</h5><div id="duty-pane"><span class="t-muted">読み込み中…</span></div></div>
       <div class="pane"><a href="tablet-arrivals.html" style="color:var(--muted)">駅の接近案内（駅へ向かってくる列車と到着番線）</a><br><a href="shukkinbo.html" style="color:var(--muted)">出勤簿（行路の運転士・車掌、信号扱い、司令員）</a></div>
