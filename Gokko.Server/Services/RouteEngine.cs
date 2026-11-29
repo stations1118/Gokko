@@ -627,8 +627,11 @@ public sealed partial class RouteEngine
     }
 
     /// <summary>列車の先頭が、取り始める信号機を過ぎたか（その信号機から場内信号機までの回路にいる、または駅に着いている）。</summary>
+    /// 先に開けた第1場内に入った列車（場内の進路の回路にいる）も、過ぎたとみなす（大道寺の上り: 1RA で 41T に入った列車が、
+    /// 取り始めの回路を出たので第2場内を「取り始め待ち」で待ち続けた）。
     private static bool PassedApproach(TrainRun run, StationRun st, ApproachTrigger.Result a) =>
-        (run.Front - st.Zone) * run.Dir.Step() >= 0 || run.Player.TrackCircuits.Any(a.Near.Contains);
+        (run.Front - st.Zone) * run.Dir.Step() >= 0 || run.Player.TrackCircuits.Any(a.Near.Contains)
+        || st.ArrivePath.SelectMany(r => r.Circuits).Any(run.Player.TrackCircuits.Contains);
 
     /// <summary>
     /// 進路を取り始める位置（ApproachTrigger）をまだ過ぎていなければ、場内を要求しない（通過列車は出発も、場内を待つので一緒に待つ）。
