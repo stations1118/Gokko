@@ -744,7 +744,9 @@
       // 行き先の番線の回路（dest）も入れる。回路の並びが同じで行き先だけ違う進路（新野崎の 10LC・10LD）を、行き先の枝へ引くため
       const known = [...(s.tid.trains.find((t) => t.train === r.train)?.circuits || []), ...(r.approach || []), ...(r.dest ? [r.dest] : []),
         ...s.tid.routes.filter((x) => x.train === r.train && x !== r).flatMap((x) => x.circuits)];
-      return { r, map: pointLivePath(r.station, r, [...(r.approach || []), ...(r.dest ? [r.dest] : [])]) || liveRoutePath(r, known) };
+      const ext = [...(r.approach || []), ...(r.dest ? [r.dest] : [])];
+      // whole: 進路全部の通り道。列車が通り過ぎて進路から外れた回路（鎖錠が解けた回路）の在線も、この枝で塗る
+      return { r, map: pointLivePath(r.station, r, ext) || liveRoutePath(r, known), whole: pointRoutePath(r.station, r, ext) };
     });
     // 信号制御盤で取った進路（駅扱い）も同じ色で出す。列車の名前はないので、接近区間と、進路の回路全部（all。行き先の番線も）で枝を選ぶ。
     // 列車が入ると circuits は鎖錠中の区分（6LT・24T など）だけになり、行き先が分からないと長いほうの渡り線を選んでしまう
@@ -768,8 +770,10 @@
       const byPath = pathLines(occ, t.recent || []);
       const lines = [];
       for (const c of occ) {
-        const fromRoute = mine.find((x) => x.map.has(c));
-        lines.push(...(fromRoute ? fromRoute.map.get(c) : byPath?.get(c) || occMap.get(c) || layout.circuits[c]));
+        // 進路が鎖錠している回路は進路の枝で。鎖錠が解けた回路（列車が通り過ぎた所）も、その進路全部の通り道の枝で
+        // （大道寺の 3番から出る入換 23RE は、47T を 45T から 48T へ抜ける。解けたあとに直進側（49T へ）で塗っていた）
+        const live = mine.find((x) => x.map.has(c)), passed = !live && mine.find((x) => x.whole && x.whole.has(c));
+        lines.push(...(live ? live.map.get(c) : passed ? passed.whole.get(c) : byPath?.get(c) || occMap.get(c) || layout.circuits[c]));
       }
       trainLines.set(t.train, lines);
       p.push(poly("occ", lines));
@@ -884,9 +888,21 @@
       if (!layout) {
         layout = expand(await (await fetch("tid-layout.json", { cache: "no-store" })).json()); buildGraphs(); buildCuts();
         try { paths = (await (await fetch("tid-paths.json", { cache: "no-store" })).json()).paths || []; } catch (e) { paths = []; }
-        try { links = new Map(); for (const l of (await (await fetch("point-links.json", { cache: "no-store" })).json()).links || []) (links.get(l.c) || links.set(l.c, []).get(l.c)).push(l); } catch (e) { links = new Map(); }
-        try { routePoints = await (await fetch("/api/tid/route-points", { cache: "no-store" })).json(); } catch (e) { routePoints = {}; }
         buildNear();
+      }
+      // 転てつ器の向きの表と進路の向き。読めなかったら（サーバーの再起動中など）、次の読み込みで読み直す。
+      // 読めないままだと、進路の線が前の推し量りの描き方に戻る（大道寺の 1RA を 2番へ引いた）
+      if (links.size === 0) {
+        try {
+          const res = await fetch("point-links.json", { cache: "no-store" });
+          if (res.ok) { const m = new Map(); for (const l of (await res.json()).links || []) (m.get(l.c) || m.set(l.c, []).get(l.c)).push(l); links = m; pointCache.clear(); }
+        } catch (e) {}
+      }
+      if (Object.keys(routePoints).length === 0) {
+        try {
+          const res = await fetch("/api/tid/route-points", { cache: "no-store" });
+          if (res.ok) { routePoints = await res.json(); pointCache.clear(); }
+        } catch (e) {}
       }
       if (NAMES && signals.length === 0) { try { signals = await (await fetch("/api/tid/signals", { cache: "no-store" })).json(); } catch (e) {} }
       const res = await fetch("/api/tid/state", { cache: "no-store" });
