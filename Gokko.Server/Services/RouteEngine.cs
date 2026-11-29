@@ -384,6 +384,8 @@ public sealed partial class RouteEngine
     {
         if (CentralOrder(stationId, dir) is { } manual) return manual;
         if (!DiaMode) return null;
+        // 確定させる地点を過ぎた列車の前後は固めた順（RouteEngine.OrderPlan.cs の UpdateOrderLocks）
+        if (_lockedDepart.TryGetValue((stationId, dir), out var locked)) return locked.Count > 0 ? locked : null;
         if (_orderPlan is { } op) return op.Depart.TryGetValue((stationId, dir), out var planned) && planned.Count > 0 ? planned : null;
         var list = _runs.Values.Where(r => r.Dir == dir && r.Dia != null && r.Stations.Any(s => s.St.Id == stationId && !s.Done))
             .Select(r => (r.Train, T: DiaSec(r, stationId, depart: true))).Where(x => x.T != null).OrderBy(x => x.T).Select(x => x.Train).ToList();
@@ -1136,6 +1138,7 @@ public sealed partial class RouteEngine
 
             SyncOrders();
             RefreshOrderPlan(now);
+            UpdateOrderLocks();
 
             // 進路の要求（手前の駅を通過した順）
             var pending = _runs.Values
@@ -4078,6 +4081,10 @@ public sealed partial class RouteEngine
             // 前の列車が出発信号機を過ぎた（出発の進路に入った）なら、最後尾がまだ構内にいても待たない。
             // 番線・進路のふさがりは在線・進路の重なり・前方在線で見る（続行の2本目が、前の列車が駅を抜けきるまで場内を取れなかった。2026-11-29）
             if (DepartedFrom(other, os)) continue;
+            // 引上線・留置線（大道寺の Y線など）にいて、まだ番線へ入換していない始発列車は、本線の前を走っている列車ではない。待たない
+            // （待つと、その列車が入る番線を空けるはずの列車を、後ろの列車がふさいで、3本で待ち合う。試験 12:00 の大道寺: 1251 が Y線の 1299C を待ち、
+            // 1299C は 4番線の 1103A が出るのを待ち、1103A は出発順序で 1251 を待った）。出る順番は出発順序（OrderHold）で決める
+            if (os.IsStart && os.ShuntFrom != null && os.Shunt != GroupState.Requested) continue;
             if (WaitingForRequest(other, os)) continue; // 出発要求をしないまま止まっている列車（始発・待避線）は追い越してよい
             // ダイヤ運転中: ダイヤでこちらが先に出る（通る）始発列車は待たない（江ノ原検車区から出る列車より先に、本線の列車を通す）
             if (os.IsStart && DiaMode && DiaSec(other, st.St.Id, depart: true) is { } od && DiaSec(run, st.St.Id, depart: true) is { } rd && rd < od) continue;

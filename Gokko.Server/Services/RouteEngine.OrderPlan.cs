@@ -275,6 +275,75 @@ public sealed partial class RouteEngine
         return plan;
     }
 
+    // ---- 出発順序を確定させる地点 ----
+    // 駅に近づいた列車（確定させる地点の回路に入った・駅に着いた・場内を取った・番線で発車を待つ始発列車）だけ、その駅の出発順序での前後を固める。
+    // ・新しく確定した列車は、運転順序の計画の順で、確定した列車の並びに差し込む。一度固めた列車どうしの前後は、計画が変わっても入れ替えない
+    //   （ダイヤのない列車の見込み・同じ駅間の前後が分からないなどで、計画の順が行ったり来たりしても、駅の近くの順番は揺れない）
+    // ・まだ遠い列車は、確定した列車のあと（計画の順）に並べる。確定した列車は、遠い列車を待たない（遠い列車はまだ入れ替えられる）
+    // ・司令員が手で決めた出発順序があれば、そちらを使う（ここでは固めない）
+
+    /// <summary>駅・向き → 出発順序（確定した列車を固めた順 → まだ遠い列車を計画の順）。ダイヤ運転中で、手で決めていない駅だけ。</summary>
+    private readonly Dictionary<(string Station, Dir Dir), List<string>> _lockedDepart = new();
+    /// <summary>駅・向き → 確定した列車の固めた並び。</summary>
+    private readonly Dictionary<(string Station, Dir Dir), List<string>> _lockSequence = new();
+    private readonly Dictionary<(string Station, Dir Dir), HashSet<string>> _lockCircuits = new();
+
+    /// <summary>
+    /// 出発順序を確定させる地点の回路。RouteRules.json の orderLock に書いてあればそれ、なければ、その駅・向きの場内（通過）の進路の
+    /// いちばん手前の進路の接近の回路（接近鎖錠の区間。たいてい2〜10個）。
+    /// </summary>
+    private HashSet<string> LockCircuitsOf(StationDef st, Dir dir)
+    {
+        if (_lockCircuits.TryGetValue((st.Id, dir), out var c)) return c;
+        if (!_data.OrderLockCircuits.TryGetValue((st.Id, dir), out c))
+        {
+            var routes = st.Routes[dir];
+            c = routes.Arrive.Values.Append(routes.Through).Where(p => p.Count > 0).SelectMany(p => p[0].Approach).ToHashSet();
+        }
+        return _lockCircuits[(st.Id, dir)] = c;
+    }
+
+    /// <summary>
+    /// 列車が、駅 s の出発順序を確定させる地点を過ぎたか。番線にいる始発列車（入換で入る前の列車を除く）は、もう確定している。
+    /// 手前の駅（進路を扱う駅）を出た列車（出発信号機を過ぎた）も確定する: 次にこの駅に来ることが決まっていて、ほかに入れ替わる所がない。
+    /// 確定させる地点（接近の回路）だけで見ると、手前の駅を出たダイヤで先の列車がまだ地点に来ないうちに、始発列車が先に出て前をふさいでいた
+    /// （試験 12:00: 日野森始発の 1251 が、西赤山を出た 1103A より先に出て、大道寺で 1103A・1251・Y線の 1299C が待ち合った）。
+    /// </summary>
+    private bool OrderLocked(TrainRun r, StationRun s)
+    {
+        if (s.IsStart) return s.ShuntFrom == null;
+        if (!r.HasPosition) return false;
+        if ((r.Front - s.Zone) * r.Dir.Step() >= 0 || s.Arrive == GroupState.Requested) return true;
+        if (r.Stations.TakeWhile(x => x != s).LastOrDefault() is { } prev && !IsCutOff(r, prev)
+            && (prev.Done || DepartedFrom(r, prev))) return true;
+        var lockAt = LockCircuitsOf(s.St, r.Dir);
+        return r.Player.TrackCircuits.Any(lockAt.Contains);
+    }
+
+    /// <summary>毎周期、駅ごとに確定した列車の並びを更新し、出発順序（_lockedDepart）を作り直す（Tick から。_lock の中）。</summary>
+    private void UpdateOrderLocks()
+    {
+        _lockedDepart.Clear();
+        if (!DiaMode || _orderPlan is not { } op) { _lockSequence.Clear(); return; }
+        foreach (var key in _lockSequence.Keys.Where(k => !op.Depart.ContainsKey(k)).ToList()) _lockSequence.Remove(key);
+        foreach (var (key, planned) in op.Depart)
+        {
+            if (_central.Order(key.Station, key.Dir) != null) { _lockSequence.Remove(key); continue; } // 手で決めた順を使う
+            if (!_lockSequence.TryGetValue(key, out var seq)) _lockSequence[key] = seq = new List<string>();
+            seq.RemoveAll(t => !planned.Contains(t)); // 駅を抜けた・いなくなった
+            foreach (var t in planned)
+            {
+                if (seq.Contains(t) || RunByTrain(t) is not { } r || r.Stations.FirstOrDefault(s => s.St.Id == key.Station && !s.Done) is not { } s
+                    || !OrderLocked(r, s)) continue;
+                // 計画の順で、自分よりあとの確定した列車の前に差し込む
+                var mine = planned.IndexOf(t);
+                var at = seq.FindIndex(o => planned.IndexOf(o) > mine);
+                if (at < 0) seq.Add(t); else seq.Insert(at, t);
+            }
+            _lockedDepart[key] = seq.Concat(planned.Where(t => !seq.Contains(t))).ToList();
+        }
+    }
+
     /// <summary>ダイヤグラムの見込みの線を、ダイヤより遅らせた理由のうち、いま記録に出ているもの（列番 → 駅と理由）。変わったときだけ書く。</summary>
     private readonly Dictionary<string, string> _bendNotes = new();
 
