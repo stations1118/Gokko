@@ -158,6 +158,7 @@ public sealed class AiTrains : BackgroundService
         players.VirtualTrains = Snapshot;
         players.StandInHold = StandInReason;
         routes.PendingTrains = () => _pending;
+        routes.CarsOfTrain = CarsOf; // 運転整理の案で、入りきらない番線を候補から外す
         players.GhostDeleted += OnGhostDeleted;
     }
 
