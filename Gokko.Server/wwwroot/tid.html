@@ -42,6 +42,7 @@
   #tt .chg { color: #fff; background: #e07000; padding: 0 4px; border-radius: 3px; }
   .menu-link { color: inherit; text-decoration: none; border: 1px solid currentColor; border-radius: 4px; padding: 1px 8px; opacity: .8; }
   .menu-link:hover { opacity: 1; }
+  .chipg.focus rect { stroke: #ffc400; stroke-width: 3; }
 </style>
 <script src="menulink.js"></script>
 </head>
@@ -71,7 +72,7 @@
   // names: 線の上に軌道回路名、閉塞信号の位置に番号を出し、在線は細い赤線にする（手動進路構成で、どこからどこを取るか見る用）。列番の札は出さない
   // embed: 管理画面・ダイヤグラムの設定画面に埋め込む用。見出しを出さず、図の高さを親の画面へ知らせる
   const params = new URLSearchParams(location.search);
-  const NAMES = params.get("names") === "1", EMBED = params.get("embed") === "1";
+  const NAMES = params.get("names") === "1", EMBED = params.get("embed") === "1", REPLAY = params.get("replay") === "1";
   // 軌道回路名の画面は、色の注意書き（列車がいる・開通している進路…）を出さない（見る人は分かっているため）
   if (NAMES) { document.documentElement.classList.add("dark"); $("legend").hidden = true; }
   // 軌道回路名の画面の列番の札は、ドットの字（DotGothic16。漢字も出る）。読み込めなければ普段の字
@@ -905,6 +906,7 @@
         } catch (e) {}
       }
       if (NAMES && signals.length === 0) { try { signals = await (await fetch("/api/tid/signals", { cache: "no-store" })).json(); } catch (e) {} }
+      if (REPLAY) { if (replayState) showReplay(); return; }
       const res = await fetch("/api/tid/state", { cache: "no-store" });
       let json = null;
       try { json = await res.json(); } catch (e) {}
@@ -917,6 +919,28 @@
       $("error").textContent = e.message;
     }
   }
+
+  // replay: 無線の交信記録（radio-log.html）に埋め込む用。サーバーには聞かず、親の画面から渡された「その時刻の在線」を描く。
+  // focus の列車（話している列車）の札を黄色の枠で囲み、見える所までずらす
+  let replayState = null, replayFocus = "";
+  function showReplay() {
+    if (!layout || !replayState) return;
+    render(replayState);
+    document.querySelectorAll(".chipg.focus").forEach((g) => g.classList.remove("focus"));
+    const g = replayFocus && [...document.querySelectorAll(".chipg")].find((x) => x.dataset.train === replayFocus);
+    if (!g) return;
+    g.classList.add("focus");
+    const r = g.getBoundingClientRect(), sc = $("scroll");
+    const want = sc.scrollLeft + r.left + r.width / 2 - sc.clientWidth / 2;
+    if (Math.abs(want - sc.scrollLeft) > sc.clientWidth * 0.3) sc.scrollLeft = want;
+    const wantY = scrollY + r.top + r.height / 2 - innerHeight / 2; // 縦も（埋め込みの枠は図より低い）
+    if (Math.abs(wantY - scrollY) > innerHeight * 0.3) scrollTo(scrollX, wantY);
+  }
+  if (REPLAY) addEventListener("message", (ev) => {
+    if (ev.origin !== location.origin || !ev.data || !ev.data.gokkoTidReplay) return;
+    replayState = ev.data.gokkoTidReplay; replayFocus = ev.data.focus || "";
+    showReplay();
+  });
 
   let polling = false; const poll = async () => { if (polling) return; polling = true; try { await refresh(); } finally { polling = false; } }; // 前の読み込みが終わっていなければ重ねて投げない（サーバーが遅いとき、要求が積み重なって配信まで詰まるため）
   poll();

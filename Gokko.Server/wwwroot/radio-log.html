@@ -1,0 +1,622 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>列車無線 交信記録</title>
+<!--
+  列車無線の交信記録（/api/radio-log。乗務タブレットと同じログインで、誰でも聞ける）。
+  ・録っているのは共通通話と一斉通告（通告への応答も）だけ。個別通話は録らない
+  ・音は Opus のまま届くので、libopus の WebAssembly で展開し、無線風の音（voicefx.js。100% 固定）をかけて流す。波形も展開した音から描く
+  ・当時の在線は、在線位置の画面（tid.html?embed=1&replay=1）を埋め込み、録音のときに残した在線の写しを再生位置に合わせて渡す
+  見た目は Windows 7 ごろの事務用アプリ風（灰色の地・青みのガラスの窓枠・グラデーションのボタン）
+-->
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { background: #6d7f95 linear-gradient(160deg, #4f6a8a, #8aa0b8 60%, #6f8299); font: 12px/1.45 "Meiryo UI", "Segoe UI", "Yu Gothic UI", sans-serif; color: #000;
+    padding: 14px; display: flex; }
+  /* 窓（Aero の窓枠を少し落ち着かせたもの） */
+  .win { flex: 1; display: flex; flex-direction: column; min-width: 0; border-radius: 7px 7px 0 0; border: 1px solid #39506b;
+    background: linear-gradient(#b9d1ea, #a6c1de 26px, #9fbbd9 27px, #a9c3df); padding: 0 6px 6px; box-shadow: 0 6px 24px rgba(0,0,0,.45), inset 0 1px rgba(255,255,255,.7); }
+  .cap { height: 28px; display: flex; align-items: center; gap: 6px; padding: 0 2px 0 4px; }
+  .cap .ico { width: 16px; height: 16px; border-radius: 2px; background: linear-gradient(#ffe48a, #e3a514); border: 1px solid #a77300; position: relative; }
+  .cap .ico::after { content: ""; position: absolute; left: 6px; top: -5px; width: 2px; height: 7px; background: #555; }
+  .cap .title { font: 12px "Segoe UI", "Meiryo UI", sans-serif; color: #000; text-shadow: 0 0 8px #fff, 0 0 4px #fff; }
+  .cap .btns { margin-left: auto; display: flex; align-self: flex-start; }
+  .cap .btns span { width: 27px; height: 18px; border: 1px solid #4a6585; border-top: none; display: grid; place-items: center; font: 10px "Segoe UI", sans-serif; color: #fff;
+    background: linear-gradient(#cfe0f2, #9cb7d6 50%, #88a6c9 51%, #a8c2df); text-shadow: 0 0 2px #000; }
+  .cap .btns span:first-child { border-bottom-left-radius: 4px; }
+  .cap .btns span.x { width: 44px; border-bottom-right-radius: 4px; background: linear-gradient(#e8a493, #d2654b 50%, #c0391a 51%, #d9785a); }
+  .client { flex: 1; display: flex; flex-direction: column; min-height: 0; background: #f0f0f0; border: 1px solid #7b93b0; }
+
+  /* メニューとコマンドバー */
+  .cmdbar { display: flex; align-items: center; gap: 4px; padding: 4px 6px; background: linear-gradient(#fafcfe, #e9f0f8 50%, #dce7f4 51%, #e4edf7); border-bottom: 1px solid #a0b4cc; }
+  .cmdbar .sep { width: 1px; height: 18px; background: #b7c6d8; box-shadow: 1px 0 #fff; margin: 0 3px; }
+  .cmd { padding: 2px 8px; border: 1px solid transparent; border-radius: 3px; cursor: default; display: inline-flex; gap: 5px; align-items: center; }
+  .cmd:hover { border-color: #a9c6e6; background: linear-gradient(#f4f9fe, #dbeafb); }
+  .cmd i { width: 14px; height: 14px; display: inline-block; border-radius: 2px; }
+  .crumb { margin-left: auto; display: flex; align-items: center; gap: 6px; color: #333; }
+
+  /* ボタン・入力（Windows 7 の標準の見た目） */
+  button { font: inherit; min-width: 72px; height: 23px; padding: 0 10px; color: #000; border: 1px solid #707070; border-radius: 3px; cursor: default;
+    background: linear-gradient(#f2f2f2, #ebebeb 50%, #dddddd 51%, #cfcfcf); box-shadow: inset 0 0 0 1px rgba(255,255,255,.75); }
+  button:hover { border-color: #3c7fb1; background: linear-gradient(#eaf6fd, #d9f0fc 50%, #bee6fd 51%, #a7d9f5); }
+  button:active, button.on { border-color: #2c628b; background: linear-gradient(#e5f4fc, #c4e5f6 50%, #98d1ef 51%, #68b3db); box-shadow: inset 1px 1px 2px rgba(0,0,0,.25); }
+  button.def { border-color: #3c7fb1; box-shadow: inset 0 0 0 1px #48d8fb; }
+  button.ico { min-width: 30px; padding: 0; font-size: 11px; }
+  input[type=text], input[type=time], select { font: inherit; height: 22px; padding: 1px 4px; border: 1px solid #abadb3; border-top-color: #e3e9ef; border-left-color: #e2e3ea; border-right-color: #dbdfe6;
+    border-bottom-color: #e3e9ef; border-color: #abadb3 #dbdfe6 #e3e9ef #e2e3ea; background: #fff; border-radius: 0; }
+  input:focus, select:focus { outline: none; border-color: #3d7bad #a4c9e3 #b7d9ed #b5cfe7; }
+  label { display: inline-flex; gap: 4px; align-items: center; }
+  fieldset { border: 1px solid #d5dfe5; border-radius: 3px; margin: 0 0 10px; padding: 6px 9px 9px; }
+  legend { color: #1e3287; padding: 0 3px; }
+  .row { display: flex; gap: 6px; align-items: center; margin: 4px 0; flex-wrap: wrap; }
+  .muted { color: #5a5a5a; }
+  .mono { font-family: Consolas, "MS Gothic", monospace; }
+
+  .main { flex: 1; display: grid; grid-template-columns: 250px minmax(0, 1fr); min-height: 0; }
+  /* 左: 絞り込み（エクスプローラーのナビゲーション枠ふう） */
+  .side { background: linear-gradient(90deg, #f1f5fb, #eaf0f8); border-right: 1px solid #c5d3e3; padding: 10px; overflow: auto; }
+  .side h3 { margin: 0 0 6px; font-size: 12px; font-weight: normal; color: #1e3287; }
+  .meter { height: 14px; border: 1px solid #8f8f8f; background: linear-gradient(#f3f3f3, #dcdcdc); border-radius: 2px; overflow: hidden; }
+  .meter b { display: block; height: 100%; width: 41%; background: linear-gradient(#4fb8f0, #2a8fd6 50%, #1a7cc9 51%, #36a0e3); }
+  .drive { display: flex; gap: 8px; align-items: center; }
+  .drive .hdd { width: 30px; height: 22px; border-radius: 3px; background: linear-gradient(#e9e9e9, #b9b9b9); border: 1px solid #808080; position: relative; }
+  .drive .hdd::after { content: ""; position: absolute; right: 4px; bottom: 4px; width: 4px; height: 4px; border-radius: 50%; background: #3ad13a; }
+
+  .right { display: grid; grid-template-rows: minmax(120px, 1fr) auto auto; min-height: 0; }
+  /* 交信の一覧（リストビュー・グループ表示） */
+  .lv { background: #fff; overflow: auto; border-bottom: 1px solid #c5d3e3; }
+  .lv table { border-collapse: collapse; width: 100%; }
+  .lv th { position: sticky; top: 0; z-index: 1; text-align: left; font-weight: normal; padding: 3px 8px; white-space: nowrap; color: #4c607a;
+    background: linear-gradient(#fff, #fff 50%, #f7f8fa 51%, #f1f2f4); border-right: 1px solid #e3e8ee; border-bottom: 1px solid #d5d5d5; }
+  .lv th.sort::after { content: " ▾"; color: #8aa0b8; }
+  .lv td { padding: 2px 8px; white-space: nowrap; }
+  .lv tr.grp td { padding: 9px 8px 2px; color: #1e3287; font-size: 13px; }
+  .lv tr.grp td span { display: inline-block; vertical-align: middle; width: calc(100% - 180px); height: 1px; margin-left: 8px; background: linear-gradient(90deg, #a3b8d3, transparent); }
+  .lv tr.it td { border-top: 1px solid transparent; border-bottom: 1px solid transparent; }
+  .lv tr.it td:first-child { border-left: 1px solid transparent; border-radius: 3px 0 0 3px; }
+  .lv tr.it td:last-child { border-right: 1px solid transparent; border-radius: 0 3px 3px 0; }
+  .lv tr.it:hover td { background: linear-gradient(#f5fafe, #e7f2fd); border-color: #b8d6fb; }
+  .lv tr.it.sel td { background: linear-gradient(#e8f1fc, #c4dbf7); border-color: #84acdd; }
+  .kind { display: inline-block; min-width: 56px; padding: 0 5px; border-radius: 2px; font-size: 11px; text-align: center; border: 1px solid; }
+  .k-共通 { color: #145a14; border-color: #7fb27f; background: #eef8ee; }
+  .k-一斉通告 { color: #8a2a00; border-color: #e0a07a; background: #fff1e6; }
+  .k-通告応答 { color: #6a4a00; border-color: #d6bf7a; background: #fffbe6; }
+  .tag { color: #fff; background: #c42b1c; border-radius: 2px; padding: 0 4px; font-size: 11px; }
+
+  /* 下: 再生と当時の在線 */
+  .detail { background: #f0f0f0; border-bottom: 1px solid #c5d3e3; }
+  .player { padding: 8px 10px 10px; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 34%); grid-template-rows: auto auto auto; column-gap: 10px; }
+  .player .hdr, .player .lanes, .player .transport { grid-column: 1; }
+  .player .utt { grid-column: 2; grid-row: 1 / span 3; margin-top: 0; max-height: none; }
+  .hdr { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; margin-bottom: 6px; }
+  .hdr b { font-size: 14px; font-weight: normal; color: #1e3287; }
+  .lanes { background: #fff; border: 1px solid #828790; position: relative; }
+  .lane { display: grid; grid-template-columns: 88px minmax(0, 1fr); border-bottom: 1px solid #e5e5e5; }
+  .lane:last-of-type { border-bottom: none; }
+  .lane .who { padding: 4px 6px; min-width: 0; background: linear-gradient(90deg, #f7f9fc, #eef2f7); border-right: 1px solid #d9dfe7; font-size: 11px; line-height: 1.3; }
+  .lane .who div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .lane canvas { width: 100%; height: 46px; display: block; }
+  .ruler { display: grid; grid-template-columns: 88px minmax(0, 1fr); border-top: 1px solid #d9dfe7; background: #f7f9fc; }
+  .ruler canvas { width: 100%; height: 16px; display: block; }
+  .head { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1px solid #c42b1c; pointer-events: none; }
+  .head::before { content: ""; position: absolute; top: -1px; left: -5px; border: 5px solid transparent; border-top-color: #c42b1c; }
+  .transport { display: flex; align-items: center; gap: 5px; margin-top: 7px; flex-wrap: wrap; }
+  .lcd { font-family: Consolas, monospace; background: #1b2a1b; color: #9cf59c; padding: 1px 8px; border: 1px solid #555; border-radius: 2px; min-width: 150px; text-align: center; }
+  .utt { margin-top: 8px; max-height: 108px; overflow: auto; background: #fff; border: 1px solid #828790; }
+  .utt table { border-collapse: collapse; width: 100%; }
+  .utt td { padding: 1px 6px; white-space: nowrap; border-bottom: 1px solid #f0f0f0; }
+  .utt tr.now td { background: #fff4c4; }
+  .utt .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }
+
+  .tidbox { padding: 6px 10px 10px; min-width: 0; background: #f0f0f0; }
+  .tid { background: #fff; border: 1px solid #828790; }
+  .tid iframe { display: block; width: 100%; height: 230px; border: 0; }
+
+  .status { display: flex; gap: 0; border-top: 1px solid #d7d7d7; background: linear-gradient(#f5f5f5, #e9e9e9); }
+  .status span { padding: 2px 10px; border-right: 1px solid #d0d0d0; box-shadow: 1px 0 #fff; }
+  .status span.grow { flex: 1; }
+
+  @media (max-width: 900px) {
+    html, body { height: auto; }
+    body { padding: 0; }
+    .win { border-radius: 0; }
+    .main, .right { display: block; }
+    .side { border-right: none; border-bottom: 1px solid #c5d3e3; overflow: visible; }
+    .lv { max-height: 280px; }
+    .player { display: block; }
+    .player .utt { margin-top: 8px; max-height: 140px; }
+  }
+  .empty { padding: 20px; color: #5a5a5a; text-align: center; }
+  .err { color: #c42b1c; }
+  /* ログインの小窓（Windows 7 のダイアログふう） */
+  .dlgback { position: fixed; inset: 0; background: rgba(40, 60, 90, .35); display: grid; place-items: center; z-index: 10; padding: 16px; }
+  .dlg { width: min(380px, 100%); border-radius: 6px; border: 1px solid #39506b; background: linear-gradient(#b9d1ea, #a9c3df 26px); padding: 0 6px 6px;
+    box-shadow: 0 8px 28px rgba(0,0,0,.5), inset 0 1px rgba(255,255,255,.7); }
+  .dlg .body { background: #f0f0f0; border: 1px solid #7b93b0; padding: 12px 14px; }
+  .dlg .body label { display: flex; justify-content: space-between; gap: 8px; margin: 6px 0; }
+  .dlg .body input { width: 190px; }
+  .dlg .foot { display: flex; justify-content: flex-end; gap: 6px; margin-top: 10px; flex-wrap: wrap; }
+  .gokko-discord { margin-top: 8px; }
+  [hidden] { display: none !important; }
+</style>
+<script src="menulink.js"></script>
+<script src="crewsession.js"></script>
+<script src="voicefx.js"></script>
+</head>
+<body>
+<div class="win">
+  <div class="cap">
+    <span class="ico"></span>
+    <span class="title">列車無線 交信記録</span>
+    <span class="btns"><span>─</span><span>□</span><span class="x">✕</span></span>
+  </div>
+  <div class="client">
+    <div class="cmdbar">
+      <span class="cmd" id="cmdPlay"><i style="background:linear-gradient(#7fd27f,#2f9a2f)"></i>再生</span>
+      <span class="cmd" id="cmdReload"><i style="background:linear-gradient(#9fc6ef,#3c7fc9)"></i>最新の情報に更新</span>
+      <span class="sep"></span>
+      <a class="cmd" href="menu.html" data-menu-link style="color:inherit;text-decoration:none"><i style="background:linear-gradient(#f5d77a,#d6a21c)"></i>乗務メニューへ</a>
+      <span class="crumb"><span id="who" class="muted"></span><span class="cmd" id="cmdLogin">ログイン</span></span>
+    </div>
+
+    <div class="main">
+      <div class="side">
+        <fieldset><legend>日付</legend>
+          <select id="day" style="width:100%"><option value="">（記録がありません）</option></select>
+        </fieldset>
+        <fieldset><legend>ゲーム内時刻</legend>
+          <div class="row" style="flex-wrap:nowrap"><input type="time" id="from" style="flex:1;min-width:0"> ～ <input type="time" id="to" style="flex:1;min-width:0"></div>
+          <div class="muted">空ならすべて</div>
+        </fieldset>
+        <fieldset><legend>列番</legend>
+          <div class="row"><input type="text" id="train" placeholder="例: 1040" style="width:100%"></div>
+          <div class="muted">相手・応答した列車のどちらでも</div>
+        </fieldset>
+        <fieldset><legend>種類</legend>
+          <div><label><input type="checkbox" id="kCommon" checked> 共通</label></div>
+          <div><label><input type="checkbox" id="kBroadcast" checked> 一斉通告（応答を含む）</label></div>
+        </fieldset>
+        <div class="row" style="justify-content:flex-end"><button id="clear">クリア</button><button class="def" id="search">検索(<u>S</u>)</button></div>
+        <h3 style="margin-top:14px">記録の容量</h3>
+        <div class="drive">
+          <span class="hdd"></span>
+          <div style="flex:1">
+            <div class="meter"><b id="meter" style="width:0"></b></div>
+            <div class="muted" id="usage">－</div>
+          </div>
+        </div>
+        <p class="muted" style="margin-top:12px">共通通話と一斉通告だけを録っています（個別通話は録りません）。</p>
+      </div>
+
+      <div class="right">
+        <div class="lv">
+          <table>
+            <thead><tr><th>実時刻</th><th class="sort">ゲーム内</th><th>種類</th><th>列番</th><th>司令員</th><th>長さ</th><th>発話</th></tr></thead>
+            <tbody id="list"></tbody>
+          </table>
+          <div class="empty" id="listEmpty" hidden></div>
+        </div>
+
+        <div class="detail">
+          <div class="player">
+            <div class="hdr"><b id="dTitle">交信を選んでください</b><span class="muted" id="dSub"></span></div>
+            <div class="lanes" id="lanes"><div class="empty">一覧から交信を選ぶと、ここに波形が出ます</div></div>
+            <div class="transport">
+              <button class="ico" id="prev" title="前の発話">⏮</button>
+              <button class="ico" id="play" title="再生・一時停止（スペース）">▶</button>
+              <button class="ico" id="stop" title="停止">■</button>
+              <button class="ico" id="next" title="次の発話">⏭</button>
+              <span class="lcd" id="lcd">00:00.0 / 00:00.0</span>
+              <label><input type="checkbox" id="squeeze" checked> 無音を詰める</label>
+              <label>速さ <select id="rate"><option value="1">1.0倍</option><option value="1.25">1.25倍</option><option value="1.5">1.5倍</option><option value="2">2.0倍</option></select></label>
+              <span class="err" id="pErr"></span>
+            </div>
+            <div class="utt"><table><tbody id="utts"></tbody></table></div>
+          </div>
+        </div>
+        <div class="tidbox">
+          <div class="hdr"><b>当時の在線</b><span class="muted mono" id="tTime">--:--:--</span><span class="muted" id="tNote">在線位置の画面と同じ図。話している列車を黄色の枠で囲みます</span></div>
+          <div class="tid"><iframe id="tid" src="tid.html?embed=1&amp;replay=1" title="当時の在線"></iframe></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="status">
+      <span class="grow" id="sMsg">　</span>
+      <span id="sCount">0 件</span>
+      <span id="sTotal">合計 0秒</span>
+      <span>Opus 24kbps</span>
+    </div>
+  </div>
+</div>
+
+<div class="dlgback" id="loginBack" hidden>
+  <div class="dlg" id="loginView">
+    <div class="cap"><span class="ico"></span><span class="title">ログイン</span></div>
+    <div class="body">
+      <div>乗務タブレットと同じ社員番号とパスワードで入ります。</div>
+      <div id="pwPart">
+        <label>社員番号 <input type="text" id="loginId" inputmode="numeric" autocomplete="username"></label>
+        <label>パスワード <input type="password" id="loginPw" autocomplete="current-password"></label>
+      </div>
+      <div class="err" id="loginError"></div>
+      <div class="foot"><button class="def" id="loginBtn">OK</button><button id="loginCancel">キャンセル</button></div>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const OPUS_URL = "https://cdn.jsdelivr.net/npm/libopus-wasm@0.4.1/dist/index.js";
+  const RATE = 16000, BIN_MS = 20;
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  // ---- ログイン（crewsession.js。乗務メニューから開けば引き継ぐ） ----
+  let user = GokkoCrew.id(), token = GokkoCrew.token();
+  function showLogin(open) { $("loginBack").hidden = !open; if (open) setTimeout(() => $("loginId").focus(), 0); }
+  function renderWho() { $("who").textContent = user ? `ログイン中: ID:${user}` : "ログインしていません"; $("cmdLogin").textContent = user ? "ログアウト" : "ログイン"; }
+  $("loginBtn").onclick = async () => {
+    $("loginError").textContent = "";
+    try {
+      const res = await fetch("/api/tid/login", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: $("loginId").value.trim(), password: $("loginPw").value, passphrase: GokkoCrew.passphrase($("loginView")) }) });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.message || "ログインできませんでした");
+      user = j.id; token = j.token; GokkoCrew.login(user, token);
+      $("loginPw").value = "";
+      showLogin(false); renderWho(); loadDays();
+    } catch (e) { $("loginError").textContent = e.message; }
+  };
+  $("loginPw").addEventListener("keydown", (e) => { if (e.key === "Enter") $("loginBtn").click(); });
+  $("loginCancel").onclick = () => showLogin(false);
+  GokkoCrew.discordButton($("loginView"), $("loginError"));
+  $("cmdLogin").onclick = async () => {
+    if (!user) { showLogin(true); return; }
+    try { await fetch("/api/tid/logout", { method: "POST", headers: { "X-Crew-Token": token } }); } catch (e) {}
+    GokkoCrew.logout(); user = ""; token = ""; renderWho(); stopPlay(); showLogin(true);
+  };
+
+  async function api(path, type = "json") {
+    const res = await fetch("/api/radio-log" + path, { headers: { "X-Crew-Token": token }, cache: "no-store" });
+    if (res.status === 401) { GokkoCrew.clear(); user = ""; token = ""; renderWho(); showLogin(true); throw new Error("ログインしてください"); }
+    if (!res.ok) throw new Error("読み込めませんでした（HTTP " + res.status + "）");
+    return type === "json" ? res.json() : res.arrayBuffer();
+  }
+
+  // ---- 時刻 ----
+  const toSec = (t) => { if (!t) return null; const p = t.split(":").map(Number); return p[0] * 3600 + p[1] * 60 + (p[2] || 0); };
+  const hms = (sec) => { sec = ((Math.floor(sec) % 86400) + 86400) % 86400; return [Math.floor(sec / 3600), Math.floor(sec / 60) % 60, sec % 60].map((n) => String(n).padStart(2, "0")).join(":"); };
+  const fmt = (ms) => { const s = Math.max(0, ms) / 1000, m = Math.floor(s / 60); return String(m).padStart(2, "0") + ":" + (s - m * 60).toFixed(1).padStart(4, "0"); };
+  const mmss = (ms) => { const s = Math.round(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+  const longText = (sec) => sec >= 3600 ? `${Math.floor(sec / 3600)}時間${Math.floor(sec / 60) % 60}分` : sec >= 60 ? `${Math.floor(sec / 60)}分${sec % 60}秒` : `${sec}秒`;
+  const gameAt = (e, ms) => e.gameStart ? hms(toSec(e.gameStart) + ms / 1000) : "";
+  const hourOf = (e) => e.gameStart ? `${Number(e.gameStart.slice(0, 2))}時台` : "ゲーム内時刻なし";
+
+  // ---- 日付・一覧 ----
+  let entries = [], shown = [], cur = null;
+  async function loadDays() {
+    if (!token) { showLogin(true); return; }
+    try {
+      const d = await api("/days");
+      const keep = $("day").value;
+      $("day").innerHTML = d.days.length
+        ? d.days.map((x) => `<option value="${x.date}">${x.date.replace(/-/g, "/")}（${"日月火水木金土"[new Date(x.date + "T00:00:00").getDay()]}）　${x.count}件</option>`).join("")
+        : `<option value="">（記録がありません）</option>`;
+      if (keep && d.days.some((x) => x.date === keep)) $("day").value = keep;
+      const pct = d.maxBytes ? Math.min(100, d.usedBytes / d.maxBytes * 100) : 0;
+      $("meter").style.width = pct.toFixed(1) + "%";
+      const mb = (b) => b >= 1024 ** 3 ? (b / 1024 ** 3).toFixed(2) + " GB" : (b / 1024 ** 2).toFixed(b < 10 * 1024 ** 2 ? 1 : 0) + " MB";
+      $("usage").textContent = `${mb(d.usedBytes)} / ${mb(d.maxBytes)}　${d.keepDays}日で古いものから消去`
+        + (!d.enabled ? "（録音は止めています）" : d.lowDisk ? "（空きが少ないため録音を止めています）" : "");
+      await loadList();
+      $("sMsg").textContent = "交信を選んでください";
+    } catch (e) { $("sMsg").textContent = e.message; }
+  }
+
+  async function loadList() {
+    const date = $("day").value;
+    entries = date ? await api("/list?date=" + date) : [];
+    renderList();
+  }
+
+  function filtered() {
+    const from = toSec($("from").value), to = toSec($("to").value), train = $("train").value.trim();
+    return entries.filter((e) => {
+      if (e.kind === "共通" ? !$("kCommon").checked : !$("kBroadcast").checked) return false;
+      const g = toSec(e.gameStart);
+      if (from != null && (g == null || g < from)) return false;
+      if (to != null && (g == null || g > to + 59)) return false;
+      if (train && !(e.trains || []).concat(e.train ? [e.train] : []).some((t) => t.includes(train))) return false;
+      return true;
+    });
+  }
+
+  const trainsText = (e) => e.kind === "共通" ? (e.train || "－") : (e.trains.length ? "応答: " + e.trains.join("・") : "－");
+
+  function renderList() {
+    shown = filtered().sort((a, b) => (toSec(a.gameStart) ?? 1e9) - (toSec(b.gameStart) ?? 1e9) || a.startUtc.localeCompare(b.startUtc));
+    const rows = [];
+    let grp = "";
+    shown.forEach((e, i) => {
+      const g = hourOf(e);
+      if (g !== grp) { grp = g; rows.push(`<tr class="grp"><td colspan="7">${g}（${shown.filter((x) => hourOf(x) === g).length}）<span></span></td></tr>`); }
+      rows.push(`<tr class="it${cur && cur.id === e.id && cur.date === e.date ? " sel" : ""}" data-i="${i}"><td class="mono">${esc(e.start)}</td><td class="mono">${esc(e.gameStart || "－")}</td>
+        <td><span class="kind k-${esc(e.kind)}">${esc(e.kind)}</span></td><td>${esc(trainsText(e))}</td><td>${esc(e.dispatcherName || e.dispatcher)}</td>
+        <td class="mono">${mmss(e.durationMs)}</td><td>${e.utterances.length}</td></tr>`);
+    });
+    $("list").innerHTML = rows.join("");
+    $("listEmpty").hidden = shown.length > 0;
+    $("listEmpty").textContent = entries.length ? "条件に合う交信がありません" : $("day").value ? "この日の記録はありません" : "まだ記録がありません";
+    $("sCount").textContent = `${shown.length} 件`;
+    $("sTotal").textContent = "合計 " + longText(Math.round(shown.reduce((a, e) => a + e.durationMs, 0) / 1000));
+  }
+  $("list").addEventListener("click", (ev) => { const tr = ev.target.closest("tr.it"); if (tr) open(shown[Number(tr.dataset.i)]); });
+  $("search").onclick = renderList;
+  for (const id of ["kCommon", "kBroadcast"]) $(id).onchange = renderList;
+  $("train").addEventListener("keydown", (e) => { if (e.key === "Enter") renderList(); });
+  $("clear").onclick = () => { $("from").value = ""; $("to").value = ""; $("train").value = ""; $("kCommon").checked = $("kBroadcast").checked = true; renderList(); };
+  $("day").onchange = () => loadList().catch((e) => { $("sMsg").textContent = e.message; });
+  $("cmdReload").onclick = loadDays;
+
+  // ---- 音 ----
+  let ctx = null, gain = null, fx = null, opus = null;
+  async function audio() {
+    if (!ctx) {
+      ctx = new (window.AudioContext || window.webkitAudioContext)();
+      gain = ctx.createGain(); gain.connect(ctx.destination);
+      fx = GokkoVoiceFx.radio(ctx); fx.output.connect(gain); // 無線風の音（100% 固定。切り替えは出さない）
+    }
+    if (!opus) opus = await import(OPUS_URL);
+    return ctx;
+  }
+
+  // 交信の音声ファイル: [ミリ秒 int32][話した人 byte][長さ uint16][Opus] のくり返し（リトルエンディアン）
+  function parse(buf) {
+    const v = new DataView(buf), out = [];
+    for (let p = 0; p + 7 <= buf.byteLength;) {
+      const ms = v.getInt32(p, true), s = v.getUint8(p + 4), len = v.getUint16(p + 5, true);
+      p += 7;
+      if (p + len > buf.byteLength) break;
+      out.push({ ms, s, bytes: new Uint8Array(buf, p, len) });
+      p += len;
+    }
+    return out;
+  }
+
+  // 無音を詰める: 発話のない間が 1 秒より長ければ 0.6 秒に（はじめの間は 0.3 秒まで）。元の時刻 ⇔ 再生の時刻
+  function timeMap(e, squeeze) {
+    const iv = e.utterances.map((u) => [u.at, u.at + u.len]).sort((a, b) => a[0] - b[0]);
+    const merged = [];
+    for (const x of iv) { const l = merged[merged.length - 1]; if (l && x[0] <= l[1]) l[1] = Math.max(l[1], x[1]); else merged.push([...x]); }
+    const knots = [[0, 0]];
+    let o = 0, p = 0;
+    for (const [a, b] of merged) {
+      const gap = a - o, g = !squeeze ? gap : o === 0 ? Math.min(gap, 300) : gap > 1000 ? 600 : gap;
+      p += g; knots.push([a, p]); p += b - a; knots.push([b, p]); o = b;
+    }
+    const lerp = (x, from, to) => {
+      for (let i = 1; i < knots.length; i++) {
+        const k0 = knots[i - 1], k1 = knots[i];
+        if (x <= k1[from] || i === knots.length - 1) {
+          const span = k1[from] - k0[from];
+          return span <= 0 ? k1[to] : k0[to] + (Math.min(x, k1[from]) - k0[from]) / span * (k1[to] - k0[to]);
+        }
+      }
+      return x;
+    };
+    return { total: p, toPlay: (ms) => lerp(ms, 0, 1), toOrig: (ms) => lerp(ms, 1, 0) };
+  }
+
+  let packets = [], tidSnaps = [], map = null, buffer = null, peaks = [], loadSeq = 0;
+  let pos = 0, playing = false, src = null, startedAt = 0, startPos = 0;
+
+  async function open(e) {
+    if (!e) return;
+    stopPlay();
+    cur = e; pos = 0; buffer = null; packets = []; tidSnaps = [];
+    const seq = ++loadSeq;
+    renderList();
+    $("pErr").textContent = "";
+    $("dTitle").textContent = e.kind === "共通" ? `共通　${e.train ? e.train + "列車" : "列番未設定"} ⇔ ${e.dispatcherName || e.dispatcher}` : `一斉通告　${e.dispatcherName || e.dispatcher}`;
+    $("dSub").textContent = `${e.gameStart ? "ゲーム内 " + e.gameStart + "　" : ""}実時刻 ${e.date.replace(/-/g, "/")} ${e.start}　${e.utterances.length} 件の発話`;
+    $("sMsg").textContent = "読み込んでいます…";
+    $("utts").innerHTML = "";
+    $("lanes").innerHTML = `<div class="empty">読み込んでいます…</div>`;
+    try {
+      const [buf, tid] = await Promise.all([api(`/${e.date}/${e.id}/audio`, "bin"), api(`/${e.date}/${e.id}/tid`).catch(() => [])]);
+      if (seq !== loadSeq) return;
+      packets = parse(buf); tidSnaps = Array.isArray(tid) ? tid : [];
+      await audio();
+      await build();
+      if (seq !== loadSeq) return;
+      $("sMsg").textContent = `${e.gameStart || e.start} の交信を選択しています`;
+    } catch (err) {
+      if (seq !== loadSeq) return;
+      $("lanes").innerHTML = `<div class="empty err">${esc(err.message)}</div>`;
+      $("sMsg").textContent = err.message;
+    }
+  }
+
+  // 展開して、再生の時刻に並べた音（全員を混ぜたもの）と、話した人ごとの波形の山を作る
+  async function build() {
+    const e = cur;
+    map = timeMap(e, $("squeeze").checked);
+    const total = Math.max(1, Math.ceil(map.total / 1000 * RATE) + RATE / 10);
+    const mix = new Float32Array(total), binLen = RATE * BIN_MS / 1000;
+    peaks = e.speakers.map(() => new Float32Array(Math.ceil(total / binLen) + 1));
+    const decoders = new Map();
+    try {
+      for (const p of packets) {
+        let d = decoders.get(p.s);
+        if (!d) { d = await opus.createDecoder({ sampleRate: RATE, channels: 1 }); decoders.set(p.s, d); }
+        let pcm;
+        try { pcm = d.decodeFloat(p.bytes); } catch (err) { continue; }
+        if (!pcm) continue;
+        const at = Math.round(map.toPlay(p.ms) / 1000 * RATE), pk = peaks[p.s];
+        for (let i = 0; i < pcm.length && at + i < total; i++) {
+          mix[at + i] += pcm[i];
+          const b = ((at + i) / binLen) | 0, a = Math.abs(pcm[i]);
+          if (pk && a > pk[b]) pk[b] = a;
+        }
+      }
+    } finally { for (const d of decoders.values()) try { d.free(); } catch (err) {} }
+    for (let i = 0; i < total; i++) mix[i] = Math.max(-1, Math.min(1, mix[i]));
+    buffer = ctx.createBuffer(1, total, RATE);
+    buffer.getChannelData(0).set(mix);
+    lanes();
+    utts();
+    draw();
+  }
+
+  function speakerTitle(sp) {
+    if (sp.dispatcher) return `<div><b>司令</b></div><div title="${esc(sp.label)}">${esc(sp.name || sp.label.replace("司令員 ", ""))}</div>`;
+    const role = (sp.label.match(/（(.+)）/) || [])[1] || "";
+    return `<div><b>${esc(sp.train || "列番未設定")}</b> ${esc(role)}</div><div title="${esc(sp.name)}">${esc(sp.name)}</div>`;
+  }
+  const color = (sp) => sp.dispatcher ? "#2f6fc4" : "#2f9a3c";
+
+  function lanes() {
+    const e = cur, el = $("lanes");
+    const order = e.speakers.map((sp, i) => i).sort((a, b) => e.speakers[b].dispatcher - e.speakers[a].dispatcher);
+    el.innerHTML = order.map((i) => `<div class="lane"><div class="who">${speakerTitle(e.speakers[i])}</div><canvas data-s="${i}"></canvas></div>`).join("")
+      + `<div class="ruler"><div></div><canvas></canvas></div><div class="head" id="head"></div>`;
+    const dpr = devicePixelRatio || 1, totalMs = buffer.duration * 1000;
+    el.querySelectorAll(".lane canvas").forEach((cv) => {
+      const w = cv.clientWidth, h = cv.clientHeight, s = Number(cv.dataset.s), sp = e.speakers[s], pk = peaks[s];
+      cv.width = w * dpr; cv.height = h * dpr;
+      const g = cv.getContext("2d"); g.scale(dpr, dpr);
+      g.strokeStyle = "#eef1f5"; g.beginPath(); g.moveTo(0, h / 2); g.lineTo(w, h / 2); g.stroke();
+      // 発話の所は薄く塗る
+      g.fillStyle = sp.dispatcher ? "rgba(30,90,180,.07)" : "rgba(30,130,40,.07)";
+      for (const u of e.utterances.filter((u) => u.s === s)) {
+        const x0 = map.toPlay(u.at) / totalMs * w, x1 = map.toPlay(u.at + u.len) / totalMs * w;
+        g.fillRect(x0, 1, Math.max(1, x1 - x0), h - 2);
+      }
+      g.fillStyle = color(sp);
+      const perPx = pk.length / w;
+      for (let x = 0; x < w; x++) {
+        let m = 0;
+        for (let b = Math.floor(x * perPx); b < Math.max(Math.floor((x + 1) * perPx), Math.floor(x * perPx) + 1) && b < pk.length; b++) m = Math.max(m, pk[b]);
+        if (m < 0.004) continue;
+        const a = Math.min(1, m * 1.6) * (h / 2 - 3);
+        g.fillRect(x, h / 2 - a, 1, a * 2);
+      }
+    });
+    const rc = el.querySelector(".ruler canvas"), w = rc.clientWidth, h = rc.clientHeight;
+    rc.width = w * dpr; rc.height = h * dpr;
+    const g = rc.getContext("2d"); g.scale(dpr, dpr); g.fillStyle = "#5a6a80"; g.font = "10px Consolas, monospace";
+    const step = totalMs > 120000 ? 30000 : totalMs > 40000 ? 10000 : totalMs > 12000 ? 5000 : 1000;
+    for (let t = 0; t <= totalMs; t += step) { const x = t / totalMs * w; g.fillRect(x, 0, 1, 4); if (t < totalMs - step / 3) g.fillText(t / 1000 + "秒", x + 2, 13); }
+    el.onclick = (ev) => {
+      const c = el.querySelector(".lane canvas"); if (!c) return;
+      const r = c.getBoundingClientRect(); if (ev.clientX < r.left) return;
+      seek((ev.clientX - r.left) / r.width * totalMs);
+    };
+  }
+
+  function utts() {
+    const e = cur;
+    $("utts").innerHTML = e.utterances.map((u, k) => {
+      const sp = e.speakers[u.s] || { label: "", dispatcher: false };
+      const who = sp.dispatcher ? `司令（${esc(sp.name || sp.label)}）` : `${esc(sp.train || "列番未設定")}列車`;
+      const to = sp.dispatcher ? (e.kind === "共通" ? `→ ${esc(e.train || "")}列車` : "→ 全列車") : "→ 司令";
+      return `<tr data-k="${k}"><td class="mono">${esc(gameAt(e, u.at) || fmt(u.at))}</td><td><span class="dot" style="background:${color(sp)}"></span>${who}</td>
+        <td class="mono">${(u.len / 1000).toFixed(1)}秒</td><td class="muted">${to}</td></tr>`;
+    }).join("");
+  }
+  $("utts").addEventListener("click", (ev) => { const tr = ev.target.closest("tr[data-k]"); if (tr && cur && map) seek(map.toPlay(cur.utterances[Number(tr.dataset.k)].at)); });
+
+  // ---- 再生 ----
+  const rate = () => Number($("rate").value) || 1;
+  const totalMs = () => buffer ? buffer.duration * 1000 : 0;
+  function now() { return playing ? Math.min(totalMs(), startPos + (ctx.currentTime - startedAt) * 1000 * rate()) : pos; }
+  function startPlay() {
+    if (!buffer || !ctx) return;
+    ctx.resume();
+    if (pos >= totalMs() - 50) pos = 0;
+    src = ctx.createBufferSource(); src.buffer = buffer; src.playbackRate.value = rate(); src.connect(fx.input);
+    src.start(0, pos / 1000);
+    startedAt = ctx.currentTime; startPos = pos; playing = true;
+    src.onended = () => { if (playing) { pos = totalMs(); stopPlay(); } };
+    $("play").textContent = "❚❚";
+  }
+  function stopPlay() {
+    if (playing) pos = now();
+    playing = false;
+    if (src) { try { src.onended = null; src.stop(); } catch (e) {} src = null; }
+    $("play").textContent = "▶";
+    draw();
+  }
+  function seek(ms) {
+    const was = playing;
+    if (playing) stopPlay();
+    pos = Math.max(0, Math.min(ms, totalMs()));
+    if (was) startPlay(); else draw();
+  }
+  $("play").onclick = () => { if (!buffer) return; playing ? stopPlay() : startPlay(); };
+  $("cmdPlay").onclick = () => $("play").click();
+  $("stop").onclick = () => { stopPlay(); pos = 0; draw(); };
+  $("rate").onchange = () => { if (playing) { stopPlay(); startPlay(); } };
+  $("squeeze").onchange = async () => {
+    if (!cur || !buffer) return;
+    const orig = map.toOrig(now());
+    stopPlay();
+    await build();
+    pos = map.toPlay(orig); draw();
+  };
+  const starts = () => cur && map ? cur.utterances.map((u) => map.toPlay(u.at)).sort((a, b) => a - b) : [];
+  $("prev").onclick = () => { const t = now() - 800; const s = starts().filter((x) => x < t); seek(s.length ? s[s.length - 1] : 0); };
+  $("next").onclick = () => { const t = now() + 50; const s = starts().find((x) => x > t); if (s != null) seek(s); };
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === " " && !ev.target.closest("input, select, button, textarea") && $("loginBack").hidden) { ev.preventDefault(); $("play").click(); }
+  });
+
+  function draw() {
+    if (!cur || !buffer) return;
+    const p = now(), t = totalMs();
+    const c = $("lanes").querySelector(".lane canvas"), head = $("head");
+    if (c && head) head.style.left = (c.offsetLeft + p / t * c.clientWidth) + "px";
+    $("lcd").textContent = `${fmt(p)} / ${fmt(t)}`;
+    const orig = map.toOrig(p);
+    let speaking = null;
+    $("utts").querySelectorAll("tr").forEach((tr) => {
+      const u = cur.utterances[Number(tr.dataset.k)], on = orig >= u.at && orig < u.at + u.len;
+      tr.classList.toggle("now", on);
+      if (on) speaking = cur.speakers[u.s];
+    });
+    $("tTime").textContent = cur.gameStart ? "ゲーム内 " + gameAt(cur, orig) : "交信の始まりから " + fmt(orig);
+    tid(orig, speaking);
+  }
+
+  // ---- 当時の在線（tid.html?replay=1 に、その時刻の在線の写しを渡す） ----
+  const frame = $("tid");
+  let tidKey = "";
+  function tid(orig, speaking) {
+    let snap = null;
+    for (const s of tidSnaps) { if (s.ms <= orig + 500) snap = s; else break; }
+    if (!snap && tidSnaps.length) snap = tidSnaps[0];
+    $("tNote").textContent = snap ? "在線位置の画面と同じ図。話している列車を黄色の枠で囲みます" : "この交信には在線の記録がありません";
+    const focus = speaking && !speaking.dispatcher && speaking.train ? speaking.train : cur.train || "";
+    const key = `${cur.date}/${cur.id}:${snap ? snap.ms : -1}:${focus}`;
+    if (key === tidKey || !frame.contentWindow) return;
+    tidKey = key;
+    const empty = { tid: { trains: [], routes: [], levers: [] }, panels: [], sections: [] };
+    const state = { ...(snap ? snap.s : empty), orders: [], gameTime: snap ? gameAt(cur, snap.ms) : "" };
+    frame.contentWindow.postMessage({ gokkoTidReplay: state, focus }, location.origin);
+  }
+  frame.addEventListener("load", () => { tidKey = ""; draw(); });
+
+  (function loop() { if (playing) draw(); requestAnimationFrame(loop); })();
+  addEventListener("resize", () => { if (cur && buffer) { lanes(); draw(); } });
+
+  renderWho();
+  renderList();
+  if (token) loadDays(); else showLogin(true);
+})();
+</script>
+</body>
+</html>
