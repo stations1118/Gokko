@@ -160,6 +160,20 @@ public sealed class Rules
         foreach (var k in _appearing.Keys.Where(k => !live.Contains(k)).ToList()) _appearing.Remove(k);
     }
 
+    /// <summary>
+    /// 決まり「運転整理の案」: 案を出すなら、整理が1つ以上あり、遅れの点数が縮み、縮む分が下限（weights.minGainSeconds）以上。
+    /// 案は何も動かさないので、列車の動きは見ない（裏で計算する間隔は実時間で2分）
+    /// </summary>
+    public void ObserveAutoDispatch(JsonElement ad)
+    {
+        if (!ad.TryGetProperty("suggested", out var s) || s.ValueKind != JsonValueKind.True) return;
+        var gain = ad.GetProperty("gainSeconds").GetDouble();
+        var min = ad.GetProperty("weights").GetProperty("minGainSeconds").GetDouble();
+        var changes = ad.GetProperty("changes").GetArrayLength();
+        if (changes == 0 || gain < min || ad.GetProperty("scoreAfter").GetDouble() >= ad.GetProperty("scoreBefore").GetDouble())
+            Report("運転整理の案", "-", $"案の中身がおかしい（整理 {changes}・縮む遅れ {gain}秒・下限 {min}秒）", once: ad.GetProperty("computedAt").ToString());
+    }
+
     /// <summary>走り終えたあとの確かめ（今は、途中で見たものだけで決める）。</summary>
     public void Finish() { }
 
@@ -169,7 +183,8 @@ public sealed class Rules
         var lines = log.Split('\n');
         for (var i = 0; i < lines.Length; i++)
         {
-            if (!Regex.IsMatch(lines[i], @"^\s*(fail|crit):|Unhandled exception")) continue;
+            // 運転整理の案の計算の失敗は、警告（warn）で出す（AutoDispatchService）
+            if (!Regex.IsMatch(lines[i], @"^\s*(fail|crit):|Unhandled exception") && !lines[i].Contains("運転整理の案の計算に失敗")) continue;
             var text = (i + 1 < lines.Length ? lines[i + 1] : lines[i]).Trim();
             Report("エラー", "-", text.Length > 200 ? text[..200] : text, once: text);
         }

@@ -223,6 +223,7 @@ public sealed class Run(Scenario scenario, Options opt, string serverDir, string
                 var ai = await _http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/ai-trains");
                 var dia = await _http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/diagram");
                 rules.Observe(tid, ai, dia);
+                rules.ObserveAutoDispatch(await _http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/auto-dispatch"));
             }
             rules.Finish();
         }

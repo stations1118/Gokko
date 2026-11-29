@@ -76,6 +76,7 @@ builder.Services.AddSingleton(sp => new ExtensionBook(dataDir, sp.GetService<ILo
 builder.Services.AddSingleton<ExtensionExchange>(); // 内線電話（駅・司令・乗務員。列車無線とは別の回線）
 builder.Services.AddSingleton<ExtensionPublisher>();
 builder.Services.AddHostedService<ExtensionTicker>();
+builder.Services.AddHostedService<AutoDispatchService>(); // 運転整理の案（決めた間隔で裏で計算する。案を出すだけで、何も動かさない）
 
 builder.Services.AddSignalR(o =>
 {
