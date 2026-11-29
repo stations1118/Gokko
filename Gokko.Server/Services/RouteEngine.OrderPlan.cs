@@ -224,10 +224,11 @@ public sealed partial class RouteEngine
                         if (isComing) (leader, leaderArr) = (x.R.Train, arr);
                     }
 
-                    // 出発の順: 手で決めていればその順（入っていない列車は後ろに発の順）、なければ調整したダイヤの発の順
+                    // 出発の順: 手で決めていればその順（入っていない列車は発の順の位置のまま）、なければ調整したダイヤの発の順
                     var byDep = here.OrderBy(x => times[x.R].Dep).ThenBy(x => x.D).ThenBy(x => x.R.Train, StringComparer.Ordinal)
                         .Select(x => x.R.Train).ToList();
-                    order = manual == null ? byDep : manual.Where(byDep.Contains).Concat(byDep.Where(t => !manual.Contains(t))).ToList();
+                    // 手で決めた順は、決めた列車どうしの前後だけ。入っていない列車は調整したダイヤの発の順の位置のまま（EffectiveOrder と同じ）
+                    order = manual == null ? byDep : Reorder(byDep, manual.Where(byDep.Contains).ToList());
                     // 抜かれる列車は、抜く列車が出てから出る（同じ番線の後ろの列車も遅れるので、もう一度まわす）
                     var asideChanged = false;
                     foreach (var (by, standing) in aside)

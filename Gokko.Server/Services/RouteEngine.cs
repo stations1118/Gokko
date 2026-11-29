@@ -430,7 +430,15 @@ public sealed partial class RouteEngine
     /// </summary>
     private IReadOnlyList<string>? EffectiveOrder(string stationId, Dir dir)
     {
-        if (CentralOrder(stationId, dir) is { } manual) return manual;
+        // 手で決めた順は、決めた列車どうしの前後だけに効かせる。並びに入っていない列車（あとから現れた列車など）は、自動の順の位置のまま
+        // （08:44 に決めた水越〜高見沢の走行順に、まだ出ていない 942 だけが残り、09:41 に 942 が現れると、入っていない 914A が 942 のあとに回された。2026-11-30）
+        if (CentralOrder(stationId, dir) is { } manual) return DiaMode && AutoOrder(stationId, dir) is { } auto ? Reorder(auto.ToList(), manual.ToList()) : manual;
+        return AutoOrder(stationId, dir);
+    }
+
+    /// <summary>ダイヤ運転中の、手で決めた順を入れないときの出発順序（固めた順 → 計画 → ダイヤの発の順）。</summary>
+    private IReadOnlyList<string>? AutoOrder(string stationId, Dir dir)
+    {
         if (!DiaMode) return null;
         // 確定させる地点を過ぎた列車の前後は固めた順（RouteEngine.OrderPlan.cs の UpdateOrderLocks）
         if (_lockedDepart.TryGetValue((stationId, dir), out var locked)) return locked.Count > 0 ? locked : null;
@@ -446,7 +454,14 @@ public sealed partial class RouteEngine
     /// </summary>
     private IReadOnlyList<string>? EffectiveSectionOrder(string a, string b)
     {
-        if (CentralSectionOrder(a, b) is { } manual) return manual;
+        // 手で決めた走行順も、決めた列車どうしの前後だけに効かせる（入っていない列車は自動の順の位置のまま。EffectiveOrder と同じ）
+        if (CentralSectionOrder(a, b) is { } manual) return DiaMode && AutoSectionOrder(a, b) is { } auto ? Reorder(auto.ToList(), manual.ToList()) : manual;
+        return AutoSectionOrder(a, b);
+    }
+
+    /// <summary>ダイヤ運転中の、手で決めた順を入れないときの単線区間の走行順（区間に入る時刻の順。出現前の自動運転列車も入れる）。</summary>
+    private IReadOnlyList<string>? AutoSectionOrder(string a, string b)
+    {
         if (!DiaMode) return null;
         // 出現前の自動運転列車（三郷に出す下りなど）も、区間に入る時刻で入れる（抑止中・時刻を過ぎても出せていない列車は除く）。
         // 入れないと、出す前の列車を待たずに対向列車が単線区間を先に取り、ダイヤの行き違いが崩れる（赤山町〜西赤山など、出す駅の先の区間でも）
