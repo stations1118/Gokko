@@ -268,6 +268,12 @@ public sealed class ClientState
     public bool ShuntCancelVisible { get; set; }
 
     /// <summary>
+    /// 在線の報告を受け付けていない（出現待ち）理由が、運転士が「無視して続ける」を選べるもの（ワープの疑い・交代前）か。
+    /// 理由は <see cref="RouteMessage"/> に出る。踏みつぶし・鎖錠中などは無視できない（false）。
+    /// </summary>
+    public bool AppearIgnorable { get; set; }
+
+    /// <summary>
     /// 浅い複製（サーバーが、運転士への配信を車掌・添乗へ回すときに使う）。一覧は複製元と同じものを指すので、
     /// 中身を書き換えず、プロパティごと差し替えること。項目が増えても、そのまま複製される。
     /// </summary>

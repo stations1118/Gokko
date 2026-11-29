@@ -35,6 +35,9 @@ public static class Protocol
     /// <summary>入換で動かすのを取り消す（取消ボタン）。戻り値 string（結果のお知らせ）。</summary>
     public const string ShuntCancel = "ShuntCancel";
 
+    /// <summary>在線の報告を受け付けていない理由（ワープの疑い・交代前）を無視して続ける（「無視して続ける」ボタン）。戻り値 string（結果のお知らせ）。</summary>
+    public const string IgnoreAppearCheck = "IgnoreAppearCheck";
+
     /// <summary>TRAIN CREW の SetRoute の結果を知らせる（在線共有モード）。引数 string（"連動装置_進路 is OK" など）。</summary>
     public const string RouteResult = "RouteResult";
 

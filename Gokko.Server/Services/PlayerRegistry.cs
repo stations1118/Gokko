@@ -71,6 +71,10 @@ public sealed class PlayerInfo
     /// </summary>
     public string? CoupledInto { get; set; }
 
+    /// <summary>運転士が「無視して続ける」を選んだ受け付けの確かめ（ワープの疑い・交代前）。運転画面を出る・列番が変わると外す。</summary>
+    public bool IgnoreWarp { get; set; }
+    public bool IgnoreHandover { get; set; }
+
     /// <summary>この列車が引き継いだ在線の接続ID（継続乗務の在線を自動運転の列車が引き継いだとき）。進路・駅の状態をそこから移す。</summary>
     public string? TakesOver { get; set; }
 
@@ -283,6 +287,64 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
     public const string StandInPrefix = "三郷から来る自動運転の ";
 
     public static bool IsStandInWaiting(PlayerInfo p) => p.AppearReason?.StartsWith(StandInPrefix, StringComparison.Ordinal) == true;
+
+    // ---- 在線の報告を受け付けない場合（同じ列番が2本になる・在線が飛ぶのを、入り口で止める） ----
+    // 踏みつぶし（ほかの列車がいる回路に出た）と鎖錠中（ほかの列車の進路がかかった回路に出た）は RouteEngine が見る（AppearBlocker）。
+    // ここでは、運番（列番から求めた運行番号）で見る2つ。どちらも運転士が「無視して続ける」を選べる
+
+    /// <summary>出現待ちの理由の頭: 同じ運番の残した在線から離れた回路に出た。</summary>
+    public const string WarpPrefix = "ワープの疑い: ";
+
+    /// <summary>出現待ちの理由の頭: 同じ運番（同じ列番）の列車を、ほかの運転士がまだ動かしている。</summary>
+    public const string HandoverPrefix = "交代前: ";
+
+    /// <summary>運転士が「無視して続ける」を選べる出現待ちか。</summary>
+    public static bool IsIgnorable(string? reason) =>
+        reason != null && (reason.StartsWith(WarpPrefix, StringComparison.Ordinal) || reason.StartsWith(HandoverPrefix, StringComparison.Ordinal));
+
+    /// <summary>列番の運番（列番の付け方から求めた運行番号）。解・連の列車など、読めなければ null。</summary>
+    private string? UnyoOf(string number)
+    {
+        var n = NormalizeTrainNumber(number);
+        if (n.Length == 0 || n.StartsWith('解') || n.StartsWith('連')) return null;
+        return Gokko.Common.Unyo.FromTrain(n);
+    }
+
+    private static string NormalizeTrainNumber(string number) => RailData.NormalizeTrain(number ?? "");
+
+    /// <summary>
+    /// 交代前: ダイヤ運転中、同じ列番・同じ運番の列車を、ほかの運転士がまだ運転画面で動かしている（在線に出ている）なら、その理由。
+    /// 同じ編成が2本になるので出さない（前の運転士が運転画面を出て在線を残せば、同じ番線で引き継げる）。参加者のロックの中から呼ぶ
+    /// </summary>
+    private string? HandoverReason(PlayerInfo p, string number)
+    {
+        if (!central.DiaMode || p.IgnoreHandover) return null;
+        var mine = NormalizeTrainNumber(number);
+        var unyo = UnyoOf(number);
+        foreach (var q in _players.Values)
+        {
+            if (q == p || IsVirtual(q.ConnectionId) || !q.InGame || q.TrackCircuits.Count == 0 || q.AppearReason != null) continue;
+            var other = NormalizeTrainNumber(q.CountedTrainNumber);
+            if (other.Length == 0) continue;
+            if (other == mine || unyo != null && UnyoOf(other) == unyo)
+                return $"{HandoverPrefix}{other} をほかの運転士がまだ動かしています（運番 {unyo ?? mine}。前の運転士が運転画面を出てから、同じ番線で始めてください）";
+        }
+        return null;
+    }
+
+    /// <summary>「無視して続ける」（ワープの疑い・交代前の出現待ちのときだけ）。次の報告で、その確かめを飛ばして在線に出す。</summary>
+    public string IgnoreAppearCheck(string connectionId)
+    {
+        if (!_players.TryGetValue(connectionId, out var p)) return "参加していません";
+        lock (p)
+        {
+            if (p.AppearReason?.StartsWith(WarpPrefix, StringComparison.Ordinal) == true) p.IgnoreWarp = true;
+            else if (p.AppearReason?.StartsWith(HandoverPrefix, StringComparison.Ordinal) == true) p.IgnoreHandover = true;
+            else return "いまは無視できる出現待ちではありません";
+            Changed?.Invoke($"受け付けの確かめを無視: {p.TrainNumber}（{p.AppearReason}）");
+        }
+        return "確かめを無視して続けます";
+    }
 
     /// <summary>
     /// 運転画面に入った列車を、赤山町で自動運転の列車を待たせるか（AiTrains が入れる。接続ID・列番・踏んでいる回路 → 出現待ちの理由。待たせないなら null）。
@@ -606,6 +668,28 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
                 return;
             }
 
+            // ワープの疑い（ダイヤ運転中）: 同じ運番（同じ列番）の残した在線があるのに、そこから離れた回路に出た（同じ番線なら上で引き継いでいる）。
+            // 「無視して続ける」なら、残した在線を消して、ここから始める（残すと、自動運転の列車が引き継いで同じ列番が2本になる）
+            var unyo = UnyoOf(number);
+            var mineNumber = NormalizeTrainNumber(number);
+            // フリー運転は、同じシナリオの列番で何人も走るので見ない
+            var sameUnyo = !central.DiaMode ? new List<Ghost>() : _ghosts.Values.Where(g => g.Info.ShuntMove != ShuntMoveState.Parked
+                                                     && (NormalizeTrainNumber(g.Info.TrainNumber) == mineNumber || unyo != null && UnyoOf(g.Info.TrainNumber) == unyo)).ToList();
+            if (sameUnyo.Count > 0)
+            {
+                if (!p.IgnoreWarp)
+                {
+                    var g0 = sameUnyo[0];
+                    var where = data.Line.DescribeZones(g0.Info.Zones) ?? string.Join(" ", g0.Info.TrackCircuits);
+                    p.AppearReason = $"{WarpPrefix}{g0.Info.TrainNumber} の在線が {where} に残っています（その在線の番線で始めると引き継げます）";
+                    return;
+                }
+                foreach (var g in sameUnyo) _ghosts.Remove(g.Id);
+                p.AppearReason = null;
+                Changed?.Invoke($"継続乗務: {string.Join("・", sameUnyo.Select(g => g.Info.TrainNumber))} の在線を消し、{number} を離れた回路から始めました（ワープの疑いを無視）");
+                return;
+            }
+
             var mine = _ghosts.Values.FirstOrDefault(g => g.Owner == p.ConnectionId && g.Info.ShuntMove != ShuntMoveState.Parked);
             p.AppearReason = mine != null ? $"開始番線が違う（継続乗務 {mine.Info.TrainNumber} の在線が残っています）" : null;
         }
@@ -645,6 +729,8 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
             if (p.CoupledInto != null && (!nowIn || number != p.TrainNumber)) p.CoupledInto = null;
             // ダイヤ運転中に列車番号を手入力していなければ、出現待ち（残した在線は引き継がず、消しも踏みつぶしもしない）
             var mustType = central.DiaMode && p.Mode == ShareMode.Shared && !report.TrainNumberTyped;
+            // 「無視して続ける」は、その列番で運転画面に入っている間だけ
+            if (!nowIn || number != p.TrainNumber) p.IgnoreWarp = p.IgnoreHandover = false;
             if (!nowIn)
             {
                 p.AppearReason = null;
@@ -673,6 +759,7 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
             {
                 p.TrackCircuits = circuits;
                 MatchGhost(p, number);
+                if (p.AppearReason == null) p.AppearReason = HandoverReason(p, number);
                 if (p.AppearReason == null && StandInHold?.Invoke(p.ConnectionId, number, circuits) is { } standIn) p.AppearReason = standIn;
             }
 

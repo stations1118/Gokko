@@ -220,6 +220,16 @@ public sealed partial class GameHub(
         return message;
     }
 
+    /// <summary>在線の報告を受け付けていない理由（ワープの疑い・交代前）を無視して続ける（在線共有モード。運転士だけ）。</summary>
+    [HubMethodName(Protocol.IgnoreAppearCheck)]
+    public string IgnoreAppearCheck()
+    {
+        if (relay.IsConductor(Context.ConnectionId) || relay.IsRider(Context.ConnectionId)) return "運転士が扱います";
+        var message = players.IgnoreAppearCheck(Context.ConnectionId);
+        broadcaster.Trigger();
+        return message;
+    }
+
     /// <summary>列車番号の確定（在線共有モード）。ダイヤにある列車か調べる。</summary>
     [HubMethodName(Protocol.CheckTrain)]
     public TrainCheckResult CheckTrain(string train) => routes.CheckTrain(train ?? "");
