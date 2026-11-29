@@ -346,6 +346,35 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 d.Log($"2382B の在線は残っていない。自動運転の 2382B: {await d.AiStatusAsync("2382B") ?? "いない"}");
                 if (!(await d.AiTrainsAsync()).Contains("2382B")) throw new InvalidOperationException("自動運転の 2382B が走っていません（在線を引き継がずに消した）");
             })
+        ]),
+
+        // 11/29 ユーザーの報告: 臨時列車の 回1181 を運転し、浜園で 1181B に変えたあと、自動運転の列車が出てきた。列番を変えると前の列番は
+        // ユーザーの列車でなくなり、始発駅の発車から10分以内なら、自動運転でまた出していた（続きの列番がもう走っているのを見ていなかった）。
+        // 所定のダイヤで同じ形: 回1314A（館浜2番線 13:36 発 → 駒野 6T）→ 折り返して 回1415A。館浜2番線の 1215A（13:16:50 着）が 回1314A になる
+        new("列番を変えたあと前の列番を出さない", "13:30", 16, "ユーザーの代わりが 回1314A で館浜2番線に出て、館浜の発車前に 回1415A（駒野 6T）に列番を変える。自動運転の 回1314A を館浜にまた出さない",
+        [
+            new(0.5, "回1314A で館浜2番線に出る", async d =>
+            {
+                await d.JoinPlayerAsync("回1314A", ["TH76_5LBT"]);
+                d.Log($"回1314A（ユーザーの代わり）が館浜2番線で運転画面に入った。自動運転の 1215A: {await d.AiStatusAsync("1215A") ?? "いない"}");
+            }),
+            new(3, "回1314A が在線に出ている。回1415A に列番を変えて駒野 6T に出る", async d =>
+            {
+                if (await d.AppearReasonAsync("回1314A") is { } reason) throw new InvalidOperationException($"回1314A が出現待ちのままです: {reason}");
+                d.RenamePlayer("回1415A", ["TH75_6T"]);
+                d.Log("回1415A に列番を変えた（駒野 6T）");
+            }),
+            new(8, "自動運転の 回1314A を出していない（館浜 13:36 発の2分前を過ぎた）", async d =>
+            {
+                if ((await d.AiTrainsAsync()).Contains("回1314A")) throw new InvalidOperationException($"自動運転の 回1314A を出しています: {await d.AiStatusAsync("回1314A")}");
+                d.Log("自動運転の 回1314A は出ていない");
+            }),
+            new(14, "まだ 回1314A を出していない（発車から10分の間）", async d =>
+            {
+                if ((await d.AiTrainsAsync()).Contains("回1314A")) throw new InvalidOperationException($"自動運転の 回1314A を出しています: {await d.AiStatusAsync("回1314A")}");
+                d.Log("自動運転の 回1314A は出ていない");
+                d.LeavePlayer();
+            })
         ])
 
     ];
@@ -434,6 +463,9 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
 
     /// <summary>ゲームをつないだ列車の代わりが、運転画面を出る（つながったまま）。</summary>
     public void LeavePlayer() => _player?.Leave();
+
+    /// <summary>ユーザーの代わりの列番を変えて、その回路に出る。</summary>
+    public void RenamePlayer(string train, List<string> circuits) => _player?.Rename(train, circuits);
 
     /// <summary>その列番の出現待ちの理由（出現待ちでなければ null）。</summary>
     public async Task<string?> AppearReasonAsync(string train)
@@ -567,6 +599,12 @@ public sealed class FakePlayer : IAsyncDisposable
     public void Leave()
     {
         lock (_report) (_report.InGame, _report.TrackCircuits) = (false, new List<string>());
+    }
+
+    /// <summary>列番を変えて、その回路に出る（ゲームで次の列番のシナリオに切り替えたのと同じ）。</summary>
+    public void Rename(string train, List<string> circuits)
+    {
+        lock (_report) (_report.TrainNumber, _report.InGame, _report.TrackCircuits) = (train, true, circuits);
     }
 
     private async Task LoopAsync()

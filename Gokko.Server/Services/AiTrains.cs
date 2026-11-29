@@ -267,6 +267,22 @@ public sealed class AiTrains : BackgroundService
     }
 
     /// <summary>走っている列車 d が、このあと続けて・折り返して走る列番（と切り離す車両）を covered に足す。</summary>
+    /// <summary>
+    /// この列車の続き（途中で変わる列番・折り返しの列番）のどれかが、もう走っているか（active にある）。
+    /// 続きが走っていれば、この列車はもう走り終えている（ユーザーが列番を変えて走り続けている など）。
+    /// </summary>
+    private bool LaterPartActive(DiaTrain? d, HashSet<string> active)
+    {
+        for (var k = 0; k < 10 && d != null; k++)
+        {
+            var nextNo = d.Next?.Number ?? (_rail.Turns.TurnOf(d) is { Kind: "折返", Number: { Length: > 0 } tn } ? tn : null);
+            if (nextNo == null) return false;
+            if (active.Contains(RailData.NormalizeTrain(nextNo))) return true;
+            d = _rail.DiaOf(nextNo);
+        }
+        return false;
+    }
+
     private void CoverChain(DiaTrain? d, HashSet<string> covered)
     {
         for (var k = 0; k < 10 && d != null; k++)
@@ -2239,6 +2255,13 @@ public sealed class AiTrains : BackgroundService
             var runningNumbers = _trains.Values.Select(t => t.Number).ToHashSet();
             // 継続乗務の在線を残している列番も出さない（出すと同じ列番が2本になり、在線を引き継げなくなる。在線は3分で引き継ぐ）
             foreach (var g in snapshot.Where(p => p.ConnectionId.StartsWith(PlayerRegistry.GhostPrefix) && p.TrainNumber.Length > 0)) runningNumbers.Add(RailData.NormalizeTrain(g.TrainNumber));
+            // いま走っている列番（自動運転・継続乗務の在線・運転画面に出ているユーザー）。この列番が続きにある列車は、もう走り終えているので出さない。
+            // ユーザーが臨時列車の 回1181 を走らせ、浜園で 1181B に変えると、回1181 はユーザーの列車でなくなり、江ノ原の発車から10分以内なら
+            // 自動運転の 回1181 を江ノ原にまた出していた。列番を入れただけで運転画面にいない人・行路の先の列番は数えない
+            // （数えると、その人に引き継ぐ前の列車まで出なくなる）
+            var activeNow = new HashSet<string>(runningNumbers);
+            foreach (var p in snapshot.Where(p => !PlayerRegistry.IsVirtual(p.ConnectionId) && p.InGame && p.TrackCircuits.Count > 0 && p.CountedTrainNumber.Length > 0))
+                activeNow.Add(RailData.NormalizeTrain(p.CountedTrainNumber));
             foreach (var (dia, number, startDir, cands, firstDep) in SpawnPlans())
             {
                 // ユーザーの列車は出さない。ただし三郷から来る下り（ユーザーは赤山町からしか始められない）は、ユーザーの列番でも三郷から時刻どおり走らせ、
@@ -2247,6 +2270,7 @@ public sealed class AiTrains : BackgroundService
                 var standInDia = IsStandInDia(dia, number);
                 if (standInDia && !standing && users.Contains(number) && snapshot.Any(p => p.InGame && !PlayerRegistry.IsVirtual(p.ConnectionId) && RailData.NormalizeTrain(p.CountedTrainNumber) == number)) continue;
                 if (_spawned.Contains(number) || users.Contains(number) && !standInDia || covered.Contains(number) || runningNumbers.Contains(number)) continue;
+                if (LaterPartActive(dia, activeNow)) continue;
                 if (Rinji?.IsConversion(number) == true) continue; // 特発臨は出さない（元の列車が発駅で列番を変えて走る。出庫の特発臨は、ふつうの出庫と同じく出す）
                 if (_rail.IsIdleTrial(dia)) continue; // 選ばれていない運行番号の試運転は走らない
                 // 出す駅は始発駅（線区の外から来る列車は、線区に入る最初の駅）だけ。終着と、番線を使わずに通過する駅には出さない。
