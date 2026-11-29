@@ -37,7 +37,8 @@ public sealed class CentralControl(GameClock clock)
     private readonly Dictionary<(string A, string B), List<string>> _sectionOrders = new();
     private readonly Dictionary<(string Train, string Station), string> _manual = new();
 
-    // 順序を最後に変えた順番（出発順序と走行順のどちらが新しいかで、同期の向きを決める）
+    // 順序を最後に変えた順番（出発順序と走行順のどちらが新しいか。読む側が、新しい方に合わせた並びを作る。RouteEngine の MergedOrder・MergedSectionOrder）
+    // _orders・_sectionOrders に入るのは、司令員が入れた並びだけ（合わせた並びをここへ書きもどさない。抜けた列車を外すだけ）
     private long _stamp;
     private readonly Dictionary<(string Station, Dir Dir), long> _orderStamps = new();
     private readonly Dictionary<(string A, string B), long> _sectionStamps = new();
@@ -65,26 +66,6 @@ public sealed class CentralControl(GameClock clock)
         }
 
         Changed?.Invoke($"集中扱い: {station} {dir.Label()}出発順序 → {(trains is { Count: > 0 } ? string.Join(" → ", trains) : "自動に戻す")}");
-    }
-
-    /// <summary>走行順に合わせて出発順序を直す（同期。記録には出さず、走行順と同じ更新時刻にする）。</summary>
-    public void SyncOrder(string station, Dir dir, IReadOnlyList<string> trains, long stamp)
-    {
-        lock (_lock)
-        {
-            _orders[(station, dir)] = trains.Distinct().ToList();
-            _orderStamps[(station, dir)] = stamp;
-        }
-    }
-
-    /// <summary>出発順序に合わせて走行順を直す（同期。記録には出さず、出発順序と同じ更新時刻にする）。</summary>
-    public void SyncSectionOrder(string a, string b, IReadOnlyList<string> trains, long stamp)
-    {
-        lock (_lock)
-        {
-            _sectionOrders[SectionKey(a, b)] = trains.Distinct().ToList();
-            _sectionStamps[SectionKey(a, b)] = stamp;
-        }
     }
 
     /// <summary>その駅を抜けた列車を出発順序から外す（黙って。全部抜けたら順序を消す）。</summary>

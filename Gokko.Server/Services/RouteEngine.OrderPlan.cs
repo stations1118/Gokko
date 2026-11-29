@@ -32,8 +32,6 @@ public sealed partial class RouteEngine
     private int _orderPlanKey;
     /// <summary>集中扱いの指示が変わった回数（_central.Changed）。順序を作り直すかの目安。</summary>
     private long _centralVersion;
-    /// <summary>出発順序・走行順を同期で直した回数（同期は _central.Changed を出さないため）。</summary>
-    private long _orderSyncVersion;
 
     private double ClockSpeed => _clock.Now != null && _clock.Speed > 0 ? _clock.Speed : 1;
 
@@ -81,7 +79,6 @@ public sealed partial class RouteEngine
         if (!DiaMode) { _orderPlan = null; return; }
         var h = new HashCode();
         h.Add(Interlocked.Read(ref _centralVersion));
-        h.Add(_orderSyncVersion);
         foreach (var r in _runs.Values)
         {
             if (!r.HasPosition || !r.Initialized) continue;
@@ -331,7 +328,8 @@ public sealed partial class RouteEngine
         foreach (var key in _lockSequence.Keys.Where(k => !op.Depart.ContainsKey(k)).ToList()) _lockSequence.Remove(key);
         foreach (var (key, planned) in op.Depart)
         {
-            if (_central.Order(key.Station, key.Dir) != null) { _lockSequence.Remove(key); continue; } // 手で決めた順を使う
+            // 司令員が出発順序を入れた駅は、手で決めた順を使う（走行順だけを入れた駅は固めた順を捨てない。走行順の列車どうしは EffectiveOrder で合わせる）
+            if (CentralOrder(key.Station, key.Dir) != null) { _lockSequence.Remove(key); continue; }
             if (!_lockSequence.TryGetValue(key, out var seq)) _lockSequence[key] = seq = new List<string>();
             seq.RemoveAll(t => !planned.Contains(t)); // 駅を抜けた・いなくなった
             foreach (var t in planned)
