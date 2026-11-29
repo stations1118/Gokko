@@ -779,8 +779,22 @@
         const a = band[zones[i - 1]], c = band[zones[i]];
         return a.bottom + (z - zones[i - 1]) / (zones[i] - zones[i - 1]) * (c.top - a.bottom);
       }
+      // 番線の段のある駅（詳細表示）: 駅の中は、着・発の時刻で番線の段と駅の端（いちばん上・下の段）の間を縦にまっすぐ動き、
+      // 駅の端から次の駅へ斜めに出る（番線の段から斜めに出ると、ほかの段を横切り、駅を出る時刻が発時刻からずれて見えるため）。
+      // pts は { t, y: 画面の縦, z: ゾーン }。駅のゾーンちょうどの点の前後に、同じ時刻の駅の端の点を足す
+      function bend(pts) {
+        const out = [];
+        pts.forEach((p, i) => {
+          const b = band[p.z], rows = b && Object.keys(b.rows).length > 0, prev = pts[i - 1], next = pts[i + 1];
+          const edge = (o) => (o.z > p.z ? b.bottom : b.top);
+          if (rows && prev && prev.z !== p.z && edge(prev) !== p.y) out.push({ t: p.t, y: edge(prev), z: p.z });
+          out.push(p);
+          if (rows && next && next.z !== p.z && edge(next) !== p.y) out.push({ t: p.t, y: edge(next), z: p.z });
+        });
+        return out;
+      }
       return {
-        stations, band, gaps, left, w, height, now, t0, t1, y: yOf, minPx: c.minPx, day, gameMs,
+        stations, band, gaps, left, w, height, now, t0, t1, y: yOf, bend, minPx: c.minPx, day, gameMs,
         fit: !day && !view.split && isDefault(view.n, DEFAULTS.n), // 通常表示を元のままにしているときは、画面の幅に合わせる
         x: (t) => left + (new Date(t).getTime() - t0) / 60000 * minPx,
         t: (x) => t0 + (x - left) / minPx * 60000
@@ -862,11 +876,11 @@
         for (const s of t.stops)
           for (const v of handOver && s === last ? [s.arr || s.dep] : s.arr && s.dep && s.arr !== s.dep ? [s.arr, s.dep] : [s.dep || s.arr]) {
             const sec = gameSec(v);
-            if (sec != null) pts.push({ t: L.gameMs(sec), y: L.y(s.y, s.track) });
+            if (sec != null) pts.push({ t: L.gameMs(sec), y: L.y(s.y, s.track), z: s.y });
           }
         // 時刻は今からいちばん近いその時刻に置く（今から12時間ほど離れた列車だけ線が切れるが、画面には出ない）
         if (pts.length < 2 || pts[pts.length - 1].t < L.t0 || pts[0].t > L.t1) continue;
-        planLine(own.has(t.train) ? outOwn : out, pts, TYPE_COLORS[t.type] || "var(--text)", t.train, L);
+        planLine(own.has(t.train) ? outOwn : out, L.bend(pts), TYPE_COLORS[t.type] || "var(--text)", t.train, L);
       }
       // 運行のつなぎ: 終点に着いてから、折り返して次の列車として出るまで、その番線の上を横線でつなぐ。
       // 入換で番線が変わるときは、入換の時刻で次の番線に移る。折り返したあとの列車がもう走っていれば引かない（路線の外で折り返す列車は、つなげない）。
@@ -1033,10 +1047,10 @@
         const pts = [];
         for (const s of x.stops)
           for (const v of handOver && s === last ? [s.arr] : s.dep - s.arr >= 1 ? [s.arr, s.dep] : [s.dep])
-            pts.push({ t: L.gameMs(v), y: L.y(s.y, s.track) });
+            pts.push({ t: L.gameMs(v), y: L.y(s.y, s.track), z: s.y });
         if (pts[pts.length - 1].t < L.t0 || pts[0].t > L.t1) continue;
         const sh = heldShift.get(name) || 0;
-        planLine(out, pts, TYPE_COLORS[x.t.type] || "var(--text)", sh ? `${name} +${sh}` : name, L, runBy.has(name) ? 2 : 1.3);
+        planLine(out, L.bend(pts), TYPE_COLORS[x.t.type] || "var(--text)", sh ? `${name} +${sh}` : name, L, runBy.has(name) ? 2 : 1.3);
       }
       out.push(`</g>`);
       return out.join("");
@@ -1126,7 +1140,8 @@
         if (simple || !visible(tr)) return;
         const color = TYPE_COLORS[tr.type] || "var(--text)";
         const tracks = trackMap(tr);
-        const pts = (arr) => arr.map((p) => `${L.x(p.t).toFixed(1)},${L.y(p.y, p.row ?? tracks[p.y]).toFixed(1)}`).join(" ");
+        const pts = (arr) => L.bend(arr.map((p) => ({ t: p.t, y: L.y(p.y, p.row ?? tracks[p.y]), z: p.y })))
+          .map((p) => `${L.x(p.t).toFixed(1)},${p.y.toFixed(1)}`).join(" ");
         const { hist, fc } = smoothBetween(tr);
         if (hist.length > 1) parts.push(`<polyline points="${pts(hist)}" fill="none" stroke="${color}" stroke-width="2"/>`);
         if (fc.length > 1) parts.push(`<polyline points="${pts(fc)}" fill="none" stroke="${color}" stroke-width="1.6" stroke-dasharray="5 4"/>`);
