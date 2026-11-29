@@ -145,13 +145,16 @@ public sealed partial class RouteEngine
             foreach (var (sid, (stop, track)) in t.Stations)
                 if (track is { } k)
                     (uses.TryGetValue((sid, info.Dir, k), out var l) ? l : uses[(sid, info.Dir, k)] = new())
-                        .Add(new TrackUse(t.Type != "回送", stop, t.TerminalId == sid));
+                        .Add(new TrackUse(t.Type != "回送" && !IsSignalYard(sid), stop, t.TerminalId == sid));
         }
 
         return uses;
     }
 
     private Dictionary<string, string>? _diaStationNames;
+
+    /// <summary>信号場か（江ノ原信号場。客を乗せない。営業列車は本線を通過し、そこで始発・終着になる列車はそこでは回送）。</summary>
+    private bool IsSignalYard(string stationId) => _data.Stations.TryGetValue(stationId, out var st) && st.Name.EndsWith("信号場");
 
     /// <summary>時刻表での駅名（停止位置目標の表はこの名前。江ノ原信号場 → 江原検）。</summary>
     private string DiaStationName(StationDef st) =>
@@ -160,7 +163,8 @@ public sealed partial class RouteEngine
 
     /// <summary>
     /// 番線を変える候補にしてよいか。ダイヤで、同じ向きで同じ使い方をする列車がその番線を使っているときだけ。
-    /// ・信号場（江ノ原信号場）: 営業列車は本線を通過するだけなので、番線を変えない（回送だけ、下の決まりで見る）
+    /// ・信号場（江ノ原信号場）: 営業列車は本線を通過するだけなので、番線を変えない。信号場で始発・終着になる列車は、
+    ///   列番が営業列車（江原検発の急行・1241 など）でも信号場では回送なので、回送として下の決まりで見る
     /// ・通過する列車: ダイヤで通過するか、止まって先へ出る列車が使う番線（営業列車は、ダイヤで営業列車が使う番線だけ）
     /// ・止まる列車: ダイヤで止まる列車が使う番線で、終着かどうかが同じ（先へ出る列車を折返用の番線に入れない。日野森1番の上りなど）。
     ///   客を乗せる列車（回送でなく、停車）は、ダイヤで客を乗せて止まる列車が使う番線だけ（ホームのない通過線を外す。赤山町2番など）。
@@ -169,9 +173,11 @@ public sealed partial class RouteEngine
     private bool TrackFitsDia(TrainRun r, StationRun s, int track, Dictionary<(string Station, Dir Dir, int Track), List<TrackUse>> uses)
     {
         if (!uses.TryGetValue((s.St.Id, r.Dir, track), out var list)) return false;
-        if (r.Type != "回送" && s.St.Name.EndsWith("信号場")) return false;
-        if (s.StopType == "通過" && !s.IsStart) return list.Any(u => (u.Stop == "通過" || !u.Ends) && (r.Type == "回送" || u.Passenger));
-        var passenger = r.Type != "回送" && s.StopType == "停車";
+        var yard = IsSignalYard(s.St.Id);
+        var deadhead = r.Type == "回送" || (yard && (s.Terminal || s.IsStart));
+        if (yard && !deadhead) return false;
+        if (s.StopType == "通過" && !s.IsStart) return list.Any(u => (u.Stop == "通過" || !u.Ends) && (deadhead || u.Passenger));
+        var passenger = !deadhead && s.StopType == "停車";
         if (!list.Any(u => u.Stop != "通過" && u.Ends == s.Terminal && (!passenger || (u.Passenger && u.Stop == "停車")))) return false;
         return CarsOfTrain is not { } carsOf || StopMarkerTable?.Find(r.Dir, DiaStationName(s.St), track.ToString()) is not { Markers.Count: > 0 } e
             || e.Markers.Max(m => m.Cars) >= carsOf(r.Train);
