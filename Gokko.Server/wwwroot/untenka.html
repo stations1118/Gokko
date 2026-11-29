@@ -141,6 +141,7 @@
         <div class="list" id="trains" style="max-height:220px"></div>
         <div class="row" id="trainBtns">
           <button id="addTrain">列車を追加</button>
+          <button id="addBase" title="所定の列車の時刻・番線・停車を変えます（時変・着発線変更）。適用している間だけ、所定のダイヤのその列車を差し替えます。種別・運行番号・後運用は所定のまま">所定の列車を変更</button>
           <button id="addSplit" title="走っている列車（このグループの列車か所定の列車）から、途中の停車駅や終点で車両を切り離して、別の列車として走らせます">切り離しを追加</button>
           <button id="addYard" title="選んでいる列車の終点の駅の中で、番線から番線へ入換を続けます（江ノ原信号場 10番線 → 13番線 → 11番線 など）。入換1回ごとに、その駅だけの回送を作ってつなぎます">構内入換を追加</button>
           <button id="dupTrain">複製</button>
@@ -342,7 +343,7 @@
     $("withdraw").disabled = !cur.id || cur.applied || !(cur.status === "申請中" || cur.status === "承認") || !(mine || base.me.approver);
     $("remove").disabled = !cur.id || cur.applied || cur.status === "承認" || !(mine || base.me.approver);
     $("approveBox").hidden = !(base.me.approver && cur.status === "申請中");
-    for (const id of ["addTrain", "addSplit", "addYard", "dupTrain", "delTrain", "dgDraw"]) $(id).disabled = !ed;
+    for (const id of ["addTrain", "addBase", "addSplit", "addYard", "dupTrain", "delTrain", "dgDraw"]) $(id).disabled = !ed;
     if (!ed && drawing) { drawing = null; $("dgDraw").classList.remove("on"); }
     $("dupTrain").disabled = $("delTrain").disabled = !ed || curTrain < 0;
     drawTrains();
@@ -376,7 +377,7 @@
         ${yardRow && /^解/.test(t.number || "") && f.dep ? `<td colspan="3">${esc(stById[f.st]?.name || "")} ${f.track != null ? `${f.track}番線で` : ""}切り離し <span class="mono">${esc(short(f.dep))}</span>${t.turnNext ? ` → ${esc(t.turnNext)}` : ""}</td><td class="muted">${esc(dirOf(t) || "")}</td></tr>`
         : yardRow ? `<td colspan="3">${esc(stById[f.st]?.name || "")} 構内入換 <span class="mono">${esc(short(f.arr || f.dep))}</span> ${f.track != null ? `${f.track}番線へ` : ""}</td><td class="muted">${esc(dirOf(t) || "")}</td></tr>`
           : `<td>${esc(f ? stById[f.st]?.name : "")} <span class="mono">${esc(short(f?.dep))}</span></td><td>→</td>
-        <td>${esc(l ? stById[l.st]?.name : "")} <span class="mono">${esc(short(l?.arr || l?.dep))}</span></td><td class="muted">${esc(t.dest)}行 ${esc(dirOf(t) || "")}</td></tr>`}`;
+        <td>${esc(l ? stById[l.st]?.name : "")} <span class="mono">${esc(short(l?.arr || l?.dep))}</span></td><td class="muted">${t.base ? `<b style="color:#c00">所定の変更</b>` : `${esc(t.dest)}行`} ${esc(dirOf(t) || "")}</td></tr>`}`;
     }).join("");
     $("trains").innerHTML = cur.trains.length ? `<table><thead><tr><th>列番</th><th>種別</th><th>発</th><th></th><th>着</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
       : `<div class="note" style="padding:4px">列車がありません。${editable() ? "［列車を追加］で入れます。" : ""}</div>`;
@@ -395,6 +396,20 @@
     return { unyo: prev ? prev.unyo : (base.freeUnyo || ""), number: "", type: "普通", label: "", dest: "", stops: [] };
   }
   $("addTrain").onclick = () => { cur.trains.push(newTrain()); curTrain = cur.trains.length - 1; dirty = true; drawEditor(); $("tNumber").focus(); };
+  // ---- 所定の列車の変更（時変・着発線変更・停車／通過）: 所定の列車を写して、時刻・番線・停車だけ変える ----
+  $("addBase").onclick = () => {
+    const n = (prompt("時刻・番線を変える所定の列車の列番", "") || "").trim();
+    if (!n) return;
+    const p = plan && plan.find((x) => x.name === n);
+    if (!p) { alert(`${n}: 所定の時刻表にない列番です（運転課の図に出ている列車だけ変えられます）`); return; }
+    if (cur.trains.some((x) => x.number === n)) { alert(`${n} はもうこのグループにあります`); return; }
+    cur.trains.push({ base: true, unyo: p.unyo || "", number: n, type: p.type, label: "", dest: "", cars: 0, turnHow: "", turnNext: "", turnVia: "", turnTime: null, from: "",
+      stops: p.stops.map((x) => ({ st: x.st, stop: x.stop === "停" ? "停" : "通", arr: x.arr ?? null, dep: x.dep ?? null, track: x.track ?? null })) });
+    curTrain = cur.trains.length - 1;
+    manual.add(cur.trains[curTrain]); // 所定の時刻をそのまま使う（通過駅の時刻を自動で入れ直さない）
+    dirty = true;
+    drawEditor();
+  };
   // ---- 切り離し: 「解＋元の列番」の列車を、切り離す駅（元の列車が停車する駅。途中駅でも終点でも）から出す ----
   $("addSplit").onclick = () => {
     $("splitBox").hidden = false;
@@ -570,6 +585,9 @@
     $("tDep").value = short(t.stops[0]?.dep);
     drawPrev(t);
     for (const id of ["tUnyo", "tNumber", "tCars", "tType", "tLabel", "tDest", "tFrom", "tTo", "tDep", "lay", "fill", "tTurnHow", "tTurnNext", "tTurnVia", "tTurnTime", "tPrev"]) $(id).disabled = !ed;
+    // 所定の列車の変更: 列番・種別・運行番号・駅の並び・後運用は所定のまま（変えるのは時刻・番線・停車）
+    if (t.base) for (const id of ["tUnyo", "tNumber", "tCars", "tType", "tLabel", "tDest", "tFrom", "tTo", "lay", "fill", "tTurnHow", "tTurnNext", "tTurnVia", "tTurnTime", "tPrev"]) $(id).disabled = true;
+    if (t.base) $("tPrevBox").hidden = true;
     drawHint(t);
     drawTurn(t);
     drawStops(t);
@@ -818,6 +836,7 @@
   }
 
   function drawHint(t) {
+    if (t.base) { $("tHint").textContent = "所定の列車の変更: 時刻・番線・停車／通過を変えられます（種別・運行番号・後運用は所定のまま。適用している間だけ差し替えます）"; return; }
     const type = base.types.find((x) => x.type === t.type);
     const d = dirOf(t);
     const hint = t.turnHow === "連結" ? "増結車の列番は「連＋連結する列車の列番」" : makeNumber(t) ? "列番は運行番号と発車時刻から自動で入ります（手で直せます）" : t.unyo && (parseInt(t.unyo, 10) || 0) % 2 === 1 ? "列番を自動で入れるには、運行番号を偶数にします" : t.type === "回送" ? "列番は「回」で始める" : type && type.suffix ? `列番の末尾は ${type.suffix}` : "列番の末尾に種別の文字を付けない";
@@ -1188,12 +1207,14 @@
       i, t, name: t.number || "（列番なし）", type: t.type, unyo: t.unyo,
       sh: shape(t.stops.filter((s) => zoneOf(s.st) != null).map((s) => ({ y: zoneOf(s.st), stop: s.stop, arr: s.arr, dep: s.dep, track: s.track })))
     })).filter((m) => m.sh.pts.length >= 2 || (m.t.stops.length === 1 && m.sh.pts.length >= 1)); // 増結車・構内入換は、その駅の1点だけでもよい
-    const shownPlan = plan.filter((p) => dv.trial || !p.trial); // 試運転は「試運転を表示」のときだけ
+    // 試運転は「試運転を表示」のときだけ。このグループで変えた所定の列車は、変えた形にする（元の形は点線で残す。つなぎ線も変えた形から）
+    const over = new Map(mine.filter((m) => m.t.base && m.sh.pts.length >= 2).map((m) => [m.name, m]));
+    const shownPlan = plan.filter((p) => dv.trial || !p.trial).map((p) => over.has(p.name) ? { ...p, sh: over.get(p.name).sh, orig: p.sh, over: true } : p);
     // 関係する列車（このグループのほかの列車も相手にする）
     const rel = new Set(); const lines = [];
     for (const m of mine) {
       if (m.sh.pts.length < 2) continue;
-      for (const r of relations(m, [...shownPlan, ...mine.filter((x) => x !== m && x.sh.pts.length >= 2)])) {
+      for (const r of relations(m, [...shownPlan.filter((p) => !p.over), ...mine.filter((x) => x !== m && x.sh.pts.length >= 2)])) {
         rel.add(r.o.name);
         for (const w of r.why) lines.push({ me: m.name, o: r.o, w });
       }
@@ -1240,8 +1261,11 @@
     for (const p of shownPlan) {
       if (p.sh.pts.length < 2) continue;
       const out = rel.has(p.name) ? strong : faint, color = DC[p.type] || "#e6e8eb";
-      out.push(`<polyline points="${ptsStr(L, p.sh.pts)}" fill="none" stroke="${color}" stroke-width="${rel.has(p.name) ? 1.3 : 1.1}"/>`);
-      out.push(`<text ${labelAt(L, p.sh.pts, 3)} font-size="9" fill="${color}">${esc(p.name)}</text>`);
+      if (p.over) out.push(`<polyline points="${ptsStr(L, p.orig.pts)}" fill="none" stroke="${color}" stroke-width="1" stroke-dasharray="2 3"><title>${esc(p.name)}（変える前）</title></polyline>`);
+      else {
+        out.push(`<polyline points="${ptsStr(L, p.sh.pts)}" fill="none" stroke="${color}" stroke-width="${rel.has(p.name) ? 1.3 : 1.1}"/>`);
+        out.push(`<text ${labelAt(L, p.sh.pts, 3)} font-size="9" fill="${color}">${esc(p.name)}</text>`);
+      }
       const nx = p.turn && byNo.get(p.turn);
       if (nx && nx.sh.pts.length) {
         // 入換して折り返す列車は、入換先の段（5番線・Y線・E線など）を通る
@@ -1256,14 +1280,19 @@
     const mineP = [];
     // 後運用: 手で決めたもの（そのまま折返・入換して折返）、自動なら同じ運行番号の次の列車、「折り返さない」ならつながない
     const byUnyo = new Map();
-    for (const m of mine) { if (!byUnyo.has(m.unyo)) byUnyo.set(m.unyo, []); byUnyo.get(m.unyo).push(m); }
+    for (const m of mine) { if (m.t.base) continue; if (!byUnyo.has(m.unyo)) byUnyo.set(m.unyo, []); byUnyo.get(m.unyo).push(m); }
     for (const list of byUnyo.values()) list.sort((a, b) => a.sh.pts[0].t - b.sh.pts[0].t);
+    const mineHasPrev = new Set(), mineHasNext = new Set();
     for (const m of mine) {
+      if (m.t.base) continue;
       const how = m.t.turnHow || "";
       let nx = null;
       if (how === "発" || how === "入換" || how === "種別変更") nx = mine.find((x) => x !== m && x.t.number && x.t.number === m.t.turnNext);
       else if (how === "") { const list = byUnyo.get(m.unyo); nx = list[list.indexOf(m) + 1] || null; }
+      // 後運用が所定の列車（終夜の翌朝の始発）・増結車の連結も、そこで終わりではない
+      if (nx || ((how === "発" || how === "入換" || how === "連結") && m.t.turnNext)) mineHasNext.add(m);
       if (!nx) continue;
+      mineHasPrev.add(nx);
       const a = m.sh.pts[m.sh.pts.length - 1], b = nx.sh.pts[0];
       let shunt = null;
       if (how === "入換") {
@@ -1289,6 +1318,35 @@
       mineP.push(`<text ${labelAt(L, m.sh.pts, 5)} font-size="11" font-weight="600" fill="${color}" paint-order="stroke" stroke="#2b2f36" stroke-width="3">${esc(m.name)}</text>`);
     }
     P.push(`<g clip-path="url(#dgClip)" pointer-events="none">${mineP.join("")}</g>`);
+    // 入庫（運用の終わり）は▲、出庫（運用の始まり）は〇。そばに運行番号を小さく（出庫は左上、入庫は右下に寄せて、重ならないように）
+    const inout = [];
+    const mark = (pt, kind, unyo, color, strongMark) => {
+      if (!pt) return;
+      const x = L.x(pt.t), y = L.y(pt.z, pt.track), op = strongMark ? 1 : 0.8;
+      if (kind === "out") inout.push(`<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="5" fill="#2b2f36" stroke="${color}" stroke-width="1.6" opacity="${op}"><title>出庫${unyo ? `（運行${esc(unyo)}）` : ""}</title></circle>`
+        + (unyo ? `<text x="${(x - 6).toFixed(1)}" y="${(y - 7).toFixed(1)}" text-anchor="end" font-size="10" font-weight="700" fill="${color}" opacity="${op}" paint-order="stroke" stroke="#2b2f36" stroke-width="2.5">${esc(unyo)}</text>` : ""));
+      else inout.push(`<path d="M${x.toFixed(1)},${(y - 6).toFixed(1)} L${(x + 5.5).toFixed(1)},${(y + 4).toFixed(1)} L${(x - 5.5).toFixed(1)},${(y + 4).toFixed(1)} Z" fill="${color}" opacity="${op}"><title>入庫${unyo ? `（運行${esc(unyo)}）` : ""}</title></path>`
+        + (unyo ? `<text x="${(x + 7).toFixed(1)}" y="${(y + 12).toFixed(1)}" font-size="10" font-weight="700" fill="${color}" opacity="${op}" paint-order="stroke" stroke="#2b2f36" stroke-width="2.5">${esc(unyo)}</text>` : ""));
+    };
+    // 所定の列車: 前の列車がない（その列車になる列車がない）なら出庫、終点のあとがなければ入庫。このグループの臨時列車につないだもの（前運用・後運用）は除く
+    const planPrev = new Set(shownPlan.map((p) => p.turn).filter((n) => n));
+    const linkedFrom = new Set(cur.trains.map((t) => t.from).filter((n) => n));
+    const linkedTo = new Set(cur.trains.filter((t) => (t.turnHow === "発" || t.turnHow === "入換") && t.turnNext).map((t) => t.turnNext));
+    for (const p of shownPlan) {
+      if (p.sh.pts.length < 2) continue;
+      const color = DC[p.type] || "#e6e8eb", st = rel.has(p.name) || p.over;
+      if (!planPrev.has(p.name) && !linkedTo.has(p.name)) mark(p.sh.pts[0], "out", p.unyo, color, st);
+      if (!p.turn && !linkedFrom.has(p.name)) mark(p.sh.pts[p.sh.pts.length - 1], "in", p.unyo, color, st);
+    }
+    // このグループの臨時列車: 前の列車がない（前運用・切り離しもない）なら出庫、後運用がなければ入庫
+    for (const m of mine) {
+      if (m.t.base || m.sh.pts.length < 2) continue;
+      const color = DC[m.type] || "#e6e8eb";
+      const fromSplit = /^解/.test(m.t.number || "") || cur.trains.some((x) => /^解/.test(x.number || "") && x.turnNext === m.t.number);
+      if (!mineHasPrev.has(m) && !m.t.from && !fromSplit) mark(m.sh.pts[0], "out", m.unyo, color, true);
+      if (!mineHasNext.has(m)) mark(m.sh.pts[m.sh.pts.length - 1], "in", m.unyo, color, true);
+    }
+    P.push(`<g clip-path="url(#dgClip)" pointer-events="none">${inout.join("")}</g>`);
     // ◆（このグループの列車の駅ごと）。途中の停車駅は着（左半分）と発（右半分）に分ける（離せば長く停車できる）。
     // 通過駅・発駅は発の◆、終点は着の◆
     for (const m of mine) {
