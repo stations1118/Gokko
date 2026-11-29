@@ -247,6 +247,7 @@ public sealed class StateBroadcaster : BackgroundService
                     state.DepartureLabel = output.DepartureLabel;
                     state.RouteMessage = output.Message;
                     state.AppearIgnorable = !ai && PlayerRegistry.IsIgnorable(p.AppearReason);
+                    if (!ai && output.NumberCheck is { } check) (state.NumberCheck, state.NumberCheckNext) = (check.Text, check.Next);
                 }
                 else
                 {

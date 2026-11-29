@@ -320,6 +320,7 @@ public sealed partial class MainForm : Form
             "左下の［タブレット］は乗務タブレットをクライアントの中の窓で、ブラウザメニューはふつうのブラウザで開きます。\n\n" +
             "モード選択へ: クライアントを起動し直さずに、運転士・車掌・司令などを選び直します。");
         BuildIncidentPopup(); // 特発は、どの画面の上にも重ねて出す
+        BuildNumberCheckPopup(); // 列車番号確認も、どの画面の上にも重ねて出す
         BuildHelpPopup();
 
         // 切替キー: 右に寄せて並べる。運転士の画面の［継続乗務］は右の2つ（列車無線・設定）と、［出発要求］はその左と区切りをそろえる
@@ -1527,6 +1528,7 @@ public sealed partial class MainForm : Form
 
         // 進路
         var shared = _server.IsJoined && _server.Mode == ShareMode.Shared;
+        UpdateNumberCheck(state, shared);
         _routeTab.Enabled = shared;
         if (!shared)
         {

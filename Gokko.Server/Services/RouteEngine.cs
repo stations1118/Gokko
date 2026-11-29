@@ -845,7 +845,8 @@ public sealed partial class RouteEngine
         string DepartureLabel,
         string? Message,
         List<RouteKey>? ConductorDeletes = null,
-        string? PlanDetail = null);
+        string? PlanDetail = null,
+        (string Text, string? Next)? NumberCheck = null);
 
     private readonly Dictionary<string, Output> _outputs = new();
 
@@ -2109,6 +2110,31 @@ public sealed partial class RouteEngine
         run.Requests.RemoveAll(r => r.Released && (now - r.RequestedUtc).TotalMinutes > 5);
     }
 
+    /// <summary>
+    /// ダイヤ運転中に、ほかの駅から走ってくる列番（時刻表の最初の駅がこの駅でない）が、その終着駅で見つかった（始発の扱いになった）か。
+    /// 始発の入換（引上線から番線へ）はしない。始発駅での入換（951 → 1050 の X線 → 1番線、連777 の E線 → 4番線）は、この駅が最初の駅なので当たらない。
+    /// </summary>
+    private bool StaleAtTerminal(TrainRun run, StationRun st) =>
+        DiaMode && st.IsStart && st.Terminal && run.Dia is { Stops.Count: > 0 } d && d.Stops[0].StationId != st.St.Id;
+
+    /// <summary>
+    /// 列車番号確認のお知らせ（クライアントのポップ）: 列番の打ち替え忘れ（<see cref="StaleAtTerminal"/>）で、
+    /// 引上線などの、始発の入換の元にいるとき。時刻表の折返の列番があれば、それも書く。なければ null。
+    /// </summary>
+    private (string Text, string? Next)? NumberCheckOf(TrainRun run)
+    {
+        if (run.Stations.FirstOrDefault(s => s.IsStart && !s.Done) is not { } st || !StaleAtTerminal(run, st)) return null;
+        var onSource = st.St.Routes[run.Dir].Shunts.Any(sh =>
+            (sh.FromCircuit ?? (sh.From is { } f && st.St.TrackCircuit.TryGetValue(f, out var c) ? c : null)) is { } fc
+            && run.Player.TrackCircuits.Contains(fc)
+            && !(st.Track is { } t && st.St.TrackCircuit.TryGetValue(t, out var tc) && run.Player.TrackCircuits.Contains(tc)));
+        if (!onSource) return null;
+        var text = $"{run.Train}は{st.St.Name}止めの列車です。";
+        var next = _data.Turns.TurnOf(run.Dia!) is { Kind: "折返", Number: { Length: > 0 } n } ? n : null;
+        if (next != null) text += $"\n折返しの列車番号は　{next}　です。";
+        return (text, next);
+    }
+
     /// <summary>番線の決め方: 集中扱いの指定 ＞ 待避 ＞ ユーザーの選択 ＞ 所定。</summary>
     private void ChooseTrack(TrainRun run, StationRun st)
     {
@@ -2125,7 +2151,9 @@ public sealed partial class RouteEngine
         // X線からの入換元と取り違えないように
         if (st.IsStart && routes.Depart.Keys.Any(k => st.St.TrackCircuit.TryGetValue(k, out var dc) && run.Player.TrackCircuits.Contains(dc)))
             st.WasOnDepartTrack = true;
-        if (st.IsStart)
+        // ほかの駅から走ってくる列番が、その終着駅の引上線などで見つかったら、始発の入換はしない（列番の打ち替え忘れ。
+        // 大道寺 Y線に 1182C のまま現れた列車を、Y線から 2番線へ戻さない。時刻表に、終着で引上線から番線へ戻る入換はない）
+        if (st.IsStart && !StaleAtTerminal(run, st))
             foreach (var sh in routes.Shunts)
             {
                 if (sh.FromCircuit != null && st.WasOnDepartTrack) continue;
@@ -4210,7 +4238,7 @@ public sealed partial class RouteEngine
             // 後ろを走る車掌がまだ使う進路を消して、運転士が抜けたあとの赤い信号に車掌を引っかけてしまうため）
             var conductorDeletes = run.Requests.Where(r => !r.Released && r.CancelledUtc != null)
                 .Select(r => new RouteKey { Interlocking = r.Def.Interlock, RouteName = r.Def.Name }).ToList();
-            _outputs[run.ConnId] = new Output(routes, deletes, plan, canDepart, label, message, conductorDeletes, planDetail);
+            _outputs[run.ConnId] = new Output(routes, deletes, plan, canDepart, label, message, conductorDeletes, planDetail, NumberCheckOf(run));
         }
 
         foreach (var (conn, a) in _appear)

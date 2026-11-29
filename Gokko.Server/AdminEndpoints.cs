@@ -1223,7 +1223,9 @@ public static class AdminEndpoints
                 mode = p.Mode == Gokko.Common.ShareMode.Shared ? "在線共有" : "特発のみ",
                 inGame = p.InGame,
                 position = rail.Line.DescribeZones(p.Zones),
-                appear = p.AppearReason
+                appear = p.AppearReason,
+                // 列車番号確認（列番の打ち替え忘れの疑い。クライアントにポップを出している）
+                numberCheck = engine.GetOutput(p.ConnectionId)?.NumberCheck != null
             }),
             // 駅の扱いと自動退避の数値
             stationModes = rail.ControlStations.Select(s => new { id = s.Id, name = s.Name, central = central.IsCentral(s.Id), mode = central.ModeOf(s.Id), panel = central.IsPanelControlled(s.Id) }),

@@ -274,6 +274,15 @@ public sealed class ClientState
     public bool AppearIgnorable { get; set; }
 
     /// <summary>
+    /// 列車番号確認（ダイヤ運転で、ほかの駅から走ってくる列番のまま、その終着駅の引上線などにいる。列番の打ち替え忘れ）の本文。
+    /// クライアントはポップで出し、列車番号を設定する画面へ案内する。なければ null。
+    /// </summary>
+    public string? NumberCheck { get; set; }
+
+    /// <summary>列車番号確認の、時刻表の折返の列番（ポップのボタンに出す）。分からなければ null。</summary>
+    public string? NumberCheckNext { get; set; }
+
+    /// <summary>
     /// 浅い複製（サーバーが、運転士への配信を車掌・添乗へ回すときに使う）。一覧は複製元と同じものを指すので、
     /// 中身を書き換えず、プロパティごと差し替えること。項目が増えても、そのまま複製される。
     /// </summary>
