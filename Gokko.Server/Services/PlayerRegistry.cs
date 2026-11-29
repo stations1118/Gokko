@@ -397,6 +397,32 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
             return _ghosts.Remove(id, out var g) ? g : null;
     }
 
+    /// <summary>
+    /// 継続乗務の在線と同じ列番で、その在線の回路に運転画面で出ている人がいれば、その人が引き継いだものとして在線を外す（外した在線の列番）。
+    /// 引き継ぎは運転画面に入ったとき（MatchGhost）にしか見ないので、つなぎ直した接続が先に出て、そのあと前の接続が切れて在線が残ると、
+    /// 自分の残した在線にふさがれて出現待ちのままになっていた（11/28 本番、大道寺で15分）。
+    /// </summary>
+    public List<string> DropSupersededGhosts()
+    {
+        var driving = new List<(string Number, HashSet<string> Circuits)>();
+        foreach (var p in _players.Values)
+            lock (p)
+                if (p.Mode == ShareMode.Shared && p.InGame && p.TrackCircuits.Count > 0 && p.AppearReason == null && p.ShuntMove != ShuntMoveState.Moving && p.TrainNumber.Length > 0)
+                    driving.Add((NormalizeTrainNumber(p.TrainNumber), p.TrackCircuits.ToHashSet(StringComparer.Ordinal)));
+        if (driving.Count == 0) return [];
+
+        List<Ghost> dropped;
+        lock (_ghosts)
+        {
+            dropped = _ghosts.Values.Where(g => g.Info.ShuntMove != ShuntMoveState.Parked
+                && driving.Any(d => d.Number == NormalizeTrainNumber(g.Info.TrainNumber) && g.Info.TrackCircuits.Any(d.Circuits.Contains))).ToList();
+            foreach (var g in dropped) _ghosts.Remove(g.Id);
+        }
+
+        foreach (var g in dropped) Changed?.Invoke($"継続乗務: {g.Info.TrainNumber} の在線を、同じ場所に同じ列番で出てきた列車が引き継ぎました（あとから在線が残った）");
+        return dropped.Select(g => g.Info.TrainNumber).ToList();
+    }
+
     /// <summary>入換で動かすために残した在線の持ち主（同じ接続、つなぎ直していれば同じ乗務員）が参加しているか。</summary>
     public bool ShuntOwnerJoined(Ghost g)
     {

@@ -356,7 +356,9 @@ public sealed class AiTrains : BackgroundService
             // 番線: ダイヤの番線。ほかの列車がいる・ほかの列車の進路がかかっていれば、同じ向きに出られるほかの番線
             // （ほかの列車の進路の上に出すと、その列車も自分も動けなくなる。RouteEngine も「出現待ち」にする）
             // 切り離した車両（解2076C）は、元の列車（2076C）がいる番線に出す
-            var others = _players.Snapshot().Where(p => !(number.StartsWith("解") && RailData.NormalizeTrain(p.TrainNumber) == number[1..])).ToList();
+            // 継続乗務の在線を引き継ぐときは、運転画面の外の人（在線を残して出た本人など）のゲームの進路も見ない（その人の進路で、在線のいる番線がふさがって見える）
+            var others = _players.Snapshot().Where(p => !(number.StartsWith("解") && RailData.NormalizeTrain(p.TrainNumber) == number[1..])
+                                                        && !(takesOver != null && !PlayerRegistry.IsVirtual(p.ConnectionId) && !(p.InGame && p.TrackCircuits.Count > 0))).ToList();
             var occupied = others.SelectMany(p => p.TrackCircuits).ToHashSet();
             foreach (var p in others)
             foreach (var key in p.GameRoutes)
@@ -2007,6 +2009,7 @@ public sealed class AiTrains : BackgroundService
     private void TakeOverStaleGhosts()
     {
         var now = DateTime.UtcNow;
+        _players.DropSupersededGhosts(); // 同じ場所に同じ列番で出てきた列車がいれば、その列車に譲る（記録は PlayerRegistry が書く）
         var ghosts = _players.Ghosts();
         _takeOverLogged.RemoveWhere(id => ghosts.All(g => g.Id != id));
         foreach (var id in _parkedOrphanSince.Keys.Where(id => ghosts.All(g => g.Id != id)).ToList()) _parkedOrphanSince.Remove(id);
@@ -2070,6 +2073,17 @@ public sealed class AiTrains : BackgroundService
         if (_rail.DiaOf(number) is not { } dia) return (false, $"{number}: ダイヤにない列車です", false);
         if (_routes.DirOfTrain(number) is not { } dir) return (false, $"{number}: 列車番号の形が違います", false);
         if (info.TrackCircuits.Count == 0) return (false, "在線の位置が分かりません", false);
+        // 入換の途中・留置（引上線・Y線・検車区・駒野の留置線など、本線・旅客ホーム側の回路を1つも踏んでいない）:
+        // その駅が始発の列番（始発の入換でホームへ出る列車）なら引き継ぐ（11/28 本番: 新野崎5番線の 1975 は、引き継いだあと入換でホームへ出た）。
+        // それ以外（着いた列車のまま入換の線に残った）は引き継がない。引き継いでも、その列番の入換の道筋から外れた所からは先へ進めず、
+        // その線をふさぎ続ける（11/29 本番: 新野崎5番線 TH67_23RT に、着いた列番のまま引き上げて残った在線で、後ろの列車が引上げ待ちのまま止まった）
+        if (!_rail.Line.HasPassengerCircuit(info.TrackCircuits))
+        {
+            var yard = info.TrackCircuits[0] is var c0 && c0.IndexOf('_') is var us and > 0 ? c0[..us] : "";
+            var origin = dia.Stops.FirstOrDefault(s => s.StationId != null && _rail.Stations.TryGetValue(s.StationId, out var sd) && sd.RouteControl)?.StationId;
+            if (origin != yard)
+                return (false, $"入換の途中・留置の線（{string.Join(" ", info.TrackCircuits)}）にいる在線は、{number} の始発の駅ではないので引き継げません", false);
+        }
         // 同じ列番の自動運転の列車がもう走っている（在線を残している間に、ダイヤの時刻で出した など）: 在線は残っても引き継げない
         lock (_lock)
             if (_trains.Values.Any(t => t.Number == number)) return (false, $"{number} はもう自動運転の列車が走っています", false);
