@@ -20,7 +20,7 @@ public sealed partial class RouteEngine
             if (_connections.IsCut(c)) continue;
             if (ConnectionFeeder(c) is not { } feeder || FeederArrived(feeder, c.StationId) != false) continue;
             // 相手がこの列車のいる番線に着く（大道寺の直接折返で 3番線を使い、3番線に着く相手を待つ）: この列車が出るまで相手は着けない
-            if (feeder.Stations.FirstOrDefault(s => s.St.Id == st.St.Id) is { Track: { } ft } && ft == st.Track)
+            if (feeder.Stations.FirstOrDefault(s => s.St.Id == st.St.Id) is { Track: { } ft } && ft == st.Track && OnOwnTrack(run, st))
             {
                 if (!_crew.DispatcherOnDuty())
                 {
@@ -52,6 +52,9 @@ public sealed partial class RouteEngine
     private TrainRun? FeederBlockedBy(TrainRun run, StationRun st, TrainRun feeder)
     {
         if (!feeder.HasPosition || NextStation(feeder) is not { } fs || fs.St.Id != st.St.Id) return null;
+        // この列車がまだ番線にいなければ（引上線・留置線から入換で入る前）、前の列車は番線に入れる。この列車はそのあとに入換で入ればよい
+        // （大道寺 Y線の 991C が 4番線へ入る前に、819A が 4番線を使うのを「詰まり」としていた。2026-11-30）
+        if (!OnOwnTrack(run, st)) return null;
         return _runs.Values.FirstOrDefault(p => p != run && p != feeder && SameTrackBehind(run, st, p)
             && p.Dir == feeder.Dir && NextStation(p)?.St.Id == st.St.Id && Behind(feeder, p, fs));
 
@@ -60,6 +63,10 @@ public sealed partial class RouteEngine
         static bool Behind(TrainRun f, TrainRun p, StationRun fs) =>
             (PlotY(f) - PlotY(p)) * p.Dir.Step() < 0 || fs.ArriveWait.Contains($"（{p.Train}）", StringComparison.Ordinal);
     }
+
+    /// <summary>列車が、駅 st で決まっている番線に、いま実際にいるか（番線の回路に乗っている）。</summary>
+    private static bool OnOwnTrack(TrainRun run, StationRun st) =>
+        st.Track is { } t && st.St.TrackCircuit.TryGetValue(t, out var tc) && run.Player.TrackCircuits.Contains(tc);
 
     private TrainRun? ConnectionFeeder(ConnectionTable.Connection c) =>
         _runs.Values.FirstOrDefault(r => r.HasPosition && r.Dia?.Number == c.Feeder);
