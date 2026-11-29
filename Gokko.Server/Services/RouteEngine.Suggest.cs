@@ -127,6 +127,62 @@ public sealed partial class RouteEngine
     /// 整理の候補。仮の指示を重ねた状態（WithWhatIf の中）で呼ぶ。plans はその状態の見込みの線。
     /// どれも、かかわる列車のどちらかが MinDelaySeconds 以上遅れていて、かかわる駅に HorizonMinutes 以内に着く（出る）ものだけ
     /// </summary>
+    /// <summary>列車の両数（AiTrains が渡す。自動運転列車を出すときと同じ表）。渡されていなければ両数は見ない。</summary>
+    public Func<string, int>? CarsOfTrain { get; set; }
+
+    /// <summary>停止位置目標の表（AiTrains が渡す）。番線に入りきるかを、その番線の一番長い停目で見る。渡されていなければ両数は見ない。</summary>
+    public StopMarkers? StopMarkerTable { get; set; }
+
+    /// <summary>ダイヤ（Timetable.json）で、駅・向き・番線ごとに、その番線を使う列車の使い方。</summary>
+    private sealed record TrackUse(bool Passenger, string Stop, bool Ends);
+
+    private Dictionary<(string Station, Dir Dir, int Track), List<TrackUse>> DiaTrackUses()
+    {
+        var uses = new Dictionary<(string, Dir, int), List<TrackUse>>();
+        foreach (var t in _data.Dia.Values)
+        {
+            if (TrainInfo(t.Number) is not { } info) continue;
+            foreach (var (sid, (stop, track)) in t.Stations)
+                if (track is { } k)
+                    (uses.TryGetValue((sid, info.Dir, k), out var l) ? l : uses[(sid, info.Dir, k)] = new())
+                        .Add(new TrackUse(t.Type != "回送" && !IsSignalYard(sid), stop, t.TerminalId == sid));
+        }
+
+        return uses;
+    }
+
+    private Dictionary<string, string>? _diaStationNames;
+
+    /// <summary>信号場か（江ノ原信号場。客を乗せない。営業列車は本線を通過し、そこで始発・終着になる列車はそこでは回送）。</summary>
+    private bool IsSignalYard(string stationId) => _data.Stations.TryGetValue(stationId, out var st) && st.Name.EndsWith("信号場");
+
+    /// <summary>時刻表での駅名（停止位置目標の表はこの名前。江ノ原信号場 → 江原検）。</summary>
+    private string DiaStationName(StationDef st) =>
+        (_diaStationNames ??= _data.BaseDia.Values.SelectMany(d => d.Stops).Where(x => x.StationId != null)
+            .GroupBy(x => x.StationId!).ToDictionary(g => g.Key, g => g.First().Name)).GetValueOrDefault(st.Id, st.Name);
+
+    /// <summary>
+    /// 番線を変える候補にしてよいか。ダイヤで、同じ向きで同じ使い方をする列車がその番線を使っているときだけ。
+    /// ・信号場（江ノ原信号場）: 営業列車は本線を通過するだけなので、番線を変えない。信号場で始発・終着になる列車は、
+    ///   列番が営業列車（江原検発の急行・1241 など）でも信号場では回送なので、回送として下の決まりで見る
+    /// ・通過する列車: ダイヤで通過するか、止まって先へ出る列車が使う番線（営業列車は、ダイヤで営業列車が使う番線だけ）
+    /// ・止まる列車: ダイヤで止まる列車が使う番線で、終着かどうかが同じ（先へ出る列車を折返用の番線に入れない。日野森1番の上りなど）。
+    ///   客を乗せる列車（回送でなく、停車）は、ダイヤで客を乗せて止まる列車が使う番線だけ（ホームのない通過線を外す。赤山町2番など）。
+    ///   両数は、停止位置目標の表で、その番線の一番長い停目以下（入りきらない番線を外す。赤山町2番の上りは4両まで）。表にない番線は見ない
+    /// </summary>
+    private bool TrackFitsDia(TrainRun r, StationRun s, int track, Dictionary<(string Station, Dir Dir, int Track), List<TrackUse>> uses)
+    {
+        if (!uses.TryGetValue((s.St.Id, r.Dir, track), out var list)) return false;
+        var yard = IsSignalYard(s.St.Id);
+        var deadhead = r.Type == "回送" || (yard && (s.Terminal || s.IsStart));
+        if (yard && !deadhead) return false;
+        if (s.StopType == "通過" && !s.IsStart) return list.Any(u => (u.Stop == "通過" || !u.Ends) && (deadhead || u.Passenger));
+        var passenger = !deadhead && s.StopType == "停車";
+        if (!list.Any(u => u.Stop != "通過" && u.Ends == s.Terminal && (!passenger || (u.Passenger && u.Stop == "停車")))) return false;
+        return CarsOfTrain is not { } carsOf || StopMarkerTable?.Find(r.Dir, DiaStationName(s.St), track.ToString()) is not { Markers.Count: > 0 } e
+            || e.Markers.Max(m => m.Cars) >= carsOf(r.Train);
+    }
+
     private List<DispatchChange> SuggestCandidates(DateTime now, Dictionary<TrainRun, PlanResult> plans, AutoDispatchOptions o)
     {
         var list = new List<DispatchChange>();
@@ -185,6 +241,8 @@ public sealed partial class RouteEngine
         }
 
         // ---- 着発線（同じ番線の先の列車が出るのを待って遅れる列車を、ほかの選べる番線へ） ----
+        // 番線は、ダイヤで同じ使い方をしている番線だけ（TrackFitsDia。ホームのない通過線・入りきらない番線・折返用の番線を外す）
+        var uses = DiaTrackUses();
         if (_orderPlan is { } op)
             foreach (var r in delayed)
             foreach (var s in r.Stations)
@@ -195,7 +253,7 @@ public sealed partial class RouteEngine
                 var routes = s.St.Routes[r.Dir];
                 foreach (var alt in s.Options)
                 {
-                    if (alt == cur || (!s.Terminal && routes.Turnback.Contains(alt))) continue;
+                    if (alt == cur || (!s.Terminal && routes.Turnback.Contains(alt)) || !TrackFitsDia(r, s, alt, uses)) continue;
                     // 向きの違う列車が使う番線には入れない（お互いに動けなくなる。番線変更の取り消しと同じ形）
                     if (_runs.Values.Any(x => x != r && x.Dir != r.Dir && x.Stations.FirstOrDefault(y => y.St.Id == s.St.Id && !y.Done) is { } xs && TrackAt(x, xs) == alt))
                         continue;
