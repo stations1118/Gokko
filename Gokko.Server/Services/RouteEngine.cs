@@ -593,7 +593,7 @@ public sealed partial class RouteEngine
         public required long Id { get; init; }
         public required StationRun Station { get; init; }
         public required bool Departure { get; init; }
-        public DateTime RequestedUtc { get; init; } = DateTime.UtcNow;
+        public DateTime RequestedUtc { get; set; } = DateTime.UtcNow;
         public bool Seen { get; set; }
         /// <summary>ゲームで開通を確かめた時刻（現示時素に使う）。</summary>
         public DateTime? SeenUtc { get; set; }
@@ -1003,7 +1003,15 @@ public sealed partial class RouteEngine
             {
                 var from = p.TakesOver!;
                 if (snapshot.All(q => q.ConnectionId != from) && _runs.TryGetValue(from, out var r1) && r1.Player.TrainNumber == p.TrainNumber)
-                    MoveRun(from, p.ConnectionId, "継続乗務の在線を自動運転の列車が引き継いだ", now);
+                {
+                    var toUser = !PlayerRegistry.IsVirtual(p.ConnectionId);
+                    MoveRun(from, p.ConnectionId, toUser ? "前の列車（自動運転の列車・継続乗務の在線）をユーザーの列車が引き継いだ" : "継続乗務の在線を自動運転の列車が引き継いだ", now);
+                    // ユーザーのゲームが引き継いだ: 前の列車のゲームで開通を確かめた進路も、このゲームにはまだない。確かめ直す
+                    // （確かめたままにすると、このゲームにないので「列車が使い終わった」とみなして外し、出発信号機が開かなかった。赤山町で自動運転の列車から乗り継いだとき）
+                    if (toUser)
+                        foreach (var req in r1.Requests.Where(q => !q.Released && !q.Entered && q.CancelledUtc == null))
+                            (req.Seen, req.SeenUtc, req.RequestedUtc) = (false, null, now);
+                }
             }
 
             // 列車の入れ替わり

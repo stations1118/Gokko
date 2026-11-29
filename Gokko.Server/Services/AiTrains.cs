@@ -55,6 +55,9 @@ public sealed class AiTrains : BackgroundService
     private HashSet<string> _standInExpected = new(); // 赤山町でユーザーが始めるはずの列番（確定した列番・出勤した行路で赤山町から乗る列車）。自動運転の列車は赤山町で待つ
     /// <summary>赤山町でユーザーを待つのは、ダイヤの発車時刻からこれだけまで。過ぎたら自動運転のまま先へ行く（3番線をふさぎ続けない）。</summary>
     private static readonly TimeSpan StandInWait = TimeSpan.FromMinutes(3);
+    /// <summary>ユーザーが赤山町で始める、赤山町を通過する列車（特急）は、赤山町3番線に臨時停車させる（ユーザーは3番線からしか始められない）。</summary>
+    private const int StandInTrack = 3;
+    private readonly HashSet<string> _standInStopSet = new(); // 上の臨時停車・番線を、ここで入れた列番（自分で入れたものだけ戻す）
     private const double EntryLeadSeconds = 20;
     private static readonly TimeSpan TerminalLinger = TimeSpan.FromSeconds(60);
     /// <summary>ダイヤ運転中、継続乗務の在線がこれだけ残ったら、自動運転の列車として引き継ぐ。</summary>
@@ -373,8 +376,6 @@ public sealed class AiTrains : BackgroundService
             {
                 if (s.StationId == null || !InArea(s.StationId)) continue;
                 train.Plan.Add(s == start ? new PlanStop(s.Name, s.StationId, true, s.Track, Time(s.Arr), Time(s.Dep), dia, s) : PlanOf(dia, s));
-                // ユーザーに引き継ぐ赤山町では、通過の列車でも止まる（止まったところで引き継ぐ）
-                if (standIn && s.StationId == StandInStation && !train.Plan[^1].Stops) train.Plan[^1] = train.Plan[^1] with { Stops = true };
             }
 
             // 最初の道筋: 出す番線の軌道回路。停止位置は、番線ごとの表（出発信号機の手前）から
@@ -540,6 +541,7 @@ public sealed class AiTrains : BackgroundService
                 var expected = StandInExpected(snapshot);
                 List<(string Conn, string FromId)> handOvers = new();
                 var passedEdge = new HashSet<string>();
+                var pastMisato = new HashSet<string>();
 
                 // 防護無線（運転士の発報・司令の区間防護）の範囲。自分のロックの外で集める
                 activeProtection.Clear();
@@ -580,6 +582,7 @@ public sealed class AiTrains : BackgroundService
                     foreach (var t in _trains.Values.ToList())
                     {
                         if (_trains.ContainsKey(t.Id) && t.Plan.FirstOrDefault(x => x.StationId == StandInStation) is { } edgeStop && Passed(t, edgeStop)) passedEdge.Add(t.Number);
+                        if (_trains.ContainsKey(t.Id) && (t.Plan.FirstOrDefault(x => x.StationId == EntryStation) is not { } misatoStop || Passed(t, misatoStop))) pastMisato.Add(t.Number);
                         if (!_trains.ContainsKey(t.Id)) continue; // この周期の中で消えた（連結した増結車）
                         // ユーザーがその列番で出てきたら、自動運転の列車は消して、ユーザーに運転してもらう（途中駅からでも）
                         // 上りが三郷の 13RT（新大路方の出口）に入ったら、20秒で消す（その先はゲームの線区の外）
@@ -641,6 +644,8 @@ public sealed class AiTrains : BackgroundService
 
                 // 赤山町に着いた自動運転の列車を、待っていたユーザーの列車に引き継がせる（参加者のロックは、自分のロックの外で）
                 foreach (var (conn, fromId) in handOvers) _players.HandOver(conn, fromId);
+                // 赤山町を通過する列車をユーザーが赤山町で始める: 三郷を出る前なら、赤山町3番線に臨時停車させる（司令員のロックは、自分のロックの外で）
+                StandInStops(expected, standIn, pastMisato);
                 if (statusLines != null) StatusLog(now, statusLines);
 
                 // 切り離した車両を出す（Add はほかの参加者の在線を見るので、自分のロックの外で）
@@ -2237,6 +2242,44 @@ public sealed class AiTrains : BackgroundService
         if (_handedOver.ContainsKey((conn, number)) || _standInPassed.Contains(number)) return null;
         if (_rail.DiaOf(number) is not { } dia || !IsStandInDia(dia, number)) return null;
         return $"{PlayerRegistry.StandInPrefix}{number} が赤山町に着くまで待っています（三郷から走ってきて止まったら、この列車に引き継ぎます）";
+    }
+
+    /// <summary>
+    /// ユーザーが赤山町で始める（列番を確定した・出勤した行路で赤山町から乗る・赤山町で待っている）、赤山町を通過する三郷から来る下り（特急）を、
+    /// 赤山町3番線に臨時停車させる（ダイヤのまま通過では、ユーザーが3番線で始められず、自動運転の列車も止まらないので引き継げない）。
+    /// 自動運転の列車が三郷を過ぎたら変えない。ユーザーが来なくなったら（三郷を出る前なら）戻す。司令員が先に番線・停車を指示していれば、それに従う
+    /// </summary>
+    private void StandInStops(HashSet<string> expected, IReadOnlyDictionary<string, string> standIn, HashSet<string> pastMisato)
+    {
+        if (!_enabled || !_central.DiaMode) return;
+        var want = new HashSet<string>();
+        foreach (var number in expected.Concat(standIn.Keys))
+            if (_rail.DiaOf(number) is { } dia && IsStandInDia(dia, number) && dia.Stops.FirstOrDefault(s => s.StationId == StandInStation) is { Stop: not "停" })
+                want.Add(number);
+        foreach (var number in want)
+        {
+            if (pastMisato.Contains(number)) continue;
+            var track = _central.TrackOverride(number, StandInStation);
+            var stop = _central.StopOverride(number, StandInStation);
+            if (_standInStopSet.Contains(number))
+            {
+                if (track == StandInTrack && stop == "停車") continue;
+                _standInStopSet.Remove(number); // ダイヤのリセット・司令員の指示で変わった
+            }
+            if (track != null || stop != null) continue;
+            _central.SetTrack(number, StandInStation, StandInTrack);
+            _central.SetStop(number, StandInStation, "停車");
+            _standInStopSet.Add(number);
+            _log.Note($"にぎやかし: {number} はユーザーが赤山町で始めるので、赤山町{StandInTrack}番線に臨時停車にしました");
+        }
+        foreach (var number in _standInStopSet.Where(n => !want.Contains(n)).ToList())
+        {
+            if (pastMisato.Contains(number)) continue; // もう三郷を過ぎた: そのまま
+            _standInStopSet.Remove(number);
+            if (_central.TrackOverride(number, StandInStation) == StandInTrack) _central.SetTrack(number, StandInStation, null);
+            if (_central.StopOverride(number, StandInStation) == "停車") _central.SetStop(number, StandInStation, null);
+            _log.Note($"にぎやかし: {number} を赤山町で始めるユーザーがいなくなったので、赤山町の臨時停車を戻しました");
+        }
     }
 
     /// <summary>三郷から来る下り（ダイヤで三郷のあと赤山町に入る）か。ユーザーはこの列車を赤山町からしか始められない。</summary>
