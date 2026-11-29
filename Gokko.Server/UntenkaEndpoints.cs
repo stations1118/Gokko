@@ -56,6 +56,7 @@ public static class UntenkaEndpoints
                 name = st.Name,
                 zone = st.Zone,
                 control = st.Control,
+                outside = rail.Line.ZoneOfStation(st.Id) < 0, // 路線の外の駅（大路・新大路など。時刻表に載っているだけで、進路は扱わない）
                 tracks = byStation[st.Id].Select(u => u.Track)
                     .Concat(rail.Stations.TryGetValue(st.Id, out var def) ? def.TrackCircuit.Keys : Enumerable.Empty<int>()).Distinct().Order().ToList(),
                 def = byStation[st.Id].GroupBy(u => u.Key).ToDictionary(x => x.Key, x => x.GroupBy(u => u.Track).OrderByDescending(y => y.Count()).First().Key),

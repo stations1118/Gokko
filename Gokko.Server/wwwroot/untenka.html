@@ -1323,31 +1323,41 @@
     P.push(`<g clip-path="url(#dgClip)" pointer-events="none">${mineP.join("")}</g>`);
     // 入庫（運用の終わり）は▲、出庫（運用の始まり）は〇。そばに運行番号を小さく（出庫は左上、入庫は右下に寄せて、重ならないように）
     const inout = [];
-    const mark = (pt, kind, unyo, color, strongMark) => {
+    // 印は線の端に、線と反対の側へぶら下げる（線が上へ行くなら下に、下へ行くなら上に）。中を抜いた〇・△を線の色で描き、運行番号を横に添える
+    const mark = (pt, kind, unyo, color, strongMark, adj) => {
       if (!pt) return;
       const x = L.x(pt.t), y = L.y(pt.z, pt.track), op = strongMark ? 1 : faintOp; // 薄い線の列車の印は、線と同じ薄さ
-      if (kind === "out") inout.push(`<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="5" fill="#2b2f36" stroke="${color}" stroke-width="1.6" opacity="${op}"><title>出庫${unyo ? `（運行${esc(unyo)}）` : ""}</title></circle>`
-        + (unyo ? `<text x="${(x - 6).toFixed(1)}" y="${(y - 7).toFixed(1)}" text-anchor="end" font-size="10" font-weight="700" fill="${color}" opacity="${op}" paint-order="stroke" stroke="#2b2f36" stroke-width="2.5">${esc(unyo)}</text>` : ""));
-      else inout.push(`<path d="M${x.toFixed(1)},${(y - 6).toFixed(1)} L${(x + 5.5).toFixed(1)},${(y + 4).toFixed(1)} L${(x - 5.5).toFixed(1)},${(y + 4).toFixed(1)} Z" fill="${color}" opacity="${op}"><title>入庫${unyo ? `（運行${esc(unyo)}）` : ""}</title></path>`
-        + (unyo ? `<text x="${(x + 7).toFixed(1)}" y="${(y + 12).toFixed(1)}" font-size="10" font-weight="700" fill="${color}" opacity="${op}" paint-order="stroke" stroke="#2b2f36" stroke-width="2.5">${esc(unyo)}</text>` : ""));
+      const ay = adj ? L.y(adj.z, adj.track) : y, below = ay <= y; // 隣の点が上（か同じ高さ）なら、印は下に
+      const label = (tx, ty, anchor) => unyo ? `<text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="${anchor}" dominant-baseline="central" font-size="11" font-weight="600" fill="#e6e8eb" opacity="${op}" paint-order="stroke" stroke="#2b2f36" stroke-width="3">${esc(unyo)}</text>` : "";
+      const tip = `${kind === "out" ? "出庫" : "入庫"}${unyo ? `（運行${esc(unyo)}）` : ""}`;
+      if (kind === "out") {
+        const r = 6, cy = below ? y + r : y - r;
+        inout.push(`<circle cx="${x.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r}" fill="none" stroke="${color}" stroke-width="1.5" opacity="${op}"><title>${tip}</title></circle>` + label(x - r - 3, cy, "end"));
+      } else {
+        // △: 下にぶら下げるなら頂点を線の端に、上なら底辺を線の端に
+        const h = 12, w = 7, top = below ? y : y - h, base = top + h;
+        inout.push(`<path d="M${x.toFixed(1)},${top.toFixed(1)} L${(x + w).toFixed(1)},${base.toFixed(1)} L${(x - w).toFixed(1)},${base.toFixed(1)} Z" fill="none" stroke="${color}" stroke-width="1.5" stroke-linejoin="round" opacity="${op}"><title>${tip}</title></path>` + label(x + w + 3, base - 4, "start"));
+      }
     };
     // 所定の列車: 前の列車がない（その列車になる列車がない）なら出庫、終点のあとがなければ入庫。このグループの臨時列車につないだもの（前運用・後運用）は除く
     const planPrev = new Set(shownPlan.map((p) => p.turn).filter((n) => n));
     const linkedFrom = new Set(cur.trains.map((t) => t.from).filter((n) => n));
     const linkedTo = new Set(cur.trains.filter((t) => (t.turnHow === "発" || t.turnHow === "入換") && t.turnNext).map((t) => t.turnNext));
+    // 路線の外の駅（大路・新大路など）で始まる・終わる列車は、その先も路線の外で走るので付けない
+    const outside = (st) => !!(stById[st] && stById[st].outside);
     for (const p of shownPlan) {
       if (p.sh.pts.length < 2) continue;
       const color = DC[p.type] || "#e6e8eb", st = rel.has(p.name) || p.over;
-      if (!planPrev.has(p.name) && !linkedTo.has(p.name)) mark(p.sh.pts[0], "out", p.unyo, color, st);
-      if (!p.turn && !linkedFrom.has(p.name)) mark(p.sh.pts[p.sh.pts.length - 1], "in", p.unyo, color, st);
+      if (!planPrev.has(p.name) && !linkedTo.has(p.name) && !outside(p.stops[0]?.st)) mark(p.sh.pts[0], "out", p.unyo, color, st, p.sh.pts[1]);
+      if (!p.turn && !linkedFrom.has(p.name) && !outside(p.stops[p.stops.length - 1]?.st)) mark(p.sh.pts[p.sh.pts.length - 1], "in", p.unyo, color, st, p.sh.pts[p.sh.pts.length - 2]);
     }
     // このグループの臨時列車: 前の列車がない（前運用・切り離しもない）なら出庫、後運用がなければ入庫
     for (const m of mine) {
       if (m.t.base || m.sh.pts.length < 2) continue;
       const color = DC[m.type] || "#e6e8eb";
       const fromSplit = /^解/.test(m.t.number || "") || cur.trains.some((x) => /^解/.test(x.number || "") && x.turnNext === m.t.number);
-      if (!mineHasPrev.has(m) && !m.t.from && !fromSplit) mark(m.sh.pts[0], "out", m.unyo, color, true);
-      if (!mineHasNext.has(m)) mark(m.sh.pts[m.sh.pts.length - 1], "in", m.unyo, color, true);
+      if (!mineHasPrev.has(m) && !m.t.from && !fromSplit && !outside(m.t.stops[0]?.st)) mark(m.sh.pts[0], "out", m.unyo, color, true, m.sh.pts[1]);
+      if (!mineHasNext.has(m) && !outside(m.t.stops[m.t.stops.length - 1]?.st)) mark(m.sh.pts[m.sh.pts.length - 1], "in", m.unyo, color, true, m.sh.pts[m.sh.pts.length - 2]);
     }
     P.push(`<g clip-path="url(#dgClip)" pointer-events="none">${inout.join("")}</g>`);
     // ◆（このグループの列車の駅ごと）。途中の停車駅は着（左半分）と発（右半分）に分ける（離せば長く停車できる）。
