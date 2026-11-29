@@ -76,7 +76,6 @@ public sealed class ExtensionAudio : IDisposable
         _tones.RingBack = active is { Status: "outgoing" } && _state?.HandsetLinked != true;
         _tones.HoldMusic = active is { Status: "talking", PeerHeld: true } && _state?.HandsetLinked != true;
         _tones.Dial = DialTone && active == null && incoming == null && _state?.CanUse == true && _state?.HandsetLinked != true;
-        _tones.Line = active is { Status: "talking", PeerHeld: false } && _state?.HandsetLinked != true; // 話している間だけ回線の「サー」
 
         // 話している通話の相手だけ残す
         var parties = _talking?.Parties.Select(p => p.Id).ToHashSet() ?? new HashSet<string>();
@@ -252,7 +251,7 @@ public sealed class ExtensionAudio : IDisposable
 
 /// <summary>
 /// 電話の音（呼出音・リングバック・保留音・キャッチホン・ボタンの音）。音のファイルは使わず、ここで作る。
-/// 回線の向こうから聞こえる音（リングバック・保留音・キャッチホン・発信音・回線の「サー」）は電話の帯域に通す。電話機のベルとボタンの音はそのまま。
+/// 回線の向こうから聞こえる音（リングバック・保留音・キャッチホン・発信音）は電話の帯域に通す。電話機のベルとボタンの音はそのまま。
 /// </summary>
 internal sealed class PhoneTones : ISampleProvider
 {
@@ -260,9 +259,6 @@ internal sealed class PhoneTones : ISampleProvider
     public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(Rate, 1);
 
     public volatile bool Ring, RingBack, HoldMusic, Waiting, Keitai, Dial;
-
-    /// <summary>話している間: 回線の「サー」をうっすら流す。</summary>
-    public volatile bool Line;
     public volatile float Volume = 1f;
 
     private long _ringT, _backT, _holdT, _waitT, _dialT;
@@ -270,8 +266,6 @@ internal sealed class PhoneTones : ISampleProvider
     private volatile int _keyLeft;
     private double _k1, _k2, _kp1, _kp2;
     private readonly PhoneBand _band = new();
-    private readonly Random _noise = new();
-    private double _hiss;
 
     private static readonly Dictionary<char, (int, int)> Dtmf = new()
     {
@@ -352,8 +346,6 @@ internal sealed class PhoneTones : ISampleProvider
                 s += (Tone(_k1, ref _kp1) + Tone(_k2, ref _kp2)) * 0.05;
             }
 
-            _hiss += ((Line ? 0.006 : 0) - _hiss) * 0.0003; // 入り切りはなめらかに
-            line += (_noise.NextDouble() * 2 - 1) * _hiss;
             s += _band.Process((float)line);
             buffer[offset + i] = (float)(s * Volume);
         }
