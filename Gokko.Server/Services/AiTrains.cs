@@ -62,6 +62,13 @@ public sealed class AiTrains : BackgroundService
     private static readonly TimeSpan TerminalLinger = TimeSpan.FromSeconds(60);
     /// <summary>ダイヤ運転中、継続乗務の在線がこれだけ残ったら、自動運転の列車として引き継ぐ。</summary>
     private static readonly TimeSpan GhostTakeOverAfter = TimeSpan.FromMinutes(3);
+    /// <summary>
+    /// 継続乗務の在線を引き継げないまま、残ってからこれだけたったら、在線を消す（進路・鎖錠は、列車がいなくなったものとして RouteEngine が解く）。
+    /// 引き継げない在線を残し続けると、その在線が番線・駅間をふさいで、後ろの列車が詰まる（本番で大きな渋滞のきっかけになった）。
+    /// </summary>
+    private static readonly TimeSpan GhostGiveUpAfter = TimeSpan.FromMinutes(6);
+    /// <summary>入換で動かすために残した在線（X線入換など）は、持ち主（同じ接続・同じ乗務員）が参加していないまま、これだけたったら消す。</summary>
+    private static readonly TimeSpan ParkedGhostOrphanAfter = TimeSpan.FromMinutes(15);
 
     private readonly RailData _rail;
     private readonly PlayerRegistry _players;
@@ -262,6 +269,22 @@ public sealed class AiTrains : BackgroundService
     }
 
     /// <summary>走っている列車 d が、このあと続けて・折り返して走る列番（と切り離す車両）を covered に足す。</summary>
+    /// <summary>
+    /// この列車の続き（途中で変わる列番・折り返しの列番）のどれかが、もう走っているか（active にある）。
+    /// 続きが走っていれば、この列車はもう走り終えている（ユーザーが列番を変えて走り続けている など）。
+    /// </summary>
+    private bool LaterPartActive(DiaTrain? d, HashSet<string> active)
+    {
+        for (var k = 0; k < 10 && d != null; k++)
+        {
+            var nextNo = d.Next?.Number ?? (_rail.Turns.TurnOf(d) is { Kind: "折返", Number: { Length: > 0 } tn } ? tn : null);
+            if (nextNo == null) return false;
+            if (active.Contains(RailData.NormalizeTrain(nextNo))) return true;
+            d = _rail.DiaOf(nextNo);
+        }
+        return false;
+    }
+
     private void CoverChain(DiaTrain? d, HashSet<string> covered)
     {
         for (var k = 0; k < 10 && d != null; k++)
@@ -327,7 +350,10 @@ public sealed class AiTrains : BackgroundService
         lock (_lock)
         {
             if (_trains.Values.Any(t => t.Number == number)) return (false, $"{number} はもう走っています");
-            if (!standIn && _players.Snapshot().Any(p => RailData.NormalizeTrain(p.TrainNumber) == number && !p.ConnectionId.StartsWith(PlayerRegistry.AiPrefix)))
+            // 継続乗務の在線を引き継ぐときは、運転画面の外で同じ列番を入れたままの人（在線を残して出た本人など）は見ない。
+            // 見ると、その人が接続したままの間、番線にいる在線をいつまでも引き継げず、在線が番線をふさいだままになった
+            if (!standIn && _players.Snapshot().Any(p => RailData.NormalizeTrain(p.TrainNumber) == number && !p.ConnectionId.StartsWith(PlayerRegistry.AiPrefix)
+                    && (takesOver == null || p.InGame && p.TrackCircuits.Count > 0)))
                 return (false, $"{number} はプレイヤーが運転しています");
 
             // 出す駅: 指定があればその駅、なければ時刻がまだ来ていない最初の駅（進路を扱う駅で、番線が分かる所）
@@ -348,7 +374,9 @@ public sealed class AiTrains : BackgroundService
             // 番線: ダイヤの番線。ほかの列車がいる・ほかの列車の進路がかかっていれば、同じ向きに出られるほかの番線
             // （ほかの列車の進路の上に出すと、その列車も自分も動けなくなる。RouteEngine も「出現待ち」にする）
             // 切り離した車両（解2076C）は、元の列車（2076C）がいる番線に出す
-            var others = _players.Snapshot().Where(p => !(number.StartsWith("解") && RailData.NormalizeTrain(p.TrainNumber) == number[1..])).ToList();
+            // 継続乗務の在線を引き継ぐときは、運転画面の外の人（在線を残して出た本人など）のゲームの進路も見ない（その人の進路で、在線のいる番線がふさがって見える）
+            var others = _players.Snapshot().Where(p => !(number.StartsWith("解") && RailData.NormalizeTrain(p.TrainNumber) == number[1..])
+                                                        && !(takesOver != null && !PlayerRegistry.IsVirtual(p.ConnectionId) && !(p.InGame && p.TrackCircuits.Count > 0))).ToList();
             var occupied = others.SelectMany(p => p.TrackCircuits).ToHashSet();
             foreach (var p in others)
             foreach (var key in p.GameRoutes)
@@ -615,6 +643,14 @@ public sealed class AiTrains : BackgroundService
                         {
                             _trains.Remove(t.Id);
                             _log.Note($"にぎやかし: {t.Number} はユーザーが運転を始めたので消しました");
+                            continue;
+                        }
+
+                        // 終わりの印が付いて時間がたった列車は、動かす前に消す（Step が例外を出し続ける列車も、消し損ねない）
+                        if (!protectedStop && t.FinishedUtc is { } f0 && now - f0 > TerminalLinger)
+                        {
+                            _trains.Remove(t.Id);
+                            _log.Note($"にぎやかし: {t.Number} は {t.Status}。在線を消しました");
                             continue;
                         }
 
@@ -1964,10 +2000,15 @@ public sealed class AiTrains : BackgroundService
 
     private bool IsUserTrain(string number) => _userTrains.Contains(RailData.NormalizeTrain(number)) || _userInGame.Contains(RailData.NormalizeTrain(number));
 
-    /// <summary>続けて走る列番がユーザーの列車なら、着いたところで消す（ユーザーがその列番で出てくる）。</summary>
+    /// <summary>
+    /// 続けて走る列番がユーザーの列車なら、着いたところで消す（ユーザーがその列番で出てくる）。
+    /// 入換で引き上げてから折り返す列車（新野崎1番線など）も、引き上げずにここで消す。ユーザーは次の列番を、ゲームのその列車の始まる所
+    /// （引上線など）から始めるので、自動運転の列車が引き上げると、その場所をふさぐ。
+    /// 印は1回だけ付ける（毎周期「今−60秒」に付け直すと、消す条件の「60秒より前」に届かず、番線に止まったまま消えなかった）。
+    /// </summary>
     private void HandOver(Train t, string number)
     {
-        t.FinishedUtc = DateTime.UtcNow - TerminalLinger;
+        t.FinishedUtc ??= DateTime.UtcNow - TerminalLinger;
         t.Status = $"{t.Plan[t.DwellIndex].Name} に到着（{number} はユーザーの列車なので、ここで消します）";
     }
 
@@ -1975,21 +2016,51 @@ public sealed class AiTrains : BackgroundService
     // 継続乗務の在線の引き継ぎ（ダイヤ運転中、ユーザーが運転画面を出たあと）
     // =========================================================================================
 
-    /// <summary>ダイヤ運転中、継続乗務の在線が3分残ったら、自動運転の列車として引き継ぐ（自動運転列車のアリ/ナシによらない）。</summary>
+    /// <summary>
+    /// ダイヤ運転中、継続乗務の在線が3分残ったら、自動運転の列車として引き継ぐ（自動運転列車のアリ/ナシによらない）。
+    /// 引き継げない在線は残し続けない（番線・駅間をふさいで、後ろの列車が詰まる）:
+    /// ・試し直しても引き継げない理由（ダイヤにない列番・同じ列番の列車がもう走っている など）: すぐ消す
+    /// ・番線がふさがっているなど、待てば引き継げるかもしれない理由: 2秒ごとに試し直し、残ってから <see cref="GhostTakeOverAfter"/> + 3分で消す
+    /// 入換で動かすために残した在線（X線入換など）は引き継がない（ユーザーがゲームの中だけで動かしている間）。
+    /// 持ち主が参加していないまま <see cref="ParkedGhostOrphanAfter"/> たったら消す（ダイヤ運転でなくても）。
+    /// </summary>
     private void TakeOverStaleGhosts()
     {
-        if (!_central.DiaMode) return;
         var now = DateTime.UtcNow;
-        // 入換で動かすために残した在線（X線入換など）は引き継がない（ユーザーがゲームの中だけで動かしている間）
-        foreach (var g in _players.Ghosts().Where(g => g.Info.ShuntMove != ShuntMoveState.Parked && now - g.SinceUtc >= GhostTakeOverAfter))
+        _players.DropSupersededGhosts(); // 同じ場所に同じ列番で出てきた列車がいれば、その列車に譲る（記録は PlayerRegistry が書く）
+        var ghosts = _players.Ghosts();
+        _takeOverLogged.RemoveWhere(id => ghosts.All(g => g.Id != id));
+        foreach (var id in _parkedOrphanSince.Keys.Where(id => ghosts.All(g => g.Id != id)).ToList()) _parkedOrphanSince.Remove(id);
+
+        foreach (var g in ghosts.Where(g => g.Info.ShuntMove == ShuntMoveState.Parked))
+        {
+            if (_players.ShuntOwnerJoined(g)) { _parkedOrphanSince.Remove(g.Id); continue; }
+            if (!_parkedOrphanSince.TryGetValue(g.Id, out var since)) _parkedOrphanSince[g.Id] = since = now;
+            if (now - since < ParkedGhostOrphanAfter || _players.TakeGhost(g.Id) is not { } dropped) continue;
+            _parkedOrphanSince.Remove(g.Id);
+            _log.Note($"にぎやかし: {dropped.Info.ShuntSpot}入換で残した {dropped.Info.TrainNumber} の在線を消しました（持ち主が {ParkedGhostOrphanAfter.TotalMinutes:0}分参加していないので）");
+        }
+
+        if (!_central.DiaMode) return;
+        foreach (var g in ghosts.Where(g => g.Info.ShuntMove != ShuntMoveState.Parked && now - g.SinceUtc >= GhostTakeOverAfter))
         {
             if (_players.TakeGhost(g.Id) is not { } taken) continue;
-            var (ok, message) = TakeOver(taken);
+            var (ok, message, retry) = TakeOver(taken);
             if (ok) { _takeOverLogged.Remove(g.Id); continue; }
-            _players.RestoreGhost(taken); // 引き継げなければ、在線は残したまま（2秒ごとに試し直す）
-            if (_takeOverLogged.Add(g.Id)) _log.Note($"にぎやかし: 継続乗務 {g.Info.TrainNumber} を引き継げません（{message}）");
+            if (!retry || now - g.SinceUtc >= GhostGiveUpAfter)
+            {
+                // 引き継げないまま消す（在線を戻さない）。進路・鎖錠は、列車がいなくなったものとして RouteEngine が解く
+                _takeOverLogged.Remove(g.Id);
+                _log.Note($"にぎやかし: 継続乗務 {g.Info.TrainNumber} を引き継げないので、在線を消しました（{message}）");
+                continue;
+            }
+            _players.RestoreGhost(taken); // 待てば引き継げるかもしれない: 在線は残したまま（2秒ごとに試し直す）
+            if (_takeOverLogged.Add(g.Id))
+                _log.Note($"にぎやかし: 継続乗務 {g.Info.TrainNumber} を引き継げません（{message}）。{(GhostGiveUpAfter - GhostTakeOverAfter).TotalMinutes:0}分試し直して引き継げなければ、在線を消します");
         }
     }
+
+    private readonly Dictionary<string, DateTime> _parkedOrphanSince = new(); // 入換で残した在線の、持ち主がいなくなった時刻
 
     /// <summary>ダイヤ運転中、継続乗務の在線が消されたとき、自動運転列車アリなら、自動運転の列車として引き継ぐ。</summary>
     private void OnGhostDeleted(PlayerRegistry.Ghost g)
@@ -1997,7 +2068,7 @@ public sealed class AiTrains : BackgroundService
         if (!_central.DiaMode || !Enabled) return;
         try
         {
-            var (ok, message) = TakeOver(g);
+            var (ok, message, _) = TakeOver(g);
             if (!ok) _log.Note($"にぎやかし: 継続乗務 {g.Info.TrainNumber} を引き継げません（{message}）");
         }
         catch (Exception ex)
@@ -2013,13 +2084,27 @@ public sealed class AiTrains : BackgroundService
     ///   ダイヤで止まる駅にいれば、そこに止まっていることにする
     /// 両数は分からないので6両にする。
     /// </summary>
-    private (bool Ok, string Message) TakeOver(PlayerRegistry.Ghost g)
+    private (bool Ok, string Message, bool Retry) TakeOver(PlayerRegistry.Ghost g)
     {
         var info = g.Info;
         var number = RailData.NormalizeTrain(info.TrainNumber);
-        if (_rail.DiaOf(number) is not { } dia) return (false, $"{number}: ダイヤにない列車です");
-        if (_routes.DirOfTrain(number) is not { } dir) return (false, $"{number}: 列車番号の形が違います");
-        if (info.TrackCircuits.Count == 0) return (false, "在線の位置が分かりません");
+        if (_rail.DiaOf(number) is not { } dia) return (false, $"{number}: ダイヤにない列車です", false);
+        if (_routes.DirOfTrain(number) is not { } dir) return (false, $"{number}: 列車番号の形が違います", false);
+        if (info.TrackCircuits.Count == 0) return (false, "在線の位置が分かりません", false);
+        // 入換の途中・留置（引上線・Y線・検車区・駒野の留置線など、本線・旅客ホーム側の回路を1つも踏んでいない）:
+        // その駅が始発の列番（始発の入換でホームへ出る列車）なら引き継ぐ（11/28 本番: 新野崎5番線の 1975 は、引き継いだあと入換でホームへ出た）。
+        // それ以外（着いた列車のまま入換の線に残った）は引き継がない。引き継いでも、その列番の入換の道筋から外れた所からは先へ進めず、
+        // その線をふさぎ続ける（11/29 本番: 新野崎5番線 TH67_23RT に、着いた列番のまま引き上げて残った在線で、後ろの列車が引上げ待ちのまま止まった）
+        if (!_rail.Line.HasPassengerCircuit(info.TrackCircuits))
+        {
+            var yard = info.TrackCircuits[0] is var c0 && c0.IndexOf('_') is var us and > 0 ? c0[..us] : "";
+            var origin = dia.Stops.FirstOrDefault(s => s.StationId != null && _rail.Stations.TryGetValue(s.StationId, out var sd) && sd.RouteControl)?.StationId;
+            if (origin != yard)
+                return (false, $"入換の途中・留置の線（{string.Join(" ", info.TrackCircuits)}）にいる在線は、{number} の始発の駅ではないので引き継げません", false);
+        }
+        // 同じ列番の自動運転の列車がもう走っている（在線を残している間に、ダイヤの時刻で出した など）: 在線は残っても引き継げない
+        lock (_lock)
+            if (_trains.Values.Any(t => t.Number == number)) return (false, $"{number} はもう自動運転の列車が走っています", false);
 
         // 進路を扱う駅の番線にいる
         foreach (var st in _rail.Stations.Values.Where(s => s.RouteControl))
@@ -2027,12 +2112,14 @@ public sealed class AiTrains : BackgroundService
             var k = st.TrackCircuit.FirstOrDefault(kv => info.TrackCircuits.Contains(kv.Value));
             if (k.Value == null) continue;
             if (dia.Stops.FirstOrDefault(s => s.StationId == st.Id) is not { } ds) break; // ダイヤで通らない駅（番線を変えて逃がした先など）: 駅間と同じ扱い
-            return Add(number, CarsOf(number), ds.Name, true, k.Key, info);
+            // 番線がふさがっている（ほかの列車・進路）などは、待てば出せるかもしれないので試し直す
+            var (ok, message) = Add(number, CarsOf(number), ds.Name, true, k.Key, info);
+            return (ok, message, true);
         }
 
         lock (_lock)
         {
-            if (_trains.Values.Any(t => t.Number == number)) return (false, $"{number} はもう走っています");
+            if (_trains.Values.Any(t => t.Number == number)) return (false, $"{number} はもう走っています", false);
             var step = dir.Step();
             // 踏んでいる軌道回路を、後ろから前へ
             var sorted = info.TrackCircuits.OrderBy(c => (_rail.Line.ZoneOfCircuit(c) ?? 0) * step).ToList();
@@ -2053,7 +2140,7 @@ public sealed class AiTrains : BackgroundService
                     .OrderByDescending(s => s.Direction == dir).FirstOrDefault()?.Name;
             }
 
-            if (signal == null) return (false, $"{string.Join(" ", info.TrackCircuits)} の手前の信号機が分かりません");
+            if (signal == null) return (false, $"{string.Join(" ", info.TrackCircuits)} の手前の信号機が分かりません", false);
 
             var train = new Train
             {
@@ -2107,7 +2194,7 @@ public sealed class AiTrains : BackgroundService
             _trains[train.Id] = train;
             _spawned.Add(number);
             _log.Note($"にぎやかし: 継続乗務 {number} の在線を、自動運転の列車として {where} から走らせます");
-            return (true, $"{number} を {where} から走らせます");
+            return (true, $"{number} を {where} から走らせます", false);
         }
     }
 
@@ -2168,6 +2255,15 @@ public sealed class AiTrains : BackgroundService
 
             var pending = new List<PendingTrain>();
             var runningNumbers = _trains.Values.Select(t => t.Number).ToHashSet();
+            // 継続乗務の在線を残している列番も出さない（出すと同じ列番が2本になり、在線を引き継げなくなる。在線は3分で引き継ぐ）
+            foreach (var g in snapshot.Where(p => p.ConnectionId.StartsWith(PlayerRegistry.GhostPrefix) && p.TrainNumber.Length > 0)) runningNumbers.Add(RailData.NormalizeTrain(g.TrainNumber));
+            // いま走っている列番（自動運転・継続乗務の在線・運転画面に出ているユーザー）。この列番が続きにある列車は、もう走り終えているので出さない。
+            // ユーザーが臨時列車の 回1181 を走らせ、浜園で 1181B に変えると、回1181 はユーザーの列車でなくなり、江ノ原の発車から10分以内なら
+            // 自動運転の 回1181 を江ノ原にまた出していた。列番を入れただけで運転画面にいない人・行路の先の列番は数えない
+            // （数えると、その人に引き継ぐ前の列車まで出なくなる）
+            var activeNow = new HashSet<string>(runningNumbers);
+            foreach (var p in snapshot.Where(p => !PlayerRegistry.IsVirtual(p.ConnectionId) && p.InGame && p.TrackCircuits.Count > 0 && p.CountedTrainNumber.Length > 0))
+                activeNow.Add(RailData.NormalizeTrain(p.CountedTrainNumber));
             foreach (var (dia, number, startDir, cands, firstDep) in SpawnPlans())
             {
                 // ユーザーの列車は出さない。ただし三郷から来る下り（ユーザーは赤山町からしか始められない）は、ユーザーの列番でも三郷から時刻どおり走らせ、
@@ -2176,6 +2272,7 @@ public sealed class AiTrains : BackgroundService
                 var standInDia = IsStandInDia(dia, number);
                 if (standInDia && !standing && users.Contains(number) && snapshot.Any(p => p.InGame && !PlayerRegistry.IsVirtual(p.ConnectionId) && RailData.NormalizeTrain(p.CountedTrainNumber) == number)) continue;
                 if (_spawned.Contains(number) || users.Contains(number) && !standInDia || covered.Contains(number) || runningNumbers.Contains(number)) continue;
+                if (LaterPartActive(dia, activeNow)) continue;
                 if (Rinji?.IsConversion(number) == true) continue; // 特発臨は出さない（元の列車が発駅で列番を変えて走る。出庫の特発臨は、ふつうの出庫と同じく出す）
                 if (_rail.IsIdleTrial(dia)) continue; // 選ばれていない運行番号の試運転は走らない
                 // 出す駅は始発駅（線区の外から来る列車は、線区に入る最初の駅）だけ。終着と、番線を使わずに通過する駅には出さない。
