@@ -2808,10 +2808,13 @@ public sealed partial class RouteEngine
 
     // ---- 発車順（集中扱い） ----
 
-    /// <summary>出発順序で先の列車（同じ方向）が、まだ後ろ（この列車より手前）にいて駅を抜けていなければ、待避の番線（待避駅だけ）。</summary>
+    /// <summary>出発順序で先の列車（同じ方向）が、まだ後ろ（この列車より手前）にいて駅を抜けていなければ、待避の番線（待避駅だけ）。司令員の出勤中は使わない。</summary>
     private int? OrderLoopTrack(TrainRun run, StationRun st)
     {
         if (st.Terminal || st.IsStart) return null;
+        // 司令員が出勤していれば、番線を自動で変えない（番線は司令員が集中扱いで決める）。走行順から黙ってそろえた出発順序でも
+        // 待避の番線に移していたので、大道寺〜赤山町で番線が勝手に変わって見えた（2026-11-29）。追い越させたいときは司令員が番線も変える
+        if (_crew.DispatcherOnDuty()) return null;
         if (_central.Order(st.St.Id, run.Dir) is not { } order) return null;
         var idx = order.ToList().IndexOf(run.Train);
         if (idx <= 0) return null;
