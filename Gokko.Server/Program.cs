@@ -51,6 +51,8 @@ builder.Services.AddSingleton<RadioMonitors>(); // 列車無線のモニター�
 builder.Services.AddSingleton<TrainRadio>();
 builder.Services.AddSingleton<DispatcherProtection>();
 builder.Services.AddSingleton<RadioPublisher>();
+builder.Services.AddSingleton(sp => ActivatorUtilities.CreateInstance<RadioRecorder>(sp, dataDir)); // 列車無線の交信の記録（Data/RadioLog。radio-log.html で聞き返す）
+builder.Services.AddHostedService(sp => sp.GetRequiredService<RadioRecorder>());
 builder.Services.AddSingleton<CrewRelay>();
 builder.Services.AddSingleton<OnboardAudio>(); // 列車ごとの放送装置（車内放送・車外放送・インターホン）
 builder.Services.AddSingleton<BlockSignals>(); // 閉塞信号機の定期解除と強制進行
@@ -165,6 +167,7 @@ app.MapDiscordEndpoints(options);
 app.MapExtensionEndpoints(options);
 app.MapOnboardEndpoints(); // 乗務タブレット（スマホ）から放送装置を扱う
 app.MapRelayPanelEndpoints();
+app.MapRadioLogEndpoints(); // 列車無線の交信の記録（radio-log.html）
 app.Services.GetRequiredService<RelayPanels>(); // 起動時に駅のデータを読む（誤りをすぐ記録に出す）
 
 // 特発臨: 自動運転の列車は、発駅で特発臨の列番に変わる。走り出してから取り消したら、自動運転の列車を消す

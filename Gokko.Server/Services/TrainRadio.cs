@@ -10,7 +10,7 @@ namespace Gokko.Server.Services;
 /// ・通話は「司令員1人と運転士・車掌1人」の組ごと。組はいくつ同時にあってもよい
 /// ・一斉通告は、司令員1人が全員に話す（同時に1件まで）。運転士・車掌は応答して話せる（何人でも。声は全員に聞こえる）
 /// ・司令員から列車を指定して個別に呼び出せる。相手が応答したら個別通話になる（30秒で取り消し）
-/// ・音声は今の SignalR の接続で送る（40ms ずつの Opus）。サーバーは中継するだけで、記録しない
+/// ・音声は今の SignalR の接続で送る（40ms ずつの Opus）。サーバーは展開せずに中継する。共通通話・一斉通告は <see cref="RadioRecorder"/> が録る（個別通話は録らない）
 /// ・運転士・車掌は、スマホを受話器として結べる（<see cref="RadioPhones"/>。スマホの声は PC の人が話したものとして中継する）
 /// （共同制作者の「列車無線」のパーツを、今のサーバーに移したもの）
 /// </summary>
@@ -21,6 +21,9 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
     private sealed record Member(string Id, string Key, string Label, bool IsDispatcher)
     {
         public string Name { get; init; } = "";
+
+        /// <summary>列番（運転士・車掌・添乗）。司令員は空。</summary>
+        public string Train { get; init; } = "";
 
         /// <summary>聞くだけ（乗客でない添乗）。呼び出す・応答する・司令員から呼ばれることはない。</summary>
         public bool ListenOnly { get; init; }
@@ -107,15 +110,15 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
         foreach (var p in players.Snapshot())
         {
             if (PlayerRegistry.IsVirtual(p.ConnectionId)) continue;
-            list.Add(new Member(p.ConnectionId, p.CrewId, TrainLabel(p.TrainNumber, "運転士"), false));
+            list.Add(new Member(p.ConnectionId, p.CrewId, TrainLabel(p.TrainNumber, "運転士"), false) { Train = p.TrainNumber });
         }
 
         foreach (var c in relay.Conductors())
-            list.Add(new Member(c.ConnectionId, c.CrewId, TrainLabel(c.TrainNumber, "車掌"), false));
+            list.Add(new Member(c.ConnectionId, c.CrewId, TrainLabel(c.TrainNumber, "車掌"), false) { Train = c.TrainNumber });
         // 乗客でない添乗は、聞くだけ（乗客として乗っている添乗には、列車無線は届かない）
         foreach (var r in relay.Riders())
             if (!r.Passenger)
-                list.Add(new Member(r.ConnectionId, r.CrewId, TrainLabel(r.TrainNumber, "添乗"), false) { ListenOnly = true });
+                list.Add(new Member(r.ConnectionId, r.CrewId, TrainLabel(r.TrainNumber, "添乗"), false) { ListenOnly = true, Train = r.TrainNumber });
         foreach (var (id, crewId) in _dispatchers)
             list.Add(new Member(id, crewId, DispatcherLabel(crewId), true));
         return list.Select(m => m with { Name = m.Key.Length > 0 ? crew.InfoOf(m.Key)?.Name ?? "" : "" }).ToList();
@@ -429,6 +432,35 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
         }
     }
 
+    // ---- 交信の記録（RadioRecorder）へ ----
+
+    /// <summary>
+    /// 記録に残す、話した人と通話の中身。Kind は「共通」「一斉通告」「通告応答」（一斉通告に応答した運転士・車掌の声）。
+    /// 個別通話・終わった通話・当事者でない人なら null（個別通話は録らない）。
+    /// </summary>
+    public RadioSpeechInfo? SpeechInfo(long callId, string speakerId)
+    {
+        lock (_gate)
+        {
+            if (!_calls.TryGetValue(callId, out var call) || call.Private || !call.Has(speakerId)) return null;
+            var members = Members().GroupBy(m => m.Id).ToDictionary(g => g.Key, g => g.First());
+            var speaker = members.GetValueOrDefault(speakerId);
+            var dispatcher = members.GetValueOrDefault(call.Dispatcher);
+            var caller = call.Caller != null ? members.GetValueOrDefault(call.Caller) : null;
+            var isDispatcher = speakerId == call.Dispatcher;
+            var kind = call.Caller != null ? "共通" : isDispatcher ? "一斉通告" : "通告応答";
+            return new RadioSpeechInfo(kind, isDispatcher, speaker?.Label ?? "", speaker?.Name ?? "", speaker?.Train ?? "",
+                dispatcher?.Label ?? DispatcherLabel(_dispatchers.GetValueOrDefault(call.Dispatcher, "")), dispatcher?.Name ?? "",
+                call.Caller != null ? caller?.Train ?? "" : "");
+        }
+    }
+
+    /// <summary>その通話が、まだ続いている共通通話・一斉通告か（個別に切り替えたら false）。</summary>
+    public bool IsPublicCall(long callId)
+    {
+        lock (_gate) return _calls.TryGetValue(callId, out var call) && !call.Private;
+    }
+
     // ---- 配信 ----
 
     /// <summary>モニター（受信だけ）に見せる状態: 共通通話・一斉通告だけ（個別通話は出さない）。</summary>
@@ -489,3 +521,7 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
         }
     }
 }
+
+/// <summary>交信の記録に残す、話した人と通話の中身（<see cref="TrainRadio.SpeechInfo"/>）。</summary>
+public sealed record RadioSpeechInfo(string Kind, bool SpeakerIsDispatcher, string SpeakerLabel, string SpeakerName, string SpeakerTrain,
+    string DispatcherLabel, string DispatcherName, string CallerTrain);

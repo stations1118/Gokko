@@ -39,6 +39,9 @@ public sealed class ServerOptions
     public Services.AutoDispatchOptions AutoDispatch { get; set; } = new();
 
     public DiscordOptions Discord { get; set; } = new();
+
+    /// <summary>列車無線の交信の記録（録音と聞き返し）。</summary>
+    public Services.RadioLogOptions RadioLog { get; set; } = new();
 }
 
 /// <summary>

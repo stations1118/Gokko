@@ -9,7 +9,7 @@ namespace Gokko.Server.Hubs;
 /// 社員番号とパスワードでログインした合い札で参加し、同じ社員番号で PC から参加している本人の受話器になる。
 /// 呼出・取消・終了・音声は、結んでいる PC の接続が行ったものとして扱う。
 /// </summary>
-public sealed class PhoneHub(RadioPhones phones, TrainRadio trainRadio, RadioPublisher publisher, CrewRoster crew, ILogger<PhoneHub> logger) : Hub
+public sealed class PhoneHub(RadioPhones phones, TrainRadio trainRadio, RadioPublisher publisher, RadioRecorder recorder, CrewRoster crew, ILogger<PhoneHub> logger) : Hub
 {
     private static readonly TrainRadioResult NotLinked = new() { Message = "PC のクライアントで参加していません" };
 
@@ -48,7 +48,9 @@ public sealed class PhoneHub(RadioPhones phones, TrainRadio trainRadio, RadioPub
     public async Task SendAudio(TrainRadioPacket packet)
     {
         if (packet == null || phones.PcOf(Context.ConnectionId) is not { } pc) return;
-        await publisher.SendAudioAsync(trainRadio.Route(pc, packet, out var toMonitors), packet, toMonitors); // 話した人は PC の接続（Route が SenderId を上書きする）
+        var recipients = trainRadio.Route(pc, packet, out var toMonitors); // 話した人は PC の接続（Route が SenderId を上書きする）
+        recorder.Add(toMonitors, packet.SessionId, packet.SenderId, packet.Opus);
+        await publisher.SendAudioAsync(recipients, packet, toMonitors);
     }
 
     public override async Task OnDisconnectedAsync(Exception? exception)
