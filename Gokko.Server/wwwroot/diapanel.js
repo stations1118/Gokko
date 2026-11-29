@@ -1501,7 +1501,7 @@
             ${help ? `<span class="muted">（切断すると、その人のクライアントの接続を切ります）</span>` : ""}</div>
           ${ps.length === 0 ? `<div class="muted">参加者はいません</div>` : `<table>${ps.map((p) =>
             `<tr><td><b>${esc(p.train || "（列番なし）")}</b>${p.train && !p.typed ? ` <span class="muted">（シナリオの列番）</span>` : ""}</td>
-              <td class="muted">${esc(p.mode)}・${p.inGame ? esc(p.position || "位置不明") : "運転画面の外"}${p.appear ? "・出現待ち" : ""}</td>
+              <td class="muted">${esc(p.mode)}・${p.inGame ? esc(p.position || "位置不明") : "運転画面の外"}${p.appear ? "・出現待ち" : ""}${p.numberCheck ? ` <b class="ng" title="ほかの駅から走ってくる列番のまま、その終着駅の引上線などにいます（列番の打ち替え忘れの疑い）。進路は出しません">列番違い?</b>` : ""}</td>
               <td><button class="danger" data-kick="${esc(p.id)}" data-train="${esc(p.train)}">切断</button></td></tr>`).join("")}</table>`}`;
         if (el.dataset.key === html) return;
         el.dataset.key = html;

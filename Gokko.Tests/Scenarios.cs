@@ -375,6 +375,39 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 d.Log("自動運転の 回1314A は出ていない");
                 d.LeavePlayer();
             })
+        ]),
+
+        // 11/29 ユーザーの話: 大道寺 Y線で、折返しの列番に打ち替えずに（大道寺止めの列番のまま）館浜方面のシナリオを始めると、
+        // 自動進路構成が Y線から大道寺止めの番線（2番線）へ戻す入換を取っていた。時刻表の形: 1182C は館浜から来て大道寺2番線止め、
+        // Y線へ引き上げて 1283C。Y線は 1183C（10:59 入換）が出たあと、1182C（11:43 着）まで空いている
+        new("終着の引上線で列番が前のまま", "11:10", 12, "1182C のまま大道寺 Y線に出る。Y線から番線への入換を出さず、クライアントに列車番号確認（折返しは 1283C）を出す",
+        [
+            new(0.5, "1182C のまま大道寺 Y線に出る", async d =>
+            {
+                await d.JoinPlayerAsync("1182C", ["TH65_YT"]);
+                d.Log("1182C（ユーザーの代わり）が大道寺 Y線で運転画面に入った");
+            }),
+            new(3, "入換の進路を出さず、列車番号確認を出している", async d =>
+            {
+                if (await d.AppearReasonAsync("1182C") is { } reason) throw new InvalidOperationException($"1182C が出現待ちのままです: {reason}");
+                var daidoji = d.PlayerRoutes().Where(r => r.Interlocking.Contains("大道寺") || r.RouteName.StartsWith("32L") || r.RouteName.StartsWith("29L")).Select(r => r.RouteName).ToList();
+                if (daidoji.Count > 0) throw new InvalidOperationException($"1182C に大道寺の進路を出しています: {string.Join("・", daidoji)}");
+                if (d.PlayerNumberCheck() is not { } check || !check.Contains("1283C"))
+                    throw new InvalidOperationException($"列車番号確認が出ていません（{d.PlayerNumberCheck() ?? "なし"}）");
+                d.Log($"進路なし。列車番号確認: {check.Replace("\n", " / ")}");
+            }),
+            new(6, "1283C に打ち直すと、Y線から4番線への入換を扱う（列車番号確認は消える）", d =>
+            {
+                d.RenamePlayer("1283C", ["TH65_YT"]);
+                d.Log("1283C に列番を変えた（大道寺 Y線のまま）");
+                return Task.CompletedTask;
+            }),
+            new(9, "1283C の列車番号確認は出ていない", async d =>
+            {
+                if (d.PlayerNumberCheck() is { } check) throw new InvalidOperationException($"1283C に列車番号確認が出ています: {check}");
+                d.Log($"1283C の大道寺の状態: {await d.StatusAtAsync("1283C", "TH65") ?? "なし"}");
+                d.LeavePlayer();
+            })
         ])
 
     ];
@@ -449,6 +482,9 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
 
     /// <summary>ユーザーの代わりのゲームに、サーバーが今送っている進路。</summary>
     public List<RouteCommand> PlayerRoutes() => _player?.Routes ?? new();
+
+    /// <summary>ユーザーの代わりのクライアントに出ている列車番号確認の本文（なければ null）。</summary>
+    public string? PlayerNumberCheck() => _player?.NumberCheck;
 
     /// <summary>列番を確定しただけのユーザーの代わりが、その回路で運転画面に入る。</summary>
     public void EnterPlayer(List<string> circuits) => _player?.Enter(circuits);
@@ -572,7 +608,7 @@ public sealed class FakePlayer : IAsyncDisposable
     {
         var hub = new HubConnectionBuilder().WithUrl(url + Protocol.HubPath).Build();
         FakePlayer? self = null;
-        hub.On<ClientState>(Protocol.ReceiveState, st => { if (self != null) self.Routes = st.Routes; });
+        hub.On<ClientState>(Protocol.ReceiveState, st => { if (self != null) (self.Routes, self.NumberCheck) = (st.Routes, st.NumberCheck); });
         await hub.StartAsync();
         var join = await hub.InvokeAsync<JoinResult>(Protocol.Join, new JoinRequest
         {
@@ -590,6 +626,9 @@ public sealed class FakePlayer : IAsyncDisposable
 
     /// <summary>サーバーがこのゲームに送っている進路（状態の配信の Routes）。</summary>
     public List<RouteCommand> Routes { get; private set; } = new();
+
+    /// <summary>サーバーが出している列車番号確認（列番の打ち替え忘れのポップの本文）。なければ null。</summary>
+    public string? NumberCheck { get; private set; }
 
     public void Enter(List<string> circuits)
     {
