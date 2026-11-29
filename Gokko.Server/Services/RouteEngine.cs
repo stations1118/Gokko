@@ -572,6 +572,29 @@ public sealed partial class RouteEngine
         RouteLog(now, run, st, "第1場内", outer);
     }
 
+    /// <summary>
+    /// 場内が第1場内と第2場内に分かれている駅（駒野の上り 1RE → 5RA・5RB など）で、番線がふさがって（前の列車がまだ番線にいる）場内を開けられないとき、
+    /// 第1場内が空いていれば第1場内だけ開けて、第2場内の信号機の手前まで詰める（駒野の上りで、第1場内が空いているのに手前で待っていた。2026-11-29）。
+    /// 第1場内の回路を、ふさがっている番線から出る進路が通るなら開けない（番線の列車が出られなくなって待ち合う。大道寺の上り3番線・下り、新野崎の下り）。
+    /// 第2場内は、番線が空いてからふだんどおり場内の組として開ける（開いている第1場内は送り直さない）。
+    /// </summary>
+    private void RequestOuterHome(TrainRun run, StationRun st, Dictionary<string, TrainRun> occupied, DateTime now)
+    {
+        var path = st.ArrivePath;
+        if (path.Count < 2 || st.Track is not { } track || st.CouplePartner != null || st.CoupleWaiting != null) return;
+        var outer = path.TakeWhile(d => d.Signal == path[0].Signal).ToList();
+        if (outer.Count == path.Count) return;
+        var live = run.Requests.Where(r => r.Station == st && !r.Released && r.CancelledUtc == null).Select(r => r.Def).ToHashSet();
+        if (outer.All(live.Contains)) return;
+        var circuits = Circuits(outer).ToHashSet();
+        var from = $"{track}番線";
+        if (_data.Routes.Values.Any(r => r.Interlock == st.St.Interlock && r.From == from && r.Circuits.Any(circuits.Contains))) return;
+        if (Conflict(run, st, outer, occupied, departure: false, outerHome: true) != null) return;
+        foreach (var r in Enumerable.Reverse(outer).Where(r => !live.Contains(r)))
+            run.Requests.Add(new RouteReq { Def = r, Id = ++_seq, Station = st, Departure = false, RequestedUtc = now });
+        RouteLog(now, run, st, "第1場内", outer);
+    }
+
     /// <summary>駅・向き・番線ごとの、進路を取り始める位置の一覧（確かめる用）。margin は限界点からの余裕（閉塞の数）。</summary>
     public List<object> ApproachTable(int margin)
     {
@@ -604,8 +627,11 @@ public sealed partial class RouteEngine
     }
 
     /// <summary>列車の先頭が、取り始める信号機を過ぎたか（その信号機から場内信号機までの回路にいる、または駅に着いている）。</summary>
+    /// 先に開けた第1場内に入った列車（場内の進路の回路にいる）も、過ぎたとみなす（大道寺の上り: 1RA で 41T に入った列車が、
+    /// 取り始めの回路を出たので第2場内を「取り始め待ち」で待ち続けた）。
     private static bool PassedApproach(TrainRun run, StationRun st, ApproachTrigger.Result a) =>
-        (run.Front - st.Zone) * run.Dir.Step() >= 0 || run.Player.TrackCircuits.Any(a.Near.Contains);
+        (run.Front - st.Zone) * run.Dir.Step() >= 0 || run.Player.TrackCircuits.Any(a.Near.Contains)
+        || st.ArrivePath.SelectMany(r => r.Circuits).Any(run.Player.TrackCircuits.Contains);
 
     /// <summary>
     /// 進路を取り始める位置（ApproachTrigger）をまだ過ぎていなければ、場内を要求しない（通過列車は出発も、場内を待つので一緒に待つ）。
@@ -3244,6 +3270,8 @@ public sealed partial class RouteEngine
             st.ArriveBlocked = arriveWait != null && ReferenceEquals(arriveWait, conflict);
             // 第2場内の取り始め待ちだけなら、第1場内を先に開ける駅では第1場内だけ開ける
             if (approachWait != null && ReferenceEquals(arriveWait, approachWait)) RequestFirstHome(run, st, occupied, DiaStartFirstHold(run, st), now);
+            // 番線がふさがって場内を開けられないだけなら、第1場内（駒野の上り 1RE など）だけ開けて第2場内の手前まで詰める
+            if (st.ArriveBlocked && !st.ForceArrive) RequestOuterHome(run, st, occupied, now);
             if (arriveWait != null && !st.ForceArrive && st.TrackSource == "待避" && st.Track is { } lt && LoopUser(run, st, lt) is { } lu)
                 arriveWait = $"待避線ふさがり（{lu.Train}）";
         }
@@ -3761,13 +3789,14 @@ public sealed partial class RouteEngine
     private IEnumerable<string> Circuits(IEnumerable<RouteDef> path) => path.SelectMany(r => r.Circuits);
 
     /// <summary>進路の範囲に他の列車がいる・他の列車の進路と重なる・先に手前の駅を通過した列車が待っている・前方に列車がいる。</summary>
-    private string? Conflict(TrainRun run, StationRun st, List<RouteDef> path, Dictionary<string, TrainRun> occupied, bool departure)
+    /// outerHome: 第1場内だけを開ける判断（RequestOuterHome）。前を走る列車は、この第1場内と重なる進路をまだ取っていなければ待たない。
+    private string? Conflict(TrainRun run, StationRun st, List<RouteDef> path, Dictionary<string, TrainRun> occupied, bool departure, bool outerHome = false)
     {
         var circuits = Circuits(path).ToHashSet();
         foreach (var c in circuits)
             if (occupied.TryGetValue(c, out var o) && o != run) return $"在線（{o.Train}）";
 
-        if (AheadHold(run, st, departure) is { } ahead) return ahead;
+        if (AheadHold(run, st, departure, outerHome ? circuits : null) is { } ahead) return ahead;
 
         foreach (var other in _runs.Values.Where(o => o != run))
         {
@@ -4167,7 +4196,7 @@ public sealed partial class RouteEngine
     /// 江ノ原信号場のように1線しかない所で、後ろの列車に先に進路を渡さないため。出発要求前の始発列車は待たない。
     /// 場内は、前の列車と別の番線に入るならよい（単線区間の駅は2線ある）。
     /// </summary>
-    private string? AheadHold(TrainRun run, StationRun st, bool departure)
+    private string? AheadHold(TrainRun run, StationRun st, bool departure, HashSet<string>? outerHome = null)
     {
         // 前を走る列車は IsAheadOf で決める（同じ駅の構内に2本いても、先に着いた方が前。ゾーンだけで比べると、構内に入った後続列車が
         // 先行列車を見なくなり、先に進路を取っていた。11/27 駒野）
@@ -4189,6 +4218,9 @@ public sealed partial class RouteEngine
             // （待つと、その列車が入る番線を空けるはずの列車を、後ろの列車がふさいで、3本で待ち合う。試験 12:00 の大道寺: 1251 が Y線の 1299C を待ち、
             // 1299C は 4番線の 1103A が出るのを待ち、1103A は出発順序で 1251 を待った）。出る順番は出発順序（OrderHold）で決める
             if (os.IsStart && os.ShuntFrom != null && os.Shunt != GroupState.Requested) continue;
+            // 第1場内だけを開ける判断: 前の列車がもう場内を取った（番線に入った）か、まだ取る進路が第1場内と重ならないなら、詰めてよい。
+            // 番線・進路のふさがりは在線・進路の重なりで見る（駒野の上り: 2番線の 874 が出るまで、後ろの 884C が 1RE の手前で待っていた）
+            if (outerHome != null && (os.Arrive == GroupState.Requested || os.IsStart || !Circuits(PendingPaths(other, os)).Any(outerHome.Contains))) continue;
             if (WaitingForRequest(other, os)) continue; // 出発要求をしないまま止まっている列車（始発・待避線）は追い越してよい
             // ダイヤ運転中: ダイヤでこちらが先に出る（通る）始発列車は待たない（江ノ原検車区から出る列車より先に、本線の列車を通す）
             if (os.IsStart && DiaMode && DiaSec(other, st.St.Id, depart: true) is { } od && DiaSec(run, st.St.Id, depart: true) is { } rd && rd < od) continue;
