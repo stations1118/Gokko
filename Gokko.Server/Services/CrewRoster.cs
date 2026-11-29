@@ -1371,6 +1371,7 @@ public sealed class CrewRoster
             }
 
             _auto.Remove(duty); // 手で選んだら、自動の印を外す
+            _log?.LogInformation("勤怠管理: 行路 {Duty} の担当を {Before} から {After} にしました", duty, before ?? "なし", resolvedUser ?? "なし");
 
             ExecuteUpdate((connection, transaction) =>
             {
@@ -1490,7 +1491,9 @@ public sealed class CrewRoster
         lock (_lock)
         {
             if (Find(id) is not { } u) return (null, "ユーザーがいません");
-            return (LeaveLocked(u), null);
+            var released = LeaveLocked(u);
+            _log?.LogInformation("乗務員 ID:{Id} が退勤しました（外した行路 {Duties}）", u.Id, released.Count > 0 ? string.Join("・", released) : "なし");
+            return (released, null);
         }
     }
 
@@ -1724,8 +1727,13 @@ public sealed class CrewRoster
             if (_followHold.Remove(u.Id)) { _followSeen[u.Id] = key; return null; }
             if (_followSeen.TryGetValue(u.Id, out var seen) && seen == key) return null;
             _followSeen[u.Id] = key;
+            // 出勤していない人（退勤した・自動退勤した人。ゲームを抜けたあとに残った在線もここに来る）には切り替えない。
+            // 出勤のない割り当ては自動退勤でも外れず、その行路をほかの人が選べなくなる
+            if (!_attend.ContainsKey(u.Id)) return null;
             var mine = DutiesOfLocked(u.Id).Select(roster.DutyById).OfType<Duty>().ToList();
             if (mine.Any(d => d.Items.Any(x => x.Kind != "休憩" && x.Train == key))) return null;
+            _log?.LogInformation("乗務員 ID:{Id} の行路を、運転している {Train} の行路 {Duty} に切り替えました（もとは {From}）",
+                u.Id, key, duty.Id, mine.Count > 0 ? string.Join("・", mine.Select(d => d.Id)) : "なし");
             var owned = _assign.Where(x => x.Value == u.Id).Select(x => x.Key).ToList(); // 臨変の行路の自動の印は、本来の担当者のもの
             foreach (var d in owned) { _assign.Remove(d); _auto.Remove(d); }
             _extras.RemoveAll(x => x.User == u.Id);
@@ -1850,6 +1858,7 @@ public sealed class CrewRoster
                 }
             });
             var duties = DutiesOfLocked(u.Id);
+            _log?.LogInformation("乗務員 ID:{Id} が出勤しました（行路 {Duties}{Auto}）", u.Id, duties.Count > 0 ? string.Join("・", duties) : "なし", picked != null ? "・自動で割り当て" : "");
             var msg = picked != null ? $"出勤しました。行路 {picked} が割り当てられました"
                 : has ? $"出勤しました（行路 {string.Join("・", duties)}）"
                 : "出勤しました。空いている行路がないため、行路はまだ割り当てられていません（勤怠管理の担当者に頼むか、列番を入れて開いてください）";
@@ -1891,6 +1900,7 @@ public sealed class CrewRoster
             _attend.TryAdd(u.Id, DateTime.UtcNow);
             _crewActive[u.Id] = DateTime.UtcNow;
             _followHold.Add(u.Id); // 選んだ行路を、運転したままの前の列車の行路に戻さない
+            _log?.LogInformation("乗務員 ID:{Id} が行路 {Duty} を選んで出勤しました", u.Id, duty.Id);
             _assign[duty.Id] = u.Id;
             _auto.Remove(duty.Id);
             _lastDuty[u.Id] = duty.Id;
@@ -1956,6 +1966,7 @@ public sealed class CrewRoster
                 _extras.Add(new ExtraAssign { Duty = picked, User = u.Id, Utc = DateTime.UtcNow });
                 msg = $"{key} の行路 {picked} はほかの人が持っているため、臨変として割り当てました";
             }
+            _log?.LogInformation("乗務員 ID:{Id}: {Message}", u.Id, msg);
 
             ExecuteUpdate((connection, transaction) =>
             {
