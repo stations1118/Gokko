@@ -320,6 +320,54 @@ public sealed partial class RouteEngine
         return Until(dep) > lead ? $"発車時刻待ち（{FormatDiaTime(dep)} 発。{lead}秒前に開通）" : null;
     }
 
+    /// <summary>入換より出発を先にする時間（秒）。出発する列車の発車時刻のこの秒数前から、その出発の進路と重なる入換を待たせる。</summary>
+    private const int DepartFirstSeconds = 120;
+
+    /// <summary>
+    /// ダイヤ運転中、入換より出発を先にする（2026-11-29 ユーザーの決まり。運転整理の自動化に向けて、入換で営業列車を遅らせない）。
+    /// 同じ駅の番線にいて、発車時刻の2分前を過ぎた（遅れていても）列車の出発の進路と、この入換の進路の回路が重なれば、その列車が出るまで入換を待つ。
+    /// 大道寺で E線がふさがっていて本線を通る入換（2番線 → Y線の 22RY）になるとき、1番線の出発（7R）をふさがない。
+    /// ただし出発する列車が、この入換の列車（またはこの列車が空ける番線に入る列車）を待っているなら、入換を先にする（待ち合って止まらない）。
+    /// 駅扱いの入換は待たない（呼ぶ側で除く）。
+    /// </summary>
+    private string? DepartFirstHold(TrainRun run, StationRun st, IEnumerable<RouteDef> path)
+    {
+        if (!DiaMode) return null;
+        var circuits = Circuits(path).ToHashSet();
+        foreach (var o in _runs.Values.Where(o => o != run && o.HasPosition && o.Dia != null))
+        {
+            if (o.Stations.FirstOrDefault(s => !s.Done) is not { } os || os.St.Id != st.St.Id || os.Terminal) continue;
+            if (os.Depart == GroupState.Requested || os.DepartPath.Count == 0) continue; // 出発の進路を取ったら、重なりは Conflict で待つ
+            var onTrack = os.IsStart ? os.ShuntFrom == null && os.Track is { } t && os.St.TrackCircuit.TryGetValue(t, out var tc) && o.Player.TrackCircuits.Contains(tc)
+                : FullyInTrack(o, os);
+            if (!onTrack || !Circuits(os.DepartPath).Any(circuits.Contains)) continue;
+            double? dep = _central.OpenAt(o.Train, os.St.Id) is { } at
+                ? NowSec() + (at - DateTime.UtcNow).TotalSeconds * _clock.Speed
+                : DiaSec(o, os.St.Id, depart: true);
+            if (dep is not { } d || Until(d) > DepartFirstSeconds) continue;
+            if (WaitsOnShunter(run, st, os)) continue;
+            return $"出発を先に（{o.Train} {FormatDiaTime(d)} 発）";
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// 出発する列車（の駅 os）が、入換の列車 run を待っているか: 出発の待ちの理由に run が出ている、または理由に出ている列車が、
+    /// run を待っている・run が今いる番線（st.Track）にこの駅で入る。
+    /// </summary>
+    private bool WaitsOnShunter(TrainRun run, StationRun st, StationRun os)
+    {
+        var why = os.DepartWait;
+        if (why.Length == 0) return false;
+        if (why.Contains(run.Train, StringComparison.Ordinal)) return true;
+        foreach (var t in _runs.Values.Where(t => t != run && t.Train.Length > 0 && why.Contains(t.Train, StringComparison.Ordinal)))
+            if (t.Stations.FirstOrDefault(s => !s.Done && s.St.Id == st.St.Id) is { } ts
+                && (!st.IsStart && ts.Track == st.Track
+                    || ts.ArriveWait.Contains(run.Train, StringComparison.Ordinal) || ts.DepartWait.Contains(run.Train, StringComparison.Ordinal)))
+                return true;
+        return false;
+    }
+
     /// <summary>短い停車の上限（秒）。着から発車までがこれ以内なら、発車時刻を待たずに場内と一緒に出発も開ける。</summary>
     private const int ShortDwellSeconds = 120;
 
@@ -3003,7 +3051,7 @@ public sealed partial class RouteEngine
                     : st.ForceShuntOut ? InterlockConflict(run, outPath, occupied)
                     : PanelControlled(run, st) ? PanelWait
                     : (_central.Hold(run.Train, st.St.Id) & HoldKind.Depart) != 0 ? "出発抑止（集中扱い）"
-                    : SplitOrderHold(run, st) ?? Conflict(run, st, outPath, occupied, departure: true)
+                    : SplitOrderHold(run, st) ?? DepartFirstHold(run, st, outPath.Concat(outDef.ThenRoutes)) ?? Conflict(run, st, outPath, occupied, departure: true)
                       // 留置線へ入れる引上げ（X線で向きを変えて 5番線へ）は、留置線までの進路の範囲も空いてから引き上げる（X線で止まったままにしない）
                       ?? (outDef.ThenRoutes.Count > 0 ? InterlockConflict(run, outDef.ThenRoutes, occupied) : null);
                 if (outWait != null)
@@ -3103,6 +3151,7 @@ public sealed partial class RouteEngine
                 : PanelControlled(run, st) ? PanelWait
                 : _central.IsHeld(run.Train, st.St.Id) ? "抑止（集中扱い）"
                 : TimeWait(run, st, now) ?? DiaShuntHold(run, st) ?? AfterHold(run, st, path) ?? DiaShuntTrackHold(run, st, to)
+                  ?? DepartFirstHold(run, st, path.Concat(choice.ThenRoutes))
                   ?? (st.CoupleWaiting is { } cw ? $"増結車（{cw}）が番線に入るまで" : null)
                   ?? (st.CouplePartner is { } cpart ? InterlockConflict(run, path, occupied, cpart) : Conflict(run, st, path, occupied, departure: false));
             if (wait != null)
