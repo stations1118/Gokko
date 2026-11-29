@@ -89,6 +89,9 @@ builder.Services.AddSignalR(o =>
 
 var app = builder.Build();
 
+// 古い記録（logs/*-yyyyMMdd.log）を消す。30日より古いもの・全体が 2GB を超えた分（日付の古いものから）
+DailyLog.Cleanup(DailyLog.Dir, DateTime.Now.Date);
+
 app.Logger.LogInformation("データ: 踏切 {Crossings}件、区間設定 {Sections}件、理由 {Reasons}件（{Dir}）",
     data.Crossings.Count, data.CrossingZones.Count, data.Reasons.Count, dataDir);
 foreach (var n in crossingNotes) app.Logger.LogWarning("{Note}", n);
