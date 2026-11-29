@@ -32,8 +32,6 @@ public sealed partial class RouteEngine
     private int _orderPlanKey;
     /// <summary>集中扱いの指示が変わった回数（_central.Changed）。順序を作り直すかの目安。</summary>
     private long _centralVersion;
-    /// <summary>出発順序・走行順を同期で直した回数（同期は _central.Changed を出さないため）。</summary>
-    private long _orderSyncVersion;
 
     private double ClockSpeed => _clock.Now != null && _clock.Speed > 0 ? _clock.Speed : 1;
 
@@ -81,7 +79,6 @@ public sealed partial class RouteEngine
         if (!DiaMode) { _orderPlan = null; return; }
         var h = new HashCode();
         h.Add(Interlocked.Read(ref _centralVersion));
-        h.Add(_orderSyncVersion);
         foreach (var r in _runs.Values)
         {
             if (!r.HasPosition || !r.Initialized) continue;
@@ -224,10 +221,11 @@ public sealed partial class RouteEngine
                         if (isComing) (leader, leaderArr) = (x.R.Train, arr);
                     }
 
-                    // 出発の順: 手で決めていればその順（入っていない列車は後ろに発の順）、なければ調整したダイヤの発の順
+                    // 出発の順: 手で決めていればその順（入っていない列車は発の順の位置のまま）、なければ調整したダイヤの発の順
                     var byDep = here.OrderBy(x => times[x.R].Dep).ThenBy(x => x.D).ThenBy(x => x.R.Train, StringComparer.Ordinal)
                         .Select(x => x.R.Train).ToList();
-                    order = manual == null ? byDep : manual.Where(byDep.Contains).Concat(byDep.Where(t => !manual.Contains(t))).ToList();
+                    // 手で決めた順は、決めた列車どうしの前後だけ。入っていない列車は調整したダイヤの発の順の位置のまま（EffectiveOrder と同じ）
+                    order = manual == null ? byDep : Reorder(byDep, manual.Where(byDep.Contains).ToList());
                     // 抜かれる列車は、抜く列車が出てから出る（同じ番線の後ろの列車も遅れるので、もう一度まわす）
                     var asideChanged = false;
                     foreach (var (by, standing) in aside)
@@ -279,10 +277,12 @@ public sealed partial class RouteEngine
     // 駅に近づいた列車（確定させる地点の回路に入った・駅に着いた・場内を取った・番線で発車を待つ始発列車）だけ、その駅の出発順序での前後を固める。
     // ・新しく確定した列車は、運転順序の計画の順で、確定した列車の並びに差し込む。一度固めた列車どうしの前後は、計画が変わっても入れ替えない
     //   （ダイヤのない列車の見込み・同じ駅間の前後が分からないなどで、計画の順が行ったり来たりしても、駅の近くの順番は揺れない）
-    // ・まだ遠い列車は、確定した列車のあと（計画の順）に並べる。確定した列車は、遠い列車を待たない（遠い列車はまだ入れ替えられる）
+    // ・まだ遠い列車は、計画の順（ダイヤの順）の位置に並べる。確定した列車のあとにまとめると、駅に現れた始発の列車が、ダイヤで先の遠い列車より
+    //   前に並び、遠い列車がみな始発の列車の発車まで待つ線になっていた（駒野始発の回803A 08:40発のあとに、浜園にいた 791C 08:06発などが並んだ。2026-11-30）。
+    //   駅にいる列車が、後ろを走る遠い列車を待つのは、ダイヤ・司令員が決めた追い越しのときだけ（OrderHold）。始発の列車は、ダイヤで先の列車を待つ
     // ・司令員が手で決めた出発順序があれば、そちらを使う（ここでは固めない）
 
-    /// <summary>駅・向き → 出発順序（確定した列車を固めた順 → まだ遠い列車を計画の順）。ダイヤ運転中で、手で決めていない駅だけ。</summary>
+    /// <summary>駅・向き → 出発順序（計画の順。確定した列車どうしは固めた前後）。ダイヤ運転中で、手で決めていない駅だけ。</summary>
     private readonly Dictionary<(string Station, Dir Dir), List<string>> _lockedDepart = new();
     /// <summary>駅・向き → 確定した列車の固めた並び。</summary>
     private readonly Dictionary<(string Station, Dir Dir), List<string>> _lockSequence = new();
@@ -328,7 +328,8 @@ public sealed partial class RouteEngine
         foreach (var key in _lockSequence.Keys.Where(k => !op.Depart.ContainsKey(k)).ToList()) _lockSequence.Remove(key);
         foreach (var (key, planned) in op.Depart)
         {
-            if (_central.Order(key.Station, key.Dir) != null) { _lockSequence.Remove(key); continue; } // 手で決めた順を使う
+            // 司令員が出発順序を入れた駅は、手で決めた順を使う（走行順だけを入れた駅は固めた順を捨てない。走行順の列車どうしは EffectiveOrder で合わせる）
+            if (CentralOrder(key.Station, key.Dir) != null) { _lockSequence.Remove(key); continue; }
             if (!_lockSequence.TryGetValue(key, out var seq)) _lockSequence[key] = seq = new List<string>();
             seq.RemoveAll(t => !planned.Contains(t)); // 駅を抜けた・いなくなった
             foreach (var t in planned)
@@ -340,7 +341,7 @@ public sealed partial class RouteEngine
                 var at = seq.FindIndex(o => planned.IndexOf(o) > mine);
                 if (at < 0) seq.Add(t); else seq.Insert(at, t);
             }
-            _lockedDepart[key] = seq.Concat(planned.Where(t => !seq.Contains(t))).ToList();
+            _lockedDepart[key] = Reorder(planned, seq); // 確定した列車の位置に、固めた並びを入れる（遠い列車は計画の位置のまま）
         }
     }
 

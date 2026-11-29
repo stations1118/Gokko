@@ -122,7 +122,7 @@ public static class UntenkaEndpoints
                 prev = t.Number.StartsWith("解") || rail.BaseDia.Values.Any(d => d.Next?.Number == t.Number || d.Turn is { Kind: "折返", Number: { } pn } && pn == t.Number),
                 stay = t.Next == null && t.Turn is null or { Kind: "滞泊" }, // 終点のあとがない（滞泊など、留置になる）列車。終夜運転の臨時列車の前運用にできる
                 // 入換して折り返す列車: 入換の時刻と入る線（引上線などの名前。null なら後運用の発車の番線へそのまま移る）。図で入換先の段に線を引く
-                shunt = t.Turn is { Kind: "折返", How: "入換" } st ? new { time = st.Time, via = st.Via ?? DefaultVia(rail, t) } : null,
+                shunt = t.Turn is { Kind: "折返", How: "入換" } st ? new { time = st.Time, via = st.Via ?? (rail.StaysOnTrack(t) ? null : DefaultVia(rail, t)) } : null,
                 // 路線の外の駅も、駅の並びにあれば描く（描ける端まで）
                 stops = t.Stops.Where(s => temp.ZoneOf(s.StationId) != null && (s.Arr != null || s.Dep != null))
                     .Select(s => new { y = temp.ZoneOf(s.StationId)!.Value, st = s.StationId, stop = s.Stop, arr = s.Arr, dep = s.Dep, track = s.Track }).ToList()

@@ -23,6 +23,8 @@ public enum HoldKind
 /// ・駅の扱い: 駅ごとに「列車扱い」「集中扱い」「駅扱い」。集中扱いの駅は、開通指示があるまで自動では開通させない。
 ///   駅扱いの駅は、信号制御盤（relaypanel.html）で進路を取れる（盤の解放の鍵も R のときだけ）。そのときは自動の進路から切り離し、手動（駅扱いの強制進路）でないと進路を取らない
 /// 列番で覚えるので、クライアントがつなぎ直しても引き継がれる。サーバーを再起動すると消える。
+/// 番線・抑止・開通指示・臨時停車など・発車時刻・出発順序・走行順は、1件ごとに出所（司令員・駅扱い・自動＝処理の名前）と入れた時刻を持つ（InstructionSource）。
+/// 記録の頭も出所で変わる（司令員は「集中扱い: …」、自動は「自動（処理の名前）: …」）。
 /// </summary>
 public sealed class CentralControl(GameClock clock)
 {
@@ -37,7 +39,49 @@ public sealed class CentralControl(GameClock clock)
     private readonly Dictionary<(string A, string B), List<string>> _sectionOrders = new();
     private readonly Dictionary<(string Train, string Station), string> _manual = new();
 
-    // 順序を最後に変えた順番（出発順序と走行順のどちらが新しいかで、同期の向きを決める）
+    // 指示1件ごとの出所と入れた時刻。キーは（種類, 列番か駅, 駅か向き・駅）。値を消すときにいっしょに消す
+    private const string MTrack = "track", MHold = "hold", MForce = "force", MOpenAt = "openAt", MStop = "stop", MOrder = "order", MSection = "section";
+    private readonly Dictionary<(string What, string A, string B), InstructionMark> _marks = new();
+
+    /// <summary>_lock の中で: 値があれば出所を付け直し、なければ出所も消す。</summary>
+    private void Mark(string what, string a, string b, InstructionSource source, bool present)
+    {
+        if (present) _marks[(what, a, b)] = new InstructionMark(source, DateTime.UtcNow);
+        else _marks.Remove((what, a, b));
+    }
+
+    private InstructionMark? MarkOf(string what, string a, string b)
+    {
+        lock (_lock) return _marks.GetValueOrDefault((what, a, b));
+    }
+
+    /// <summary>番線の指定の出所（指定がなければ null）。</summary>
+    public InstructionMark? TrackMark(string train, string station) => MarkOf(MTrack, train, station);
+
+    /// <summary>抑止の出所（場内・出発のどちらかを最後に変えたもの。抑止がなければ null）。</summary>
+    public InstructionMark? HoldMark(string train, string station) => MarkOf(MHold, train, station);
+
+    /// <summary>開通指示の出所。</summary>
+    public InstructionMark? ForceMark(string train, string station) => MarkOf(MForce, train, station);
+
+    /// <summary>発車時刻の出所。</summary>
+    public InstructionMark? OpenAtMark(string train, string station) => MarkOf(MOpenAt, train, station);
+
+    /// <summary>臨時停車・臨時通過・打ち切りの出所。</summary>
+    public InstructionMark? StopMark(string train, string station) => MarkOf(MStop, train, station);
+
+    /// <summary>出発順序の出所（入れ物に入っている並びのもの。走行順から合わせた並びは含まない）。</summary>
+    public InstructionMark? OrderMark(string station, Dir dir) => MarkOf(MOrder, station, dir.ToString());
+
+    /// <summary>単線区間の走行順の出所。</summary>
+    public InstructionMark? SectionOrderMark(string a, string b)
+    {
+        var (x, y) = SectionKey(a, b);
+        return MarkOf(MSection, x, y);
+    }
+
+    // 順序を最後に変えた順番（出発順序と走行順のどちらが新しいか。読む側が、新しい方に合わせた並びを作る。RouteEngine の MergedOrder・MergedSectionOrder）
+    // _orders・_sectionOrders に入るのは、司令員が入れた並びだけ（合わせた並びをここへ書きもどさない。抜けた列車を外すだけ）
     private long _stamp;
     private readonly Dictionary<(string Station, Dir Dir), long> _orderStamps = new();
     private readonly Dictionary<(string A, string B), long> _sectionStamps = new();
@@ -55,36 +99,17 @@ public sealed class CentralControl(GameClock clock)
         lock (_lock) return _orders.TryGetValue((station, dir), out var l) ? l.ToList() : null;
     }
 
-    public void SetOrder(string station, Dir dir, IReadOnlyList<string>? trains)
+    public void SetOrder(string station, Dir dir, IReadOnlyList<string>? trains, InstructionSource source)
     {
         lock (_lock)
         {
             if (trains is { Count: > 0 }) _orders[(station, dir)] = trains.Distinct().ToList();
             else _orders.Remove((station, dir));
             _orderStamps[(station, dir)] = ++_stamp;
+            Mark(MOrder, station, dir.ToString(), source, trains is { Count: > 0 });
         }
 
-        Changed?.Invoke($"集中扱い: {station} {dir.Label()}出発順序 → {(trains is { Count: > 0 } ? string.Join(" → ", trains) : "自動に戻す")}");
-    }
-
-    /// <summary>走行順に合わせて出発順序を直す（同期。記録には出さず、走行順と同じ更新時刻にする）。</summary>
-    public void SyncOrder(string station, Dir dir, IReadOnlyList<string> trains, long stamp)
-    {
-        lock (_lock)
-        {
-            _orders[(station, dir)] = trains.Distinct().ToList();
-            _orderStamps[(station, dir)] = stamp;
-        }
-    }
-
-    /// <summary>出発順序に合わせて走行順を直す（同期。記録には出さず、出発順序と同じ更新時刻にする）。</summary>
-    public void SyncSectionOrder(string a, string b, IReadOnlyList<string> trains, long stamp)
-    {
-        lock (_lock)
-        {
-            _sectionOrders[SectionKey(a, b)] = trains.Distinct().ToList();
-            _sectionStamps[SectionKey(a, b)] = stamp;
-        }
+        Changed?.Invoke($"{source.Label}: {station} {dir.Label()}出発順序 → {(trains is { Count: > 0 } ? string.Join(" → ", trains) : "自動に戻す")}");
     }
 
     /// <summary>その駅を抜けた列車を出発順序から外す（黙って。全部抜けたら順序を消す）。</summary>
@@ -95,7 +120,7 @@ public sealed class CentralControl(GameClock clock)
             foreach (var dir in new[] { Dir.Down, Dir.Up })
             {
                 if (!_orders.TryGetValue((station, dir), out var l) || !l.Remove(train)) continue;
-                if (l.Count == 0) _orders.Remove((station, dir));
+                if (l.Count == 0) { _orders.Remove((station, dir)); _marks.Remove((MOrder, station, dir.ToString())); }
             }
         }
     }
@@ -110,16 +135,18 @@ public sealed class CentralControl(GameClock clock)
         lock (_lock) return _sectionOrders.TryGetValue(SectionKey(a, b), out var l) ? l.ToList() : null;
     }
 
-    public void SetSectionOrder(string a, string b, IReadOnlyList<string>? trains)
+    public void SetSectionOrder(string a, string b, IReadOnlyList<string>? trains, InstructionSource source)
     {
         lock (_lock)
         {
-            if (trains is { Count: > 0 }) _sectionOrders[SectionKey(a, b)] = trains.Distinct().ToList();
-            else _sectionOrders.Remove(SectionKey(a, b));
-            _sectionStamps[SectionKey(a, b)] = ++_stamp;
+            var k = SectionKey(a, b);
+            if (trains is { Count: > 0 }) _sectionOrders[k] = trains.Distinct().ToList();
+            else _sectionOrders.Remove(k);
+            _sectionStamps[k] = ++_stamp;
+            Mark(MSection, k.Item1, k.Item2, source, trains is { Count: > 0 });
         }
 
-        Changed?.Invoke($"集中扱い: {a}〜{b} 走行順 → {(trains is { Count: > 0 } ? string.Join(" → ", trains) : "自動に戻す")}");
+        Changed?.Invoke($"{source.Label}: {a}〜{b} 走行順 → {(trains is { Count: > 0 } ? string.Join(" → ", trains) : "自動に戻す")}");
     }
 
     /// <summary>区間を抜けた列車を走行順から外す（黙って）。</summary>
@@ -129,7 +156,7 @@ public sealed class CentralControl(GameClock clock)
         {
             var k = SectionKey(a, b);
             if (!_sectionOrders.TryGetValue(k, out var l) || !l.Remove(train)) return;
-            if (l.Count == 0) _sectionOrders.Remove(k);
+            if (l.Count == 0) { _sectionOrders.Remove(k); _marks.Remove((MSection, k.Item1, k.Item2)); }
         }
     }
 
@@ -141,15 +168,16 @@ public sealed class CentralControl(GameClock clock)
         lock (_lock) return _openAt.TryGetValue((train, station), out var t) ? t : null;
     }
 
-    public void SetOpenAt(string train, string station, DateTime? utc)
+    public void SetOpenAt(string train, string station, DateTime? utc, InstructionSource source)
     {
         lock (_lock)
         {
             if (utc is { } t) _openAt[(train, station)] = t;
             else _openAt.Remove((train, station));
+            Mark(MOpenAt, train, station, source, utc != null);
         }
 
-        Changed?.Invoke($"集中扱い: {train} {station} 発車時刻 → {(utc is { } at ? clock.TextAt(at) : "指定解除")}");
+        Changed?.Invoke($"{source.Label}: {train} {station} 発車時刻 → {(utc is { } at ? clock.TextAt(at) : "指定解除")}");
     }
 
     // ---- 運転モード（フリー運転・ダイヤ運転） ----
@@ -201,12 +229,13 @@ public sealed class CentralControl(GameClock clock)
     /// <summary>臨時停車・臨時通過・打ち切りの指示が変わった（浜園の特急の臨時停車の時刻を作り直す合図）。</summary>
     public event Action? StopsChanged;
 
-    public void SetStop(string train, string station, string? kind)
+    public void SetStop(string train, string station, string? kind, InstructionSource source)
     {
         lock (_lock)
         {
             if (kind is "停車" or "通過" or "打ち切り") _stops[(train, station)] = kind;
             else _stops.Remove((train, station));
+            Mark(MStop, train, station, source, kind is "停車" or "通過" or "打ち切り");
             if (kind == "打ち切り") { _cuts[train] = station; CutVersion++; }
             else if (_cuts.GetValueOrDefault(train) == station) { _cuts.Remove(train); CutVersion++; }
         }
@@ -214,7 +243,7 @@ public sealed class CentralControl(GameClock clock)
         StopVersion++;
         StopsChanged?.Invoke();
         var label = kind switch { "停車" => "臨時停車", "通過" => "臨時通過", "打ち切り" => "打ち切り", _ => "停車・通過を元に戻す" };
-        Changed?.Invoke($"集中扱い: {train} {station} {label}");
+        Changed?.Invoke($"{source.Label}: {train} {station} {label}");
     }
 
     // ---- 番線・抑止・開通指示 ----
@@ -306,19 +335,20 @@ public sealed class CentralControl(GameClock clock)
         lock (_lock) return _centralStations.Contains(station) ? "central" : _localStations.Contains(station) ? "local" : "train";
     }
 
-    public void SetTrack(string train, string station, int? track)
+    public void SetTrack(string train, string station, int? track, InstructionSource source)
     {
         lock (_lock)
         {
             if (track is { } t) _tracks[(train, station)] = t;
             else _tracks.Remove((train, station));
+            Mark(MTrack, train, station, source, track != null);
         }
 
-        Changed?.Invoke($"集中扱い: {train} {station} 番線 → {(track?.ToString() ?? "指定解除")}");
+        Changed?.Invoke($"{source.Label}: {train} {station} 番線 → {(track?.ToString() ?? "指定解除")}");
     }
 
     /// <summary>抑止をかける・外す。kind を省くと場内・出発の両方。</summary>
-    public void SetHold(string train, string station, bool hold, HoldKind kind = HoldKind.Both)
+    public void SetHold(string train, string station, bool hold, InstructionSource source, HoldKind kind = HoldKind.Both)
     {
         lock (_lock)
         {
@@ -326,23 +356,26 @@ public sealed class CentralControl(GameClock clock)
             cur = hold ? cur | kind : cur & ~kind;
             if (cur == HoldKind.None) _holds.Remove((train, station));
             else _holds[(train, station)] = cur;
+            Mark(MHold, train, station, source, cur != HoldKind.None);
         }
 
         var what = kind switch { HoldKind.Arrive => "場内抑止", HoldKind.Depart => "出発抑止", _ => "抑止" };
-        Changed?.Invoke($"集中扱い: {train} {station} {what}{(hold ? "" : "解除")}");
+        Changed?.Invoke($"{source.Label}: {train} {station} {what}{(hold ? "" : "解除")}");
     }
 
     private readonly HashSet<(string Train, string Station)> _cancels = new();
 
-    public void Force(string train, string station)
+    public void Force(string train, string station, InstructionSource source)
     {
         lock (_lock)
         {
             _forces.Add((train, station));
             _holds.Remove((train, station));
+            Mark(MForce, train, station, source, true);
+            _marks.Remove((MHold, train, station));
         }
 
-        Changed?.Invoke($"集中扱い: {train} {station} 開通指示");
+        Changed?.Invoke($"{source.Label}: {train} {station} 開通指示");
     }
 
     // ---- 駅扱い（強制進路） ----
@@ -430,7 +463,10 @@ public sealed class CentralControl(GameClock clock)
     {
         var key = (train, station);
         lock (_lock)
+        {
+            foreach (var what in new[] { MTrack, MHold, MForce, MOpenAt }) _marks.Remove((what, train, station));
             return _tracks.Remove(key) | _holds.Remove(key) | _forces.Remove(key) | _manual.Remove(key) | _openAt.Remove(key);
+        }
     }
 
     /// <summary>ResetManual の中身（_lock の中で）。臨時停車などの指示があったかを hadStops に返す。</summary>
@@ -452,6 +488,7 @@ public sealed class CentralControl(GameClock clock)
         foreach (var k in _sectionOrders.Keys.ToList()) _sectionStamps[k] = ++_stamp;
         _orders.Clear();
         _sectionOrders.Clear();
+        _marks.Clear();
         return n;
     }
 

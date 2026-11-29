@@ -214,7 +214,8 @@ public sealed partial class RouteEngine
         if (other != null)
         {
             var os = other.Stations.FirstOrDefault(x => x.St.Id == st.St.Id);
-            passed = os == null || os.Done || os.HereUtc != null && !other.Player.TrackCircuits.Any(circuits.Contains);
+            // 手前で打ち切り・行き止まりの番線に入った列車は、この駅に来ない（待つと入換の列車が止まったままになる）
+            passed = os == null || os.Done || IsCutOff(other, os) || os.HereUtc != null && !other.Player.TrackCircuits.Any(circuits.Contains);
         }
         else
         {
@@ -293,6 +294,7 @@ public sealed partial class RouteEngine
         foreach (var other in _runs.Values.Where(o => o != run && o.Dia != null))
         {
             if (other.Stations.FirstOrDefault(s => s.St.Id == st.St.Id) is not { Done: false } os || IsCutOff(other, os)) continue;
+            if (HeldBeforeArrival(other, os)) continue; // 場内抑止で来られない列車は待たない（司令員が止めている）
             if ((os.Track ?? other.Dia!.Stops.FirstOrDefault(x => x.StationId == st.St.Id)?.Track) != to) continue;
             // 同じ時刻も先（入換時刻は分まで。大道寺の 1781C は 17:05 入換で、4番線を 1603A が 17:05:00 に出てから入る）
             if (DiaSec(other, st.St.Id, depart: true) is { } theirs && theirs <= mine) first.Add(other.Train);
@@ -418,6 +420,9 @@ public sealed partial class RouteEngine
         {
             var os = other.Stations.FirstOrDefault(s => s.St.Id == st.St.Id && s.IsStart && !s.Done);
             if (os == null || os.DepartPath.Count == 0) continue;
+            // 出発抑止中の始発列車は待たない。司令員の順序・◆のずらしで、調整した順ではこちらが先なら待たない
+            // （元のダイヤの時刻だけで比べると、始発列車は出発順序でこちらを待ち、こちらは始発列車を待って、互いに動けなくなる）
+            if ((_central.Hold(other.Train, st.St.Id) & HoldKind.Depart) != 0 || AdjustedFirst(run, other, st.St.Id)) continue;
             if (DiaSec(other, st.St.Id, depart: true) is { } theirs && theirs < mine && Circuits(os.DepartPath).Any(path.Contains))
                 return $"始発列車の発車待ち（{other.Train} が先）";
         }
@@ -430,14 +435,26 @@ public sealed partial class RouteEngine
     /// </summary>
     private IReadOnlyList<string>? EffectiveOrder(string stationId, Dir dir)
     {
-        if (CentralOrder(stationId, dir) is { } manual) return manual;
+        // 手で決めた順は、決めた列車どうしの前後だけに効かせる。並びに入っていない列車（あとから現れた列車など）は、自動の順の位置のまま
+        // （08:44 に決めた水越〜高見沢の走行順に、まだ出ていない 942 だけが残り、09:41 に 942 が現れると、入っていない 914A が 942 のあとに回された。2026-11-30）
+        if (CentralOrder(stationId, dir) is { } manual) return DiaMode && AutoOrder(stationId, dir) is { } auto ? Reorder(auto.ToList(), manual.ToList()) : manual;
+        return AutoOrder(stationId, dir);
+    }
+
+    /// <summary>ダイヤ運転中の、手で決めた順を入れないときの出発順序（固めた順 → 計画 → ダイヤの発の順）。</summary>
+    private IReadOnlyList<string>? AutoOrder(string stationId, Dir dir)
+    {
         if (!DiaMode) return null;
+        // 手で決めた走行順に入っている列車どうしの前後は、自動の順でも走行順に合わせる（合わせないと、出発順序と走行順でお互いに待つ）。
+        // 走行順に入っていない列車は、ダイヤどおり・固めた順のまま
+        var pins = SectionPins(stationId, dir);
         // 確定させる地点を過ぎた列車の前後は固めた順（RouteEngine.OrderPlan.cs の UpdateOrderLocks）
-        if (_lockedDepart.TryGetValue((stationId, dir), out var locked)) return locked.Count > 0 ? locked : null;
-        if (_orderPlan is { } op) return op.Depart.TryGetValue((stationId, dir), out var planned) && planned.Count > 0 ? planned : null;
+        if (_lockedDepart.TryGetValue((stationId, dir), out var locked)) return locked.Count > 0 ? PinToSectionOrder(locked, pins) : null;
+        if (_orderPlan is { } op)
+            return op.Depart.TryGetValue((stationId, dir), out var planned) && planned.Count > 0 ? PinToSectionOrder(planned, pins) : null;
         var list = _runs.Values.Where(r => r.Dir == dir && r.Dia != null && r.Stations.Any(s => s.St.Id == stationId && !s.Done))
             .Select(r => (r.Train, T: DiaSec(r, stationId, depart: true))).Where(x => x.T != null).OrderBy(x => x.T).Select(x => x.Train).ToList();
-        return list.Count > 0 ? list : null;
+        return list.Count > 0 ? PinToSectionOrder(list, pins) : null;
     }
 
     /// <summary>
@@ -446,7 +463,14 @@ public sealed partial class RouteEngine
     /// </summary>
     private IReadOnlyList<string>? EffectiveSectionOrder(string a, string b)
     {
-        if (CentralSectionOrder(a, b) is { } manual) return manual;
+        // 手で決めた走行順も、決めた列車どうしの前後だけに効かせる（入っていない列車は自動の順の位置のまま。EffectiveOrder と同じ）
+        if (CentralSectionOrder(a, b) is { } manual) return DiaMode && AutoSectionOrder(a, b) is { } auto ? Reorder(auto.ToList(), manual.ToList()) : manual;
+        return AutoSectionOrder(a, b);
+    }
+
+    /// <summary>ダイヤ運転中の、手で決めた順を入れないときの単線区間の走行順（区間に入る時刻の順。出現前の自動運転列車も入れる）。</summary>
+    private IReadOnlyList<string>? AutoSectionOrder(string a, string b)
+    {
         if (!DiaMode) return null;
         // 出現前の自動運転列車（三郷に出す下りなど）も、区間に入る時刻で入れる（抑止中・時刻を過ぎても出せていない列車は除く）。
         // 入れないと、出す前の列車を待たずに対向列車が単線区間を先に取り、ダイヤの行き違いが崩れる（赤山町〜西赤山など、出す駅の先の区間でも）
@@ -572,6 +596,29 @@ public sealed partial class RouteEngine
         RouteLog(now, run, st, "第1場内", outer);
     }
 
+    /// <summary>
+    /// 場内が第1場内と第2場内に分かれている駅（駒野の上り 1RE → 5RA・5RB など）で、番線がふさがって（前の列車がまだ番線にいる）場内を開けられないとき、
+    /// 第1場内が空いていれば第1場内だけ開けて、第2場内の信号機の手前まで詰める（駒野の上りで、第1場内が空いているのに手前で待っていた。2026-11-29）。
+    /// 第1場内の回路を、ふさがっている番線から出る進路が通るなら開けない（番線の列車が出られなくなって待ち合う。大道寺の上り3番線・下り、新野崎の下り）。
+    /// 第2場内は、番線が空いてからふだんどおり場内の組として開ける（開いている第1場内は送り直さない）。
+    /// </summary>
+    private void RequestOuterHome(TrainRun run, StationRun st, Dictionary<string, TrainRun> occupied, DateTime now)
+    {
+        var path = st.ArrivePath;
+        if (path.Count < 2 || st.Track is not { } track || st.CouplePartner != null || st.CoupleWaiting != null) return;
+        var outer = path.TakeWhile(d => d.Signal == path[0].Signal).ToList();
+        if (outer.Count == path.Count) return;
+        var live = run.Requests.Where(r => r.Station == st && !r.Released && r.CancelledUtc == null).Select(r => r.Def).ToHashSet();
+        if (outer.All(live.Contains)) return;
+        var circuits = Circuits(outer).ToHashSet();
+        var from = $"{track}番線";
+        if (_data.Routes.Values.Any(r => r.Interlock == st.St.Interlock && r.From == from && r.Circuits.Any(circuits.Contains))) return;
+        if (Conflict(run, st, outer, occupied, departure: false, outerHome: true) != null) return;
+        foreach (var r in Enumerable.Reverse(outer).Where(r => !live.Contains(r)))
+            run.Requests.Add(new RouteReq { Def = r, Id = ++_seq, Station = st, Departure = false, RequestedUtc = now });
+        RouteLog(now, run, st, "第1場内", outer);
+    }
+
     /// <summary>駅・向き・番線ごとの、進路を取り始める位置の一覧（確かめる用）。margin は限界点からの余裕（閉塞の数）。</summary>
     public List<object> ApproachTable(int margin)
     {
@@ -604,8 +651,11 @@ public sealed partial class RouteEngine
     }
 
     /// <summary>列車の先頭が、取り始める信号機を過ぎたか（その信号機から場内信号機までの回路にいる、または駅に着いている）。</summary>
+    /// 先に開けた第1場内に入った列車（場内の進路の回路にいる）も、過ぎたとみなす（大道寺の上り: 1RA で 41T に入った列車が、
+    /// 取り始めの回路を出たので第2場内を「取り始め待ち」で待ち続けた）。
     private static bool PassedApproach(TrainRun run, StationRun st, ApproachTrigger.Result a) =>
-        (run.Front - st.Zone) * run.Dir.Step() >= 0 || run.Player.TrackCircuits.Any(a.Near.Contains);
+        (run.Front - st.Zone) * run.Dir.Step() >= 0 || run.Player.TrackCircuits.Any(a.Near.Contains)
+        || st.ArrivePath.SelectMany(r => r.Circuits).Any(run.Player.TrackCircuits.Contains);
 
     /// <summary>
     /// 進路を取り始める位置（ApproachTrigger）をまだ過ぎていなければ、場内を要求しない（通過列車は出発も、場内を待つので一緒に待つ）。
@@ -1206,7 +1256,6 @@ public sealed partial class RouteEngine
                 }
             }
 
-            SyncOrders();
             RefreshOrderPlan(now);
             UpdateOrderLocks();
 
@@ -1419,39 +1468,93 @@ public sealed partial class RouteEngine
     /// <summary>進路の記録のファイル（logs/routes-yyyyMMdd.log）。ふだんは1日 300〜400KB。何かが繰り返し書き続けても、1日 20MB で止める。</summary>
     private readonly DailyLog _routeFile = new("routes", 20L * 1024 * 1024);
 
-    /// <summary>
-    /// 単線区間の走行順と、その区間へ出る駅の出発順序をそろえる（どちらかを変えたら、もう片方も変わる）。
-    /// 新しく変えた方に合わせる。そろえるのは「その駅からその区間へ出る列車」どうしの並びだけ。
-    /// </summary>
-    private void SyncOrders()
+    // ---- 単線区間の走行順と、その区間へ出る駅の出発順序を、読むときに合わせる ----
+    // 入れ物（CentralControl）には、司令員が入れた並びだけが入っている。合わせた並びは書きこまず、読むたびに作る（CentralOrder・CentralSectionOrder）。
+    // ・両方を入れてあれば、新しく変えた方に合わせる。合わせるのは「その駅からその区間へ出る列車」どうしの並びだけ
+    // ・走行順だけを入れた駅は、出発順序を手で決めたことにしない。自動の順（ダイヤどおり・固めた順）のまま、
+    //   走行順に入っている列車どうしの前後だけを走行順に合わせる（PinToSectionOrder）。走行順に入っていない列車の順は変えない
+
+    /// <summary>司令員が入れたままの出発順序と、入れた順番（試算中の仮の指示は、いちばん新しいものとして扱う）。</summary>
+    private (IReadOnlyList<string>? List, long Stamp) EnteredOrder(string stationId, Dir dir) =>
+        _whatIf != null && _whatIf.Orders.TryGetValue((stationId, dir), out var o) ? (o, long.MaxValue)
+            : (_central.Order(stationId, dir), _central.OrderStamp(stationId, dir));
+
+    /// <summary>司令員が入れたままの走行順と、入れた順番（試算中の仮の指示は、いちばん新しいものとして扱う）。</summary>
+    private (IReadOnlyList<string>? List, long Stamp) EnteredSectionOrder(string a, string b) =>
+        _whatIf != null && _whatIf.SectionOrders.TryGetValue(WhatIf.SectionKey(a, b), out var o) ? (o, long.MaxValue)
+            : (_central.SectionOrder(a, b), _central.SectionStamp(a, b));
+
+    /// <summary>駅 x と単線区間でつながる隣の駅。</summary>
+    private IEnumerable<string> SingleTrackNeighbors(string x) =>
+        _data.SingleTrackSections.Where(s => s.Item1 == x || s.Item2 == x).Select(s => s.Item1 == x ? s.Item2 : s.Item1).Distinct();
+
+    /// <summary>list の列車のうち、駅 x から単線区間 x〜other へこれから出る列車（list の並びのまま。dir を渡せばその向きだけ）。</summary>
+    private List<string> SectionDeparters(IEnumerable<string> list, string x, string other, Dir? dir = null) =>
+        list.Where(t => RunByTrain(t) is { } r && (dir == null || r.Dir == dir) && r.Stations.FirstOrDefault(s => s.St.Id == x && !s.Done) is { } s
+                        && !IsCutOff(r, s) && !s.Terminal && NextControlStation(r, s) == other).Distinct().ToList();
+
+    /// <summary>司令員が出発順序を入れた駅の並び。あとから走行順を変えていれば、その区間へ出る列車どうしの並びを走行順に合わせる。入れていなければ null。</summary>
+    private IReadOnlyList<string>? MergedOrder(string stationId, Dir dir)
     {
-        foreach (var (a, b) in _data.SingleTrackSections)
+        var (entered, stamp) = EnteredOrder(stationId, dir);
+        if (entered == null) return null;
+        List<string>? merged = null;
+        foreach (var other in SingleTrackNeighbors(stationId))
         {
-            if (_central.SectionOrder(a, b) is not { } sec) continue;
-            foreach (var x in new[] { a, b })
-            {
-                var other = x == a ? b : a;
-                var deps = sec.Where(t => RunByTrain(t) is { } r && r.Stations.FirstOrDefault(s => s.St.Id == x && !s.Done) is { } s
-                                          && !IsCutOff(r, s) && !s.Terminal && NextControlStation(r, s) == other).ToList();
-                if (deps.Count == 0) continue;
-                var dir = RunByTrain(deps[0])!.Dir; // x から other へ出る列車は、みな同じ向き
-                var order = _central.Order(x, dir)?.ToList();
-                var secStamp = _central.SectionStamp(a, b);
-                var stStamp = _central.OrderStamp(x, dir);
-                if (order == null || secStamp > stStamp)
-                {
-                    var merged = Reorder(order ?? new List<string>(), deps);
-                    if (order == null || !merged.SequenceEqual(order)) { _central.SyncOrder(x, dir, merged, secStamp); _orderSyncVersion++; }
-                }
-                else if (stStamp > secStamp)
-                {
-                    var inStation = order.Where(deps.Contains).ToList();
-                    if (inStation.Count < 2) continue;
-                    var merged = Reorder(sec.ToList(), inStation);
-                    if (!merged.SequenceEqual(sec)) { _central.SyncSectionOrder(a, b, merged, stStamp); _orderSyncVersion++; }
-                }
-            }
+            var (sec, secStamp) = EnteredSectionOrder(stationId, other);
+            if (sec == null || secStamp <= stamp) continue;
+            var deps = SectionDeparters(sec, stationId, other, dir);
+            if (deps.Count > 0) merged = Reorder(merged ?? entered.ToList(), deps);
         }
+        return merged ?? entered;
+    }
+
+    /// <summary>司令員が入れた走行順。あとから両端の駅の出発順序を変えていれば、その駅から区間へ出る列車どうしの並びを出発順序に合わせる。入れていなければ null。</summary>
+    private IReadOnlyList<string>? MergedSectionOrder(string a, string b)
+    {
+        var (entered, stamp) = EnteredSectionOrder(a, b);
+        if (entered == null) return null;
+        List<string>? merged = null;
+        foreach (var x in new[] { a, b })
+        {
+            var deps = SectionDeparters(entered, x, x == a ? b : a);
+            if (deps.Count < 2) continue;
+            var dir = RunByTrain(deps[0])!.Dir; // x から区間へ出る列車は、みな同じ向き
+            var (order, stStamp) = EnteredOrder(x, dir);
+            if (order == null || stStamp <= stamp) continue;
+            var inStation = order.Where(deps.Contains).Distinct().ToList();
+            if (inStation.Count >= 2) merged = Reorder(merged ?? entered.ToList(), inStation);
+        }
+        return merged ?? entered;
+    }
+
+    /// <summary>
+    /// 司令員が出発順序を入れていない駅で、手で決めた走行順に入っている列車（その駅から単線区間へ出る、同じ向きの列車）の並び。区間ごと。
+    /// 2本以上いる区間だけ。なければ空
+    /// </summary>
+    private List<List<string>> SectionPins(string stationId, Dir dir)
+    {
+        var pins = new List<List<string>>();
+        foreach (var other in SingleTrackNeighbors(stationId))
+            if (CentralSectionOrder(stationId, other) is { } sec && SectionDeparters(sec, stationId, other, dir) is { Count: >= 2 } deps)
+                pins.Add(deps);
+        return pins;
+    }
+
+    /// <summary>
+    /// 自動の出発順序 list のうち、手で決めた走行順に入っている列車どうしの前後だけを、走行順に合わせる（その列車がいる位置はそのまま）。
+    /// 走行順に入っていない列車どうしの順は変えない。list にない列車は足さない
+    /// </summary>
+    private static IReadOnlyList<string> PinToSectionOrder(IReadOnlyList<string> list, List<List<string>> pins)
+    {
+        List<string>? res = null;
+        foreach (var pin in pins)
+        {
+            var cur = res ?? list;
+            var inList = pin.Where(cur.Contains).ToList();
+            if (inList.Count >= 2) res = Reorder(cur.ToList(), inList);
+        }
+        return res ?? list;
     }
 
     /// <summary>list の中で order の列車がいる位置はそのままに、その並びを order の順にする（list にない列車は末尾に足す）。</summary>
@@ -2044,11 +2147,12 @@ public sealed partial class RouteEngine
                 // 引上げは、スタフの折返が「入換」のときだけ（「発」なら、その番線から次の列番でそのまま出る）
                 // 始発でも、その番線の回路にいるときだけ（つなぎ直しなどで列車を作り直したとき、もう引上線にいるのに、引上げの進路を取り直さないように）
                 // 増結車（折返が「併結」）は、番線で連結を待つので引き上げない
+                // 折返が「入換」でも、次の列番が着いた番線のまま始まる（大道寺3番線の 回832 → 連875C）なら引き上げない
                 // 途中の駅で打ち切って、そこで次の列番（途中折返し・特発臨）に変わるのを待っている列車は引き上げない
                 // （終点の後運用が「入換」でも、この駅で入換の進路を開けると、列番の差し替えを待つ間に別の信号機が開いてしまう）
                 if (st.ShuntOutChoice == null && ShuntOutOptions(run, st).Count > 0 && FullyInTrack(run, st)
                     && _data.Turns.TurnOf(run.Dia) is not ({ Kind: "折返", How: not "入換" } or { Kind: "併結" }) && !run.Train.StartsWith("連")
-                    && !WaitsRenumberAt(run, st))
+                    && !WaitsRenumberAt(run, st) && !_data.StaysOnTrack(run.Dia))
                     st.ShuntOutChoice = DefaultShuntOut(run, st);
                 // 引上げを選んだあとで、この駅で次の列番に変わることになった（特発臨を立てた・途中折返しにした）: まだ要求していなければやめる
                 else if (st.ShuntOutChoice != null && st.ShuntOut != GroupState.Requested && WaitsRenumberAt(run, st))
@@ -2360,12 +2464,14 @@ public sealed partial class RouteEngine
     /// 集中扱いで変えた番線に対向列車がいて（向かっていて）、その対向列車も、この列車を待っている（どちらも動けない）とき、
     /// 司令員が出勤していなければ、番線の指示を取り消して、番線を選び直す（指示がなかったときの番線に戻る）。
     /// 司令員が出勤していれば、何もしない（司令員が見て決める）。
+    /// 取り消すのは、人（司令員・駅扱い）が入れた番線だけ。自動の処理（赤山町の代わりの列車・特発臨）が入れた番線は、その処理が自分で戻すので消さない。
     /// ・場内の手前で待つ形: 高見沢で、下りの 1145 を、上りの 1250 が止まっている 2番線に変えたら、1145 は場内の手前で、1250 は出発の手前で止まり続けた
     /// ・手前の駅で待つ形: 上りの 1206A の水越を、下りの 1145 が止まっている 1番線に変えたら、1206A は藤江の出発の手前で、1145 は水越の出発の手前で止まり続けた
     /// </summary>
     private void UndoStuckTrackChange(TrainRun run, StationRun st, DateTime now)
     {
         if (st.TrackSource != "集中" || st.Track is not { } track || _central.TrackOverride(run.Train, st.St.Id) == null) return;
+        if (_central.TrackMark(run.Train, st.St.Id) is not { Source.ByPerson: true }) return; // 自動の処理が入れた番線は消さない
         // この列車を止めている対向列車: 場内が「在線」で待っているか、手前の駅の出発が「この駅のこの番線に対向列車」で待っている
         var m = st.Arrive == GroupState.Waiting ? Regex.Match(st.ArriveWait, "在線（(.+?)）") : Match.Empty;
         if (!m.Success)
@@ -2384,7 +2490,7 @@ public sealed partial class RouteEngine
         if (_crew.DispatcherOnDuty()) return;
 
         var old = st.Track;
-        _central.SetTrack(run.Train, st.St.Id, null);
+        _central.SetTrack(run.Train, st.St.Id, null, InstructionSource.StuckTrackUndo);
         ChooseTrack(run, st);
         if (st.Track == old)
         {
@@ -2560,30 +2666,30 @@ public sealed partial class RouteEngine
         switch (kind)
         {
             case "arrive" when track is { } a && routes.Arrive.ContainsKey(a) && !st.IsStart:
-                _central.SetTrack(run.Train, st.St.Id, a);
+                _central.SetTrack(run.Train, st.St.Id, a, InstructionSource.Station);
                 UseTrack(a);
                 (st.ForceArrive, st.CoupleGuide) = (true, false);
                 break;
             case "through" when routes.Through.Count > 0 && !st.IsStart:
-                _central.SetTrack(run.Train, st.St.Id, null);
+                _central.SetTrack(run.Train, st.St.Id, null, InstructionSource.Station);
                 UseTrack(null);
                 (st.ForceArrive, st.CoupleGuide) = (true, false);
                 break;
             // 誘導開通（連結）: 番線にいる列車の列番から「連」を除いたものが、この列車の列番のときだけ
             case "guide" when track is { } g && routes.Arrive.TryGetValue(g, out var gp) && gp.Count >= 2 && ParallelShuntOf(_data, gp[^1]) != null && !st.IsStart && GuidePartner(run, st, g) is { } gpart:
-                _central.SetTrack(run.Train, st.St.Id, g);
+                _central.SetTrack(run.Train, st.St.Id, g, InstructionSource.Station);
                 UseTrack(g);
                 (st.ForceArrive, st.CoupleGuide) = (true, true);
                 _log.Note($"連結: {run.Train} {st.St.Name} 駅扱いの誘導開通（{g}番線の {gpart.Train} に連結）");
                 break;
             case "depart" when track is { } d && routes.Depart.ContainsKey(d) && !st.Terminal:
-                _central.SetTrack(run.Train, st.St.Id, d);
+                _central.SetTrack(run.Train, st.St.Id, d, InstructionSource.Station);
                 UseTrack(d);
                 st.ForceDepart = true;
                 if (st.IsStart) st.DepartureRequested = true;
                 break;
             case "shunt" when track is { } to && st.IsStart && st.ShuntFrom != null:
-                _central.SetTrack(run.Train, st.St.Id, to);
+                _central.SetTrack(run.Train, st.St.Id, to, InstructionSource.Station);
                 (st.Track, st.TrackSource) = (to, "駅扱い");
                 st.ShuntRequested = true;
                 st.ForceShunt = true;
@@ -2654,7 +2760,7 @@ public sealed partial class RouteEngine
             // 取り消した進路の駅は、自動で開き直さないように抑止にする
             if (st != null && st.St.Id == def.StationId)
             {
-                _central.SetHold(train, def.StationId, true, def.IsDepartureSignal ? HoldKind.Depart : HoldKind.Arrive);
+                _central.SetHold(train, def.StationId, true, InstructionSource.ManualRouteCancel, def.IsDepartureSignal ? HoldKind.Depart : HoldKind.Arrive);
                 if (active.Any(r => !r.Departure)) (st.Arrive, st.ArriveWait) = (GroupState.None, "");
                 if (active.Any(r => r.Departure)) (st.Depart, st.DepartWait) = (GroupState.None, "");
             }
@@ -2719,7 +2825,7 @@ public sealed partial class RouteEngine
         // 自動の待避は、その駅に停車する列車だけ（通過列車を待避のために止めない。通過列車は、次の停車する待避駅で待つ）
         if (st.StopType == "通過" && !st.IsStart) return;
         if (_central.TrackOverride(run.Train, st.St.Id) != null) return;
-        if (_central.Order(st.St.Id, run.Dir)?.Contains(run.Train) == true) return;
+        if (CentralOrder(st.St.Id, run.Dir)?.Contains(run.Train) == true) return; // 司令員が出発順序を入れた駅だけ（走行順だけでは止めない）
         if (DiaMode && run.Dia != null) return; // ダイヤ運転中は、ダイヤの番線・順序どおり（勝手に待避させない）
         var loop = ps.TrackFor(run.Dir);
         if (!st.Options.Contains(loop) || LoopUser(run, st, loop) != null) return;
@@ -2815,7 +2921,8 @@ public sealed partial class RouteEngine
         // 司令員が出勤していれば、番線を自動で変えない（番線は司令員が集中扱いで決める）。走行順から黙ってそろえた出発順序でも
         // 待避の番線に移していたので、大道寺〜赤山町で番線が勝手に変わって見えた（2026-11-29）。追い越させたいときは司令員が番線も変える
         if (_crew.DispatcherOnDuty()) return null;
-        if (_central.Order(st.St.Id, run.Dir) is not { } order) return null;
+        // 司令員がこの駅に出発順序を入れたときだけ（走行順だけを入れた駅では null。走行順から出発順序を作って入れ物に書くのはやめた）
+        if (CentralOrder(st.St.Id, run.Dir) is not { } order) return null;
         var idx = order.ToList().IndexOf(run.Train);
         if (idx <= 0) return null;
         var routes = st.St.Routes[run.Dir];
@@ -2865,7 +2972,11 @@ public sealed partial class RouteEngine
             if (RunByTrain(name) is not { HasPosition: true } p || HasPassed(p, st)) continue;
             if ((_central.Hold(name, st.St.Id) & HoldKind.Depart) != 0) continue; // 出発抑止中の列車は待たない（ほかの列車を先に出す）
             if (p.Stations.FirstOrDefault(s => s.St.Id == st.St.Id && !s.Done) is not { } ps || IsCutOff(p, ps)) continue; // その駅を通らない
+            if (HeldBeforeArrival(p, ps)) continue; // 場内抑止で、まだ駅に来ていない列車も待たない（来られない）
             if (DepartedFrom(p, ps)) continue; // 先の列車はもう出発信号機を過ぎた（最後尾が構内に残っていても、順番は済んでいる）
+            // ダイヤ運転の自動の順（手で決めていない）では、まだ確定させる地点に来ていない遠い列車は待たない。出発順序には計画の順で並ぶが、
+            // 待つのは近づいて確定してから（遅れた・止まったままの遠い列車を、始発の列車がずっと待つ形にしない。前の固めた順と同じ動き）
+            if (DiaMode && CentralOrder(st.St.Id, run.Dir) == null && !OrderLocked(p, ps)) continue;
             if (SameTrackBehind(run, st, p)) continue; // 同じ番線の後ろの列車は追い越させられない
             // 後ろを走る列車は、ダイヤ・司令員が決めた追い越しでなければ待たない（遅れで順序が入れ替わっていても、前の列車が先。
             // 後ろの列車は AheadHold で前の列車を待つので、ここで待つとお互いに動けなくなる）
@@ -2920,7 +3031,7 @@ public sealed partial class RouteEngine
         var order = EffectiveOrder(st.St.Id, run.Dir);
         var planText = order == null ? "なし"
             : string.Join("・", order.Select(t => _orderPlan?.Times.TryGetValue((t, st.St.Id), out var ot) == true ? $"{t} {FormatDiaTime(ot.Dep)}" : t));
-        var how = st.ForceDepart ? "駅扱い" : _central.IsForced(run.Train, st.St.Id) ? "開通指示" : _central.Order(st.St.Id, run.Dir) != null ? "手で決めた順" : "自動";
+        var how = st.ForceDepart ? "駅扱い" : _central.IsForced(run.Train, st.St.Id) ? "開通指示" : CentralOrder(st.St.Id, run.Dir) != null ? "手で決めた順" : "自動";
         RouteLogLine(now, $"順序の確認: {run.Train} {st.St.Name}（ダイヤ {FormatDiaTime(myDia)}）を、ダイヤで先の {string.Join("、", ahead)}より先に出発（{how}）。"
                           + $"出発順序: {planText}");
     }
@@ -3241,6 +3352,8 @@ public sealed partial class RouteEngine
             st.ArriveBlocked = arriveWait != null && ReferenceEquals(arriveWait, conflict);
             // 第2場内の取り始め待ちだけなら、第1場内を先に開ける駅では第1場内だけ開ける
             if (approachWait != null && ReferenceEquals(arriveWait, approachWait)) RequestFirstHome(run, st, occupied, DiaStartFirstHold(run, st), now);
+            // 番線がふさがって場内を開けられないだけなら、第1場内（駒野の上り 1RE など）だけ開けて第2場内の手前まで詰める
+            if (st.ArriveBlocked && !st.ForceArrive) RequestOuterHome(run, st, occupied, now);
             if (arriveWait != null && !st.ForceArrive && st.TrackSource == "待避" && st.Track is { } lt && LoopUser(run, st, lt) is { } lu)
                 arriveWait = $"待避線ふさがり（{lu.Train}）";
         }
@@ -3758,13 +3871,14 @@ public sealed partial class RouteEngine
     private IEnumerable<string> Circuits(IEnumerable<RouteDef> path) => path.SelectMany(r => r.Circuits);
 
     /// <summary>進路の範囲に他の列車がいる・他の列車の進路と重なる・先に手前の駅を通過した列車が待っている・前方に列車がいる。</summary>
-    private string? Conflict(TrainRun run, StationRun st, List<RouteDef> path, Dictionary<string, TrainRun> occupied, bool departure)
+    /// outerHome: 第1場内だけを開ける判断（RequestOuterHome）。前を走る列車は、この第1場内と重なる進路をまだ取っていなければ待たない。
+    private string? Conflict(TrainRun run, StationRun st, List<RouteDef> path, Dictionary<string, TrainRun> occupied, bool departure, bool outerHome = false)
     {
         var circuits = Circuits(path).ToHashSet();
         foreach (var c in circuits)
             if (occupied.TryGetValue(c, out var o) && o != run) return $"在線（{o.Train}）";
 
-        if (AheadHold(run, st, departure) is { } ahead) return ahead;
+        if (AheadHold(run, st, departure, outerHome ? circuits : null) is { } ahead) return ahead;
 
         foreach (var other in _runs.Values.Where(o => o != run))
         {
@@ -3888,6 +4002,8 @@ public sealed partial class RouteEngine
             // 同じ番線で後ろにいる同じ向きの列車も待たない（追い越せないので、順が先でも実際には後から出る。待つとお互いに動けなくなる）
             var before = order.TakeWhile(t => t != run.Train)
                 .Where(t => RunByTrain(t) is { } p && !SectionCleared(p, st.St.Id, next) && !(p.Dir == run.Dir && EnteredSection(p, st))
+                            // 区間へ出る駅で抑止中（まだ区間に入っていない）の列車は待たない。抑止は自動で外れないので、待つとずっと動けない
+                            && !HeldBeforeSection(p, p.Dir == run.Dir ? st.St.Id : next)
                             && !SameTrackBehind(run, st, p)
                             // 後ろを走る同じ向きの列車は、ダイヤ・司令員が決めた追い越しでなければ待たない（後ろの列車は AheadHold で自分を待つ）
                             && !(p.Dir == run.Dir && IsAheadOf(run, p) && !MayOvertake(p, run, st))
@@ -4160,11 +4276,31 @@ public sealed partial class RouteEngine
     }
 
     /// <summary>
+    /// 駅 stationId の出発順序（調整した順。手で決めた順・固めた順・計画）で、run が other より先か。どちらかが並びにいなければ false。
+    /// 元のダイヤの時刻だけで比べる待ち（始発列車の発車待ち・先行列車）を、出発順序（OrderHold）と食い違わせないために使う
+    /// </summary>
+    private bool AdjustedFirst(TrainRun run, TrainRun other, string stationId)
+    {
+        if (run.Dir != other.Dir || EffectiveOrder(stationId, run.Dir) is not { } order) return false;
+        var list = order.ToList();
+        var (ri, oi) = (list.IndexOf(run.Train), list.IndexOf(other.Train));
+        return ri >= 0 && oi >= 0 && ri < oi;
+    }
+
+    /// <summary>場内抑止中で、まだ駅 s に来ていない（駅の手前にいる）列車か。来られないので、ほかの列車はこの列車を待たない。</summary>
+    private bool HeldBeforeArrival(TrainRun p, StationRun s) =>
+        !s.IsStart && (_central.Hold(p.Train, s.St.Id) & HoldKind.Arrive) != 0 && p.HasPosition && (p.Front - s.Zone) * p.Dir.Step() < 0;
+
+    /// <summary>単線区間へ出る駅 entry で抑止中（場内でも出発でも）で、まだ区間に入っていない列車か。抑止中は区間に入らないので、待たない。</summary>
+    private bool HeldBeforeSection(TrainRun p, string entry) =>
+        _central.Hold(p.Train, entry) != HoldKind.None && p.Stations.FirstOrDefault(s => s.St.Id == entry && !s.Done) is { } es && !DepartedFrom(p, es);
+
+    /// <summary>
     /// 同じ方向で前を走る列車が、まだこの駅を通っていなければ待つ（追い越しは待避駅で、別の番線に入るときだけ）。
     /// 江ノ原信号場のように1線しかない所で、後ろの列車に先に進路を渡さないため。出発要求前の始発列車は待たない。
     /// 場内は、前の列車と別の番線に入るならよい（単線区間の駅は2線ある）。
     /// </summary>
-    private string? AheadHold(TrainRun run, StationRun st, bool departure)
+    private string? AheadHold(TrainRun run, StationRun st, bool departure, HashSet<string>? outerHome = null)
     {
         // 前を走る列車は IsAheadOf で決める（同じ駅の構内に2本いても、先に着いた方が前。ゾーンだけで比べると、構内に入った後続列車が
         // 先行列車を見なくなり、先に進路を取っていた。11/27 駒野）
@@ -4186,9 +4322,15 @@ public sealed partial class RouteEngine
             // （待つと、その列車が入る番線を空けるはずの列車を、後ろの列車がふさいで、3本で待ち合う。試験 12:00 の大道寺: 1251 が Y線の 1299C を待ち、
             // 1299C は 4番線の 1103A が出るのを待ち、1103A は出発順序で 1251 を待った）。出る順番は出発順序（OrderHold）で決める
             if (os.IsStart && os.ShuntFrom != null && os.Shunt != GroupState.Requested) continue;
+            // 第1場内だけを開ける判断: 前の列車がもう場内を取った（番線に入った）か、まだ取る進路が第1場内と重ならないなら、詰めてよい。
+            // 番線・進路のふさがりは在線・進路の重なりで見る（駒野の上り: 2番線の 874 が出るまで、後ろの 884C が 1RE の手前で待っていた）
+            if (outerHome != null && (os.Arrive == GroupState.Requested || os.IsStart || !Circuits(PendingPaths(other, os)).Any(outerHome.Contains))) continue;
             if (WaitingForRequest(other, os)) continue; // 出発要求をしないまま止まっている列車（始発・待避線）は追い越してよい
             // ダイヤ運転中: ダイヤでこちらが先に出る（通る）始発列車は待たない（江ノ原検車区から出る列車より先に、本線の列車を通す）
             if (os.IsStart && DiaMode && DiaSec(other, st.St.Id, depart: true) is { } od && DiaSec(run, st.St.Id, depart: true) is { } rd && rd < od) continue;
+            // 調整した順（司令員の順序・◆のずらし）でこちらが先の始発列車も待たない。出発抑止中の始発列車も待たない
+            // （始発列車は出発順序でこちらを待つので、待つと互いに動けない。番線のない通過の進路でも同じ）
+            if (os.IsStart && DiaMode && (AdjustedFirst(run, other, st.St.Id) || (_central.Hold(other.Train, st.St.Id) & HoldKind.Depart) != 0)) continue;
             var otherTrack = os.Track != null && st.Track != null && os.Track != st.Track;
             // 追い越してよいのは出発（通過）だけ。場内は、追い越すときでも先行列車が先に取る（下の「別の番線に入るだけ」の決まり）。
             // 追い越しを理由に場内まで許すと、駅の手前を走っている先行列車より先に、共通の第1場内（駒野の上り 1RE）を取ってしまう
@@ -4592,8 +4734,12 @@ public sealed partial class RouteEngine
                     train = r.Train,
                     type = r.Type,
                     direction = r.Dir.Label(),
-                    // 遅れ（分。1分未満は 0）。ダイヤグラムの「進路の順番」の表示で、時刻表の線を後ろへずらす量に使う
+                    // 遅れ（分。1分未満は 0）
                     delay = r.Delay is { } dl && dl >= 60 ? (int)(dl / 60) : 0,
+                    // 調整したダイヤ（運転順序の計画。ダイヤの時刻＋司令員の手直し（◆のずらし・出発順序・走行順）。いまの遅れは入れない）の、
+                    // これから通る駅の着・発（運転日の秒）。ダイヤグラムの「進路の順番」の表示は、この時刻で線を引く（サーバーが運転で使う順そのもの）
+                    adjusted = _orderPlan == null ? null : r.Stations.Where(s => !s.Done && _orderPlan.Times.ContainsKey((r.Train, s.St.Id)))
+                        .Select(s => { var ot = _orderPlan.Times[(r.Train, s.St.Id)]; return new { y = s.Zone, arr = Math.Round(ot.Arr), dep = Math.Round(ot.Dep) }; }).ToList(),
                     history = r.History.Select(h => new { t = h.Utc, y = h.Y, row = h.Row }).ToList(), // lock の中で写す（JSON にするのは lock の外。Tick が書き足すと「Collection was modified」になる）
                     forecast,
                     // 駅ごとの番線（通った駅も含む。ダイヤグラムの番線の段に線を引くため）
@@ -5024,8 +5170,8 @@ public sealed partial class RouteEngine
                 // 出発順序は上り・下りで別々（片方だけ自動に戻せる）
                 var orders = new Dictionary<Dir, List<string>>
                 {
-                    [Dir.Down] = _central.Order(station.Id, Dir.Down)?.ToList() ?? new List<string>(),
-                    [Dir.Up] = _central.Order(station.Id, Dir.Up)?.ToList() ?? new List<string>()
+                    [Dir.Down] = CentralOrder(station.Id, Dir.Down)?.ToList() ?? new List<string>(),
+                    [Dir.Up] = CentralOrder(station.Id, Dir.Up)?.ToList() ?? new List<string>()
                 };
                 // 自動のときの並び（ダイヤ運転中は、ダイヤグラムで調整したダイヤの発の順）
                 var auto = new Dictionary<Dir, List<string>>
@@ -5098,6 +5244,9 @@ public sealed partial class RouteEngine
                     fixedOrder = trains.Any(t => t.index >= 0),
                     fixedUp = trains.Any(t => t.index >= 0 && t.direction == "上り"),
                     fixedDown = trains.Any(t => t.index >= 0 && t.direction == "下り"),
+                    // 入れ物の出発順序の出所（走行順から合わせただけの並びには付かない）
+                    orderByUp = _central.OrderMark(station.Id, Dir.Up)?.View(),
+                    orderByDown = _central.OrderMark(station.Id, Dir.Down)?.View(),
                     trains,
                     // ダイヤ運転中の、まだ走っていない後運用の列車（在線位置の画面の到着・出発の表だけに出す。出発順序の編集には出さない）
                     planned = plannedAll.Where(p => PlannedPasses(p, station.Id) && !trains.Any(t => t.train == p.Train)).Select(p => new
@@ -5131,7 +5280,7 @@ public sealed partial class RouteEngine
             var list = new List<object>();
             foreach (var (a, b) in _data.SingleTrackSections)
             {
-                var order = _central.SectionOrder(a, b)?.ToList() ?? new List<string>();
+                var order = CentralSectionOrder(a, b)?.ToList() ?? new List<string>();
                 // 自動のときの並び（ダイヤ運転中は、ダイヤグラムで調整したダイヤの、区間に入る発の順。在線位置の画面の走行順の表もこの順）。
                 // 出現前の自動運転列車（三郷に出す下りなど）も、出す駅の発車時刻で同じ並びに入れる（出てからでないと表に出なかった）
                 // 出す駅から入る区間だけでなく、その先で通る区間（赤山町〜西赤山など）にも出す。並びは運転と同じ（EffectiveSectionOrder）
@@ -5180,6 +5329,7 @@ public sealed partial class RouteEngine
                     a, b,
                     name = $"{_data.Line.StationName(a)}〜{_data.Line.StationName(b)}",
                     fixedOrder = trains.Any(t => t.index >= 0),
+                    orderBy = _central.SectionOrderMark(a, b)?.View(), // 入れ物の走行順の出所（出発順序から合わせただけの並びには付かない）
                     trains
                 });
             }
@@ -5638,7 +5788,7 @@ public sealed partial class RouteEngine
                 renumber = dia.Next is { } nx ? new { number = nx.Number, station = _data.Line.StationName(nx.StationId) } : null,
                 // 後運用（差し替えていれば changed、時刻表の後運用が original）
                 turn = _data.Turns.TurnOf(dia) is { } tn
-                    ? new { kind = tn.Kind, number = tn.Number, time = tn.Time, how = tn.How, via = tn.Via, inPlace =TurnsInPlace(dia) ? dia.Stops[^1].Track : null, changed = _data.Turns.IsChanged(dia.Number), original = dia.Turn?.Number }
+                    ? new { kind = tn.Kind, number = tn.Number, time = tn.Time, how = tn.How, via = tn.Via, inPlace = TurnsInPlace(dia) || _data.StaysOnTrack(dia) ? dia.Stops[^1].Track : null, changed = _data.Turns.IsChanged(dia.Number), original = dia.Turn?.Number }
                     : null,
                 stops,
                 duty,
@@ -5989,7 +6139,16 @@ public sealed partial class RouteEngine
                     holdDepart = (_central.Hold(r.Train, s.St.Id) & HoldKind.Depart) != 0,
                     manual = ManualOptions(r, s).Select(o => new { action = o.Action, label = o.Label }).ToList(),
                     forced = _central.IsForced(r.Train, s.St.Id),
-                    status = Status(r, s)
+                    status = Status(r, s),
+                    // 指示の出所（司令員・駅扱い・自動＝処理の名前）と入れた時刻。指示がなければ null
+                    by = new
+                    {
+                        track = _central.TrackMark(r.Train, s.St.Id)?.View(),
+                        hold = _central.HoldMark(r.Train, s.St.Id)?.View(),
+                        force = _central.ForceMark(r.Train, s.St.Id)?.View(),
+                        stop = _central.StopMark(r.Train, s.St.Id)?.View(),
+                        openAt = _central.OpenAtMark(r.Train, s.St.Id)?.View()
+                    }
                 })
             }).ToList();
         }

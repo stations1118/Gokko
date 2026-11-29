@@ -107,8 +107,19 @@ public sealed class RelayRoute
     /// <summary>着点ボタン。書かない進路は進路てこ式で、てこを倒すだけで構成する。</summary>
     public string? Dest { get; set; }
     [JsonIgnore] public bool ByLever => string.IsNullOrEmpty(Dest);
+    /// <summary>
+    /// この進路を選ぶ、ほかの着点ボタン（取り違えの救済）。新野崎の 25LD は、場内の着点 SD を押しても 25LD（＋ゲームの 22L）を取る。
+    /// 場内の進路を取る癖で SD を押すと、着点がないまま 25 のてこだけが倒れて、22L が取れずに詰むため
+    /// </summary>
+    public List<string> DestAlso { get; set; } = new();
+    public bool HasDest(string id) => Dest == id || DestAlso.Contains(id);
     /// <summary>総括制御: 着点 → いっしょに開通させる進路（例: 1RA の {"1": "2R"}。1 のてこを倒して着点 1 を押すと、1RA と 2R）。</summary>
     public Dictionary<string, string> Through { get; set; } = new();
+    /// <summary>
+    /// ゲームでは2つの進路に分かれている進路: 盤のこの進路が開いたら、ここに書いたゲームの進路もいっしょに、先に送る
+    /// （新野崎 25LC: ゲームは 25LC（5番→34T）と 21L（34T→3番）に分かれていて、25LC だけでは 21L が上がらず、列車が手前で止まる）。
+    /// </summary>
+    public List<string> GameWith { get; set; } = new();
     /// <summary>過走余裕の回路（着点の先）。鎖錠はするが、ラインライトは点けない。</summary>
     public List<string> Overrun { get; set; } = new();
     public Dictionary<string, string> Points { get; set; } = new();
@@ -504,16 +515,28 @@ public sealed class RelayStation
         var seconds = Data.Routes.SelectMany(r => r.Through.Values).ToHashSet();
         foreach (var r in Data.Routes.OrderBy(r => seconds.Contains(r.Name) ? 0 : 1))
         {
-            if (!Ready(r)) { _gameIds.Remove(r.Name); continue; }
+            if (!Ready(r)) { ForgetGameIds(r); continue; }
             if (r.Through.Values.Any(sn => _through.TryGetValue(sn, out var lv) && lv == r.Lever
                     || _set.TryGetValue(sn, out var s2) && s2.Hold && !Ready(_routes[sn])))
-            { _gameIds.Remove(r.Name); continue; }
+            { ForgetGameIds(r); continue; }
             if (!_gameIds.TryGetValue(r.Name, out var id)) _gameIds[r.Name] = id = Interlocked.Increment(ref _gameIdSeq);
             // 進路表示器（場内・入換・誘導の進路）の値も、自動の進路と同じく進路のデータから付ける。付けないと、ゲームの進路表示器が点かない
             // （出発は列選。クライアントがゲームの種別から作る）
+            foreach (var gw in r.GameWith)
+            {
+                var key = r.Name + ">" + gw;
+                if (!_gameIds.TryGetValue(key, out var gid)) _gameIds[key] = gid = Interlocked.Increment(ref _gameIdSeq);
+                list.Add(new RouteCommand { Id = gid, Interlocking = Data.Interlock, RouteName = gw, Indicator = _indicatorOf(gw), StopType = "停車" });
+            }
             list.Add(new RouteCommand { Id = id, Interlocking = Data.Interlock, RouteName = r.Name, Indicator = r.Departure ? "" : _indicatorOf(r.Name), UseTrainType = r.Departure, StopType = "停車" });
         }
         _gameRoutes = list;
+    }
+
+    private void ForgetGameIds(RelayRoute r)
+    {
+        _gameIds.Remove(r.Name);
+        foreach (var gw in r.GameWith) _gameIds.Remove(r.Name + ">" + gw);
     }
 
     private long _now;
@@ -1030,7 +1053,7 @@ public sealed class RelayStation
                 Event("button", "d" + id);
                 if (!Local()) return null;
                 // 取り直し: 接近鎖錠の時素の間に、てこを倒し直して同じ進路の着点ボタンを押すと、すぐ進路が戻る
-                var retake = Data.Routes.FirstOrDefault(r => r.Dest == id && _sig[r.Lever] == r.Side && _set.TryGetValue(r.Name, out var rs) && rs.ReleaseUntil != null);
+                var retake = Data.Routes.FirstOrDefault(r => r.HasDest(id) && _sig[r.Lever] == r.Side && _set.TryGetValue(r.Name, out var rs) && rs.ReleaseUntil != null);
                 if (retake != null)
                 {
                     _set[retake.Name].ReleaseUntil = null;
@@ -1038,7 +1061,7 @@ public sealed class RelayStation
                     return null;
                 }
                 // 倒れている発点てこ（いちばん新しく倒したもの）から、このボタンまでの進路を選ぶ
-                var cand = Data.Routes.Where(r => r.Dest == id && _sig[r.Lever] == r.Side && !LeverHasRoute(r.Lever))
+                var cand = Data.Routes.Where(r => r.HasDest(id) && _sig[r.Lever] == r.Side && !LeverHasRoute(r.Lever))
                     .OrderByDescending(r => _revAt.GetValueOrDefault(r.Lever)).FirstOrDefault();
                 if (cand != null) { _request[cand.Lever] = cand.Name; return null; }
                 // 総括制御: 倒れている第一場内のてこから、この着点まで（第一場内と第二場内をいっしょに）

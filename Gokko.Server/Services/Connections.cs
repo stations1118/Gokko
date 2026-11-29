@@ -38,12 +38,22 @@ public sealed class ConnectionTable(RailData data)
 
     public bool IsCut(Connection c) { lock (_lock) return _cut.Contains(c.Key); }
 
-    public bool SetCut(string key, bool cut)
+    // 切った組の出所と時刻（司令員が切ったか、司令員不在の詰まりで自動で切ったか）。戻したら消す
+    private readonly Dictionary<string, InstructionMark> _cutMarks = new();
+
+    public bool SetCut(string key, bool cut, InstructionSource source)
     {
         if (All.All(c => c.Key != key)) return false;
-        lock (_lock) { if (cut) _cut.Add(key); else _cut.Remove(key); }
+        lock (_lock)
+        {
+            if (cut) { _cut.Add(key); _cutMarks[key] = new InstructionMark(source, DateTime.UtcNow); }
+            else { _cut.Remove(key); _cutMarks.Remove(key); }
+        }
         return true;
     }
+
+    /// <summary>接続を切った出所（切っていなければ null）。</summary>
+    public InstructionMark? CutMark(Connection c) { lock (_lock) return _cutMarks.GetValueOrDefault(c.Key); }
 
     private void Build()
     {

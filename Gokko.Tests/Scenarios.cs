@@ -187,6 +187,46 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             })
         ]),
 
+        // 11/29 本番: 司令員が単線区間の走行順を入れると、両端の駅の出発順序が黙って作られ、それを「司令員が入れた出発順序」と思った処理が
+        // 番線を待避の番線へ変えていた。走行順だけを入れた駅は、出発順序を手で決めたことにしない（番線も変えない）。走行順どおりには走る。
+        // 赤山町〜西赤山（TH59〜TH58）で、1206A → 1103A → 1242 の、いまの自動の走行順をそのまま手で入れる
+        new("司令員が走行順を入れる", "12:15", 25, "赤山町〜西赤山の走行順を手で入れる。両端の駅の出発順序は手で決めたことにならず、走行順の列車の番線も変わらず、走行順どおりに走る",
+        [
+            new(1, "赤山町〜西赤山の走行順を、いまの並びのまま手で入れる", async d =>
+            {
+                var order = await d.SectionOrderAsync("TH59", "TH58");
+                if (!(order.IndexOf("1206A") is var a and >= 0 && order.IndexOf("1103A") is var b and >= 0 && order.IndexOf("1242") is var c and >= 0 && a < b && b < c))
+                    throw new InvalidOperationException($"赤山町〜西赤山の走行順が思っていた並びと違います: {string.Join(" ", order)}");
+                await d.PostAsync("route/section-order", new { a = "TH59", b = "TH58", trains = order });
+                foreach (var (train, st) in await d.UpcomingAsync(minStations: 0))
+                foreach (var s in st.Where(s => order.Contains(train) && s.Id is "TH58" or "TH59" && s.Track != null))
+                    d.Remember("track", train, $"{s.Id}:{s.Track}");
+                d.Log($"走行順を入れた: {string.Join(" ", order)}");
+            }),
+            new(2, "両端の駅に、手で決めた出発順序が出ていない", async d =>
+            {
+                foreach (var id in new[] { "TH58", "TH59" })
+                    if (await d.FixedOrderAsync(id) is { } fixedText)
+                        throw new InvalidOperationException($"{id} に手で決めた出発順序が出ています（走行順から作った）: {fixedText}");
+                var order = await d.SectionOrderAsync("TH59", "TH58");
+                if (!order.Contains("1103A")) throw new InvalidOperationException($"入れた走行順が出ていません: {string.Join(" ", order)}");
+                d.Log("両端の駅の出発順序は自動のまま");
+            }),
+            new(17, "1103A が 1242 より先に赤山町〜西赤山を通った。走行順の列車の番線が変わっていない", async d =>
+            {
+                var order = await d.SectionOrderAsync("TH59", "TH58");
+                if (order.Contains("1103A")) throw new InvalidOperationException($"1103A がまだ赤山町〜西赤山を通っていません: {string.Join(" ", order)}");
+                var now = (await d.UpcomingAsync(minStations: 0)).ToDictionary(t => t.Train, t => t.Stations);
+                foreach (var (train, was) in d.Recall("track"))
+                {
+                    var (id, track) = (was.Split(':')[0], was.Split(':')[1]);
+                    if (now.GetValueOrDefault(train)?.FirstOrDefault(s => s.Id == id) is { Track: { } t } && t.ToString() != track)
+                        throw new InvalidOperationException($"{train} の {id} の番線が {track}番線 → {t}番線 に変わりました");
+                }
+                d.Log($"12:32 の赤山町〜西赤山の走行順: {string.Join(" ", order)}");
+            })
+        ]),
+
         // 赤山町で待っている間にロープレ時刻を飛ばすと、三郷から走ってくる自動運転の列車も消える。飛ばした先の時刻で 1325A がもう赤山町を
         // 過ぎているはずでも、待っているユーザーのために、もう一度三郷から走らせて引き継ぐ（待ちっぱなしにしない）
         // 引き継いだあとは見ない（ユーザーの代わりは運転しないので、長く走らせると赤山町に止まったままになり、後ろが詰まる）
@@ -410,6 +450,25 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             })
         ]),
 
+        // 回832 は大道寺3番線に着いて、そのまま 連875C（増結車）になる。E線へ引き上げて 3番線へ戻していた（2026-11-30）
+        new("着いた番線のまま増結車になる", "08:24", 9, "大道寺3番線に着いた 回832 が、引き上げずに 3番線で 連875C になり、875C の連結を待つ",
+        [
+            new(2.5, "回832 は E線へ引き上げていない", async d =>
+            {
+                var status = await d.AiStatusAsync("回832");
+                if (status != null && status.Contains("入換")) throw new InvalidOperationException($"回832 が入換（引上げ）をしています: {status}");
+                d.Log($"回832: {status ?? "いない"}・連875C: {await d.AiStatusAsync("連875C") ?? "いない"}");
+            }),
+            new(5.5, "3番線で 連875C になり、連結を待っている", async d =>
+            {
+                if ((await d.AiTrainsAsync()).Contains("回832")) throw new InvalidOperationException($"回832 のままです: {await d.AiStatusAsync("回832")}");
+                var status = await d.AiStatusAsync("連875C");
+                if (status == null || !status.Contains("連結待ち") && !status.Contains("3番線"))
+                    throw new InvalidOperationException($"連875C が 3番線で連結を待っていません: {status ?? "いない"}");
+                d.Log($"連875C: {status}");
+            })
+        ]),
+
         // 11/29 本番: 司令員が出勤中に単線区間の走行順を入れると、サーバーが両端の駅の出発順序を黙って作り、それを司令員の指示と思った
         // 処理（出発順序で後ろの列車を待避の番線へ移す）が、番線を勝手に変えていた（PR #205 で、出勤中はその処理を使わない）。
         // 所定の形: 大道寺を下りで 1250（江ノ原検 12:01 発・大道寺 12:04 発・1番線）→ 1206A（館浜 12:00 発・大道寺 12:12 発・1番線）の順に出る。
@@ -620,6 +679,17 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
                                  || s.GetProperty("a").GetString() == b && s.GetProperty("b").GetString() == a);
         return sec.ValueKind == JsonValueKind.Undefined ? new()
             : sec.GetProperty("trains").EnumerateArray().Select(t => t.GetProperty("train").GetString() ?? "").ToList();
+    }
+
+    /// <summary>在線位置の画面で、その駅に手で決めた出発順序が出ていれば、その並び（「下り: …」の形）。出ていなければ null。</summary>
+    public async Task<string?> FixedOrderAsync(string stationId)
+    {
+        var state = await http.GetFromJsonAsync<JsonElement>($"{url}/api/tid/state");
+        var st = state.GetProperty("orders").EnumerateArray().FirstOrDefault(o => o.GetProperty("station").GetString() == stationId);
+        if (st.ValueKind == JsonValueKind.Undefined || !st.GetProperty("fixedOrder").GetBoolean()) return null;
+        return string.Join("、", st.GetProperty("trains").EnumerateArray().Where(t => t.GetProperty("index").GetInt32() >= 0)
+            .GroupBy(t => t.GetProperty("direction").GetString())
+            .Select(g => $"{g.Key}: {string.Join(" ", g.OrderBy(t => t.GetProperty("index").GetInt32()).Select(t => t.GetProperty("train").GetString()))}"));
     }
 
     /// <summary>走っている自動運転の列車の列番。</summary>
