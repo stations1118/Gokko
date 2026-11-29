@@ -1157,9 +1157,22 @@
       }
 
       const obstacles = [], labelQueue = []; // 列番を置くときに避けるもの（◆・ほかの列番）と、置く列番
+      // 進路の順番（ダイヤ＋手直し）のときも、走っている列車の◆は出す。置く所は調整したダイヤ（tr.adjusted）の着・発。
+      // 横にずらすと発車時刻（◆のずらし）、押すと◆の窓。サーバーが運転で使う順を、そのまま触れる（実績・見込みの線は引かない）
+      const orderMarks = orderOn() && !simpleOn();
+      const nz = (sec) => (sec % 86400 < DAY_FROM ? sec % 86400 + 86400 : sec);
+      const iso = (sec) => new Date(L.gameMs(nz(sec))).toISOString();
       d.trains.forEach((tr, ti) => {
-        if (simple || !visible(tr)) return;
+        if ((simple && !orderMarks) || !visible(tr)) return;
         const color = TYPE_COLORS[tr.type] || "var(--text)";
+        if (orderMarks) {
+          const adj = new Map((tr.adjusted || []).map((a) => [a.y, a]));
+          tr.markers.forEach((m0, mi) => {
+            const a = adj.get(m0.y);
+            if (a) drawMarker({ ...m0, t: iso(m0.stops ? a.dep : a.arr), arriveAt: iso(a.arr), leaveAt: iso(a.dep) }, mi);
+          });
+          return;
+        }
         const tracks = trackMap(tr);
         const pts = (arr) => L.bend(arr.map((p) => ({ t: p.t, y: L.y(p.y, p.row ?? tracks[p.y]), z: p.y })))
           .map((p) => `${L.x(p.t).toFixed(1)},${p.y.toFixed(1)}`).join(" ");
@@ -1172,7 +1185,8 @@
           at: { x: L.x(cur.t), y: L.y(cur.y, cur.row ?? tracks[cur.y]) },
           pts: [...hist, ...fc].map((p) => ({ x: L.x(p.t), y: L.y(p.y, p.row ?? tracks[p.y]) }))
         });
-        tr.markers.forEach((m, mi) => {
+        tr.markers.forEach((m, mi) => drawMarker(m, mi));
+        function drawMarker(m, mi) {
           const x = L.x(m.t), y = L.y(m.y, m.track);
           const fill = m.held ? "#c62828" : !m.editable ? "#999" : m.departAt ? "#e0a800" : "#3aa0d8";
           const dep = m.departAt ? `・発車時刻 ${hhmm(new Date(m.departAt).getTime(), true)}` : "";
@@ -1202,7 +1216,7 @@
             parts.push(g(xa, "left", false, `${tr.train} ${m.name}: 着 ${hhmm(ta, true)}　${tipText}`));
             parts.push(g(xd, "right", m.draggable, `${tr.train} ${m.name}: 発 ${hhmm(td, true)}　${tipText}`));
           } else parts.push(g(x, "full", m.draggable, tipText));
-        });
+        }
       });
       for (const q of labelQueue) parts.push(placeLabel(q, L, obstacles));
       parts.push(...marks);
