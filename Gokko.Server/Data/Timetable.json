@@ -11213,7 +11213,7 @@
     },
     {
       "number": "回832", "type": "回送", "label": "回送", "dest": "大道寺", "unyo": 32,
-      "turn": { "kind": "折返", "number": "連875C", "time": "08:29", "how": "入換", "text": "連875C 08:29入換 E線から3番線 875Cに増結" },
+      "turn": { "kind": "折返", "number": "連875C", "time": "08:29", "how": "入換", "text": "連875C 08:29 3番線のまま 875Cに増結" },
       "stops": [
         { "st": "TH66S", "name": "江原検", "stop": "停", "arr": null, "dep": "08:25:00", "track": 13, "note": "灰色" },
         { "st": "TH65", "name": "大道寺", "stop": "停", "arr": "08:26:50", "dep": null, "track": 3, "note": "灰色;入換" }

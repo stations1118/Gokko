@@ -96,6 +96,7 @@ public static class AdminEndpoints
     /// </summary>
     private static string? ShuntRow(RailData rail, DiaTrain t)
     {
+        if (rail.StaysOnTrack(t)) return null; // 着いた番線のまま次の列番になる（大道寺3番線の 回832 → 連875C）: 引上線の段を通らない
         var end = t.Stops.LastOrDefault(s => s.StationId != null);
         if (end?.StationId is not { } sid || end.Track is not { } track || !rail.Stations.TryGetValue(sid, out var st)) return null;
         // ダイヤの折返に引き上げる線（X線など）が書かれていれば、その線

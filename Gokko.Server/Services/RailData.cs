@@ -452,6 +452,18 @@ public sealed class RailData
     /// <summary>後運用の差し替え（ダイヤ運転中に司令が変えたもの）。「終点のあと」と運行番号は、これを通して読む。</summary>
     public TurnChanges Turns => LazyInitializer.EnsureInitialized(ref _turns, () => new TurnChanges(this));
 
+    /// <summary>
+    /// 折返が「入換」でも、次の列番が着いた番線のまま始まる（引き上げない）。着いた駅で、次の列番の最初の番線が着いた番線と同じ。
+    /// 大道寺3番線に着いた 回832 は、そのまま 連875C（増結車）になり、3番線で 875C の連結を待つ（E線へは行かない）。
+    /// 番線が変わる入換（回730 → 連777 は 3番線 → 4番線。E線を通る）は当たらない。
+    /// </summary>
+    public bool StaysOnTrack(DiaTrain dia)
+    {
+        if (Turns.TurnOf(dia) is not { Kind: "折返", How: "入換", Number: { Length: > 0 } next } || DiaOf(next) is not { } nd) return false;
+        var end = dia.Stops.LastOrDefault(s => s.StationId != null);
+        return end is { StationId: { } sid, Track: { } track } && nd.Stops.FirstOrDefault() is { } first && first.StationId == sid && first.Track == track;
+    }
+
     public static RailData Load(string dir, LineMap line)
     {
         var data = new RailData { Line = line };
