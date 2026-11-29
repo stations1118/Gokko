@@ -91,6 +91,19 @@ public sealed class CentralControl(GameClock clock)
 
     public event Action<string>? Changed;
 
+    /// <summary>
+    /// 画面の記録には出さず、ファイル（出来事の記録 logs/incidents-yyyyMMdd.log）にだけ残す変化。ロックの外で呼ぶ。
+    /// 片づけ（駅を抜けた列車を順序から外す・抜けた駅の指示を消す）や、ロープレ時刻の設定で取り消した指示の中身。
+    /// どれも、変わったときだけ呼ぶ（同じ行をくり返さない）。頭に出所（自動（処理の名前）・集中扱い）を付ける。
+    /// </summary>
+    public event Action<string>? Recorded;
+
+    /// <summary>指示の出所と入れた時刻（実際の時刻）。記録に「〔集中扱い・21:03:15〕」の形で付ける。</summary>
+    private static string Who(InstructionMark? mark) =>
+        mark == null ? "〔出所なし〕" : $"〔{mark.Source.Label}・{mark.Utc.ToLocalTime():HH:mm:ss}〕";
+
+    private static string HoldLabel(HoldKind kind) => kind switch { HoldKind.Arrive => "場内抑止", HoldKind.Depart => "出発抑止", _ => "抑止" };
+
     // ---- 駅の出発順序 ----
 
     /// <summary>駅の出発順序（その向きの列車の列番の並び）。上り・下りは別々に持ち、片方だけ自動に戻せる。</summary>
@@ -112,17 +125,26 @@ public sealed class CentralControl(GameClock clock)
         Changed?.Invoke($"{source.Label}: {station} {dir.Label()}出発順序 → {(trains is { Count: > 0 } ? string.Join(" → ", trains) : "自動に戻す")}");
     }
 
-    /// <summary>その駅を抜けた列車を出発順序から外す（黙って。全部抜けたら順序を消す）。</summary>
-    public void RemoveFromOrder(string station, string train)
+    /// <summary>
+    /// その駅を抜けた列車を出発順序から外す（全部抜けたら順序を消す）。画面の記録には出さず、外したときだけファイルに残す（Recorded）。
+    /// why は外した理由（「駅を抜けた」など）。
+    /// </summary>
+    public void RemoveFromOrder(string station, string train, string why)
     {
+        List<string>? lines = null;
         lock (_lock)
         {
             foreach (var dir in new[] { Dir.Down, Dir.Up })
             {
                 if (!_orders.TryGetValue((station, dir), out var l) || !l.Remove(train)) continue;
+                var who = Who(_marks.GetValueOrDefault((MOrder, station, dir.ToString())));
                 if (l.Count == 0) { _orders.Remove((station, dir)); _marks.Remove((MOrder, station, dir.ToString())); }
+                (lines ??= new()).Add($"{InstructionSource.PassedCleanup.Label}: {station} {dir.Label()}出発順序から {train} を外す（{why}）"
+                    + $" → {(l.Count > 0 ? string.Join(" → ", l) : "残りなし（順序を消す）")} 入れたもの{who}");
             }
         }
+
+        if (lines != null) foreach (var line in lines) Recorded?.Invoke(line);
     }
 
     // ---- 単線区間の走行順 ----
@@ -149,15 +171,21 @@ public sealed class CentralControl(GameClock clock)
         Changed?.Invoke($"{source.Label}: {a}〜{b} 走行順 → {(trains is { Count: > 0 } ? string.Join(" → ", trains) : "自動に戻す")}");
     }
 
-    /// <summary>区間を抜けた列車を走行順から外す（黙って）。</summary>
-    public void RemoveFromSectionOrder(string a, string b, string train)
+    /// <summary>区間を抜けた列車を走行順から外す（全部抜けたら走行順を消す）。外したときだけファイルに残す（Recorded）。</summary>
+    public void RemoveFromSectionOrder(string a, string b, string train, string why)
     {
+        string line;
         lock (_lock)
         {
             var k = SectionKey(a, b);
             if (!_sectionOrders.TryGetValue(k, out var l) || !l.Remove(train)) return;
+            var who = Who(_marks.GetValueOrDefault((MSection, k.Item1, k.Item2)));
             if (l.Count == 0) { _sectionOrders.Remove(k); _marks.Remove((MSection, k.Item1, k.Item2)); }
+            line = $"{InstructionSource.PassedCleanup.Label}: {a}〜{b} 走行順から {train} を外す（{why}）"
+                + $" → {(l.Count > 0 ? string.Join(" → ", l) : "残りなし（走行順を消す）")} 入れたもの{who}";
         }
+
+        Recorded?.Invoke(line);
     }
 
     // ---- 発車時刻（ダイヤグラムのスジずらし） ----
@@ -198,7 +226,7 @@ public sealed class CentralControl(GameClock clock)
             _diaMode = dia;
         }
 
-        Changed?.Invoke($"運転モード: {(dia ? "ダイヤ運転" : "フリー運転")}に切り替え");
+        Changed?.Invoke($"集中扱い: 運転モード: {(dia ? "ダイヤ運転" : "フリー運転")}に切り替え");
     }
 
     // ---- 臨時停車・臨時通過・打ち切り（サーバーの扱いだけ。ゲームの停車駅は変わらない） ----
@@ -242,8 +270,7 @@ public sealed class CentralControl(GameClock clock)
 
         StopVersion++;
         StopsChanged?.Invoke();
-        var label = kind switch { "停車" => "臨時停車", "通過" => "臨時通過", "打ち切り" => "打ち切り", _ => "停車・通過を元に戻す" };
-        Changed?.Invoke($"{source.Label}: {train} {station} {label}");
+        Changed?.Invoke($"{source.Label}: {train} {station} {StopLabel(kind)}");
     }
 
     // ---- 番線・抑止・開通指示 ----
@@ -361,8 +388,7 @@ public sealed class CentralControl(GameClock clock)
             if (!keepPerson) Mark(MHold, train, station, source, cur != HoldKind.None);
         }
 
-        var what = kind switch { HoldKind.Arrive => "場内抑止", HoldKind.Depart => "出発抑止", _ => "抑止" };
-        Changed?.Invoke($"{source.Label}: {train} {station} {what}{(hold ? "" : "解除")}");
+        Changed?.Invoke($"{source.Label}: {train} {station} {HoldLabel(kind)}{(hold ? "" : "解除")}");
     }
 
     private readonly HashSet<(string Train, string Station)> _cancels = new();
@@ -442,8 +468,10 @@ public sealed class CentralControl(GameClock clock)
     {
         int n;
         bool hadStops;
+        List<string> removed;
         lock (_lock)
         {
+            removed = DescribeAll();
             n = ResetManualCore(out hadStops);
         }
         if (hadStops)
@@ -451,24 +479,56 @@ public sealed class CentralControl(GameClock clock)
             StopVersion++;
             StopsChanged?.Invoke();
         }
+        // 画面の記録は件数だけ（呼ぶ側）。取り消した中身は、1件1行でファイルにだけ残す
+        foreach (var item in removed) Recorded?.Invoke($"集中扱い（ロープレ時刻の設定で取消）: {item}");
         return n;
     }
+
+    /// <summary>_lock の中で: いま入っている指示を、1件ずつ「列番 駅 中身〔出所・時刻〕」の形にする（ResetManual の記録用）。</summary>
+    private List<string> DescribeAll()
+    {
+        var list = new List<string>();
+        foreach (var (k, t) in _tracks) list.Add($"{k.Train} {k.Station} 番線 {t}{Who(_marks.GetValueOrDefault((MTrack, k.Train, k.Station)))}");
+        foreach (var (k, h) in _holds) list.Add($"{k.Train} {k.Station} {HoldLabel(h)}{Who(_marks.GetValueOrDefault((MHold, k.Train, k.Station)))}");
+        foreach (var k in _forces) list.Add($"{k.Train} {k.Station} 開通指示{Who(_marks.GetValueOrDefault((MForce, k.Train, k.Station)))}");
+        foreach (var (k, a) in _manual) list.Add($"{k.Train} {k.Station} 駅扱いの強制進路 {a}（まだ扱っていないもの）");
+        // 発車時刻は実際の時刻で書く（呼ばれるのはロープレ時刻を設定し直したあとなので、ロープレ時刻にすると読み違える）
+        foreach (var (k, at) in _openAt) list.Add($"{k.Train} {k.Station} 発車時刻 実時刻{at.ToLocalTime():HH:mm:ss}{Who(_marks.GetValueOrDefault((MOpenAt, k.Train, k.Station)))}");
+        foreach (var (k, s) in _stops) list.Add($"{k.Train} {k.Station} {StopLabel(s)}{Who(_marks.GetValueOrDefault((MStop, k.Train, k.Station)))}");
+        foreach (var (k, l) in _orders) list.Add($"{k.Station} {k.Dir.Label()}出発順序 {string.Join(" → ", l)}{Who(_marks.GetValueOrDefault((MOrder, k.Station, k.Dir.ToString())))}");
+        foreach (var (k, l) in _sectionOrders) list.Add($"{k.A}〜{k.B} 走行順 {string.Join(" → ", l)}{Who(_marks.GetValueOrDefault((MSection, k.A, k.B)))}");
+        return list;
+    }
+
+    private static string StopLabel(string? kind) => kind switch { "停車" => "臨時停車", "通過" => "臨時通過", "打ち切り" => "打ち切り", _ => "停車・通過を元に戻す" };
 
     /// <summary>
     /// 列車がその駅を抜けた・その駅で走り終えたので、その駅の指示（番線・抑止・開通指示・駅扱いの強制進路・発車時刻）を消す。
     /// 消さないと、終夜運転で翌日の同じ列番や、同じ列番でやり直した列車に、前の指示が効いてしまう。まだ通っていない駅の指示は残る。
     /// 臨時停車・臨時通過・打ち切りは消さない: 浜園の臨時停車は関わる列車の時刻を変えていて（消すと、走っている列車の時刻が元に戻る）、
     /// 打ち切りはダイヤグラムの計画の線を打ち切った駅で切るのに、走り終えたあとも使う。これらは、指示を外すか、ロープレ時刻の設定で消える。
-    /// 消したものがあれば true。
+    /// 消したものがあれば、その中身（「番線 3〔集中扱い・21:03:15〕・出発抑止〔…〕」の形）を返す。なければ null。
+    /// 消したときは、出所つきでファイルにも残す（Recorded）。why は消した理由（「駅を抜けた」など）。
     /// </summary>
-    public bool ForgetAt(string train, string station)
+    public string? ForgetAt(string train, string station, string why)
     {
         var key = (train, station);
+        string detail;
         lock (_lock)
         {
+            var parts = new List<string>();
+            if (_tracks.Remove(key, out var t)) parts.Add($"番線 {t}{Who(_marks.GetValueOrDefault((MTrack, train, station)))}");
+            if (_holds.Remove(key, out var h)) parts.Add($"{HoldLabel(h)}{Who(_marks.GetValueOrDefault((MHold, train, station)))}");
+            if (_forces.Remove(key)) parts.Add($"開通指示{Who(_marks.GetValueOrDefault((MForce, train, station)))}");
+            if (_manual.Remove(key, out var m)) parts.Add($"駅扱いの強制進路 {m}（まだ扱っていないもの）");
+            if (_openAt.Remove(key, out var at)) parts.Add($"発車時刻 {clock.TextAt(at)}{Who(_marks.GetValueOrDefault((MOpenAt, train, station)))}");
             foreach (var what in new[] { MTrack, MHold, MForce, MOpenAt }) _marks.Remove((what, train, station));
-            return _tracks.Remove(key) | _holds.Remove(key) | _forces.Remove(key) | _manual.Remove(key) | _openAt.Remove(key);
+            if (parts.Count == 0) return null;
+            detail = string.Join("・", parts);
         }
+
+        Recorded?.Invoke($"{InstructionSource.PassedCleanup.Label}: {train} {station} の指示を消す（{why}）: {detail}");
+        return detail;
     }
 
     /// <summary>ResetManual の中身（_lock の中で）。臨時停車などの指示があったかを hadStops に返す。</summary>

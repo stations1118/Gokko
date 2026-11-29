@@ -107,6 +107,8 @@ app.Logger.LogInformation("進路: 駅 {Stations}件（うち扱う駅 {Control}
 var central = app.Services.GetRequiredService<CentralControl>();
 var incidentLog = app.Services.GetRequiredService<IncidentManager>();
 central.Changed += message => incidentLog.Note(message);
+// 片づけ（抜けた列車を順序から外す など）・ロープレ時刻の設定で取り消した中身は、出来事の記録のファイルにだけ残す（画面には多すぎる）
+central.Recorded += message => incidentLog.NoteFileOnly(message);
 rail.Turns.Changed += message => incidentLog.Note(message);
 app.Services.GetRequiredService<EventStops>().Changed += message => incidentLog.Note(message);
 // 浜園の特急の臨時停車: 指示・催物用臨停設定が変わったら、特急と関わる列車の時刻を臨停用にする・所定に戻す

@@ -207,8 +207,8 @@ public sealed class TurnChanges(RailData rail)
         }
     }
 
-    /// <summary>列車 train の後運用を next に差し替える。うまくいかなければ理由を返す。</summary>
-    public string? Set(string train, string next)
+    /// <summary>列車 train の後運用を next に差し替える。うまくいかなければ理由を返す。source は記録の頭（省くと司令員。特発臨が自動でつなぐときは InstructionSource.Tokuhatsu）。</summary>
+    public string? Set(string train, string next, InstructionSource? source = null)
     {
         string message;
         lock (_lock)
@@ -239,7 +239,7 @@ public sealed class TurnChanges(RailData rail)
                 + (x != null ? $"（{x.Number} の後運用は {newX?.Number ?? "なし"}）" : "");
         }
 
-        Changed?.Invoke(message);
+        Changed?.Invoke($"{(source ?? InstructionSource.Dispatcher).Label}: {message}");
         return null;
     }
 
@@ -279,7 +279,7 @@ public sealed class TurnChanges(RailData rail)
                     + (ch.X != null ? $"（{ch.X} は {ch.PrevX?.Number ?? "なし"}）" : "");
         }
 
-        Changed?.Invoke(message);
+        Changed?.Invoke($"{InstructionSource.Dispatcher.Label}: {message}");
         return null;
     }
 
@@ -347,7 +347,7 @@ public sealed class TurnChanges(RailData rail)
                 + (moved.Count > 0 ? "。" + string.Join("・", moved.Select(m => $"{m.Train} は {m.Track}番線へ")) : "");
         }
 
-        Changed?.Invoke(message);
+        Changed?.Invoke($"{InstructionSource.Dispatcher.Label}: {message}");
         return result;
     }
 
@@ -501,7 +501,7 @@ public sealed class TurnChanges(RailData rail)
                 + (x != null ? $"（{x.Number} の後運用は {newX?.Number ?? "なし"}）" : "");
         }
 
-        Changed?.Invoke(message);
+        Changed?.Invoke($"{InstructionSource.Dispatcher.Label}: {message}");
         return result;
     }
 

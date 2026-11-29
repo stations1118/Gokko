@@ -1251,8 +1251,8 @@ public sealed partial class RouteEngine
                 for (var i = 0; i < run.Stations.Count; i++)
                 {
                     if (!run.Stations[i].Done) continue;
-                    _central.RemoveFromOrder(run.Stations[i].St.Id, run.Train);
-                    if (i > 0) _central.RemoveFromSectionOrder(run.Stations[i - 1].St.Id, run.Stations[i].St.Id, run.Train);
+                    _central.RemoveFromOrder(run.Stations[i].St.Id, run.Train, "駅を抜けた");
+                    if (i > 0) _central.RemoveFromSectionOrder(run.Stations[i - 1].St.Id, run.Stations[i].St.Id, run.Train, "区間を抜けた");
                 }
             }
 
@@ -1957,8 +1957,8 @@ public sealed partial class RouteEngine
             if (st.Done || st.IsStart || !Beyond(st.Zone)) continue;
             if (run.Requests.Any(r => r.Station == st && r.Entered && !r.Released)) continue;
             foreach (var req in run.Requests.Where(r => r.Station == st && !r.Released && r.CancelledUtc == null)) req.CancelledUtc = now;
-            _central.RemoveFromOrder(st.St.Id, run.Train);
-            if (i > 0) _central.RemoveFromSectionOrder(run.Stations[i - 1].St.Id, st.St.Id, run.Train);
+            _central.RemoveFromOrder(st.St.Id, run.Train, "終着より先の駅を外した");
+            if (i > 0) _central.RemoveFromSectionOrder(run.Stations[i - 1].St.Id, st.St.Id, run.Train, "終着より先の駅を外した");
             run.Stations.RemoveAt(i);
             removed.Add(st.St.Name);
         }
@@ -2079,8 +2079,8 @@ public sealed partial class RouteEngine
     /// </summary>
     private void ForgetOrders(TrainRun run, StationRun st, DateTime now, string why)
     {
-        if (_central.ForgetAt(run.Train, st.St.Id))
-            RouteLogLine(now, $"{run.Train} {st.St.Name} の指示（番線・抑止・開通指示・発車時刻）を消しました（{why}）");
+        if (_central.ForgetAt(run.Train, st.St.Id, why) is { } detail)
+            RouteLogLine(now, $"{InstructionSource.PassedCleanup.Label}: {run.Train} {st.St.Name} の指示を消しました（{why}）: {detail}");
     }
 
     /// <summary>扱いを外す列車が、終着の番線に入りきっていれば（走り終えた）、終着の駅の指示を消す。途中でいなくなった列車の指示は残す。</summary>
@@ -2492,7 +2492,7 @@ public sealed partial class RouteEngine
         ChooseTrack(run, st);
         if (st.Track == old)
         {
-            _log.Note($"番線変更: {run.Train} {st.St.Name} {old}番線の指示を自動で取り消しました（司令員不在。{other.Train} がいて、どちらも動けないため）。ほかに選べる番線はありません");
+            _log.Note($"{InstructionSource.StuckTrackUndo.Label}: 番線変更: {run.Train} {st.St.Name} {old}番線の指示を自動で取り消しました（司令員不在。{other.Train} がいて、どちらも動けないため）。ほかに選べる番線はありません");
             return;
         }
         foreach (var r in active) r.CancelledUtc = now;
@@ -2503,7 +2503,7 @@ public sealed partial class RouteEngine
         (st.Arrive, st.ArriveWait) = (GroupState.None, "");
         (st.Depart, st.DepartWait) = (GroupState.None, "");
         ResolvePaths(run, st);
-        _log.Note($"番線変更: {run.Train} {st.St.Name} {old}番線の指示を自動で取り消し、{st.Track?.ToString() ?? "-"}番線に戻しました（司令員不在。{old}番線に {other.Train} がいて、どちらも動けないため）");
+        _log.Note($"{InstructionSource.StuckTrackUndo.Label}: 番線変更: {run.Train} {st.St.Name} {old}番線の指示を自動で取り消し、{st.Track?.ToString() ?? "-"}番線に戻しました（司令員不在。{old}番線に {other.Train} がいて、どちらも動けないため）");
     }
 
     /// <summary>

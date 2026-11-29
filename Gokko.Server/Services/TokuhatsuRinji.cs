@@ -500,7 +500,7 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
         string? turnNote = null;
         if (couple == null && r.LinkTurn && rail.DiaOf(f.Train) is { } orig && rail.Turns.TurnOf(orig) is { Kind: "折返", Number: { Length: > 0 } next })
         {
-            var err = rail.Turns.Set(number, next);
+            var err = rail.Turns.Set(number, next, InstructionSource.Tokuhatsu);
             if (err == null)
             {
                 lock (_lock) _entries.First(e => e.Dia.Number == number).TurnLinked = true;

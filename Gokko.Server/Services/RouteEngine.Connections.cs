@@ -26,7 +26,7 @@ public sealed partial class RouteEngine
                 if (AutoInstructionRule.MayOverridePerson(_crew))
                 {
                     _connections.SetCut(c.Key, true, InstructionSource.StuckConnectionCut);
-                    _log.Note($"接続: {c.StationName} {c.Waiter} の {c.Feeder} 待ちを自動で切りました（司令員不在。{c.Feeder} は {ft}番線に着くので、{run.Train} が出るまで着けないため）");
+                    _log.Note($"{InstructionSource.StuckConnectionCut.Label}: 接続: {c.StationName} {c.Waiter} の {c.Feeder} 待ちを自動で切りました（司令員不在。{c.Feeder} は {ft}番線に着くので、{run.Train} が出るまで着けないため）");
                     continue;
                 }
                 return $"接続待ち（{feeder.Train} の{c.StationName}着を待つ。{feeder.Train} はこの列車のいる {ft}番線に着くので着けません。接続を切るか、{feeder.Train} の番線を変えてください）";
@@ -36,7 +36,7 @@ public sealed partial class RouteEngine
                 if (AutoInstructionRule.MayOverridePerson(_crew))
                 {
                     _connections.SetCut(c.Key, true, InstructionSource.StuckConnectionCut);
-                    _log.Note($"接続: {c.StationName} {c.Waiter} の {c.Feeder} 待ちを自動で切りました（司令員不在。{blocker.Train} が番線に入れず、{c.Feeder} が着けないため）");
+                    _log.Note($"{InstructionSource.StuckConnectionCut.Label}: 接続: {c.StationName} {c.Waiter} の {c.Feeder} 待ちを自動で切りました（司令員不在。{blocker.Train} が番線に入れず、{c.Feeder} が着けないため）");
                     continue;
                 }
                 return $"接続待ち（{feeder.Train} の{c.StationName}着を待つ。{blocker.Train} が番線に入れないため着けません。接続を切ってください）";
