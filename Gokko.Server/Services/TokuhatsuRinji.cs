@@ -493,8 +493,8 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
         }
 
         // 元の列車は、その駅で打ち切り。着く番線から特発臨の向きへ出られないなら、出られる番線に入れる
-        central.SetStop(f.Train, f.Station.Id, "打ち切り");
-        if (setTrack) central.SetTrack(f.Train, f.Station.Id, startTrack);
+        central.SetStop(f.Train, f.Station.Id, "打ち切り", InstructionSource.Tokuhatsu);
+        if (setTrack) central.SetTrack(f.Train, f.Station.Id, startTrack, InstructionSource.Tokuhatsu);
 
         // 元の列車の後運用につなぐ（後運用の差し替え。元の列車の後運用は「なし」になる）
         string? turnNote = null;
@@ -535,8 +535,8 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
 
         if (!e.Started && e.From != null)
         {
-            if (central.StopOverride(e.From, e.StationId) == "打ち切り") central.SetStop(e.From, e.StationId, null);
-            if (e.TrackSet && central.TrackOverride(e.From, e.StationId) == e.Track) central.SetTrack(e.From, e.StationId, null);
+            if (central.StopOverride(e.From, e.StationId) == "打ち切り") central.SetStop(e.From, e.StationId, null, InstructionSource.Tokuhatsu);
+            if (e.TrackSet && central.TrackOverride(e.From, e.StationId) == e.Track) central.SetTrack(e.From, e.StationId, null, InstructionSource.Tokuhatsu);
         }
         if (e.Started) Removed?.Invoke(e.Trains().Select(d => d.Number).ToList());
         Changed?.Invoke(e.Started

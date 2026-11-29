@@ -57,7 +57,7 @@ public sealed class AiTrains : BackgroundService
     private static readonly TimeSpan StandInWait = TimeSpan.FromMinutes(3);
     /// <summary>ユーザーが赤山町で始める、赤山町を通過する列車（特急）は、赤山町3番線に臨時停車させる（ユーザーは3番線からしか始められない）。</summary>
     private const int StandInTrack = 3;
-    private readonly HashSet<string> _standInStopSet = new(); // 上の臨時停車・番線を、ここで入れた列番（自分で入れたものだけ戻す）
+    private readonly HashSet<string> _standInStopSet = new(); // 上の臨時停車・番線を、ここで入れた列番（戻す候補。戻すのは出所が自分のものだけ）
     private const double EntryLeadSeconds = 20;
     private static readonly TimeSpan TerminalLinger = TimeSpan.FromSeconds(60);
     /// <summary>ダイヤ運転中、継続乗務の在線がこれだけ残ったら、自動運転の列車として引き継ぐ。</summary>
@@ -2364,16 +2364,14 @@ public sealed class AiTrains : BackgroundService
         foreach (var number in want)
         {
             if (pastMisato.Contains(number)) continue;
-            var track = _central.TrackOverride(number, StandInStation);
-            var stop = _central.StopOverride(number, StandInStation);
-            if (_standInStopSet.Contains(number))
-            {
-                if (track == StandInTrack && stop == "停車") continue;
-                _standInStopSet.Remove(number); // ダイヤのリセット・司令員の指示で変わった
-            }
-            if (track != null || stop != null) continue;
-            _central.SetTrack(number, StandInStation, StandInTrack);
-            _central.SetStop(number, StandInStation, "停車");
+            // 自分が入れたものかは、値ではなく出所で見る（司令員が同じ 3番線・停車を入れ直したら、司令員のもの）
+            var trackMine = _central.TrackMark(number, StandInStation)?.Source == InstructionSource.StandIn;
+            var stopMine = _central.StopMark(number, StandInStation)?.Source == InstructionSource.StandIn;
+            if (trackMine && stopMine) continue;
+            if (_central.TrackOverride(number, StandInStation) != null && !trackMine
+                || _central.StopOverride(number, StandInStation) != null && !stopMine) continue; // ほかの出所（司令員など）の指示があれば、それに従う
+            if (!trackMine) _central.SetTrack(number, StandInStation, StandInTrack, InstructionSource.StandIn);
+            if (!stopMine) _central.SetStop(number, StandInStation, "停車", InstructionSource.StandIn);
             _standInStopSet.Add(number);
             _log.Note($"にぎやかし: {number} はユーザーが赤山町で始めるので、赤山町{StandInTrack}番線に臨時停車にしました");
         }
@@ -2381,8 +2379,8 @@ public sealed class AiTrains : BackgroundService
         {
             if (pastMisato.Contains(number)) continue; // もう三郷を過ぎた: そのまま
             _standInStopSet.Remove(number);
-            if (_central.TrackOverride(number, StandInStation) == StandInTrack) _central.SetTrack(number, StandInStation, null);
-            if (_central.StopOverride(number, StandInStation) == "停車") _central.SetStop(number, StandInStation, null);
+            if (_central.TrackMark(number, StandInStation)?.Source == InstructionSource.StandIn) _central.SetTrack(number, StandInStation, null, InstructionSource.StandIn);
+            if (_central.StopMark(number, StandInStation)?.Source == InstructionSource.StandIn) _central.SetStop(number, StandInStation, null, InstructionSource.StandIn);
             _log.Note($"にぎやかし: {number} を赤山町で始めるユーザーがいなくなったので、赤山町の臨時停車を戻しました");
         }
     }
