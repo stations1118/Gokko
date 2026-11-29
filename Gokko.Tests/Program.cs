@@ -199,7 +199,7 @@ public sealed class Run(Scenario scenario, Options opt, string serverDir, string
             var realSeconds = scenario.Minutes * 60 / opt.Speed;
             var started = Stopwatch.StartNew();
             var injected = !opt.SelfTest;
-            await using var driver = new Driver(_http, url, text => { lock (ops) ops.Add(text); }, DoubleTrackStations(work));
+            await using var driver = new Driver(_http, url, text => { lock (ops) ops.Add(text); }, DoubleTrackStations(work), rules.NoteOperation);
             var steps = new Queue<Step>(scenario.Steps.OrderBy(x => x.At));
             while (started.Elapsed.TotalSeconds < realSeconds)
             {
@@ -223,6 +223,13 @@ public sealed class Run(Scenario scenario, Options opt, string serverDir, string
                 var ai = await _http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/ai-trains");
                 var dia = await _http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/diagram");
                 rules.Observe(tid, ai, dia);
+                // 司令員が出勤している（していた）場面だけ、列車別設定も読んで、司令員が入れていない指示の変化を見る
+                var onDuty = Rules.DispatcherCount(await _http.GetFromJsonAsync<JsonElement>($"{url}/api/tid/crew/role-attendance")) > 0;
+                if (onDuty || rules.WatchesDispatch)
+                {
+                    rules.ObserveDispatch(onDuty, await _http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/routes"), dia);
+                    rules.ObserveEvents(await _http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/state"));
+                }
                 rules.ObserveAutoDispatch(await _http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/auto-dispatch"));
             }
             rules.Finish();
@@ -240,13 +247,15 @@ public sealed class Run(Scenario scenario, Options opt, string serverDir, string
         string log;
         lock (_serverLog) log = _serverLog.ToString();
         rules.CheckServerLog(log);
+        rules.ExcuseUnstuck();
 
         // 記録を残す（破った決まりがあったときに、あとから調べられるように）
         var keep = Path.Combine(outDir, name);
         if (Directory.Exists(keep)) Directory.Delete(keep, true);
         Directory.CreateDirectory(keep);
         File.WriteAllText(Path.Combine(keep, "server.log"), log);
-        File.WriteAllLines(Path.Combine(keep, "violations.txt"), rules.Violations.Select(v => $"[{v.Rule}] {v.GameTime} {v.Train} {v.Text}"));
+        File.WriteAllLines(Path.Combine(keep, "violations.txt"), rules.Violations.Select(v => $"[{v.Rule}] {v.GameTime} {v.Train} {v.Text}")
+            .Concat(rules.Excused.Select(v => $"（破りにしない: 司令員不在で詰まりをほどいた）[{v.Rule}] {v.GameTime} {v.Train} {v.Text}")));
         File.WriteAllLines(Path.Combine(keep, "operations.txt"), ops); // 入れた操作（どの列車に何をしたか）
         var logs = Path.Combine(work, "logs");
         if (Directory.Exists(logs))
@@ -255,6 +264,7 @@ public sealed class Run(Scenario scenario, Options opt, string serverDir, string
 
         Console.WriteLine($"  {slice} から {scenario.Minutes}分 {scenario.Name} … 終わり（列車 {rules.TrainsSeen}本・破った決まり {rules.Violations.Count}件）");
         foreach (var o in ops) Console.WriteLine($"      {o}");
+        foreach (var v in rules.Excused) Console.WriteLine($"      （破りにしない: 司令員不在で詰まりをほどいた）[{v.Rule}] {v.GameTime} {v.Train} {v.Text}");
         return new RunResult(scenario, rules.TrainsSeen, rules.Violations, error);
     }
 
