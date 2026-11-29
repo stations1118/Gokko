@@ -34,13 +34,17 @@ public sealed partial class RouteEngine
     /// <summary>試算中の仮の指示（試算のあいだだけ。ふだんは null）。</summary>
     private WhatIf? _whatIf;
 
-    /// <summary>駅の出発順序を手で決めた並び（試算中は仮の指示を重ねる）。</summary>
-    private IReadOnlyList<string>? CentralOrder(string stationId, Dir dir) =>
-        _whatIf != null && _whatIf.Orders.TryGetValue((stationId, dir), out var o) ? o : _central.Order(stationId, dir);
+    /// <summary>
+    /// 駅の出発順序を手で決めた並び（試算中は仮の指示を重ねる）。司令員がその駅に入れていなければ null。
+    /// あとから走行順を変えていれば、その区間へ出る列車どうしの並びは走行順に合わせて返す（入れ物は書きかえない。RouteEngine.cs の MergedOrder）
+    /// </summary>
+    private IReadOnlyList<string>? CentralOrder(string stationId, Dir dir) => MergedOrder(stationId, dir);
 
-    /// <summary>単線区間の走行順を手で決めた並び（試算中は仮の指示を重ねる）。</summary>
-    private IReadOnlyList<string>? CentralSectionOrder(string a, string b) =>
-        _whatIf != null && _whatIf.SectionOrders.TryGetValue(WhatIf.SectionKey(a, b), out var o) ? o : _central.SectionOrder(a, b);
+    /// <summary>
+    /// 単線区間の走行順を手で決めた並び（試算中は仮の指示を重ねる）。司令員がその区間に入れていなければ null。
+    /// あとから両端の駅の出発順序を変えていれば、その並びに合わせて返す（入れ物は書きかえない。RouteEngine.cs の MergedSectionOrder）
+    /// </summary>
+    private IReadOnlyList<string>? CentralSectionOrder(string a, string b) => MergedSectionOrder(a, b);
 
     /// <summary>試算で仮に変えた番線（ふだんは null）。</summary>
     private int? WhatIfTrack(TrainRun r, string stationId) =>
