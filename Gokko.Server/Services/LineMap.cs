@@ -156,6 +156,9 @@ public sealed class LineMap
     /// <summary>軌道回路のゾーン。なければ null。</summary>
     public int? ZoneOfCircuit(string circuit) => _circuitZone.TryGetValue(circuit, out var z) ? z : null;
 
+    /// <summary>側線（sidings。大道寺の E線・Y線）の回路か。</summary>
+    public bool IsSiding(string circuit) => _sidingZone.ContainsKey(circuit);
+
     /// <summary>ゾーンの名前。駅なら「館浜」、駅間なら「館浜〜駒野」。</summary>
     public string ZoneLabel(int zone)
     {
