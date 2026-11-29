@@ -130,8 +130,11 @@ public sealed partial class RouteEngine
     /// <summary>列車の両数（AiTrains が渡す。自動運転列車を出すときと同じ表）。渡されていなければ両数は見ない。</summary>
     public Func<string, int>? CarsOfTrain { get; set; }
 
+    /// <summary>停止位置目標の表（AiTrains が渡す）。番線に入りきるかを、その番線の一番長い停目で見る。渡されていなければ両数は見ない。</summary>
+    public StopMarkers? StopMarkerTable { get; set; }
+
     /// <summary>ダイヤ（Timetable.json）で、駅・向き・番線ごとに、その番線を使う列車の使い方。</summary>
-    private sealed record TrackUse(bool Passenger, string Stop, bool Ends, int Cars);
+    private sealed record TrackUse(bool Passenger, string Stop, bool Ends);
 
     private Dictionary<(string Station, Dir Dir, int Track), List<TrackUse>> DiaTrackUses()
     {
@@ -139,11 +142,10 @@ public sealed partial class RouteEngine
         foreach (var t in _data.Dia.Values)
         {
             if (TrainInfo(t.Number) is not { } info) continue;
-            var cars = t.Cars ?? CarsOfTrain?.Invoke(t.Number) ?? 0;
             foreach (var (sid, (stop, track)) in t.Stations)
                 if (track is { } k)
                     (uses.TryGetValue((sid, info.Dir, k), out var l) ? l : uses[(sid, info.Dir, k)] = new())
-                        .Add(new TrackUse(t.Type != "回送", stop, t.TerminalId == sid, cars));
+                        .Add(new TrackUse(t.Type != "回送", stop, t.TerminalId == sid));
         }
 
         return uses;
@@ -154,16 +156,16 @@ public sealed partial class RouteEngine
     /// ・通過する列車: ダイヤで通過するか、止まって先へ出る列車が使う番線
     /// ・止まる列車: ダイヤで止まる列車が使う番線で、終着かどうかが同じ（先へ出る列車を折返用の番線に入れない。日野森1番の上りなど）。
     ///   客を乗せる列車（回送でなく、停車）は、ダイヤで客を乗せて止まる列車が使う番線だけ（ホームのない通過線を外す。赤山町2番など）。
-    ///   両数は、ダイヤでその番線に止まる列車の一番長いもの以下（入りきらない番線を外す）
+    ///   両数は、停止位置目標の表で、その番線の一番長い停目以下（入りきらない番線を外す。赤山町2番の上りは4両まで）。表にない番線は見ない
     /// </summary>
     private bool TrackFitsDia(TrainRun r, StationRun s, int track, Dictionary<(string Station, Dir Dir, int Track), List<TrackUse>> uses)
     {
         if (!uses.TryGetValue((s.St.Id, r.Dir, track), out var list)) return false;
         if (s.StopType == "通過" && !s.IsStart) return list.Any(u => u.Stop == "通過" || !u.Ends);
         var passenger = r.Type != "回送" && s.StopType == "停車";
-        var same = list.Where(u => u.Stop != "通過" && u.Ends == s.Terminal && (!passenger || (u.Passenger && u.Stop == "停車"))).ToList();
-        if (same.Count == 0) return false;
-        return CarsOfTrain is not { } carsOf || same.Max(u => u.Cars) >= carsOf(r.Train);
+        if (!list.Any(u => u.Stop != "通過" && u.Ends == s.Terminal && (!passenger || (u.Passenger && u.Stop == "停車")))) return false;
+        return CarsOfTrain is not { } carsOf || StopMarkerTable?.Find(r.Dir, s.St.Name, track.ToString()) is not { Markers.Count: > 0 } e
+            || e.Markers.Max(m => m.Cars) >= carsOf(r.Train);
     }
 
     private List<DispatchChange> SuggestCandidates(DateTime now, Dictionary<TrainRun, PlanResult> plans, AutoDispatchOptions o)
