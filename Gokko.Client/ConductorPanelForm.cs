@@ -79,6 +79,7 @@ public sealed class ConductorPanelForm : Form
     private bool _emergency;
     private bool _leftKey, _rightKey;
     private bool _leftOpen, _rightOpen;
+    private bool _openLocked; // 運転士の列車が走っている間は、ドアの開をロックする
     private bool _leftReOpen, _rightReOpen;
     private bool _joukou;
     private bool _buzzer;
@@ -415,8 +416,22 @@ public sealed class ConductorPanelForm : Form
         UpdateView();
     }
 
+    /// <summary>ドアの開のロック（運転士の列車が走っている間は入）。入の間は開を押しても送らず、車掌スイッチの開の側に「ロック」を出す。</summary>
+    public void SetOpenLocked(bool locked)
+    {
+        if (_openLocked == locked) return;
+        _openLocked = locked;
+        UpdateView();
+    }
+
     private void Door(bool left, bool open)
     {
+        if (open && _openLocked)
+        {
+            Status("運転士の列車が走っているので、止まるまで開けられません");
+            return;
+        }
+
         if (!(left ? _leftKey : _rightKey))
         {
             Status($"{(left ? "左" : "右")}の車掌スイッチに鍵を差し込んでください（真ん中を押す）");
@@ -523,8 +538,8 @@ public sealed class ConductorPanelForm : Form
         _ebButton.ForeColor = _emergency ? Color.White : Color.FromArgb(255, 120, 120);
         _ebButton.Invalidate();
 
-        _leftCsw.Set(_leftOpen, _leftKey);
-        _rightCsw.Set(_rightOpen, _rightKey);
+        _leftCsw.Set(_leftOpen, _leftKey, _openLocked);
+        _rightCsw.Set(_rightOpen, _rightKey, _openLocked);
 
         string K(string name) => KeyText(_keys[name]);
         _keysLabel.Text = $"鍵 {K("LeftKey")}/{K("RightKey")}　開 {K("LeftOpen")}/{K("RightOpen")}　" +
@@ -539,6 +554,7 @@ public sealed class ConductorPanelForm : Form
         _leftKey = leftKey;
         _leftOpen = leftOpen;
         _doorCut.On = emergency; // 見本: 2枚目は羽衣橋を入にしておく
+        _openLocked = true; // 見本: 走行中（閉まっている右の開がロック）
         Status(status);
         UpdateView();
     }
@@ -608,7 +624,7 @@ public sealed class ConductorPanelForm : Form
         /// <summary>絵の上から何割までを「閉」、何割からを「開」とするか（スイッチの板は 95〜525 / 616）。</summary>
         private const float CloseZone = 95f / 616f, OpenZone = 525f / 616f;
 
-        private bool _open, _key;
+        private bool _open, _key, _locked;
         private RectangleF _imageRect;
 
         public event Action? CloseClicked;
@@ -636,11 +652,12 @@ public sealed class ConductorPanelForm : Form
             }
         }
 
-        public void Set(bool open, bool key)
+        public void Set(bool open, bool key, bool locked)
         {
-            if (_open == open && _key == key) return;
+            if (_open == open && _key == key && _locked == locked) return;
             _open = open;
             _key = key;
+            _locked = locked;
             Invalidate();
         }
 
@@ -679,9 +696,22 @@ public sealed class ConductorPanelForm : Form
                 if (img != null) g.DrawImage(img, rect);
 
             using var f = new Font("Yu Gothic UI", 8.5f);
-            var text = _key ? (_open ? "開　（上を押すと閉）" : "閉　（下を押すと開）") : "真ん中を押すと鍵";
+
+            // 開のロック中（運転士の列車が走っている）: 開の側（絵の下）に赤い帯で「ロック」を出す
+            var lockedNow = _locked && !_open;
+            if (lockedNow)
+            {
+                var band = new RectangleF(rect.X, rect.Y + rect.Height * OpenZone - 4, rect.Width, rect.Height * (1 - OpenZone) + 4);
+                using (var b = new SolidBrush(Color.FromArgb(200, 214, 48, 49)))
+                    g.FillRectangle(b, band);
+                using var bf = new Font("Yu Gothic UI", 9f, FontStyle.Bold);
+                TextRenderer.DrawText(g, "開 ロック", bf, Rectangle.Round(band), Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            }
+
+            var text = lockedNow ? "走行中は開けません" : _key ? (_open ? "開　（上を押すと閉）" : "閉　（下を押すと開）") : "真ん中を押すと鍵";
             TextRenderer.DrawText(g, text, f, new Rectangle(board.X, board.Bottom - hint - 2, board.Width, hint),
-                _key ? Color.FromArgb(40, 46, 56) : Color.FromArgb(110, 118, 130), TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                lockedNow ? Color.FromArgb(200, 40, 40) : _key ? Color.FromArgb(40, 46, 56) : Color.FromArgb(110, 118, 130),
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
     }
 
