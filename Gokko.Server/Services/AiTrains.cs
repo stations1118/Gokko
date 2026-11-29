@@ -845,7 +845,9 @@ public sealed class AiTrains : BackgroundService
                 }
 
                 // 折返が「入換」: 自動進路構成が開ける入換（引上げ）の進路で引上線へ入り、そこで折り返しの列番になる
-                if (t.CutStation != stopNow.StationId && _rail.Turns.TurnOf(t.Dia) is { Kind: "折返", How: "入換", Number: { Length: > 0 } sn } && _rail.DiaOf(sn) != null)
+                // 次の列番が着いた番線のまま始まる（大道寺3番線の 回832 → 連875C）なら引き上げない（下の TurnBack で、その番線で列番を変える）
+                if (t.CutStation != stopNow.StationId && _rail.Turns.TurnOf(t.Dia) is { Kind: "折返", How: "入換", Number: { Length: > 0 } sn } && _rail.DiaOf(sn) != null
+                    && !_rail.StaysOnTrack(t.Dia))
                 {
                     if (IsUserTrain(sn)) { HandOver(t, sn); return; }
 

@@ -408,6 +408,25 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 d.Log($"1283C の大道寺の状態: {await d.StatusAtAsync("1283C", "TH65") ?? "なし"}");
                 d.LeavePlayer();
             })
+        ]),
+
+        // 回832 は大道寺3番線に着いて、そのまま 連875C（増結車）になる。E線へ引き上げて 3番線へ戻していた（2026-11-30）
+        new("着いた番線のまま増結車になる", "08:24", 9, "大道寺3番線に着いた 回832 が、引き上げずに 3番線で 連875C になり、875C の連結を待つ",
+        [
+            new(2.5, "回832 は E線へ引き上げていない", async d =>
+            {
+                var status = await d.AiStatusAsync("回832");
+                if (status != null && status.Contains("入換")) throw new InvalidOperationException($"回832 が入換（引上げ）をしています: {status}");
+                d.Log($"回832: {status ?? "いない"}・連875C: {await d.AiStatusAsync("連875C") ?? "いない"}");
+            }),
+            new(5.5, "3番線で 連875C になり、連結を待っている", async d =>
+            {
+                if ((await d.AiTrainsAsync()).Contains("回832")) throw new InvalidOperationException($"回832 のままです: {await d.AiStatusAsync("回832")}");
+                var status = await d.AiStatusAsync("連875C");
+                if (status == null || !status.Contains("連結待ち") && !status.Contains("3番線"))
+                    throw new InvalidOperationException($"連875C が 3番線で連結を待っていません: {status ?? "いない"}");
+                d.Log($"連875C: {status}");
+            })
         ])
 
     ];

@@ -2070,11 +2070,12 @@ public sealed partial class RouteEngine
                 // 引上げは、スタフの折返が「入換」のときだけ（「発」なら、その番線から次の列番でそのまま出る）
                 // 始発でも、その番線の回路にいるときだけ（つなぎ直しなどで列車を作り直したとき、もう引上線にいるのに、引上げの進路を取り直さないように）
                 // 増結車（折返が「併結」）は、番線で連結を待つので引き上げない
+                // 折返が「入換」でも、次の列番が着いた番線のまま始まる（大道寺3番線の 回832 → 連875C）なら引き上げない
                 // 途中の駅で打ち切って、そこで次の列番（途中折返し・特発臨）に変わるのを待っている列車は引き上げない
                 // （終点の後運用が「入換」でも、この駅で入換の進路を開けると、列番の差し替えを待つ間に別の信号機が開いてしまう）
                 if (st.ShuntOutChoice == null && ShuntOutOptions(run, st).Count > 0 && FullyInTrack(run, st)
                     && _data.Turns.TurnOf(run.Dia) is not ({ Kind: "折返", How: not "入換" } or { Kind: "併結" }) && !run.Train.StartsWith("連")
-                    && !WaitsRenumberAt(run, st))
+                    && !WaitsRenumberAt(run, st) && !_data.StaysOnTrack(run.Dia))
                     st.ShuntOutChoice = DefaultShuntOut(run, st);
                 // 引上げを選んだあとで、この駅で次の列番に変わることになった（特発臨を立てた・途中折返しにした）: まだ要求していなければやめる
                 else if (st.ShuntOutChoice != null && st.ShuntOut != GroupState.Requested && WaitsRenumberAt(run, st))
@@ -5673,7 +5674,7 @@ public sealed partial class RouteEngine
                 renumber = dia.Next is { } nx ? new { number = nx.Number, station = _data.Line.StationName(nx.StationId) } : null,
                 // 後運用（差し替えていれば changed、時刻表の後運用が original）
                 turn = _data.Turns.TurnOf(dia) is { } tn
-                    ? new { kind = tn.Kind, number = tn.Number, time = tn.Time, how = tn.How, via = tn.Via, inPlace =TurnsInPlace(dia) ? dia.Stops[^1].Track : null, changed = _data.Turns.IsChanged(dia.Number), original = dia.Turn?.Number }
+                    ? new { kind = tn.Kind, number = tn.Number, time = tn.Time, how = tn.How, via = tn.Via, inPlace = TurnsInPlace(dia) || _data.StaysOnTrack(dia) ? dia.Stops[^1].Track : null, changed = _data.Turns.IsChanged(dia.Number), original = dia.Turn?.Number }
                     : null,
                 stops,
                 duty,

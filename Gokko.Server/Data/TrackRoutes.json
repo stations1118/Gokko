@@ -157,7 +157,7 @@
           { "fromCircuit": "TH65_YT", "fromLabel": "入換Y線", "to": 4, "routes": ["32LE", "29LD"], "requireFree": ["TH65_ET"], "via": "E線" },
           { "fromCircuit": "TH65_YT", "fromLabel": "入換Y線", "to": 3, "routes": ["32LC"] },
           { "fromCircuit": "TH65_YT", "fromLabel": "入換Y線", "to": 4, "routes": ["32LD"] },
-          // 増結車（連777・連875C）と切り離した車両（回2131）: E線で折り返し、E線から番線へ
+          // 増結車（連777）と切り離した車両（回2131）: E線で折り返し、E線から番線へ（連875C は着いた3番線のまま。E線へは行かない）
           { "fromCircuit": "TH65_ET", "fromLabel": "E線", "to": 3, "routes": ["29LC"] },
           { "fromCircuit": "TH65_ET", "fromLabel": "E線", "to": 4, "routes": ["29LD"] },
           // X線（藤江方の本線）にいる列車: X線から 3〜6番線へ（3番線へは 31LC から入換の 27L、4番線へは 31LD から入換の 28L）。
