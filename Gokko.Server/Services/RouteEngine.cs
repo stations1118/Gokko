@@ -2424,7 +2424,7 @@ public sealed partial class RouteEngine
     private void UndoStuckTrackChange(TrainRun run, StationRun st, DateTime now)
     {
         if (st.TrackSource != "集中" || st.Track is not { } track || _central.TrackOverride(run.Train, st.St.Id) == null) return;
-        if (_central.TrackMark(run.Train, st.St.Id) is not { Source.ByPerson: true }) return; // 自動の処理が入れた番線は消さない
+        if (_central.TrackMark(run.Train, st.St.Id) is not { Source.ByPerson: true } mark) return; // 自動の処理が入れた番線は消さない
         // この列車を止めている対向列車: 場内が「在線」で待っているか、手前の駅の出発が「この駅のこの番線に対向列車」で待っている
         var m = st.Arrive == GroupState.Waiting ? Regex.Match(st.ArriveWait, "在線（(.+?)）") : Match.Empty;
         if (!m.Success)
@@ -2440,7 +2440,8 @@ public sealed partial class RouteEngine
         if (!other.Stations.Any(s => !s.Done && s.Depart == GroupState.Waiting && s.DepartWait.Contains(stuck))) return;
         var active = run.Requests.Where(r => r.Station == st && !r.Released && r.CancelledUtc == null).ToList();
         if (active.Any(r => r.Def.Circuits.Any(run.Player.TrackCircuits.Contains))) return; // もう進路に入っている
-        if (_crew.DispatcherOnDuty()) return;
+        // 人の番線を消すのは、詰まりをほどくときで司令員が出勤していないときだけ（AutoInstructionRule）
+        if (!AutoInstructionRule.MayChange(InstructionSource.StuckTrackUndo, mark, _crew, untangle: true)) return;
 
         var old = st.Track;
         _central.SetTrack(run.Train, st.St.Id, null, InstructionSource.StuckTrackUndo);
@@ -2873,7 +2874,8 @@ public sealed partial class RouteEngine
         if (st.Terminal || st.IsStart) return null;
         // 司令員が出勤していれば、番線を自動で変えない（番線は司令員が集中扱いで決める）。走行順から黙ってそろえた出発順序でも
         // 待避の番線に移していたので、大道寺〜赤山町で番線が勝手に変わって見えた（2026-11-29）。追い越させたいときは司令員が番線も変える
-        if (_crew.DispatcherOnDuty()) return null;
+        // 出勤の見方は、自動で人の指示を変えてよいかと同じ所（AutoInstructionRule）で見る
+        if (!AutoInstructionRule.MayOverridePerson(_crew)) return null;
         // 司令員がこの駅に出発順序を入れたときだけ（走行順だけを入れた駅では null。走行順から出発順序を作って入れ物に書くのはやめた）
         if (CentralOrder(st.St.Id, run.Dir) is not { } order) return null;
         var idx = order.ToList().IndexOf(run.Train);

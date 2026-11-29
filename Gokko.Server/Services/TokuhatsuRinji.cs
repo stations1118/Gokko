@@ -535,8 +535,11 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
 
         if (!e.Started && e.From != null)
         {
-            if (central.StopOverride(e.From, e.StationId) == "打ち切り") central.SetStop(e.From, e.StationId, null, InstructionSource.Tokuhatsu);
-            if (e.TrackSet && central.TrackOverride(e.From, e.StationId) == e.Track) central.SetTrack(e.From, e.StationId, null, InstructionSource.Tokuhatsu);
+            // 戻すのは、特発臨が入れたもの（出所で見る）だけ。司令員があとから入れ直していれば、同じ値でも司令員のものなので残す（AutoInstructionRule）
+            if (AutoInstructionRule.Owns(InstructionSource.Tokuhatsu, central.StopMark(e.From, e.StationId)) && central.StopOverride(e.From, e.StationId) == "打ち切り")
+                central.SetStop(e.From, e.StationId, null, InstructionSource.Tokuhatsu);
+            if (e.TrackSet && AutoInstructionRule.Owns(InstructionSource.Tokuhatsu, central.TrackMark(e.From, e.StationId)) && central.TrackOverride(e.From, e.StationId) == e.Track)
+                central.SetTrack(e.From, e.StationId, null, InstructionSource.Tokuhatsu);
         }
         if (e.Started) Removed?.Invoke(e.Trains().Select(d => d.Number).ToList());
         Changed?.Invoke(e.Started

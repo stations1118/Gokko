@@ -2371,8 +2371,8 @@ public sealed class AiTrains : BackgroundService
             // （人の番線が3番線で停車がなければ停車を、人の停車だけで番線がなければ3番線を足す）
             var track = _central.TrackOverride(number, StandInStation);
             var stop = _central.StopOverride(number, StandInStation);
-            var trackMine = track != null && _central.TrackMark(number, StandInStation)?.Source == InstructionSource.StandIn;
-            var stopMine = stop != null && _central.StopMark(number, StandInStation)?.Source == InstructionSource.StandIn;
+            var trackMine = track != null && AutoInstructionRule.Owns(InstructionSource.StandIn, _central.TrackMark(number, StandInStation));
+            var stopMine = stop != null && AutoInstructionRule.Owns(InstructionSource.StandIn, _central.StopMark(number, StandInStation));
             string? blocked = null;
             if (track != null && !trackMine && track != StandInTrack) blocked = $"赤山町の番線が {track}番線に指示されている";
             else if (stop != null && !stopMine && stop != "停車") blocked = $"赤山町が「{stop}」に指示されている";
@@ -2396,8 +2396,9 @@ public sealed class AiTrains : BackgroundService
             if (pastMisato.Contains(number)) continue; // もう三郷を過ぎた: そのまま
             _standInStopSet.Remove(number);
             _standInBlockedNoted.Remove(number);
-            if (_central.TrackMark(number, StandInStation)?.Source == InstructionSource.StandIn) _central.SetTrack(number, StandInStation, null, InstructionSource.StandIn);
-            if (_central.StopMark(number, StandInStation)?.Source == InstructionSource.StandIn) _central.SetStop(number, StandInStation, null, InstructionSource.StandIn);
+            // 戻すのは自分が入れたものだけ（AutoInstructionRule）
+            if (AutoInstructionRule.Owns(InstructionSource.StandIn, _central.TrackMark(number, StandInStation))) _central.SetTrack(number, StandInStation, null, InstructionSource.StandIn);
+            if (AutoInstructionRule.Owns(InstructionSource.StandIn, _central.StopMark(number, StandInStation))) _central.SetStop(number, StandInStation, null, InstructionSource.StandIn);
             _log.Note($"にぎやかし: {number} を赤山町で始めるユーザーがいなくなったので、赤山町の臨時停車を戻しました");
         }
     }

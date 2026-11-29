@@ -1080,9 +1080,9 @@ public static class AdminEndpoints
                 if (engine.IsRunning(nextNo)) return Results.BadRequest(new { message = $"{nextNo} はもう走っています" });
                 if (rail.Turns.SetMid(train, nextNo, midSt, midTrack, out error) is { } m)
                 {
-                    central.SetStop(S(m.Train), m.Station, "打ち切り", InstructionSource.Dispatcher);
-                    central.SetTrack(S(m.Train), m.Station, m.Track, InstructionSource.Dispatcher);
-                    central.SetTrack(m.Next, m.Station, m.Track, InstructionSource.Dispatcher);
+                    central.SetStop(S(m.Train), m.Station, "打ち切り", InstructionSource.TurnChange);
+                    central.SetTrack(S(m.Train), m.Station, m.Track, InstructionSource.TurnChange);
+                    central.SetTrack(m.Next, m.Station, m.Track, InstructionSource.TurnChange);
                 }
             }
             else if (req.Direct is { } track)
@@ -1090,9 +1090,9 @@ public static class AdminEndpoints
                 if (rail.Turns.SetDirect(train, track, engine.DelayOf(server),
                         (t, st) => central.TrackOverride(S(t), st) != null, out error) is { } d)
                 {
-                    central.SetTrack(S(d.Train), d.Station, d.Track, InstructionSource.Dispatcher);
-                    central.SetTrack(d.Next, d.Station, d.Track, InstructionSource.Dispatcher);
-                    foreach (var (mt, mk) in d.Moved) central.SetTrack(mt, d.Station, mk, InstructionSource.Dispatcher);
+                    central.SetTrack(S(d.Train), d.Station, d.Track, InstructionSource.TurnChange);
+                    central.SetTrack(d.Next, d.Station, d.Track, InstructionSource.TurnChange);
+                    foreach (var (mt, mk) in d.Moved) central.SetTrack(mt, d.Station, mk, InstructionSource.TurnChange);
                 }
             }
             else if (string.IsNullOrWhiteSpace(req.Next))
@@ -1100,11 +1100,18 @@ public static class AdminEndpoints
                 error = rail.Turns.Cancel(train, out var undone);
                 if (undone is { } u)
                 {
-                    if (u.Midway && central.StopOverride(S(u.Train), u.Station) == "打ち切り") central.SetStop(S(u.Train), u.Station, null, InstructionSource.Dispatcher);
-                    if (central.TrackOverride(S(u.Train), u.Station) == u.Track) central.SetTrack(S(u.Train), u.Station, null, InstructionSource.Dispatcher);
-                    if (central.TrackOverride(u.Next, u.Station) == u.Track) central.SetTrack(u.Next, u.Station, null, InstructionSource.Dispatcher);
+                    // 戻すのは、折り返しの変更が入れたもの（出所 TurnChange で、値も同じ）だけ。戻すのも司令員の操作（記録は「集中扱い」）。
+                    // 司令員があとから番線・停車の欄で入れ直したもの（出所 Dispatcher）は、同じ値でも別の値でも戻さない
+                    bool Mine(InstructionMark? mark) => AutoInstructionRule.Owns(InstructionSource.TurnChange, mark);
+                    if (u.Midway && Mine(central.StopMark(S(u.Train), u.Station)) && central.StopOverride(S(u.Train), u.Station) == "打ち切り")
+                        central.SetStop(S(u.Train), u.Station, null, InstructionSource.TurnChange);
+                    if (Mine(central.TrackMark(S(u.Train), u.Station)) && central.TrackOverride(S(u.Train), u.Station) == u.Track)
+                        central.SetTrack(S(u.Train), u.Station, null, InstructionSource.TurnChange);
+                    if (Mine(central.TrackMark(u.Next, u.Station)) && central.TrackOverride(u.Next, u.Station) == u.Track)
+                        central.SetTrack(u.Next, u.Station, null, InstructionSource.TurnChange);
                     foreach (var (mt, mk) in u.Moved)
-                        if (central.TrackOverride(mt, u.Station) == mk) central.SetTrack(mt, u.Station, null, InstructionSource.Dispatcher);
+                        if (Mine(central.TrackMark(mt, u.Station)) && central.TrackOverride(mt, u.Station) == mk)
+                            central.SetTrack(mt, u.Station, null, InstructionSource.TurnChange);
                 }
             }
             else error = rail.Turns.Set(train, req.Next);

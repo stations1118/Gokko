@@ -32,6 +32,12 @@ public readonly record struct InstructionSource(InstructionSourceKind Kind, stri
     public static readonly InstructionSource StuckTrackUndo = Auto("詰まりの番線の取消");
     public static readonly InstructionSource StuckConnectionCut = Auto("詰まりの接続の切り");
 
+    /// <summary>
+    /// 司令員の操作のうち、折り返しの変更（直接折返・途中折返し）から入れた番線・打ち切り。種類は司令員（記録も「集中扱い」）。
+    /// 取消のとき、これが入れたものだけを戻す（司令員があとから番線の欄で入れ直したものは InstructionSource.Dispatcher なので戻さない）。
+    /// </summary>
+    public static readonly InstructionSource TurnChange = new(InstructionSourceKind.Dispatcher, "折り返しの変更");
+
     /// <summary>人（司令員か駅扱い）が入れたか。</summary>
     public bool ByPerson => Kind is InstructionSourceKind.Dispatcher or InstructionSourceKind.Station;
 
@@ -50,6 +56,37 @@ public readonly record struct InstructionSource(InstructionSourceKind Kind, stri
         InstructionSourceKind.Station => "station",
         _ => "auto"
     };
+}
+
+/// <summary>
+/// 自動の処理が指示（番線・抑止・開通指示・臨時停車など・発車時刻・出発順序・走行順・接続の切り）を変えるときの決まり。どの自動の処理もここを通す。
+/// ・自動の処理が消す・書きかえてよいのは、自分（同じ InstructionSource）が入れた指示だけ。ほかの自動の処理が入れたものにも触らない
+/// ・人（司令員・駅扱い）が入れた指示を自動で変えてよいのは、司令員が出勤していなくて、詰まり（互いに待つ形）をほどくときだけ。そのときは理由つきで記録に出す
+/// ・司令員の出勤中は、サーバーは指示（と、それに従う番線の自動の変更）を自動で変えない。退勤しても、残った指示はそのまま残す
+/// 決まりの外（片づけ）: 列車が駅を抜けて消す（CentralControl.ForgetAt）・ロープレ時刻の設定（ResetManual）・駅を抜けた列車を順序から外す（RemoveFromOrder など）。
+/// </summary>
+public static class AutoInstructionRule
+{
+    /// <summary>
+    /// いま、自動の処理が人（司令員・駅扱い）の指示を変えてよいか（司令員が出勤していないときだけ）。
+    /// 呼ぶのは、詰まりをほどくときだけにする（番線の取消・接続の切り）。出勤は CrewRoster.DispatcherOnDuty（30分操作なしで自動退勤）。
+    /// </summary>
+    public static bool MayOverridePerson(CrewRoster crew) => !crew.DispatcherOnDuty();
+
+    /// <summary>その指示（出所 mark）を、自動の処理 me が入れたか。指示がなければ false。</summary>
+    public static bool Owns(InstructionSource me, InstructionMark? mark) => mark != null && mark.Source == me;
+
+    /// <summary>
+    /// 自動の処理 me が、いま入っている指示（出所 mark）を消す・書きかえてよいか。
+    /// 自分のものなら、いつでもよい。人のものは、詰まりをほどくとき（untangle）で司令員が出勤していないときだけ。ほかの自動の処理のものは、触らない。
+    /// 指示がない（mark が null）ときは、新しく入れるだけなので、よい。
+    /// </summary>
+    public static bool MayChange(InstructionSource me, InstructionMark? mark, CrewRoster crew, bool untangle = false)
+    {
+        if (mark == null || mark.Source == me) return true;
+        if (!mark.Source.ByPerson) return false;
+        return untangle && MayOverridePerson(crew);
+    }
 }
 
 /// <summary>指示1件の出所と、入れた時刻（UTC）。</summary>
