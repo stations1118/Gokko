@@ -151,9 +151,17 @@ public sealed partial class RouteEngine
         return uses;
     }
 
+    private Dictionary<string, string>? _diaStationNames;
+
+    /// <summary>時刻表での駅名（停止位置目標の表はこの名前。江ノ原信号場 → 江原検）。</summary>
+    private string DiaStationName(StationDef st) =>
+        (_diaStationNames ??= _data.BaseDia.Values.SelectMany(d => d.Stops).Where(x => x.StationId != null)
+            .GroupBy(x => x.StationId!).ToDictionary(g => g.Key, g => g.First().Name)).GetValueOrDefault(st.Id, st.Name);
+
     /// <summary>
     /// 番線を変える候補にしてよいか。ダイヤで、同じ向きで同じ使い方をする列車がその番線を使っているときだけ。
-    /// ・通過する列車: ダイヤで通過するか、止まって先へ出る列車が使う番線
+    /// ・信号場（江ノ原信号場）: 営業列車は本線を通過するだけなので、番線を変えない（回送だけ、下の決まりで見る）
+    /// ・通過する列車: ダイヤで通過するか、止まって先へ出る列車が使う番線（営業列車は、ダイヤで営業列車が使う番線だけ）
     /// ・止まる列車: ダイヤで止まる列車が使う番線で、終着かどうかが同じ（先へ出る列車を折返用の番線に入れない。日野森1番の上りなど）。
     ///   客を乗せる列車（回送でなく、停車）は、ダイヤで客を乗せて止まる列車が使う番線だけ（ホームのない通過線を外す。赤山町2番など）。
     ///   両数は、停止位置目標の表で、その番線の一番長い停目以下（入りきらない番線を外す。赤山町2番の上りは4両まで）。表にない番線は見ない
@@ -161,10 +169,11 @@ public sealed partial class RouteEngine
     private bool TrackFitsDia(TrainRun r, StationRun s, int track, Dictionary<(string Station, Dir Dir, int Track), List<TrackUse>> uses)
     {
         if (!uses.TryGetValue((s.St.Id, r.Dir, track), out var list)) return false;
-        if (s.StopType == "通過" && !s.IsStart) return list.Any(u => u.Stop == "通過" || !u.Ends);
+        if (r.Type != "回送" && s.St.Name.EndsWith("信号場")) return false;
+        if (s.StopType == "通過" && !s.IsStart) return list.Any(u => (u.Stop == "通過" || !u.Ends) && (r.Type == "回送" || u.Passenger));
         var passenger = r.Type != "回送" && s.StopType == "停車";
         if (!list.Any(u => u.Stop != "通過" && u.Ends == s.Terminal && (!passenger || (u.Passenger && u.Stop == "停車")))) return false;
-        return CarsOfTrain is not { } carsOf || StopMarkerTable?.Find(r.Dir, s.St.Name, track.ToString()) is not { Markers.Count: > 0 } e
+        return CarsOfTrain is not { } carsOf || StopMarkerTable?.Find(r.Dir, DiaStationName(s.St), track.ToString()) is not { Markers.Count: > 0 } e
             || e.Markers.Max(m => m.Cars) >= carsOf(r.Train);
     }
 
