@@ -924,10 +924,28 @@ public sealed partial class RouteEngine
     }
 
     /// <summary>入換（引上げ）の選択肢の、実際に使う候補: 書いた順に、RequireFree の回路に他の列車がいないもの（なければ最後の候補）。</summary>
-    private static ShuntOutDef ShuntOutPath(TrainRun run, StationRun st, ShuntOutDef option, Dictionary<string, TrainRun> occupied)
+    private ShuntOutDef ShuntOutPath(TrainRun run, StationRun st, ShuntOutDef option, Dictionary<string, TrainRun> occupied)
     {
         var alts = st.St.Routes[run.Dir].ShuntOuts.Where(o => o.From == option.From && o.Label == option.Label).ToList();
-        return alts.FirstOrDefault(a => a.RequireFree.All(c => !occupied.TryGetValue(c, out var o) || o == run)) ?? alts[^1];
+        return alts.FirstOrDefault(a => a.RequireFree.All(c => !BlocksFree(run, c, occupied))) ?? alts[^1];
+    }
+
+    /// <summary>
+    /// 入換の候補の RequireFree の回路（大道寺の E線）を、ほかの列車がふさいでいるか。その回路から出ていくところの列車
+    /// （その回路から先の進路を持っている。Y線から E線を通って番線へ入る列車が、E線で先の進路を待っている・最後尾がまだ E線に残っている）は、
+    /// すぐ空くのでふさいでいるとしない（その進路は、空くまで連動で待つ）。数えると、その数秒の間に、2番線から Y線へ直接の
+    /// 入換（22RY）を取っていた（2026-11-29。E線が空いていれば E線を通す決まり）。E線に止まっている列車（増結を待つ 連777 など）はふさぐ。
+    /// </summary>
+    private bool BlocksFree(TrainRun run, string circuit, Dictionary<string, TrainRun> occupied)
+    {
+        if (!occupied.TryGetValue(circuit, out var o) || o == run) return false;
+        var live = o.Requests.Where(r => !r.Released && r.CancelledUtc == null).Select(r => r.Def)
+            .Concat(o.Player.GameRoutes.Select(k => _data.Routes.GetValueOrDefault(k)).OfType<RouteDef>());
+        // その回路から先の進路（接近の区間にその回路があり、その回路を含まない。E線から番線への 29L*）を持っていれば、出ていく列車。
+        // まだ動いていない（E線で 29L* の開通を待って止まっている）ときも同じ。そのあいだに直接の入換へ落ちると、本線を通って
+        // 藤江方の列車を支障する
+        var leaving = live.Any(d => !d.Circuits.Contains(circuit) && (d.Approach.Contains(circuit) || d.Circuits.Any(o.Player.TrackCircuits.Contains)));
+        return !leaving;
     }
 
     /// <summary>入換（引上げ）を要求できる駅: 列車が番線に入りきっていて、まだ入換を要求していない。なければ null。</summary>
@@ -3088,7 +3106,7 @@ public sealed partial class RouteEngine
             var cands = st.St.Routes[run.Dir].Shunts.Where(s => s.FromLabel == shuntFrom && s.To == to).ToList();
             if (run.Dia != null && DiaShuntTurns.GetValueOrDefault(run.Dia.Number)?.Out is { } outVia && cands.Any(s => s.Via == outVia))
                 cands = cands.Where(s => s.Via == outVia).ToList();
-            var choice = cands.FirstOrDefault(s => s.RequireFree.All(c => !occupied.TryGetValue(c, out var o) || o == run));
+            var choice = cands.FirstOrDefault(s => s.RequireFree.All(c => !BlocksFree(run, c, occupied)));
             var path = choice?.Routes;
             if (path == null || path.Count == 0)
             {
