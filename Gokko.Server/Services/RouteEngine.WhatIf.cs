@@ -1,0 +1,135 @@
+using Gokko.Common;
+
+namespace Gokko.Server.Services;
+
+// 試算（「もしこう整理したら」）の土台。
+// ・運転順序の計画（RouteEngine.OrderPlan.cs）と見込みの線（Plan・DiaPlan）は、司令員の指示のうち、出発順序・単線区間の走行順・番線を、
+//   ここの CentralOrder・CentralSectionOrder・WhatIfTrack から読む。ふだん（_whatIf が null）は司令員の指示そのもの
+// ・試算のときだけ、仮の指示（WhatIf）を本物の指示の上に重ねて、運転順序の計画と見込みの線を作り直す。本物の指示は書き換えない
+// ・どれも _lock の中で呼ぶ。試算が終われば、運転順序の計画も元に戻す（進路の判断には効かない）
+public sealed partial class RouteEngine
+{
+    /// <summary>
+    /// 仮の指示。本物の指示（CentralControl）の上に重ねる。入っていないものは本物の指示を使う。
+    /// 出発順序・走行順は、入れた並びがそのまま「司令員が手で決めた順」になる。番線は、まだ番線が決まっていない駅でも効く
+    /// </summary>
+    public sealed class WhatIf
+    {
+        public Dictionary<(string Station, Dir Dir), IReadOnlyList<string>> Orders { get; } = new();
+        public Dictionary<(string A, string B), IReadOnlyList<string>> SectionOrders { get; } = new();
+        public Dictionary<(string Train, string Station), int> Tracks { get; } = new();
+
+        public static (string, string) SectionKey(string a, string b) => string.CompareOrdinal(a, b) <= 0 ? (a, b) : (b, a);
+
+        public WhatIf Copy()
+        {
+            var c = new WhatIf();
+            foreach (var kv in Orders) c.Orders[kv.Key] = kv.Value;
+            foreach (var kv in SectionOrders) c.SectionOrders[kv.Key] = kv.Value;
+            foreach (var kv in Tracks) c.Tracks[kv.Key] = kv.Value;
+            return c;
+        }
+    }
+
+    /// <summary>試算中の仮の指示（試算のあいだだけ。ふだんは null）。</summary>
+    private WhatIf? _whatIf;
+
+    /// <summary>駅の出発順序を手で決めた並び（試算中は仮の指示を重ねる）。</summary>
+    private IReadOnlyList<string>? CentralOrder(string stationId, Dir dir) =>
+        _whatIf != null && _whatIf.Orders.TryGetValue((stationId, dir), out var o) ? o : _central.Order(stationId, dir);
+
+    /// <summary>単線区間の走行順を手で決めた並び（試算中は仮の指示を重ねる）。</summary>
+    private IReadOnlyList<string>? CentralSectionOrder(string a, string b) =>
+        _whatIf != null && _whatIf.SectionOrders.TryGetValue(WhatIf.SectionKey(a, b), out var o) ? o : _central.SectionOrder(a, b);
+
+    /// <summary>試算で仮に変えた番線（ふだんは null）。</summary>
+    private int? WhatIfTrack(TrainRun r, string stationId) =>
+        _whatIf != null && _whatIf.Tracks.TryGetValue((r.Train, stationId), out var t) ? t : null;
+
+    /// <summary>
+    /// 見込みの線（ダイヤグラムの点線）の、列車ごとの着・発。1回目はスジずらし（発車時刻）だけを入れ、2回目から、
+    /// 走行順・出発順序の先の列車を待つ時間と、先の列車に詰まる分（駅間で追いつかない・同じ番線は先の列車が出てから）を足す。
+    /// 先の列車が詰まれば後ろの列車も詰まるので、変わらなくなるまで（4回まで）。
+    /// why・bends は、線を遅らせた理由と遅らせた分（最後の回のもの。渡さなければ集めない）。_lock の中で呼ぶ
+    /// </summary>
+    private Dictionary<TrainRun, PlanResult> ForecastPlans(DateTime now, List<TrainRun> runs,
+        Dictionary<(TrainRun, int, bool), string>? why = null, Dictionary<TrainRun, List<(int Z, bool Dep, double Sec)>>? bends = null)
+    {
+        why ??= new();
+        // 走行順は、この計算の間は変わらないので、区間ごとに1回だけ出す
+        var sectionOrders = new Dictionary<(string, string), IReadOnlyList<string>?>();
+        var basePlans = runs.ToDictionary(r => r, r => Plan(r, now, z => SlideDepart(r, z)));
+        var plans = basePlans;
+        for (var pass = 0; pass < 4; pass++)
+        {
+            var prev = plans;
+            basePlans = prev;
+            why.Clear();
+            bends?.Clear();
+            plans = runs.ToDictionary(r => r, r => Plan(r, now, z => MinDepart(r, z),
+                DiaMode ? z => MinArrive(prev, r, z, w => why[(r, z, false)] = w) : null,
+                bends == null ? null : (z, dep, sec) => (bends.TryGetValue(r, out var l) ? l : bends[r] = new()).Add((z, dep, sec))));
+            if (runs.All(r => SameTimes(prev[r], plans[r]))) break;
+        }
+        return plans;
+
+        IReadOnlyList<string>? SectionOrderOf(string a, string b) =>
+            sectionOrders.TryGetValue((a, b), out var o) ? o : sectionOrders[(a, b)] = EffectiveSectionOrder(a, b);
+        DateTime? MinDepart(TrainRun r, int z)
+        {
+            DateTime? m = SlideDepart(r, z);
+            if (m != null) why[(r, z, true)] = "◆をずらした発車時刻";
+            void Max(DateTime? t, string w) { if (t != null && (m == null || t > m)) { m = t; why[(r, z, true)] = w; } }
+            if (_data.Line.StationAtZone(z) is not { } sid || r.Stations.FirstOrDefault(s => s.St.Id == sid && !s.Done) is not { } st) return m;
+
+            // 単線区間の走行順: 先の列車が区間を通り終えるまで（同じ向きなら先の列車がこの駅を出たあと、逆向きなら先の列車がこの駅に着いたあと）。
+            // 手で決めていなければ、運転と同じ自動の走行順（EffectiveSectionOrder）で。単線区間に同じ時刻に2本いる線にしない
+            if (NextControlStation(r, st) is { } nx && _data.IsSingleTrack(sid, nx) && SectionOrderOf(sid, nx) is { } so && so.Contains(r.Train))
+                foreach (var name in so.TakeWhile(t => t != r.Train))
+                    if (RunByTrain(name) is { } p && basePlans.TryGetValue(p, out var pp) && !SectionCleared(p, sid, nx) && !SameTrackBehind(r, st, p)
+                        && !(p.Dir == r.Dir && IsAheadOf(r, p) && !MayOvertake(p, r, st)))
+                        Max(p.Dir == r.Dir ? pp.DepAt.TryGetValue(z, out var d1) ? d1 : null : pp.ArrAt.TryGetValue(z, out var a1) ? a1 : null,
+                            $"単線区間の走行順（{name} が先）");
+                    // 出現前の自動運転列車が先なら、その列車のダイヤ（出す時刻のずれの分ずらす）の着・発のあと
+                    else if (RunByTrain(name) == null && TrainInfo(name) is { } ni)
+                        Max(PendingTimeAt(name, z, depart: ni.Dir == r.Dir, now), $"単線区間の走行順（{name}（出現前）が先）");
+
+            // 駅の出発順序: 同じ向きの先の列車がこの駅を出たあと
+            if (EffectiveOrder(sid, r.Dir) is { } order && order.Contains(r.Train))
+                foreach (var name in order.TakeWhile(t => t != r.Train))
+                    if (RunByTrain(name) is { } p && p.Dir == r.Dir && (_central.Hold(name, sid) & HoldKind.Depart) == 0 && !SameTrackBehind(r, st, p)
+                        && !(IsAheadOf(r, p) && !MayOvertake(p, r, st))
+                        && basePlans.TryGetValue(p, out var pp) && pp.DepAt.TryGetValue(z, out var d2))
+                        Max(d2, $"出発順序（{name} が先）");
+            return m;
+        }
+    }
+
+    /// <summary>
+    /// 仮の指示を重ねて、運転順序の計画と見込みの線を作り直し、列車ごとの着・発を返す（runs は DiagramView と同じ、在線を共有している列車）。
+    /// 終われば、仮の指示と運転順序の計画を元に戻す。whatIf が null なら、本物の指示だけで作り直す。_lock の中で呼ぶ
+    /// </summary>
+    private Dictionary<TrainRun, PlanResult> ForecastWith(WhatIf? whatIf, DateTime now, List<TrainRun> runs) =>
+        WithWhatIf(whatIf, now, () => ForecastPlans(now, runs));
+
+    /// <summary>仮の指示を重ねて（運転順序の計画も作り直して）f を呼ぶ。終われば元に戻す。_lock の中で呼ぶ。</summary>
+    private T WithWhatIf<T>(WhatIf? whatIf, DateTime now, Func<T> f)
+    {
+        var (savedWhatIf, savedPlan) = (_whatIf, _orderPlan);
+        _whatIf = whatIf;
+        try
+        {
+            if (DiaMode) _orderPlan = BuildOrderPlan(now);
+            return f();
+        }
+        finally
+        {
+            _whatIf = savedWhatIf;
+            _orderPlan = savedPlan;
+        }
+    }
+
+    /// <summary>見込みの線に入れる列車（ダイヤグラムと同じ。在線を共有している列車）。_lock の中で呼ぶ。</summary>
+    private List<TrainRun> ForecastRuns() =>
+        _runs.Values.Where(r => r.HasPosition && r.Player.Mode == ShareMode.Shared).OrderBy(r => r.Train).ToList();
+}

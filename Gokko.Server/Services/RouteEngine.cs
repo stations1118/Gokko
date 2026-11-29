@@ -382,7 +382,7 @@ public sealed partial class RouteEngine
     /// </summary>
     private IReadOnlyList<string>? EffectiveOrder(string stationId, Dir dir)
     {
-        if (_central.Order(stationId, dir) is { } manual) return manual;
+        if (CentralOrder(stationId, dir) is { } manual) return manual;
         if (!DiaMode) return null;
         if (_orderPlan is { } op) return op.Depart.TryGetValue((stationId, dir), out var planned) && planned.Count > 0 ? planned : null;
         var list = _runs.Values.Where(r => r.Dir == dir && r.Dia != null && r.Stations.Any(s => s.St.Id == stationId && !s.Done))
@@ -396,7 +396,7 @@ public sealed partial class RouteEngine
     /// </summary>
     private IReadOnlyList<string>? EffectiveSectionOrder(string a, string b)
     {
-        if (_central.SectionOrder(a, b) is { } manual) return manual;
+        if (CentralSectionOrder(a, b) is { } manual) return manual;
         if (!DiaMode) return null;
         // 出現前の自動運転列車（三郷に出す下りなど）も、区間に入る時刻で入れる（抑止中・時刻を過ぎても出せていない列車は除く）。
         // 入れないと、出す前の列車を待たずに対向列車が単線区間を先に取り、ダイヤの行き違いが崩れる（赤山町〜西赤山など、出す駅の先の区間でも）
@@ -3943,14 +3943,14 @@ public sealed partial class RouteEngine
     private bool MayOvertake(TrainRun run, TrainRun other, StationRun st)
     {
         var id = st.St.Id;
-        if (_central.Order(id, run.Dir) is { } manual)
+        if (CentralOrder(id, run.Dir) is { } manual)
         {
             var list = manual.ToList();
             var (ri, oi) = (list.IndexOf(run.Train), list.IndexOf(other.Train));
             if (ri >= 0 && oi >= 0 && ri < oi) return true;
         }
         // 司令員が手で決めた単線区間の走行順（この駅から入る区間）で、run が先
-        if (NextControlStation(run, st) is { } next && _data.IsSingleTrack(id, next) && _central.SectionOrder(id, next) is { } sec)
+        if (NextControlStation(run, st) is { } next && _data.IsSingleTrack(id, next) && CentralSectionOrder(id, next) is { } sec)
         {
             var (ri, oi) = (sec.ToList().IndexOf(run.Train), sec.ToList().IndexOf(other.Train));
             if (ri >= 0 && oi >= 0 && ri < oi) return true;
@@ -4395,59 +4395,13 @@ public sealed partial class RouteEngine
         lock (_lock)
         {
             // 在線を共有している列車だけ（特発のみ共有の列車は _runs に入らないが、念のためここでも絞る）
-            var runs = _runs.Values.Where(r => r.HasPosition && r.Player.Mode == ShareMode.Shared).OrderBy(r => r.Train).ToList();
+            var runs = ForecastRuns();
 
-            // 走行順は、この画面を作る間は変わらないので、区間ごとに1回だけ出す
-            var sectionOrders = new Dictionary<(string, string), IReadOnlyList<string>?>();
-            // 1回目: スジずらし（発車時刻）だけを入れた見込み。2回目から、走行順・出発順序の先の列車を待つ時間と、
-            // 先の列車に詰まる分（駅間で追いつかない・同じ番線は先の列車が出てから）を足す。先の列車が詰まれば後ろの列車も詰まるので、変わらなくなるまで（4回まで）
-            var basePlans = runs.ToDictionary(r => r, r => Plan(r, now, z => SlideDepart(r, z)));
-            var plans = basePlans;
-            // 線を遅らせた理由（列車・ゾーン・発か → 待った相手）。最後の回のものを、記録に残す（NoteBends）
+            // 見込みの線（RouteEngine.WhatIf.cs）。線を遅らせた理由（列車・ゾーン・発か → 待った相手）は、記録に残す（NoteBends）
             var why = new Dictionary<(TrainRun, int, bool), string>();
             var bends = new Dictionary<TrainRun, List<(int Z, bool Dep, double Sec)>>();
-            for (var pass = 0; pass < 4; pass++)
-            {
-                var prev = plans;
-                basePlans = prev;
-                why.Clear();
-                bends.Clear();
-                plans = runs.ToDictionary(r => r, r => Plan(r, now, z => MinDepart(r, z),
-                    DiaMode ? z => MinArrive(prev, r, z, w => why[(r, z, false)] = w) : null,
-                    (z, dep, sec) => (bends.TryGetValue(r, out var l) ? l : bends[r] = new()).Add((z, dep, sec))));
-                if (runs.All(r => SameTimes(prev[r], plans[r]))) break;
-            }
+            var plans = ForecastPlans(now, runs, why, bends);
             NoteBends(now, bends, why);
-            IReadOnlyList<string>? SectionOrderOf(string a, string b) =>
-                sectionOrders.TryGetValue((a, b), out var o) ? o : sectionOrders[(a, b)] = EffectiveSectionOrder(a, b);
-            DateTime? MinDepart(TrainRun r, int z)
-            {
-                DateTime? m = SlideDepart(r, z);
-                if (m != null) why[(r, z, true)] = "◆をずらした発車時刻";
-                void Max(DateTime? t, string w) { if (t != null && (m == null || t > m)) { m = t; why[(r, z, true)] = w; } }
-                if (_data.Line.StationAtZone(z) is not { } sid || r.Stations.FirstOrDefault(s => s.St.Id == sid && !s.Done) is not { } st) return m;
-
-                // 単線区間の走行順: 先の列車が区間を通り終えるまで（同じ向きなら先の列車がこの駅を出たあと、逆向きなら先の列車がこの駅に着いたあと）。
-                // 手で決めていなければ、運転と同じ自動の走行順（EffectiveSectionOrder）で。単線区間に同じ時刻に2本いる線にしない
-                if (NextControlStation(r, st) is { } nx && _data.IsSingleTrack(sid, nx) && SectionOrderOf(sid, nx) is { } so && so.Contains(r.Train))
-                    foreach (var name in so.TakeWhile(t => t != r.Train))
-                        if (RunByTrain(name) is { } p && basePlans.TryGetValue(p, out var pp) && !SectionCleared(p, sid, nx) && !SameTrackBehind(r, st, p)
-                            && !(p.Dir == r.Dir && IsAheadOf(r, p) && !MayOvertake(p, r, st)))
-                            Max(p.Dir == r.Dir ? pp.DepAt.TryGetValue(z, out var d1) ? d1 : null : pp.ArrAt.TryGetValue(z, out var a1) ? a1 : null,
-                                $"単線区間の走行順（{name} が先）");
-                        // 出現前の自動運転列車が先なら、その列車のダイヤ（出す時刻のずれの分ずらす）の着・発のあと
-                        else if (RunByTrain(name) == null && TrainInfo(name) is { } ni)
-                            Max(PendingTimeAt(name, z, depart: ni.Dir == r.Dir, now), $"単線区間の走行順（{name}（出現前）が先）");
-
-                // 駅の出発順序: 同じ向きの先の列車がこの駅を出たあと
-                if (EffectiveOrder(sid, r.Dir) is { } order && order.Contains(r.Train))
-                    foreach (var name in order.TakeWhile(t => t != r.Train))
-                        if (RunByTrain(name) is { } p && p.Dir == r.Dir && (_central.Hold(name, sid) & HoldKind.Depart) == 0 && !SameTrackBehind(r, st, p)
-                            && !(IsAheadOf(r, p) && !MayOvertake(p, r, st))
-                            && basePlans.TryGetValue(p, out var pp) && pp.DepAt.TryGetValue(z, out var d2))
-                            Max(d2, $"出発順序（{name} が先）");
-                return m;
-            }
 
             return runs.Select(r =>
             {
