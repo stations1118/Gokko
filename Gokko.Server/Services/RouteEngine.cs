@@ -4460,6 +4460,8 @@ public sealed partial class RouteEngine
                     train = r.Train,
                     type = r.Type,
                     direction = r.Dir.Label(),
+                    // 遅れ（分。1分未満は 0）。ダイヤグラムの「進路の順番」の表示で、時刻表の線を後ろへずらす量に使う
+                    delay = r.Delay is { } dl && dl >= 60 ? (int)(dl / 60) : 0,
                     history = r.History.Select(h => new { t = h.Utc, y = h.Y, row = h.Row }).ToList(), // lock の中で写す（JSON にするのは lock の外。Tick が書き足すと「Collection was modified」になる）
                     forecast,
                     // 駅ごとの番線（通った駅も含む。ダイヤグラムの番線の段に線を引くため）
