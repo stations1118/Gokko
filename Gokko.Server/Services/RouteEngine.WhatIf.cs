@@ -99,6 +99,8 @@ public sealed partial class RouteEngine
                 foreach (var name in order.TakeWhile(t => t != r.Train))
                     if (RunByTrain(name) is { } p && p.Dir == r.Dir && (_central.Hold(name, sid) & HoldKind.Depart) == 0 && !SameTrackBehind(r, st, p)
                         && !(IsAheadOf(r, p) && !MayOvertake(p, r, st))
+                        // 自動の順では、まだ確定していない遠い列車は待たない（運転の OrderHold と同じ）
+                        && !(CentralOrder(sid, r.Dir) == null && p.Stations.FirstOrDefault(s => s.St.Id == sid && !s.Done) is { } pst && !OrderLocked(p, pst))
                         && basePlans.TryGetValue(p, out var pp) && pp.DepAt.TryGetValue(z, out var d2))
                         Max(d2, $"出発順序（{name} が先）");
             return m;
