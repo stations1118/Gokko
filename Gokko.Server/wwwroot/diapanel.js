@@ -611,8 +611,8 @@
     const planOn = () => cur().plan !== false;
     const dashOn = () => cur().dash === true; // 運行のつなぎ線を点線にするか
     // 読むだけの図（readOnly。diagramview.html）: ◆を出さず、操作できない。「時刻表だけ」にすると、実績・見込みを出さず、時刻表の計画の線だけを引く
-    // 「進路の順番」: 実績・見込みは出さず、時刻表の線を、サーバーが持つ進路を取る順番（単線区間の走行順・駅の出発順序。在線位置の画面の表と同じ）に
-    // 並べ直して引く。遅れている列車は、遅れを5分きざみに切り上げた分だけ後ろへずらし、その位置に固定する（見込みの時刻を追いかけて動かさない）
+    // 「進路の順番」（ダイヤ＋手直し）: 実績・見込みは出さない。走っている列車は、サーバーの調整したダイヤ（ダイヤの時刻＋◆のずらし・出発順序・走行順の
+    // 手直し。遅れは入れない）の時刻で引く。まだ走っていない列車は、時刻表の線を、進路を取る順番（単線区間の走行順・駅の出発順序）に並べ直して引く
     const orderAllowed = () => !!api && (diaMode || readOnly);
     const orderOn = () => orderAllowed() && cur().order === true;
     const simpleOn = () => readOnly && cur().simple === true && !orderOn();
@@ -682,7 +682,7 @@
         readOnly || orderAllowed() ? group("内容", toggle(`data-dg-content="live"`, !simpleOn() && !orderOn(), "実績と見込み", "走っている列車の実績（実線）と見込み（点線）、時刻表の計画の線を出す")
           + (readOnly ? toggle(`data-dg-content="simple"`, simpleOn(), "時刻表だけ", "実績を出さず、時刻表の計画の線だけを引く") : "")
           + (orderAllowed() ? toggle(`data-dg-content="order"`, orderOn(), "進路の順番",
-            "進路を取る順番（単線区間の走行順・駅の出発順序）だけを描く。時刻表の線を順番どおりに並べ直し、遅れている列車は遅れを5分きざみに切り上げた分だけ後ろへずらして固定する") : "")) : "",
+            "ダイヤ＋手直し: 走っている列車は、サーバーが運転で使う調整したダイヤ（ダイヤの時刻に、◆のずらし・出発順序・走行順の手直しを足した時刻。遅れは入れない）で線を引く。まだ走っていない列車は時刻表の線を順番どおりに並べる") : "")) : "",
         (diaMode || readOnly) && api && !simpleOn() && !orderOn() ? group("計画", toggle(`data-dg-plan="1"`, planOn(), "計画の線", "時刻表にあって、いま走っていない列車の計画の線を薄く出す")
           + (planOn() ? toggle(`data-dg-dash="1"`, dashOn(), "つなぎ線を点線", "折り返しの運行どうしをつなぐ線を点線にする（重なった線を見分けやすく）") : ""))
           : simpleOn() || orderOn() ? group("計画", toggle(`data-dg-dash="1"`, dashOn(), "つなぎ線を点線", "折り返しの運行どうしをつなぐ線を点線にする（重なった線を見分けやすく）")) : ""
@@ -942,7 +942,8 @@
     // 進路の順番の表示: 列車ごとの、後ろへずらす量（分）。遅れを5分きざみに切り上げ、いちばん大きかった値を覚えて固定する
     // （遅れが少し増えたり縮んだりしても、線は動かさない。5分の区切りを越えたときだけ、次の5分の位置へ移す）
     const heldShift = new Map();
-    // 進路の順番の表示: 時刻表の線（計画）を、進路を取る順番どおりに並べ直して引く。
+    // 進路の順番（ダイヤ＋手直し）の表示: 走っている列車は、サーバーの調整したダイヤ（運転順序の計画）の時刻で引く。
+    // まだ走っていない列車は、時刻表の線（計画）を、進路を取る順番どおりに並べ直して引く。
     // ・走っている列車は、遅れ（heldShift）の分だけ線全体を後ろへずらす
     // ・単線区間の走行順（d.sections）: 先の列車が区間を通り終えるまで（同じ向きなら先の列車がその駅を出たあと、逆向きなら着いたあと）入らない
     // ・駅の出発順序（d.orders の departRank）: 同じ向きの先の列車が出たあとに出る
@@ -964,7 +965,27 @@
         }
         if (stops.length >= 2) P.set(t.train, { t, stops });
       }
+      // 走っている列車: サーバーの調整したダイヤ（r.adjusted。運転順序の計画）の着・発で引く。サーバーが運転で使う順そのものなので、
+      // 下の並べ直し・遅れのずらしはしない。調整したダイヤのない駅（通った駅）は時刻表のまま、その先の駅は最後の駅のずれを足す
+      const adjustedX = new Set();
       for (const [name, r] of runBy) {
+        const x = P.get(name);
+        if (!x || !r.adjusted || !r.adjusted.length) continue;
+        const byY = new Map(r.adjusted.map((a) => [a.y, a]));
+        let shift = null;
+        for (const s of x.stops) {
+          const a = byY.get(s.y);
+          if (a) {
+            s.arr = norm(a.arr);
+            s.dep = Math.max(s.arr, norm(a.dep));
+            shift = s.dep - s.planDep;
+          } else if (shift != null) { s.arr = s.planArr + shift; s.dep = s.planDep + shift; }
+        }
+        adjustedX.add(x);
+        heldShift.delete(name);
+      }
+      for (const [name, r] of runBy) {
+        if (adjustedX.has(P.get(name))) continue;
         const step = r.delay >= 1 ? Math.ceil(r.delay / 5) * 5 : 0;
         if (step > (heldShift.get(name) || 0)) heldShift.set(name, step);
       }
@@ -1024,7 +1045,7 @@
       }
       for (let pass = 0; pass < 12; pass++) {
         let changed = false;
-        for (const r of rules) if (push(r.x, r.k, r.need())) changed = true;
+        for (const r of rules) if (!adjustedX.has(r.x) && push(r.x, r.k, r.need())) changed = true;
         if (!changed) break;
       }
 

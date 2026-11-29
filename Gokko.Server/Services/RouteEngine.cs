@@ -4592,8 +4592,12 @@ public sealed partial class RouteEngine
                     train = r.Train,
                     type = r.Type,
                     direction = r.Dir.Label(),
-                    // 遅れ（分。1分未満は 0）。ダイヤグラムの「進路の順番」の表示で、時刻表の線を後ろへずらす量に使う
+                    // 遅れ（分。1分未満は 0）
                     delay = r.Delay is { } dl && dl >= 60 ? (int)(dl / 60) : 0,
+                    // 調整したダイヤ（運転順序の計画。ダイヤの時刻＋司令員の手直し（◆のずらし・出発順序・走行順）。いまの遅れは入れない）の、
+                    // これから通る駅の着・発（運転日の秒）。ダイヤグラムの「進路の順番」の表示は、この時刻で線を引く（サーバーが運転で使う順そのもの）
+                    adjusted = _orderPlan == null ? null : r.Stations.Where(s => !s.Done && _orderPlan.Times.ContainsKey((r.Train, s.St.Id)))
+                        .Select(s => { var ot = _orderPlan.Times[(r.Train, s.St.Id)]; return new { y = s.Zone, arr = Math.Round(ot.Arr), dep = Math.Round(ot.Dep) }; }).ToList(),
                     history = r.History.Select(h => new { t = h.Utc, y = h.Y, row = h.Row }).ToList(), // lock の中で写す（JSON にするのは lock の外。Tick が書き足すと「Collection was modified」になる）
                     forecast,
                     // 駅ごとの番線（通った駅も含む。ダイヤグラムの番線の段に線を引くため）
