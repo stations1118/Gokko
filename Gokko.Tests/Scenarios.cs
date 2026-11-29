@@ -291,7 +291,63 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 if (await d.StatusAtAsync("1310A", "TH70") is { } st) throw new InvalidOperationException($"1310A がまだ浜園を通っていません（{st}）");
                 d.Log($"1310A は浜園を通った。1274 の浜園: {await d.StatusAtAsync("1274", "TH70") ?? "なし"}");
             })
+        ]),
+
+        // 11/29 本番の報告: ユーザーが列番を入れた（次の列番がユーザーの列車になった）自動運転の列車が「ここで消します」のまま消えず、
+        // 新野崎1番線に止まり続けて後ろが詰まった。消す印を毎周期付け直していて、消す条件（印から60秒）に届かなかった。
+        // 1260: 新野崎1番線 12:31:25 着 → 入換で引き上げて 1261（12:52）。1261 をユーザーが入れたまま来ない
+        new("新野崎1番でユーザーの列番に引き継ぐ", "12:20", 20, "1261 の列番を確定したまま来ない。新野崎1番線に着いた自動運転の 1260 は、引き上げずに消える（番線をふさぎ続けない）",
+        [
+            new(0.5, "1261 の列番を確定する（運転画面にはまだ入らない）", async d =>
+            {
+                await d.JoinPlayerAsync("1261", [], inGame: false);
+                d.Log($"1261 を確定した（運転画面の外）。自動運転の 1260: {await d.AiStatusAsync("1260") ?? "いない"}");
+            }),
+            new(14, "自動運転の 1260 が新野崎1番線で消えている", async d =>
+            {
+                var ai = await d.AiTrainsAsync();
+                if (ai.Contains("1260")) throw new InvalidOperationException($"自動運転の 1260 が消えていません: {await d.AiStatusAsync("1260")}");
+                if (ai.Contains("1261")) throw new InvalidOperationException($"ユーザーの列車 1261 を自動運転で出しています: {await d.AiStatusAsync("1261")}");
+                d.Log("1260 は新野崎1番線で消えた");
+            })
+        ]),
+
+        // 11/29 本番の報告: ユーザーが運転画面を出たあとの継続乗務の在線が、引き継がれないまま残り、番線をふさいで詰まりのきっかけになった。
+        // 運転画面の外で同じ列番を入れたまま接続している（在線を残して出た本人）と、番線の在線の引き継ぎが「プレイヤーが運転しています」で
+        // いつまでも失敗していた。2283C は館浜2番線 22:33:25 着 → 折り返し 2382B（23:00 発）。館浜2番線は次に 24:00 まで使わない。
+        // 引き継ぎは在線を残してから実際の時刻で3分（8倍速ならロープレ時刻で24分）
+        new("館浜で継続乗務の在線を引き継ぐ", "22:20", 52, "2382B を確定しておき、館浜2番線で運転画面に入って出る（接続したまま）。自動運転の 2283C は着いたら消え、残した 2382B の在線は3分で自動運転の列車が引き継ぐ",
+        [
+            new(0.5, "2382B の列番を確定する（運転画面にはまだ入らない）", async d =>
+            {
+                await d.JoinPlayerAsync("2382B", [], inGame: false);
+                d.Log($"2382B を確定した（運転画面の外）。自動運転の 2283C: {await d.AiStatusAsync("2283C") ?? "いない"}");
+            }),
+            new(15, "自動運転の 2283C が館浜2番線で消えている。2382B が館浜2番線で運転画面に入る", async d =>
+            {
+                if ((await d.AiTrainsAsync()).Contains("2283C")) throw new InvalidOperationException($"自動運転の 2283C が消えていません: {await d.AiStatusAsync("2283C")}");
+                d.EnterPlayer(["TH76_5LBT"]);
+                d.Log("2283C は消えた。2382B（ユーザーの代わり）が館浜2番線で運転画面に入った");
+            }),
+            new(17, "2382B が在線に出ている。運転画面を出る（接続したまま、列番も入れたまま）", async d =>
+            {
+                if (await d.AppearReasonAsync("2382B") is { } reason) throw new InvalidOperationException($"2382B が出現待ちです: {reason}");
+                d.LeavePlayer();
+                d.Log("2382B は運転画面を出た");
+            }),
+            new(19, "2382B の継続乗務の在線が残っている", async d =>
+            {
+                if (!(await d.GhostsAsync()).Contains("2382B")) throw new InvalidOperationException("2382B の継続乗務の在線が残っていません");
+                d.Log("2382B の在線が館浜2番線に残っている");
+            }),
+            new(48, "残した 2382B の在線を、自動運転の列車が引き継いだ", async d =>
+            {
+                if ((await d.GhostsAsync()).Contains("2382B")) throw new InvalidOperationException("2382B の継続乗務の在線が残ったままです（引き継いでいない）");
+                d.Log($"2382B の在線は残っていない。自動運転の 2382B: {await d.AiStatusAsync("2382B") ?? "いない"}");
+                if (!(await d.AiTrainsAsync()).Contains("2382B")) throw new InvalidOperationException("自動運転の 2382B が走っていません（在線を引き継がずに消した）");
+            })
         ])
+
     ];
 
     /// <summary>これから着く駅（まだ進路を取っていない・番線を2つ以上選べる）の番線を、ほかの番線に変える。</summary>
@@ -417,6 +473,13 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
     {
         var ai = await http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/ai-trains");
         return ai.GetProperty("trains").EnumerateArray().Select(t => t.GetProperty("train").GetString() ?? "").ToHashSet();
+    }
+
+    /// <summary>残している継続乗務の在線の列番（ダイヤグラムの continues）。</summary>
+    public async Task<HashSet<string>> GhostsAsync()
+    {
+        var dia = await http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/diagram");
+        return dia.GetProperty("continues").EnumerateArray().Select(c => c.GetProperty("train").GetString() ?? "").ToHashSet();
     }
 
     public async ValueTask DisposeAsync()

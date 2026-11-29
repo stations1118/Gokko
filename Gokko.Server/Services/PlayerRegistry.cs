@@ -397,6 +397,15 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
             return _ghosts.Remove(id, out var g) ? g : null;
     }
 
+    /// <summary>入換で動かすために残した在線の持ち主（同じ接続、つなぎ直していれば同じ乗務員）が参加しているか。</summary>
+    public bool ShuntOwnerJoined(Ghost g)
+    {
+        foreach (var p in _players.Values)
+            lock (p)
+                if (p.ConnectionId == g.Owner || p.CrewId.Length > 0 && p.CrewId == g.Info.CrewId) return true;
+        return false;
+    }
+
     /// <summary><see cref="TakeGhost"/> で外した在線を戻す。</summary>
     public void RestoreGhost(Ghost g)
     {
@@ -405,9 +414,11 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
 
     private void ExpireGhosts()
     {
-        if (central.DiaMode) return; // ダイヤ運転中は時間で消さない（管理画面・ダイヤグラムの設定画面から消す）
+        if (central.DiaMode) return; // ダイヤ運転中は時間で消さない（自動運転の列車が引き継ぐ。引き継げなければ AiTrains が消す）
         var now = DateTime.UtcNow;
-        foreach (var g in _ghosts.Values.Where(g => g.UntilUtc <= now && g.Info.ShuntMove != ShuntMoveState.Parked).ToList())
+        // ダイヤ運転中に残した在線（期限なし）も、ダイヤ運転をやめたら、残してから5分で消す（期限なしのまま、いつまでも残っていた）
+        foreach (var g in _ghosts.Values.Where(g => (g.UntilUtc == DateTime.MaxValue ? g.SinceUtc + GhostLife : g.UntilUtc) <= now
+                     && g.Info.ShuntMove != ShuntMoveState.Parked).ToList())
         {
             _ghosts.Remove(g.Id);
             Changed?.Invoke($"継続乗務: {g.Info.TrainNumber} は5分たったので在線を消しました");
