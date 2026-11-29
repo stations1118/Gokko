@@ -270,14 +270,14 @@ public sealed partial class RouteEngine
         r.Stations.FirstOrDefault(s => !s.Done && (s.St.Id == a || s.St.Id == b) && NextControlStation(r, s) is { } nx && (nx == a || nx == b) && nx != s.St.Id);
 
     /// <summary>
-    /// 運転整理の案を計算し直す（AutoDispatchService が決めた間隔で呼ぶ）。ロックは細切れに取る（1回 LockBudgetMs まで）。
+    /// 運転整理の案を計算し直す（AutoDispatchService が決めた間隔で呼ぶ）。ロックは細切れに取る（1回のロックで試算1つ。進路の処理を長く止めない）。
     /// 結果は SuggestionView で読む。何も動かさない
     /// </summary>
     public async Task SearchSuggestionAsync(AutoDispatchOptions o, CancellationToken ct)
     {
         var total = Stopwatch.StartNew();
-        var evals = 0;
-        double evalMs = 0, maxLockMs = 0;
+        _searchStats = new SearchStats();
+        _searchOptions = o;
         var applied = new WhatIf();
         var steps = new List<(DispatchChange C, double Gain)>();
         var firstRound = new List<(DispatchChange C, double Gain)>();
@@ -297,54 +297,61 @@ public sealed partial class RouteEngine
                 var runs = ForecastRuns();
                 var lockStart = Stopwatch.StartNew();
                 cands = WithWhatIf(applied, now, () => SuggestCandidates(now, ForecastPlans(now, runs), o));
-                maxLockMs = Math.Max(maxLockMs, lockStart.Elapsed.TotalMilliseconds);
+                _searchStats.MaxLockMs = Math.Max(_searchStats.MaxLockMs, lockStart.Elapsed.TotalMilliseconds);
             }
             var done = steps.Select(s => s.C.Key).ToHashSet();
             cands = cands.Where(c => !done.Contains(c.Key)).Take(o.MaxCandidates).ToList();
             if (round == 0) candidateCount = cands.Count;
             if (cands.Count == 0) break;
 
-            DispatchChange? best = null;
-            var bestGain = double.MinValue;
-            var idx = 0;
-            while (idx < cands.Count)
+            // 1回のロックで試算は1つだけ（ロックを長く持たない。試算1回は平均30ms、多いと80ms）。
+            // 整理なしの点数は、候補の前と後で取り、候補を試した時刻で間を取る（列車が動いて点数が少しずつ変わる分をならす）
+            if (Evaluate(applied) is not { } base0) return;
+            await Task.Delay(30, ct);
+            var tried = new List<(DispatchChange C, double Score, long At)>();
+            foreach (var c in cands)
             {
                 ct.ThrowIfCancellationRequested();
-                lock (_lock)
-                {
-                    var lockStart = Stopwatch.StartNew();
-                    var now = DateTime.UtcNow;
-                    var runs = ForecastRuns();
-                    var baseScore = DelayScore(ForecastWith(applied, now, runs), now, o).Score;
-                    do
-                    {
-                        var w = applied.Copy();
-                        cands[idx].ApplyTo(w);
-                        var t0 = Stopwatch.GetTimestamp();
-                        var score = DelayScore(ForecastWith(w, now, runs), now, o).Score;
-                        evalMs += Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
-                        evals++;
-                        var gain = baseScore - score;
-                        if (round == 0) firstRound.Add((cands[idx], gain));
-                        if (gain > bestGain) (best, bestGain) = (cands[idx], gain);
-                        idx++;
-                    } while (idx < cands.Count && lockStart.Elapsed.TotalMilliseconds < o.LockBudgetMs);
-                    maxLockMs = Math.Max(maxLockMs, lockStart.Elapsed.TotalMilliseconds);
-                }
+                var w = applied.Copy();
+                c.ApplyTo(w);
+                if (Evaluate(w) is not { } e) return;
+                tried.Add((c, e.Score, e.At));
                 await Task.Delay(30, ct);
+            }
+            if (Evaluate(applied) is not { } base1) return;
+            await Task.Delay(30, ct);
+            DispatchChange? best = null;
+            var bestGain = double.MinValue;
+            foreach (var (c, score, at) in tried)
+            {
+                var gain = Between(base0, base1, at) - score;
+                if (round == 0) firstRound.Add((c, gain));
+                if (gain > bestGain) (best, bestGain) = (c, gain);
             }
             if (best == null || bestGain < o.MinStepGainSeconds) break;
             best.ApplyTo(applied);
             steps.Add((best, bestGain));
         }
 
-        // まとめ: 整理なしと、選んだ整理を全部入れたときを、同じロックの中で比べる
+        // まとめ: 整理なしと、選んだ整理を全部入れたとき。ロックは1回に試算1つで、整理なしは前と後で取って間を取る
+        if (Evaluate(null) is not { } before0) return;
+        await Task.Delay(30, ct);
+        var afterEval = before0;
+        if (steps.Count > 0)
+        {
+            if (Evaluate(applied) is not { } ae) return;
+            afterEval = ae;
+            await Task.Delay(30, ct);
+        }
+        if (Evaluate(null) is not { } before1) return;
         lock (_lock)
         {
             var now = DateTime.UtcNow;
-            var runs = ForecastRuns();
-            var (before, perBefore) = DelayScore(ForecastWith(null, now, runs), now, o);
-            var (after, perAfter) = steps.Count > 0 ? DelayScore(ForecastWith(applied, now, runs), now, o) : (before, perBefore);
+            var at = afterEval.At;
+            var before = Between(before0, before1, at);
+            var perBefore = before0.Per.Keys.Union(before1.Per.Keys).ToDictionary(t => t,
+                t => Lerp(before0.Per.GetValueOrDefault(t), before1.Per.GetValueOrDefault(t), before0.At, before1.At, at));
+            var (after, perAfter) = steps.Count > 0 ? (afterEval.Score, afterEval.Per) : (before, perBefore);
             var gain = before - after;
             var worse = perAfter.Where(kv => kv.Value - perBefore.GetValueOrDefault(kv.Key) >= 30).Select(kv => kv.Key).ToHashSet();
             var maxAdded = perAfter.Select(kv => kv.Value - perBefore.GetValueOrDefault(kv.Key)).DefaultIfEmpty(0).Max();
@@ -382,9 +389,9 @@ public sealed partial class RouteEngine
                 stats = new
                 {
                     candidates = candidateCount,
-                    evaluations = evals,
-                    evalMsAvg = evals > 0 ? Math.Round(evalMs / evals, 1) : 0,
-                    maxLockMs = Math.Round(maxLockMs, 1),
+                    evaluations = _searchStats.Evals,
+                    evalMsAvg = _searchStats.Evals > 0 ? Math.Round(_searchStats.EvalMs / _searchStats.Evals, 1) : 0,
+                    maxLockMs = Math.Round(_searchStats.MaxLockMs, 1),
                     totalMs = Math.Round(total.Elapsed.TotalMilliseconds)
                 },
                 weights = new { measure = o.Measure, userTrainWeight = o.UserTrainWeight, countTurnback = o.CountTurnback, turnbackMinSeconds = o.TurnbackMinSeconds, minGainSeconds = o.MinGainSeconds, maxAddedDelaySeconds = o.MaxAddedDelaySeconds }
@@ -392,10 +399,45 @@ public sealed partial class RouteEngine
             var note = ok
                 ? $"運転整理の案: 縮む遅れ 約{Math.Round(gain / 60, 1)}分（重みつき）: {string.Join("／", steps.Select(s => s.C.Label))}"
                 : $"運転整理の案: {status}";
-            Publish(result, note + $"（候補 {candidateCount}・試算 {evals}回・1回 平均{(evals > 0 ? Math.Round(evalMs / evals, 1) : 0)}ms・ロック最大 {Math.Round(maxLockMs, 1)}ms・計 {Math.Round(total.Elapsed.TotalMilliseconds)}ms）", now,
+            Publish(result, note + $"（候補 {candidateCount}・試算 {_searchStats.Evals}回・1回 平均{(_searchStats.Evals > 0 ? Math.Round(_searchStats.EvalMs / _searchStats.Evals, 1) : 0)}ms・ロック最大 {Math.Round(_searchStats.MaxLockMs, 1)}ms・計 {Math.Round(total.Elapsed.TotalMilliseconds)}ms）", now,
                 logKey: note);
         }
     }
+
+    /// <summary>試算の結果: 点数・列車ごとの遅れ・試した時刻（Stopwatch のタイムスタンプ）。</summary>
+    private sealed record Evaluation(double Score, Dictionary<string, double> Per, long At);
+
+    /// <summary>仮の指示 w を重ねた見込みの点数を、1回のロックで出す。ダイヤ運転でなくなっていれば、案を消して null。</summary>
+    private Evaluation? Evaluate(WhatIf? w)
+    {
+        lock (_lock)
+        {
+            if (!DiaMode)
+            {
+                Publish(new { status = "ダイヤ運転でないので計算していません", computedAt = DateTime.UtcNow }, "", DateTime.UtcNow);
+                return null;
+            }
+            var t0 = Stopwatch.GetTimestamp();
+            var now = DateTime.UtcNow;
+            var (score, per) = DelayScore(ForecastWith(w, now, ForecastRuns()), now, _searchOptions!);
+            var ms = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+            _searchStats.Evals++;
+            _searchStats.EvalMs += ms;
+            _searchStats.MaxLockMs = Math.Max(_searchStats.MaxLockMs, ms);
+            return new Evaluation(score, per, t0);
+        }
+    }
+
+    /// <summary>2回の試算のあいだの時刻 at での点数（前と後の点数を、時刻で按分）。</summary>
+    private static double Between(Evaluation a, Evaluation b, long at) => Lerp(a.Score, b.Score, a.At, b.At, at);
+
+    private static double Lerp(double va, double vb, long ta, long tb, long at) =>
+        tb <= ta ? (va + vb) / 2 : va + (vb - va) * Math.Clamp((double)(at - ta) / (tb - ta), 0, 1);
+
+    /// <summary>案の計算の数え（試算の回数・時間・ロックを持った最長）。計算は1つずつしか走らない（AutoDispatchService）。</summary>
+    private sealed class SearchStats { public int Evals; public double EvalMs, MaxLockMs; }
+    private SearchStats _searchStats = new();
+    private AutoDispatchOptions? _searchOptions;
 
     /// <summary>案を置き換え、中身が変わったときだけ進路の記録に残す。_lock の中で呼ぶ。</summary>
     private void Publish(object result, string line, DateTime now, string? logKey = null)

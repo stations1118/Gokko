@@ -50,7 +50,8 @@ public sealed class AutoDispatchOptions
     /// <summary>1回に試す候補の数の上限。</summary>
     public int MaxCandidates { get; set; } = 60;
 
-    /// <summary>1回のロックで試算に使ってよい時間（ミリ秒）。何秒もロックを持つと進路が止まる。</summary>
+    /// <summary>使っていない（前は1回のロックで試算を重ねる時間の上限。いまは1回のロックで試算1つ）。appsettings に書いてあっても読めるように残す。</summary>
+    [Obsolete("1回のロックで試算1つにしたので使わない")]
     public double LockBudgetMs { get; set; } = 40;
 }
 
