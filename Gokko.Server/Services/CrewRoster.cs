@@ -60,6 +60,9 @@ public sealed class CrewRoster
     private List<CrewApplication> _applications = new(); // Discord で申請した新しい人
     private List<ExtraAssign> _extras = new(); // 臨変（すでにほかの人が持っている行路を、あとから重ねて持った人）
     private readonly Dictionary<string, (DateTime Utc, string Train)> _seen = new(StringComparer.OrdinalIgnoreCase);
+    // FollowTrain（運転している列車の行路へ切り替える）で使う。保存しない
+    private readonly Dictionary<string, string> _followSeen = new(); // 社員番号 → 前に見た、運転している列車の列番（列番が変わったときだけ切り替える）
+    private readonly HashSet<string> _followHold = new(); // 行路を選び直した・外した人（次に見た列番は、切り替えずに覚えるだけ）
     private readonly Dictionary<string, DateTime> _lastAction = new(); // 社員番号 → 最後に操作した時刻（UTC。保存しない。再起動したら起動した時刻から数える）
     private readonly DateTime _startUtc = DateTime.UtcNow;
 
@@ -1352,6 +1355,7 @@ public sealed class CrewRoster
         lock (_lock)
         {
             string? resolvedUser = null;
+            if (_assign.TryGetValue(duty, out var before)) _followHold.Add(before); // 外された人も、いまの列車の行路に戻さない
             if (string.IsNullOrWhiteSpace(user))
             {
                 _assign.Remove(duty);
@@ -1360,6 +1364,7 @@ public sealed class CrewRoster
             {
                 if (Find(user) is not { } u) return $"{user} という社員番号の人はいません";
                 resolvedUser = u.Id;
+                _followHold.Add(u.Id);
                 _assign[duty] = u.Id;
                 _lastDuty[u.Id] = duty;
                 _extras.RemoveAll(x => x.Duty == duty && x.User == u.Id); // 担当になったら臨変ではなくなる
@@ -1453,10 +1458,13 @@ public sealed class CrewRoster
         lock (_lock)
         {
             if (_extras.RemoveAll(x => x.Duty == duty && x.User == NormalizeId(user)) > 0)
+            {
+                _followHold.Add(NormalizeId(user));
                 ExecuteUpdate((connection, transaction) =>
                     Execute(connection, transaction,
                         "DELETE FROM extras WHERE duty = $duty AND user_id = $user",
                         ("$duty", duty), ("$user", NormalizeId(user))));
+            }
         }
     }
 
@@ -1493,6 +1501,7 @@ public sealed class CrewRoster
         var owned = _assign.Where(x => x.Value == u.Id).Select(x => x.Key).ToList(); // 臨変の行路は、本来の担当者のものなので外さない
         foreach (var d in owned) { _assign.Remove(d); _auto.Remove(d); }
         _extras.RemoveAll(x => x.User == u.Id);
+        _followHold.Add(u.Id); // 退勤したあと、運転したままの列車の行路を取り直さない
         _attend.Remove(u.Id);
         _crewActive.Remove(u.Id);
         ExecuteUpdate((connection, transaction) =>
@@ -1710,6 +1719,11 @@ public sealed class CrewRoster
         lock (_lock)
         {
             if (Find(id) is not { } u) return null;
+            // 切り替えるのは、運転している列車の列番が変わったときだけ。同じ列番のまま毎回見ていると、
+            // 退勤・出勤簿で選び直し・勤怠管理で付け替えた行路が、運転したままの前の列車の行路に戻ってしまう
+            if (_followHold.Remove(u.Id)) { _followSeen[u.Id] = key; return null; }
+            if (_followSeen.TryGetValue(u.Id, out var seen) && seen == key) return null;
+            _followSeen[u.Id] = key;
             var mine = DutiesOfLocked(u.Id).Select(roster.DutyById).OfType<Duty>().ToList();
             if (mine.Any(d => d.Items.Any(x => x.Kind != "休憩" && x.Train == key))) return null;
             var owned = _assign.Where(x => x.Value == u.Id).Select(x => x.Key).ToList(); // 臨変の行路の自動の印は、本来の担当者のもの
@@ -1789,6 +1803,7 @@ public sealed class CrewRoster
             var pool = tier.Where(d => d.Id != last).ToList();
             if (pool.Count == 0) pool = tier;
             var pick = pool[RandomNumberGenerator.GetInt32(pool.Count)].Id;
+            _followHold.Add(u.Id);
             _assign[pick] = u.Id;
             _auto.Add(pick);
             _lastDuty[u.Id] = pick;
@@ -1875,6 +1890,7 @@ public sealed class CrewRoster
 
             _attend.TryAdd(u.Id, DateTime.UtcNow);
             _crewActive[u.Id] = DateTime.UtcNow;
+            _followHold.Add(u.Id); // 選んだ行路を、運転したままの前の列車の行路に戻さない
             _assign[duty.Id] = u.Id;
             _auto.Remove(duty.Id);
             _lastDuty[u.Id] = duty.Id;
