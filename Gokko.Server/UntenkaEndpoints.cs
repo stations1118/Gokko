@@ -56,6 +56,7 @@ public static class UntenkaEndpoints
                 name = st.Name,
                 zone = st.Zone,
                 control = st.Control,
+                outside = rail.Line.ZoneOfStation(st.Id) < 0, // 路線の外の駅（大路・新大路など。時刻表に載っているだけで、進路は扱わない）
                 tracks = byStation[st.Id].Select(u => u.Track)
                     .Concat(rail.Stations.TryGetValue(st.Id, out var def) ? def.TrackCircuit.Keys : Enumerable.Empty<int>()).Distinct().Order().ToList(),
                 def = byStation[st.Id].GroupBy(u => u.Key).ToDictionary(x => x.Key, x => x.GroupBy(u => u.Track).OrderByDescending(y => y.Count()).First().Key),
@@ -103,6 +104,9 @@ public static class UntenkaEndpoints
         object? planCache = null;
         g.MapGet("/plan", (RailData rail, TempTrains temp) => Results.Ok(planCache ??= new
         {
+            // 増結車（連777 など。その駅だけの1駅の列車で、線は引かない）が連結する所: 駅のゾーン・番線と、連結する列車（図に▼を付ける）
+            couples = rail.BaseDia.Values.Where(t => t.Turn is { Kind: "併結", Number: { Length: > 0 } } && t.Stops.LastOrDefault(s => s.StationId != null) is { } ls && temp.ZoneOf(ls.StationId) != null)
+                .Select(t => { var ls = t.Stops.Last(s => s.StationId != null); return new { train = t.Number, to = t.Turn!.Number, y = temp.ZoneOf(ls.StationId)!.Value, st = ls.StationId, track = ls.Track }; }).ToList(),
             singles = rail.SingleTrackSections.Select(p => new[] { rail.Line.ZoneOfStation(p.Item1), rail.Line.ZoneOfStation(p.Item2) }).Where(z => z[0] >= 0 && z[1] >= 0).ToList(),
             // 駅間の最速タイム（駅 ID の組 → 秒。所定の時刻表でいちばん短い運転時間）。◆をずらすとき、これより短くしない
             minRuns = temp.MinRuns.Select(x => new { from = x.Key.From, to = x.Key.To, sec = x.Value }).ToList(),
@@ -113,6 +117,9 @@ public static class UntenkaEndpoints
                 trial = RailData.IsTrial(t), // 試運転（画面では「試運転を表示」のときだけ出す）
                 turn = t.Turn is { Kind: "折返", Number: { } tn } ? tn : t.Next?.Number, // 運行のつなぎ（折り返し・途中で列番が変わる列車）
                 unyo = t.Unyo,
+                couple = t.Turn is { Kind: "併結", Number: { } cn } ? cn : null, // 終点でほかの列車に連結する（増結車の 連777 など）。図に▼を付ける
+                // 前の列車がある（折り返し・途中で列番が変わる・切り離しの 解2076C → 回2131 など。1駅だけで図に出ない列車からも）。ない列車は出庫として〇を付ける
+                prev = t.Number.StartsWith("解") || rail.BaseDia.Values.Any(d => d.Next?.Number == t.Number || d.Turn is { Kind: "折返", Number: { } pn } && pn == t.Number),
                 stay = t.Next == null && t.Turn is null or { Kind: "滞泊" }, // 終点のあとがない（滞泊など、留置になる）列車。終夜運転の臨時列車の前運用にできる
                 // 入換して折り返す列車: 入換の時刻と入る線（引上線などの名前。null なら後運用の発車の番線へそのまま移る）。図で入換先の段に線を引く
                 shunt = t.Turn is { Kind: "折返", How: "入換" } st ? new { time = st.Time, via = st.Via ?? DefaultVia(rail, t) } : null,
