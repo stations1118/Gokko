@@ -2464,12 +2464,14 @@ public sealed partial class RouteEngine
     /// 集中扱いで変えた番線に対向列車がいて（向かっていて）、その対向列車も、この列車を待っている（どちらも動けない）とき、
     /// 司令員が出勤していなければ、番線の指示を取り消して、番線を選び直す（指示がなかったときの番線に戻る）。
     /// 司令員が出勤していれば、何もしない（司令員が見て決める）。
+    /// 取り消すのは、人（司令員・駅扱い）が入れた番線だけ。自動の処理（赤山町の代わりの列車・特発臨）が入れた番線は、その処理が自分で戻すので消さない。
     /// ・場内の手前で待つ形: 高見沢で、下りの 1145 を、上りの 1250 が止まっている 2番線に変えたら、1145 は場内の手前で、1250 は出発の手前で止まり続けた
     /// ・手前の駅で待つ形: 上りの 1206A の水越を、下りの 1145 が止まっている 1番線に変えたら、1206A は藤江の出発の手前で、1145 は水越の出発の手前で止まり続けた
     /// </summary>
     private void UndoStuckTrackChange(TrainRun run, StationRun st, DateTime now)
     {
         if (st.TrackSource != "集中" || st.Track is not { } track || _central.TrackOverride(run.Train, st.St.Id) == null) return;
+        if (_central.TrackMark(run.Train, st.St.Id) is not { Source.ByPerson: true }) return; // 自動の処理が入れた番線は消さない
         // この列車を止めている対向列車: 場内が「在線」で待っているか、手前の駅の出発が「この駅のこの番線に対向列車」で待っている
         var m = st.Arrive == GroupState.Waiting ? Regex.Match(st.ArriveWait, "在線（(.+?)）") : Match.Empty;
         if (!m.Success)
@@ -2488,7 +2490,7 @@ public sealed partial class RouteEngine
         if (_crew.DispatcherOnDuty()) return;
 
         var old = st.Track;
-        _central.SetTrack(run.Train, st.St.Id, null);
+        _central.SetTrack(run.Train, st.St.Id, null, InstructionSource.StuckTrackUndo);
         ChooseTrack(run, st);
         if (st.Track == old)
         {
@@ -2664,30 +2666,30 @@ public sealed partial class RouteEngine
         switch (kind)
         {
             case "arrive" when track is { } a && routes.Arrive.ContainsKey(a) && !st.IsStart:
-                _central.SetTrack(run.Train, st.St.Id, a);
+                _central.SetTrack(run.Train, st.St.Id, a, InstructionSource.Station);
                 UseTrack(a);
                 (st.ForceArrive, st.CoupleGuide) = (true, false);
                 break;
             case "through" when routes.Through.Count > 0 && !st.IsStart:
-                _central.SetTrack(run.Train, st.St.Id, null);
+                _central.SetTrack(run.Train, st.St.Id, null, InstructionSource.Station);
                 UseTrack(null);
                 (st.ForceArrive, st.CoupleGuide) = (true, false);
                 break;
             // 誘導開通（連結）: 番線にいる列車の列番から「連」を除いたものが、この列車の列番のときだけ
             case "guide" when track is { } g && routes.Arrive.TryGetValue(g, out var gp) && gp.Count >= 2 && ParallelShuntOf(_data, gp[^1]) != null && !st.IsStart && GuidePartner(run, st, g) is { } gpart:
-                _central.SetTrack(run.Train, st.St.Id, g);
+                _central.SetTrack(run.Train, st.St.Id, g, InstructionSource.Station);
                 UseTrack(g);
                 (st.ForceArrive, st.CoupleGuide) = (true, true);
                 _log.Note($"連結: {run.Train} {st.St.Name} 駅扱いの誘導開通（{g}番線の {gpart.Train} に連結）");
                 break;
             case "depart" when track is { } d && routes.Depart.ContainsKey(d) && !st.Terminal:
-                _central.SetTrack(run.Train, st.St.Id, d);
+                _central.SetTrack(run.Train, st.St.Id, d, InstructionSource.Station);
                 UseTrack(d);
                 st.ForceDepart = true;
                 if (st.IsStart) st.DepartureRequested = true;
                 break;
             case "shunt" when track is { } to && st.IsStart && st.ShuntFrom != null:
-                _central.SetTrack(run.Train, st.St.Id, to);
+                _central.SetTrack(run.Train, st.St.Id, to, InstructionSource.Station);
                 (st.Track, st.TrackSource) = (to, "駅扱い");
                 st.ShuntRequested = true;
                 st.ForceShunt = true;
@@ -2758,7 +2760,7 @@ public sealed partial class RouteEngine
             // 取り消した進路の駅は、自動で開き直さないように抑止にする
             if (st != null && st.St.Id == def.StationId)
             {
-                _central.SetHold(train, def.StationId, true, def.IsDepartureSignal ? HoldKind.Depart : HoldKind.Arrive);
+                _central.SetHold(train, def.StationId, true, InstructionSource.ManualRouteCancel, def.IsDepartureSignal ? HoldKind.Depart : HoldKind.Arrive);
                 if (active.Any(r => !r.Departure)) (st.Arrive, st.ArriveWait) = (GroupState.None, "");
                 if (active.Any(r => r.Departure)) (st.Depart, st.DepartWait) = (GroupState.None, "");
             }
@@ -5242,6 +5244,9 @@ public sealed partial class RouteEngine
                     fixedOrder = trains.Any(t => t.index >= 0),
                     fixedUp = trains.Any(t => t.index >= 0 && t.direction == "上り"),
                     fixedDown = trains.Any(t => t.index >= 0 && t.direction == "下り"),
+                    // 入れ物の出発順序の出所（走行順から合わせただけの並びには付かない）
+                    orderByUp = _central.OrderMark(station.Id, Dir.Up)?.View(),
+                    orderByDown = _central.OrderMark(station.Id, Dir.Down)?.View(),
                     trains,
                     // ダイヤ運転中の、まだ走っていない後運用の列車（在線位置の画面の到着・出発の表だけに出す。出発順序の編集には出さない）
                     planned = plannedAll.Where(p => PlannedPasses(p, station.Id) && !trains.Any(t => t.train == p.Train)).Select(p => new
@@ -5324,6 +5329,7 @@ public sealed partial class RouteEngine
                     a, b,
                     name = $"{_data.Line.StationName(a)}〜{_data.Line.StationName(b)}",
                     fixedOrder = trains.Any(t => t.index >= 0),
+                    orderBy = _central.SectionOrderMark(a, b)?.View(), // 入れ物の走行順の出所（出発順序から合わせただけの並びには付かない）
                     trains
                 });
             }
@@ -6133,7 +6139,16 @@ public sealed partial class RouteEngine
                     holdDepart = (_central.Hold(r.Train, s.St.Id) & HoldKind.Depart) != 0,
                     manual = ManualOptions(r, s).Select(o => new { action = o.Action, label = o.Label }).ToList(),
                     forced = _central.IsForced(r.Train, s.St.Id),
-                    status = Status(r, s)
+                    status = Status(r, s),
+                    // 指示の出所（司令員・駅扱い・自動＝処理の名前）と入れた時刻。指示がなければ null
+                    by = new
+                    {
+                        track = _central.TrackMark(r.Train, s.St.Id)?.View(),
+                        hold = _central.HoldMark(r.Train, s.St.Id)?.View(),
+                        force = _central.ForceMark(r.Train, s.St.Id)?.View(),
+                        stop = _central.StopMark(r.Train, s.St.Id)?.View(),
+                        openAt = _central.OpenAtMark(r.Train, s.St.Id)?.View()
+                    }
                 })
             }).ToList();
         }

@@ -24,7 +24,7 @@ public sealed partial class RouteEngine
             {
                 if (!_crew.DispatcherOnDuty())
                 {
-                    _connections.SetCut(c.Key, true);
+                    _connections.SetCut(c.Key, true, InstructionSource.StuckConnectionCut);
                     _log.Note($"接続: {c.StationName} {c.Waiter} の {c.Feeder} 待ちを自動で切りました（司令員不在。{c.Feeder} は {ft}番線に着くので、{run.Train} が出るまで着けないため）");
                     continue;
                 }
@@ -34,7 +34,7 @@ public sealed partial class RouteEngine
             {
                 if (!_crew.DispatcherOnDuty())
                 {
-                    _connections.SetCut(c.Key, true);
+                    _connections.SetCut(c.Key, true, InstructionSource.StuckConnectionCut);
                     _log.Note($"接続: {c.StationName} {c.Waiter} の {c.Feeder} 待ちを自動で切りました（司令員不在。{blocker.Train} が番線に入れず、{c.Feeder} が着けないため）");
                     continue;
                 }
@@ -139,6 +139,7 @@ public sealed partial class RouteEngine
                     waiting,
                     blocked,
                     cut,
+                    cutBy = _connections.CutMark(c)?.View(), // 切った出所（司令員・自動）
                     alert
                 });
             }

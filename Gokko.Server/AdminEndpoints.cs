@@ -945,7 +945,7 @@ public static class AdminEndpoints
         // 接続待ちの組を切る・戻す（切った組は待たずに発車する。再起動で戻る）
         g.MapPost("/route/connection", (ConnectionCutRequest req, ConnectionTable connections, IncidentManager incidents) =>
         {
-            if (!connections.SetCut(req.Key ?? "", req.Cut)) return Results.BadRequest(new { ok = false, message = "接続の組が見つかりません" });
+            if (!connections.SetCut(req.Key ?? "", req.Cut, InstructionSource.Dispatcher)) return Results.BadRequest(new { ok = false, message = "接続の組が見つかりません" });
             var p = (req.Key ?? "").Split('|');
             incidents.Note($"接続: {p.ElementAtOrDefault(1)} の {p.ElementAtOrDefault(2)} 待ちを" + (req.Cut ? "切りました（待たずに発車）" : "戻しました"));
             return Results.Ok(new { ok = true });
@@ -1057,7 +1057,7 @@ public static class AdminEndpoints
         // スジずらし: ◆を横にずらして、その駅の発車時刻を決める（time が null なら指定解除）
         g.MapPost("/route/open-at", (OpenAtRequest req, CentralControl central) =>
         {
-            central.SetOpenAt(req.Train, req.Station, req.Time?.UtcDateTime);
+            central.SetOpenAt(req.Train, req.Station, req.Time?.UtcDateTime, InstructionSource.Dispatcher);
             return Results.Ok(new { ok = true });
         });
 
@@ -1081,9 +1081,9 @@ public static class AdminEndpoints
                 if (engine.IsRunning(nextNo)) return Results.BadRequest(new { message = $"{nextNo} はもう走っています" });
                 if (rail.Turns.SetMid(train, nextNo, midSt, midTrack, out error) is { } m)
                 {
-                    central.SetStop(S(m.Train), m.Station, "打ち切り");
-                    central.SetTrack(S(m.Train), m.Station, m.Track);
-                    central.SetTrack(m.Next, m.Station, m.Track);
+                    central.SetStop(S(m.Train), m.Station, "打ち切り", InstructionSource.Dispatcher);
+                    central.SetTrack(S(m.Train), m.Station, m.Track, InstructionSource.Dispatcher);
+                    central.SetTrack(m.Next, m.Station, m.Track, InstructionSource.Dispatcher);
                 }
             }
             else if (req.Direct is { } track)
@@ -1091,9 +1091,9 @@ public static class AdminEndpoints
                 if (rail.Turns.SetDirect(train, track, engine.DelayOf(server),
                         (t, st) => central.TrackOverride(S(t), st) != null, out error) is { } d)
                 {
-                    central.SetTrack(S(d.Train), d.Station, d.Track);
-                    central.SetTrack(d.Next, d.Station, d.Track);
-                    foreach (var (mt, mk) in d.Moved) central.SetTrack(mt, d.Station, mk);
+                    central.SetTrack(S(d.Train), d.Station, d.Track, InstructionSource.Dispatcher);
+                    central.SetTrack(d.Next, d.Station, d.Track, InstructionSource.Dispatcher);
+                    foreach (var (mt, mk) in d.Moved) central.SetTrack(mt, d.Station, mk, InstructionSource.Dispatcher);
                 }
             }
             else if (string.IsNullOrWhiteSpace(req.Next))
@@ -1101,11 +1101,11 @@ public static class AdminEndpoints
                 error = rail.Turns.Cancel(train, out var undone);
                 if (undone is { } u)
                 {
-                    if (u.Midway && central.StopOverride(S(u.Train), u.Station) == "打ち切り") central.SetStop(S(u.Train), u.Station, null);
-                    if (central.TrackOverride(S(u.Train), u.Station) == u.Track) central.SetTrack(S(u.Train), u.Station, null);
-                    if (central.TrackOverride(u.Next, u.Station) == u.Track) central.SetTrack(u.Next, u.Station, null);
+                    if (u.Midway && central.StopOverride(S(u.Train), u.Station) == "打ち切り") central.SetStop(S(u.Train), u.Station, null, InstructionSource.Dispatcher);
+                    if (central.TrackOverride(S(u.Train), u.Station) == u.Track) central.SetTrack(S(u.Train), u.Station, null, InstructionSource.Dispatcher);
+                    if (central.TrackOverride(u.Next, u.Station) == u.Track) central.SetTrack(u.Next, u.Station, null, InstructionSource.Dispatcher);
                     foreach (var (mt, mk) in u.Moved)
-                        if (central.TrackOverride(mt, u.Station) == mk) central.SetTrack(mt, u.Station, null);
+                        if (central.TrackOverride(mt, u.Station) == mk) central.SetTrack(mt, u.Station, null, InstructionSource.Dispatcher);
                 }
             }
             else error = rail.Turns.Set(train, req.Next);
@@ -1122,20 +1122,20 @@ public static class AdminEndpoints
         // 臨時停車・臨時通過・打ち切り（kind: "停車" / "通過" / "打ち切り"、null で元に戻す）
         g.MapPost("/route/stop", (TrainStationRequest req, CentralControl central) =>
         {
-            central.SetStop(req.Train, req.Station, req.Kind);
+            central.SetStop(req.Train, req.Station, req.Kind, InstructionSource.Dispatcher);
             return Results.Ok(new { ok = true });
         });
 
         g.MapPost("/route/track", (TrainStationRequest req, CentralControl central) =>
         {
-            central.SetTrack(req.Train, req.Station, req.Track);
+            central.SetTrack(req.Train, req.Station, req.Track, InstructionSource.Dispatcher);
             return Results.Ok(new { ok = true });
         });
 
         g.MapPost("/route/hold", (TrainStationRequest req, CentralControl central) =>
         {
             var kind = req.Kind switch { "arrive" => HoldKind.Arrive, "depart" => HoldKind.Depart, _ => HoldKind.Both };
-            central.SetHold(req.Train, req.Station, req.Hold ?? true, kind);
+            central.SetHold(req.Train, req.Station, req.Hold ?? true, InstructionSource.Dispatcher, kind);
             return Results.Ok(new { ok = true });
         });
 
@@ -1151,13 +1151,13 @@ public static class AdminEndpoints
         g.MapPost("/route/section-order", (SectionOrderRequest req, CentralControl central, RailData rail) =>
         {
             if (!rail.IsSingleTrack(req.A ?? "", req.B ?? "")) return Results.BadRequest(new { ok = false, message = "単線区間ではありません" });
-            central.SetSectionOrder(req.A!, req.B!, req.Trains?.Where(t => !string.IsNullOrWhiteSpace(t)).ToList());
+            central.SetSectionOrder(req.A!, req.B!, req.Trains?.Where(t => !string.IsNullOrWhiteSpace(t)).ToList(), InstructionSource.Dispatcher);
             return Results.Ok(new { ok = true });
         });
 
         g.MapPost("/route/force", (TrainStationRequest req, CentralControl central) =>
         {
-            central.Force(req.Train, req.Station);
+            central.Force(req.Train, req.Station, InstructionSource.Dispatcher);
             return Results.Ok(new { ok = true });
         });
 
@@ -1168,11 +1168,11 @@ public static class AdminEndpoints
             if (!rail.Stations.ContainsKey(req.Station)) return Results.BadRequest(new { ok = false, message = "駅IDが違います" });
             var trains = req.Trains?.Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
             Dir? dir = req.Direction switch { "上り" => Dir.Up, "下り" => Dir.Down, _ => null };
-            if (dir is { } d) { central.SetOrder(req.Station, d, trains); return Results.Ok(new { ok = true }); }
+            if (dir is { } d) { central.SetOrder(req.Station, d, trains, InstructionSource.Dispatcher); return Results.Ok(new { ok = true }); }
             foreach (var x in new[] { Dir.Down, Dir.Up })
             {
                 var mine = trains?.Where(t => engine.DirOfTrain(t) == x).ToList();
-                if (trains == null || mine!.Count > 0) central.SetOrder(req.Station, x, trains == null ? null : mine);
+                if (trains == null || mine!.Count > 0) central.SetOrder(req.Station, x, trains == null ? null : mine, InstructionSource.Dispatcher);
             }
 
             return Results.Ok(new { ok = true });
