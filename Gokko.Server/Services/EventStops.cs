@@ -46,7 +46,7 @@ public sealed class EventStops
             _rules.Add(rule);
         }
         Interlocked.Increment(ref _version);
-        Changed?.Invoke($"催物用臨停設定: 追加 {Describe(rule)}");
+        Changed?.Invoke($"{InstructionSource.Dispatcher.Label}: 催物用臨停設定: 追加 {Describe(rule)}");
         return rule;
     }
 
@@ -60,7 +60,7 @@ public sealed class EventStops
             _rules.Remove(rule);
         }
         Interlocked.Increment(ref _version);
-        Changed?.Invoke($"催物用臨停設定: 削除 {Describe(rule)}");
+        Changed?.Invoke($"{InstructionSource.Dispatcher.Label}: 催物用臨停設定: 削除 {Describe(rule)}");
         return true;
     }
 

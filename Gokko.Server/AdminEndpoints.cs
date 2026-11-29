@@ -946,7 +946,7 @@ public static class AdminEndpoints
         {
             if (!connections.SetCut(req.Key ?? "", req.Cut, InstructionSource.Dispatcher)) return Results.BadRequest(new { ok = false, message = "接続の組が見つかりません" });
             var p = (req.Key ?? "").Split('|');
-            incidents.Note($"接続: {p.ElementAtOrDefault(1)} の {p.ElementAtOrDefault(2)} 待ちを" + (req.Cut ? "切りました（待たずに発車）" : "戻しました"));
+            incidents.Note($"{InstructionSource.Dispatcher.Label}: 接続: {p.ElementAtOrDefault(1)} の {p.ElementAtOrDefault(2)} 待ちを" + (req.Cut ? "切りました（待たずに発車）" : "戻しました"));
             return Results.Ok(new { ok = true });
         });
 

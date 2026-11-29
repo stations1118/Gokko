@@ -33,7 +33,13 @@ public readonly record struct InstructionSource(InstructionSourceKind Kind, stri
     public static readonly InstructionSource StuckConnectionCut = Auto("詰まりの接続の切り");
 
     /// <summary>
-    /// 司令員の操作のうち、折り返しの変更（直接折返・途中折返し）から入れた番線・打ち切り。種類は司令員（記録も「集中扱い」）。
+    /// 片づけ: 列車が駅・区間を抜けたので、その列車を順序から外す・その駅の指示を消す（CentralControl.RemoveFromOrder・ForgetAt）。
+    /// 指示を入れることはなく、記録の頭に使うだけ（AutoInstructionRule の決まりの外）。
+    /// </summary>
+    public static readonly InstructionSource PassedCleanup = Auto("抜けた列車の片づけ");
+
+    /// <summary>
+    /// 司令員の操作のうち、折り返しの変更（直接折返・途中折返し）から入れた番線・打ち切り。種類は司令員（記録は「集中扱い（折り返しの変更）」）。
     /// 取消のとき、これが入れたものだけを戻す（司令員があとから番線の欄で入れ直したものは InstructionSource.Dispatcher なので戻さない）。
     /// </summary>
     public static readonly InstructionSource TurnChange = new(InstructionSourceKind.Dispatcher, "折り返しの変更");
@@ -41,10 +47,10 @@ public readonly record struct InstructionSource(InstructionSourceKind Kind, stri
     /// <summary>人（司令員か駅扱い）が入れたか。</summary>
     public bool ByPerson => Kind is InstructionSourceKind.Dispatcher or InstructionSourceKind.Station;
 
-    /// <summary>記録の頭に付ける言葉。司令員は今までどおり「集中扱い」。</summary>
+    /// <summary>記録の頭に付ける言葉。司令員は今までどおり「集中扱い」（折り返しの変更から入れたものは「集中扱い（折り返しの変更）」）。</summary>
     public string Label => Kind switch
     {
-        InstructionSourceKind.Dispatcher => "集中扱い",
+        InstructionSourceKind.Dispatcher => Name == "" ? "集中扱い" : $"集中扱い（{Name}）",
         InstructionSourceKind.Station => "駅扱い",
         _ => $"自動（{Name}）"
     };
@@ -64,6 +70,7 @@ public readonly record struct InstructionSource(InstructionSourceKind Kind, stri
 /// ・人（司令員・駅扱い）が入れた指示を自動で変えてよいのは、司令員が出勤していなくて、詰まり（互いに待つ形）をほどくときだけ。そのときは理由つきで記録に出す
 /// ・司令員の出勤中は、サーバーは指示（と、それに従う番線の自動の変更）を自動で変えない。退勤しても、残った指示はそのまま残す
 /// 決まりの外（片づけ）: 列車が駅を抜けて消す（CentralControl.ForgetAt）・ロープレ時刻の設定（ResetManual）・駅を抜けた列車を順序から外す（RemoveFromOrder など）。
+/// 片づけも、消した中身と、それを入れた出所を、出来事の記録のファイルに残す（CentralControl.Recorded）。
 /// </summary>
 public static class AutoInstructionRule
 {

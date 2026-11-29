@@ -188,9 +188,33 @@ public sealed class IncidentManager(GameData data, GameClock clock, RandomOption
         lock (_lock) AddLog(message);
     }
 
+    /// <summary>
+    /// ファイル（logs/incidents-yyyyMMdd.log）にだけ書く。画面の記録（メモリの100件）には出さない。
+    /// 毎周期の片づけで黙って変えていた指示（駅を抜けた列車を順序から外す など）や、ロープレ時刻の設定で取り消した指示の中身など、
+    /// 画面には多すぎるが、あとから「だれが・いつ変えたか」を追うのに要るもの。
+    /// </summary>
+    public void NoteFileOnly(string message) => WriteFile(DateTime.UtcNow, clock.NowText, message);
+
     private void AddLog(string message)
     {
-        _log.AddFirst(new LogEntry(DateTime.UtcNow, clock.NowText, message));
+        var entry = new LogEntry(DateTime.UtcNow, clock.NowText, message);
+        _log.AddFirst(entry);
         while (_log.Count > MaxLog) _log.RemoveLast();
+        WriteFile(entry.Utc, entry.GameTime, message);
+    }
+
+    /// <summary>
+    /// 出来事の記録のファイル（logs/incidents-yyyyMMdd.log）。画面の記録はメモリに100件しか残らず、再起動でも消えるので、ファイルにも残す。
+    /// 1行: 「実際の日時 [ロープレ時刻] 中身」（ロープレ時刻がないときは [--:--:--]）。1日 10MB で止める。書けなくても例外は出さない（DailyLog）。
+    /// 古いファイルの片づけは、ほかの記録と同じ（DailyLog.Cleanup: 30日・logs 全体 2GB）。
+    /// </summary>
+    private readonly DailyLog _file = new("incidents", 10L * 1024 * 1024);
+
+    private void WriteFile(DateTime utc, string? gameTime, string message)
+    {
+        var local = utc.ToLocalTime();
+        var text = message.Replace('\r', ' ').Replace('\n', ' '); // 1件1行（grep で探せるように）
+        _file.Append(utc, $"{local:yyyy-MM-dd HH:mm:ss} [{gameTime ?? "--:--:--"}] {text}{Environment.NewLine}",
+            () => $"{local:yyyy-MM-dd HH:mm:ss} この日の出来事の記録が {_file.MaxMb}MB を超えたので、ここで書くのをやめます{Environment.NewLine}");
     }
 }
