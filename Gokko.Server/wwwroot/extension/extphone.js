@@ -401,7 +401,6 @@
       loop("hold", !!act && act.status === "talking" && act.peerHeld, 4.2, holdMusic);
       // 内線発信音（ツーツーツー）: 卓上で受話器を上げて、まだ番号を押していないとき
       loop("dial", dialing() && !buffer && usable(), 0.5, (at, list) => tone([400], 0.25, 0.04, at, list, true));
-      if (line) line.setLine(!!act && act.status === "talking" && !act.peerHeld); // 話している間だけ回線の「サー」
     }
 
     // ---- 音声 ----
