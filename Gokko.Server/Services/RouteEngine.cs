@@ -12,7 +12,7 @@ namespace Gokko.Server.Services;
 /// ・出発進路は、前方の防護区間に他の列車がいなければ開通。単線区間は、さらにその区間に列車がいないことと、相手の駅で対向の出発進路が出ていないこと
 /// ・場内・出発とも、進路の軌道回路に他の列車がいる、または他の列車の進路と重なるときは待たせる（手前の駅を通過した順）
 /// ・待避: 後ろの「自分より強い種別」に追いつかれる見込みなら待避の番線に入れ（最大3本待つ）、待つ列車ごとに通過・追いつかれない見込み・許容の遅れで外していく
-/// ・発車順（集中扱い）: 待避駅の通過・発車の順番を指定できる。先の列車が抜けるまで出発させず、抜かれる列車は待避の番線に入れる
+/// ・発車順（集中扱い）: 待避駅の通過・発車の順番を指定できる。先の列車が抜けるまで出発させる順番を決めるだけ（抜かれる列車の番線は、司令員が番線で入れる）
 /// ・在線共有モードの列車だけを扱う（特発のみ共有の列車は、位置を進路・信号・ダイヤグラムに使わない）
 /// ・取消: ふだんはゲームの自動解除。列車が駅を抜けたのに残っている進路だけ、取り消しを指示する
 /// </summary>
@@ -2238,7 +2238,10 @@ public sealed partial class RouteEngine
         foreach (var st in run.Stations.Where(s => !s.Done && s.Locked))
             ApplyTrackChange(run, st, now);
         foreach (var st in run.Stations.Where(s => !s.Done))
+        {
             UndoStuckTrackChange(run, st, now);
+            UndoStuckManualHold(run, st);
+        }
 
         // ゲームの進路一覧と突き合わせる（開通の確認・ゲームの自動解除・取り消した進路）
         foreach (var req in run.Requests.Where(r => !r.Released))
@@ -2362,12 +2365,6 @@ public sealed partial class RouteEngine
             return;
         }
 
-        if (OrderLoopTrack(run, st) is { } ot && options.Contains(ot))
-        {
-            (st.Track, st.TrackSource) = (ot, "待避");
-            return;
-        }
-
         if (st.Passing && st.Track is { } pt && options.Contains(pt))
         {
             st.TrackSource = "待避";
@@ -2471,7 +2468,7 @@ public sealed partial class RouteEngine
     private void UndoStuckTrackChange(TrainRun run, StationRun st, DateTime now)
     {
         if (st.TrackSource != "集中" || st.Track is not { } track || _central.TrackOverride(run.Train, st.St.Id) == null) return;
-        if (_central.TrackMark(run.Train, st.St.Id) is not { Source.ByPerson: true }) return; // 自動の処理が入れた番線は消さない
+        if (_central.TrackMark(run.Train, st.St.Id) is not { Source.ByPerson: true } mark) return; // 自動の処理が入れた番線は消さない
         // この列車を止めている対向列車: 場内が「在線」で待っているか、手前の駅の出発が「この駅のこの番線に対向列車」で待っている
         var m = st.Arrive == GroupState.Waiting ? Regex.Match(st.ArriveWait, "在線（(.+?)）") : Match.Empty;
         if (!m.Success)
@@ -2487,7 +2484,8 @@ public sealed partial class RouteEngine
         if (!other.Stations.Any(s => !s.Done && s.Depart == GroupState.Waiting && s.DepartWait.Contains(stuck))) return;
         var active = run.Requests.Where(r => r.Station == st && !r.Released && r.CancelledUtc == null).ToList();
         if (active.Any(r => r.Def.Circuits.Any(run.Player.TrackCircuits.Contains))) return; // もう進路に入っている
-        if (_crew.DispatcherOnDuty()) return;
+        // 人の番線を消すのは、詰まりをほどくときで司令員が出勤していないときだけ（AutoInstructionRule）
+        if (!AutoInstructionRule.MayChange(InstructionSource.StuckTrackUndo, mark, _crew, untangle: true)) return;
 
         var old = st.Track;
         _central.SetTrack(run.Train, st.St.Id, null, InstructionSource.StuckTrackUndo);
@@ -2514,9 +2512,8 @@ public sealed partial class RouteEngine
     /// </summary>
     private void ApplyTrackChange(TrainRun run, StationRun st, DateTime now)
     {
+        // 出発順序だけでは番線を変えない（追い越させたいときは、司令員が番線も入れる）
         var want = _central.TrackOverride(run.Train, st.St.Id);
-        var source = "集中";
-        if (want == null && OrderLoopTrack(run, st) is { } ot) (want, source) = (ot, "待避");
         if (want == null || want == st.Track || !st.Options.Contains(want.Value)) return;
         if (st.IsStart && st.ShuntFrom != null) return; // 入換の番線は、入換要求の前に ChooseTrack で決まる
 
@@ -2530,7 +2527,7 @@ public sealed partial class RouteEngine
         st.LoopArrivedUtc = null;
         st.InTrackUtc = null;
         st.StoppedUtc = null;
-        st.TrackSource = source;
+        st.TrackSource = "集中";
         st.Partners.Clear();
         (st.Arrive, st.ArriveWait) = (GroupState.None, "");
         (st.Depart, st.DepartWait) = (GroupState.None, "");
@@ -2913,33 +2910,7 @@ public sealed partial class RouteEngine
     }
 
     // ---- 発車順（集中扱い） ----
-
-    /// <summary>出発順序で先の列車（同じ方向）が、まだ後ろ（この列車より手前）にいて駅を抜けていなければ、待避の番線（待避駅だけ）。司令員の出勤中は使わない。</summary>
-    private int? OrderLoopTrack(TrainRun run, StationRun st)
-    {
-        if (st.Terminal || st.IsStart) return null;
-        // 司令員が出勤していれば、番線を自動で変えない（番線は司令員が集中扱いで決める）。走行順から黙ってそろえた出発順序でも
-        // 待避の番線に移していたので、大道寺〜赤山町で番線が勝手に変わって見えた（2026-11-29）。追い越させたいときは司令員が番線も変える
-        if (_crew.DispatcherOnDuty()) return null;
-        // 司令員がこの駅に出発順序を入れたときだけ（走行順だけを入れた駅では null。走行順から出発順序を作って入れ物に書くのはやめた）
-        if (CentralOrder(st.St.Id, run.Dir) is not { } order) return null;
-        var idx = order.ToList().IndexOf(run.Train);
-        if (idx <= 0) return null;
-        var routes = st.St.Routes[run.Dir];
-        foreach (var name in order.Take(idx))
-        {
-            if (RunByTrain(name) is not { HasPosition: true } p || p.Dir != run.Dir || HasPassed(p, st)
-                || !IsAheadOf(run, p)) continue;
-            // 待避駅: 待避の番線
-            if (_data.PassingStations.TryGetValue(st.St.Id, out var ps)) return ps.TrackFor(run.Dir);
-            // ほかの駅: 追い越す列車が使う番線と別の、そのまま通れる番線（なければ追い越せないので、番線は変えない）
-            var theirs = p.Stations.FirstOrDefault(s => s.St.Id == st.St.Id && !s.Done)?.Track;
-            var alt = st.Options.Where(t => t != theirs && routes.Arrive.ContainsKey(t) && routes.Depart.ContainsKey(t)).ToList();
-            if (alt.Count > 0) return st.Track is { } cur && alt.Contains(cur) ? cur : alt[0];
-        }
-
-        return null;
-    }
+    // 出発順序は「順番に出す」だけ。順序で後ろの列車を待避の番線へ移すことはしない（追い越させたいときは、司令員が番線も入れる）
 
     /// <summary>その列車がこの駅でこれから使う進路（場内はまだ入っていなければ、出発・通過）。番線が決まっていなければ、その時点の番線で。</summary>
     private static List<RouteDef> PendingPaths(TrainRun p, StationRun ps)

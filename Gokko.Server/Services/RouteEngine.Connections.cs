@@ -22,7 +22,8 @@ public sealed partial class RouteEngine
             // 相手がこの列車のいる番線に着く（大道寺の直接折返で 3番線を使い、3番線に着く相手を待つ）: この列車が出るまで相手は着けない
             if (feeder.Stations.FirstOrDefault(s => s.St.Id == st.St.Id) is { Track: { } ft } && ft == st.Track && OnOwnTrack(run, st))
             {
-                if (!_crew.DispatcherOnDuty())
+                // 接続待ちは、司令員が切るか決めるもの。自動で切るのは、詰まりで司令員が出勤していないときだけ（AutoInstructionRule）
+                if (AutoInstructionRule.MayOverridePerson(_crew))
                 {
                     _connections.SetCut(c.Key, true, InstructionSource.StuckConnectionCut);
                     _log.Note($"接続: {c.StationName} {c.Waiter} の {c.Feeder} 待ちを自動で切りました（司令員不在。{c.Feeder} は {ft}番線に着くので、{run.Train} が出るまで着けないため）");
@@ -32,7 +33,7 @@ public sealed partial class RouteEngine
             }
             if (FeederBlockedBy(run, st, feeder) is { } blocker)
             {
-                if (!_crew.DispatcherOnDuty())
+                if (AutoInstructionRule.MayOverridePerson(_crew))
                 {
                     _connections.SetCut(c.Key, true, InstructionSource.StuckConnectionCut);
                     _log.Note($"接続: {c.StationName} {c.Waiter} の {c.Feeder} 待ちを自動で切りました（司令員不在。{blocker.Train} が番線に入れず、{c.Feeder} が着けないため）");

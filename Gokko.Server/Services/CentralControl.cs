@@ -356,7 +356,9 @@ public sealed class CentralControl(GameClock clock)
             cur = hold ? cur | kind : cur & ~kind;
             if (cur == HoldKind.None) _holds.Remove((train, station));
             else _holds[(train, station)] = cur;
-            Mark(MHold, train, station, source, cur != HoldKind.None);
+            // 自動の処理（手動進路の取消）が、人の抑止に場内・出発を足すときは、出所を人のままにする（人の指示を自動のものに書きかえない。AutoInstructionRule）
+            var keepPerson = hold && source.Kind == InstructionSourceKind.Auto && _marks.GetValueOrDefault((MHold, train, station)) is { Source.ByPerson: true };
+            if (!keepPerson) Mark(MHold, train, station, source, cur != HoldKind.None);
         }
 
         var what = kind switch { HoldKind.Arrive => "場内抑止", HoldKind.Depart => "出発抑止", _ => "抑止" };
