@@ -18,6 +18,7 @@ public sealed partial class GameHub(
     DispatcherProtection dispatcherProtection,
     RadioPublisher radioPublisher,
     RadioPhones radioPhones,
+    RadioRecorder radioRecorder,
     CrewRelay relay,
     OnboardAudio onboard,
     ServerOptions options,
@@ -320,7 +321,9 @@ public sealed partial class GameHub(
     {
         if (packet == null) return;
         if (radioPhones.HasPhone(Context.ConnectionId)) return; // スマホを受話器にしているあいだは、PC のマイクの音は送らない（声が二重にならないように）
-        await radioPublisher.SendAudioAsync(trainRadio.Route(Context.ConnectionId, packet, out var toMonitors), packet, toMonitors);
+        var recipients = trainRadio.Route(Context.ConnectionId, packet, out var toMonitors);
+        radioRecorder.Add(toMonitors, packet.SessionId, packet.SenderId, packet.Opus); // 共通通話・一斉通告だけ録る
+        await radioPublisher.SendAudioAsync(recipients, packet, toMonitors);
     }
 
     // ---- 列車ごとの放送装置（車内放送・車外放送・インターホン） ----
