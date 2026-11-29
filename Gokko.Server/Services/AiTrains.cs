@@ -490,12 +490,18 @@ public sealed class AiTrains : BackgroundService
             // 読み替える前（次の列番はダイヤの Next）と、読み替えたあと（ダイヤはもう次の列番のもの）の、どちらの進路も受け取る
             var mine = new HashSet<string> { RailData.NormalizeTrain(t.Number), RailData.NormalizeTrain(t.Dia.Number) };
             if (t.Dia.Next?.Number is { } nextNumber) mine.Add(RailData.NormalizeTrain(nextNumber));
+            var sent = new HashSet<(string, string)>();
             foreach (var r in state.Routes)
             {
                 var forTrain = RailData.NormalizeTrain(r.TrainNumber);
                 if (forTrain.Length > 0 && !mine.Contains(forTrain)) continue;
-                t.Info.GameRoutes.Add((r.Interlocking, r.RouteName));
+                var key = (r.Interlocking, r.RouteName);
+                sent.Add(key);
+                // 最後尾が抜けて解いた進路は、進路の判断が送らなくなるまで受け取らない（Train.PassedRoutes）
+                if (t.PassedRoutes.Contains(key)) continue;
+                t.Info.GameRoutes.Add(key);
             }
+            t.PassedRoutes.IntersectWith(sent);
             SyncPanelRoutes(t, panel);
             foreach (var r in state.DeleteRoutes)
             {
@@ -2442,13 +2448,20 @@ public sealed class AiTrains : BackgroundService
         return list;
     }
 
-    /// <summary>最後尾が抜けた進路は、ゲームと同じく解く（道筋からも外す）。</summary>
+    /// <summary>
+    /// 最後尾が抜けた進路は、ゲームと同じく解く（道筋からも外す）。
+    /// 解いた進路は、進路の判断（RouteEngine）が抜けたのを見て送らなくなるまで、また受け取らない（<see cref="Train.PassedRoutes"/>）。
+    /// </summary>
     private void Release(Train t)
     {
         var tail = t.Head - t.Length;
         while (t.Path.Count > 1 && t.Path[0].End < tail - 1)
         {
-            if (t.Path[0].Route is { } r) t.Info.GameRoutes.Remove((r.Interlock, r.Name));
+            if (t.Path[0].Route is { } r)
+            {
+                t.Info.GameRoutes.Remove((r.Interlock, r.Name));
+                t.PassedRoutes.Add((r.Interlock, r.Name));
+            }
             t.Path.RemoveAt(0);
         }
     }
@@ -2790,6 +2803,13 @@ public sealed class AiTrains : BackgroundService
         public HashSet<string> RedSignals { get; set; } = new();
         /// <summary>信号制御盤から写した進路（Info.GameRoutes のうち、盤の一覧から入れたもの）。</summary>
         public HashSet<(string Interlock, string Route)> PanelRoutes { get; } = new();
+        /// <summary>
+        /// 最後尾が抜けて解いた進路のうち、進路の判断がまだ送ってくるもの（送らなくなったら外す）。
+        /// 進路の判断は在線の報告を見てから解くので、解いたあとも少しの間は送ってくる。その間に受け取ると「開いている自分の進路」として
+        /// 道筋の先に足し直し、来た道を引き返してしまう（大道寺 Y線 → 4番線の 1881C: 番線で 6L を待つ間に、通り過ぎた入換 29LD の 44T へ戻り、
+        /// 入換28L の手前で止まったまま 44T をふさいで、後ろの列車が詰まった）。
+        /// </summary>
+        public HashSet<(string Interlock, string Route)> PassedRoutes { get; } = new();
         public bool Received { get; set; }
         public HashSet<(int First, int Last)> ReceivedRanges { get; } = new();
         public bool BrakingForProtection { get; set; }
