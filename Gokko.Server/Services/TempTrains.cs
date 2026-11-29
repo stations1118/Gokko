@@ -102,6 +102,11 @@ public sealed class TempTrains
         /// その列車が発駅の同じ番線に着いたあと、そのままこの列車として出る（所定の列車の「終点のあと」を、この列車への折返にする）。
         /// </summary>
         public string From { get; set; } = "";
+        /// <summary>
+        /// 所定の列車の変更（時変・着発線変更・停車／通過）。列番は所定の列車の列番で、駅の並びは所定のまま（路線の駅）。
+        /// 適用している間だけ、その所定の列車の時刻・番線・停車を差し替える。種別・運行番号・終点のあと（後運用）は所定のまま
+        /// </summary>
+        public bool Base { get; set; }
     }
 
     /// <summary>1駅。Stop は「停」か「通」。時刻は "HH:mm:ss"（"HH:mm" でもよい）。Track は番線。</summary>
@@ -290,11 +295,11 @@ public sealed class TempTrains
             {
                 // ほかの適用中のグループ・所定のダイヤと列番がかぶらないか
                 var used = _groups.Where(x => x.Applied).SelectMany(x => x.Running()).Select(t => t.Number).ToHashSet();
-                var dup = g.Running().Select(t => t.Number).Where(n => used.Contains(n) || _rail.BaseDia.ContainsKey(n)).ToList();
+                var dup = g.Running().Where(t => !t.Base).Select(t => t.Number).Where(n => used.Contains(n) || _rail.BaseDia.ContainsKey(n)).ToList();
                 if (dup.Count > 0) return $"列番がほかの列車とかぶっています: {string.Join("、", dup)}";
             }
             g.Applied = on;
-            removed = on ? new() : g.Trains.Select(t => t.Number).ToList();
+            removed = on ? new() : g.Trains.Where(t => !t.Base).Select(t => t.Number).ToList(); // 所定の列車の変更は、元に戻るだけ（走っている列車は消さない）
             var msg = ApplyLayer();
             if (msg != null) { g.Applied = !on; ApplyLayer(); return msg; }
             Save();
@@ -320,11 +325,11 @@ public sealed class TempTrains
             if (on && g.Applied)
             {
                 var used = _groups.Where(x => x.Applied).SelectMany(x => x.Running()).Select(t => t.Number).ToHashSet();
-                var dup = g.Trains.Where(t => t.Unyo == u).Select(t => t.Number).Where(n => used.Contains(n) || _rail.BaseDia.ContainsKey(n)).ToList();
+                var dup = g.Trains.Where(t => t.Unyo == u && !t.Base).Select(t => t.Number).Where(n => used.Contains(n) || _rail.BaseDia.ContainsKey(n)).ToList();
                 if (dup.Count > 0) return $"列番がほかの列車とかぶっています: {string.Join("、", dup)}";
             }
             if (on) g.OffUnyo.Remove(u); else g.OffUnyo.Add(u);
-            removed = !on && g.Applied ? g.Trains.Where(t => t.Unyo == u).Select(t => t.Number).ToList() : new();
+            removed = !on && g.Applied ? g.Trains.Where(t => t.Unyo == u && !t.Base).Select(t => t.Number).ToList() : new();
             if (g.Applied && ApplyLayer() is { } msg)
             {
                 if (on) g.OffUnyo.Add(u); else g.OffUnyo.Remove(u);
@@ -352,7 +357,7 @@ public sealed class TempTrains
         var twice = replace.GroupBy(d => d.Number).Where(x => x.Count() > 1).Select(x => x.Key)
             .Concat(extra.Where(d => d.Turn is { Kind: "折返", Number: { } tn } && _rail.BaseDia.ContainsKey(tn)).GroupBy(d => d.Turn!.Number!).Where(x => x.Count() > 1).Select(x => x.Key)).ToList();
         if (twice.Count > 0)
-            return $"所定の列車 {string.Join("、", twice)} を、2本の臨時列車でつないでいます（ほかの適用中のグループと重なっています）";
+            return $"所定の列車 {string.Join("、", twice)} を、2つのグループで変えているか、2本の臨時列車でつないでいます（ほかの適用中のグループと重なっています）";
         var skipped = _rail.SetExtraTrains("催物", extra, replace);
         return skipped.Count > 0 ? $"所定のダイヤにある列番は足せませんでした: {string.Join("、", skipped)}" : null;
     }
@@ -495,6 +500,13 @@ public sealed class TempTrains
             t.TurnTime = t.TurnHow == "入換" ? NormTime(t.TurnTime) ?? (string.IsNullOrWhiteSpace(t.TurnTime) ? null : t.TurnTime) : null;
             t.TurnVia = t.TurnHow == "入換" ? (t.TurnVia ?? "").Trim() : "";
             t.From = RailData.NormalizeTrain(t.From);
+            // 所定の列車の変更: 種別・運行番号・終点のあとは所定のまま（変えられるのは時刻・番線・停車だけ）
+            if (t.Base && _rail.BaseDia.TryGetValue(t.Number, out var bd))
+            {
+                t.Unyo = bd.Unyo ?? t.Unyo;
+                t.Type = bd.Type;
+                t.TurnHow = ""; t.TurnNext = ""; t.TurnTime = null; t.TurnVia = ""; t.From = "";
+            }
             t.Stops ??= new();
             foreach (var s in t.Stops)
             {
@@ -535,6 +547,67 @@ public sealed class TempTrains
         t.Stops.Count == 1 && t.Number.Length > 0
         && trains.Any(p => p != t && p.TurnHow == "入換" && p.TurnNext == t.Number && p.Stops.Count > 0 && p.Stops[^1].St == t.Stops[0].St);
 
+    /// <summary>
+    /// 所定の列車の変更を確かめる: 所定の列車があり、駅の並び（路線の駅）が所定と同じで、時刻の形と順、停車する駅の番線（所定で番線のある駅）、入れる番線。
+    /// </summary>
+    private void CheckBase(TrainSpec t, List<string> errors, List<string> warnings, Func<string?, double?> DaySec)
+    {
+        var n = t.Number;
+        if (FindTrain(n, new()) is not { } b) { errors.Add($"{n}: 所定の時刻表にない列番です（所定の列車の変更）"); return; }
+        // 駅の並びは、運転課に出す所定の列車と同じ（駅の並びにある駅で、時刻の書かれた駅）
+        b.Stops = b.Stops.Where(s => ZoneOf(s.St) != null && (s.Arr != null || s.Dep != null)).ToList();
+        if (!t.Stops.Select(s => s.St).SequenceEqual(b.Stops.Select(s => s.St))) { errors.Add($"{n}: 所定の列車の変更では、駅の並びは所定のままにしてください"); return; }
+        var dir = RouteEngine.TrainInfo(n)?.Dir;
+        if (t.Stops[0].Stop != "停" || t.Stops[^1].Stop != "停") errors.Add($"{n}: 発駅と終点は停車にしてください");
+        double? prev = null;
+        for (var i = 0; i < t.Stops.Count; i++)
+        {
+            var s = t.Stops[i];
+            var bs = b.Stops[i];
+            var name = StationName(s.St);
+            var first = i == 0;
+            var last = i == t.Stops.Count - 1;
+            if (s.Arr != null && DaySec(s.Arr) == null || s.Dep != null && DaySec(s.Dep) == null) { errors.Add($"{n} {name}: 時刻の形が違います（例 10:05 か 10:05:30）"); continue; }
+            if (last ? s.Arr == null && s.Dep == null : s.Dep == null && bs.Dep != null) { errors.Add($"{n} {name}: {(last ? "着" : s.Stop == "停" ? "発" : "通過")}の時刻を入れてください"); continue; }
+            foreach (var v in new[] { DaySec(s.Arr), DaySec(s.Dep) })
+            {
+                if (v == null) continue;
+                if (prev != null && v < prev) { errors.Add($"{n} {name}: 前の駅より早い時刻になっています"); break; }
+                prev = v;
+            }
+            if (_rail.Stations.TryGetValue(s.St, out var st) && st.RouteControl)
+            {
+                // 所定で番線が書かれていない駅（番線を使わずに通る・止まる駅）は、空のままでよい
+                if (s.Track == null && bs.Track != null && (s.Stop == "停" || first)) errors.Add($"{n} {name}: 停車する駅の番線を入れてください");
+                if (s.Track is { } tk && tk != bs.Track && dir is { } d && !TrackAllowed(st.Routes[d], tk, first, last))
+                    errors.Add($"{n} {name}: {(d == Dir.Down ? "下り" : "上り")}は{tk}番線に入れません");
+            }
+        }
+        for (var i = 1; i < t.Stops.Count; i++)
+        {
+            var a = t.Stops[i - 1]; var c = t.Stops[i];
+            if (DaySec(a.Dep ?? a.Arr) is not { } ta || DaySec(c.Arr ?? c.Dep) is not { } tb || !MinRuns.TryGetValue((a.St, c.St), out var min)) continue;
+            if (tb - ta < min) warnings.Add($"{n} {StationName(a.St)}→{StationName(c.St)}: {tb - ta:0}秒は、所定の最速（{min:0}秒）より短いです");
+        }
+    }
+
+    /// <summary>所定の列車を、変更（時刻・番線・停車）を入れて写したもの。路線の外の駅はそのまま。</summary>
+    private DiaTrain BaseChanged(DiaTrain d, TrainSpec t)
+    {
+        var c = d.WithTurn(d.Turn);
+        var bySt = t.Stops.Where(s => s.St.Length > 0).GroupBy(s => s.St).ToDictionary(g => g.Key, g => g.First());
+        c.Stops.Clear();
+        foreach (var s in d.Stops)
+        {
+            // 変えていない駅は所定のまま（停車の書き方・注記も）
+            if (s.StationId is not { } id || !bySt.TryGetValue(id, out var x)
+                || (x.Stop == "停") == (s.Stop == "停") && NormTime(x.Arr) == NormTime(s.Arr) && NormTime(x.Dep) == NormTime(s.Dep) && x.Track == s.Track) { c.Stops.Add(s); continue; }
+            c.Stops.Add(s with { Stop = x.Stop, Arr = x.Stop == "停" ? NormTime(x.Arr) : null, Dep = NormTime(x.Dep), Track = x.Track });
+            c.Stations[id] = (x.Stop == "停" ? "停車" : "通過", x.Track);
+        }
+        return c;
+    }
+
     /// <summary>種別に合う列番の形か（末尾の文字・回送の「回」）。</summary>
     private static string? NumberTypeError(TrainSpec t)
     {
@@ -563,6 +636,7 @@ public sealed class TempTrains
             var n = t.Number;
             if (n.Length == 0) { errors.Add("列番が空の列車があります"); continue; }
             if (!seen.Add(n)) errors.Add($"{n}: 同じ列番が2本あります");
+            if (t.Base) { CheckBase(t, errors, warnings, DaySec); continue; }
             if (_rail.BaseDia.ContainsKey(n)) errors.Add($"{n}: 所定の時刻表にある列番です");
             if (t.Unyo.Length == 0) errors.Add($"{n}: 運行番号を入れてください（24・24S など）");
             if (!types.Contains(t.Type)) { errors.Add($"{n}: 種別を選んでください"); continue; }
@@ -775,7 +849,7 @@ public sealed class TempTrains
 
         // 所定の運行番号とかぶっていないか（知らせるだけ）
         var baseUnyo = _rail.BaseDia.Values.Select(d => d.Unyo).Where(u => u != null).ToHashSet();
-        foreach (var u in trains.Select(t => t.Unyo).Distinct().Where(u => baseUnyo.Contains(u)))
+        foreach (var u in trains.Where(t => !t.Base).Select(t => t.Unyo).Distinct().Where(u => baseUnyo.Contains(u)))
             warnings.Add($"運行番号 {u} は所定の時刻表でも使っています（乗務員の行路と重なるおそれがあります）");
         return (errors, warnings);
     }
@@ -829,7 +903,11 @@ public sealed class TempTrains
         double? DaySec(string? s) => DaySecAt(s, overnight);
         var list = new List<DiaTrain>();
         var replace = new List<DiaTrain>();
-        var byUnyo = trains.Where(t => t.Unyo.Length > 0).GroupBy(t => t.Unyo).ToList();
+        // 所定の列車の変更: その所定の列車を、変えた時刻・番線・停車に差し替える（臨時列車としては足さない）
+        var changed = new Dictionary<string, DiaTrain>();
+        foreach (var t in trains.Where(t => t.Base && t.Stops.Count > 0))
+            if (_rail.BaseDia.TryGetValue(t.Number, out var bd)) changed[t.Number] = BaseChanged(bd, t);
+        var byUnyo = trains.Where(t => !t.Base && t.Unyo.Length > 0).GroupBy(t => t.Unyo).ToList();
         foreach (var g in byUnyo)
         {
             var ordered = g.OrderBy(t => DaySec(t.Stops.FirstOrDefault()?.Dep ?? t.Stops.FirstOrDefault()?.Arr) ?? 0).ToList();
@@ -859,9 +937,15 @@ public sealed class TempTrains
                     ? new DiaTurn("折返", ordered[i + 1].Number, NormTime(nf.Dep), "発") : null);
                 list.Add(d);
                 if (t.From.Length > 0 && t.Stops.Count > 0 && _rail.BaseDia.TryGetValue(t.From, out var fd))
-                    replace.Add(WithTurn(fd, new DiaTurn("折返", t.Number, NormTime(t.Stops[0].Dep), "発")));
+                {
+                    // 前運用の所定の列車を変更していれば、変えたものの「終点のあと」を差し替える
+                    var turn = new DiaTurn("折返", t.Number, NormTime(t.Stops[0].Dep), "発");
+                    if (changed.TryGetValue(t.From, out var ch)) changed[t.From] = ch.WithTurn(turn);
+                    else replace.Add(WithTurn(fd, turn));
+                }
             }
         }
+        replace.AddRange(changed.Values);
         return (list, replace);
     }
 }

@@ -392,7 +392,9 @@ public sealed class RailData
         foreach (var list in _replace.Values)
             foreach (var t in list)
                 if (_baseDia.ContainsKey(t.Number)) d[t.Number] = t;
-        foreach (var (n, t) in _retimed) d[n] = d.TryGetValue(n, out var r) && !ReferenceEquals(r, _baseDia[n]) ? t.WithTurn(r.Turn) : t;
+        // 運転課で時刻・番線を変えた所定の列車（駅の時刻が所定と違う）は、その変更のまま（臨時停車の時刻では上書きしない）
+        foreach (var (n, t) in _retimed)
+            d[n] = d.TryGetValue(n, out var r) && !ReferenceEquals(r, _baseDia[n]) ? (r.Stops.SequenceEqual(_baseDia[n].Stops) ? t.WithTurn(r.Turn) : r) : t;
         foreach (var (src, list) in _extra)
             if (src != source)
                 foreach (var t in list) d.TryAdd(t.Number, t);
