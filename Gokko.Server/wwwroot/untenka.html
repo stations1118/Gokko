@@ -177,6 +177,7 @@
           <span id="dgSteps"></span>
           <button id="dgGo" class="small" title="このグループの列車の所まで動かす">このグループへ</button>
           <label title="所定の試運転の線を出す（ふだんは出さない）"><input type="checkbox" id="dgTrial"> 試運転を表示</label>
+          <label title="このグループの列車に関係する所定の列車（追い越す・追い越される・交換・同じ番線など）だけ濃くし、ほかの所定の列車を薄く描く。外すと、所定の列車をすべて濃く描く"><input type="checkbox" id="dgEmph"> 関係列車を強調する</label>
         </div>
         <div class="note">このグループの列車を濃く、所定の列車を薄く描き、運行番号ごとに折返をつなぎます。関係する列車（追い越す・追い越される、単線で交換する、続行で間隔が詰まる、同じ番線を同じ時間に使う）は少し濃く描き、下に一覧を出します。<br>
           ◆を横にずらすと、その駅から先の時刻をまとめてずらします（Shift を押しながらだとその駅だけ）。詳細表示で縦にずらすと番線を変えます。◆をダブルクリックすると停車・通過を切り替えます。何もない所をつかむと横に動きます。</div>
@@ -1238,12 +1239,12 @@
         labels.push(`<text x="${L.left - 6}" y="${b.y + 4}" text-anchor="end" font-size="11" fill="${s.control ? "#e6e8eb" : "#9aa3ae"}" font-weight="${s.control ? 600 : 400}">${esc(s.name)}</text>`);
       }
     }
-    // 目盛り（1分ごと。5分ごとは少し濃く。時刻は下に）
+    // 目盛り（1分ごと。5分ごとは少し太く、0分と30分はもっと太く。時刻は下に）
     const every = dv.minPx >= 10 ? 5 : 10;
     for (let t = DAY0; t <= DAY1; t += 60) {
       const m = Math.round(t / 60) % 60, five = m % 5 === 0;
       if (dv.minPx < 8 && !five) continue;
-      P.push(`<line x1="${L.x(t)}" x2="${L.x(t)}" y1="${TOP - 6}" y2="${L.height - 18}" stroke="#3c414a" stroke-width="${m === 0 ? 1.4 : five ? 1 : 0.4}"/>`);
+      P.push(`<line x1="${L.x(t)}" x2="${L.x(t)}" y1="${TOP - 6}" y2="${L.height - 18}" stroke="#5f6773" stroke-width="${m === 0 || m === 30 ? 1.8 : five ? 1 : 0.6}"/>`);
       if (m % every === 0) P.push(`<text x="${L.x(t)}" y="${L.height - 4}" text-anchor="middle" font-size="10" fill="#9aa3ae">${fmt(t).slice(0, 5)}</text>`);
     }
     // 所定の列車: 薄く。関係する列車は少し濃く。運行は折返でつなぐ
@@ -1274,7 +1275,9 @@
         out.push(link(L, p.sh.pts[p.sh.pts.length - 1], b, color, 1.1, shunt));
       }
     }
-    P.push(`<g clip-path="url(#dgClip)" pointer-events="none" opacity="0.32">${faint.join("")}</g>`);
+    // 「関係列車を強調する」なら、関係しない所定の列車は薄く。外せば、すべて濃く
+    const faintOp = dv.emph === false ? 0.9 : 0.32;
+    P.push(`<g clip-path="url(#dgClip)" pointer-events="none" opacity="${faintOp}">${faint.join("")}</g>`);
     P.push(`<g clip-path="url(#dgClip)" pointer-events="none" opacity="0.9">${strong.join("")}</g>`);
     // このグループの列車（運行番号ごとに折返でつなぐ）
     const mineP = [];
@@ -1322,7 +1325,7 @@
     const inout = [];
     const mark = (pt, kind, unyo, color, strongMark) => {
       if (!pt) return;
-      const x = L.x(pt.t), y = L.y(pt.z, pt.track), op = strongMark ? 1 : 0.8;
+      const x = L.x(pt.t), y = L.y(pt.z, pt.track), op = strongMark ? 1 : faintOp; // 薄い線の列車の印は、線と同じ薄さ
       if (kind === "out") inout.push(`<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="5" fill="#2b2f36" stroke="${color}" stroke-width="1.6" opacity="${op}"><title>出庫${unyo ? `（運行${esc(unyo)}）` : ""}</title></circle>`
         + (unyo ? `<text x="${(x - 6).toFixed(1)}" y="${(y - 7).toFixed(1)}" text-anchor="end" font-size="10" font-weight="700" fill="${color}" opacity="${op}" paint-order="stroke" stroke="#2b2f36" stroke-width="2.5">${esc(unyo)}</text>` : ""));
       else inout.push(`<path d="M${x.toFixed(1)},${(y - 6).toFixed(1)} L${(x + 5.5).toFixed(1)},${(y + 4).toFixed(1)} L${(x - 5.5).toFixed(1)},${(y + 4).toFixed(1)} Z" fill="${color}" opacity="${op}"><title>入庫${unyo ? `（運行${esc(unyo)}）` : ""}</title></path>`
@@ -1694,6 +1697,8 @@
   $("dgDraw").onclick = () => (drawing ? stopDrawing("") : startDrawing());
   $("dgGo").onclick = () => { scrolledFor = null; drawDia(); };
   $("dgTrial").checked = !!dv.trial;
+  $("dgEmph").checked = dv.emph !== false;
+  $("dgEmph").onchange = () => { dv.emph = $("dgEmph").checked; saveDv(); drawDia(); };
   $("dgTrial").onchange = () => { dv.trial = $("dgTrial").checked; saveDv(); drawDia(); };
 
   async function loadPlan() {
