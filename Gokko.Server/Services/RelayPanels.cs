@@ -107,6 +107,12 @@ public sealed class RelayRoute
     /// <summary>着点ボタン。書かない進路は進路てこ式で、てこを倒すだけで構成する。</summary>
     public string? Dest { get; set; }
     [JsonIgnore] public bool ByLever => string.IsNullOrEmpty(Dest);
+    /// <summary>
+    /// この進路を選ぶ、ほかの着点ボタン（取り違えの救済）。新野崎の 25LD は、場内の着点 SD を押しても 25LD（＋ゲームの 22L）を取る。
+    /// 場内の進路を取る癖で SD を押すと、着点がないまま 25 のてこだけが倒れて、22L が取れずに詰むため
+    /// </summary>
+    public List<string> DestAlso { get; set; } = new();
+    public bool HasDest(string id) => Dest == id || DestAlso.Contains(id);
     /// <summary>総括制御: 着点 → いっしょに開通させる進路（例: 1RA の {"1": "2R"}。1 のてこを倒して着点 1 を押すと、1RA と 2R）。</summary>
     public Dictionary<string, string> Through { get; set; } = new();
     /// <summary>
@@ -1047,7 +1053,7 @@ public sealed class RelayStation
                 Event("button", "d" + id);
                 if (!Local()) return null;
                 // 取り直し: 接近鎖錠の時素の間に、てこを倒し直して同じ進路の着点ボタンを押すと、すぐ進路が戻る
-                var retake = Data.Routes.FirstOrDefault(r => r.Dest == id && _sig[r.Lever] == r.Side && _set.TryGetValue(r.Name, out var rs) && rs.ReleaseUntil != null);
+                var retake = Data.Routes.FirstOrDefault(r => r.HasDest(id) && _sig[r.Lever] == r.Side && _set.TryGetValue(r.Name, out var rs) && rs.ReleaseUntil != null);
                 if (retake != null)
                 {
                     _set[retake.Name].ReleaseUntil = null;
@@ -1055,7 +1061,7 @@ public sealed class RelayStation
                     return null;
                 }
                 // 倒れている発点てこ（いちばん新しく倒したもの）から、このボタンまでの進路を選ぶ
-                var cand = Data.Routes.Where(r => r.Dest == id && _sig[r.Lever] == r.Side && !LeverHasRoute(r.Lever))
+                var cand = Data.Routes.Where(r => r.HasDest(id) && _sig[r.Lever] == r.Side && !LeverHasRoute(r.Lever))
                     .OrderByDescending(r => _revAt.GetValueOrDefault(r.Lever)).FirstOrDefault();
                 if (cand != null) { _request[cand.Lever] = cand.Name; return null; }
                 // 総括制御: 倒れている第一場内のてこから、この着点まで（第一場内と第二場内をいっしょに）
