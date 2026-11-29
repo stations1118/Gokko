@@ -43,6 +43,7 @@ public sealed class Rules
             _appearing.Clear();
             _overlap.Clear();
             _leftover.Clear();
+            _lastInstructions = null;
         }
         _lastDay = daySec;
         _now = daySec + _dayOffset;
@@ -172,6 +173,218 @@ public sealed class Rules
         var changes = ad.GetProperty("changes").GetArrayLength();
         if (changes == 0 || gain < min || ad.GetProperty("scoreAfter").GetDouble() >= ad.GetProperty("scoreBefore").GetDouble())
             Report("運転整理の案", "-", $"案の中身がおかしい（整理 {changes}・縮む遅れ {gain}秒・下限 {min}秒）", once: ad.GetProperty("computedAt").ToString());
+    }
+
+    // ---- 決まり「司令員の出勤中」「退勤のあと」 ----
+    // 司令員が出勤しているあいだは、番線・出発順序・走行順・抑止・接続の切りを変えるのは司令員だけ（試験では、Driver で入れた操作だけ）。
+    // サーバーが自分で書いた指示を、別の処理が「司令員が入れた」と思って動く（11/29 の、走行順 → 出発順序 → 待避の番線）のを捕まえる網。
+    // 列車が駅・区間を抜けて画面から消えた分は、変化に数えない。臨時停車・打ち切り・後運用の差し替え（route/stop・route/turn）は見ていない
+
+    private const string OnDutyRule = "司令員の出勤中";
+    private const string AfterLeaveRule = "退勤のあと";
+
+    private Instructions? _lastInstructions; // 前に見た指示
+    private bool _dispatcherSeen;            // この場面で一度でも司令員が出勤した
+    private readonly Dictionary<(string Train, string Station), int?> _opTracks = new();       // 試験が入れた番線（null は指定を外した）
+    private readonly HashSet<(string Train, string Station)> _opHolds = new();                // 試験が抑止をかけた・外した
+    private readonly Dictionary<string, List<string>> _opOrders = new();                      // 駅 → 試験が入れた出発順序
+    private readonly Dictionary<(string A, string B), List<string>> _opSections = new();      // 区間 → 試験が入れた走行順
+    private readonly HashSet<string> _opCuts = new();                                         // 試験が切った・戻した接続の組
+
+    /// <summary>司令員の出勤・退勤を見張るか（一度でも出勤したら、そのあとずっと）。見張る間だけ、呼ぶ側が列車別設定を読んで渡す。</summary>
+    public bool WatchesDispatch => _dispatcherSeen;
+
+    /// <summary>出勤者の一覧（/api/tid/crew/role-attendance）の、司令員の人数。</summary>
+    public static int DispatcherCount(JsonElement roleAttendance) =>
+        roleAttendance.GetProperty("roles").EnumerateArray()
+            .Where(r => r.GetProperty("role").GetString() == "司令員")
+            .Select(r => r.GetProperty("people").GetArrayLength()).FirstOrDefault();
+
+    /// <summary>試験が入れた操作（Driver.PostAsync）。この操作で変わったものは、決まり「司令員の出勤中」で数えない。</summary>
+    public void NoteOperation(string path, JsonElement body)
+    {
+        string S(string name) => body.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+        List<string> Trains() => body.TryGetProperty("trains", out var v) && v.ValueKind == JsonValueKind.Array
+            ? v.EnumerateArray().Select(x => x.GetString() ?? "").ToList() : new();
+        switch (path)
+        {
+            case "route/track":
+                _opTracks[(S("train"), S("station"))] = body.TryGetProperty("track", out var t) && t.ValueKind == JsonValueKind.Number ? t.GetInt32() : null;
+                break;
+            case "route/hold": _opHolds.Add((S("train"), S("station"))); break;
+            case "route/order": _opOrders[S("station")] = Trains(); break;
+            case "route/section-order": _opSections[SectionKey(S("a"), S("b"))] = Trains(); break;
+            case "route/connection": _opCuts.Add(S("key")); break;
+            // ロープレ時刻の設定は、手で入れた指示をまとめて消す（数え直す）
+            case "clock" when body.TryGetProperty("time", out _): _lastInstructions = null; break;
+        }
+    }
+
+    /// <summary>
+    /// 決まり「司令員の出勤中」: 出勤中に、試験が入れていない番線・出発順序・走行順・抑止・接続の切りの変化がない。
+    /// 決まり「退勤のあと」: 出勤していた司令員が退勤したあとも、同じ変化を記録に出す（退勤したときの決まりを決めるための記録）。
+    /// routes は列車別設定（/api/admin/routes）、dia はダイヤグラム（/api/admin/diagram。出発順序・走行順・接続待ち）。
+    /// </summary>
+    public void ObserveDispatch(bool onDuty, JsonElement routes, JsonElement dia)
+    {
+        if (onDuty) _dispatcherSeen = true;
+        if (!_dispatcherSeen) return;
+        var now = Instructions.Read(routes, dia);
+        if (_lastInstructions is { } prev) CompareInstructions(prev, now, onDuty ? OnDutyRule : AfterLeaveRule);
+        _lastInstructions = now;
+    }
+
+    private void CompareInstructions(Instructions prev, Instructions now, string rule)
+    {
+        // 番線・抑止（列車ごとの、まだ扱いを終えていない駅。抜けた駅は列車別設定から消えるので、両方にある駅だけ比べる）
+        foreach (var (key, cur) in now.Stations)
+        {
+            var (train, station) = key;
+            var mine = _opTracks.TryGetValue(key, out var want);
+            // 待避の番線（出発順序で後ろの列車を待避の番線へ移す処理・自動の待避）。番線を決めた最初から待避の番線になるので、前の値と比べずに見る
+            if (cur.Source == "待避" && !mine && (!prev.Stations.TryGetValue(key, out var pp) || pp.Source != "待避"))
+                Report(rule, train, $"{cur.Name}の番線が、待避の番線（{cur.Track}番線）にされました", once: $"待避|{train}|{station}");
+            if (!prev.Stations.TryGetValue(key, out var p)) continue;
+            if (p.Track is { } a && cur.Track is { } b && a != b && !(mine && want == b))
+                Report(rule, train, $"{cur.Name}の番線が {a}番線 → {b}番線（{cur.Source}）", once: $"番線|{train}|{station}|{b}");
+            if (p.Source == "集中" && cur.Source != "集中" && !(mine && want == null))
+                Report(rule, train, $"{cur.Name}の番線の指示が消えました（{cur.Track?.ToString() ?? "-"}番線・{cur.Source}）", once: $"指示消え|{train}|{station}");
+            if (cur.Source == "集中" && p.Source != "集中" && !mine)
+                Report(rule, train, $"{cur.Name}に番線の指示（{cur.Track}番線）が入りました", once: $"指示入り|{train}|{station}");
+            if (p.Held != cur.Held && !_opHolds.Contains(key))
+                Report(rule, train, $"{cur.Name}の抑止が{(cur.Held ? "かかりました" : "外れました")}", once: $"抑止|{train}|{station}|{cur.Held}");
+        }
+
+        // 出発順序（駅・向きごと）
+        foreach (var key in prev.Orders.Keys.Union(now.Orders.Keys))
+        {
+            var seen = now.OrderSeen.GetValueOrDefault(key.Station) ?? new();
+            var before = (prev.Orders.GetValueOrDefault(key) ?? new()).Where(seen.Contains).ToList();
+            var after = now.Orders.GetValueOrDefault(key) ?? new();
+            if (after.SequenceEqual(before)) continue;
+            if (_opOrders.TryGetValue(key.Station, out var exp) && SameOrder(after, exp)) continue;
+            // 試験が入れた走行順と同じ並びなら、走行順からサーバーがそろえたもの（RouteEngine.SyncOrders）
+            var synced = after.Count > 0 && _opSections.Values.Any(s => SameOrder(after, s)) ? "（試験が入れた走行順と同じ並び。走行順からそろえたもの）" : "";
+            var name = now.StationNames.GetValueOrDefault(key.Station) ?? prev.StationNames.GetValueOrDefault(key.Station) ?? key.Station;
+            Report(rule, after.FirstOrDefault() ?? before.FirstOrDefault() ?? "-", $"{name} {key.Dir}の出発順序が {Show(before)} → {Show(after)}{synced}",
+                once: $"順序|{key.Station}|{key.Dir}|{Show(after)}");
+        }
+
+        // 走行順（単線区間ごと）
+        foreach (var key in prev.Sections.Keys.Union(now.Sections.Keys))
+        {
+            var seen = now.SectionSeen.GetValueOrDefault(key) ?? new();
+            var before = (prev.Sections.GetValueOrDefault(key) ?? new()).Where(seen.Contains).ToList();
+            var after = now.Sections.GetValueOrDefault(key) ?? new();
+            if (after.SequenceEqual(before)) continue;
+            if (_opSections.TryGetValue(key, out var exp) && SameOrder(after, exp)) continue;
+            var name = now.SectionNames.GetValueOrDefault(key) ?? prev.SectionNames.GetValueOrDefault(key) ?? $"{key.A}〜{key.B}";
+            Report(rule, after.FirstOrDefault() ?? before.FirstOrDefault() ?? "-", $"{name}の走行順が {Show(before)} → {Show(after)}",
+                once: $"走行順|{key.A}|{key.B}|{Show(after)}");
+        }
+
+        // 接続の切り（接続待ちの一覧に両方とも出ている組だけ）
+        foreach (var (key, label) in now.Connections)
+        {
+            if (!prev.Connections.ContainsKey(key) || prev.Cuts.Contains(key) == now.Cuts.Contains(key) || _opCuts.Contains(key)) continue;
+            Report(rule, "-", $"接続（{label}）を{(now.Cuts.Contains(key) ? "切りました" : "戻しました")}", once: $"接続|{key}|{now.Cuts.Contains(key)}");
+        }
+
+        static string Show(List<string> l) => l.Count == 0 ? "（なし）" : string.Join(" → ", l);
+    }
+
+    /// <summary>list の列車が、みな order にいて、order と同じ順に並んでいるか。</summary>
+    private static bool SameOrder(List<string> list, List<string> order)
+    {
+        var idx = list.Select(t => order.IndexOf(t)).ToList();
+        return idx.All(i => i >= 0) && idx.Zip(idx.Skip(1)).All(p => p.First < p.Second);
+    }
+
+    private static (string, string) SectionKey(string a, string b) => string.CompareOrdinal(a, b) <= 0 ? (a, b) : (b, a);
+
+    /// <summary>ある時点の指示（司令員が入れられるもの）。</summary>
+    private sealed class Instructions
+    {
+        public readonly Dictionary<(string Train, string Station), (int? Track, string Source, bool Held, string Name)> Stations = new();
+        public readonly Dictionary<(string Station, string Dir), List<string>> Orders = new();
+        public readonly Dictionary<string, HashSet<string>> OrderSeen = new();   // 駅 → 出発順序の画面に出ている列車（順序に入っていなくても）
+        public readonly Dictionary<string, string> StationNames = new();
+        public readonly Dictionary<(string A, string B), List<string>> Sections = new();
+        public readonly Dictionary<(string A, string B), HashSet<string>> SectionSeen = new();
+        public readonly Dictionary<(string A, string B), string> SectionNames = new();
+        public readonly Dictionary<string, string> Connections = new();          // 接続の組 → 表示
+        public readonly HashSet<string> Cuts = new();
+
+        public static Instructions Read(JsonElement routes, JsonElement dia)
+        {
+            static string S(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+            var x = new Instructions();
+            foreach (var t in routes.GetProperty("trains").EnumerateArray())
+            foreach (var s in t.GetProperty("stations").EnumerateArray())
+                x.Stations[(S(t, "train"), S(s, "stationId"))] = (s.GetProperty("track").ValueKind == JsonValueKind.Number ? s.GetProperty("track").GetInt32() : null,
+                    S(s, "source"), s.TryGetProperty("held", out var h) && h.ValueKind == JsonValueKind.True, S(s, "name"));
+
+            foreach (var o in dia.GetProperty("orders").EnumerateArray())
+            {
+                var station = S(o, "station");
+                x.StationNames[station] = S(o, "name");
+                var trains = o.GetProperty("trains").EnumerateArray().ToList();
+                x.OrderSeen[station] = trains.Select(t => S(t, "train")).ToHashSet();
+                foreach (var g in trains.Where(t => t.GetProperty("index").GetInt32() >= 0).GroupBy(t => S(t, "direction")))
+                    x.Orders[(station, g.Key)] = g.OrderBy(t => t.GetProperty("index").GetInt32()).Select(t => S(t, "train")).ToList();
+            }
+
+            foreach (var sec in dia.GetProperty("sections").EnumerateArray())
+            {
+                var key = SectionKey(S(sec, "a"), S(sec, "b"));
+                x.SectionNames[key] = S(sec, "name");
+                var trains = sec.GetProperty("trains").EnumerateArray().ToList();
+                x.SectionSeen[key] = trains.Select(t => S(t, "train")).ToHashSet();
+                var fixedOrder = trains.Where(t => t.GetProperty("index").GetInt32() >= 0).OrderBy(t => t.GetProperty("index").GetInt32()).Select(t => S(t, "train")).ToList();
+                if (fixedOrder.Count > 0) x.Sections[key] = fixedOrder;
+            }
+
+            foreach (var c in dia.GetProperty("connections").GetProperty("rows").EnumerateArray())
+            {
+                var key = S(c, "key");
+                x.Connections[key] = $"{S(c, "station")} {S(c, "waiter")} の {S(c, "feeder")} 待ち";
+                if (c.GetProperty("cut").GetBoolean()) x.Cuts.Add(key);
+            }
+            return x;
+        }
+    }
+
+    private readonly HashSet<string> _absentNotes = new(); // 出来事の記録のうち「司令員不在」の行
+
+    /// <summary>出来事の記録（/api/admin/state の log。新しい100件）から、「司令員不在」で自動にしたことの行を集める。</summary>
+    public void ObserveEvents(JsonElement state)
+    {
+        foreach (var l in state.GetProperty("log").EnumerateArray())
+            if (l.GetProperty("message").GetString() is { } m && m.Contains("司令員不在")) _absentNotes.Add(m);
+    }
+
+    /// <summary>退勤のあとの変化のうち、詰まり（互いに待つ形）を司令員不在の自動でほどいたもの。破りにしない（結果には出す）。</summary>
+    public List<Violation> Excused { get; } = new();
+
+    /// <summary>
+    /// 決まり「退勤のあと」の例外: 退勤したら残った指示はそのまま残すが、詰まり（互いに待つ形）を司令員不在の自動でほどくのは破りにしない
+    /// （ユーザーが決めた。2026-11-30）。ほどいたときは、サーバーの記録に「司令員不在」と、列番・駅（接続なら組）が出る
+    /// （番線の指示の取り消し: RouteEngine.UndoStuckTrackChange、接続を切る: RouteEngine.Connections）。
+    /// 出来事の記録はサーバーのメモリにしかないので、見張っている間に <see cref="ObserveEvents"/> で集めておく。
+    /// </summary>
+    public void ExcuseUnstuck()
+    {
+        var lines = _absentNotes;
+        foreach (var v in Violations.Where(v => v.Rule == AfterLeaveRule).ToList())
+        {
+            var label = Regex.Match(v.Text, "^接続（(.+?)）").Groups[1].Value;
+            var station = Regex.Match(v.Text, "^(.+?)の番線").Groups[1].Value;
+            var hit = label.Length > 0 ? lines.Any(l => l.Contains(label.Replace(" 待ち", ""))) // 記録は「駅 待つ列車 の 受ける列車 待ちを自動で切りました」
+                : station.Length > 0 && lines.Any(l => l.Contains(v.Train) && l.Contains(station));
+            if (!hit) continue;
+            Violations.Remove(v);
+            Excused.Add(v);
+        }
     }
 
     /// <summary>走り終えたあとの確かめ（今は、途中で見たものだけで決める）。</summary>

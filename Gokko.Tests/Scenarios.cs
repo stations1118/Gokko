@@ -467,9 +467,58 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                     throw new InvalidOperationException($"連875C が 3番線で連結を待っていません: {status ?? "いない"}");
                 d.Log($"連875C: {status}");
             })
+        ]),
+
+        // 11/29 本番: 司令員が出勤中に単線区間の走行順を入れると、サーバーが両端の駅の出発順序を黙って作り、それを司令員の指示と思った
+        // 処理（出発順序で後ろの列車を待避の番線へ移す）が、番線を勝手に変えていた（PR #205 で、出勤中はその処理を使わない）。
+        // 所定の形: 大道寺を下りで 1250（江ノ原検 12:01 発・大道寺 12:04 発・1番線）→ 1206A（館浜 12:00 発・大道寺 12:12 発・1番線）の順に出る。
+        // 1250 は 11:59:08 に江ノ原信号場で出てきて、12:01:08 に大道寺の場内を取る。司令員が、その間に 1206A を先にする
+        // （走行順からそろえる出発順序には、そのとき走っている列車しか入らないので、1250 が出てきてから入れる）。
+        // 出勤中は、司令員が入れていない番線・順序・抑止・接続の切りの変化を、決まり「司令員の出勤中」が見張る
+        new("司令員の出勤中に走行順を入れる", "11:56", 30, "司令員が出勤してから、大道寺〜藤江の走行順で 1206A を 1250 より先にする。大道寺の番線は変わらない（司令員が入れていない指示の変化がない）",
+        [
+            new(0.3, "司令員が出勤する", async d => { await d.DispatcherOnAsync(); d.Log("司令員（試験の中で作った人）が出勤した"); }),
+            new(3.6, "大道寺〜藤江の走行順で、1206A を 1250 より先にする", SwapDaidojiAsync),
+            new(7, "1250・1206A の大道寺の番線", LogDaidojiAsync),
+            new(29, "司令員はまだ出勤している", async d =>
+            {
+                if (!await d.DispatcherOnDutyAsync()) throw new InvalidOperationException("司令員が退勤しています（場面の途中で自動退勤した）");
+                d.Log("司令員は出勤したまま");
+            })
+        ]),
+
+        // 退勤したら、残った指示はそのまま残す（ユーザーが決めた。2026-11-30）。退勤しただけで番線・順序などが変わったら、決まり「退勤のあと」で破り。
+        // 例外は、詰まり（互いに待つ形）を司令員不在の自動でほどいたときだけ（Rules.ExcuseUnstuck）
+        new("走行順を入れたまま退勤する", "11:56", 30, "司令員が出勤して大道寺〜藤江の走行順で 1206A を 1250 より先にし、1250 が大道寺の場内を取る前に退勤する。退勤しただけで大道寺の番線などが変わらない",
+        [
+            new(0.3, "司令員が出勤する", async d => { await d.DispatcherOnAsync(); d.Log("司令員（試験の中で作った人）が出勤した"); }),
+            new(3.6, "大道寺〜藤江の走行順で、1206A を 1250 より先にする", SwapDaidojiAsync),
+            new(4.2, "司令員が退勤する（走行順は入れたまま）", async d => { await d.DispatcherOffAsync(); d.Log("司令員が退勤した"); await LogDaidojiAsync(d); }),
+            new(7, "1250・1206A の大道寺の番線", LogDaidojiAsync)
         ])
 
     ];
+
+    /// <summary>大道寺〜藤江の走行順を、今の並び（自動の順）から 1250 と 1206A を入れ替えたものにする（司令用管理画面で並べ替えて送るのと同じ）。</summary>
+    private static async Task SwapDaidojiAsync(Driver d)
+    {
+        var order = await d.SectionOrderAsync("TH65", "TH64");
+        int i = order.IndexOf("1250"), j = order.IndexOf("1206A");
+        if (i < 0 || j < 0) throw new InvalidOperationException($"大道寺〜藤江の走行順に 1250・1206A がいません: {string.Join(" ", order)}");
+        (order[i], order[j]) = (order[j], order[i]);
+        await d.PostAsync("route/section-order", new { a = "TH65", b = "TH64", trains = order });
+        d.Log($"大道寺〜藤江の走行順: {string.Join(" → ", order)}");
+        await LogDaidojiAsync(d);
+    }
+
+    private static async Task LogDaidojiAsync(Driver d) =>
+        d.Log($"大道寺: 1250 {await TrackAtAsync(d, "1250", "TH65")}・1206A {await TrackAtAsync(d, "1206A", "TH65")}");
+
+    /// <summary>列車別設定のその駅の番線（記録用の文）。</summary>
+    private static async Task<string> TrackAtAsync(Driver d, string train, string station) =>
+        await d.StationsOfAsync(train) is not { } st ? "（走っていない）"
+        : st.FirstOrDefault(s => s.Id == station) is not { } s ? "（もう通った）"
+        : s.Track is { } t ? $"{t}番線" : "（番線なし）";
 
     /// <summary>これから着く駅（まだ進路を取っていない・番線を2つ以上選べる）の番線を、ほかの番線に変える。</summary>
     // 単線の駅で、対向列車（同じ2駅を逆の順に通る列車）が使う番線に変える
@@ -524,9 +573,46 @@ public sealed record Step(double At, string Text, Func<Driver, Task> Do);
 public sealed record StationInfo(string Id, string Name, string StopType, int? Track, List<int> Options, bool Locked);
 
 /// <summary>場面の操作から使う道具（司令用管理画面と同じ API を呼ぶ）。</summary>
-public sealed class Driver(HttpClient http, string url, Action<string> log, IReadOnlySet<string> doubleTrack) : IAsyncDisposable
+/// <param name="onPost">試験が入れた操作（API の道と中身）を知らせる先。決まり「司令員の出勤中」が、試験の操作を数えないために使う</param>
+public sealed class Driver(HttpClient http, string url, Action<string> log, IReadOnlySet<string> doubleTrack, Action<string, JsonElement>? onPost = null) : IAsyncDisposable
 {
     private FakePlayer? _player;
+    private string? _dispatcherToken;
+
+    /// <summary>
+    /// 司令員を1人出勤させる（タブレット・乗務メニューの「出勤」と同じ口）。試験の中で乗務員を作り、役職「司令員」を振って、ログインして出勤する。
+    /// 自動退勤は、出勤・最後の操作から実際の時間で30分（8倍速ならロープレ時刻で4時間）なので、場面の中では起きない。
+    /// </summary>
+    public async Task DispatcherOnAsync()
+    {
+        if (_dispatcherToken == null)
+        {
+            var created = await (await http.PostAsJsonAsync($"{url}/api/admin/crew/users", new { name = "試験の司令員", joinYear = 2020, depot = "道列" }))
+                .EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>();
+            var id = created.GetProperty("id").GetString();
+            await PostAsync("crew/roles", new { id, role = "司令員", on = true });
+            // 試験のサーバーは合言葉なし（appsettings の Password が空）なので、画面からのログインと同じ本物の合い札になる
+            var login = await (await http.PostAsJsonAsync($"{url}/api/tid/login", new { id, password = created.GetProperty("password").GetString() }))
+                .EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>();
+            _dispatcherToken = login.GetProperty("token").GetString();
+        }
+        await RoleAttendAsync(true);
+    }
+
+    /// <summary>司令員が出勤しているか（出勤者の欄と同じ口。サーバーが自動退勤させていれば false）。</summary>
+    public async Task<bool> DispatcherOnDutyAsync() =>
+        Rules.DispatcherCount(await http.GetFromJsonAsync<JsonElement>($"{url}/api/tid/crew/role-attendance")) > 0;
+
+    /// <summary>出勤させた司令員を退勤させる（出勤者の欄の［退勤］と同じ口）。</summary>
+    public Task DispatcherOffAsync() => RoleAttendAsync(false);
+
+    private async Task RoleAttendAsync(bool on)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"{url}/api/tid/crew/role-attend") { Content = JsonContent.Create(new { role = "司令員", on }) };
+        req.Headers.Add("X-Crew-Token", _dispatcherToken ?? "");
+        var res = await http.SendAsync(req);
+        if (!res.IsSuccessStatusCode) throw new InvalidOperationException($"司令員の{(on ? "出勤" : "退勤")}が {(int)res.StatusCode} を返しました: {await res.Content.ReadAsStringAsync()}");
+    }
 
     /// <summary>ゲームをつないだ列車の代わりを1本出す（乗務員を作ってログインし、クライアントと同じハブに、その回路に止まっていると報告し続ける）。</summary>
     public async Task JoinPlayerAsync(string train, List<string> circuits, bool inGame = true)
@@ -641,6 +727,7 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
     {
         var res = await http.PostAsJsonAsync($"{url}/api/admin/{path}", body);
         if (!res.IsSuccessStatusCode) throw new InvalidOperationException($"{path} が {(int)res.StatusCode} を返しました");
+        onPost?.Invoke(path, JsonSerializer.SerializeToElement(body));
     }
 
     /// <summary>走っている列車と、この先の駅（列車別設定と同じもの）。この先の駅が minStations 以上ある列車だけ。列番の順。</summary>
