@@ -79,7 +79,7 @@
   <span id="conn" class="status muted">未接続</span>
   <span id="error"></span>
   <span id="chime"></span>
-  <span id="jamAlert" title="押すと進路を取る順番の欄へ。互いに待って動けない列車の輪です。司令員の出勤中はサーバーが直さないので、順序・走行順・接続を直してください"></span>
+  <span id="jamAlert" title="押すと進路を取る順番の欄へ。互いに待って動けない列車の輪です。出発順序・走行順・番線はサーバーが直しません。司令員の出勤中は接続も直さないので、順序・走行順・番線・接続を直してください"></span>
   <span id="lateAlert" title="押すと自動運転列車の欄へ。遅れが10分を超えた自動運転列車です。司令員の出勤中はサーバーが消さないので、運休にするなら［消す］を押してください"></span>
   <span id="connAlert" title="押すと接続待ちの欄へ"></span>
   <span class="rpclock" title="ロープレ時刻（管理画面で設定する時刻）"><span id="rpClockNote" class="muted"></span><span id="rpClock">--:--:--</span></span>
@@ -334,7 +334,7 @@
     await act("POST", "/route/connection", { key: b.dataset.conn, cut });
   });
   $("connAlert").onclick = () => $("connSection").scrollIntoView({ behavior: "smooth" });
-  // 詰まり（互いに待って動けない列車の輪。RouteEngine.Jams）。司令員の出勤中はサーバーが手の順序・走行順・接続を直さないので、上に目立たせて出す
+  // 詰まり（互いに待って動けない列車の輪。RouteEngine.Jams）。出発順序・走行順・番線はサーバーが直さない（出勤中は接続も）ので、上に目立たせて出す
   function renderJams(q) {
     const rings = [...new Set((q || []).filter((x) => x.jam).map((x) => x.jam))];
     const head = $("jamAlert");

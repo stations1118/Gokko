@@ -31,7 +31,6 @@ public readonly record struct InstructionSource(InstructionSourceKind Kind, stri
     public static readonly InstructionSource ManualRouteCancel = Auto("手動進路の取消");
     public static readonly InstructionSource StuckTrackUndo = Auto("詰まりの番線の取消");
     public static readonly InstructionSource StuckConnectionCut = Auto("詰まりの接続の切り");
-    public static readonly InstructionSource StuckOrderFix = Auto("詰まりの順序の直し");
 
     /// <summary>
     /// 片づけ: 列車が駅・区間を抜けたので、その列車を順序から外す・その駅の指示を消す（CentralControl.RemoveFromOrder・ForgetAt）。
@@ -83,11 +82,11 @@ public static class AutoInstructionRule
     public static bool MayOverridePerson(CrewRoster crew) => !crew.DispatcherOnDuty();
 
     /// <summary>
-    /// 詰まり（互いに待つ輪）で、その種類の待ちを外す・指示を直してよいか（ユーザーが決めた。2026-11-30）。
+    /// 詰まり（互いに待つ輪）で、その種類の待ちを外す・指示を直してよいか（ユーザーが決めた）。
     /// ・サーバーの決まりの待ち（入換の出発を先に など）: 司令員がいてもいなくても外す（決まりどうしの食い違い）
-    /// ・ダイヤの順の待ち（自動の出発順序・単線の走行順）: 司令員がいなければだけ外す（追い越し・行き違いの駅を変えるのは司令員のすること）
-    /// ・指示（人の順序・走行順・番線・接続・手動進路の取消の抑止、サーバーが決めた番線）: 司令員がいなければだけ直す
-    /// 出勤中に外さない分は、進路を取る順番の表に「詰まり」と出し、司令員に直してもらう。退勤しても、残った指示はそのまま残す。
+    /// ・指示（人の番線・接続・手動進路の取消の抑止）: 司令員がいなければだけ直す
+    /// 列車の順序（出発順序・走行順）は、ダイヤと司令員だけが決める。詰まりでもサーバーは変えない（司令員がいなくなっても）。
+    /// 外さない分は、進路を取る順番の表に「詰まり」と出し、司令員に直してもらう。退勤しても、残った指示はそのまま残す。
     /// </summary>
     public static bool MayUntangle(JamWaitKind kind, CrewRoster crew) => kind switch
     {
@@ -117,10 +116,7 @@ public enum JamWaitKind
     /// <summary>サーバーの決まりの待ち。詰まりなら、いつでも外す。</summary>
     ServerRule,
 
-    /// <summary>ダイヤの順の待ち（自動の出発順序・単線区間の走行順）。司令員がいなければだけ外す。</summary>
-    DiaOrder,
-
-    /// <summary>指示（人が入れたもの・サーバーが決めた番線・手動進路の取消の抑止・接続）による待ち。司令員がいなければだけ直す。</summary>
+    /// <summary>指示（人が入れた番線・手動進路の取消の抑止・接続）による待ち。司令員がいなければだけ直す。</summary>
     Instruction
 }
 

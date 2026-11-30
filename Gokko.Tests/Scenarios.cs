@@ -537,14 +537,19 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         // 詰まり（互いに待つ輪）: 手で決めた出発順序で、入換で入る前の始発列車を、その入換先の番線にいる列車より先にする。
         // 大道寺4番線: 1103A（12:36:40 着・12:37:40 発）が出てから、Y線の 1299C（12:43 発）が入換で4番線へ入る。
         // 出発順序を 1299C → 1103A にすると、1103A は出発順序で 1299C を、1299C は4番線を先に使う 1103A を待つ。
-        // 司令員がいなければ、サーバーが順序の 1103A を 1299C の前へ直して出す（自動（詰まりの順序の直し）。決まり「詰まりの輪」「詰まり」で見る）
-        new("手で決めた順序の輪を不在でほどく", "12:15", 35, "大道寺の出発順序を、入換前の 1299C → 4番線の 1103A にする。司令員がいないので、サーバーが順序を直し、1103A・1299C とも出る",
+        // 司令員がいなくても、サーバーは手の並びを直さない（順序を決めるのはダイヤと司令員だけ）。「詰まり」と出したまま、
+        // 1103A が10分遅れた所で消え（遅れた列車を消す決まり）、1299C が出る
+        new("手で決めた順序の輪は不在でも直さない", "12:15", 42, "大道寺の出発順序を、入換前の 1299C → 4番線の 1103A にする。司令員がいなくても、サーバーは順序を直さない。1103A が10分遅れて消え、1299C が出る",
         [
             new(18, "大道寺の出発順序を 1299C → 1103A にする", JamDaidojiOrderAsync),
-            // 輪が30秒（実時間。8倍速ではロープレ時刻の4分）続いてから直す。1299C の入換待ちは 12:39:30 ごろから
-            new(31, "1103A が大道寺を出た", async d => await PassedAsync(d, "1103A", "TH65")),
-            new(34, "1299C が大道寺を出た", async d => await PassedAsync(d, "1299C", "TH65"))
-        ]),
+            new(29, "大道寺の出発順序は 1299C → 1103A のまま", async d =>
+            {
+                var o = await d.FixedOrderAsync("TH65");
+                if (o == null || !o.Contains("1299C 1103A")) throw new InvalidOperationException($"大道寺の出発順序が変わりました: {o ?? "（なし）"}");
+                d.Log($"大道寺の出発順序: {o}");
+            }),
+            new(41, "1299C が大道寺を出た", async d => await PassedAsync(d, "1299C", "TH65"))
+        ], Expected: [("詰まりの輪", "1103A"), ("詰まりの輪", "1299C"), ("詰まりで消した", "1103A"), ("詰まり", "1103A"), ("詰まり", "1299C")]),
 
         // 同じ輪を、司令員の出勤中に作る。サーバーは順序を直さず（決まり「司令員の出勤中」）、進路を取る順番の表に「詰まり」と出す。
         // 司令員が順序を自動に戻すと、1103A・1299C とも出る
@@ -765,31 +770,6 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 d.Log($"1384C: {why}");
                 d.LeavePlayer();
             })
-        ]),
-
-        // 手で決めた出発順序の輪を、司令員不在でほどくとき（RouteEngine.FixJammedOrder）、待つ列車と相手が両方入った手の並びを、ほかの駅のものも全部そろえる。
-        // 「手で決めた順序の輪を不在でほどく」と同じ大道寺の順序（1299C → 1103A）に加えて、浜園の出発順序も 1299C → 1103A にしておく。
-        // 大道寺の輪をほどくとき、浜園の並びも 1103A → 1299C にそろう（そろわないと、浜園で 1103A が後ろの 1299C を待って動けない）
-        new("手で決めた順序の輪をほどくとほかの駅もそろう", "12:15", 35, "大道寺と浜園の出発順序を 1299C → 1103A にする。司令員がいないので、大道寺の輪をほどくとき浜園の並びも 1103A が先にそろい、1103A・1299C とも出る",
-        [
-            new(18, "大道寺の出発順序を 1299C → 1103A にする", JamDaidojiOrderAsync),
-            new(18.2, "浜園の出発順序も 1299C → 1103A にする", async d =>
-            {
-                var (ok, status, msg) = await d.TryPostAsync("route/order", new { station = "TH70", trains = new[] { "1299C", "1103A" } });
-                if (!ok) throw new InvalidOperationException($"浜園の出発順序が断られました（{status}。この場面は作れない）: {msg}");
-                d.Log($"浜園の出発順序: {await d.FixedOrderAsync("TH70") ?? "（なし）"}");
-            }),
-            new(31, "1103A が大道寺を出た。大道寺・浜園の並びがどちらも 1103A が先になった", async d =>
-            {
-                await PassedAsync(d, "1103A", "TH65");
-                var fixes = d.RecordLines("incidents").Where(l => l.Contains("自動（詰まりの順序の直し）: 1103A を ")).ToList();
-                foreach (var name in new[] { "大道寺", "浜園" })
-                    if (!fixes.Any(l => l.Contains($"1103A を {name} で 1299C より先にしました")))
-                        throw new InvalidOperationException($"{name}の並びを直した記録がありません（記録: {string.Join(" ／ ", fixes)}）");
-                if (await d.FixedOrderAsync("TH70") is { } o && o.Contains("1299C 1103A")) throw new InvalidOperationException($"浜園の出発順序がそろっていません: {o}");
-                d.Log($"直した記録: {string.Join(" ／ ", fixes)}");
-            }),
-            new(34, "1299C が大道寺を出た", async d => await PassedAsync(d, "1299C", "TH65"))
         ]),
 
         // 手動進路の取消で入る抑止（RouteEngine.ManualHold）。司令員不在で、ほかの列車がこの列車を待ち続けたら（30秒）、外す。

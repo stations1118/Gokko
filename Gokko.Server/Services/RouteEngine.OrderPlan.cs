@@ -5,8 +5,11 @@ namespace Gokko.Server.Services;
 // ・ある駅で順序を入れ替えた・◆をずらした列車は、遅れた分をこの先の駅にも足すので、この先の駅の順序も同じように入れ替わる
 // ・駅間では追い越せない（先に出た列車より先に着かない）。同じ番線の先の列車が出るまでは、その番線に入れない
 // ・いまの遅れは順序に入れない（遅れだけでは順序を変えない。変えるのは司令員がダイヤグラムで調整したときだけ）
-// ・別の番線（待避の番線）に止まっている列車は、止まっているあいだに着く列車に抜かれ、その後ろに出る（ダイヤと違う列車でも）
-// ・ダイヤのない列車（時刻表にない列番の参加者の列車など）も、今の位置からの見込みの時刻で入れる
+// ・前を走る列車を追い越すのは、ダイヤの追い越し・司令員が決めた順序・◆をずらしたときだけ（PlanMayOvertake）
+// ・駅を抜けた列車も、そこで足していた遅れた分をこの先の駅に足したままにする（_shiftCarry。駅を抜けても、入れ替えた前後はこの先の駅で保つ）
+// ・駅の自動の出発順序・単線区間の走行順は、どちらもこの計画から作る（固めずに、計画が変われば並びも変わる）
+// ・ダイヤのない列車（時刻表にない列番の参加者の列車など）も、今の位置からの見込みの時刻で入れる。ダイヤの列車の着・発・前後は、
+//   ダイヤのない列車で動かさない（続いて着く・同じ番線・前を走る・手の順序のどれでも待たない。司令員が2本とも手で並べたときだけ待つ）
 // 計算は Tick で、順序に関わるもの（集中扱いの指示・列車の出入り・駅を抜けた）が変わったときだけ行う
 public sealed partial class RouteEngine
 {
@@ -24,11 +27,19 @@ public sealed partial class RouteEngine
         public Dictionary<(string Station, Dir Dir), List<string>> Depart { get; } = new();
         /// <summary>列番・駅 → 調整したダイヤの着・発。</summary>
         public Dictionary<(string Train, string Station), OrderTimes> Times { get; } = new();
-        /// <summary>駅・抜く列車・抜かれる列車: 別の番線に止まっているあいだに着いて、先に出る（ダイヤの追い越しでなくても）。</summary>
-        public HashSet<(string Station, string By, string Standing)> PassBy { get; } = new();
+        /// <summary>列番 → 計画のいちばん手前の駅と、そこに入るときの遅れた分（Initial）・そこを出るときの遅れた分（After）。ダイヤの列車だけ。</summary>
+        public Dictionary<string, ShiftCarry> Carry { get; } = new();
     }
 
+    /// <summary>調整で遅れた分の引き継ぎ（OrderPlan.Carry）。</summary>
+    private sealed record ShiftCarry(string Station, double Initial, double After);
+
     private OrderPlan? _orderPlan;
+    /// <summary>
+    /// 本物の計画（RefreshOrderPlan で作ったもの）の Carry。駅を抜けた列車は、そこで足していた遅れた分を、この先の駅にも足したままにする
+    /// （手前の駅で司令員が入れ替えた・◆をずらした前後は、その駅を抜けたあとも、この先の駅で保つ）。試算（WithWhatIf）では書き換えない
+    /// </summary>
+    private Dictionary<string, ShiftCarry> _shiftCarry = new();
     private int _orderPlanKey;
     /// <summary>集中扱いの指示が変わった回数（_central.Changed）。順序を作り直すかの目安。</summary>
     private long _centralVersion;
@@ -59,27 +70,11 @@ public sealed partial class RouteEngine
     }
 
     /// <summary>
-    /// 待避の番線（別の番線）に止まっている y を、x が止まっているあいだに着いて先に出るか。
-    /// 止まっている列車は、そのあいだに来る列車に抜かれる（ダイヤと違う列車・ダイヤのない列車でも）。
-    /// </summary>
-    /// 番線が分からない列車（ダイヤのない列車で、まだ進路を取っていない）は、y が待避の番線（loopTrack）にいれば別の番線とみなす。
-    /// </summary>
-    private static bool PassesWhileStanding(int? xTrack, double xArr, int? yTrack, OrderTimes yt, bool yEnds, int? loopTrack)
-    {
-        if (yEnds || yt.Dep <= yt.Arr || xArr >= yt.Dep) return false;
-        // x が y より先に着いていれば、y が止まっているあいだに来たのではない（y が先に出た・出かけている）。抜くのは y の方。
-        // 先頭が駅を出て最後尾が構内に残る 999C を、新野崎4番線で抜かれるのを待つ 975 が「抜く」とみなし、999C を 975 の後ろに回していた（2026-11-30 試験 09:37）
-        if (xArr < yt.Arr) return false;
-        if (xTrack is { } xt && yTrack is { } ytk) return xt != ytk;
-        return loopTrack is { } lt && yTrack == lt && xTrack != lt;
-    }
-
-    /// <summary>
     /// 運転順序を、変わったときだけ作り直す（Tick から。_lock の中）。変わったかは、集中扱いの指示の回数・列車ごとの抜けた駅の数などで見る。
     /// </summary>
     private void RefreshOrderPlan(DateTime now)
     {
-        if (!DiaMode) { _orderPlan = null; return; }
+        if (!DiaMode) { _orderPlan = null; _shiftCarry = new(); return; }
         var h = new HashCode();
         h.Add(Interlocked.Read(ref _centralVersion));
         foreach (var r in _runs.Values)
@@ -99,6 +94,18 @@ public sealed partial class RouteEngine
         if (_orderPlan != null && key == _orderPlanKey) return;
         _orderPlanKey = key;
         _orderPlan = BuildOrderPlan(now);
+        _shiftCarry = _orderPlan.Carry;
+    }
+
+    /// <summary>
+    /// 計画を作るときの、列車の遅れた分の初め（_shiftCarry から）。前の計画のいちばん手前の駅をもう抜けていれば、そこを出るときの分。
+    /// まだその駅にいれば、そこに入るときの分（その駅から計算し直す）。ダイヤのない列車は 0（今の位置から見込む）。
+    /// </summary>
+    private double CarriedShift(TrainRun r)
+    {
+        if (r.Dia == null || !_shiftCarry.TryGetValue(r.Train, out var c)) return 0;
+        if (r.Stations.FirstOrDefault(s => s.St.Id == c.Station) is not { } s) return 0;
+        return s.Done ? c.After : c.Initial;
     }
 
     private OrderPlan BuildOrderPlan(DateTime now)
@@ -114,7 +121,8 @@ public sealed partial class RouteEngine
             // ダイヤのない列車（時刻表にない列番で走る参加者の列車など）も入れる。着・発は今の位置からの見込み（PlanTimes）
             var runs = _runs.Values.Where(r => r.HasPosition && r.Initialized && r.Dir == dir).ToList();
             if (runs.Count == 0) continue;
-            var shift = runs.ToDictionary(r => r, _ => 0.0); // 調整で遅れた分（この先の駅にも足す）
+            // 調整で遅れた分（この先の駅にも足す）。抜けた駅で足していた分から始める（CarriedShift）
+            var shift = runs.ToDictionary(r => r, CarriedShift);
             var departed = new Dictionary<TrainRun, long>();  // 手前の駅を出た順（小さいほど先）
             long seq = 0;
 
@@ -139,7 +147,7 @@ public sealed partial class RouteEngine
                 if (here.Count == 0) continue;
 
                 // 着く順: もう着いている列車（始発・在線）→ 駅間にいる列車（近い順）→ 手前の駅を出た順
-                var present = here.Where(x => x.S.IsStart || (x.R.Front - z) * step >= 0).OrderBy(x => x.D).ToList();
+                var present = here.Where(x => x.S.IsStart || (x.R.Front - z) * step >= 0).OrderBy(x => x.D + shift[x.R]).ToList();
                 // 着いている列車（始発を除く）どうしは、先に着いた順に並べ直す（始発の列車の位置はそのまま）
                 var arrivedSlots = present.Select((x, i) => (x, i)).Where(p => !p.x.S.IsStart).Select(p => p.i).ToList();
                 var arrivedByHere = present.Where(x => !x.S.IsStart).ToList();
@@ -147,10 +155,14 @@ public sealed partial class RouteEngine
                     for (var j = i + 1; j < arrivedByHere.Count; j++)
                         if (IsAheadOf(arrivedByHere[j].R, arrivedByHere[i].R)) (arrivedByHere[i], arrivedByHere[j]) = (arrivedByHere[j], arrivedByHere[i]);
                 for (var i = 0; i < arrivedSlots.Count; i++) present[arrivedSlots[i]] = arrivedByHere[i];
-                var coming = here.Except(present)
-                    .OrderBy(x => departed.ContainsKey(x.R) ? 1 : 0)
-                    .ThenBy(x => departed.TryGetValue(x.R, out var k) ? k : -(x.R.Front * step + x.R.Fraction))
-                    .ToList();
+                // 駅間にいる列車は、先のゾーンにいる順。同じゾーンでは、駅間のどこにいるかが分かればその順、分からなければ調整したダイヤの着の順
+                // （同じ駅間を続いて走る2本の前後が、位置の分からないうちに入れ替わらないように）
+                var between = here.Except(present).Where(x => !departed.ContainsKey(x.R))
+                    .GroupBy(x => x.R.Front * step).OrderByDescending(g => g.Key)
+                    .SelectMany(g => g.All(x => x.R.FractionKnown)
+                        ? g.OrderByDescending(x => x.R.Fraction).ThenBy(x => x.A + shift[x.R])
+                        : g.OrderBy(x => x.A + shift[x.R]));
+                var coming = between.Concat(here.Except(present).Where(x => departed.ContainsKey(x.R)).OrderBy(x => departed[x.R])).ToList();
                 // 入換で番線に入る始発列車（検車区・引上線から。まだ入換を始めていない）は、入換の時刻から番線を使う。
                 // それより前に着く列車は、その番線に入れる（入換の列車がもう番線をふさいでいるとは考えない）
                 var shuntIn = present.Where(x => x.S.IsStart && x.S.ShuntFrom != null && x.S.Shunt != GroupState.Requested).ToList();
@@ -171,31 +183,33 @@ public sealed partial class RouteEngine
                 var times = new Dictionary<TrainRun, OrderTimes>();
                 List<string> order = new();
                 var arrival = sequence.Select((x, i) => (x.X.R, i)).ToDictionary(p => p.R, p => p.i); // 番線に入る順
-                int? loopTrack = _data.PassingStations.TryGetValue(station.Id, out var ps) ? ps.TrackFor(dir) : null;
-                var aside = new List<(TrainRun By, TrainRun Standing)>(); // 止まっているあいだに抜かれる列車（By が先に出る）
 
                 // 手で決めた出発順序で先の列車を待つと、同じ番線の後ろの列車も遅れるので、もう一度まわす
                 for (var pass = 0; pass < 4; pass++)
                 {
                     times.Clear();
-                    aside.Clear();
+                    // ダイヤの列車は、ダイヤのない列車に続いて着く・番線を空けるのを待つとは見ない（ダイヤの列車の着・発・前後を、ダイヤのない列車の見込みで動かさない）。
+                    // ダイヤのない列車は、どの列車にも続く
                     var lastOnTrack = new Dictionary<int, (string Train, double Dep)>();
-                    string? leader = null;
-                    double? leaderArr = null;
+                    var lastOnTrackDia = new Dictionary<int, (string Train, double Dep)>();
+                    string? leader = null, leaderDia = null;
+                    double? leaderArr = null, leaderDiaArr = null;
                     foreach (var (x, kind) in sequence)
                     {
                         var isComing = kind == 1;
+                        var isDia = x.R.Dia != null;
+                        var tracks = isDia ? lastOnTrackDia : lastOnTrack;
                         var arr = kind == 2 ? ShuntAt(x) : x.A + shift[x.R];
                         string? trackLeader = null;
-                        if (kind == 2 && x.Track is { } ts && lastOnTrack.TryGetValue(ts, out var lts))
+                        if (kind == 2 && x.Track is { } ts && tracks.TryGetValue(ts, out var lts))
                         {
                             arr = Math.Max(arr, lts.Dep + OrderHeadwaySeconds); // 入換は、その番線の先の列車が出てから
                             trackLeader = lts.Train;
                         }
                         if (isComing)
                         {
-                            if (leaderArr is { } la) arr = Math.Max(arr, la + OrderHeadwaySeconds);
-                            if (x.Track is { } t && lastOnTrack.TryGetValue(t, out var lt))
+                            if ((isDia ? leaderDiaArr : leaderArr) is { } la) arr = Math.Max(arr, la + OrderHeadwaySeconds);
+                            if (x.Track is { } t && tracks.TryGetValue(t, out var lt))
                             {
                                 arr = Math.Max(arr, lt.Dep + OrderHeadwaySeconds);
                                 trackLeader = lt.Train;
@@ -212,16 +226,22 @@ public sealed partial class RouteEngine
                             {
                                 if (y.R == x.R) break;
                                 if (ykind == 2 || y.S.IsStart || y.Ends || !times.TryGetValue(y.R, out var yt)) continue;
+                                if (isDia && y.R.Dia == null) continue; // ダイヤのない列車が前にいても、ダイヤの列車の発は遅らせない（物の上の待ちは運転で）
                                 if (!IsAheadOf(y.R, x.R)) continue;
                                 if (PlanMayOvertake(x.R, y.R, station.Id, manual)) continue;
-                                // 別の番線（待避の番線）に止まっている列車は、止まっているあいだに着いた列車に抜かれる
-                                var yTrack = here.First(h => h.R == y.R).Track;
-                                if (PassesWhileStanding(x.Track, arr, yTrack, yt, y.Ends, loopTrack)) { aside.Add((x.R, y.R)); continue; }
                                 dep = Math.Max(dep, yt.Dep + OrderHeadwaySeconds);
                             }
-                        times[x.R] = new OrderTimes(arr, dep, isComing ? leader : null, trackLeader);
-                        if (x.Track is { } t2 && !x.Ends) lastOnTrack[t2] = (x.R.Train, dep); // 終わる列車がいつ番線を空けるかは分からないので数えない
-                        if (isComing) (leader, leaderArr) = (x.R.Train, arr);
+                        times[x.R] = new OrderTimes(arr, dep, isComing ? (isDia ? leaderDia : leader) : null, trackLeader);
+                        if (x.Track is { } t2 && !x.Ends) // 終わる列車がいつ番線を空けるかは分からないので数えない
+                        {
+                            lastOnTrack[t2] = (x.R.Train, dep);
+                            if (isDia) lastOnTrackDia[t2] = (x.R.Train, dep);
+                        }
+                        if (isComing)
+                        {
+                            (leader, leaderArr) = (x.R.Train, arr);
+                            if (isDia) (leaderDia, leaderDiaArr) = (x.R.Train, arr);
+                        }
                     }
 
                     // 出発の順: 手で決めていればその順（入っていない列車は発の順の位置のまま）、なければ調整したダイヤの発の順
@@ -229,14 +249,6 @@ public sealed partial class RouteEngine
                         .Select(x => x.R.Train).ToList();
                     // 手で決めた順は、決めた列車どうしの前後だけ。入っていない列車は調整したダイヤの発の順の位置のまま（EffectiveOrder と同じ）
                     order = manual == null ? byDep : Reorder(byDep, manual.Where(byDep.Contains).ToList());
-                    // 抜かれる列車は、抜く列車が出てから出る（同じ番線の後ろの列車も遅れるので、もう一度まわす）
-                    var asideChanged = false;
-                    foreach (var (by, standing) in aside)
-                    {
-                        var need = times[by].Dep + OrderHeadwaySeconds;
-                        if (times[standing].Dep < need && (!floor.TryGetValue(standing, out var fa) || fa < need)) { floor[standing] = need; asideChanged = true; }
-                    }
-                    if (asideChanged) continue;
                     if (manual == null) break;
                     // 手で決めた順で、先の列車が出てから出る。ただし同じ番線で後ろにいる列車は追い越させられないので待たない（OrderHold と同じ）
                     var changed = false;
@@ -249,6 +261,8 @@ public sealed partial class RouteEngine
                         foreach (var y in fixedDeps)
                         {
                             if (x.Track != null && y.Track == x.Track && arrival[y.R] > arrival[x.R]) continue;
+                            // ダイヤの列車は、ダイヤのない列車を待たない。司令員が2本とも手で並べたときだけ待つ
+                            if (x.R.Dia != null && y.R.Dia == null && !(manual.Contains(x.R.Train) && manual.Contains(y.R.Train))) continue;
                             dep = Math.Max(dep, y.Dep + OrderHeadwaySeconds);
                         }
                         if (dep > times[x.R].Dep && (!floor.TryGetValue(x.R, out var f0) || f0 < dep)) { floor[x.R] = dep; changed = true; }
@@ -258,14 +272,14 @@ public sealed partial class RouteEngine
                 }
 
                 plan.Depart[(station.Id, dir)] = order;
-                foreach (var (by, standing) in aside) plan.PassBy.Add((station.Id, by.Train, standing.Train));
                 foreach (var x in here)
                 {
                     var t = times[x.R];
                     if (floor.TryGetValue(x.R, out var f) && f > t.Dep) t = t with { Dep = f };
                     plan.Times[(x.R.Train, station.Id)] = t;
-                    if (x.Ends) continue;
-                    shift[x.R] = Math.Max(0, t.Dep - x.D);
+                    var before = shift[x.R];
+                    if (!x.Ends) shift[x.R] = Math.Max(0, t.Dep - x.D);
+                    if (x.R.Dia != null) plan.Carry.TryAdd(x.R.Train, new ShiftCarry(station.Id, before, shift[x.R]));
                 }
                 // この先の駅に着く順は、実際に出る順（同じ番線で追い越せず、手で決めた順のとおりに出ないこともある）
                 foreach (var x in here.Where(x => !x.Ends).OrderBy(x => plan.Times[(x.R.Train, station.Id)].Dep).ThenBy(x => order.IndexOf(x.R.Train)))
@@ -276,26 +290,14 @@ public sealed partial class RouteEngine
         return plan;
     }
 
-    // ---- 出発順序を確定させる地点 ----
-    // 駅に近づいた列車（確定させる地点の回路に入った・駅に着いた・場内を取った・番線で発車を待つ始発列車）だけ、その駅の出発順序での前後を固める。
-    // ・新しく確定した列車は、運転順序の計画の順で、確定した列車の並びに差し込む。一度固めた列車どうしの前後は、計画が変わっても入れ替えない
-    //   （ダイヤのない列車の見込み・同じ駅間の前後が分からないなどで、計画の順が行ったり来たりしても、駅の近くの順番は揺れない）
-    // ・まだ遠い列車は、計画の順（ダイヤの順）の位置に並べる。確定した列車のあとにまとめると、駅に現れた始発の列車が、ダイヤで先の遠い列車より
-    //   前に並び、遠い列車がみな始発の列車の発車まで待つ線になっていた（駒野始発の回803A 08:40発のあとに、浜園にいた 791C 08:06発などが並んだ。2026-11-30）。
-    //   駅にいる列車が、後ろを走る遠い列車を待つのは、ダイヤ・司令員が決めた追い越しのときだけ（OrderHold）。始発の列車は、ダイヤで先の列車を待つ
-    // ・司令員が手で決めた出発順序があれば、そちらを使う（ここでは固めない）
-    // ・単線区間の走行順も、この駅から区間へ出る同じ向きの列車どうしは、固めた順に合わせる（RouteEngine.cs の AutoSectionOrder・DepartureSources）。
-    //   走行順は計画の時刻で並べるので、固めたあとで計画が変わると（手前の駅を抜けて、そこで足していた遅れが消えた・◆をずらしたなど）、
-    //   出発順序では A が先・走行順では B が先になり、駅で互いに待っていた
+    // ---- 遠い列車を待たない地点 ----
+    // 駅の自動の出発順序は、いつも運転順序の計画の順（ダイヤ＋司令員の調整）。並びは固めない。
+    // 並びには遠い列車も計画の位置で入るが、待つのは、その駅に近づいた列車（OrderLocked）だけ（OrderHold。遠い列車を待つと遅れる）
 
-    /// <summary>駅・向き → 出発順序（計画の順。確定した列車どうしは固めた前後）。ダイヤ運転中で、手で決めていない駅だけ。</summary>
-    private readonly Dictionary<(string Station, Dir Dir), List<string>> _lockedDepart = new();
-    /// <summary>駅・向き → 確定した列車の固めた並び。</summary>
-    private readonly Dictionary<(string Station, Dir Dir), List<string>> _lockSequence = new();
     private readonly Dictionary<(string Station, Dir Dir), HashSet<string>> _lockCircuits = new();
 
     /// <summary>
-    /// 出発順序を確定させる地点の回路。RouteRules.json の orderLock に書いてあればそれ、なければ、その駅・向きの場内（通過）の進路の
+    /// 遠い列車を待たない地点の回路。RouteRules.json の orderLock に書いてあればそれ、なければ、その駅・向きの場内（通過）の進路の
     /// いちばん手前の進路の接近の回路（接近鎖錠の区間。たいてい2〜10個）。
     /// </summary>
     private HashSet<string> LockCircuitsOf(StationDef st, Dir dir)
@@ -310,9 +312,9 @@ public sealed partial class RouteEngine
     }
 
     /// <summary>
-    /// 列車が、駅 s の出発順序を確定させる地点を過ぎたか。番線にいる始発列車（入換で入る前の列車を除く）は、もう確定している。
-    /// 手前の駅（進路を扱う駅）を出た列車（出発信号機を過ぎた）も確定する: 次にこの駅に来ることが決まっていて、ほかに入れ替わる所がない。
-    /// 確定させる地点（接近の回路）だけで見ると、手前の駅を出たダイヤで先の列車がまだ地点に来ないうちに、始発列車が先に出て前をふさいでいた
+    /// 列車が、駅 s に近づいたか（自動の出発順序で、ほかの列車がこの列車を待つか）。番線にいる始発列車（入換で入る前の列車を除く）は、もう近づいている。
+    /// 手前の駅（進路を扱う駅）を出た列車（出発信号機を過ぎた）も近づいた: 次にこの駅に来ることが決まっていて、ほかに入れ替わる所がない。
+    /// 地点（接近の回路）だけで見ると、手前の駅を出たダイヤで先の列車がまだ地点に来ないうちに、始発列車が先に出て前をふさいでいた
     /// （試験 12:00: 日野森始発の 1251 が、西赤山を出た 1103A より先に出て、大道寺で 1103A・1251・Y線の 1299C が待ち合った）。
     /// </summary>
     private bool OrderLocked(TrainRun r, StationRun s)
@@ -324,31 +326,6 @@ public sealed partial class RouteEngine
             && (prev.Done || DepartedFrom(r, prev))) return true;
         var lockAt = LockCircuitsOf(s.St, r.Dir);
         return r.Player.TrackCircuits.Any(lockAt.Contains);
-    }
-
-    /// <summary>毎周期、駅ごとに確定した列車の並びを更新し、出発順序（_lockedDepart）を作り直す（Tick から。_lock の中）。</summary>
-    private void UpdateOrderLocks()
-    {
-        _lockedDepart.Clear();
-        if (!DiaMode || _orderPlan is not { } op) { _lockSequence.Clear(); return; }
-        foreach (var key in _lockSequence.Keys.Where(k => !op.Depart.ContainsKey(k)).ToList()) _lockSequence.Remove(key);
-        foreach (var (key, planned) in op.Depart)
-        {
-            // 司令員が出発順序を入れた駅は、手で決めた順を使う（走行順だけを入れた駅は固めた順を捨てない。走行順の列車どうしは EffectiveOrder で合わせる）
-            if (CentralOrder(key.Station, key.Dir) != null) { _lockSequence.Remove(key); continue; }
-            if (!_lockSequence.TryGetValue(key, out var seq)) _lockSequence[key] = seq = new List<string>();
-            seq.RemoveAll(t => !planned.Contains(t)); // 駅を抜けた・いなくなった
-            foreach (var t in planned)
-            {
-                if (seq.Contains(t) || RunByTrain(t) is not { } r || r.Stations.FirstOrDefault(s => s.St.Id == key.Station && !s.Done) is not { } s
-                    || !OrderLocked(r, s)) continue;
-                // 計画の順で、自分よりあとの確定した列車の前に差し込む
-                var mine = planned.IndexOf(t);
-                var at = seq.FindIndex(o => planned.IndexOf(o) > mine);
-                if (at < 0) seq.Add(t); else seq.Insert(at, t);
-            }
-            _lockedDepart[key] = Reorder(planned, seq); // 確定した列車の位置に、固めた並びを入れる（遠い列車は計画の位置のまま）
-        }
     }
 
     /// <summary>ダイヤグラムの見込みの線を、ダイヤより遅らせた理由のうち、いま記録に出ているもの（列番 → 駅と理由）。変わったときだけ書く。</summary>

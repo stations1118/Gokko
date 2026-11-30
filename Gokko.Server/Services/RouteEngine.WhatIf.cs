@@ -109,6 +109,7 @@ public sealed partial class RouteEngine
                         && (st.DepartPath.Count == 0 || Circuits(PendingPaths(p, pst)).Any(Circuits(st.DepartPath).ToHashSet().Contains))
                         // 自動の順では、まだ確定していない遠い列車は待たない（運転の OrderHold と同じ）
                         && !(CentralOrder(sid, r.Dir) == null && !OrderLocked(p, pst))
+                        && !DiaSkipsNoDia(r, p, sid) // ダイヤの列車は、ダイヤのない列車を順序では待たない（運転の OrderHold と同じ）
                         && basePlans.TryGetValue(p, out var pp) && pp.DepAt.TryGetValue(z, out var d2))
                         Max(d2, $"出発順序（{name} が先）");
             return m;
