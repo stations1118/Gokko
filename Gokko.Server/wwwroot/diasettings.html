@@ -289,7 +289,8 @@
     const alerts = rows.filter((r) => r.alert);
     const head = $("connAlert");
     head.style.display = alerts.length ? "inline-block" : "none";
-    const blocked = rows.filter((r) => (r.blocked || r.jam) && !r.cut).length;
+    // 接続を切ってほしい組: 詰まりの形（blocked・jam）と、相手の遅れ見込みが待つ上限（10分）を超えたもの（overLimit。司令員不在ならサーバーが自動で切る）
+    const blocked = rows.filter((r) => (r.blocked || r.jam || r.overLimit) && !r.cut).length;
     head.textContent = blocked ? `⚠ 接続の詰まり ${blocked}件` : alerts.length ? `⚠ 接続の遅れ見込み ${alerts.length}件` : "";
     $("connSection").classList.toggle("conn-alert", alerts.length > 0);
     const tr = (n) => n == null ? "" : `${n}番線`;
@@ -297,6 +298,10 @@
       if (r.cut) return `<span class="muted">接続を切った（待たない）</span>`;
       if (r.blocked) return `<b class="ng">詰まり: ${esc(r.blocked)} が ${esc(r.waiter)} の番線に入れず、${esc(r.feeder)} が着けません。接続を切ってください</b>`;
       if (r.jam) return `<b class="ng">詰まり: ${esc(r.feeder)} もまわりまわって ${esc(r.waiter)} を待っていて、互いに動けません。接続を切ってください</b>`;
+      if (r.overLimit) {
+        const lateMin = r.feederLateSeconds != null ? `約${Math.ceil(r.feederLateSeconds / 60)}分` : "大きく";
+        return `<b class="ng">待つ上限: ${esc(r.feeder)} が${lateMin}遅れる見込みで、待つ上限（10分）を超えています。接続を切ってください</b>`;
+      }
       if (r.feederState === "接近中") {
         const eta = r.feederEta ? `${esc(r.feederEta)} 着見込み` : "着く見込み不明";
         const late = r.delaySeconds > 0 ? `・<b class="ng">${esc(r.waiter)} が約${Math.ceil(r.delaySeconds / 60)}分遅れる見込み</b>` : "";
@@ -379,15 +384,27 @@
     const detail = s.changes.map((c, i) => `${"①②③④⑤"[i] || i + 1} ${c.label}`).join(" ／ ")
       + (ageMin >= 3 ? `（${Math.floor(ageMin)}分前の計算です。列車の位置が変わっているかもしれません）` : "");
     if (!(await GokkoDia.ask("この運転整理を入れますか？", detail))) return;
+    // 整理は1つずつ送る。途中の1つが断られる（例: 入れると列車が互いに待つ輪になる並びは、サーバーが 400 で断る）と、
+    // 前の整理だけが入ったまま残るので、どこまで入ったか・何が断られたか・何を入れていないかを出す（入れた分は自動では戻さない）
+    const mark = (i) => "①②③④⑤"[i] || `${i + 1}.`;
+    let done = 0;
     try {
       for (const c of s.changes) {
         if (c.kind === "走行順") await api("POST", "/route/section-order", { a: c.station, b: c.station2, trains: c.order });
         else if (c.kind === "出発順序") await api("POST", "/route/order", { station: c.station, direction: c.direction, trains: c.order });
         else await api("POST", "/route/track", { train: c.train, station: c.station, track: c.track });
+        done++;
       }
       appliedAt = s.computedAt;
       $("error").textContent = "";
-    } catch (e) { $("error").textContent = "運転整理の案を入れる途中で失敗しました: " + e.message; }
+    } catch (e) {
+      const list = (from, to) => s.changes.slice(from, to).map((c, i) => `${mark(from + i)} ${c.label}`).join("／");
+      const failed = s.changes[done];
+      $("error").textContent = "運転整理の案を入れる途中で断られました。"
+        + (done > 0 ? `入れた整理: ${list(0, done)}（入ったまま残っています。戻すときは、その並び・番線を自動に戻してください）。` : "入れた整理はありません。")
+        + (failed ? `断られた整理: ${mark(done)} ${failed.label}（${e.message}）。` : `（${e.message}）`)
+        + (done + 1 < s.changes.length ? `入れていない整理: ${list(done + 1, s.changes.length)}。` : "");
+    }
     renderSuggestion(s);
     await refresh();
   });

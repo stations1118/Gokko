@@ -14,7 +14,12 @@ namespace Gokko.Tests;
 /// まだ直していない既知の不具合を再現する場面なら、その説明。破った決まりは「分かっている」として出し、試験は落とさない。
 /// 直って破らなくなったら、試験が知らせるので、この説明を外す（外すと、次に破ったときに落ちる）。
 /// </param>
-public sealed record Scenario(string Name, string Slice, int Minutes, string About, List<Step> Steps, string? KnownIssue = null)
+/// <param name="Expected">
+/// 場面がわざと起こす破り（決まりの名前と列番。列番 "*" はどの列車でも）。わざと列車を遅らせて消す場面の「詰まりで消した」など。
+/// 結果には「場面の見込みどおり」と出し、試験は落とさない。場面の確かめ（Step の中の例外）で、起きたことは別に確かめる。
+/// </param>
+public sealed record Scenario(string Name, string Slice, int Minutes, string About, List<Step> Steps, string? KnownIssue = null,
+    List<(string Rule, string Train)>? Expected = null)
 {
     /// <summary>記録を置くフォルダの名前。</summary>
     public string Folder => Slice.Replace(":", "") + (Steps.Count > 0 ? "-" + Name : "");
@@ -564,75 +569,302 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             new(34, "1103A が大道寺を出た", async d => await PassedAsync(d, "1103A", "TH65"))
         ]),
 
-        // 11/30 本番の大渋滞（19:26）: 司令員が 18:34〜18:44 に、単線区間ごとに食い違う走行順を何度も入れ直した
-        // （大道寺〜藤江では 1873 → 1886C、日野森〜高見沢では 1886C → 1873 など）。入れた司令員は自動退勤し、ほかの司令員が出勤中だったので、
-        // 1886C・1873・1151・1815A が輪になって互いに待ち、大道寺・江ノ原信号場・新野崎まで止まった。
-        // 司令員の出勤中はサーバーが手の並びを直さない（ユーザーが決めた。2026-11-30）。代わりに、進路を取る順番の表と管理画面の上に「詰まり」を出す。
-        // この場面では、本番の最後の走行順を 18:44 に入れ、「詰まり」が出たら司令員が走行順を自動に戻す。出たか・戻したあと流れたかを記録に残す
-        // （輪にならなければ、それも記録する。決まり「司令員の出勤中」で、サーバーが手の並びを変えないことも見る）
-        new("食い違う走行順の輪を司令員に知らせる", "18:30", 50, "18:44 に本番（11/30 19:26 の大渋滞）と同じ食い違う走行順を6区間に入れる。司令員は出勤したまま。「詰まり」が出たら司令員が走行順を自動に戻し、流れることを見る",
+        // 11/30 本番の大渋滞（19:26）: 司令員が、単線区間ごとに食い違う走行順（大道寺〜藤江では 1873 → 1886C、日野森〜高見沢では 1886C → 1873 など）を
+        // 入れ、列車が互いに待って止まった。入れる時に、入れたあとの全体の並びで互いに待つ輪にならないかを確かめ、なるなら 400 で断る（RouteEngine.OrderCheck）。
+        // 所定の形: 1873（下り）と 1970（上り）は水越で行き違う（1873 は 高見沢 19:11 発 → 水越 19:13:45 着、1970 は 藤江 19:11:50 発 → 水越 19:13:45 着）。
+        // ① 水越〜高見沢 を 1970 → 1873 にする（行き違いを高見沢に移すだけ。輪にならないので入る）
+        // ② 藤江〜水越 を 1873 → 1970 にする（1970 は藤江で 1873 が藤江に着くのを、1873 は高見沢で 1970 が高見沢に着くのを待つ輪になるので、断られる）
+        // 断られた並びは入っておらず、列車は詰まらずに流れる。司令員は出勤したまま（サーバーは手の並びを直さない。決まり「司令員の出勤中」）
+        new("食い違う走行順は入れる時に断る", "18:55", 40, "水越〜高見沢を 1970 → 1873 にしたあと、藤江〜水越を 1873 → 1970 にすると、互いに待つ輪になるので断られ、訳に列番が出る。断られた並びは入らず、列車は詰まらずに流れる",
         [
             new(0.3, "司令員が出勤する", async d => { await d.DispatcherOnAsync(); d.Log("司令員（試験の中で作った人）が出勤した"); }),
-            new(14, "本番と同じ走行順を6区間に入れる", async d =>
+            new(10, "水越〜高見沢を 1970 → 1873 にする（輪にならないので入る）", async d =>
             {
-                foreach (var (a, b, trains) in JamSections)
-                {
-                    await d.PostAsync("route/section-order", new { a, b, trains });
-                    d.Log($"{a}〜{b} の走行順: {string.Join(" → ", await d.SectionOrderAsync(a, b))}");
-                }
+                var order = await SwapInSectionAsync(d, "TH63", "TH62", first: "1970", second: "1873");
+                var (ok, status, msg) = await d.TryPostAsync("route/section-order", new { a = "TH63", b = "TH62", trains = order });
+                if (!ok) throw new InvalidOperationException($"水越〜高見沢の走行順（輪にならない並び）が断られました（{status}）: {msg}");
+                d.Log($"水越〜高見沢の走行順: {string.Join(" → ", await d.SectionOrderAsync("TH63", "TH62"))}");
             }),
-            .. Enumerable.Range(0, 15).Select(i => new Step(18 + i * 2, "「詰まり」が出ていれば、司令員がほどく（走行順を自動に戻す・番線を変える）", ClearJamIfShownAsync)),
-            new(49, "結果", async d =>
+            new(10.3, "藤江〜水越を 1873 → 1970 にする（輪になるので断られる）", async d =>
             {
-                var at = d.Recall("jam").FirstOrDefault();
-                d.Log(at.Train == null ? "「詰まり」は出なかった（輪にならなかった）" : $"「詰まり」が出た: {at.Station}");
-                d.Log($"1886C: 大道寺 {await TrackAtAsync(d, "1886C", "TH65")}・1873: 高見沢 {await TrackAtAsync(d, "1873", "TH62")}・1151: 高見沢 {await TrackAtAsync(d, "1151", "TH62")}");
+                var order = await SwapInSectionAsync(d, "TH64", "TH63", first: "1873", second: "1970");
+                var (ok, status, msg) = await d.TryPostAsync("route/section-order", new { a = "TH64", b = "TH63", trains = order });
+                if (ok) throw new InvalidOperationException($"藤江〜水越の走行順 {string.Join(" → ", order)} が断られずに入りました（1873 と 1970 が互いに待つ輪になる並び）");
+                if (status != 400 || !msg.Contains("1873") || !msg.Contains("1970"))
+                    throw new InvalidOperationException($"断られ方が違います（{status}。訳に 1873・1970 が出ていない）: {msg}");
+                d.Log($"断られた（{status}）: {msg}");
+            }),
+            new(11, "断られた並びは入っていない（藤江〜水越は 1970 が先のまま）", async d =>
+            {
+                var order = await d.SectionOrderAsync("TH64", "TH63");
+                int i = order.IndexOf("1970"), j = order.IndexOf("1873");
+                if (i < 0 || j < 0 || i > j) throw new InvalidOperationException($"藤江〜水越の走行順が、断られた並びになっています: {string.Join(" → ", order)}");
+                d.Log($"藤江〜水越の走行順: {string.Join(" → ", order)}");
+            }),
+            // 入った ① は、行き違いを高見沢に移すので、あとから出る列車の並びとの兼ね合いで長く待つ列車が出る（場面「走行順を入れたあと、あとから出た列車に順を抜かれる」）。
+            // この場面は「断られた並びで詰まらない」を見るので、司令員が ① も自動に戻す
+            new(11.3, "司令員が水越〜高見沢も自動に戻す", async d =>
+            {
+                await d.PostAsync("route/section-order", new { a = "TH63", b = "TH62", trains = (string[]?)null });
+                d.Log($"水越〜高見沢の走行順（自動）: {string.Join(" → ", await d.SectionOrderAsync("TH63", "TH62"))}");
+            }),
+            .. Enumerable.Range(0, 9).Select(i => new Step(12 + i * 2, "1873・1970 に「詰まり」が出ていない", NoteJamAsync)),
+            new(34, "1873 が藤江を、1970 が高見沢を出た（詰まらずに流れた）", async d =>
+            {
+                if (d.Recall("jam").FirstOrDefault() is { Train: not null } j) throw new InvalidOperationException($"「詰まり」が出ました: {j.Station}");
+                await PassedAsync(d, "1873", "TH64");
+                await PassedAsync(d, "1970", "TH62");
                 if (!await d.DispatcherOnDutyAsync()) throw new InvalidOperationException("司令員が退勤しています（場面の途中で自動退勤した）");
             })
-        ])
-    ];
+        ]),
 
-    /// <summary>11/30 本番の大渋滞のときの、手で決めた走行順（区間ごとに最後に入れたもの）。</summary>
-    private static readonly (string A, string B, string[] Trains)[] JamSections =
-    [
-        ("TH65", "TH64", ["1712A", "1710A", "1651", "1822A", "4772B", "1876", "1709A", "4677D", "1815A", "1970", "1873", "1886C", "1797D", "1817A", "1820A"]),
-        ("TH64", "TH63", ["1710A", "1822A", "4772B", "1876", "4677D", "1709A", "1815A", "1873", "1886C", "1970", "1797D", "1817A", "1820A", "1151"]),
-        ("TH63", "TH62", ["1712A", "1710A", "4677D", "1822A", "4772B", "1876", "1709A", "1815A", "1873", "1970", "1886C", "1797D", "1817A", "1151", "1820A"]),
-        ("TH62", "TH61", ["1710A", "1709A", "1822A", "4772B", "1876", "1151", "1815A", "1886C", "1873", "1970", "1797D", "1817A", "1820A", "1104A", "1894B"]),
-        ("TH59", "TH58", ["1712A", "1710A", "1822A", "1815A", "4772B", "1876", "1873", "1970", "1797D", "1817A", "1820A", "1104A", "1894B"]),
-        ("TH58", "TH57", ["1606A", "1712A", "1710A", "1822A", "1815A", "1873", "4772B", "1876", "1970", "1797D", "1817A", "1820A", "1104A", "1894B"])
+        // 調べてほしい所（2026-11-30 の試験で見つけた）: 司令員の出勤中に、水越〜高見沢の走行順を 1970 → 1873 → 1918A にする（行き違いを水越から高見沢へ移す）。
+        // 手の並びに入るのは、そのとき走っている3本だけ（出現前の列車は入れない）。1918A が水越で 1873 を待って遅れると、あとから出た下りの列車
+        // （1797D、出現前の 1985C・1913A など）が自動の順の位置で 1918A の前に入り、1918A は水越で、まだ出ていない列車まで待ち続ける。
+        // 高見沢の 1970・日野森の 1987C も 1918A を待って、12分より長く止まる（輪ではないので「詰まり」の手当てもない）
+        new("走行順を入れたあと、あとから出た列車に順を抜かれる", "18:55", 40, "司令員の出勤中に、水越〜高見沢の走行順を 1970 → 1873 → 1918A にする。遅れた 1918A の前に、あとから出た列車が入り、1918A・1970・1987C が長く止まる",
+        [
+            new(0.3, "司令員が出勤する", async d => { await d.DispatcherOnAsync(); d.Log("司令員（試験の中で作った人）が出勤した"); }),
+            new(10, "水越〜高見沢を 1970 → 1873 にする", async d =>
+            {
+                var order = await SwapInSectionAsync(d, "TH63", "TH62", first: "1970", second: "1873");
+                await d.PostAsync("route/section-order", new { a = "TH63", b = "TH62", trains = order });
+                d.Log($"水越〜高見沢の走行順: {string.Join(" → ", await d.SectionOrderAsync("TH63", "TH62"))}");
+            }),
+            new(30, "水越〜高見沢の並びと 1918A の待ち", async d =>
+                d.Log($"水越〜高見沢: {string.Join(" → ", await d.SectionOrderAsync("TH63", "TH62"))}・1918A: {await d.AiStatusAsync("1918A") ?? "いない"}"))
+        ], KnownIssue: "手の並びに入っていない（あとから出た）列車が、遅れた手の並びの列車の前に自動の順で入り、手の並びの列車が出現前の列車まで待ち続ける（サーバーで直すか決める）"),
+
+        // 接続の待つ上限（RouteEngine.Connections。相手の遅れ見込みが10分を超えたら、司令員不在なら自動で切る）。
+        // 大道寺: 1991C（準急 館浜行。4番線 19:23 発）は、1873（3番線 19:21:30 着）を待つ（ダイヤの「(接)普道③21着」）。
+        // 1873 を、1970 と水越で行き違ったあとの藤江（19:18:15 着・2番線）で出発抑止したままにすると、大道寺に着く見込みが 19:28 すぎに10分より遅れる。
+        // （日野森で抑止すると、先の単線区間で 1873 の後ろの走行順の 1970 が水越で待ち続けて、ほかの列車まで止まる。抑止は区間に入る駅でしか見ないため）
+        new("接続の相手が遅れたら不在で切る", "18:55", 40, "1873 を藤江で出発抑止したままにする。大道寺で 1873 を待つ 1991C の接続は、1873 の遅れ見込みが10分を超えたら、司令員がいないので自動で切れて 1991C が出る",
+        [
+            new(3, "1873 を藤江で出発抑止する", d => HoldAsync(d, "1873", "TH64", true, "depart")),
+            new(36, "接続が自動で切れて、1991C が大道寺を出た", async d =>
+            {
+                var cut = d.RecordLines("incidents").FirstOrDefault(l => l.Contains("自動（詰まりの接続の切り）: 接続: 大道寺 1991C の 1873 待ちを自動で切りました"));
+                if (cut == null) throw new InvalidOperationException($"接続を自動で切った記録がありません（1991C: {await d.StatusAtAsync("1991C", "TH65") ?? "大道寺にいない"}）");
+                if (!cut.Contains("司令員不在") || !cut.Contains("待つ上限")) throw new InvalidOperationException($"切った訳が違います: {cut}");
+                d.Log($"記録: {cut}");
+                await PassedAsync(d, "1991C", "TH65");
+            }),
+            new(36.5, "1873 の抑止を外す", d => HoldAsync(d, "1873", "TH64", false, "depart"))
+        ], Expected: [("詰まり", "1873")]),
+
+        // 同じ形を司令員の出勤中に。サーバーは切らず、接続待ちの一覧に overLimit（待つ上限を超えた）と相手の遅れ見込みを出し、
+        // 出来事の記録に「接続の待つ上限」を書く。司令員が切ると 1991C が出る
+        new("接続の相手が遅れたら司令員に知らせる", "18:55", 40, "司令員の出勤中に 1873 を藤江で出発抑止したままにする。1991C の接続は切られず、一覧に「待つ上限を超えた」と出る。司令員が切ると出る",
+        [
+            new(0.3, "司令員が出勤する", async d => { await d.DispatcherOnAsync(); d.Log("司令員（試験の中で作った人）が出勤した"); }),
+            new(3, "1873 を藤江で出発抑止する", d => HoldAsync(d, "1873", "TH64", true, "depart")),
+            new(35, "接続は切られず、待つ上限を超えたと知らせている", async d =>
+            {
+                if (await d.ConnectionRowAsync("1991C") is not { } row) throw new InvalidOperationException($"接続待ちの一覧に 1991C がいません（1991C: {await d.StatusAtAsync("1991C", "TH65") ?? "大道寺にいない"}）");
+                if (row.GetProperty("cut").GetBoolean()) throw new InvalidOperationException("司令員の出勤中に、接続が切られました");
+                if (!row.GetProperty("overLimit").GetBoolean()) throw new InvalidOperationException($"一覧の overLimit が立っていません: {row}");
+                var late = row.GetProperty("feederLateSeconds");
+                if (late.ValueKind != JsonValueKind.Number || late.GetInt32() <= 600) throw new InvalidOperationException($"相手の遅れ見込みが10分を超えていません: {late}");
+                if (!d.RecordLines("incidents").Any(l => l.Contains("接続の待つ上限: 大道寺 1991C の 1873 待ち")))
+                    throw new InvalidOperationException("出来事の記録に「接続の待つ上限」がありません");
+                d.Log($"1991C: overLimit・1873 の遅れ見込み {late.GetInt32() / 60}分。大道寺: {await d.StatusAtAsync("1991C", "TH65")}");
+                d.Remember("conn", "1991C", row.GetProperty("key").GetString() ?? "");
+            }),
+            new(35.5, "司令員が接続を切る", async d =>
+            {
+                var key = d.Recall("conn").FirstOrDefault().Station ?? throw new InvalidOperationException("接続の組が分かりません");
+                await d.PostAsync("route/connection", new { key, cut = true });
+                d.Log("司令員が 1991C の 1873 待ちを切った");
+            }),
+            new(38, "1991C が大道寺を出た", async d => await PassedAsync(d, "1991C", "TH65")),
+            new(38.5, "1873 の抑止を外す", d => HoldAsync(d, "1873", "TH64", false, "depart"))
+        ], Expected: [("詰まり", "1873")]),
+
+        // 遅れた自動運転列車を消す（AiTrains.RemoveIfLate。ダイヤからの遅れが10分を超えたら、司令員不在なら消す。抑止で止めている分は遅れに数えない）。
+        // 1382C（館浜 13:24 発・浜園 13:32:10 着 1番線）を浜園の場内で抑止し、すぐ後ろの 1320A（浜園 13:36:05 通過 1番線）を駅間で止める。
+        // 1320A は遅れが10分を超えたら消える（止まったまま消えるので、決まり「詰まりで消した」「詰まり」に出るのは見込みどおり）。
+        // 抑止している 1382C は消えず、外したあとも消えない（1382C は場内抑止で信号の手前に止まったままなので、決まり「詰まり」に出るのも見込みどおり）
+        new("遅れた自動運転列車を不在で消す", "13:20", 35, "1382C を浜園の場内で16分抑止する。後ろで止まった 1320A は遅れが10分を超えて消え、抑止している 1382C は消えない",
+        [
+            new(6, "1382C を浜園の場内で抑止する", d => HoldAsync(d, "1382C", "TH70", true, "arrive")),
+            new(27, "1320A が遅れで消えた。1382C は消えていない", async d =>
+            {
+                if ((await d.AiTrainsAsync()).Contains("1320A")) throw new InvalidOperationException($"1320A が消えていません: {await d.AiStatusAsync("1320A")}（遅れ {await LateAsync(d, "1320A")}）");
+                var line = d.RecordLines("incidents").FirstOrDefault(l => l.Contains("にぎやかし: 1320A は") && l.Contains("遅れたので消しました（司令員不在"));
+                if (line == null) throw new InvalidOperationException("1320A を遅れで消した記録がありません");
+                d.Log($"記録: {line}");
+                if (!(await d.AiTrainsAsync()).Contains("1382C")) throw new InvalidOperationException("抑止している 1382C が消えました（抑止の分を遅れに数えた）");
+                d.Log($"1382C: {await d.AiStatusAsync("1382C")}（遅れ {await LateAsync(d, "1382C")}）");
+            }),
+            new(27.5, "1382C の抑止を外す", d => HoldAsync(d, "1382C", "TH70", false, "arrive")),
+            new(32, "抑止を外したあとも、1382C は消えていない", async d =>
+            {
+                if (!(await d.AiTrainsAsync()).Contains("1382C")) throw new InvalidOperationException("抑止を外したあと、1382C が消えました（抑止の分を遅れに数えた）");
+                d.Log($"1382C: {await d.AiStatusAsync("1382C")}（遅れ {await LateAsync(d, "1382C")}）");
+            })
+        ], Expected: [("詰まりで消した", "1320A"), ("詰まり", "1320A"), ("詰まり", "1382C")]),
+
+        // 同じ形を司令員の出勤中に。1320A は消えず「運休の候補」として一覧に出し、記録に1回だけ書く。司令員が退勤したら消える
+        new("遅れた自動運転列車を司令員に運休の候補と知らせる", "13:20", 35, "司令員の出勤中に 1382C を浜園の場内で抑止する。後ろの 1320A は消えず「運休の候補」と出る。司令員が退勤すると消える",
+        [
+            new(0.3, "司令員が出勤する", async d => { await d.DispatcherOnAsync(); d.Log("司令員（試験の中で作った人）が出勤した"); }),
+            new(6, "1382C を浜園の場内で抑止する", d => HoldAsync(d, "1382C", "TH70", true, "arrive")),
+            new(27, "1320A は消えず、運休の候補に出ている", async d =>
+            {
+                if (await d.AiTrainAsync("1320A") is not { } t) throw new InvalidOperationException("司令員の出勤中に、1320A が消えました");
+                if (!t.GetProperty("cancelCandidate").GetBoolean() || t.GetProperty("lateMinutes") is not { ValueKind: JsonValueKind.Number } lm || lm.GetInt32() < 10)
+                    throw new InvalidOperationException($"1320A が運休の候補に出ていません: {t}");
+                var notes = d.RecordLines("incidents").Where(l => l.Contains("にぎやかし: 1320A は") && l.Contains("運休の候補")).ToList();
+                if (notes.Count != 1) throw new InvalidOperationException($"記録の「運休の候補」が {notes.Count}回です（1回のはず）");
+                d.Log($"1320A: 運休の候補（{lm.GetInt32()}分遅れ）。記録: {notes[0]}");
+            }),
+            new(27.5, "司令員が退勤する", async d => { await d.DispatcherOffAsync(); d.Log("司令員が退勤した"); }),
+            new(29, "退勤したら 1320A が消えた", async d =>
+            {
+                if ((await d.AiTrainsAsync()).Contains("1320A")) throw new InvalidOperationException($"退勤したあとも 1320A が消えていません: {await d.AiStatusAsync("1320A")}");
+                d.Log("1320A は消えた");
+            }),
+            new(29.5, "1382C の抑止を外す", d => HoldAsync(d, "1382C", "TH70", false, "arrive"))
+        ], Expected: [("詰まりで消した", "1320A"), ("詰まり", "1320A"), ("詰まり", "1382C")]),
+
+        // 止まったままのユーザーの列車は、出発順序・単線の走行順で待たない（RouteEngine.Stalled。発車時刻から10分動かなければ）。
+        // ユーザーの代わりが 回1314A（館浜2番線 13:36 発）で館浜に出て、動かない。ダイヤで後の 1384C（館浜3番線 13:44 発）は出発順序で 回1314A を待つが、
+        // 回1314A が発車時刻から10分（13:46）動かなければ、待つのをやめて出る。発車時刻前は数えない（入った 13:30 からではない）
+        // 待たなくなるのは順序の待ちだけ。館浜では、回1314A の出発の進路（まだ出していないもの）と 1384C の出発の進路が重なるので、
+        // 1384C はそのあと「進路が重なる（回1314A）」で待つ（物の上の待ちは変えない決まり）。ここでは、出発順序の待ちが消えたことまでを見る
+        new("止まったユーザーの列車を順序で待たない", "13:30", 22, "ユーザーの代わりが 回1314A で館浜2番線に出て動かない。発車時刻から10分たつと、1384C は出発順序では 回1314A を待たなくなる",
+        [
+            new(0.5, "回1314A で館浜2番線に出る（動かない）", async d =>
+            {
+                await d.JoinPlayerAsync("回1314A", ["TH76_5LBT"]);
+                d.Log("回1314A（ユーザーの代わり）が館浜2番線で運転画面に入った");
+            }),
+            new(3, "回1314A が在線に出ている", async d =>
+            {
+                if (await d.AppearReasonAsync("回1314A") is { } reason) throw new InvalidOperationException($"回1314A が出現待ちのままです: {reason}");
+                d.Log("回1314A は在線に出た");
+            }),
+            new(15, "まだ止まったままとみなしていない（発車時刻 13:36 から9分）。1384C は 回1314A を待っている", async d =>
+            {
+                if (StalledLine(d, "回1314A") is { } early) throw new InvalidOperationException($"発車時刻から10分たつ前に、止まったままとみなしました: {early}");
+                var why = $"{await d.StatusAtAsync("1384C", "TH76")} {await d.AiStatusAsync("1384C")}";
+                if (!why.Contains("回1314A")) throw new InvalidOperationException($"1384C が館浜で 回1314A を待っていません（この場面で確かめたいことが起きていない）: {why}");
+                d.Log($"1384C: {why}");
+            }),
+            new(19, "回1314A を止まったままとみなした", d =>
+            {
+                if (StalledLine(d, "回1314A") is not { } line) throw new InvalidOperationException("進路の記録に「止まったユーザーの列車: 回1314A …待ちません」がありません");
+                d.Log($"記録: {line}");
+                return Task.CompletedTask;
+            }),
+            new(20, "1384C は出発順序では 回1314A を待っていない", async d =>
+            {
+                var why = $"{await d.StatusAtAsync("1384C", "TH76") ?? "館浜を出た"}／{await d.AiStatusAsync("1384C") ?? "いない"}";
+                if (why.Contains("出発順序待ち（回1314A")) throw new InvalidOperationException($"1384C がまだ出発順序で 回1314A を待っています: {why}");
+                d.Log($"1384C: {why}");
+                d.LeavePlayer();
+            })
+        ]),
+
+        // 手で決めた出発順序の輪を、司令員不在でほどくとき（RouteEngine.FixJammedOrder）、待つ列車と相手が両方入った手の並びを、ほかの駅のものも全部そろえる。
+        // 「手で決めた順序の輪を不在でほどく」と同じ大道寺の順序（1299C → 1103A）に加えて、浜園の出発順序も 1299C → 1103A にしておく。
+        // 大道寺の輪をほどくとき、浜園の並びも 1103A → 1299C にそろう（そろわないと、浜園で 1103A が後ろの 1299C を待って動けない）
+        new("手で決めた順序の輪をほどくとほかの駅もそろう", "12:15", 35, "大道寺と浜園の出発順序を 1299C → 1103A にする。司令員がいないので、大道寺の輪をほどくとき浜園の並びも 1103A が先にそろい、1103A・1299C とも出る",
+        [
+            new(18, "大道寺の出発順序を 1299C → 1103A にする", JamDaidojiOrderAsync),
+            new(18.2, "浜園の出発順序も 1299C → 1103A にする", async d =>
+            {
+                var (ok, status, msg) = await d.TryPostAsync("route/order", new { station = "TH70", trains = new[] { "1299C", "1103A" } });
+                if (!ok) throw new InvalidOperationException($"浜園の出発順序が断られました（{status}。この場面は作れない）: {msg}");
+                d.Log($"浜園の出発順序: {await d.FixedOrderAsync("TH70") ?? "（なし）"}");
+            }),
+            new(31, "1103A が大道寺を出た。大道寺・浜園の並びがどちらも 1103A が先になった", async d =>
+            {
+                await PassedAsync(d, "1103A", "TH65");
+                var fixes = d.RecordLines("incidents").Where(l => l.Contains("自動（詰まりの順序の直し）: 1103A を ")).ToList();
+                foreach (var name in new[] { "大道寺", "浜園" })
+                    if (!fixes.Any(l => l.Contains($"1103A を {name} で 1299C より先にしました")))
+                        throw new InvalidOperationException($"{name}の並びを直した記録がありません（記録: {string.Join(" ／ ", fixes)}）");
+                if (await d.FixedOrderAsync("TH70") is { } o && o.Contains("1299C 1103A")) throw new InvalidOperationException($"浜園の出発順序がそろっていません: {o}");
+                d.Log($"直した記録: {string.Join(" ／ ", fixes)}");
+            }),
+            new(34, "1299C が大道寺を出た", async d => await PassedAsync(d, "1299C", "TH65"))
+        ]),
+
+        // 手動進路の取消で入る抑止（RouteEngine.ManualHold）。司令員不在で、ほかの列車がこの列車を待ち続けたら（30秒）、外す。
+        // 館浜3番線の 1382C（13:24 発）の出発進路を、開いたところで手動進路の取消で取り消す（出発抑止が入る）。
+        // 同じ3番線に 1385C（13:39:25 着）が着けずに待つので、待ち始めて30秒（8倍速でロープレ時刻の4分）で抑止が外れ、1382C が出る
+        new("手動進路の取消の抑止を不在で外す", "13:20", 30, "館浜3番線の 1382C の出発進路を手動進路の取消で取り消す（出発抑止が入る）。同じ番線に着く 1385C が待つので、司令員がいないので抑止が外れ、1382C が出る",
+        [
+            new(3.6, "1382C の館浜の出発進路を、手動進路の取消で取り消す", CancelDepartureAsync),
+            new(27, "抑止が自動で外れて、1382C が館浜を出た", async d =>
+            {
+                var line = d.RecordLines("incidents").FirstOrDefault(l => l.Contains("自動（手動進路の取消）: 抑止: 1382C 館浜"));
+                if (line == null) throw new InvalidOperationException($"抑止を外した記録がありません（1382C: {await d.StatusAtAsync("1382C", "TH76") ?? "館浜にいない"}・1385C: {await d.AiStatusAsync("1385C") ?? "いない"}）");
+                if (!line.Contains("司令員不在")) throw new InvalidOperationException($"外した訳が違います: {line}");
+                d.Log($"記録: {line}");
+                if (await d.StatusAtAsync("1382C", "TH76") is { } st) throw new InvalidOperationException($"1382C がまだ館浜を出ていません: {st}");
+            })
+        ], Expected: [("詰まり", "1382C")]) // 取り消してから 1385C が待ち始めるまで（13:24〜13:38ごろ）、1382C は抑止で止まったまま
     ];
 
     /// <summary>
-    /// 進路を取る順番の表に「詰まり」が出ていれば、司令員としてほどく。1回目は6区間の走行順を自動に戻す。
-    /// それでも残る輪のうち、単線区間の両端で互いに相手の番線を待つ形（「○○n番線に対向列車（相手）」。サーバーが決めたダイヤの番線どうし）は、
-    /// 待っている列車の、その駅の番線をほかの番線に変える（司令員の出勤中は、サーバーは番線を変えず「詰まり」と出すだけ。ユーザーが決めた。2026-11-30）
+    /// 単線区間 a〜b の、いまの走行順（在線位置の画面の並び）で、first を second より先にした並び（ほかの列車の前後はそのまま。司令用管理画面で並べ替えて送るのと同じ）。
+    /// どちらかがいなければ例外。
     /// </summary>
-    private static async Task ClearJamIfShownAsync(Driver d)
+    private static async Task<List<string>> SwapInSectionAsync(Driver d, string a, string b, string first, string second)
     {
-        var jams = await d.QueueJamWaitsAsync();
-        if (jams.Count == 0) return;
-        var text = string.Join("、", jams.Select(j => j.Train).Distinct().Select(t => $"{t}（{jams.First(j => j.Train == t).Jam}）"));
-        if (d.Recall("jam").Count == 0)
+        var order = await d.SectionOrderAsync(a, b);
+        int i = order.IndexOf(first), j = order.IndexOf(second);
+        if (i < 0 || j < 0) throw new InvalidOperationException($"{a}〜{b} の走行順に {first}・{second} がいません: {string.Join(" ", order)}");
+        if (i > j) (order[i], order[j]) = (order[j], order[i]);
+        d.Log($"{a}〜{b} の走行順（いま）: {string.Join(" → ", await d.SectionOrderAsync(a, b))} → 入れる並び: {string.Join(" → ", order)}");
+        return order;
+    }
+
+    /// <summary>進路を取る順番の表に、1873・1970 の「詰まり」が出ていれば覚えておく（場面の終わりで失敗にする）。</summary>
+    private static async Task NoteJamAsync(Driver d)
+    {
+        var jams = (await d.QueueJamsAsync()).Where(j => j.Train is "1873" or "1970").ToList();
+        if (jams.Count == 0 || d.Recall("jam").Count > 0) return;
+        var text = string.Join("、", jams.Select(j => $"{j.Train}（{j.Jam}）"));
+        d.Remember("jam", jams[0].Train, text);
+        d.Log($"詰まりが出た: {text}");
+    }
+
+    /// <summary>抑止をかける・外す（kind: null は場内と出発の両方、"arrive" は場内だけ）。</summary>
+    private static async Task HoldAsync(Driver d, string train, string station, bool hold, string? kind = null)
+    {
+        await d.PostAsync("route/hold", new { train, station, hold, kind });
+        d.Log($"{train} を {station} で{(kind == "arrive" ? "場内" : "")}抑止{(hold ? "した" : "を外した")}（{await d.AiStatusAsync(train) ?? "走っていない"}）");
+    }
+
+    /// <summary>自動運転の列車の一覧の遅れ（記録用の文）。</summary>
+    private static async Task<string> LateAsync(Driver d, string train) =>
+        await d.AiTrainAsync(train) is { } t && t.GetProperty("lateMinutes") is { ValueKind: JsonValueKind.Number } m ? $"{m.GetInt32()}分" : "不明";
+
+    /// <summary>進路の記録の「止まったユーザーの列車: 列番 は …待ちません」の行（なければ null）。</summary>
+    private static string? StalledLine(Driver d, string train) =>
+        d.RecordLines("routes").FirstOrDefault(l => l.Contains($"止まったユーザーの列車: {train} は") && l.Contains("待ちません"));
+
+    /// <summary>
+    /// 1382C の館浜の出発進路（進路の記録の「1382C 館浜 出発 進路→…」）を、手動進路の取消で取り消す（司令用管理画面の手動進路構成と同じ口）。
+    /// 取り消すと、サーバーが館浜に出発抑止（出所「自動（手動進路の取消）」）を入れる。
+    /// </summary>
+    private static async Task CancelDepartureAsync(Driver d)
+    {
+        var line = d.RecordLines("routes").LastOrDefault(l => l.Contains(" 1382C 館浜 出発 "))
+                   ?? throw new InvalidOperationException($"1382C の館浜の出発進路がまだ出ていません（{await d.StatusAtAsync("1382C", "TH76") ?? "館浜にいない"}）");
+        var routes = line[(line.IndexOf(" 1382C 館浜 出発 ", StringComparison.Ordinal) + " 1382C 館浜 出発 ".Length)..].Split('→', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var interlock = await d.InterlockOfAsync("TH76") ?? throw new InvalidOperationException("館浜の連動装置が分かりません");
+        foreach (var route in routes)
         {
-            d.Remember("jam", jams[0].Train, text);
-            d.Log($"詰まりが出た: {text}");
-            foreach (var (a, b, _) in JamSections) await d.PostAsync("route/section-order", new { a, b, trains = (string[]?)null });
-            d.Log("司令員が6区間の走行順を自動に戻した");
-            return;
+            var (_, _, msg) = await d.TryPostAsync("route/manual-route", new { train = "1382C", interlock, route, set = false });
+            d.Log($"手動進路の取消 {interlock} {route}: {msg}");
+            if (msg.Contains("取り消します")) return;
         }
-        d.Log($"詰まりが残っている: {text}");
-        foreach (var (train, _, wait) in jams)
-        {
-            var m = System.Text.RegularExpressions.Regex.Match(wait, @"(\S+?)(\d+)番線に対向列車（");
-            if (!m.Success || d.Recall("jamTrack").Any(x => x.Train == train)) continue;
-            if (await d.StationsOfAsync(train) is not { } st || st.FirstOrDefault(s => wait.Contains(s.Name + m.Groups[2].Value + "番線")) is not { } s) continue;
-            if (s.Options.FirstOrDefault(o => o != s.Track) is not (> 0 and var to)) continue;
-            await d.PostAsync("route/track", new { train, station = s.Id, track = to });
-            d.Remember("jamTrack", train, s.Id);
-            d.Log($"司令員が {train} の {s.Name} を {s.Track}番線 → {to}番線に変えた");
-            return; // 1本ずつ
-        }
+        throw new InvalidOperationException($"1382C の館浜の出発進路を取り消せませんでした（{line}）");
     }
 
     /// <summary>大道寺の出発順序を 1299C → 1103A にする（入換前の 1299C を、4番線の 1103A より先に）。</summary>
@@ -727,7 +959,9 @@ public sealed record StationInfo(string Id, string Name, string StopType, int? T
 
 /// <summary>場面の操作から使う道具（司令用管理画面と同じ API を呼ぶ）。</summary>
 /// <param name="onPost">試験が入れた操作（API の道と中身）を知らせる先。決まり「司令員の出勤中」が、試験の操作を数えないために使う</param>
-public sealed class Driver(HttpClient http, string url, Action<string> log, IReadOnlySet<string> doubleTrack, Action<string, JsonElement>? onPost = null) : IAsyncDisposable
+/// <param name="readLog">サーバーの記録のファイルを読む（"routes"＝進路の記録、"incidents"＝出来事の記録。走っている途中のもの）</param>
+public sealed class Driver(HttpClient http, string url, Action<string> log, IReadOnlySet<string> doubleTrack, Action<string, JsonElement>? onPost = null,
+    Func<string, string>? readLog = null) : IAsyncDisposable
 {
     private FakePlayer? _player;
     private string? _dispatcherToken;
@@ -892,8 +1126,57 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
     public async Task PostAsync(string path, object body)
     {
         var res = await http.PostAsJsonAsync($"{url}/api/admin/{path}", body);
-        if (!res.IsSuccessStatusCode) throw new InvalidOperationException($"{path} が {(int)res.StatusCode} を返しました");
+        if (!res.IsSuccessStatusCode) throw new InvalidOperationException($"{path} が {(int)res.StatusCode} を返しました: {MessageOf(await res.Content.ReadAsStringAsync())}");
         onPost?.Invoke(path, JsonSerializer.SerializeToElement(body));
+    }
+
+    /// <summary>断られるかもしれない操作（司令用管理画面と同じ口）。断られても例外にせず、通ったか・状態コード・返ってきた文（message）を返す。</summary>
+    public async Task<(bool Ok, int Status, string Message)> TryPostAsync(string path, object body)
+    {
+        var res = await http.PostAsJsonAsync($"{url}/api/admin/{path}", body);
+        var msg = MessageOf(await res.Content.ReadAsStringAsync());
+        if (res.IsSuccessStatusCode) onPost?.Invoke(path, JsonSerializer.SerializeToElement(body)); // 断られた操作は、何も変えていないので知らせない
+        return (res.IsSuccessStatusCode, (int)res.StatusCode, msg);
+    }
+
+    private static string MessageOf(string text)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(text);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String) return m.GetString() ?? text;
+        }
+        catch (JsonException) { }
+        return text;
+    }
+
+    /// <summary>サーバーの記録のファイルの、いままでの行（kind: "routes"＝進路の記録、"incidents"＝出来事の記録）。</summary>
+    public List<string> RecordLines(string kind) =>
+        (readLog?.Invoke(kind) ?? "").Split('\n').Select(l => l.TrimEnd('\r')).Where(l => l.Length > 0).ToList();
+
+    /// <summary>接続待ちの一覧（ダイヤグラムの connections の rows）のうち、その列車が待つ組。なければ null。</summary>
+    public async Task<JsonElement?> ConnectionRowAsync(string waiter)
+    {
+        var dia = await http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/diagram");
+        foreach (var r in dia.GetProperty("connections").GetProperty("rows").EnumerateArray())
+            if (r.GetProperty("waiter").GetString() == waiter) return r.Clone();
+        return null;
+    }
+
+    /// <summary>自動運転の列車の一覧の1行（/api/admin/ai-trains の trains）。走っていなければ null。</summary>
+    public async Task<JsonElement?> AiTrainAsync(string train)
+    {
+        var ai = await http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/ai-trains");
+        foreach (var t in ai.GetProperty("trains").EnumerateArray())
+            if (t.GetProperty("train").GetString() == train) return t.Clone();
+        return null;
+    }
+
+    /// <summary>駅の連動装置の名前（手動進路の口に渡す。/api/admin/route/catalog）。</summary>
+    public async Task<string?> InterlockOfAsync(string stationId)
+    {
+        var cat = await http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/route/catalog");
+        return cat.EnumerateArray().Where(s => s.GetProperty("id").GetString() == stationId).Select(s => s.GetProperty("interlock").GetString()).FirstOrDefault();
     }
 
     /// <summary>走っている列車と、この先の駅（列車別設定と同じもの）。この先の駅が minStations 以上ある列車だけ。列番の順。</summary>
