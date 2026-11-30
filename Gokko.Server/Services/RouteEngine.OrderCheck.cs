@@ -128,6 +128,7 @@ public sealed partial class RouteEngine
                     if (p.Dir != r.Dir || (_central.Hold(p.Train, station.Id) & HoldKind.Depart) != 0) continue;
                     if (p.Stations.FirstOrDefault(s => s.St.Id == station.Id && !s.Done) is not { } ps || IsCutOff(p, ps) || HeldBeforeArrival(p, ps)) continue;
                     if (DiaMode && manual == null && !OrderLocked(p, ps)) continue;
+                    if (DiaSkipsNoDia(r, p, station.Id)) continue;
                     if (SameTrackBehind(r, st, p)) continue;
                     if (IsAheadOf(r, p) && !MayOvertake(p, r, st) && !(st.IsStart && r.Dia != null && p.Dia != null)) continue;
                     if (st.DepartPath.Count > 0 && !Circuits(PendingPaths(p, ps)).Any(Circuits(st.DepartPath).ToHashSet().Contains)) continue;

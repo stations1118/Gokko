@@ -436,7 +436,8 @@ public sealed partial class RouteEngine
 
     /// <summary>
     /// ダイヤ運転中の駅の出発順序（手で決めていなければ、ダイヤグラムで調整したダイヤの発の順。RouteEngine.OrderPlan.cs）。
-    /// 手前の駅で順序を入れ替えた・◆をずらした列車は、この先の駅でも同じように後ろになる。ダイヤにない列車は入れない（待たない・待たせない）。
+    /// 手前の駅で順序を入れ替えた・◆をずらした列車は、この先の駅でも同じように後ろになる。ダイヤのない列車も見込みの位置で入るが、
+    /// ダイヤの列車はそれを順序では待たない（DiaSkipsNoDia）。
     /// </summary>
     private IReadOnlyList<string>? EffectiveOrder(string stationId, Dir dir)
     {
@@ -2515,6 +2516,7 @@ public sealed partial class RouteEngine
     /// <summary>
     /// 単線区間の駅で、決めた番線をほかの列車（上下とも）が使う・いるなら、空いている別の番線にする
     /// （単線の駅は2線あるので、片方がふさがっていてももう片方に入れる。行き違い・続行のため）。
+    /// ダイヤ運転中のダイヤのない列車は、対向のダイヤの列車がこの駅で使う番線も避ける（その列車と行き違えるように）。
     /// </summary>
     private void AvoidTakenTrack(TrainRun run, StationRun st, List<int> options)
     {
@@ -2523,7 +2525,10 @@ public sealed partial class RouteEngine
 
         bool Taken(int t) =>
             _runs.Values.Any(o => o != run && o.Stations.Any(s => s.St.Id == st.St.Id && !s.Done && !IsCutOff(o, s) && s.Locked && s.Track == t))
-            || st.St.TrackCircuit.TryGetValue(t, out var tc) && _runs.Values.Any(o => o != run && o.Player.TrackCircuits.Contains(tc));
+            || st.St.TrackCircuit.TryGetValue(t, out var tc) && _runs.Values.Any(o => o != run && o.Player.TrackCircuits.Contains(tc))
+            || DiaMode && run.Dia == null && _runs.Values.Any(o => o != run && o.Dia != null && o.HasPosition && o.Dir != run.Dir
+                && o.Stations.FirstOrDefault(s => s.St.Id == st.St.Id && !s.Done) is { } os && !IsCutOff(o, os)
+                && (os.Track ?? (o.Dia.Stations.TryGetValue(st.St.Id, out var ds) ? ds.Track : null)) == t);
 
         if (!Taken(cur)) return;
         // 代わりの番線: 通り抜ける列車は通れる番線（行き止まりは不可）、終着なら着ける番線
@@ -3046,6 +3051,7 @@ public sealed partial class RouteEngine
             // ダイヤ運転の自動の順（手で決めていない）では、まだ駅に近づいていない遠い列車は待たない。出発順序には計画の順で並ぶが、
             // 待つのは近づいてから（遅れた・止まったままの遠い列車を、始発の列車がずっと待つ形にしない。OrderLocked）
             if (DiaMode && CentralOrder(st.St.Id, run.Dir) == null && !OrderLocked(p, ps)) continue;
+            if (DiaSkipsNoDia(run, p, st.St.Id)) continue; // ダイヤの列車は、ダイヤのない列車を順序では待たない
             if (SameTrackBehind(run, st, p)) continue; // 同じ番線の後ろの列車は追い越させられない
             // 後ろを走る列車は、ダイヤ・司令員が決めた追い越しでなければ待たない（遅れで順序が入れ替わっていても、前の列車が先。
             // 後ろの列車は AheadHold で前の列車を待つので、ここで待つとお互いに動けなくなる）
@@ -3064,6 +3070,16 @@ public sealed partial class RouteEngine
     }
 
     /// <summary>
+    /// ダイヤ運転中、ダイヤの列車 run が、ダイヤのない列車 p を、駅 stationId の出発順序では待たないか。
+    /// 司令員が出発順序（走行順を合わせたものを含む）に2本とも入れていれば、司令員の指示として待つ。
+    /// ダイヤのない列車の出発順序の位置は、今の位置からの見込みで揺れるので、ダイヤの列車の発をそれで動かさない
+    /// （前を走っている・番線や進路をふさいでいるときは、AheadHold・Conflict などの物の上の待ちで待つ）
+    /// </summary>
+    private bool DiaSkipsNoDia(TrainRun run, TrainRun p, string stationId) =>
+        DiaMode && run.Dia != null && p.Dia == null
+        && !(CentralOrder(stationId, run.Dir) is { } manual && manual.Contains(run.Train) && manual.Contains(p.Train));
+
+    /// <summary>
     /// ダイヤ運転中に出発進路を出すとき、ダイヤの発の順で先の列車がまだその駅を通っていなければ、記録（routes の記録ファイル）に残す。
     /// 先に出した訳を後から確かめるため: 進路が競合するのに待たなかった先の列車と、運転順序の計画の順・発を書く（待たなくてよい列車は OrderHold と同じ判定で除く）。
     /// </summary>
@@ -3076,7 +3092,7 @@ public sealed partial class RouteEngine
         {
             var why = st.ForceDepart ? "駅扱い"
                 : string.Join("・", passed.Select(o =>
-                    $"{o.Train}: " + (MayOvertake(run, o, st) ? (DiaOvertakes(run, o, st.St.Id) ? "ダイヤの追い越し" : "司令員の順序")
+                    $"{o.Train}: " + (MayOvertake(run, o, st) ? (DiaOvertakes(run, o, st.St.Id) ? "ダイヤの追い越し" : PassingFor(o, run, st.St.Id) ? "自動の待避" : DiaPassesNoDia(run, o, st.St.Id) ? "ダイヤのない列車" : "司令員の順序")
                         : WaitingForRequest(o, o.Stations.First(s => s.St.Id == st.St.Id)) ? "出発要求前"
                         : (_central.Hold(o.Train, st.St.Id) & HoldKind.Depart) != 0 ? "出発抑止中"
                         : !DiaMode && _data.PassingStations.ContainsKey(st.St.Id) ? "自動の待避" : "そのほか")));
@@ -4107,9 +4123,14 @@ public sealed partial class RouteEngine
         // 先に通すと決めた対向列車でも、そのあとで相手の駅で抑止された列車は待たない（抑止は自動で外れない）
         st.OpposingWaits.RemoveAll(t => RunByTrain(t) is not { } p || !ComesThrough(p, next, st.St.Id) || SectionCleared(p, st.St.Id, next) || _central.IsHeld(t, next));
 
+        // ダイヤ運転中のダイヤのない列車は、ダイヤの列車に道をゆずる（DiaYieldHold）
+        if (DiaMode && run.Dia == null && DiaYieldHold(run, st, next, nextName, mineArrNext) is { } yieldWhy) return yieldWhy;
+
         var candidates = _runs.Values
             .Where(o => o != run && o.HasPosition && o.Dir != run.Dir && ComesThrough(o, next, st.St.Id))
             .Where(o => !(order?.Contains(o.Train) ?? false))
+            // ダイヤ運転中: ダイヤの列車は、ダイヤのない列車を先に通さない。ダイヤのない列車がダイヤの列車を待つのは、上の DiaYieldHold で見る
+            .Where(o => !DiaMode || (run.Dia == null) == (o.Dia == null))
             // 出発要求をしていない始発列車（止まったまま）は待たない
             .Where(o => o.Stations.FirstOrDefault(s => s.St.Id == next) is not { } ns || !WaitingForRequest(o, ns))
             .Select(o => (Run: o, Ready: ReadyAt(o, next)))
@@ -4148,6 +4169,50 @@ public sealed partial class RouteEngine
     }
 
     private const int MaxOpposingWaits = 2;
+
+    /// <summary>
+    /// ダイヤ運転中、ダイヤのない列車 run が、単線区間 st〜next へ出る前に、ダイヤの列車に道をゆずって待つ理由（出てよければ null）。
+    /// 区間の向こうから来るダイヤの列車ごとに見て、次のどちらかなら待つ（本数の上限・待ち合いの決まりはない。ダイヤの列車は run を待たない）:
+    /// ・自分が next に着くより先に、その列車が next を出る見込み（ダイヤの時刻（調整したダイヤ）と、今の位置から着く見込みの遅い方）
+    ///   （出ると、その列車を next で待たせる）
+    /// ・その列車の next の番線が、自分の next の番線と同じで、自分が next を出る（その先の単線区間を抜ける）より先に next に着く見込み
+    ///   （next で互いに動けなくなる）
+    /// 出現前の自動運転列車も、next から区間へ出る時刻で同じように見る。待たないのは、その列車が出発要求前・抑止中・止まったままのユーザーの列車のとき、
+    /// 自分がいるこの駅の番線が、その列車のこの駅の番線のとき（待つと、その列車がこの駅に入れない）。詰まりの輪に入れば、待ちを外す（JamSkip）
+    /// </summary>
+    private string? DiaYieldHold(TrainRun run, StationRun st, string next, string nextName, double mineArrNext)
+    {
+        var ns = run.Stations.FirstOrDefault(s => s.St.Id == next && !s.Done);
+        // 自分が next を出る見込み。その先も単線区間なら、そこを抜けるまで
+        var mineLeaveNext = mineArrNext + (ns != null && !ns.Terminal ? DwellSeconds(run, ns) : 0);
+        if (ns != null && !ns.Terminal && NextControlStation(run, ns) is { } beyond && _data.IsSingleTrack(next, beyond))
+            mineLeaveNext += _model.SecondsBetween(RunType(run), run.Dir, next, beyond) ?? 180;
+        int? TrackAt(TrainRun o, string sid) =>
+            o.Stations.FirstOrDefault(s => s.St.Id == sid && !s.Done)?.Track ?? (o.Dia?.Stations.TryGetValue(sid, out var ds) == true ? ds.Track : null);
+
+        foreach (var o in _runs.Values.Where(o => o != run && o.Dia != null && o.HasPosition && o.Dir != run.Dir && ComesThrough(o, next, st.St.Id)))
+        {
+            if (o.Stations.FirstOrDefault(s => s.St.Id == next && !s.Done) is not { } os) continue; // もう区間の中（上の「必ず待つ」で待つ）
+            if (WaitingForRequest(o, os) || _central.IsHeld(o.Train, next) || StalledUser(o)) continue;
+            if (ReadyAt(o, next) is not { } ready) continue;
+            if (st.Track is { } mine && TrackAt(o, st.St.Id) == mine) continue;
+            var leave = ready + (ready > 0 ? DwellSeconds(o, os) : 0);
+            if ((_orderPlan?.Times.GetValueOrDefault((o.Train, next))?.Dep ?? DiaDaySec(o, next, depart: true)) is { } planDep)
+                leave = Math.Max(leave, Until(planDep));
+            var sameTrack = ns?.Track is { } nt && TrackAt(o, next) == nt;
+            if (leave >= mineArrNext && !(sameTrack && ready < mineLeaveNext)) continue;
+            if (JamSkip(run, st, o, "ダイヤの列車に道をゆずる")) continue;
+            return $"ダイヤの列車（{o.Train}）に道をゆずる（{nextName}から）";
+        }
+
+        // 出現前の自動運転列車（next から区間へ出る）。抑止中・時刻を過ぎても出せていない列車は待たない
+        foreach (var x in PendingSectionEntries(st.St.Id, next))
+        {
+            if (x.Entry != next || x.P.Held || x.P.Late || Until(x.T) >= mineArrNext) continue;
+            return $"ダイヤの列車（{x.P.Number}（出現前））に道をゆずる（{nextName}から）";
+        }
+        return null;
+    }
 
     /// <summary>行き違いで、相手を相手の駅で待たせてよい時間（秒）。これより長く待たせるなら、こちらが待つ。</summary>
     private const double MeetToleranceSeconds = 60;
@@ -4238,6 +4303,8 @@ public sealed partial class RouteEngine
     /// 後ろを走る run が、前を走る other を駅 st で追い越してよいか。追い越してよいのは、次のときだけ:
     /// ・ダイヤで、その駅で追い越すことになっている（other がその駅に着いてから、run がその駅を出る・通る。other はそのあとに出る）
     /// ・司令員が手で決めた出発順序・単線の走行順で run が先、または other の発車（◆）をずらして run が先になった
+    /// ・other が、自動の待避でこの列車の通過を待っている
+    /// ・ダイヤ運転中、run がダイヤの列車で、other がまだ出発の進路を取っていないダイヤのない列車（ダイヤの列車を優先する）
     /// （開通指示は前もって出せるので、追い越しの許しにはしない。先に出したければ、出発順序を決めるか先行列車を出発抑止にする）
     /// それ以外は、遅れで順番が入れ替わっていても、前を走る列車が先（後ろの列車に先の進路を渡さない）。
     /// </summary>
@@ -4256,6 +4323,7 @@ public sealed partial class RouteEngine
             var (ri, oi) = (sec.ToList().IndexOf(run.Train), sec.ToList().IndexOf(other.Train));
             if (ri >= 0 && oi >= 0 && ri < oi) return true;
         }
+        if (PassingFor(other, run, id) || DiaPassesNoDia(run, other, id)) return true;
         // 司令員がダイヤグラムで other の発車（◆）をずらし、運転順序で run が先になった
         if (_central.OpenAt(other.Train, id) != null && EffectiveOrder(id, run.Dir) is { } plan)
         {
@@ -4265,6 +4333,18 @@ public sealed partial class RouteEngine
         }
         return DiaOvertakes(run, other, id);
     }
+
+    /// <summary>
+    /// ダイヤ運転中、ダイヤの列車 run が、駅 stationId でまだ出発の進路を取っていないダイヤのない列車 other を追い越してよいか。
+    /// 追い越すのは別の番線から出るときだけ（AheadHold）。other は、出発順序でこの列車が先なら、この列車を待つ（OrderHold）
+    /// </summary>
+    private bool DiaPassesNoDia(TrainRun run, TrainRun other, string stationId) =>
+        DiaMode && run.Dia != null && other.Dia == null
+        && other.Stations.FirstOrDefault(s => s.St.Id == stationId && !s.Done) is { } os && os.Depart != GroupState.Requested;
+
+    /// <summary>other が駅 stationId で、自動の待避で run の通過を待っている（待避の番線にいる）か。</summary>
+    private static bool PassingFor(TrainRun other, TrainRun run, string stationId) =>
+        other.Stations.FirstOrDefault(s => s.St.Id == stationId && !s.Done) is { Passing: true } os && os.Partners.Any(p => p.Train == run.Train);
 
     /// <summary>ダイヤで、run が駅 stationId で other を追い越すことになっているか（other が着いたあとに run が出て、other はそのあとに出る）。</summary>
     private bool DiaOvertakes(TrainRun run, TrainRun other, string stationId)

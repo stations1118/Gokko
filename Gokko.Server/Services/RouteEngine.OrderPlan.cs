@@ -8,7 +8,8 @@ namespace Gokko.Server.Services;
 // ・前を走る列車を追い越すのは、ダイヤの追い越し・司令員が決めた順序・◆をずらしたときだけ（PlanMayOvertake）
 // ・駅を抜けた列車も、そこで足していた遅れた分をこの先の駅に足したままにする（_shiftCarry。駅を抜けても、入れ替えた前後はこの先の駅で保つ）
 // ・駅の自動の出発順序・単線区間の走行順は、どちらもこの計画から作る（固めずに、計画が変われば並びも変わる）
-// ・ダイヤのない列車（時刻表にない列番の参加者の列車など）も、今の位置からの見込みの時刻で入れる
+// ・ダイヤのない列車（時刻表にない列番の参加者の列車など）も、今の位置からの見込みの時刻で入れる。ダイヤの列車の着・発・前後は、
+//   ダイヤのない列車で動かさない（続いて着く・同じ番線・前を走る・手の順序のどれでも待たない。司令員が2本とも手で並べたときだけ待つ）
 // 計算は Tick で、順序に関わるもの（集中扱いの指示・列車の出入り・駅を抜けた）が変わったときだけ行う
 public sealed partial class RouteEngine
 {
@@ -187,23 +188,28 @@ public sealed partial class RouteEngine
                 for (var pass = 0; pass < 4; pass++)
                 {
                     times.Clear();
+                    // ダイヤの列車は、ダイヤのない列車に続いて着く・番線を空けるのを待つとは見ない（ダイヤの列車の着・発・前後を、ダイヤのない列車の見込みで動かさない）。
+                    // ダイヤのない列車は、どの列車にも続く
                     var lastOnTrack = new Dictionary<int, (string Train, double Dep)>();
-                    string? leader = null;
-                    double? leaderArr = null;
+                    var lastOnTrackDia = new Dictionary<int, (string Train, double Dep)>();
+                    string? leader = null, leaderDia = null;
+                    double? leaderArr = null, leaderDiaArr = null;
                     foreach (var (x, kind) in sequence)
                     {
                         var isComing = kind == 1;
+                        var isDia = x.R.Dia != null;
+                        var tracks = isDia ? lastOnTrackDia : lastOnTrack;
                         var arr = kind == 2 ? ShuntAt(x) : x.A + shift[x.R];
                         string? trackLeader = null;
-                        if (kind == 2 && x.Track is { } ts && lastOnTrack.TryGetValue(ts, out var lts))
+                        if (kind == 2 && x.Track is { } ts && tracks.TryGetValue(ts, out var lts))
                         {
                             arr = Math.Max(arr, lts.Dep + OrderHeadwaySeconds); // 入換は、その番線の先の列車が出てから
                             trackLeader = lts.Train;
                         }
                         if (isComing)
                         {
-                            if (leaderArr is { } la) arr = Math.Max(arr, la + OrderHeadwaySeconds);
-                            if (x.Track is { } t && lastOnTrack.TryGetValue(t, out var lt))
+                            if ((isDia ? leaderDiaArr : leaderArr) is { } la) arr = Math.Max(arr, la + OrderHeadwaySeconds);
+                            if (x.Track is { } t && tracks.TryGetValue(t, out var lt))
                             {
                                 arr = Math.Max(arr, lt.Dep + OrderHeadwaySeconds);
                                 trackLeader = lt.Train;
@@ -220,13 +226,22 @@ public sealed partial class RouteEngine
                             {
                                 if (y.R == x.R) break;
                                 if (ykind == 2 || y.S.IsStart || y.Ends || !times.TryGetValue(y.R, out var yt)) continue;
+                                if (isDia && y.R.Dia == null) continue; // ダイヤのない列車が前にいても、ダイヤの列車の発は遅らせない（物の上の待ちは運転で）
                                 if (!IsAheadOf(y.R, x.R)) continue;
                                 if (PlanMayOvertake(x.R, y.R, station.Id, manual)) continue;
                                 dep = Math.Max(dep, yt.Dep + OrderHeadwaySeconds);
                             }
-                        times[x.R] = new OrderTimes(arr, dep, isComing ? leader : null, trackLeader);
-                        if (x.Track is { } t2 && !x.Ends) lastOnTrack[t2] = (x.R.Train, dep); // 終わる列車がいつ番線を空けるかは分からないので数えない
-                        if (isComing) (leader, leaderArr) = (x.R.Train, arr);
+                        times[x.R] = new OrderTimes(arr, dep, isComing ? (isDia ? leaderDia : leader) : null, trackLeader);
+                        if (x.Track is { } t2 && !x.Ends) // 終わる列車がいつ番線を空けるかは分からないので数えない
+                        {
+                            lastOnTrack[t2] = (x.R.Train, dep);
+                            if (isDia) lastOnTrackDia[t2] = (x.R.Train, dep);
+                        }
+                        if (isComing)
+                        {
+                            (leader, leaderArr) = (x.R.Train, arr);
+                            if (isDia) (leaderDia, leaderDiaArr) = (x.R.Train, arr);
+                        }
                     }
 
                     // 出発の順: 手で決めていればその順（入っていない列車は発の順の位置のまま）、なければ調整したダイヤの発の順
@@ -246,6 +261,8 @@ public sealed partial class RouteEngine
                         foreach (var y in fixedDeps)
                         {
                             if (x.Track != null && y.Track == x.Track && arrival[y.R] > arrival[x.R]) continue;
+                            // ダイヤの列車は、ダイヤのない列車を待たない。司令員が2本とも手で並べたときだけ待つ
+                            if (x.R.Dia != null && y.R.Dia == null && !(manual.Contains(x.R.Train) && manual.Contains(y.R.Train))) continue;
                             dep = Math.Max(dep, y.Dep + OrderHeadwaySeconds);
                         }
                         if (dep > times[x.R].Dep && (!floor.TryGetValue(x.R, out var f0) || f0 < dep)) { floor[x.R] = dep; changed = true; }
