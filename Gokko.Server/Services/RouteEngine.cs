@@ -2990,6 +2990,7 @@ public sealed partial class RouteEngine
         {
             if (RunByTrain(name) is not { HasPosition: true } p || HasPassed(p, st)) continue;
             if ((_central.Hold(name, st.St.Id) & HoldKind.Depart) != 0) continue; // 出発抑止中の列車は待たない（ほかの列車を先に出す）
+            if (StalledUser(p)) continue; // 運転画面にいるのに10分動かないユーザーの列車は待たない（動いたら元に戻る。RouteEngine.Stalled.cs）
             if (p.Stations.FirstOrDefault(s => s.St.Id == st.St.Id && !s.Done) is not { } ps || IsCutOff(p, ps)) continue; // その駅を通らない
             if (HeldBeforeArrival(p, ps)) continue; // 場内抑止で、まだ駅に来ていない列車も待たない（来られない）
             if (DepartedFrom(p, ps)) continue; // 先の列車はもう出発信号機を過ぎた（最後尾が構内に残っていても、順番は済んでいる）
@@ -4037,6 +4038,7 @@ public sealed partial class RouteEngine
                 .Where(t => RunByTrain(t) is { } p && !SectionCleared(p, st.St.Id, next) && !(p.Dir == run.Dir && EnteredSection(p, st))
                             // 区間へ出る駅で抑止中（まだ区間に入っていない）の列車は待たない。抑止は自動で外れないので、待つとずっと動けない
                             && !HeldBeforeSection(p, p.Dir == run.Dir ? st.St.Id : next)
+                            && !StalledUser(p) // 運転画面にいるのに10分動かないユーザーの列車は待たない（動いたら元に戻る。RouteEngine.Stalled.cs）
                             && !SameTrackBehind(run, st, p)
                             // 後ろを走る同じ向きの列車は、ダイヤ・司令員が決めた追い越しでなければ待たない（後ろの列車は AheadHold で自分を待つ）
                             && !(p.Dir == run.Dir && IsAheadOf(run, p) && !MayOvertake(p, run, st))

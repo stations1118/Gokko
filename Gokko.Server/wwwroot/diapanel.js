@@ -1796,7 +1796,8 @@
   // 自動運転列車（にぎやかし。サーバーだけで走る列車）: アリ/ナシの切り替え・手で出す・一覧（管理画面と司令用管理画面で共通）。
   // showSpeed: 走っている速さを出すか（管理画面だけ）。api(method, path, body) はその画面の API（/api/admin か /api/dia）を呼ぶ
   let aiPanelSeq = 0;
-  function aiTrainPanel({ el, api, showSpeed = false, help = true }) {
+  // onTrains: 一覧を読むたびに、走っている列車の一覧を渡す（司令用管理画面が、運休の候補を上に出すのに使う）
+  function aiTrainPanel({ el, api, showSpeed = false, help = true, onTrains = null }) {
     const name = "aiMode" + (++aiPanelSeq);
     el.innerHTML = `<h2>自動運転列車（にぎやかし）</h2>
       ${help ? `<p class="muted">サーバーだけで走る列車です。進路・信号・TID（札の右上に *）・ほかの列車の信号に、ふつうの列車として出ます（ゲームの画面には映りません）。ロープレ時刻が動いている間だけ走ります。</p>` : ""}
@@ -1882,8 +1883,12 @@
         const html = list.length === 0 ? `<div class="muted">走っていません</div>`
           : `<table>${list.map((t) => `<tr><td><b>${esc(t.train)}</b>${t.auto ? ` <span class="muted">自動</span>` : ""}</td><td class="muted">${t.cars}両</td>`
             + `<td>${esc(t.where)}</td>${showSpeed ? `<td style="text-align:right">${Number(t.speedKmh).toFixed(0)}km/h</td>` : ""}`
-            + `<td class="muted">${esc(t.status)}</td><td><button data-ai-remove="${esc(t.id)}">消す</button></td></tr>`).join("")}</table>`;
+            + `<td class="muted">${esc(t.status)}</td>`
+            // 運休の候補: 遅れが10分を超えたが、司令員の出勤中なのでサーバーは消していない（AiTrains.RemoveIfLate）。消すかは司令員が決める
+            + `<td>${t.cancelCandidate ? `<b class="ng">運休の候補（${t.lateMinutes}分遅れ）</b>` : ""}</td>`
+            + `<td><button data-ai-remove="${esc(t.id)}">消す</button></td></tr>`).join("")}</table>`;
         if (html !== last) { q("list").innerHTML = html; last = html; }
+        if (onTrains) onTrains(list);
       } catch (e) { /* 接続の失敗は画面の上の表示に出る */ }
     }
 

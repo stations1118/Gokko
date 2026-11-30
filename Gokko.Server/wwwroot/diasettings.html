@@ -55,6 +55,7 @@
   table { border-collapse: collapse; }
   td { padding: 3px 4px; border-bottom: 1px solid var(--line); }
   #error { color: var(--danger); }
+  #lateAlert { display: none; background: var(--danger); color: #fff; border-radius: 6px; padding: 2px 10px; font-weight: bold; cursor: pointer; animation: connBlink 1s step-end infinite; }
   #jamAlert { display: none; background: var(--danger); color: #fff; border-radius: 6px; padding: 2px 10px; font-weight: bold; cursor: pointer; animation: connBlink 1s step-end infinite; }
   #connAlert { display: none; background: var(--danger); color: #fff; border-radius: 6px; padding: 2px 10px; font-weight: bold; cursor: pointer; animation: connBlink 1s step-end infinite; }
   @keyframes connBlink { 50% { opacity: .55; } }
@@ -79,6 +80,7 @@
   <span id="error"></span>
   <span id="chime"></span>
   <span id="jamAlert" title="押すと進路を取る順番の欄へ。互いに待って動けない列車の輪です。司令員の出勤中はサーバーが直さないので、順序・走行順・接続を直してください"></span>
+  <span id="lateAlert" title="押すと自動運転列車の欄へ。遅れが10分を超えた自動運転列車です。司令員の出勤中はサーバーが消さないので、運休にするなら［消す］を押してください"></span>
   <span id="connAlert" title="押すと接続待ちの欄へ"></span>
   <span class="rpclock" title="ロープレ時刻（管理画面で設定する時刻）"><span id="rpClockNote" class="muted"></span><span id="rpClock">--:--:--</span></span>
 </header>
@@ -465,7 +467,15 @@
   GokkoRinji.panel({ el: $("rinji"), api, act, help: false, onMessage: (m) => { $("error").textContent = m; } });
 
   // 自動運転列車（にぎやかし）。速さは管理画面だけに出す
-  GokkoDia.aiTrainPanel({ el: $("aiTrains"), api, help: false });
+  // 運休の候補（遅れが10分を超えた自動運転列車。司令員の出勤中はサーバーが消さない。AiTrains.RemoveIfLate）は、詰まりと同じく上に目立たせて出す
+  function renderLate(list) {
+    const late = (list || []).filter((t) => t.cancelCandidate);
+    const head = $("lateAlert");
+    head.style.display = late.length ? "inline-block" : "none";
+    head.textContent = late.length ? `⚠ 運休の候補 ${late.length}本: ${late.map((t) => `${t.train}（${t.lateMinutes}分遅れ）`).join("・")}` : "";
+  }
+  $("lateAlert").onclick = () => $("aiTrains").scrollIntoView({ behavior: "smooth" });
+  GokkoDia.aiTrainPanel({ el: $("aiTrains"), api, help: false, onTrains: renderLate });
 
   // ランダム特発設定（開始と停止だけ。間隔・確率などは管理画面で変える）
   async function refreshRandom() {
