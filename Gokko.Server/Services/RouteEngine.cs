@@ -3008,7 +3008,7 @@ public sealed partial class RouteEngine
             // 詰まり（先の列車が、まわりまわってこの列車を待っている輪。入換で入る前の始発列車を先にした順など）:
             // 自動の順なら待たない。手で決めた順なら、司令員がいなければ順を直して出す。いれば待ったまま（進路を取る順番の表に「詰まり」と出る）
             var manual = manualOrder != null && manualOrder.Contains(run.Train) && manualOrder.Contains(name);
-            if (manual ? FixJammedOrder(run, st, p) : SkipForJam(run, st, p, "出発順序")) continue;
+            if (manual ? FixJammedOrder(run, st, p) : SkipOrderForJam(run, st, p, "出発順序")) continue;
             waiting.Add(name);
         }
 
@@ -4027,7 +4027,7 @@ public sealed partial class RouteEngine
         var order = EffectiveSectionOrder(st.St.Id, next); // ダイヤ運転中は、手で決めていなければダイヤの時刻順
         var manualSection = CentralSectionOrder(st.St.Id, next);
         bool SectionJam(TrainRun p) => manualSection != null && manualSection.Contains(run.Train) && manualSection.Contains(p.Train)
-            ? FixJammedOrder(run, st, p, next) : SkipForJam(run, st, p, "単線の走行順");
+            ? FixJammedOrder(run, st, p, next) : SkipOrderForJam(run, st, p, "単線の走行順");
         if (order != null && order.Contains(run.Train))
         {
             // 逆向きの列車は、区間を通り終えるまで待つ。同じ向きの列車は、この駅を出て区間に入れば続けて出てよい
