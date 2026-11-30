@@ -7,7 +7,7 @@ public sealed partial class RouteEngine
     private readonly Dictionary<(string Train, string Station), DateTime> _cancelHoldWaitSince = new();
 
     /// <summary>
-    /// 手動進路の取消で入れた抑止のために、互いに待つ形になっていれば、司令員が出勤していないときだけ、その抑止を外す（理由つきで記録に出す）。
+    /// 手動進路の取消で入れた抑止のために、互いに待つ形になっていれば、その抑止を外す候補に挙げる（外すのは ResolveJams。司令員が出勤していないときだけ。理由つきで記録に出す）。
     /// 互いに待つ形（いちばん狭く見る。どちらも確かに止まっているときだけ）:
     /// ・この列車（抑止中）を、ほかの列車が待っている（その列車の場内か出発が「在線（この列車）」「前方在線（この列車）」「対向列車（この列車）」で待っている）
     /// ・その列車が、この列車の抑止している進路（場内抑止なら場内、出発抑止なら出発）の回路にいるか、そこへ進路を取っている（抑止を外しても、その列車が動かないと先が開かない）
@@ -47,15 +47,22 @@ public sealed partial class RouteEngine
             other = behind;
         }
 
+        // ここでは候補に挙げるだけ（RouteEngine.Jams の入口）。外すのは周期の終わりの ResolveJams で、同じ輪のほかの手当てが先に効いていなければ。
         // 自分の抑止なので決まり（AutoInstructionRule.MayChange）の上はいつでも外せるが、手動進路の取消は人の操作から入るものなので、
-        // 司令員の出勤中は外さない（ユーザーの決まり: 出勤中はサーバーが指示を自動で変えない）
-        if (!AutoInstructionRule.MayOverridePerson(_crew) || !AutoInstructionRule.MayChange(InstructionSource.ManualRouteCancel, mark, _crew, untangle: true)) return;
-
-        _central.SetHold(run.Train, st.St.Id, false, InstructionSource.ManualRouteCancel);
-        _cancelHoldWaitSince.Remove(key);
-        var what = hold switch { HoldKind.Arrive => "場内抑止", HoldKind.Depart => "出発抑止", _ => "抑止" };
-        _log.Note(mutual
-            ? $"抑止: {run.Train} {st.St.Name} の{what}（手動進路の取消で入れたもの）を自動で外しました（司令員不在。{other.Train} がこの列車を待ち、この列車の先にも {other.Train} がいて、どちらも動けないため）"
-            : $"抑止: {run.Train} {st.St.Name} の{what}（手動進路の取消で入れたもの）を自動で外しました（司令員不在。{other.Train} がこの列車を待ち続けていて、抑止は自動では外れないため）");
+        // 指示の扱い（JamRules の CancelHold）。司令員の出勤中は外さない（ユーザーの決まり: 出勤中はサーバーが指示を自動で変えない）
+        var src = InstructionSource.ManualRouteCancel;
+        var waiter = other;
+        OfferJamFix(JamWait.CancelHold, $"{run.Train}|{st.St.Id}", run.Train, waiter.Train, () =>
+        {
+            var cur = _central.Hold(run.Train, st.St.Id);
+            var mk = _central.HoldMark(run.Train, st.St.Id);
+            if (cur == HoldKind.None || !AutoInstructionRule.Owns(src, mk) || !AutoInstructionRule.MayChange(src, mk, _crew, untangle: true)) return [];
+            _central.SetHold(run.Train, st.St.Id, false, src);
+            _cancelHoldWaitSince.Remove(key);
+            var what = cur switch { HoldKind.Arrive => "場内抑止", HoldKind.Depart => "出発抑止", _ => "抑止" };
+            return [new JamDone($"抑止: {run.Train} {st.St.Name} の{what}（手動進路の取消で入れたもの）を自動で外しました",
+                mutual ? $"{waiter.Train} がこの列車を待ち、この列車の先にも {waiter.Train} がいて、どちらも動けないため"
+                       : $"{waiter.Train} がこの列車を待ち続けていて、抑止は自動では外れないため")];
+        });
     }
 }

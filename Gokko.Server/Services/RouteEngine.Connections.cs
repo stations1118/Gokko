@@ -6,11 +6,25 @@ public sealed partial class RouteEngine
     /// <summary>遅れ見込みの警告を一度でも出した組（ログに何度も書かないため）。</summary>
     private readonly HashSet<string> _connectionNoted = new();
 
+    /// <summary>待つ上限を超えた遅れで「接続を切ってください」と知らせた組（ログに何度も書かないため）。</summary>
+    private readonly HashSet<string> _connectionLateNoted = new();
+
     /// <summary>
-    /// 接続待ち: この駅で接続を受ける列車（ダイヤの「(接)…着」）が、まだ着いていなければ出発を開けない。待つ上限はない（司令が組ごとに切る）。
+    /// 接続待ちの上限: 接続を受ける列車の遅れ見込み（着く見込み − ダイヤの着）がこれを超えたら、司令員がいなければ接続を自動で切る（ゲーム時刻）。
+    /// 出勤中は切らず、待ちの理由・司令用管理画面・記録で、切るよう知らせる（ほかの詰まりの形と同じ扱い）。
+    /// 待つ時間の定数は WaitLimits.cs にまとめる予定。
+    /// </summary>
+    private static readonly TimeSpan ConnectionLateLimit = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// 接続待ち: この駅で接続を受ける列車（ダイヤの「(接)…着」）が、まだ着いていなければ出発を開けない。
     /// 相手が走っていなければ（参加している運転士がいない・まだ出てきていない）待たない。相手がこの駅まで来ない（打ち切り）ときも待たない。
-    /// 詰まり: 相手の前を、この列車の番線に入る列車が走っていると、相手は着けない（前の列車は番線が空くのを待ち、相手はそれを追い越せない）。
-    ///   司令員が出勤していなければ、その組を自動で切って出す。出勤していれば待ったままにし、司令用管理画面で知らせて司令員に切ってもらう。
+    /// 待ち続けると動けない形（下の4つ）は、接続を切る手当ての候補に挙げる（RouteEngine.Jams の入口）。切るのは周期の終わりの ResolveJams で、
+    /// 司令員が出勤していなければ。出勤していれば待ったままにし、待ちの理由と司令用管理画面で知らせて司令員に切ってもらう。
+    /// ・相手がこの列車のいる番線に着く（この列車が出るまで相手は着けない）
+    /// ・相手の前を、この列車の番線に入る列車が走っている（前の列車は番線が空くのを待ち、相手はそれを追い越せない）
+    /// ・ほかの詰まりの輪（相手が、まわりまわってこの列車を待っている）
+    /// ・相手の遅れ見込みが待つ上限（ConnectionLateLimit）を超えた
     /// </summary>
     private string? ConnectionHold(TrainRun run, StationRun st)
     {
@@ -19,43 +33,58 @@ public sealed partial class RouteEngine
         {
             if (_connections.IsCut(c)) continue;
             if (ConnectionFeeder(c) is not { } feeder || FeederArrived(feeder, c.StationId) != false) continue;
+            string? stuck = null;     // 待ちの理由に足す文（切るよう知らせる）
+            Func<string>? why = null; // 自動で切ったときの記録の訳
+            var loop = false;
             // 相手がこの列車のいる番線に着く（大道寺の直接折返で 3番線を使い、3番線に着く相手を待つ）: この列車が出るまで相手は着けない
             if (feeder.Stations.FirstOrDefault(s => s.St.Id == st.St.Id) is { Track: { } ft } && ft == st.Track && OnOwnTrack(run, st))
             {
-                // 接続待ちは、司令員が切るか決めるもの。自動で切るのは、詰まりで司令員が出勤していないときだけ（AutoInstructionRule）
-                if (AutoInstructionRule.MayOverridePerson(_crew))
-                {
-                    _connections.SetCut(c.Key, true, InstructionSource.StuckConnectionCut);
-                    _log.Note($"{InstructionSource.StuckConnectionCut.Label}: 接続: {c.StationName} {c.Waiter} の {c.Feeder} 待ちを自動で切りました（司令員不在。{c.Feeder} は {ft}番線に着くので、{run.Train} が出るまで着けないため）");
-                    continue;
-                }
-                return $"接続待ち（{feeder.Train} の{c.StationName}着を待つ。{feeder.Train} はこの列車のいる {ft}番線に着くので着けません。接続を切るか、{feeder.Train} の番線を変えてください）";
+                stuck = $"{feeder.Train} はこの列車のいる {ft}番線に着くので着けません。接続を切るか、{feeder.Train} の番線を変えてください";
+                why = () => $"{c.Feeder} は {ft}番線に着くので、{run.Train} が出るまで着けないため";
             }
-            if (FeederBlockedBy(run, st, feeder) is { } blocker)
+            else if (FeederBlockedBy(run, st, feeder) is { } blocker)
             {
-                if (AutoInstructionRule.MayOverridePerson(_crew))
-                {
-                    _connections.SetCut(c.Key, true, InstructionSource.StuckConnectionCut);
-                    _log.Note($"{InstructionSource.StuckConnectionCut.Label}: 接続: {c.StationName} {c.Waiter} の {c.Feeder} 待ちを自動で切りました（司令員不在。{blocker.Train} が番線に入れず、{c.Feeder} が着けないため）");
-                    continue;
-                }
-                return $"接続待ち（{feeder.Train} の{c.StationName}着を待つ。{blocker.Train} が番線に入れないため着けません。接続を切ってください）";
+                stuck = $"{blocker.Train} が番線に入れないため着けません。接続を切ってください";
+                why = () => $"{blocker.Train} が番線に入れず、{c.Feeder} が着けないため";
             }
             // ほかの詰まり（接続を受ける列車が、まわりまわってこの列車を待っている輪。出発順序・走行順と組んだ形など）も同じ扱い
-            if (InJam(run, feeder))
+            else if (InJam(run, feeder))
             {
-                if (AutoInstructionRule.MayOverridePerson(_crew))
-                {
-                    _connections.SetCut(c.Key, true, InstructionSource.StuckConnectionCut);
-                    _log.Note($"{InstructionSource.StuckConnectionCut.Label}: 接続: {c.StationName} {c.Waiter} の {c.Feeder} 待ちを自動で切りました（司令員不在。{c.Feeder} もまわりまわってこの列車を待っていて、どちらも動けないため: {JamText(_jamGroup[run.Train])}）");
-                    continue;
-                }
-                return $"接続待ち（{feeder.Train} の{c.StationName}着を待つ。{feeder.Train} もこの列車を待っていて、互いに動けません。接続を切ってください）";
+                stuck = $"{feeder.Train} もこの列車を待っていて、互いに動けません。接続を切ってください";
+                why = () => $"{c.Feeder} もまわりまわってこの列車を待っていて、どちらも動けないため。{JamLoopText(run.Train)}";
+                loop = true;
             }
-            return $"接続待ち（{feeder.Train} の{c.StationName}着を待つ）";
+            // 待つ上限: 相手の遅れ見込みが上限を超えた（何時間も遅れた相手を、上限なしで待ち続けないように）
+            else if (FeederLate(feeder, c) is { } late && late > ConnectionLateLimit.TotalSeconds)
+            {
+                var min = Math.Ceiling(late / 60);
+                stuck = $"{feeder.Train} が約{min}分遅れる見込みで、待つ上限（{ConnectionLateLimit.TotalMinutes:0}分）を超えています。接続を切ってください";
+                why = () => $"{c.Feeder} の遅れ見込みが約{min}分で、接続を待つ上限（{ConnectionLateLimit.TotalMinutes:0}分）を超えたため";
+            }
+
+            if (stuck == null || why == null) return $"接続待ち（{feeder.Train} の{c.StationName}着を待つ）";
+            // 接続待ちは、司令員が切るか決めるもの。ここでは候補に挙げるだけ（切るのは ResolveJams で、司令員が出勤していないときだけ）
+            OfferConnectionCut(c, run, feeder, loop, why);
+            return $"接続待ち（{feeder.Train} の{c.StationName}着を待つ。{stuck}）";
         }
         return null;
     }
+
+    /// <summary>接続を切る手当ての候補を挙げる（切るのは ResolveJams。司令員不在のときだけ）。loop: 詰まりの輪の形（効かせる時にも輪が続いているときだけ切る）。</summary>
+    private void OfferConnectionCut(ConnectionTable.Connection c, TrainRun run, TrainRun feeder, bool loop, Func<string> why)
+    {
+        List<JamDone> Cut()
+        {
+            if (_connections.IsCut(c)) return [];
+            _connections.SetCut(c.Key, true, InstructionSource.StuckConnectionCut);
+            return [new JamDone($"接続: {c.StationName} {c.Waiter} の {c.Feeder} 待ちを自動で切りました", why())];
+        }
+        OfferJamFix(JamWait.Connection, c.Key, run.Train, feeder.Train, loop ? WhileInJam(run.Train, feeder.Train, Cut) : Cut);
+    }
+
+    /// <summary>接続を受ける列車の遅れ見込み（秒。その駅に着く見込み − ダイヤの着）。見込みが出なければ null。</summary>
+    private double? FeederLate(TrainRun feeder, ConnectionTable.Connection c) =>
+        FeederEta(feeder, c.StationId) is { } eta ? eta - c.FeederArr : null;
 
     /// <summary>
     /// 接続を受ける列車 feeder がこの駅 st に着けない理由の列車。feeder のすぐ前を同じ向きで走り、st で run と同じ番線に入る列車（追い越せない）。
@@ -130,10 +159,17 @@ public sealed partial class RouteEngine
                 var blocked = waiter != null && ws != null && feeder != null && !cut && arrived == false ? FeederBlockedBy(waiter, ws, feeder)?.Train : null;
                 // ほかの詰まり（接続を受ける列車も、まわりまわってこの列車を待っている輪）
                 var jam = blocked == null && waiter != null && feeder != null && !cut && arrived == false && InJam(waiter, feeder);
-                var alert = waiter != null && !cut && arrived == false && (delay > 0 || waiting && now > c.WaiterDep) || blocked != null || jam;
+                // 待つ上限: 接続を受ける列車の遅れ見込みが上限（ConnectionLateLimit）を超えた（ConnectionHold と同じ判定。不在なら自動で切る）
+                var feederLate = feeder != null && arrived == false ? FeederLate(feeder, c) : null;
+                var overLimit = blocked == null && !jam && waiter != null && !cut && feederLate > ConnectionLateLimit.TotalSeconds;
+                var alert = waiter != null && !cut && arrived == false && (delay > 0 || waiting && now > c.WaiterDep) || blocked != null || jam || overLimit;
                 if (alert && _connectionNoted.Add(c.Key))
                     _log.Note($"接続の遅れ見込み: {c.StationName} {c.Waiter}（{FormatDiaTime(c.WaiterDep)}発）が {c.Feeder} を待って"
                               + (delay is { } dl && dl > 0 ? $"約{Math.Ceiling(dl / 60)}分遅れる見込み" : "遅れています"));
+                // 出勤中は自動で切らないので、遅れの知らせに加えて、切るよう知らせる（1組に1度）
+                if (overLimit && !AutoInstructionRule.MayUntangle(JamWaitKind.Instruction, _crew) && _connectionLateNoted.Add(c.Key))
+                    _log.Note($"接続の待つ上限: {c.StationName} {c.Waiter} の {c.Feeder} 待ち。{c.Feeder} が約{Math.Ceiling(feederLate!.Value / 60)}分遅れる見込みで、"
+                              + $"待つ上限（{ConnectionLateLimit.TotalMinutes:0}分）を超えています。接続を切ってください（司令員が出勤中のため、自動では切りません）");
 
                 rows.Add(new
                 {
@@ -153,6 +189,9 @@ public sealed partial class RouteEngine
                     waiting,
                     blocked,
                     jam,
+                    // 接続を受ける列車の遅れ見込み（秒）と、待つ上限を超えたか（超えたら、切るよう知らせる。不在なら自動で切る）
+                    feederLateSeconds = feederLate is { } fl ? (int)Math.Round(Math.Max(0, fl)) : (int?)null,
+                    overLimit,
                     cut,
                     cutBy = _connections.CutMark(c)?.View(), // 切った出所（司令員・自動）
                     alert

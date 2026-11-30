@@ -77,9 +77,23 @@ public static class AutoInstructionRule
 {
     /// <summary>
     /// いま、自動の処理が人（司令員・駅扱い）の指示を変えてよいか（司令員が出勤していないときだけ）。
-    /// 呼ぶのは、詰まりをほどくときだけにする（番線の取消・接続の切り）。出勤は CrewRoster.DispatcherOnDuty（30分操作なしで自動退勤）。
+    /// 詰まりの手当てで出勤を見るのは、ここと <see cref="MayUntangle"/> だけ（RouteEngine の中で CrewRoster.DispatcherOnDuty を直に見ない）。
+    /// 出勤は CrewRoster.DispatcherOnDuty（30分操作なしで自動退勤）。
     /// </summary>
     public static bool MayOverridePerson(CrewRoster crew) => !crew.DispatcherOnDuty();
+
+    /// <summary>
+    /// 詰まり（互いに待つ輪）で、その種類の待ちを外す・指示を直してよいか（ユーザーが決めた。2026-11-30）。
+    /// ・サーバーの決まりの待ち（入換の出発を先に など）: 司令員がいてもいなくても外す（決まりどうしの食い違い）
+    /// ・ダイヤの順の待ち（自動の出発順序・単線の走行順）: 司令員がいなければだけ外す（追い越し・行き違いの駅を変えるのは司令員のすること）
+    /// ・指示（人の順序・走行順・番線・接続・手動進路の取消の抑止、サーバーが決めた番線）: 司令員がいなければだけ直す
+    /// 出勤中に外さない分は、進路を取る順番の表に「詰まり」と出し、司令員に直してもらう。退勤しても、残った指示はそのまま残す。
+    /// </summary>
+    public static bool MayUntangle(JamWaitKind kind, CrewRoster crew) => kind switch
+    {
+        JamWaitKind.ServerRule => true,
+        _ => MayOverridePerson(crew)
+    };
 
     /// <summary>その指示（出所 mark）を、自動の処理 me が入れたか。指示がなければ false。</summary>
     public static bool Owns(InstructionSource me, InstructionMark? mark) => mark != null && mark.Source == me;
@@ -95,6 +109,19 @@ public static class AutoInstructionRule
         if (!mark.Source.ByPerson) return false;
         return untangle && MayOverridePerson(crew);
     }
+}
+
+/// <summary>詰まりの輪で外す・直す待ちの、決まりの上の分け方（<see cref="AutoInstructionRule.MayUntangle"/>）。</summary>
+public enum JamWaitKind
+{
+    /// <summary>サーバーの決まりの待ち。詰まりなら、いつでも外す。</summary>
+    ServerRule,
+
+    /// <summary>ダイヤの順の待ち（自動の出発順序・単線区間の走行順）。司令員がいなければだけ外す。</summary>
+    DiaOrder,
+
+    /// <summary>指示（人が入れたもの・サーバーが決めた番線・手動進路の取消の抑止・接続）による待ち。司令員がいなければだけ直す。</summary>
+    Instruction
 }
 
 /// <summary>指示1件の出所と、入れた時刻（UTC）。</summary>
