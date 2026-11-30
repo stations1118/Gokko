@@ -1476,13 +1476,33 @@ public sealed partial class RouteEngine
 
     /// <summary>司令員が入れたままの出発順序と、入れた順番（試算中の仮の指示は、いちばん新しいものとして扱う）。</summary>
     private (IReadOnlyList<string>? List, long Stamp) EnteredOrder(string stationId, Dir dir) =>
-        _whatIf != null && _whatIf.Orders.TryGetValue((stationId, dir), out var o) ? (o, long.MaxValue)
-            : (_central.Order(stationId, dir), _central.OrderStamp(stationId, dir));
+        _whatIf != null && _whatIf.Orders.TryGetValue((stationId, dir), out var o) ? (Running(o), long.MaxValue)
+            : (Running(_central.Order(stationId, dir)), _central.OrderStamp(stationId, dir));
 
     /// <summary>司令員が入れたままの走行順と、入れた順番（試算中の仮の指示は、いちばん新しいものとして扱う）。</summary>
     private (IReadOnlyList<string>? List, long Stamp) EnteredSectionOrder(string a, string b) =>
-        _whatIf != null && _whatIf.SectionOrders.TryGetValue(WhatIf.SectionKey(a, b), out var o) ? (o, long.MaxValue)
-            : (_central.SectionOrder(a, b), _central.SectionStamp(a, b));
+        _whatIf != null && _whatIf.SectionOrders.TryGetValue(WhatIf.SectionKey(a, b), out var o) ? (Running(o), long.MaxValue)
+            : (Running(_central.SectionOrder(a, b)), _central.SectionStamp(a, b));
+
+    /// <summary>
+    /// 手で決めた並びのうち、いま走っている列車だけ（なければ null）。出現前の列車・消えた列車・列番が変わる前の列番は、手の並びに入れない。
+    /// 入れたままにすると、並べ直し（Reorder）でその列車の位置が末尾に足され、並びの列車が並びにない列車の後ろへずれた。
+    /// また、出現前の列車を手の並びに固定で入れると、出るのが遅れたときに、並びのあとの列車がみな出現前の列車を待つ線になった
+    /// （08:05 に 806A の水越の発が、08:43 に出る 848 を待って約39分遅れる線。2026-11-30）。出現前の列車は、自動の順（ダイヤの時刻）の位置で待つ・待たれる
+    /// </summary>
+    private IReadOnlyList<string>? Running(IReadOnlyList<string>? list)
+    {
+        if (list == null) return null;
+        var running = list.Where(t => RunByTrain(t) != null).ToList();
+        return running.Count > 0 ? running : null;
+    }
+
+    /// <summary>手で決める並びから、いま走っていない列車（出現前など）を除く。司令用管理画面から入れるとき（RouteEngine の外から）。</summary>
+    public List<string>? OnlyRunning(IEnumerable<string>? trains)
+    {
+        if (trains == null) return null;
+        lock (_lock) return trains.Where(t => RunByTrain(t) != null).ToList();
+    }
 
     /// <summary>駅 x と単線区間でつながる隣の駅。</summary>
     private IEnumerable<string> SingleTrackNeighbors(string x) =>
@@ -5256,7 +5276,8 @@ public sealed partial class RouteEngine
                 // 出現前の自動運転列車（三郷に出す下りなど）も、出す駅の発車時刻で同じ並びに入れる（出てからでないと表に出なかった）
                 // 出す駅から入る区間だけでなく、その先で通る区間（赤山町〜西赤山など）にも出す。並びは運転と同じ（EffectiveSectionOrder）
                 var pending = PendingSectionEntries(a, b);
-                var auto = order.Count > 0 ? new List<string>() : EffectiveSectionOrder(a, b)?.ToList() ?? new List<string>();
+                // 手で決めた並びがあっても、運転と同じ並び（決めた列車どうしの前後だけを入れ替え、ほかの列車・出現前の列車は自動の順の位置）で出す
+                var auto = EffectiveSectionOrder(a, b)?.ToList() ?? new List<string>();
                 var nowSec = NowSec();
                 var speed = ClockSpeed;
                 var trains = _runs.Values.Where(r => r.HasPosition && !SectionCleared(r, a, b))
@@ -5291,8 +5312,8 @@ public sealed partial class RouteEngine
                         autoIndex = auto.IndexOf(x.P.Number),
                         status = x.P.Held ? "出現前（抑止中）" : "出現前"
                     }))
-                    .OrderBy(x => x.index < 0 ? int.MaxValue : x.index)
-                    .ThenBy(x => x.autoIndex < 0 ? int.MaxValue : x.autoIndex)
+                    .OrderBy(x => x.autoIndex < 0 ? int.MaxValue : x.autoIndex)
+                    .ThenBy(x => x.index < 0 ? int.MaxValue : x.index)
                     .ThenBy(x => x.eta ?? DateTime.MaxValue)
                     .ToList();
                 list.Add(new

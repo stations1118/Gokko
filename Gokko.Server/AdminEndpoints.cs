@@ -1155,10 +1155,11 @@ public static class AdminEndpoints
             return Results.Ok(new { ok = true });
         });
 
-        g.MapPost("/route/section-order", (SectionOrderRequest req, CentralControl central, RailData rail) =>
+        g.MapPost("/route/section-order", (SectionOrderRequest req, CentralControl central, RailData rail, RouteEngine engine) =>
         {
             if (!rail.IsSingleTrack(req.A ?? "", req.B ?? "")) return Results.BadRequest(new { ok = false, message = "単線区間ではありません" });
-            central.SetSectionOrder(req.A!, req.B!, req.Trains?.Where(t => !string.IsNullOrWhiteSpace(t)).ToList(), InstructionSource.Dispatcher);
+            // 出現前の列車は手の並びに入れない（出たあとに、自動の順の位置で並ぶ。RouteEngine.Running）
+            central.SetSectionOrder(req.A!, req.B!, engine.OnlyRunning(req.Trains?.Where(t => !string.IsNullOrWhiteSpace(t))), InstructionSource.Dispatcher);
             return Results.Ok(new { ok = true });
         });
 
@@ -1173,7 +1174,7 @@ public static class AdminEndpoints
         g.MapPost("/route/order", (OrderRequest req, CentralControl central, RailData rail, RouteEngine engine) =>
         {
             if (!rail.Stations.ContainsKey(req.Station)) return Results.BadRequest(new { ok = false, message = "駅IDが違います" });
-            var trains = req.Trains?.Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
+            var trains = engine.OnlyRunning(req.Trains?.Where(t => !string.IsNullOrWhiteSpace(t))); // 出現前の列車は入れない
             Dir? dir = req.Direction switch { "上り" => Dir.Up, "下り" => Dir.Down, _ => null };
             if (dir is { } d) { central.SetOrder(req.Station, d, trains, InstructionSource.Dispatcher); return Results.Ok(new { ok = true }); }
             foreach (var x in new[] { Dir.Down, Dir.Up })

@@ -67,6 +67,9 @@ public sealed partial class RouteEngine
     private static bool PassesWhileStanding(int? xTrack, double xArr, int? yTrack, OrderTimes yt, bool yEnds, int? loopTrack)
     {
         if (yEnds || yt.Dep <= yt.Arr || xArr >= yt.Dep) return false;
+        // x が y より先に着いていれば、y が止まっているあいだに来たのではない（y が先に出た・出かけている）。抜くのは y の方。
+        // 先頭が駅を出て最後尾が構内に残る 999C を、新野崎4番線で抜かれるのを待つ 975 が「抜く」とみなし、999C を 975 の後ろに回していた（2026-11-30 試験 09:37）
+        if (xArr < yt.Arr) return false;
         if (xTrack is { } xt && yTrack is { } ytk) return xt != ytk;
         return loopTrack is { } lt && yTrack == lt && xTrack != lt;
     }
