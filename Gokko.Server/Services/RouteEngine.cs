@@ -297,7 +297,7 @@ public sealed partial class RouteEngine
             if (HeldBeforeArrival(other, os)) continue; // 場内抑止で来られない列車は待たない（司令員が止めている）
             if ((os.Track ?? other.Dia!.Stops.FirstOrDefault(x => x.StationId == st.St.Id)?.Track) != to) continue;
             // 同じ時刻も先（入換時刻は分まで。大道寺の 1781C は 17:05 入換で、4番線を 1603A が 17:05:00 に出てから入る）
-            if (DiaSec(other, st.St.Id, depart: true) is { } theirs && theirs <= mine && !JamSkip(JamWait.ServerRule, run, st, other, "番線を先に使う列車")) first.Add(other.Train);
+            if (DiaSec(other, st.St.Id, depart: true) is { } theirs && theirs <= mine && !JamSkip(run, st, other, "番線を先に使う列車")) first.Add(other.Train);
         }
 
         return first.Count > 0 ? $"番線を先に使う列車待ち（{string.Join("・", first)} が {to}番線を出てから入換）" : null;
@@ -351,7 +351,7 @@ public sealed partial class RouteEngine
             if (dep is not { } d || Until(d) > DepartFirstSeconds) continue;
             if (WaitsOnShunter(run, st, os)) continue;
             // 出発する列車が、まわりまわってこの入換を待っている（3本以上の輪）なら、入換が先（WaitsOnShunter は2段まで）
-            if (JamSkip(JamWait.ServerRule, run, st, o, "入換の出発を先に")) continue;
+            if (JamSkip(run, st, o, "入換の出発を先に")) continue;
             return $"出発を先に（{o.Train} {FormatDiaTime(d)} 発）";
         }
         return null;
@@ -428,7 +428,7 @@ public sealed partial class RouteEngine
             // （元のダイヤの時刻だけで比べると、始発列車は出発順序でこちらを待ち、こちらは始発列車を待って、互いに動けなくなる）
             if ((_central.Hold(other.Train, st.St.Id) & HoldKind.Depart) != 0 || AdjustedFirst(run, other, st.St.Id)) continue;
             if (DiaSec(other, st.St.Id, depart: true) is { } theirs && theirs < mine && Circuits(os.DepartPath).Any(path.Contains)
-                && !JamSkip(JamWait.ServerRule, run, st, other, "始発列車の発車待ち"))
+                && !JamSkip(run, st, other, "始発列車の発車待ち"))
                 return $"始発列車の発車待ち（{other.Train} が先）";
         }
         return null;
@@ -3038,7 +3038,6 @@ public sealed partial class RouteEngine
         if (idx <= 0) return null;
         var mine = Circuits(path).ToHashSet();
         var waiting = new List<string>();
-        var manualOrder = CentralOrder(st.St.Id, run.Dir);
         foreach (var name in order.Take(idx))
         {
             if (RunByTrain(name) is not { HasPosition: true } p || HasPassed(p, st)) continue;
@@ -3059,10 +3058,8 @@ public sealed partial class RouteEngine
             var startWaits = st.IsStart && run.Dia != null && p.Dia != null;
             if (p.Dir == run.Dir && !startWaits && IsAheadOf(run, p) && !MayOvertake(p, run, st)) continue;
             if (!Circuits(PendingPaths(p, ps)).Any(mine.Contains)) continue; // 競合しない
-            // 詰まり（先の列車が、まわりまわってこの列車を待っている輪。入換で入る前の始発列車を先にした順など）:
-            // 自動の順なら待たない。手で決めた順なら、司令員がいなければ順を直して出す。いれば待ったまま（進路を取る順番の表に「詰まり」と出る）
-            var manual = manualOrder != null && manualOrder.Contains(run.Train) && manualOrder.Contains(name);
-            if (JamSkip(manual ? JamWait.ManualOrder : JamWait.DiaOrder, run, st, p, "出発順序")) continue;
+            // 詰まり（先の列車が、まわりまわってこの列車を待っている輪）になっても、順序はダイヤと司令員が決めるので待ったまま
+            // （進路を取る順番の表に「詰まり」と出る。司令員が直す）
             waiting.Add(name);
         }
 
@@ -3787,9 +3784,9 @@ public sealed partial class RouteEngine
         foreach (var o in _runs.Values.Where(o => o != run && o.Player.TrackCircuits.Contains(tc)))
         {
             var theirs = SplitOrigin(o);
-            if (mine == null && theirs != null && TrainInfo(theirs.Number)?.Dir is { } arrived && run.Dir != arrived && !JamSkip(JamWait.ServerRule, run, st, o, "切り離しの出る順"))
+            if (mine == null && theirs != null && TrainInfo(theirs.Number)?.Dir is { } arrived && run.Dir != arrived && !JamSkip(run, st, o, "切り離しの出る順"))
                 return $"切り離した車両（{o.Train}）が先";
-            if (mine != null && theirs == null && TrainInfo(mine.Number)?.Dir is { } arrived2 && run.Dir == arrived2 && !JamSkip(JamWait.ServerRule, run, st, o, "切り離しの出る順"))
+            if (mine != null && theirs == null && TrainInfo(mine.Number)?.Dir is { } arrived2 && run.Dir == arrived2 && !JamSkip(run, st, o, "切り離しの出る順"))
                 return $"元の列車（{o.Train}）が先";
         }
         return null;
@@ -3974,7 +3971,7 @@ public sealed partial class RouteEngine
                 var theirs = (os.Arrive == GroupState.Waiting && os.ArriveBlocked && !os.ArriveWait.Contains(mention) ? os.ArrivePath : new List<RouteDef>())
                     .Concat(os.Depart == GroupState.Waiting && os.DepartBlocked && !os.DepartWait.Contains(mention) ? os.DepartPath : new List<RouteDef>());
                 // 相手がまわりまわって自分を待っている（3本以上の輪）なら、待たない（上の「相手が自分を待つ」は1段だけ）
-                if (Circuits(theirs).Any(circuits.Contains) && !JamSkip(JamWait.ServerRule, run, st, other, "順番待ち")) return $"順番待ち（{other.Train}）";
+                if (Circuits(theirs).Any(circuits.Contains) && !JamSkip(run, st, other, "順番待ち")) return $"順番待ち（{other.Train}）";
             }
         }
 
@@ -4068,9 +4065,7 @@ public sealed partial class RouteEngine
         // 対向列車は、この区間を通らないとその番線から出られない。入っていくと、お互いに動けなくなる
         if (NextTrackBlocker(run, next) is { } blocker)
         {
-            // 単線区間の両端で、互いに相手の番線にいる・向かう（詰まり）: サーバーが決めた番線（ダイヤ・所定）なら、空いている番線に選び直す
-            // （候補に挙げるだけ。選び直すのは周期の終わりの ResolveJams。選び直したら次の周期からこの待ちは出ない）
-            JamRechoose(run, next, blocker.Run);
+            // 単線区間の両端で、互いに相手の番線にいる・向かう（詰まり）ときも、番線は変えずに待つ（「詰まり」と出る。司令員が直す）
             return blocker.Why;
         }
 
@@ -4079,9 +4074,6 @@ public sealed partial class RouteEngine
         // 交換の相手が走っていれば（参加していれば）その列車を待つ。走っていなければ待たない（上の「必ず待つ」で、区間と相手の駅の出発に
         // 列車がいないことは確かめてある。フリー運転と同じく、隣の駅まで進めるなら進路を取る）
         var order = EffectiveSectionOrder(st.St.Id, next); // ダイヤ運転中は、手で決めていなければダイヤの時刻順
-        var manualSection = CentralSectionOrder(st.St.Id, next);
-        bool SectionJam(TrainRun p) => JamSkip(manualSection != null && manualSection.Contains(run.Train) && manualSection.Contains(p.Train)
-            ? JamWait.ManualOrder : JamWait.DiaOrder, run, st, p, "単線の走行順", next);
         if (order != null && order.Contains(run.Train))
         {
             // 逆向きの列車は、区間を通り終えるまで待つ。同じ向きの列車は、この駅を出て区間に入れば続けて出てよい
@@ -4096,9 +4088,7 @@ public sealed partial class RouteEngine
                             // 後ろを走る同じ向きの列車は、ダイヤ・司令員が決めた追い越しでなければ待たない（後ろの列車は AheadHold で自分を待つ）
                             && !(p.Dir == run.Dir && IsAheadOf(run, p) && !MayOvertake(p, run, st))
                             // 先の対向列車が、この駅で自分のいる番線に入れずに待っているなら、自分が先（待つとお互いに動けない）
-                            && !(p.Dir != run.Dir && NextTrackBlocker(p, st.St.Id)?.Run == run)
-                            // 詰まり（先の列車が、まわりまわってこの列車を待っている輪）: 自動の順なら待たない。手で決めた順なら、司令員がいなければ順を直す
-                            && !SectionJam(p))
+                            && !(p.Dir != run.Dir && NextTrackBlocker(p, st.St.Id)?.Run == run))
                 .ToList();
             // 出現前の自動運転列車（まだ走っていない対向列車）で、走行順が先のもの。出す前から待つ
             // （先に区間へ出ると、出てきた列車が対向列車を待つことになる。抑止中・時刻を過ぎても出せていない列車は走行順に入らない）
@@ -4132,7 +4122,7 @@ public sealed partial class RouteEngine
         foreach (var (o, ready) in candidates)
         {
             // 詰まり（相手が、まわりまわってこの列車を待っている）なら、先に通すのをやめる
-            if ((st.OpposingWaits.Contains(o.Train) || JamSkipped(run, st, o)) && JamSkip(JamWait.ServerRule, run, st, o, "対向列車を先に通す"))
+            if ((st.OpposingWaits.Contains(o.Train) || JamSkipped(run, st, o)) && JamSkip(run, st, o, "対向列車を先に通す"))
             { st.OpposingWaits.Remove(o.Train); continue; }
             if (st.OpposingWaits.Contains(o.Train)) return $"対向列車（{o.Train}）を先に通す（{nextName}から）";
             if (st.OpposingWaits.Count + WaitedDone(st) >= MaxOpposingWaits) break;
@@ -4405,7 +4395,7 @@ public sealed partial class RouteEngine
             if (os.Terminal || IsTurnbackTrack(other, os))
             {
                 if (os.IsStart || os.InTrackUtc != null) continue;
-                if (JamSkip(JamWait.ServerRule, run, st, other, "先行列車が先")) continue;
+                if (JamSkip(run, st, other, "先行列車が先")) continue;
                 return $"先行列車（{other.Train}）が先";
             }
             // 前の列車が出発信号機を過ぎた（出発の進路に入った）なら、最後尾がまだ構内にいても待たない。
@@ -4441,7 +4431,7 @@ public sealed partial class RouteEngine
             // （続行する2本が同じ駅の別の番線に入るとき、後ろの列車が先に場内を取ると、前の列車の場内がふさがるため）
             if (!departure && os.Track != null && st.Track != null && os.Track != st.Track
                 && (os.Arrive == GroupState.Requested || os.IsStart || !Circuits(PendingPaths(other, os)).Any(Circuits(st.ArrivePath).ToHashSet().Contains))) continue;
-            if (JamSkip(JamWait.ServerRule, run, st, other, "先行列車が先")) continue;
+            if (JamSkip(run, st, other, "先行列車が先")) continue;
             return $"先行列車（{other.Train}）が先";
         }
 
