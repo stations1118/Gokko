@@ -447,14 +447,14 @@ public sealed partial class RouteEngine
     }
 
     /// <summary>
-    /// ダイヤ運転中の、手で決めた出発順序を入れないときの出発順序（固めた順 → 計画 → ダイヤの発の順）に、
+    /// ダイヤ運転中の、手で決めた出発順序を入れないときの出発順序（計画の順。なければダイヤの発の順）に、
     /// 単線区間へ出る列車どうしの手の並び（出発順序・走行順のうち新しい方）を効かせたもの（ApplyDepartureSources）。
     /// </summary>
     private IReadOnlyList<string>? AutoOrder(string stationId, Dir dir)
     {
         if (!DiaMode || StationAutoOrder(stationId, dir) is not { Count: > 0 } list) return null;
         // 手で決めた並びに入っている、この駅から単線区間へ出る列車どうしの前後は、自動の順でも手の並びに合わせる
-        // （合わせないと、出発順序と走行順でお互いに待つ）。手の並びに入っていない列車は、ダイヤどおり・固めた順のまま
+        // （合わせないと、出発順序と走行順でお互いに待つ）。手の並びに入っていない列車は、計画の順のまま
         IReadOnlyList<string> res = list;
         foreach (var other in SingleTrackNeighbors(stationId))
             res = ApplyDepartureSources(res, DepartureSources(stationId, other, dir, withAuto: false));
@@ -462,14 +462,13 @@ public sealed partial class RouteEngine
     }
 
     /// <summary>
-    /// 駅の自動の出発順序（手の並びを効かせる前）。確定させる地点を過ぎた列車の前後は固めた順（RouteEngine.OrderPlan.cs の UpdateOrderLocks）、
-    /// ほかは運転順序の計画の順。計画がなければダイヤの発の順。ダイヤ運転でなければ null。
+    /// 駅の自動の出発順序（手の並びを効かせる前）。運転順序の計画の順（ダイヤ＋司令員の調整。RouteEngine.OrderPlan.cs）。
+    /// 計画がなければダイヤの発の順。ダイヤ運転でなければ null。
     /// 同じ駅から同じ単線区間へ出る列車どうしの前後は、走行順もこの並びに合わせる（DepartureSources の「自動」の元）
     /// </summary>
     private List<string>? StationAutoOrder(string stationId, Dir dir)
     {
         if (!DiaMode) return null;
-        if (_lockedDepart.TryGetValue((stationId, dir), out var locked)) return locked;
         if (_orderPlan is { } op) return op.Depart.GetValueOrDefault((stationId, dir));
         return _runs.Values.Where(r => r.Dir == dir && r.Dia != null && r.Stations.Any(s => s.St.Id == stationId && !s.Done))
             .Select(r => (r.Train, T: DiaSec(r, stationId, depart: true))).Where(x => x.T != null).OrderBy(x => x.T).Select(x => x.Train).ToList();
@@ -496,8 +495,7 @@ public sealed partial class RouteEngine
         list.AddRange(PendingSectionEntries(a, b).Where(x => !x.P.Held && !x.P.Late).Select(x => (x.P.Number, x.T)));
         if (list.Count == 0) return null;
         IReadOnlyList<string> res = list.OrderBy(x => x.T).Select(x => x.Train).ToList();
-        // 同じ駅から区間へ出る同じ向きの列車どうしは、その駅の自動の出発順序（固めた順・計画の順）の前後に合わせる。
-        // 計画の時刻だけで並べると、固めたあとで計画が変わったとき、出発順序では A が先・走行順では B が先になり、互いに待っていた。
+        // 同じ駅から区間へ出る同じ向きの列車どうしは、その駅の自動の出発順序（計画の順）の前後に合わせる（出発順序と走行順で前後が食い違って、互いに待たないように）。
         // 合わせるのは同じ向きの列車どうしの位置の中だけなので、対向列車との前後（行き違いの駅）はダイヤの時刻のまま
         foreach (var (x, other) in new[] { (a, b), (b, a) })
             foreach (var dir in new[] { Dir.Down, Dir.Up })
@@ -1289,7 +1287,6 @@ public sealed partial class RouteEngine
             }
 
             RefreshOrderPlan(now);
-            UpdateOrderLocks();
 
             // 進路の要求（手前の駅を通過した順）
             var pending = _runs.Values
@@ -1506,7 +1503,7 @@ public sealed partial class RouteEngine
     // 両方で前後が違うと、互いに相手を待って動けない（出発順序では A が先、走行順では B が先）。
     // そこで、この2本の前後は、出発順序でも走行順でも、次の元から同じように決める（DepartureSources が元を弱い順に返し、ApplyDepartureSources が効かせる）。
     // 元の強さ（弱い → 強い。強い元が、弱い元の前後を上書きする）:
-    //   1. 自動: その駅の自動の出発順序（固めた順。確定していない列車は運転順序の計画の順）。StationAutoOrder
+    //   1. 自動: その駅の自動の出発順序（運転順序の計画の順）。StationAutoOrder
     //   2. 手の並び: 司令員が入れた出発順序と走行順。両方に入っている2本は、あとから入れた方（入れた順番 Stamp。試算中の仮の指示がいちばん新しい）
     // 効かせ方はどれも Reorder（並びの中で、元に入っている列車がいる位置はそのまま、その位置の中だけを元の順にする。並びにない列車は足さない）。
     // ・走行順の中の対向列車の位置（行き違いの駅）は変わらない。同じ向きの列車どうしが、その位置の中で入れ替わるだけなので、行き違いはダイヤどおり
@@ -1558,7 +1555,7 @@ public sealed partial class RouteEngine
     /// <summary>同じ駅から同じ単線区間へ出る列車どうしの前後を決める元（強さの順は上の決まり）。</summary>
     private enum DepartureSource
     {
-        /// <summary>その駅の自動の出発順序（固めた順・計画の順）。</summary>
+        /// <summary>その駅の自動の出発順序（計画の順）。</summary>
         Auto,
         /// <summary>司令員が入れた出発順序。</summary>
         ManualOrder,
@@ -3046,8 +3043,8 @@ public sealed partial class RouteEngine
             if (p.Stations.FirstOrDefault(s => s.St.Id == st.St.Id && !s.Done) is not { } ps || IsCutOff(p, ps)) continue; // その駅を通らない
             if (HeldBeforeArrival(p, ps)) continue; // 場内抑止で、まだ駅に来ていない列車も待たない（来られない）
             if (DepartedFrom(p, ps)) continue; // 先の列車はもう出発信号機を過ぎた（最後尾が構内に残っていても、順番は済んでいる）
-            // ダイヤ運転の自動の順（手で決めていない）では、まだ確定させる地点に来ていない遠い列車は待たない。出発順序には計画の順で並ぶが、
-            // 待つのは近づいて確定してから（遅れた・止まったままの遠い列車を、始発の列車がずっと待つ形にしない。前の固めた順と同じ動き）
+            // ダイヤ運転の自動の順（手で決めていない）では、まだ駅に近づいていない遠い列車は待たない。出発順序には計画の順で並ぶが、
+            // 待つのは近づいてから（遅れた・止まったままの遠い列車を、始発の列車がずっと待つ形にしない。OrderLocked）
             if (DiaMode && CentralOrder(st.St.Id, run.Dir) == null && !OrderLocked(p, ps)) continue;
             if (SameTrackBehind(run, st, p)) continue; // 同じ番線の後ろの列車は追い越させられない
             // 後ろを走る列車は、ダイヤ・司令員が決めた追い越しでなければ待たない（遅れで順序が入れ替わっていても、前の列車が先。
@@ -4358,7 +4355,7 @@ public sealed partial class RouteEngine
     }
 
     /// <summary>
-    /// 駅 stationId の出発順序（調整した順。手で決めた順・固めた順・計画）で、run が other より先か。どちらかが並びにいなければ false。
+    /// 駅 stationId の出発順序（調整した順。手で決めた順・計画）で、run が other より先か。どちらかが並びにいなければ false。
     /// 元のダイヤの時刻だけで比べる待ち（始発列車の発車待ち・先行列車）を、出発順序（OrderHold）と食い違わせないために使う
     /// </summary>
     private bool AdjustedFirst(TrainRun run, TrainRun other, string stationId)

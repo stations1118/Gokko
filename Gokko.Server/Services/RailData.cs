@@ -286,8 +286,8 @@ public sealed class RailData
     public Dictionary<(string Station, Dir Dir), string> ApproachFirstHome { get; } = new();
 
     /// <summary>
-    /// 出発順序を確定させる地点（RouteRules.json の orderLock。駅・向き → 軌道回路）。列車がこの回路に入ったら（駅に着いた・場内を取ったときも）、
-    /// その駅の出発順序でのほかの確定した列車との前後を固める。書いていない駅・向きは、場内の進路の接近の回路（Interlockings.json の approach）を使う。
+    /// 遠い列車を待たない地点（RouteRules.json の orderLock。駅・向き → 軌道回路）。列車がこの回路に入ったら（駅に着いた・場内を取ったときも）、
+    /// その駅の自動の出発順序で、ほかの列車がこの列車を待つ。書いていない駅・向きは、場内の進路の接近の回路（Interlockings.json の approach）を使う。
     /// </summary>
     public Dictionary<(string Station, Dir Dir), HashSet<string>> OrderLockCircuits { get; } = new();
 
