@@ -2,18 +2,18 @@ using System.Text;
 
 namespace Gokko.Server.Services;
 
-// 詰まり（列車どうしが輪になって互いに待ち、だれも動けない形）を見つけて、ほどく。入口は1つ、決まりは1つの表（JamRules）。
+// 詰まり（列車どうしが輪になって互いに待ち、だれも動けない形）を見つけて知らせ、決まりで外せる待ちだけをほどく。入口は1つ、決まりは1つの表（JamRules）。
 // ・待ちの理由（場内・出発・入換の待ち）に出ている列車を「待っている相手」として、列車の間の待ちの輪を毎周期さがす（UpdateJams）
-// ・輪が30秒続いたら詰まりとみなす（進路を取る途中の一瞬の輪では動かさない）
-// ・待ちの関数は、詰まりに入った待ちを見つけたら、種類（JamWait）を渡して候補に挙げるだけ（JamSkip・JamRechoose・OfferJamFix）。
+// ・輪が30秒続いたら詰まりとみなす（進路を取る途中の一瞬の輪では動かさない）。進路を取る順番の表に「詰まり」と出し、記録に輪を書く
+// ・待ちの関数は、詰まりに入った待ちを見つけたら、種類（JamWait）を渡して候補に挙げるだけ（JamSkip・OfferJamFix）。
 //   その場では外さない・直さない
 // ・毎周期の終わり（UpdateJams のあと）に、ResolveJams が輪ごとに、決まった順（JamWait の並び）で候補を試し、効いた手当てを1つだけ効かせる。
 //   記録も同じ形で書く（「自動（手当ての名前）: 何をしたか（司令員不在。訳）」）
-// ・外してよいか・直してよいかは、種類ごとの決まり（AutoInstructionRule.MayUntangle）だけで決まる（ユーザーが決めた。2026-11-30）:
+// ・外してよいか・直してよいかは、種類ごとの決まり（AutoInstructionRule.MayUntangle）だけで決まる（ユーザーが決めた）:
 //   サーバーの決まりの待ち（始発の発車待ち・入換の出発を先に・単線の対向列車を先に通す・順番待ちなど）は、司令員がいてもいなくても外す
-//   ダイヤの順（自動の出発順序・単線区間の走行順）の待ちは、追い越し・行き違いの駅を変えることになるので、司令員がいなければだけ外す
-//   指示（手で決めた出発順序・走行順・番線・接続・手動進路の取消の抑止、サーバーが決めた番線）は、司令員がいなければだけ直す
-//   司令員がいれば直さない。進路を取る順番の表に「詰まり」と出し、記録に輪を書いて、司令員に直してもらう
+//   人が入れた番線・接続・手動進路の取消の抑止は、司令員がいなければだけ直す
+// ・列車の順序（出発順序・単線区間の走行順）と番線は、ダイヤと司令員だけが決める。ダイヤの順・司令員が入れた並びの待ちや、
+//   単線の両端で互いに相手の番線をふさぐ待ちでできた輪は、司令員がいてもいなくても「詰まり」と出したまま変えない（司令員が直す）
 // ・在線・進路の重なりなど、物の上で動けない待ちは、ここでは外さない（輪のほかの待ちを外して動かす）
 public sealed partial class RouteEngine
 {
@@ -29,7 +29,7 @@ public sealed partial class RouteEngine
     /// <summary>列車が輪に入り続けている、最初の時刻（UTC）。輪から抜けたら消す。</summary>
     private readonly Dictionary<string, DateTime> _jamSince = new();
 
-    /// <summary>サーバーの決まりの待ち・ダイヤの順の待ちを、詰まりのために外した組（待つ列車・駅・相手）。待つ列車がその駅を抜けるまで外したまま（毎周期ゆれないように）。</summary>
+    /// <summary>サーバーの決まりの待ちを、詰まりのために外した組（待つ列車・駅・相手）。待つ列車がその駅を抜けるまで外したまま（毎周期ゆれないように）。</summary>
     private readonly HashSet<(string Waiter, string Station, string Other)> _jamSkipped = new();
 
     /// <summary>記録に書いた詰まりの輪（同じ輪を何度も書かない）。</summary>
@@ -43,15 +43,6 @@ public sealed partial class RouteEngine
     {
         /// <summary>サーバーの決まりの待ち → その待ちを外す（駅を抜けるまで）。</summary>
         ServerRule,
-
-        /// <summary>ダイヤの順（自動の出発順序・単線区間の走行順）の待ち → その待ちを外す（駅を抜けるまで）。</summary>
-        DiaOrder,
-
-        /// <summary>手で決めた出発順序・走行順の待ち → 両方が入った並びを全部、待つ列車を先にそろえる。</summary>
-        ManualOrder,
-
-        /// <summary>単線の両端で、サーバーが決めた番線を互いにふさぐ → 空いている番線に選び直す。</summary>
-        ServerTrack,
 
         /// <summary>人が入れた番線に対向列車がいて、互いに待つ → 番線の指示を取り消して選び直す。</summary>
         PersonTrack,
@@ -71,9 +62,6 @@ public sealed partial class RouteEngine
         new Dictionary<JamWait, (JamWaitKind, string, bool)>
         {
             [JamWait.ServerRule] = (JamWaitKind.ServerRule, "詰まりの待ちの外し", false),
-            [JamWait.DiaOrder] = (JamWaitKind.DiaOrder, "詰まりのダイヤの順の外し", false),
-            [JamWait.ManualOrder] = (JamWaitKind.Instruction, InstructionSource.StuckOrderFix.Name, true),
-            [JamWait.ServerTrack] = (JamWaitKind.Instruction, "詰まりの番線の選び直し", true),
             [JamWait.PersonTrack] = (JamWaitKind.Instruction, InstructionSource.StuckTrackUndo.Name, true),
             [JamWait.Connection] = (JamWaitKind.Instruction, InstructionSource.StuckConnectionCut.Name, true),
             [JamWait.CancelHold] = (JamWaitKind.Instruction, InstructionSource.ManualRouteCancel.Name, true),
@@ -184,14 +172,16 @@ public sealed partial class RouteEngine
         _jamSkipped.RemoveWhere(k => RunByTrain(k.Waiter) is not { } w || w.Stations.FirstOrDefault(s => s.St.Id == k.Station) is not { Done: false });
         _jamNoted.RemoveWhere(k => !group.Keys.Any(t => k.Contains($"[{t}]", StringComparison.Ordinal)));
 
-        // 続いている輪は、記録に1度だけ書く（司令員が見て直せるように。不在なら、ほどいたことも別に書く）
+        // 続いている輪は、記録に1度だけ書く（司令員が見て直せるように。手当てでほどいたら、それも別に書く）
         foreach (var (id, list) in members)
         {
             if (list.Any(m => now - _jamSince[m.Item1] < JamAfter)) continue;
             var key = string.Concat(list.Select(m => $"[{m.Item1}]").Order());
             if (!_jamNoted.Add(key)) continue;
             RouteLogLine(now, $"詰まり: {JamText(id)}"
-                + (AutoInstructionRule.MayUntangle(JamWaitKind.Instruction, _crew) ? "" : "（司令員が出勤中。サーバーの決まりの待ちのほかは、ダイヤの順・手で決めた順序・走行順・番線・接続・抑止を直しません）"));
+                + (AutoInstructionRule.MayUntangle(JamWaitKind.Instruction, _crew)
+                    ? "（出発順序・走行順・ダイヤの番線は、司令員がいなくても直しません）"
+                    : "（司令員が出勤中。サーバーの決まりの待ちのほかは、出発順序・走行順・番線・接続・抑止を直しません）"));
         }
 
         ResolveJams(now);
@@ -239,42 +229,25 @@ public sealed partial class RouteEngine
         () => InJam(run, other) ? apply() : [];
 
     /// <summary>
-    /// 詰まりの入口（待ちの関数から呼ぶ）。run が駅 st で other を待つ待ち（種類 wait。ServerRule・DiaOrder・ManualOrder）が、
-    /// 30秒以上続く詰まりの輪に入っていれば、手当ての候補に挙げる。その場では外さない（外すのは周期の終わりの ResolveJams）。
-    /// 戻り値: この待ちを、もう外してあるか（ServerRule・DiaOrder で、前の周期までに外したもの。駅を抜けるまで外したまま）。
-    /// sectionTo: 単線区間の走行順の待ちなら、相手の駅（記録用）。
+    /// 詰まりの入口（サーバーの決まりの待ちの関数から呼ぶ）。run が駅 st で other を待つ待ちが、
+    /// 30秒以上続く詰まりの輪に入っていれば、外す手当ての候補に挙げる。その場では外さない（外すのは周期の終わりの ResolveJams）。
+    /// 戻り値: この待ちを、もう外してあるか（前の周期までに外したもの。駅を抜けるまで外したまま）。
     /// </summary>
-    private bool JamSkip(JamWait wait, TrainRun run, StationRun st, TrainRun other, string what, string? sectionTo = null)
+    private bool JamSkip(TrainRun run, StationRun st, TrainRun other, string what)
     {
         var key = (run.Train, st.St.Id, other.Train);
-        if (wait is JamWait.ServerRule or JamWait.DiaOrder && _jamSkipped.Contains(key)) return true;
+        if (_jamSkipped.Contains(key)) return true;
         if (!InJam(run, other)) return false;
-        Func<List<JamDone>> apply = wait switch
+        OfferJamFix(JamWait.ServerRule, $"{run.Train}|{st.St.Id}|{other.Train}", run.Train, other.Train, WhileInJam(run.Train, other.Train, () =>
         {
-            JamWait.ServerRule or JamWait.DiaOrder => () =>
-            {
-                _jamSkipped.Add(key);
-                var where = sectionTo != null ? $"{st.St.Name}〜{_data.Line.StationName(sectionTo)}" : st.St.Name;
-                return [new JamDone($"{run.Train} {where} は {other.Train} を待たない（{what}）", JamLoopText(run.Train))];
-            },
-            JamWait.ManualOrder => () => FixJammedOrder(run, other),
-            _ => throw new ArgumentOutOfRangeException(nameof(wait), wait, "JamSkip で扱わない種類")
-        };
-        OfferJamFix(wait, $"{run.Train}|{st.St.Id}|{other.Train}", run.Train, other.Train, WhileInJam(run.Train, other.Train, apply));
+            _jamSkipped.Add(key);
+            return [new JamDone($"{run.Train} {st.St.Name} は {other.Train} を待たない（{what}）", JamLoopText(run.Train))];
+        }));
         return false;
     }
 
     /// <summary>run が駅 st で other を待つ待ちを、詰まりのためにもう外してあるか（候補には挙げない）。</summary>
     private bool JamSkipped(TrainRun run, StationRun st, TrainRun other) => _jamSkipped.Contains((run.Train, st.St.Id, other.Train));
-
-    /// <summary>
-    /// 単線区間の両端で、互いに相手の番線にいる・向かう詰まり（SingleTrackHold から呼ぶ）。30秒以上続く輪なら、番線の選び直し（RechooseForJam）を候補に挙げる。
-    /// </summary>
-    private void JamRechoose(TrainRun run, string next, TrainRun other)
-    {
-        if (!InJam(run, other)) return;
-        OfferJamFix(JamWait.ServerTrack, $"{run.Train}|{next}", run.Train, other.Train, WhileInJam(run.Train, other.Train, () => RechooseForJam(run, next, other)));
-    }
 
     /// <summary>輪の中身（「A（待ちの理由） → B（…）」）。</summary>
     private string JamText(int id)
@@ -305,87 +278,5 @@ public sealed partial class RouteEngine
         if (!_jamGroup.TryGetValue(run, out var a) || !_jamGroup.TryGetValue(other, out var b) || a != b) return false;
         var now = DateTime.UtcNow;
         return _jamMembers[a].All(m => now - _jamSince[m.Item1] >= JamAfter);
-    }
-
-    /// <summary>
-    /// 手で決めた並び（出発順序・走行順）で run が other を待っていて、それが詰まりの輪のとき（ResolveJams から。司令員不在のときだけ）、
-    /// run と other の両方が入っている手の並びを全部（どの駅の出発順序・どの単線区間の走行順でも）、run が other より先になるようにそろえる
-    /// （並びの中で run を other のすぐ前へ動かす。ほかの列車の前後はそのまま）。
-    /// 1か所だけ直すと、ほかの区間・駅の並び（other が先のまま）と新しく食い違い、別の輪になるため（2026-11-30 の大渋滞のあと）。
-    /// 直した並びごとに1件の記録を返す。直せる並びがなければ空。
-    /// </summary>
-    private List<JamDone> FixJammedOrder(TrainRun run, TrainRun other)
-    {
-        var src = InstructionSource.StuckOrderFix;
-        var why = $"手で決めた順で {other.Train} を待つと、互いに待って動けないため。{JamLoopText(run.Train)}";
-        var done = new List<JamDone>();
-
-        // 駅の出発順序（向きごとの並び。両方が入るのは同じ向きの列車どうしだけ）
-        foreach (var id in _data.Stations.Keys)
-            foreach (var dir in new[] { Dir.Down, Dir.Up })
-                if (_central.Order(id, dir) is { } o && MoveBefore(o, run.Train, other.Train) is { } no
-                    && AutoInstructionRule.MayChange(src, _central.OrderMark(id, dir), _crew, untangle: true))
-                {
-                    _central.SetOrder(id, dir, no, src);
-                    var name = _data.Line.StationName(id);
-                    done.Add(new JamDone($"{run.Train} を {name} で {other.Train} より先にしました", $"{name} {dir.Label()}の出発順序。{why}"));
-                }
-
-        // 単線区間の走行順（どの区間でも）。記録の駅は、run が先に通る方の端
-        var sections = _data.SingleTrackSections.Select(p => string.CompareOrdinal(p.Item1, p.Item2) <= 0 ? p : (p.Item2, p.Item1)).Distinct();
-        foreach (var (a, b) in sections)
-            if (_central.SectionOrder(a, b) is { } so && MoveBefore(so, run.Train, other.Train) is { } nso
-                && AutoInstructionRule.MayChange(src, _central.SectionOrderMark(a, b), _crew, untangle: true))
-            {
-                _central.SetSectionOrder(a, b, nso, src);
-                var (ia, ib) = (run.Stations.FindIndex(s => s.St.Id == a), run.Stations.FindIndex(s => s.St.Id == b));
-                var near = ia >= 0 && (ib < 0 || ia <= ib) ? a : ib >= 0 ? b : a;
-                done.Add(new JamDone($"{run.Train} を {_data.Line.StationName(near)} で {other.Train} より先にしました",
-                    $"{_data.Line.StationName(a)}〜{_data.Line.StationName(b)}の走行順。{why}"));
-            }
-        return done;
-    }
-
-    /// <summary>
-    /// 単線区間の両端で、互いに相手の番線にいる・向かう詰まり（ダイヤ運転中はダイヤの番線を選び直さないので、ずっとほどけなかった）。
-    /// 次の駅 next の run の番線が、サーバーが決めた番線（ダイヤ・所定・空き番線）なら、相手 other が使わない空いている番線に選び直す。
-    /// 司令員・駅扱いが入れた番線は触らない（司令員がいなければ UndoStuckTrackChange が取り消す）。選び直したら記録1件、できなければ空。
-    /// 番線を変えるので、司令員の出勤中はしない（JamRules で指示の扱い。ResolveJams が出勤中は呼ばない）。
-    /// </summary>
-    private List<JamDone> RechooseForJam(TrainRun run, string next, TrainRun other)
-    {
-        if (run.Stations.FirstOrDefault(s => s.St.Id == next && !s.Done) is not { Track: { } cur } ns) return [];
-        if (!ns.Locked || ns.IsStart || ns.Passing || ns.ForceArrive || ns.ForceDepart || ns.ShuntFrom != null || ns.CouplePartner != null || ns.CoupleWaiting != null) return [];
-        if (ns.TrackSource is not ("ダイヤ" or "所定" or "空き番線") || _central.TrackOverride(run.Train, next) != null) return [];
-        if (run.Requests.Any(r => r.Station == ns && !r.Released && r.CancelledUtc == null)) return [];
-
-        bool Taken(int t) =>
-            _runs.Values.Any(o => o != run && o.Stations.Any(s => s.St.Id == next && !s.Done && !IsCutOff(o, s) && s.Track == t))
-            || ns.St.TrackCircuit.TryGetValue(t, out var tc) && _runs.Values.Any(o => o != run && o.Player.TrackCircuits.Contains(tc));
-        var routes = ns.St.Routes[run.Dir];
-        var candidates = ns.Terminal ? ns.Options : routes.ThroughTracks.Where(ns.Options.Contains).ToList();
-        if (candidates.FirstOrDefault(t => t != cur && !Taken(t)) is not (> 0 and var alt)) return [];
-
-        (ns.Track, ns.TrackSource) = (alt, "空き番線（詰まり）"); // CanRechoose の外の印（毎周期ダイヤの番線に戻さない）
-        ResolvePaths(run, ns);
-        return [new JamDone($"番線変更: {run.Train} {ns.St.Name} {cur}番線 → {alt}番線",
-            $"{other.Train} と互いに相手の番線を待って動けないため、空いている番線へ。{JamLoopText(run.Train)}")];
-    }
-
-    /// <summary>list で other が train より先なら、train を other のすぐ前へ動かした並び。そうでなければ null。</summary>
-    private static List<string>? MoveBefore(IReadOnlyList<string> list, string train, string other)
-    {
-        var (i, j) = (IndexOf(list, train), IndexOf(list, other));
-        if (i < 0 || j < 0 || j > i) return null;
-        var res = list.ToList();
-        res.RemoveAt(i);
-        res.Insert(j, train);
-        return res;
-
-        static int IndexOf(IReadOnlyList<string> l, string t)
-        {
-            for (var k = 0; k < l.Count; k++) if (l[k] == t) return k;
-            return -1;
-        }
     }
 }
