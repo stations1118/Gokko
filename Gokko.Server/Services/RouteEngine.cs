@@ -3082,8 +3082,7 @@ public sealed partial class RouteEngine
         {
             var why = st.ForceDepart ? "駅扱い"
                 : string.Join("・", passed.Select(o =>
-                    $"{o.Train}: " + (MayOvertake(run, o, st) ? (DiaOvertakes(run, o, st.St.Id) ? "ダイヤの追い越し"
-                        : _orderPlan?.PassBy.Contains((st.St.Id, run.Train, o.Train)) == true ? "待避中に抜く" : "司令員の順序")
+                    $"{o.Train}: " + (MayOvertake(run, o, st) ? (DiaOvertakes(run, o, st.St.Id) ? "ダイヤの追い越し" : "司令員の順序")
                         : WaitingForRequest(o, o.Stations.First(s => s.St.Id == st.St.Id)) ? "出発要求前"
                         : (_central.Hold(o.Train, st.St.Id) & HoldKind.Depart) != 0 ? "出発抑止中"
                         : !DiaMode && _data.PassingStations.ContainsKey(st.St.Id) ? "自動の待避" : "そのほか")));
@@ -4277,8 +4276,6 @@ public sealed partial class RouteEngine
             var (ri, oi) = (list.IndexOf(run.Train), list.IndexOf(other.Train));
             if (ri >= 0 && oi >= 0 && ri < oi) return true;
         }
-        // 運転順序の計画で、other が別の番線（待避の番線）に止まっているあいだに run が着いて先に出る（ダイヤと違う列車・ダイヤのない列車でも）
-        if (DiaMode && _orderPlan?.PassBy.Contains((id, run.Train, other.Train)) == true) return true;
         return DiaOvertakes(run, other, id);
     }
 
