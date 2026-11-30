@@ -15,6 +15,11 @@
 
   const eta = (t) => (t ? hhmm(new Date(t).getTime(), true) : "--");
 
+  // 手で決めた並びの出所と入れた時刻（サーバーの InstructionMark.View。だれが入れたかの ID は出さない）。
+  // 入れた司令員が退勤しても並びは残るので、ほかの司令員にも見えるように出す
+  const markText = (m) => (m ? `${m.label || ""} ${m.at ? hhmm(Date.parse(m.at), false) + "に入れた" : ""}`.trim() : "");
+  const fixedText = (fixed, m) => (fixed ? "指定中" + (markText(m) ? "・" + markText(m) : "") : "自動・見込み順");
+
   // ---- 出発順序（駅）・走行順（単線区間）の表。seq は列番の並び（▲▼で入れ替える） ----
   function stationOrderHtml(ord, seq) {
     const info = Object.fromEntries(ord.trains.map((t) => [t.train, t]));
@@ -38,7 +43,7 @@
       </tr>${t.warning ? `<tr><td></td><td colspan="5" style="color:#e07000; font-size:12px">⚠ ${esc(t.warning)}</td></tr>` : ""}`;
     }).join("");
     return `<div style="margin:4px 0"><b>${esc(ord.name)}の出発順序</b>
-        <span class="muted">（${ord.fixedOrder ? "指定中" : "自動・見込み順"}${ord.loopTrack ? "、待避線 " + esc(ord.loopTrack) : ""}）</span></div>
+        <span class="muted">（${esc(fixedText(ord.fixedOrder, ord.orderBy))}${ord.loopTrack ? "、待避線 " + esc(ord.loopTrack) : ""}）</span></div>
       ${seq.length === 0 ? `<div class="muted">この駅を通る列車がいません</div>` : `<table style="font-size:12px">${rows}</table>`}
       <div class="row" style="margin:6px 0 0">
         <button data-order="set" class="primary" ${seq.length < 2 ? "disabled" : ""}>この順で決定</button>
@@ -63,7 +68,7 @@
       </tr>`;
     }).join("");
     return `<div style="margin:4px 0"><b>${esc(sec.name)}（単線）の走行順</b>
-        <span class="muted">（${sec.fixedOrder ? "指定中" : "自動・見込み順"}）</span></div>
+        <span class="muted">（${esc(fixedText(sec.fixedOrder, sec.orderBy))}）</span></div>
       ${seq.length === 0 ? `<div class="muted">この区間を通る列車がいません</div>` : `<table style="font-size:12px">${rows}</table>`}
       <div class="row" style="margin:6px 0 0">
         <button data-sorder="set" class="primary" ${seq.length < 2 ? "disabled" : ""}>この順で決定</button>
@@ -74,7 +79,8 @@
 
   // その向き（"上り" / "下り"）の列車だけにした駅の出発順序（出発順序は上下別に持つ）
   const dirOrder = (o, d) => o && { ...o, name: `${o.name} ${d}`, direction: d,
-    fixedOrder: d === "上り" ? o.fixedUp : o.fixedDown, trains: o.trains.filter((t) => t.direction === d) };
+    fixedOrder: d === "上り" ? o.fixedUp : o.fixedDown, orderBy: d === "上り" ? o.orderByUp : o.orderByDown,
+    trains: o.trains.filter((t) => t.direction === d) };
 
   // 順序の表のボタン・番線の選択。処理したら true
   async function handleOrderEvent(ev, ctx) {
@@ -426,7 +432,14 @@
     function draw() {
       if (!diagram) return;
       const tabBtn = (id, label) => `<button data-tab="${id}" class="${tab === id ? "primary" : ""}">${label}</button>`;
+      // 手で決めた並びが入っている駅・区間の一覧（駅・区間を選ばなくても、だれかが入れたままの並びが分かるように）
+      const fixedList = [
+        ...(diagram.orders || []).flatMap((o) => DIRS.filter((d) => (d === "上り" ? o.fixedUp : o.fixedDown))
+          .map((d) => `${o.name} ${d}${markText(d === "上り" ? o.orderByUp : o.orderByDown) ? "（" + markText(d === "上り" ? o.orderByUp : o.orderByDown) + "）" : ""}`)),
+        ...(diagram.sections || []).filter((s) => s.fixedOrder).map((s) => `${s.name}${markText(s.orderBy) ? "（" + markText(s.orderBy) + "）" : ""}`)
+      ];
       el.innerHTML = `<div class="row">${tabBtn("dep", "出発順序（上下別）")}${tabBtn("sec", "単線区間の走行順（上下とも）")}</div>
+        <div class="muted" style="font-size:12px; margin:4px 0">手で決めた並び: ${fixedList.length ? esc(fixedList.join("・")) : "なし"}</div>
         ${tab === "dep"
           ? `<div style="display:grid; gap:16px; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr))">${DIRS.map(colHtml).join("")}</div>`
           : secHtml()}`;
@@ -492,7 +505,8 @@
         if (el.contains(document.activeElement) && ["SELECT", "INPUT"].includes(document.activeElement.tagName)) return;
         for (const c of [...DIRS, "sec"]) if (!dirty[c]) load(c);
         // 見込み時刻・状態は毎秒変わるので、比べるときは除く（押している途中のボタンが消えないように）
-        const key = JSON.stringify([tab, pick, dirty, DIRS.map((x) => station(pick[x])), section(pick.sec)],
+        const marks = [(d.orders || []).map((o) => [o.fixedUp, o.fixedDown, o.orderByUp, o.orderByDown]), (d.sections || []).map((s) => [s.fixedOrder, s.orderBy])];
+        const key = JSON.stringify([tab, pick, dirty, marks, DIRS.map((x) => station(pick[x])), section(pick.sec)],
           (k, v) => (k === "eta" || k === "status" ? undefined : v));
         if (el.dataset.key === key) return;
         el.dataset.key = key;

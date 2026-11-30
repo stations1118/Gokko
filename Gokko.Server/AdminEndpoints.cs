@@ -1159,7 +1159,11 @@ public static class AdminEndpoints
         {
             if (!rail.IsSingleTrack(req.A ?? "", req.B ?? "")) return Results.BadRequest(new { ok = false, message = "単線区間ではありません" });
             // 出現前の列車は手の並びに入れない（出たあとに、自動の順の位置で並ぶ。RouteEngine.Running）
-            central.SetSectionOrder(req.A!, req.B!, engine.OnlyRunning(req.Trains?.Where(t => !string.IsNullOrWhiteSpace(t))), InstructionSource.Dispatcher);
+            var trains = engine.OnlyRunning(req.Trains?.Where(t => !string.IsNullOrWhiteSpace(t)));
+            // 入れたあとの全体の順で、列車どうしが互いに相手を待つ輪になるなら、入れずに訳を返す（RouteEngine.OrderCheck.cs）
+            if (trains is { Count: > 0 } && engine.OrderLoopIfEntered([], [(req.A!, req.B!, trains)]) is { } loop)
+                return Results.BadRequest(new { ok = false, message = loop });
+            central.SetSectionOrder(req.A!, req.B!, trains, InstructionSource.Dispatcher);
             return Results.Ok(new { ok = true });
         });
 
@@ -1176,6 +1180,14 @@ public static class AdminEndpoints
             if (!rail.Stations.ContainsKey(req.Station)) return Results.BadRequest(new { ok = false, message = "駅IDが違います" });
             var trains = engine.OnlyRunning(req.Trains?.Where(t => !string.IsNullOrWhiteSpace(t))); // 出現前の列車は入れない
             Dir? dir = req.Direction switch { "上り" => Dir.Up, "下り" => Dir.Down, _ => null };
+            // 入れたあとの全体の順で、列車どうしが互いに相手を待つ輪になるなら、入れずに訳を返す（RouteEngine.OrderCheck.cs）
+            if (trains is { Count: > 0 })
+            {
+                var check = dir is { } cd ? [(req.Station, cd, (IReadOnlyList<string>)trains)]
+                    : new[] { Dir.Down, Dir.Up }.Select(x => (req.Station, x, (IReadOnlyList<string>)trains.Where(t => engine.DirOfTrain(t) == x).ToList()))
+                        .Where(x => x.Item3.Count > 0).ToList();
+                if (engine.OrderLoopIfEntered(check, []) is { } loop) return Results.BadRequest(new { ok = false, message = loop });
+            }
             if (dir is { } d) { central.SetOrder(req.Station, d, trains, InstructionSource.Dispatcher); return Results.Ok(new { ok = true }); }
             foreach (var x in new[] { Dir.Down, Dir.Up })
             {

@@ -1,0 +1,193 @@
+namespace Gokko.Server.Services;
+
+// 司令員が出発順序・単線区間の走行順を入れる前に、入れたあとの全体の順で、列車どうしが互いに相手を待つ輪にならないかを確かめる。
+// 考え方: 待ちを「出来事の前後」で並べる。出来事は、列車ごとの、この先の駅に着く（Arr）・駅を出る（Dep）。
+// ・列車は自分の出来事を順にこなす（着く → 出る → 次の駅に着く …）
+// ・単線区間の走行順で p が r より先: r がその区間へ出る（Dep）のは、同じ向きの p がその駅を出てから、対向の p が区間を通り終えて r の駅に着いてから
+// ・駅の出発順序で p が r より先: r がその駅を出るのは、p がその駅を出てから
+// ・前を走る列車を追い越せない駅（AheadHold）: 後ろの r がその駅を出るのは、前の p がその駅を出てから
+// どの待ちも、運転の待ち（SingleTrackHold・OrderHold・AheadHold）と同じ例外（同じ番線の後ろの列車・後ろを走る列車・抑止中・確定していない遠い列車）を除く。
+// この前後に輪があれば、輪の列車はどれも先に動けない。輪は「区間ごとに A が先」が食い違うだけではできない:
+// 対向の2本は、行き違いの駅を境に前後が入れ替わるのが正しい（下りの A が区間1で先、上りの B が区間2で先でも、
+// A が区間1を通ってから区間2を通り、B が区間2を通ってから区間1を通るなら、A は区間2で B を、B は区間1で A を待つだけで、輪にならない）。
+// 輪になるのは、A が先に通る区間で B が先、B が先に通る区間で A が先、のように、互いに相手の、自分を待っている出来事を待つとき。
+// 並びに入っていない列車（自動の順の位置のまま）も、運転と同じ並び（EffectiveOrder・EffectiveSectionOrder）で入れる。出現前の列車は入れない。
+// 入れる前からある輪（入れる並びと関係ない）は断らない。入れたことで新しくできた待ち（入れる前の前後になかったもの）を通る輪だけを断る。
+// もう入っている手の並びが、あとから（列車が現れて）輪になったときは、ここではなく「詰まり」の知らせ（RouteEngine.Jams.cs）に任せる
+public sealed partial class RouteEngine
+{
+    /// <summary>待ちの前後の1本（From の出来事のあとでないと To の出来事ができない）。Text は司令員に見せる言い方（To の列車が From の列車を待つ）。</summary>
+    private sealed record OrderWait(int From, int To, string Text);
+
+    /// <summary>
+    /// 司令員が出発順序（orders）・走行順（sections）を入れる前に確かめる。入れたあとの順で、列車どうしが互いに相手を待つ輪になるなら、
+    /// どの列車がどこで互いに待つかを日本語で返す（司令用管理画面にそのまま出す）。ならなければ null。
+    /// 並びは出現前の列車を除いたもの（OnlyRunning のあと）を渡す。自動に戻す（null）ときは確かめない（待ちが減るだけ）
+    /// </summary>
+    public string? OrderLoopIfEntered(IEnumerable<(string Station, Dir Dir, IReadOnlyList<string> Trains)> orders,
+        IEnumerable<(string A, string B, IReadOnlyList<string> Trains)> sections)
+    {
+        var w = new WhatIf();
+        foreach (var (st, dir, trains) in orders) w.Orders[(st, dir)] = trains;
+        foreach (var (a, b, trains) in sections) w.SectionOrders[WhatIf.SectionKey(a, b)] = trains;
+        if (w.Orders.Count == 0 && w.SectionOrders.Count == 0) return null;
+        var now = DateTime.UtcNow;
+        lock (_lock)
+        {
+            // 入れる前の待ち（本物の指示だけ）と、入れたあとの待ち（仮の指示を重ねる）
+            var (_, before) = OrderWaits();
+            var (nodes, after) = WithWhatIf(w, now, OrderWaits);
+            var old = before.Select(x => (x.From, x.To)).ToHashSet();
+            // 出来事の番号は、どちらも同じ列車・駅の並びで振るので、同じ出来事は同じ番号（OrderWaits）
+            var cycle = ShortestLoop(nodes.Count, after, after.Where(x => !old.Contains((x.From, x.To))).ToList());
+            if (cycle == null) return null;
+            // 輪の待ちを、待つ列車 → 待たれる列車の順に並べる（To が From を待つので、逆にたどる）
+            var texts = cycle.Where(x => x.Text.Length > 0).Reverse().Select(x => x.Text).ToList();
+            var first = nodes[cycle[^1].To].Train;
+            return "この並びにすると、列車が互いに相手を待って動けなくなるので、入れませんでした。"
+                   + string.Join(" → ", texts) + $"（→ {first} に戻る）。"
+                   + "行き違い・追い越しの駅で前後が入れ替わるように、並びを見直してください";
+        }
+    }
+
+    /// <summary>
+    /// いまの指示（試算中は仮の指示を重ねたもの）での、出来事（列車・駅・出るか）と待ちの前後。_lock の中で呼ぶ。
+    /// 出来事は列車名・駅の順で番号を振る（入れる前と入れたあとで、同じ出来事は同じ番号になる）
+    /// </summary>
+    private (List<(string Train, string Station, bool Dep)> Nodes, List<OrderWait> Waits) OrderWaits()
+    {
+        var nodes = new List<(string Train, string Station, bool Dep)>();
+        var index = new Dictionary<(string, string, bool), int>();
+        var waits = new List<OrderWait>();
+        var runs = _runs.Values.Where(r => r.HasPosition && r.Initialized).OrderBy(r => r.Train, StringComparer.Ordinal).ToList();
+
+        // 列車ごとの、まだ済んでいない出来事（着く・出る）と、自分の出来事の前後
+        foreach (var r in runs)
+        {
+            int? prev = null;
+            foreach (var s in r.Stations.Where(s => !s.Done && !IsCutOff(r, s)))
+            {
+                var arrived = s.IsStart || (r.Front - s.Zone) * r.Dir.Step() >= 0;
+                if (!arrived) Add(s.St.Id, false);
+                if (!s.Terminal && !IsTurnbackTrack(r, s) && !DepartedFrom(r, s)) Add(s.St.Id, true);
+            }
+
+            void Add(string station, bool dep)
+            {
+                var id = nodes.Count;
+                nodes.Add((r.Train, station, dep));
+                index[(r.Train, station, dep)] = id;
+                if (prev is { } p) waits.Add(new OrderWait(p, id, ""));
+                prev = id;
+            }
+        }
+        int? Node(TrainRun r, string station, bool dep) => index.TryGetValue((r.Train, station, dep), out var i) ? i : null;
+        string Name(string id) => _data.Line.StationName(id);
+
+        // 単線区間の走行順（運転と同じ並び。SingleTrackHold と同じ例外）
+        foreach (var (a, b) in _data.SingleTrackSections)
+        {
+            if (EffectiveSectionOrder(a, b) is not { Count: >= 2 } order) continue;
+            var list = order.Select(RunByTrain).OfType<TrainRun>().Where(p => p.HasPosition && !SectionCleared(p, a, b)).ToList();
+            for (var j = 1; j < list.Count; j++)
+            {
+                var r = list[j];
+                var st = r.Stations.FirstOrDefault(s => !s.Done && (s.St.Id == a || s.St.Id == b) && NextControlStation(r, s) is { } nx
+                                                        && (nx == a || nx == b) && nx != s.St.Id);
+                if (st == null || Node(r, st.St.Id, true) is not { } mine) continue;
+                var next = st.St.Id == a ? b : a;
+                for (var i = 0; i < j; i++)
+                {
+                    var p = list[i];
+                    if (p.Dir == r.Dir && EnteredSection(p, st)) continue;
+                    if (HeldBeforeSection(p, p.Dir == r.Dir ? st.St.Id : next) || SameTrackBehind(r, st, p)) continue;
+                    if (p.Dir == r.Dir && IsAheadOf(r, p) && !MayOvertake(p, r, st)) continue;
+                    // 同じ向きは、p がこの駅を出たら。対向は、p が区間を通り終えてこの駅に着いたら
+                    if (Node(p, st.St.Id, p.Dir == r.Dir) is not { } theirs) continue;
+                    waits.Add(new OrderWait(theirs, mine, p.Dir == r.Dir
+                        ? $"{r.Train} は {Name(a)}〜{Name(b)} の走行順で {p.Train} が先に{st.St.Name}を出るのを待つ"
+                        : $"{r.Train} は {Name(a)}〜{Name(b)} の走行順で {p.Train} が区間を通り終えるのを待つ"));
+                }
+            }
+        }
+
+        // 駅の出発順序（運転と同じ並び。OrderHold と同じ例外）
+        foreach (var station in _data.ControlStations)
+        foreach (var dir in new[] { Dir.Down, Dir.Up })
+        {
+            if (EffectiveOrder(station.Id, dir) is not { Count: >= 2 } order) continue;
+            var manual = CentralOrder(station.Id, dir);
+            var list = order.Select(RunByTrain).OfType<TrainRun>().ToList();
+            for (var j = 1; j < list.Count; j++)
+            {
+                var r = list[j];
+                if (r.Stations.FirstOrDefault(s => s.St.Id == station.Id && !s.Done) is not { } st || Node(r, station.Id, true) is not { } mine) continue;
+                for (var i = 0; i < j; i++)
+                {
+                    var p = list[i];
+                    if (p.Dir != r.Dir || (_central.Hold(p.Train, station.Id) & HoldKind.Depart) != 0) continue;
+                    if (p.Stations.FirstOrDefault(s => s.St.Id == station.Id && !s.Done) is not { } ps || IsCutOff(p, ps) || HeldBeforeArrival(p, ps)) continue;
+                    if (DiaMode && manual == null && !OrderLocked(p, ps)) continue;
+                    if (SameTrackBehind(r, st, p)) continue;
+                    if (IsAheadOf(r, p) && !MayOvertake(p, r, st) && !(st.IsStart && r.Dia != null && p.Dia != null)) continue;
+                    if (st.DepartPath.Count > 0 && !Circuits(PendingPaths(p, ps)).Any(Circuits(st.DepartPath).ToHashSet().Contains)) continue;
+                    if (Node(p, station.Id, true) is not { } theirs) continue;
+                    waits.Add(new OrderWait(theirs, mine, $"{r.Train} は {station.Name}の出発順序で {p.Train} が先に出るのを待つ"));
+                }
+            }
+        }
+
+        // 前を走る列車を追い越せない（AheadHold）: 同じ向きで前の p がまだ出ていない駅を、後ろの r は p より先に出ない
+        foreach (var r in runs)
+        foreach (var p in runs.Where(p => IsAheadOf(p, r)))
+        {
+            // r のこの先の駅のうち、p もまだ出ていない最初の駅だけ（その先で追い越すかは、その駅での並びで決まる）
+            var st = r.Stations.FirstOrDefault(s => !s.Done && Node(r, s.St.Id, true) != null && Node(p, s.St.Id, true) != null);
+            if (st == null || MayOvertake(r, p, st)) continue;
+            waits.Add(new OrderWait(Node(p, st.St.Id, true)!.Value, Node(r, st.St.Id, true)!.Value,
+                $"{r.Train} は {st.St.Name}で前を走る {p.Train} を追い越せず、{p.Train} が出るのを待つ"));
+        }
+
+        return (nodes, waits);
+    }
+
+    /// <summary>
+    /// 待ちの前後 waits のうち、fresh のどれかを通る輪で、いちばん短いもの（輪の待ちを、たどる順に）。なければ null。
+    /// fresh の1本 From → To を通る輪は、To から From へ戻る道があるときにできる（幅優先で探す）
+    /// </summary>
+    private static List<OrderWait>? ShortestLoop(int count, List<OrderWait> waits, List<OrderWait> fresh)
+    {
+        if (fresh.Count == 0) return null;
+        var outs = new List<OrderWait>[count];
+        for (var i = 0; i < count; i++) outs[i] = new();
+        foreach (var w in waits) outs[w.From].Add(w);
+        List<OrderWait>? best = null;
+        foreach (var f in fresh)
+        {
+            // To から From まで
+            var back = new OrderWait?[count];
+            var seen = new bool[count];
+            var q = new Queue<int>();
+            q.Enqueue(f.To);
+            seen[f.To] = true;
+            while (q.Count > 0 && !seen[f.From])
+            {
+                var u = q.Dequeue();
+                foreach (var e in outs[u])
+                {
+                    if (seen[e.To]) continue;
+                    seen[e.To] = true;
+                    back[e.To] = e;
+                    q.Enqueue(e.To);
+                }
+            }
+            if (!seen[f.From]) continue;
+            var path = new List<OrderWait>();
+            for (var v = f.From; v != f.To; v = back[v]!.From) path.Add(back[v]!);
+            path.Reverse();
+            path.Insert(0, f);
+            if (best == null || path.Count < best.Count) best = path;
+        }
+        return best;
+    }
+}
