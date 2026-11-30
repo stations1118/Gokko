@@ -55,6 +55,7 @@
   table { border-collapse: collapse; }
   td { padding: 3px 4px; border-bottom: 1px solid var(--line); }
   #error { color: var(--danger); }
+  #jamAlert { display: none; background: var(--danger); color: #fff; border-radius: 6px; padding: 2px 10px; font-weight: bold; cursor: pointer; animation: connBlink 1s step-end infinite; }
   #connAlert { display: none; background: var(--danger); color: #fff; border-radius: 6px; padding: 2px 10px; font-weight: bold; cursor: pointer; animation: connBlink 1s step-end infinite; }
   @keyframes connBlink { 50% { opacity: .55; } }
   section.conn-alert { border: 2px solid var(--danger); }
@@ -77,6 +78,7 @@
   <span id="conn" class="status muted">未接続</span>
   <span id="error"></span>
   <span id="chime"></span>
+  <span id="jamAlert" title="押すと進路を取る順番の欄へ。互いに待って動けない列車の輪です。司令員の出勤中はサーバーが直さないので、順序・走行順・接続を直してください"></span>
   <span id="connAlert" title="押すと接続待ちの欄へ"></span>
   <span class="rpclock" title="ロープレ時刻（管理画面で設定する時刻）"><span id="rpClockNote" class="muted"></span><span id="rpClock">--:--:--</span></span>
 </header>
@@ -325,6 +327,14 @@
     await act("POST", "/route/connection", { key: b.dataset.conn, cut });
   });
   $("connAlert").onclick = () => $("connSection").scrollIntoView({ behavior: "smooth" });
+  // 詰まり（互いに待って動けない列車の輪。RouteEngine.Jams）。司令員の出勤中はサーバーが手の順序・走行順・接続を直さないので、上に目立たせて出す
+  function renderJams(q) {
+    const rings = [...new Set((q || []).filter((x) => x.jam).map((x) => x.jam))];
+    const head = $("jamAlert");
+    head.style.display = rings.length ? "inline-block" : "none";
+    head.textContent = rings.length ? `⚠ 詰まり ${rings.length}件: ${rings.join("／")}` : "";
+  }
+  $("jamAlert").onclick = () => $("queue").scrollIntoView({ behavior: "smooth" });
 
   // ---- 運転整理の案（サーバーが2分ごとに裏で計算した案。/api/dia/auto-dispatch）。出すだけで、押すまで何も変えない ----
   // 「この案を入れる」は、司令員が手でする操作（走行順・出発順序・番線）と同じ API を順に呼ぶ
@@ -383,6 +393,7 @@
 
   function renderDiagram(d) {
     renderConnections(d.connections);
+    renderJams(d.queue);
     orders.update(d); queue.update(d); continues.update(d); blockSignals.update(); mode.update(d); stationModes.update(d); passing.update(d);
   }
 
