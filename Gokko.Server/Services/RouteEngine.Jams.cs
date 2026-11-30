@@ -17,8 +17,8 @@ namespace Gokko.Server.Services;
 // ・在線・進路の重なりなど、物の上で動けない待ちは、ここでは外さない（輪のほかの待ちを外して動かす）
 public sealed partial class RouteEngine
 {
-    /// <summary>輪がこれだけ続いたら詰まりとみなす。</summary>
-    private static readonly TimeSpan JamAfter = TimeSpan.FromSeconds(30);
+    /// <summary>輪がこれだけ続いたら詰まりとみなす（WaitLimits.JamRing。手動進路の取消の抑止を外すのも同じ時間）。</summary>
+    private static readonly TimeSpan JamAfter = WaitLimits.JamRing;
 
     /// <summary>詰まりの輪に入っている列車 → 輪の番号（同じ番号どうしが互いに待っている）。</summary>
     private Dictionary<string, int> _jamGroup = new();

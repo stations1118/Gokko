@@ -14,13 +14,13 @@ public static class WaitLimits
     /// ・始発駅で出せない自動運転列車を、もう出さない: 発車時刻（◆でずらした時刻・抑止していた間は除く）をこれだけ過ぎたら（AiTrains の AutoSpawn）
     /// ・増結車の相手が来ない: 連結する列車の発車時刻をこれだけ過ぎたら、増結車を消す（AiTrains の Step）
     /// ・止まったユーザーの列車を待たない: 運転画面にいるのに、これだけ動かないユーザーの列車は、順序の待ちで待たない（RouteEngine.Stalled.cs）
-    /// ・接続を切る: 接続の相手の遅れ見込みがこれを超えたら切る（RouteEngine.Connections.cs に置く値と同じ。まとめる時に、Connections.cs からここを読むように差し替える）
+    /// ・接続を切る: 接続の相手の遅れ見込みがこれを超えたら切る（RouteEngine.Connections.cs の ConnectionLateLimit）
     /// </summary>
     public static readonly TimeSpan GiveUp = TimeSpan.FromMinutes(10);
 
     /// <summary>
     /// 待ちの輪とみなす時間（実時間 30秒）。列車どうしが互いに待つ形がこれだけ続いたら「詰まり」とする（手動進路の取消の抑止を外すのも同じ時間）。
-    /// RouteEngine.Jams.cs の JamAfter と同じ値。まとめる時に、Jams.cs（と ManualHold.cs）からここを読むように差し替える。
+    /// RouteEngine.Jams.cs の JamAfter がここを読む（ManualHold.cs も JamAfter を使う）。
     /// </summary>
     public static readonly TimeSpan JamRing = TimeSpan.FromSeconds(30);
 

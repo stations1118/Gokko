@@ -12,9 +12,9 @@ public sealed partial class RouteEngine
     /// <summary>
     /// 接続待ちの上限: 接続を受ける列車の遅れ見込み（着く見込み − ダイヤの着）がこれを超えたら、司令員がいなければ接続を自動で切る（ゲーム時刻）。
     /// 出勤中は切らず、待ちの理由・司令用管理画面・記録で、切るよう知らせる（ほかの詰まりの形と同じ扱い）。
-    /// 待つ時間の定数は WaitLimits.cs にまとめる予定。
+    /// 値は WaitLimits.GiveUp（あきらめる10分）。
     /// </summary>
-    private static readonly TimeSpan ConnectionLateLimit = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan ConnectionLateLimit = WaitLimits.GiveUp;
 
     /// <summary>
     /// 接続待ち: この駅で接続を受ける列車（ダイヤの「(接)…着」）が、まだ着いていなければ出発を開けない。
