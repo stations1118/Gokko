@@ -154,7 +154,9 @@ public sealed partial class RouteEngine
         {
             var rank = new ForecastRank();
             result[(station.Id, dir)] = rank;
-            var manual = CentralOrder(station.Id, dir)?.ToList();
+            // 運転と同じ並び（EffectiveOrder: 手で決めた列車どうしの前後だけを入れ替え、ほかの列車は自動の順の位置）。
+            // 手で決めた並びを先頭に集めると、並びに入っていない列車（あとから現れた列車など）が、みな並びの列車のあとに出た
+            var manual = EffectiveOrder(station.Id, dir)?.ToList();
             int Index(string train) => manual != null && manual.IndexOf(train) is var i and >= 0 ? i : int.MaxValue;
             var items = new List<(string Train, int Req, long Taken, int Index, bool Held, double T)>();
             foreach (var (r, st) in Here(station.Id, dir))

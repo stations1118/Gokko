@@ -182,6 +182,31 @@ public sealed class AiTrains : BackgroundService
     }
 
     // =========================================================================================
+    /// <summary>司令員不在で、進路待ち・信号の手前で止まったまま、これだけ（ロープレ時刻の秒）動かない自動運転列車は消す。</summary>
+    private const double StuckRemoveSeconds = 600;
+
+    /// <summary>
+    /// 詰まった自動運転列車を消す（ユーザーが決めた。2026-11-30）。司令員が出勤していなくて、進路待ち・信号の手前で止まったまま10分（ロープレ時刻）動かなければ消す。
+    /// 列車どうしの待ちの輪は RouteEngine（Jams）が先にほどくので、ここに来るのは、それでもほどけない形（物の上で3本以上が互いに待つなど）。
+    /// 抑止・集中扱い（開通指示待ち）・盤で扱っている駅・時刻の待ちは、人が止めている・待てば動くので数えない。司令員の出勤中は消さない（司令員が見て決める）。
+    /// 消したときはサーバーの記録（警告）にも出す（試験の決まり「詰まりで消した」で拾う）。消したら true。
+    /// </summary>
+    private bool RemoveIfStuck(Train t, DateTime now, bool protectedStop)
+    {
+        var why = t.PlanDetail ?? t.RouteMessage ?? "";
+        var stuck = !protectedStop && t.Speed <= 0 && !t.Shunting && t.FinishedUtc == null
+                    && (t.Status.Contains("進路待ち") || t.Status.Contains("の手前で停止"))
+                    && !why.Contains("抑止") && !why.Contains("集中扱い") && !why.Contains("盤") && !why.Contains("時刻");
+        if (!stuck) { t.StuckSinceUtc = null; return false; }
+        t.StuckSinceUtc ??= now;
+        if ((now - t.StuckSinceUtc.Value).TotalSeconds * Math.Max(0.1, _clock.Speed) < StuckRemoveSeconds || _crew.DispatcherOnDuty()) return false;
+        _trains.Remove(t.Id);
+        var text = $"にぎやかし: {t.Number} は「{t.Status}」のまま10分動かないので消しました（司令員不在。詰まりをほどくため）";
+        _log.Note(text);
+        _logger?.LogWarning("詰まりで自動運転列車を消しました: {Text}", text);
+        return true;
+    }
+
     // 出す・消す・一覧（管理画面から）
     // =========================================================================================
 
@@ -682,7 +707,9 @@ public sealed class AiTrains : BackgroundService
                         {
                             _trains.Remove(t.Id);
                             _log.Note($"にぎやかし: {t.Number} は {t.Status}。在線を消しました");
+                            continue;
                         }
+                        if (RemoveIfStuck(t, now, protectedStop)) continue;
                     }
                     _standInPassed = passedEdge;
                 }
@@ -2840,6 +2867,8 @@ public sealed class AiTrains : BackgroundService
         public string? RouteMessage { get; set; }
         public string? PlanDetail { get; set; }
         public DateTime? FinishedUtc { get; set; }
+        /// <summary>進路待ち・信号の手前で止まったままになった時刻（動いた・待ちの形が変わったら消す）。RemoveIfStuck で使う。</summary>
+        public DateTime? StuckSinceUtc { get; set; }
         public string Status { get; set; } = "";
         public string LoggedStatus { get; set; } = ""; // 状態の記録（logs/ai-*.log）に最後に書いた状態
         public bool Auto { get; init; }

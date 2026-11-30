@@ -119,6 +119,33 @@ public sealed class Rules
         return (a.StartsWith('連') || a.StartsWith('解') || b.StartsWith('連') || b.StartsWith('解')) && Core(a) == Core(b);
     }
 
+    private const int JamMinutes = 3;
+    private readonly Dictionary<string, (double Since, string Jam)> _jams = new();
+
+    /// <summary>
+    /// 決まり「詰まりの輪」: 進路を取る順番の表（/api/admin/diagram の queue）に「詰まり」（列車どうしが互いに待つ輪。RouteEngine.Jams）が出たまま、
+    /// 司令員がいないのに3分ほどけない。司令員がいるときは、手で決めた順序・走行順・接続の輪は司令員が直すので数えない。
+    /// 在線・進路の重なりだけの輪（3本以上が物の上で互いに待つ形）も、ほどけないので、ここで破りになる。
+    /// </summary>
+    public void ObserveJams(JsonElement dia, bool onDuty)
+    {
+        var live = new HashSet<string>();
+        if (dia.TryGetProperty("queue", out var q))
+            foreach (var x in q.EnumerateArray())
+            {
+                if (!x.TryGetProperty("jam", out var j) || j.ValueKind != JsonValueKind.String) continue;
+                var train = x.GetProperty("train").GetString() ?? "";
+                if (!live.Add(train)) continue;
+                if (onDuty) { _jams.Remove(train); continue; }
+                var jam = j.GetString() ?? "";
+                if (!_jams.TryGetValue(train, out var w)) _jams[train] = (_now, jam);
+                else if (_now - w.Since >= JamMinutes * 60)
+                    Report("詰まりの輪", train, $"{(int)((_now - w.Since) / 60)}分、互いに待つ輪がほどけません: {jam}（{x.GetProperty("station").GetString()} {x.GetProperty("kind").GetString()}: {x.GetProperty("wait").GetString()}）",
+                        once: $"輪|{train}");
+            }
+        foreach (var k in _jams.Keys.Where(k => !live.Contains(k)).ToList()) _jams.Remove(k);
+    }
+
     /// <summary>
     /// 決まり「詰まり」: 自動運転の列車が、進路待ち・信号の手前で止まったまま、長く動かない。
     /// 発車時刻を待っている・駅に止まっているだけの列車は数えない（状態の文に「進路待ち」「手前で停止」「連結待ち」があるものだけ）。
@@ -369,7 +396,7 @@ public sealed class Rules
     /// <summary>
     /// 決まり「退勤のあと」の例外: 退勤したら残った指示はそのまま残すが、詰まり（互いに待つ形）を司令員不在の自動でほどくのは破りにしない
     /// （ユーザーが決めた。2026-11-30）。ほどいたときは、サーバーの記録に「司令員不在」と、列番・駅（接続なら組）が出る
-    /// （番線の指示の取り消し: RouteEngine.UndoStuckTrackChange、接続を切る: RouteEngine.Connections）。
+    /// （番線の指示の取り消し: RouteEngine.UndoStuckTrackChange、接続を切る: RouteEngine.Connections、順序・走行順の直し・詰まりの番線の選び直し: RouteEngine.Jams）。
     /// 出来事の記録はサーバーのメモリにしかないので、見張っている間に <see cref="ObserveEvents"/> で集めておく。
     /// </summary>
     public void ExcuseUnstuck()
@@ -378,8 +405,14 @@ public sealed class Rules
         foreach (var v in Violations.Where(v => v.Rule == AfterLeaveRule).ToList())
         {
             var label = Regex.Match(v.Text, "^接続（(.+?)）").Groups[1].Value;
-            var station = Regex.Match(v.Text, "^(.+?)の番線").Groups[1].Value;
+            var station = Regex.Match(v.Text, "^(.+?)の(番線|抑止が外れました)").Groups[1].Value; // 抑止: 手動進路の取消の抑止を外した（RouteEngine.ManualHold）
+            // 詰まりの順序の直し（RouteEngine.FixJammedOrder）: 記録は「自動（詰まりの順序の直し）: 列番 を 駅名 で 列番 より先にしました（司令員不在。…）」
+            var fixedAt = lines.Select(l => Regex.Match(l, @"詰まりの順序の直し）: \S+ を (\S+) で ")).Where(m => m.Success).Select(m => m.Groups[1].Value).ToList();
+            var orderAt = Regex.Match(v.Text, "^(.+?) (上り|下り)の出発順序が").Groups[1].Value;
+            var sectionName = Regex.Match(v.Text, "^(.+?)の走行順が").Groups[1].Value;
             var hit = label.Length > 0 ? lines.Any(l => l.Contains(label.Replace(" 待ち", ""))) // 記録は「駅 待つ列車 の 受ける列車 待ちを自動で切りました」
+                : orderAt.Length > 0 ? fixedAt.Contains(orderAt)
+                : sectionName.Length > 0 ? fixedAt.Any(sectionName.Contains)
                 : station.Length > 0 && lines.Any(l => l.Contains(v.Train) && l.Contains(station));
             if (!hit) continue;
             Violations.Remove(v);
@@ -396,6 +429,15 @@ public sealed class Rules
         var lines = log.Split('\n');
         for (var i = 0; i < lines.Length; i++)
         {
+            // 決まり「詰まりで消した」: 司令員不在で、詰まって10分動かない自動運転列車を消した（AiTrains.RemoveIfStuck）。
+            // 待ちの輪のほどき（RouteEngine.Jams）でもほどけなかった形なので、消して先へ進んでも破りにする（消すと「詰まり」の決まりに出なくなるため）
+            if (lines[i].Contains("詰まりで自動運転列車を消しました"))
+            {
+                var stuck = lines[i].Trim();
+                var train = Regex.Match(stuck, @"にぎやかし: (\S+) は").Groups[1].Value;
+                Report("詰まりで消した", train.Length > 0 ? train : "-", stuck.Length > 200 ? stuck[..200] : stuck, once: stuck);
+                continue;
+            }
             // 運転整理の案の計算の失敗は、警告（warn）で出す（AutoDispatchService）
             if (!Regex.IsMatch(lines[i], @"^\s*(fail|crit):|Unhandled exception") && !lines[i].Contains("運転整理の案の計算に失敗")) continue;
             var text = (i + 1 < lines.Length ? lines[i + 1] : lines[i]).Trim();

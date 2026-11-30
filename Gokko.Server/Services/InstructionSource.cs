@@ -31,6 +31,7 @@ public readonly record struct InstructionSource(InstructionSourceKind Kind, stri
     public static readonly InstructionSource ManualRouteCancel = Auto("手動進路の取消");
     public static readonly InstructionSource StuckTrackUndo = Auto("詰まりの番線の取消");
     public static readonly InstructionSource StuckConnectionCut = Auto("詰まりの接続の切り");
+    public static readonly InstructionSource StuckOrderFix = Auto("詰まりの順序の直し");
 
     /// <summary>
     /// 片づけ: 列車が駅・区間を抜けたので、その列車を順序から外す・その駅の指示を消す（CentralControl.RemoveFromOrder・ForgetAt）。

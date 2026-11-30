@@ -1,8 +1,11 @@
 namespace Gokko.Server.Services;
 
-// 手動進路の取消で入る抑止（出所「自動（手動進路の取消）」）を、司令員不在の詰まりのときだけ外す。
+// 手動進路の取消で入る抑止（出所「自動（手動進路の取消）」）を、司令員不在で、その列車をほかの列車が待っているときだけ外す。
 public sealed partial class RouteEngine
 {
+    /// <summary>手動進路の取消の抑止で止まっている列車（列番・駅）を、ほかの列車が待ち始めた時刻（UTC）。待つ列車がいなくなったら消す。</summary>
+    private readonly Dictionary<(string Train, string Station), DateTime> _cancelHoldWaitSince = new();
+
     /// <summary>
     /// 手動進路の取消で入れた抑止のために、互いに待つ形になっていれば、司令員が出勤していないときだけ、その抑止を外す（理由つきで記録に出す）。
     /// 互いに待つ形（いちばん狭く見る。どちらも確かに止まっているときだけ）:
@@ -10,6 +13,8 @@ public sealed partial class RouteEngine
     /// ・その列車が、この列車の抑止している進路（場内抑止なら場内、出発抑止なら出発）の回路にいるか、そこへ進路を取っている（抑止を外しても、その列車が動かないと先が開かない）
     /// 外すのは、出所が「手動進路の取消」の抑止だけ（人が入れた抑止や、人の抑止に足した分は人のものなので触らない）。出勤中は何もしない（司令員が見て決める）。
     /// 抑止を外すと、この列車の待ちの理由が抑止から相手の列車に変わり、ほかの詰まりのほどき（番線の取消など）からも見えるようになる。
+    /// 互いに待つ形でなくても、この列車を後ろ・向かいの列車が待ち続けて30秒たてば外す（ユーザーが決めた。2026-11-30。
+    /// 後ろに続く列車が「在線（この列車）」で待ち、抑止は自動では外れないので、司令員が戻るまで線区が止まっていた）。
     /// </summary>
     private void UndoStuckManualHold(TrainRun run, StationRun st)
     {
@@ -30,14 +35,27 @@ public sealed partial class RouteEngine
             // その列車が、抑止している進路にいるか、そこへ進路を取っている
             && (o.Player.TrackCircuits.Any(mine.Contains)
                 || o.Requests.Any(r => !r.Released && r.CancelledUtc == null && r.Def.Circuits.Any(mine.Contains))));
-        if (other == null) return;
+        var key = (run.Train, st.St.Id);
+        var mutual = other != null;
+        if (other == null)
+        {
+            // 互いでなくても、この列車を待っている列車（待ちの理由にこの列車が出ている）が、30秒続けて待っている
+            var behind = _runs.Values.FirstOrDefault(o => o != run && CurrentWaits(o).Any(w => NamedIn(w, run.Train)));
+            if (behind == null) { _cancelHoldWaitSince.Remove(key); return; }
+            var since = _cancelHoldWaitSince.TryGetValue(key, out var t0) ? t0 : _cancelHoldWaitSince[key] = DateTime.UtcNow;
+            if (DateTime.UtcNow - since < JamAfter) return;
+            other = behind;
+        }
 
         // 自分の抑止なので決まり（AutoInstructionRule.MayChange）の上はいつでも外せるが、手動進路の取消は人の操作から入るものなので、
         // 司令員の出勤中は外さない（ユーザーの決まり: 出勤中はサーバーが指示を自動で変えない）
         if (!AutoInstructionRule.MayOverridePerson(_crew) || !AutoInstructionRule.MayChange(InstructionSource.ManualRouteCancel, mark, _crew, untangle: true)) return;
 
         _central.SetHold(run.Train, st.St.Id, false, InstructionSource.ManualRouteCancel);
+        _cancelHoldWaitSince.Remove(key);
         var what = hold switch { HoldKind.Arrive => "場内抑止", HoldKind.Depart => "出発抑止", _ => "抑止" };
-        _log.Note($"抑止: {run.Train} {st.St.Name} の{what}（手動進路の取消で入れたもの）を自動で外しました（司令員不在。{other.Train} がこの列車を待ち、この列車の先にも {other.Train} がいて、どちらも動けないため）");
+        _log.Note(mutual
+            ? $"抑止: {run.Train} {st.St.Name} の{what}（手動進路の取消で入れたもの）を自動で外しました（司令員不在。{other.Train} がこの列車を待ち、この列車の先にも {other.Train} がいて、どちらも動けないため）"
+            : $"抑止: {run.Train} {st.St.Name} の{what}（手動進路の取消で入れたもの）を自動で外しました（司令員不在。{other.Train} がこの列車を待ち続けていて、抑止は自動では外れないため）");
     }
 }
