@@ -446,20 +446,33 @@ public sealed partial class RouteEngine
         return AutoOrder(stationId, dir);
     }
 
-    /// <summary>ダイヤ運転中の、手で決めた順を入れないときの出発順序（固めた順 → 計画 → ダイヤの発の順）。</summary>
+    /// <summary>
+    /// ダイヤ運転中の、手で決めた出発順序を入れないときの出発順序（固めた順 → 計画 → ダイヤの発の順）に、
+    /// 単線区間へ出る列車どうしの手の並び（出発順序・走行順のうち新しい方）を効かせたもの（ApplyDepartureSources）。
+    /// </summary>
     private IReadOnlyList<string>? AutoOrder(string stationId, Dir dir)
     {
+        if (!DiaMode || StationAutoOrder(stationId, dir) is not { Count: > 0 } list) return null;
+        // 手で決めた並びに入っている、この駅から単線区間へ出る列車どうしの前後は、自動の順でも手の並びに合わせる
+        // （合わせないと、出発順序と走行順でお互いに待つ）。手の並びに入っていない列車は、ダイヤどおり・固めた順のまま
+        IReadOnlyList<string> res = list;
+        foreach (var other in SingleTrackNeighbors(stationId))
+            res = ApplyDepartureSources(res, DepartureSources(stationId, other, dir, withAuto: false));
+        return res;
+    }
+
+    /// <summary>
+    /// 駅の自動の出発順序（手の並びを効かせる前）。確定させる地点を過ぎた列車の前後は固めた順（RouteEngine.OrderPlan.cs の UpdateOrderLocks）、
+    /// ほかは運転順序の計画の順。計画がなければダイヤの発の順。ダイヤ運転でなければ null。
+    /// 同じ駅から同じ単線区間へ出る列車どうしの前後は、走行順もこの並びに合わせる（DepartureSources の「自動」の元）
+    /// </summary>
+    private List<string>? StationAutoOrder(string stationId, Dir dir)
+    {
         if (!DiaMode) return null;
-        // 手で決めた走行順に入っている列車どうしの前後は、自動の順でも走行順に合わせる（合わせないと、出発順序と走行順でお互いに待つ）。
-        // 走行順に入っていない列車は、ダイヤどおり・固めた順のまま
-        var pins = SectionPins(stationId, dir);
-        // 確定させる地点を過ぎた列車の前後は固めた順（RouteEngine.OrderPlan.cs の UpdateOrderLocks）
-        if (_lockedDepart.TryGetValue((stationId, dir), out var locked)) return locked.Count > 0 ? PinToSectionOrder(locked, pins) : null;
-        if (_orderPlan is { } op)
-            return op.Depart.TryGetValue((stationId, dir), out var planned) && planned.Count > 0 ? PinToSectionOrder(planned, pins) : null;
-        var list = _runs.Values.Where(r => r.Dir == dir && r.Dia != null && r.Stations.Any(s => s.St.Id == stationId && !s.Done))
+        if (_lockedDepart.TryGetValue((stationId, dir), out var locked)) return locked;
+        if (_orderPlan is { } op) return op.Depart.GetValueOrDefault((stationId, dir));
+        return _runs.Values.Where(r => r.Dir == dir && r.Dia != null && r.Stations.Any(s => s.St.Id == stationId && !s.Done))
             .Select(r => (r.Train, T: DiaSec(r, stationId, depart: true))).Where(x => x.T != null).OrderBy(x => x.T).Select(x => x.Train).ToList();
-        return list.Count > 0 ? PinToSectionOrder(list, pins) : null;
     }
 
     /// <summary>
@@ -481,7 +494,15 @@ public sealed partial class RouteEngine
         // 入れないと、出す前の列車を待たずに対向列車が単線区間を先に取り、ダイヤの行き違いが崩れる（赤山町〜西赤山など、出す駅の先の区間でも）
         var list = SectionEntryTimes(a, b);
         list.AddRange(PendingSectionEntries(a, b).Where(x => !x.P.Held && !x.P.Late).Select(x => (x.P.Number, x.T)));
-        return list.Count > 0 ? list.OrderBy(x => x.T).Select(x => x.Train).ToList() : null;
+        if (list.Count == 0) return null;
+        IReadOnlyList<string> res = list.OrderBy(x => x.T).Select(x => x.Train).ToList();
+        // 同じ駅から区間へ出る同じ向きの列車どうしは、その駅の自動の出発順序（固めた順・計画の順）の前後に合わせる。
+        // 計画の時刻だけで並べると、固めたあとで計画が変わったとき、出発順序では A が先・走行順では B が先になり、互いに待っていた。
+        // 合わせるのは同じ向きの列車どうしの位置の中だけなので、対向列車との前後（行き違いの駅）はダイヤの時刻のまま
+        foreach (var (x, other) in new[] { (a, b), (b, a) })
+            foreach (var dir in new[] { Dir.Down, Dir.Up })
+                res = ApplyDepartureSources(res, DepartureSources(x, other, dir, withManual: false));
+        return res;
     }
 
     /// <summary>走っているダイヤの列車が、単線区間 a〜b に入る時刻（ダイヤグラムで調整したダイヤの発。もう区間の中なら最小値）。</summary>
@@ -1480,11 +1501,20 @@ public sealed partial class RouteEngine
     /// <summary>進路の記録のファイル（logs/routes-yyyyMMdd.log）。ふだんは1日 300〜400KB。何かが繰り返し書き続けても、1日 20MB で止める。</summary>
     private readonly DailyLog _routeFile = new("routes", 20L * 1024 * 1024);
 
-    // ---- 単線区間の走行順と、その区間へ出る駅の出発順序を、読むときに合わせる ----
+    // ---- 同じ駅から同じ単線区間へ出る列車どうしの前後を、1つの決まりで決める ----
+    // 駅 x から単線区間 x〜other へ同じ向きで出る2本の前後は、駅の出発順序（OrderHold）と区間の走行順（SingleTrackHold）の両方で待ちになる。
+    // 両方で前後が違うと、互いに相手を待って動けない（出発順序では A が先、走行順では B が先）。
+    // そこで、この2本の前後は、出発順序でも走行順でも、次の元から同じように決める（DepartureSources が元を弱い順に返し、ApplyDepartureSources が効かせる）。
+    // 元の強さ（弱い → 強い。強い元が、弱い元の前後を上書きする）:
+    //   1. 自動: その駅の自動の出発順序（固めた順。確定していない列車は運転順序の計画の順）。StationAutoOrder
+    //   2. 手の並び: 司令員が入れた出発順序と走行順。両方に入っている2本は、あとから入れた方（入れた順番 Stamp。試算中の仮の指示がいちばん新しい）
+    // 効かせ方はどれも Reorder（並びの中で、元に入っている列車がいる位置はそのまま、その位置の中だけを元の順にする。並びにない列車は足さない）。
+    // ・走行順の中の対向列車の位置（行き違いの駅）は変わらない。同じ向きの列車どうしが、その位置の中で入れ替わるだけなので、行き違いはダイヤどおり
+    // ・手の並びは、入れた列車どうしの前後だけ。入っていない列車は、自動の順の位置のまま
+    // 使う所: 出発順序 AutoOrder（自動の上に手の並び）・MergedOrder（手の出発順序の上に、より新しい走行順）、
+    //         走行順 AutoSectionOrder（計画の時刻の上に自動の出発順序）・MergedSectionOrder（手の走行順の上に、より新しい出発順序）。
     // 入れ物（CentralControl）には、司令員が入れた並びだけが入っている。合わせた並びは書きこまず、読むたびに作る（CentralOrder・CentralSectionOrder）。
-    // ・両方を入れてあれば、新しく変えた方に合わせる。合わせるのは「その駅からその区間へ出る列車」どうしの並びだけ
-    // ・走行順だけを入れた駅は、出発順序を手で決めたことにしない。自動の順（ダイヤどおり・固めた順）のまま、
-    //   走行順に入っている列車どうしの前後だけを走行順に合わせる（PinToSectionOrder）。走行順に入っていない列車の順は変えない
+    // 走行順だけを入れた駅は、出発順序を手で決めたことにしない（CentralOrder は null のまま。自動の順に、走行順の前後だけが効く）
 
     /// <summary>司令員が入れたままの出発順序と、入れた順番（試算中の仮の指示は、いちばん新しいものとして扱う）。</summary>
     private (IReadOnlyList<string>? List, long Stamp) EnteredOrder(string stationId, Dir dir) =>
@@ -1525,68 +1555,79 @@ public sealed partial class RouteEngine
         list.Where(t => RunByTrain(t) is { } r && (dir == null || r.Dir == dir) && r.Stations.FirstOrDefault(s => s.St.Id == x && !s.Done) is { } s
                         && !IsCutOff(r, s) && !s.Terminal && NextControlStation(r, s) == other).Distinct().ToList();
 
+    /// <summary>同じ駅から同じ単線区間へ出る列車どうしの前後を決める元（強さの順は上の決まり）。</summary>
+    private enum DepartureSource
+    {
+        /// <summary>その駅の自動の出発順序（固めた順・計画の順）。</summary>
+        Auto,
+        /// <summary>司令員が入れた出発順序。</summary>
+        ManualOrder,
+        /// <summary>司令員が入れた走行順。</summary>
+        ManualSection
+    }
+
+    /// <summary>
+    /// 駅 x から単線区間 x〜other へ dir で出る列車どうしの前後の元を、弱い順に返す（あとの元ほど強い）。
+    /// どの元も、その駅から区間へ出る列車だけ（元の並びのまま）。手の並びは、手の出発順序と手の走行順を、入れた順番（古い → 新しい）で並べる
+    /// withAuto・withManual で、自動の元・手の並びを省ける（使わない元を作らないため。強さの順は変わらない）
+    /// </summary>
+    private List<(DepartureSource Source, List<string> Trains)> DepartureSources(string x, string other, Dir dir, bool withAuto = true, bool withManual = true)
+    {
+        var res = new List<(DepartureSource Source, List<string> Trains)>();
+        if (withAuto && StationAutoOrder(x, dir) is { } auto) res.Add((DepartureSource.Auto, SectionDeparters(auto, x, other, dir)));
+        if (!withManual) return res;
+        var (dep, depStamp) = EnteredOrder(x, dir);
+        var (sec, secStamp) = EnteredSectionOrder(x, other);
+        var manual = new List<(DepartureSource Source, List<string> Trains, long Stamp)>();
+        if (dep != null) manual.Add((DepartureSource.ManualOrder, SectionDeparters(dep, x, other, dir), depStamp));
+        if (sec != null) manual.Add((DepartureSource.ManualSection, SectionDeparters(sec, x, other, dir), secStamp));
+        // 同じ順番（試算で両方を仮に入れたときだけ）は走行順を強くする（並べ替えは安定。ManualOrder を先に足してある）。
+        // 前はどちらも相手を上書きせず、出発順序と走行順で前後が違ったままになりえた
+        res.AddRange(manual.OrderBy(m => m.Stamp).Select(m => (m.Source, m.Trains)));
+        return res;
+    }
+
+    /// <summary>list に、元（弱い順）を順に効かせる。元に入っている列車どうしの前後だけを、その位置の中で元の順にする。list にない列車は足さない。</summary>
+    private static IReadOnlyList<string> ApplyDepartureSources(IReadOnlyList<string> list, IEnumerable<(DepartureSource Source, List<string> Trains)> sources)
+    {
+        List<string>? res = null;
+        foreach (var (_, trains) in sources)
+        {
+            var cur = res ?? list;
+            var inList = trains.Where(cur.Contains).ToList();
+            if (inList.Count >= 2) res = Reorder(cur.ToList(), inList);
+        }
+        return res ?? list;
+    }
+
+    /// <summary>元の並び sources（弱い順）のうち、me より強い元（me より後ろ）。me がなければ空。</summary>
+    private static IEnumerable<(DepartureSource Source, List<string> Trains)> StrongerThan(List<(DepartureSource Source, List<string> Trains)> sources, DepartureSource me)
+    {
+        var i = sources.FindIndex(s => s.Source == me);
+        return i < 0 ? Enumerable.Empty<(DepartureSource, List<string>)>() : sources.Skip(i + 1);
+    }
+
     /// <summary>司令員が出発順序を入れた駅の並び。あとから走行順を変えていれば、その区間へ出る列車どうしの並びを走行順に合わせる。入れていなければ null。</summary>
     private IReadOnlyList<string>? MergedOrder(string stationId, Dir dir)
     {
-        var (entered, stamp) = EnteredOrder(stationId, dir);
+        var (entered, _) = EnteredOrder(stationId, dir);
         if (entered == null) return null;
-        List<string>? merged = null;
+        var res = entered;
         foreach (var other in SingleTrackNeighbors(stationId))
-        {
-            var (sec, secStamp) = EnteredSectionOrder(stationId, other);
-            if (sec == null || secStamp <= stamp) continue;
-            var deps = SectionDeparters(sec, stationId, other, dir);
-            if (deps.Count > 0) merged = Reorder(merged ?? entered.ToList(), deps);
-        }
-        return merged ?? entered;
+            res = ApplyDepartureSources(res, StrongerThan(DepartureSources(stationId, other, dir, withAuto: false), DepartureSource.ManualOrder));
+        return res;
     }
 
     /// <summary>司令員が入れた走行順。あとから両端の駅の出発順序を変えていれば、その駅から区間へ出る列車どうしの並びを出発順序に合わせる。入れていなければ null。</summary>
     private IReadOnlyList<string>? MergedSectionOrder(string a, string b)
     {
-        var (entered, stamp) = EnteredSectionOrder(a, b);
+        var (entered, _) = EnteredSectionOrder(a, b);
         if (entered == null) return null;
-        List<string>? merged = null;
-        foreach (var x in new[] { a, b })
-        {
-            var deps = SectionDeparters(entered, x, x == a ? b : a);
-            if (deps.Count < 2) continue;
-            var dir = RunByTrain(deps[0])!.Dir; // x から区間へ出る列車は、みな同じ向き
-            var (order, stStamp) = EnteredOrder(x, dir);
-            if (order == null || stStamp <= stamp) continue;
-            var inStation = order.Where(deps.Contains).Distinct().ToList();
-            if (inStation.Count >= 2) merged = Reorder(merged ?? entered.ToList(), inStation);
-        }
-        return merged ?? entered;
-    }
-
-    /// <summary>
-    /// 司令員が出発順序を入れていない駅で、手で決めた走行順に入っている列車（その駅から単線区間へ出る、同じ向きの列車）の並び。区間ごと。
-    /// 2本以上いる区間だけ。なければ空
-    /// </summary>
-    private List<List<string>> SectionPins(string stationId, Dir dir)
-    {
-        var pins = new List<List<string>>();
-        foreach (var other in SingleTrackNeighbors(stationId))
-            if (CentralSectionOrder(stationId, other) is { } sec && SectionDeparters(sec, stationId, other, dir) is { Count: >= 2 } deps)
-                pins.Add(deps);
-        return pins;
-    }
-
-    /// <summary>
-    /// 自動の出発順序 list のうち、手で決めた走行順に入っている列車どうしの前後だけを、走行順に合わせる（その列車がいる位置はそのまま）。
-    /// 走行順に入っていない列車どうしの順は変えない。list にない列車は足さない
-    /// </summary>
-    private static IReadOnlyList<string> PinToSectionOrder(IReadOnlyList<string> list, List<List<string>> pins)
-    {
-        List<string>? res = null;
-        foreach (var pin in pins)
-        {
-            var cur = res ?? list;
-            var inList = pin.Where(cur.Contains).ToList();
-            if (inList.Count >= 2) res = Reorder(cur.ToList(), inList);
-        }
-        return res ?? list;
+        var res = entered;
+        foreach (var (x, other) in new[] { (a, b), (b, a) })
+            foreach (var dir in new[] { Dir.Down, Dir.Up })
+                res = ApplyDepartureSources(res, StrongerThan(DepartureSources(x, other, dir, withAuto: false), DepartureSource.ManualSection));
+        return res;
     }
 
     /// <summary>list の中で order の列車がいる位置はそのままに、その並びを order の順にする（list にない列車は末尾に足す）。</summary>
