@@ -397,31 +397,20 @@ public sealed class Rules
     /// 決まり「退勤のあと」の例外: 退勤したら残った指示はそのまま残すが、詰まり（互いに待つ形）を司令員不在の自動でほどくのは破りにしない
     /// （ユーザーが決めた。2026-11-30）。ほどいたときは、出来事の記録に「自動（手当ての名前）: 何をしたか（司令員不在。訳）」の形で、
     /// 列番・駅（接続なら組）が出る（手当てはみな RouteEngine.ResolveJams から。名前は InstructionSource・RouteEngine.JamRules）:
-    /// ・詰まりの番線の取消（UndoStuckTrackChange）・詰まりの番線の選び直し（RechooseForJam）: 「番線変更: 列番 駅 …」
+    /// ・詰まりの番線の取消（UndoStuckTrackChange）: 「番線変更: 列番 駅 …」
     /// ・詰まりの接続の切り（RouteEngine.Connections。詰まりの形のほか、相手の遅れ見込みが待つ上限（10分）を超えて切ったものも同じ文）:
     ///   「接続: 駅 待つ列車 の 受ける列車 待ちを自動で切りました」
     /// ・手動進路の取消（RouteEngine.ManualHold。互いに待つ形のほか、後ろの列車が30秒待ち続けて外したものも同じ文）: 「抑止: 列番 駅 の…抑止（手動進路の取消で入れたもの）を自動で外しました」
-    /// ・詰まりの順序の直し（FixJammedOrder。両方の列車が入った手の並びを、どの駅・どの区間でも全部そろえ、並びごとに1行）:
-    ///   「列番 を 駅名 で 列番 より先にしました（司令員不在。駅名 上りの出発順序。…）」／「…（司令員不在。駅名〜駅名の走行順。…）」
     /// 出来事の記録の画面の分（新しい100件）は、見張っている間に <see cref="ObserveEvents"/> で集め、ファイルの分は走り終えてから <see cref="CheckRecords"/> で足す。
     /// </summary>
     public void ExcuseUnstuck()
     {
         var lines = _absentNotes;
-        var orderFixes = lines.Where(l => l.Contains("詰まりの順序の直し）: ", StringComparison.Ordinal)).ToList();
         foreach (var v in Violations.Where(v => v.Rule == AfterLeaveRule).ToList())
         {
             var label = Regex.Match(v.Text, "^接続（(.+?)）").Groups[1].Value;
             var station = Regex.Match(v.Text, "^(.+?)の(番線|抑止が外れました)").Groups[1].Value; // 抑止: 手動進路の取消の抑止を外した（RouteEngine.ManualHold）
-            var fixedAt = orderFixes.Select(l => Regex.Match(l, @"詰まりの順序の直し）: \S+ を (\S+) で ")).Where(m => m.Success).Select(m => m.Groups[1].Value).ToList();
-            var order = Regex.Match(v.Text, "^(.+?) (上り|下り)の出発順序が");
-            var (orderAt, orderDir) = (order.Groups[1].Value, order.Groups[2].Value);
-            var sectionName = Regex.Match(v.Text, "^(.+?)の走行順が").Groups[1].Value;
-            // 区間の名前は、画面（駅の並び）と記録（駅IDの順）で両端の順が逆のことがあるので、両方の順で探す
-            var sectionNames = sectionName.Split('〜') is [var sa, var sb] ? new[] { $"{sa}〜{sb}", $"{sb}〜{sa}" } : new[] { sectionName };
             var hit = label.Length > 0 ? lines.Any(l => l.Contains(label.Replace(" 待ち", ""))) // 記録は「駅 待つ列車 の 受ける列車 待ちを自動で切りました」
-                : orderAt.Length > 0 ? orderFixes.Any(l => l.Contains($"{orderAt} {orderDir}の出発順序")) || fixedAt.Contains(orderAt)
-                : sectionName.Length > 0 ? orderFixes.Any(l => sectionNames.Any(n => l.Contains($"{n}の走行順"))) || fixedAt.Any(sectionName.Contains)
                 : station.Length > 0 && lines.Any(l => l.Contains(v.Train) && l.Contains(station));
             if (!hit) continue;
             Violations.Remove(v);
@@ -485,7 +474,7 @@ public sealed class Rules
 
         // 決まり「ダイヤどおりで順を外した」（数えるだけ。今は破りにしない）: 何も操作しないのに、サーバーが
         // ・詰まりの手当てを効かせた（RouteEngine.ResolveJams の記録「自動（手当ての名前）: 何をしたか（司令員不在。訳）」。
-        //   待ちの外しは進路の記録、指示を変えるもの（順序の直し・番線・接続の切り・抑止の外し）は出来事の記録に出る）
+        //   待ちの外しは進路の記録、指示を変えるもの（番線の取消・接続の切り・抑止の外し）は出来事の記録に出る）
         // ・ダイヤで先の列車より先に出発させた（RouteEngine.NoteDepartAhead の進路の記録「順序の確認: 列番 駅（ダイヤ …）を、ダイヤで先の …より先に出発（自動）。…」）
         // ダイヤどおりなら詰まらないはず（ユーザーの考え）を確かめるための数。0 でなければ、どの列車・どの手当てかを並べる
         var fixes = new List<string>();
