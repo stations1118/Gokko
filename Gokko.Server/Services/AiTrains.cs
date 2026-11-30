@@ -53,23 +53,16 @@ public sealed class AiTrains : BackgroundService
     private readonly ConcurrentDictionary<(string Conn, string Number), byte> _handedOver = new(); // 引き継ぎ済み（もう待たせない）
     private volatile HashSet<string> _standInPassed = new(); // 自動運転の列車がもう赤山町を過ぎた列番（ユーザーを待たせても着かない）
     private HashSet<string> _standInExpected = new(); // 赤山町でユーザーが始めるはずの列番（確定した列番・出勤した行路で赤山町から乗る列車）。自動運転の列車は赤山町で待つ
-    /// <summary>赤山町でユーザーを待つのは、ダイヤの発車時刻からこれだけまで。過ぎたら自動運転のまま先へ行く（3番線をふさぎ続けない）。</summary>
-    private static readonly TimeSpan StandInWait = TimeSpan.FromMinutes(3);
+    // 赤山町でユーザーを待つのは、ダイヤの発車時刻から WaitLimits.StandInWait まで。過ぎたら自動運転のまま先へ行く（3番線をふさぎ続けない）
     /// <summary>ユーザーが赤山町で始める、赤山町を通過する列車（特急）は、赤山町3番線に臨時停車させる（ユーザーは3番線からしか始められない）。</summary>
     private const int StandInTrack = 3;
     private readonly HashSet<string> _standInStopSet = new(); // 上の臨時停車・番線を、ここで入れた列番（戻す候補。戻すのは出所が自分のものだけ）
     private readonly HashSet<string> _standInBlockedNoted = new(); // 人の指示のため臨時停車にできないと、記録に出した列番（1回だけ出す）
     private const double EntryLeadSeconds = 20;
     private static readonly TimeSpan TerminalLinger = TimeSpan.FromSeconds(60);
-    /// <summary>ダイヤ運転中、継続乗務の在線がこれだけ残ったら、自動運転の列車として引き継ぐ。</summary>
-    private static readonly TimeSpan GhostTakeOverAfter = TimeSpan.FromMinutes(3);
-    /// <summary>
-    /// 継続乗務の在線を引き継げないまま、残ってからこれだけたったら、在線を消す（進路・鎖錠は、列車がいなくなったものとして RouteEngine が解く）。
-    /// 引き継げない在線を残し続けると、その在線が番線・駅間をふさいで、後ろの列車が詰まる（本番で大きな渋滞のきっかけになった）。
-    /// </summary>
-    private static readonly TimeSpan GhostGiveUpAfter = TimeSpan.FromMinutes(6);
-    /// <summary>入換で動かすために残した在線（X線入換など）は、持ち主（同じ接続・同じ乗務員）が参加していないまま、これだけたったら消す。</summary>
-    private static readonly TimeSpan ParkedGhostOrphanAfter = TimeSpan.FromMinutes(15);
+    // 継続乗務の在線: WaitLimits.GhostTakeOver（3分）残ったら自動運転の列車として引き継ぐ。引き継げないまま WaitLimits.GhostGiveUp（6分）たったら在線を消す
+    // （進路・鎖錠は、列車がいなくなったものとして RouteEngine が解く。引き継げない在線を残し続けると、番線・駅間をふさいで後ろの列車が詰まる。
+    // 本番で大きな渋滞のきっかけになった）。入換で残した在線は、持ち主が参加していないまま WaitLimits.ParkedGhostOrphan（15分）たったら消す
 
     private readonly RailData _rail;
     private readonly PlayerRegistry _players;
@@ -118,8 +111,7 @@ public sealed class AiTrains : BackgroundService
     /// </summary>
     private TimeSpan? _catchUpAt;
     private bool _catchUpNext = true; // 次に AutoSpawn をまわすときに _catchUpAt を決める
-    /// <summary>始発駅で出せないまま、発車時刻をこれだけ過ぎたら出すのをやめる。</summary>
-    private static readonly TimeSpan SpawnLateLimit = TimeSpan.FromMinutes(10);
+    // 始発駅で出せないまま、発車時刻を WaitLimits.GiveUp（10分）過ぎたら出すのをやめる（走っている列車を遅れで消すのと同じ時間）
     /// <summary>出現前の列車として、ダイヤグラムに出す先の長さ（始発駅の発車時刻まで）。</summary>
     private static readonly TimeSpan PendingHorizon = TimeSpan.FromMinutes(60);
     private readonly Dictionary<string, TimeSpan> _heldSeen = new(); // 出現前に抑止されていた列番 → 最後に抑止を見たロープレ時刻
@@ -182,35 +174,158 @@ public sealed class AiTrains : BackgroundService
     }
 
     // =========================================================================================
-    /// <summary>司令員不在で、進路待ち・信号の手前で止まったまま、これだけ（ロープレ時刻の秒）動かない自動運転列車は消す。</summary>
-    private const double StuckRemoveSeconds = 600;
+    // 遅れた自動運転列車を消す（消す決まりは、これ1つ）
+    // =========================================================================================
+
+    private readonly HashSet<string> _cancelNoted = new(); // 「運休の候補」と記録に出した列番（同じ列番で何度も書かない）
 
     /// <summary>
-    /// 詰まった自動運転列車を消す（ユーザーが決めた。2026-11-30）。司令員が出勤していなくて、進路待ち・信号の手前で止まったまま10分（ロープレ時刻）動かなければ消す。
-    /// 列車どうしの待ちの輪は RouteEngine（Jams）が先にほどくので、ここに来るのは、それでもほどけない形（物の上で3本以上が互いに待つなど）。
-    /// 抑止・集中扱い（開通指示待ち）・盤で扱っている駅・時刻の待ちは、人が止めている・待てば動くので数えない。司令員の出勤中は消さない（司令員が見て決める）。
-    /// 消したときはサーバーの記録（警告）にも出す（試験の決まり「詰まりで消した」で拾う）。消したら true。
+    /// 遅れた自動運転列車を消す（ユーザーが決めた。2026-11-30）。ダイヤからの遅れ（<see cref="LateSeconds"/>）が <see cref="WaitLimits.GiveUp"/>（10分）を超えたら、
+    /// 司令員がいなければ消す。司令員の出勤中は消さず、「運休の候補」として司令用管理画面に列番と遅れを出す（<see cref="Train.CancelCandidate"/>。
+    /// 司令員は、今ある自動運転列車を消す操作で消せる）。消したら true。
+    ///
+    /// 前は、進路待ち・信号の手前で止まったまま10分動かない列車だけを消していた（RemoveIfStuck）。動いていれば何時間遅れても消えず、
+    /// 何時間も遅れた列車の上に新しい列車が時刻どおり出続けて、単線区間があふれた（2026-11-30 本番）。止まったままの列車も、
+    /// 止まっている間に遅れが増えて10分を超えるので、この1つの決まりで消える（消す決まりを2つにしない）。
+    ///
+    /// 消さない列車（<see cref="KeepFromLateRule"/>）: ユーザーに引き継ぐ列車、次の列番がユーザーの列車になる列車、入換の途中の列車、
+    /// 増結車（連結の相手を待つ決まりが別にある）、特発臨に変わる元の列車、終わりの印が付いた列車、防護無線で止まっている列車。
+    ///
+    /// 消したときは、サーバーの記録（警告）にも出す。折り返しの次の列番は、まだ出していない列番なので、その駅の始発として時刻どおり出る（AutoSpawn）。
     /// </summary>
-    private bool RemoveIfStuck(Train t, DateTime now, bool protectedStop)
+    private bool RemoveIfLate(Train t, double gameDt, bool protectedStop, bool shielded, IReadOnlyDictionary<string, string> standIn)
     {
-        var why = t.PlanDetail ?? t.RouteMessage ?? "";
-        var stuck = !protectedStop && t.Speed <= 0 && !t.Shunting && t.FinishedUtc == null
-                    && (t.Status.Contains("進路待ち") || t.Status.Contains("の手前で停止"))
-                    && !why.Contains("抑止") && !why.Contains("集中扱い") && !why.Contains("盤") && !why.Contains("時刻");
-        if (!stuck) { t.StuckSinceUtc = null; return false; }
-        t.StuckSinceUtc ??= now;
-        if ((now - t.StuckSinceUtc.Value).TotalSeconds * Math.Max(0.1, _clock.Speed) < StuckRemoveSeconds || _crew.DispatcherOnDuty()) return false;
+        t.LateSeconds = LateSeconds(t, gameDt, protectedStop, shielded);
+        var over = t.LateSeconds is { } late && late > WaitLimits.GiveUp.TotalSeconds && !protectedStop && !KeepFromLateRule(t, standIn);
+        if (!over) { t.CancelCandidate = false; _cancelNoted.Remove(t.Number); return false; }
+        var minutes = (int)Math.Floor(t.LateSeconds!.Value / 60);
+        // 司令員の出勤中は、サーバーは黙って列車を消さない（司令員が見て決める）。運休の候補として出すだけ
+        if (!AutoInstructionRule.MayOverridePerson(_crew))
+        {
+            t.CancelCandidate = true;
+            if (_cancelNoted.Add(t.Number))
+                _log.Note($"にぎやかし: {t.Number} は {minutes}分遅れています（運休の候補。司令員の出勤中なので消しません）");
+            return false;
+        }
         _trains.Remove(t.Id);
-        var text = $"にぎやかし: {t.Number} は「{t.Status}」のまま10分動かないので消しました（司令員不在。詰まりをほどくため）";
+        _cancelNoted.Remove(t.Number);
+        var text = $"にぎやかし: {t.Number} は {minutes}分遅れたので消しました（司令員不在。遅れが{WaitLimits.GiveUp.TotalMinutes:0}分を超えた自動運転列車は消す。消したときの状態: 「{t.Status}」）";
         _log.Note(text);
-        _logger?.LogWarning("詰まりで自動運転列車を消しました: {Text}", text);
+        _logger?.LogWarning("遅れた自動運転列車を消しました: {Text}", text);
         return true;
     }
 
+    /// <summary>
+    /// 自動運転列車のダイヤからの遅れ（ロープレ時刻の秒。早ければ負）。ダイヤの時刻がこの先になければ null。
+    ///
+    /// 測り方: 次に出る所（駅に止まっていればその駅、走っていれば次に通る・止まる所）のダイヤの発（なければ着・通過）の時刻から、今どれだけ過ぎたか。
+    /// まだそこを出ていないので、本当の遅れはこれより小さくならない。司令員がダイヤグラムの◆で発車時刻をずらしていれば、ずらした時刻から数える。
+    /// 人が止めている・待てば動く分は数えない（<see cref="Train.ExcusedSeconds"/> に足して、遅れから引く）:
+    /// 抑止・開通指示待ち（集中扱い）・盤で扱っている駅・時刻の待ち・防護無線、それに、遅いユーザーの列車のすぐ後ろ・ユーザーの列車を待っている間（shielded）。
+    /// 引く分は、そのときの遅れより大きくしない（あとで遅れを取り戻したら、引く分も一緒に減る。早く着いた列車の待ちは貯めない）。
+    /// </summary>
+    private double? LateSeconds(Train t, double gameDt, bool protectedStop, bool shielded)
+    {
+        if (_clock.Now is not { } now) return null;
+        PlanStop? at = null;
+        TimeSpan due = default;
+        for (var i = t.Dwelling ? t.DwellIndex : t.PlanIndex; i < t.Plan.Count && at == null; i++)
+            if ((t.Plan[i].Dep ?? t.Plan[i].Arr) is { } d) (at, due) = (t.Plan[i], d);
+        if (at == null) return null;
+        foreach (var number in new[] { t.Number, t.Dia.Number }.Distinct())
+            if (_central.OpenAt(number, at.StationId) is { } openAt && GameAt(openAt, now) > due) due = GameAt(openAt, now);
+        var raw = Wrap(now - due).TotalSeconds;
+
+        // 人が止めている・待てば動く待ちは、止まっている間だけ数えない（走っている間の理由の文は、この先の駅のことなので見ない）。
+        // ユーザーの列車のせいの待ち（shielded）は、遅いユーザーの列車の後ろをゆっくり走っている間も数えない
+        var why = (t.PlanDetail ?? t.RouteMessage ?? "") + " " + t.Status;
+        var stopped = t.Speed <= 0;
+        var excused = protectedStop || shielded
+                      || stopped && (_central.IsHeld(t.Number, at.StationId)
+                                     || why.Contains("抑止") || why.Contains("集中扱い") || why.Contains("盤") || why.Contains("時刻"));
+        if (excused) t.ExcusedSeconds += gameDt;
+        t.ExcusedSeconds = Math.Min(t.ExcusedSeconds, Math.Max(0, raw));
+        return raw - t.ExcusedSeconds;
+    }
+
+    /// <summary>
+    /// 遅れても消さない自動運転列車か。
+    /// ・ユーザーに引き継ぐ列車: 赤山町の代わりの列車（赤山町でユーザーが始める・待っている列番）、列番がユーザーの列車のもの（継続乗務の在線を引き継いだ列車で、
+    ///   次の乗務員がユーザーのもの など）。連結を待つ増結車（列番が「連」。相手が来ない決まり <see cref="WaitLimits.GiveUp"/> が別にある）
+    /// ・次の列番（続けて走る・折り返す列番）がユーザーの列車になる列車（消すと、ユーザーの列車の前の運用が途切れる）
+    /// ・入換の途中の列車（引上げ中・引上線で折り返して番線へ入る前・途中の線で向きを変えた。消すと入換の進路の途中に穴があく）
+    /// ・特発臨に変わる元の列車（特発臨は自動では出さないので、消すと特発臨が走らない）
+    /// ・終わりの印が付いた列車（もうすぐ消える）
+    /// </summary>
+    private bool KeepFromLateRule(Train t, IReadOnlyDictionary<string, string> standIn)
+    {
+        if (t.FinishedUtc != null) return true;
+        if (t.Shunting || t.FromShunt && !t.Dwelling || t.MidTurned || t.StableTurned) return true;
+        if (t.Number.StartsWith("連")) return true;
+        if (IsUserTrain(t.Number) || _standInExpected.Contains(t.Number) || standIn.ContainsKey(t.Number)) return true;
+        var nextNo = t.Dia.Next?.Number ?? (_rail.Turns.TurnOf(t.Dia) is { Kind: "折返", Number: { Length: > 0 } tn } ? tn : null);
+        if (nextNo != null && IsUserTrain(nextNo)) return true;
+        if (Rinji?.PendingFor(t.Number) != null) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// ユーザーの列車のせいで待っている自動運転列車（列車ID）。遅れから引く（<see cref="LateSeconds"/> の shielded）。
+    /// 遅いユーザーの列車のすぐ後ろの自動運転列車が、つぎつぎ10分を超えて消えないようにするため（ユーザーの列車は消せないので、後ろを消しても前は詰まったまま）。
+    /// ・同じ向きで、すぐ前（先頭から2ゾーン先＝次の駅間と次の駅まで）にユーザーの列車（継続乗務の在線も）がいる
+    /// ・止まっている理由（進路待ちの理由・状態）に、ユーザーの列車の列番が出ている（単線区間の対向列車・出発順序で先 など）
+    /// ・上の形の自動運転列車が、さらにすぐ前にいる・理由に出ている（後ろに並んだ列車も、つながっていれば同じ。10段まで）
+    /// 自分の遅れ（ユーザーの列車がいないところで遅れた分）は、これまでどおり数える。
+    /// </summary>
+    private HashSet<string> ShieldedByUsers(List<PlayerInfo> snapshot)
+    {
+        var shielded = new HashSet<string>();
+        var blockers = new List<(string Number, Dir? Dir, List<int> Zones)>();
+        foreach (var p in snapshot.Where(p => !p.ConnectionId.StartsWith(PlayerRegistry.AiPrefix) && p.Zones.Count > 0 && p.TrainNumber.Length > 0))
+        {
+            var number = RailData.NormalizeTrain(p.CountedTrainNumber.Length > 0 ? p.CountedTrainNumber : p.TrainNumber);
+            blockers.Add((number, RouteEngine.TrainInfo(number)?.Dir, p.Zones));
+        }
+        if (blockers.Count == 0) return shielded;
+        var trains = _trains.Values.Where(t => t.Info.Zones.Count > 0).ToList();
+        for (var round = 0; round < 10; round++)
+        {
+            var added = false;
+            foreach (var t in trains)
+            {
+                if (shielded.Contains(t.Id)) continue;
+                var step = t.Dir.Step();
+                var front = t.Dir == Dir.Down ? t.Info.Zones.Max() : t.Info.Zones.Min();
+                var why = (t.PlanDetail ?? t.RouteMessage ?? "") + " " + t.Status;
+                if (!blockers.Any(b => b.Dir == t.Dir && b.Number != t.Number && b.Zones.Any(z => (z - front) * step is >= 1 and <= 2) || NamesTrain(why, b.Number))) continue;
+                shielded.Add(t.Id);
+                blockers.Add((t.Number, t.Dir, t.Info.Zones));
+                added = true;
+            }
+            if (!added) break;
+        }
+        return shielded;
+    }
+
+    /// <summary>文の中に、その列番が1つの列番として出ているか（1873 は 1873C・回1873 の中では数えない）。</summary>
+    private static bool NamesTrain(string text, string number)
+    {
+        if (number.Length == 0) return false;
+        for (var i = text.IndexOf(number, StringComparison.Ordinal); i >= 0; i = text.IndexOf(number, i + 1, StringComparison.Ordinal))
+        {
+            var before = i > 0 && char.IsLetterOrDigit(text[i - 1]);
+            var after = i + number.Length < text.Length && char.IsLetterOrDigit(text[i + number.Length]);
+            if (!before && !after) return true;
+        }
+        return false;
+    }
+
+    // =========================================================================================
     // 出す・消す・一覧（管理画面から）
     // =========================================================================================
 
-    public sealed record View(string Id, string Train, int Cars, string Where, double SpeedKmh, string Status, bool Auto);
+    /// <summary>LateMinutes はダイヤからの遅れ（分。人が止めている分は除く）、CancelCandidate は運休の候補（遅れが10分を超えたが、司令員の出勤中なので消していない）。</summary>
+    public sealed record View(string Id, string Train, int Cars, string Where, double SpeedKmh, string Status, bool Auto, int? LateMinutes, bool CancelCandidate);
 
     /// <summary>自動運転列車アリか（ダイヤの列車を時刻に合わせて自動で出す）。</summary>
     public bool Enabled
@@ -353,7 +468,8 @@ public sealed class AiTrains : BackgroundService
     {
         lock (_lock)
             return _trains.Values.OrderBy(t => t.Seq).Select(t => new View(t.Id, t.Shown ?? t.Number, t.Cars,
-                _rail.Line.DescribeZones(t.Info.Zones) ?? string.Join(" ", t.Info.TrackCircuits), Math.Round(t.Speed * 3.6, 1), t.Status, t.Auto)).ToList();
+                _rail.Line.DescribeZones(t.Info.Zones) ?? string.Join(" ", t.Info.TrackCircuits), Math.Round(t.Speed * 3.6, 1), t.Status, t.Auto,
+                t.LateSeconds is { } ls ? (int)Math.Floor(Math.Max(0, ls) / 60) : null, t.CancelCandidate)).ToList();
     }
 
     /// <summary>ダイヤの列車を、これから発車する最初の駅（時刻が来ていない、進路を扱う駅）に出す。</summary>
@@ -444,6 +560,9 @@ public sealed class AiTrains : BackgroundService
             train.Head = len - before;
             train.StartHead = train.Head;
             train.StartTrack = track;
+            // 出す前に抑止で止めていた分は、遅れに数えない（RemoveIfLate。抑止を外してすぐ、遅れで消さないように）
+            if (auto && _heldSeen.TryGetValue(number, out var heldAt) && Time(start.Dep ?? start.Arr) is { } startDue)
+                train.ExcusedSeconds = Math.Max(0, Wrap(heldAt - startDue).TotalSeconds);
             train.Info = new PlayerInfo
             {
                 ConnectionId = train.Id, Mode = ShareMode.Shared, InGame = true, TrainCrewConnected = true, TrainNumber = number,
@@ -612,6 +731,7 @@ public sealed class AiTrains : BackgroundService
 
                 List<string> departures = new();
                 List<string>? statusLines = null;
+                _routes.UpdateStalledUsers(); // 止まったままのユーザーの列車の時間を数える（順序の待ちで待たない。RouteEngine.Stalled.cs）
                 var couplePartners = _routes.CouplePartners();
                 var coupled = _routes.TakeCoupled();
                 var splits = _routes.TakeSplits();
@@ -641,6 +761,8 @@ public sealed class AiTrains : BackgroundService
                         if (users.Contains(RailData.NormalizeTrain(child)) || _trains.Values.Any(x => x.Number == child)) continue;
                         splitSpawns.Add((child, childCars, station, track, parent));
                     }
+                    // ユーザーの列車のせいで待っている自動運転列車（遅れに数えない。RemoveIfLate）。動かす前の位置・理由で決める
+                    var shielded = ShieldedByUsers(snapshot);
                     foreach (var t in _trains.Values.ToList())
                     {
                         if (_trains.ContainsKey(t.Id) && t.Plan.FirstOrDefault(x => x.StationId == StandInStation) is { } edgeStop && Passed(t, edgeStop)) passedEdge.Add(t.Number);
@@ -709,7 +831,7 @@ public sealed class AiTrains : BackgroundService
                             _log.Note($"にぎやかし: {t.Number} は {t.Status}。在線を消しました");
                             continue;
                         }
-                        if (RemoveIfStuck(t, now, protectedStop)) continue;
+                        if (RemoveIfLate(t, _clock.IsRunning ? dt * _clock.Speed : 0, protectedStop, shielded.Contains(t.Id), standIn)) continue;
                     }
                     _standInPassed = passedEdge;
                 }
@@ -925,11 +1047,11 @@ public sealed class AiTrains : BackgroundService
                     return;
                 }
 
-                // 増結車（列番が「連」＋連結する列車の列番。連777）: 番線で連結を待つ。連結する列車が来なければ、その列車の発車から10分で消す
+                // 増結車（列番が「連」＋連結する列車の列番。連777）: 番線で連結を待つ。連結する列車が来なければ、その列車の発車から WaitLimits.GiveUp（10分）で消す
                 if (t.Number.StartsWith("連") && t.Number[1..] is { Length: > 0 } cn)
                 {
                     if (nowGame is { } ng2 && _rail.DiaOf(cn)?.Stops.FirstOrDefault(s => s.StationId == stopNow.StationId) is { } cs
-                        && Time(cs.Dep ?? cs.Arr) is { } cdep && Wrap(ng2 - cdep) > TimeSpan.FromMinutes(10))
+                        && Time(cs.Dep ?? cs.Arr) is { } cdep && Wrap(ng2 - cdep) > WaitLimits.GiveUp)
                     {
                         t.FinishedUtc ??= utcNow - TerminalLinger;
                         t.Status = $"{stopNow.Name} で {cn} が来ないので終わり";
@@ -952,10 +1074,10 @@ public sealed class AiTrains : BackgroundService
                 return;
             }
 
-            // 赤山町で始めるはずのユーザーがまだ来ていない（三郷から来る下り）: 発車時刻から StandInWait まで待つ。来たら Tick で引き継ぐ
-            if (ready && stopNow.StationId == StandInStation && _standInExpected.Contains(t.Number) && nowGame is { } ngw && depAt is { } dw && !IsLater(ngw, dw + StandInWait))
+            // 赤山町で始めるはずのユーザーがまだ来ていない（三郷から来る下り）: 発車時刻から WaitLimits.StandInWait まで待つ。来たら Tick で引き継ぐ
+            if (ready && stopNow.StationId == StandInStation && _standInExpected.Contains(t.Number) && nowGame is { } ngw && depAt is { } dw && !IsLater(ngw, dw + WaitLimits.StandInWait))
             {
-                t.Status = $"{stopNow.Name} でユーザーの列車（{t.Number}）を待っています（{(dw + StandInWait).ToString(@"hh\:mm")} まで。来なければ自動運転のまま先へ）";
+                t.Status = $"{stopNow.Name} でユーザーの列車（{t.Number}）を待っています（{(dw + WaitLimits.StandInWait).ToString(@"hh\:mm")} まで。来なければ自動運転のまま先へ）";
                 UpdateInfo(t);
                 return;
             }
@@ -2056,9 +2178,9 @@ public sealed class AiTrains : BackgroundService
     /// ダイヤ運転中、継続乗務の在線が3分残ったら、自動運転の列車として引き継ぐ（自動運転列車のアリ/ナシによらない）。
     /// 引き継げない在線は残し続けない（番線・駅間をふさいで、後ろの列車が詰まる）:
     /// ・試し直しても引き継げない理由（ダイヤにない列番・同じ列番の列車がもう走っている など）: すぐ消す
-    /// ・番線がふさがっているなど、待てば引き継げるかもしれない理由: 2秒ごとに試し直し、残ってから <see cref="GhostTakeOverAfter"/> + 3分で消す
+    /// ・番線がふさがっているなど、待てば引き継げるかもしれない理由: 2秒ごとに試し直し、残ってから <see cref="WaitLimits.GhostGiveUp"/>（6分）で消す
     /// 入換で動かすために残した在線（X線入換など）は引き継がない（ユーザーがゲームの中だけで動かしている間）。
-    /// 持ち主が参加していないまま <see cref="ParkedGhostOrphanAfter"/> たったら消す（ダイヤ運転でなくても）。
+    /// 持ち主が参加していないまま <see cref="WaitLimits.ParkedGhostOrphan"/> たったら消す（ダイヤ運転でなくても）。
     /// </summary>
     private void TakeOverStaleGhosts()
     {
@@ -2072,18 +2194,18 @@ public sealed class AiTrains : BackgroundService
         {
             if (_players.ShuntOwnerJoined(g)) { _parkedOrphanSince.Remove(g.Id); continue; }
             if (!_parkedOrphanSince.TryGetValue(g.Id, out var since)) _parkedOrphanSince[g.Id] = since = now;
-            if (now - since < ParkedGhostOrphanAfter || _players.TakeGhost(g.Id) is not { } dropped) continue;
+            if (now - since < WaitLimits.ParkedGhostOrphan || _players.TakeGhost(g.Id) is not { } dropped) continue;
             _parkedOrphanSince.Remove(g.Id);
-            _log.Note($"にぎやかし: {dropped.Info.ShuntSpot}入換で残した {dropped.Info.TrainNumber} の在線を消しました（持ち主が {ParkedGhostOrphanAfter.TotalMinutes:0}分参加していないので）");
+            _log.Note($"にぎやかし: {dropped.Info.ShuntSpot}入換で残した {dropped.Info.TrainNumber} の在線を消しました（持ち主が {WaitLimits.ParkedGhostOrphan.TotalMinutes:0}分参加していないので）");
         }
 
         if (!_central.DiaMode) return;
-        foreach (var g in ghosts.Where(g => g.Info.ShuntMove != ShuntMoveState.Parked && now - g.SinceUtc >= GhostTakeOverAfter))
+        foreach (var g in ghosts.Where(g => g.Info.ShuntMove != ShuntMoveState.Parked && now - g.SinceUtc >= WaitLimits.GhostTakeOver))
         {
             if (_players.TakeGhost(g.Id) is not { } taken) continue;
             var (ok, message, retry) = TakeOver(taken);
             if (ok) { _takeOverLogged.Remove(g.Id); continue; }
-            if (!retry || now - g.SinceUtc >= GhostGiveUpAfter)
+            if (!retry || now - g.SinceUtc >= WaitLimits.GhostGiveUp)
             {
                 // 引き継げないまま消す（在線を戻さない）。進路・鎖錠は、列車がいなくなったものとして RouteEngine が解く
                 _takeOverLogged.Remove(g.Id);
@@ -2092,7 +2214,7 @@ public sealed class AiTrains : BackgroundService
             }
             _players.RestoreGhost(taken); // 待てば引き継げるかもしれない: 在線は残したまま（2秒ごとに試し直す）
             if (_takeOverLogged.Add(g.Id))
-                _log.Note($"にぎやかし: 継続乗務 {g.Info.TrainNumber} を引き継げません（{message}）。{(GhostGiveUpAfter - GhostTakeOverAfter).TotalMinutes:0}分試し直して引き継げなければ、在線を消します");
+                _log.Note($"にぎやかし: 継続乗務 {g.Info.TrainNumber} を引き継げません（{message}）。{(WaitLimits.GhostGiveUp - WaitLimits.GhostTakeOver).TotalMinutes:0}分試し直して引き継げなければ、在線を消します");
         }
     }
 
@@ -2237,7 +2359,7 @@ public sealed class AiTrains : BackgroundService
     /// <summary>
     /// ダイヤの列車のうち、始発駅（進路を扱う駅で最初の駅）の発車時刻が近い（2分前から）ものを、その駅に出す。
     /// 出さないもの: ユーザーの列車、もう出した・走っている列番、走っている列車がこのあと続けて・折り返して走る列番。
-    /// 番線にほかの列車がいるなどで出せなければ、始発駅で2秒ごとに試し直す（発車時刻から SpawnLateLimit まで。先の駅には出さない）。
+    /// 番線にほかの列車がいるなどで出せなければ、始発駅で2秒ごとに試し直す（発車時刻から WaitLimits.GiveUp まで。先の駅には出さない）。
     /// 司令員がダイヤグラムの◆で入れた指示に従う: 発車時刻を決めていればその時刻に合わせて出し、抑止していれば外すまで出さない、番線を決めていればその番線に出す。
     /// これから出す列車の一覧（Pending）も、ここで作り直す（ダイヤグラムに出現前の列車として出す）。
     /// </summary>
@@ -2331,7 +2453,7 @@ public sealed class AiTrains : BackgroundService
                 if (held) _heldSeen[number] = n;
                 // 始発駅で長く出せなかった列車は、もう出さない（抑止していた間は数えない）
                 var lateFrom = _heldSeen.TryGetValue(number, out var hs) && hs > due ? hs : due;
-                if (n - lateFrom > SpawnLateLimit && !standing) continue; // ユーザーが赤山町で待っている列車は、遅れても出す
+                if (n - lateFrom > WaitLimits.GiveUp && !standing) continue; // ユーザーが赤山町で待っている列車は、遅れても出す
                 if (due > n + PendingHorizon) continue;
 
                 // 三郷を通過する下り（新大路方から入ってくる）: 通過時刻の20秒前に2番線に出す（早く出すと、通過列車がホームで長く待つ）
@@ -2867,8 +2989,12 @@ public sealed class AiTrains : BackgroundService
         public string? RouteMessage { get; set; }
         public string? PlanDetail { get; set; }
         public DateTime? FinishedUtc { get; set; }
-        /// <summary>進路待ち・信号の手前で止まったままになった時刻（動いた・待ちの形が変わったら消す）。RemoveIfStuck で使う。</summary>
-        public DateTime? StuckSinceUtc { get; set; }
+        /// <summary>遅れから引く、人が止めている・ユーザーの列車のせいで待っている分（ロープレ時刻の秒）。RemoveIfLate で使う。</summary>
+        public double ExcusedSeconds { get; set; }
+        /// <summary>ダイヤからの遅れ（ロープレ時刻の秒。人が止めている分は引いたもの）。分からなければ null。周期ごとに RemoveIfLate が決める。</summary>
+        public double? LateSeconds { get; set; }
+        /// <summary>遅れが10分を超えたが、司令員の出勤中なので消していない（運休の候補。司令用管理画面に出す）。</summary>
+        public bool CancelCandidate { get; set; }
         public string Status { get; set; } = "";
         public string LoggedStatus { get; set; } = ""; // 状態の記録（logs/ai-*.log）に最後に書いた状態
         public bool Auto { get; init; }

@@ -67,12 +67,16 @@ public static class Program
         {
             // 既知の不具合を再現する場面は、破った決まりを全部「分かっている」にする
             var issue = r.Scenario.KnownIssue;
-            var fresh = issue != null ? new List<Violation>() : r.Violations.Where(v => !known.Covers(v)).ToList();
+            // 場面が起きると見込んでいる破り（Scenario.Expected。わざと遅らせた列車を消す など）も「分かっている」にする
+            bool Expected(Violation v) => r.Scenario.Expected?.Any(e => e.Rule == v.Rule && (e.Train == "*" || e.Train == v.Train)) == true;
+            var fresh = issue != null ? new List<Violation>() : r.Violations.Where(v => !known.Covers(v) && !Expected(v)).ToList();
             var old = r.Violations.Count - fresh.Count;
             Console.WriteLine($"== {r.Scenario.Slice} から {r.Scenario.Minutes}分 {r.Scenario.Name}: 列車 {r.TrainsSeen}本、破った決まり {fresh.Count}件" + (old > 0 ? $"（ほかに、分かっているもの {old}件）" : "")
                               + (r.Error != null ? $"　※ {r.Error}" : ""));
             foreach (var v in fresh) Console.WriteLine($"  ✗ [{v.Rule}] {v.GameTime} {v.Train} {v.Text}");
-            foreach (var v in r.Violations.Where(v => issue != null || known.Covers(v))) Console.WriteLine($"  （分かっている）[{v.Rule}] {v.GameTime} {v.Train} {v.Text}");
+            foreach (var v in r.Violations.Where(v => issue != null || known.Covers(v) || Expected(v)))
+                Console.WriteLine($"  （{(Expected(v) && issue == null && !known.Covers(v) ? "場面の見込みどおり" : "分かっている")}）[{v.Rule}] {v.GameTime} {v.Train} {v.Text}");
+            foreach (var c in r.Counts) Console.WriteLine($"  （数）{c}");
             if (issue != null)
                 Console.WriteLine(r.Violations.Count > 0 ? $"  ※ 既知の不具合の場面です: {issue}"
                     : "  ※ 既知の不具合の場面ですが、今回は決まりを破りませんでした。直ったなら、Scenarios.cs のこの場面の KnownIssue を外してください");
@@ -153,7 +157,7 @@ public sealed record Options(List<string>? Slices, int Minutes, double Speed, in
 /// <summary>破った決まり1件。</summary>
 public sealed record Violation(string Rule, string GameTime, string Train, string Text);
 
-public sealed record RunResult(Scenario Scenario, int TrainsSeen, List<Violation> Violations, string? Error);
+public sealed record RunResult(Scenario Scenario, int TrainsSeen, List<Violation> Violations, string? Error, List<string> Counts);
 
 /// <summary>1つの場面を走らせる（サーバー1つ）。</summary>
 public sealed class Run(Scenario scenario, Options opt, string serverDir, string outDir, int port)
@@ -199,7 +203,8 @@ public sealed class Run(Scenario scenario, Options opt, string serverDir, string
             var realSeconds = scenario.Minutes * 60 / opt.Speed;
             var started = Stopwatch.StartNew();
             var injected = !opt.SelfTest;
-            await using var driver = new Driver(_http, url, text => { lock (ops) ops.Add(text); }, DoubleTrackStations(work), rules.NoteOperation);
+            await using var driver = new Driver(_http, url, text => { lock (ops) ops.Add(text); }, DoubleTrackStations(work), rules.NoteOperation,
+                kind => ReadLogs(work, kind));
             var steps = new Queue<Step>(scenario.Steps.OrderBy(x => x.At));
             while (started.Elapsed.TotalSeconds < realSeconds)
             {
@@ -248,6 +253,8 @@ public sealed class Run(Scenario scenario, Options opt, string serverDir, string
         string log;
         lock (_serverLog) log = _serverLog.ToString();
         rules.CheckServerLog(log);
+        // 進路の記録・出来事の記録のファイル（「司令員不在」の手当て・ダイヤどおりの場面で順を外した数）
+        rules.CheckRecords(ReadLogs(work, "routes"), ReadLogs(work, "incidents"), plain: scenario.Steps.Count == 0 && !opt.SelfTest);
         rules.ExcuseUnstuck();
 
         // 記録を残す（破った決まりがあったときに、あとから調べられるように）
@@ -256,7 +263,8 @@ public sealed class Run(Scenario scenario, Options opt, string serverDir, string
         Directory.CreateDirectory(keep);
         File.WriteAllText(Path.Combine(keep, "server.log"), log);
         File.WriteAllLines(Path.Combine(keep, "violations.txt"), rules.Violations.Select(v => $"[{v.Rule}] {v.GameTime} {v.Train} {v.Text}")
-            .Concat(rules.Excused.Select(v => $"（破りにしない: 司令員不在で詰まりをほどいた）[{v.Rule}] {v.GameTime} {v.Train} {v.Text}")));
+            .Concat(rules.Excused.Select(v => $"（破りにしない: 司令員不在で詰まりをほどいた）[{v.Rule}] {v.GameTime} {v.Train} {v.Text}"))
+            .Concat(rules.Counts.Select(c => $"（数）{c}")));
         File.WriteAllLines(Path.Combine(keep, "operations.txt"), ops); // 入れた操作（どの列車に何をしたか）
         var logs = Path.Combine(work, "logs");
         if (Directory.Exists(logs))
@@ -266,7 +274,26 @@ public sealed class Run(Scenario scenario, Options opt, string serverDir, string
         Console.WriteLine($"  {slice} から {scenario.Minutes}分 {scenario.Name} … 終わり（列車 {rules.TrainsSeen}本・破った決まり {rules.Violations.Count}件）");
         foreach (var o in ops) Console.WriteLine($"      {o}");
         foreach (var v in rules.Excused) Console.WriteLine($"      （破りにしない: 司令員不在で詰まりをほどいた）[{v.Rule}] {v.GameTime} {v.Train} {v.Text}");
-        return new RunResult(scenario, rules.TrainsSeen, rules.Violations, error);
+        return new RunResult(scenario, rules.TrainsSeen, rules.Violations, error, rules.Counts);
+    }
+
+    /// <summary>サーバーの記録のファイル（logs/種類-yyyyMMdd.log。routes＝進路の記録、incidents＝出来事の記録）を、日付の順につないで読む。サーバーが書いている途中でも読む。</summary>
+    private static string ReadLogs(string work, string kind)
+    {
+        var dir = Path.Combine(work, "logs");
+        if (!Directory.Exists(dir)) return "";
+        var sb = new StringBuilder();
+        foreach (var f in Directory.GetFiles(dir, $"{kind}-*.log").Order(StringComparer.Ordinal))
+        {
+            try
+            {
+                using var stream = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(stream, Encoding.UTF8);
+                sb.Append(reader.ReadToEnd());
+            }
+            catch (IOException) { /* 読めないファイルは飛ばす */ }
+        }
+        return sb.ToString();
     }
 
     /// <summary>試験そのものの確かめ用: 走っている列車を1本、2つ先の駅で抑止する（外さない）。入れられたら true。</summary>

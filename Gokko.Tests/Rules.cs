@@ -395,24 +395,33 @@ public sealed class Rules
 
     /// <summary>
     /// 決まり「退勤のあと」の例外: 退勤したら残った指示はそのまま残すが、詰まり（互いに待つ形）を司令員不在の自動でほどくのは破りにしない
-    /// （ユーザーが決めた。2026-11-30）。ほどいたときは、サーバーの記録に「司令員不在」と、列番・駅（接続なら組）が出る
-    /// （番線の指示の取り消し: RouteEngine.UndoStuckTrackChange、接続を切る: RouteEngine.Connections、順序・走行順の直し・詰まりの番線の選び直し: RouteEngine.Jams）。
-    /// 出来事の記録はサーバーのメモリにしかないので、見張っている間に <see cref="ObserveEvents"/> で集めておく。
+    /// （ユーザーが決めた。2026-11-30）。ほどいたときは、出来事の記録に「自動（手当ての名前）: 何をしたか（司令員不在。訳）」の形で、
+    /// 列番・駅（接続なら組）が出る（手当てはみな RouteEngine.ResolveJams から。名前は InstructionSource・RouteEngine.JamRules）:
+    /// ・詰まりの番線の取消（UndoStuckTrackChange）・詰まりの番線の選び直し（RechooseForJam）: 「番線変更: 列番 駅 …」
+    /// ・詰まりの接続の切り（RouteEngine.Connections。詰まりの形のほか、相手の遅れ見込みが待つ上限（10分）を超えて切ったものも同じ文）:
+    ///   「接続: 駅 待つ列車 の 受ける列車 待ちを自動で切りました」
+    /// ・手動進路の取消（RouteEngine.ManualHold。互いに待つ形のほか、後ろの列車が30秒待ち続けて外したものも同じ文）: 「抑止: 列番 駅 の…抑止（手動進路の取消で入れたもの）を自動で外しました」
+    /// ・詰まりの順序の直し（FixJammedOrder。両方の列車が入った手の並びを、どの駅・どの区間でも全部そろえ、並びごとに1行）:
+    ///   「列番 を 駅名 で 列番 より先にしました（司令員不在。駅名 上りの出発順序。…）」／「…（司令員不在。駅名〜駅名の走行順。…）」
+    /// 出来事の記録の画面の分（新しい100件）は、見張っている間に <see cref="ObserveEvents"/> で集め、ファイルの分は走り終えてから <see cref="CheckRecords"/> で足す。
     /// </summary>
     public void ExcuseUnstuck()
     {
         var lines = _absentNotes;
+        var orderFixes = lines.Where(l => l.Contains("詰まりの順序の直し）: ", StringComparison.Ordinal)).ToList();
         foreach (var v in Violations.Where(v => v.Rule == AfterLeaveRule).ToList())
         {
             var label = Regex.Match(v.Text, "^接続（(.+?)）").Groups[1].Value;
             var station = Regex.Match(v.Text, "^(.+?)の(番線|抑止が外れました)").Groups[1].Value; // 抑止: 手動進路の取消の抑止を外した（RouteEngine.ManualHold）
-            // 詰まりの順序の直し（RouteEngine.FixJammedOrder）: 記録は「自動（詰まりの順序の直し）: 列番 を 駅名 で 列番 より先にしました（司令員不在。…）」
-            var fixedAt = lines.Select(l => Regex.Match(l, @"詰まりの順序の直し）: \S+ を (\S+) で ")).Where(m => m.Success).Select(m => m.Groups[1].Value).ToList();
-            var orderAt = Regex.Match(v.Text, "^(.+?) (上り|下り)の出発順序が").Groups[1].Value;
+            var fixedAt = orderFixes.Select(l => Regex.Match(l, @"詰まりの順序の直し）: \S+ を (\S+) で ")).Where(m => m.Success).Select(m => m.Groups[1].Value).ToList();
+            var order = Regex.Match(v.Text, "^(.+?) (上り|下り)の出発順序が");
+            var (orderAt, orderDir) = (order.Groups[1].Value, order.Groups[2].Value);
             var sectionName = Regex.Match(v.Text, "^(.+?)の走行順が").Groups[1].Value;
+            // 区間の名前は、画面（駅の並び）と記録（駅IDの順）で両端の順が逆のことがあるので、両方の順で探す
+            var sectionNames = sectionName.Split('〜') is [var sa, var sb] ? new[] { $"{sa}〜{sb}", $"{sb}〜{sa}" } : new[] { sectionName };
             var hit = label.Length > 0 ? lines.Any(l => l.Contains(label.Replace(" 待ち", ""))) // 記録は「駅 待つ列車 の 受ける列車 待ちを自動で切りました」
-                : orderAt.Length > 0 ? fixedAt.Contains(orderAt)
-                : sectionName.Length > 0 ? fixedAt.Any(sectionName.Contains)
+                : orderAt.Length > 0 ? orderFixes.Any(l => l.Contains($"{orderAt} {orderDir}の出発順序")) || fixedAt.Contains(orderAt)
+                : sectionName.Length > 0 ? orderFixes.Any(l => sectionNames.Any(n => l.Contains($"{n}の走行順"))) || fixedAt.Any(sectionName.Contains)
                 : station.Length > 0 && lines.Any(l => l.Contains(v.Train) && l.Contains(station));
             if (!hit) continue;
             Violations.Remove(v);
@@ -423,19 +432,36 @@ public sealed class Rules
     /// <summary>走り終えたあとの確かめ（今は、途中で見たものだけで決める）。</summary>
     public void Finish() { }
 
-    /// <summary>決まり「エラー」: サーバーの記録に、エラー・例外が出ていない。</summary>
+    /// <summary>
+    /// 数えて結果に出すだけのもの（破りにしない）。決まり「遅れで消した」「ダイヤどおりで順を外した」の数と中身。
+    /// 結果（標準出力と violations.txt）に「（数）」として出す。
+    /// </summary>
+    public List<string> Counts { get; } = new();
+
+    /// <summary>
+    /// 決まり「エラー」: サーバーの記録に、エラー・例外が出ていない。
+    /// 決まり「遅れで消した」（数えるだけ）・「詰まりで消した」（破り）も、サーバーの記録の警告から見る。
+    /// </summary>
     public void CheckServerLog(string log)
     {
         var lines = log.Split('\n');
+        var late = new List<string>();
         for (var i = 0; i < lines.Length; i++)
         {
-            // 決まり「詰まりで消した」: 司令員不在で、詰まって10分動かない自動運転列車を消した（AiTrains.RemoveIfStuck）。
-            // 待ちの輪のほどき（RouteEngine.Jams）でもほどけなかった形なので、消して先へ進んでも破りにする（消すと「詰まり」の決まりに出なくなるため）
-            if (lines[i].Contains("詰まりで自動運転列車を消しました"))
+            // 遅れた自動運転列車を消した（AiTrains.RemoveIfLate。司令員不在で、ダイヤからの遅れが10分を超えた）。警告の本文は
+            // 「遅れた自動運転列車を消しました: にぎやかし: 列番 は n分遅れたので消しました（司令員不在。…。消したときの状態: 「状態」）」
+            if (lines[i].Contains("遅れた自動運転列車を消しました"))
             {
-                var stuck = lines[i].Trim();
-                var train = Regex.Match(stuck, @"にぎやかし: (\S+) は").Groups[1].Value;
-                Report("詰まりで消した", train.Length > 0 ? train : "-", stuck.Length > 200 ? stuck[..200] : stuck, once: stuck);
+                var removed = lines[i].Trim();
+                var train = Regex.Match(removed, @"にぎやかし: (\S+) は").Groups[1].Value;
+                var minutes = Regex.Match(removed, @" は (\d+)分遅れたので").Groups[1].Value;
+                var status = Regex.Match(removed, @"消したときの状態: 「(.*)」）\s*$").Groups[1].Value;
+                // 決まり「遅れで消した」: 遅れて消すのは決まりどおりの動きなので、数えて結果に出すだけ（司令員不在の場面で、消した本数がふだんより増えていないかの目安）
+                late.Add($"{(train.Length > 0 ? train : "-")}（{minutes}分遅れ・{(status.Length > 0 ? status : "状態不明")}）");
+                // 決まり「詰まりで消した」: 消したときに、進路待ち・信号の手前で止まっていた（止まったまま遅れて消えた＝詰まりのほどきでもほどけなかった形）。
+                // 消すと決まり「詰まり」に出なくなるので、消して先へ進んでも破りにする
+                if (Regex.IsMatch(status, "進路待ち|の手前で停止"))
+                    Report("詰まりで消した", train.Length > 0 ? train : "-", removed.Length > 200 ? removed[..200] : removed, once: removed);
                 continue;
             }
             // 運転整理の案の計算の失敗は、警告（warn）で出す（AutoDispatchService）
@@ -443,6 +469,52 @@ public sealed class Rules
             var text = (i + 1 < lines.Length ? lines[i + 1] : lines[i]).Trim();
             Report("エラー", "-", text.Length > 200 ? text[..200] : text, once: text);
         }
+        if (late.Count > 0) Counts.Add($"遅れで消した {late.Count}本: {string.Join("、", late)}");
+    }
+
+    /// <summary>
+    /// 走り終えたあと、サーバーの記録のファイル（進路の記録 logs/routes-*.log・出来事の記録 logs/incidents-*.log）を読む。
+    /// ・出来事の記録の「司令員不在」の行を集める（<see cref="ExcuseUnstuck"/> が使う。画面の記録は新しい100件しか読めないので、ファイルからも）
+    /// ・plain（何も操作しないダイヤどおりの場面）なら、決まり「ダイヤどおりで順を外した」を数える
+    /// </summary>
+    public void CheckRecords(string routeLog, string incidentLog, bool plain)
+    {
+        foreach (var (_, body) in RecordLines(incidentLog))
+            if (body.Contains("司令員不在")) _absentNotes.Add(body);
+        if (!plain) return;
+
+        // 決まり「ダイヤどおりで順を外した」（数えるだけ。今は破りにしない）: 何も操作しないのに、サーバーが
+        // ・詰まりの手当てを効かせた（RouteEngine.ResolveJams の記録「自動（手当ての名前）: 何をしたか（司令員不在。訳）」。
+        //   待ちの外しは進路の記録、指示を変えるもの（順序の直し・番線・接続の切り・抑止の外し）は出来事の記録に出る）
+        // ・ダイヤで先の列車より先に出発させた（RouteEngine.NoteDepartAhead の進路の記録「順序の確認: 列番 駅（ダイヤ …）を、ダイヤで先の …より先に出発（自動）。…」）
+        // ダイヤどおりなら詰まらないはず（ユーザーの考え）を確かめるための数。0 でなければ、どの列車・どの手当てかを並べる
+        var fixes = new List<string>();
+        var ahead = new List<string>();
+        foreach (var (time, body) in RecordLines(routeLog).Concat(RecordLines(incidentLog)))
+        {
+            if (Regex.Match(body, @"^自動（([^）]+)）: (.+)$") is { Success: true } m)
+                fixes.Add($"{time} {m.Groups[1].Value}: {Cut(m.Groups[2].Value)}");
+            else if (body.StartsWith("順序の確認: ", StringComparison.Ordinal) && body.Contains("より先に出発（自動）"))
+                ahead.Add($"{time} {Cut(body["順序の確認: ".Length..])}");
+        }
+        Counts.Add($"ダイヤどおりで順を外した: 詰まりの手当て {fixes.Count}回・順序の確認（自動） {ahead.Count}回");
+        foreach (var f in fixes.Take(30)) Counts.Add($"  手当て {f}");
+        if (fixes.Count > 30) Counts.Add($"  （手当て ほかに {fixes.Count - 30}件）");
+        foreach (var a in ahead.Take(30)) Counts.Add($"  順序の確認 {a}");
+        if (ahead.Count > 30) Counts.Add($"  （順序の確認 ほかに {ahead.Count - 30}件）");
+
+        static string Cut(string s) => s.Length > 180 ? s[..180] + "…" : s;
+    }
+
+    /// <summary>
+    /// 記録のファイルの行を（ロープレ時刻, 本文）にする。
+    /// 進路の記録は「実際の日付 実際の時刻 ロープレ時刻 本文」、出来事の記録は「実際の日付 実際の時刻 [ロープレ時刻] 本文」。
+    /// </summary>
+    private static IEnumerable<(string Time, string Body)> RecordLines(string text)
+    {
+        foreach (var raw in text.Split('\n'))
+            if (Regex.Match(raw.TrimEnd('\r'), @"^\S+ \S+ \[?([0-9:]+|--:--:--)\]? (.*)$") is { Success: true } m)
+                yield return (m.Groups[1].Value, m.Groups[2].Value);
     }
 
     private void Report(string rule, string train, string text, string? once = null)
