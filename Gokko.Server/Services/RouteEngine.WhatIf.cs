@@ -102,9 +102,13 @@ public sealed partial class RouteEngine
             if (EffectiveOrder(sid, r.Dir) is { } order && order.Contains(r.Train))
                 foreach (var name in order.TakeWhile(t => t != r.Train))
                     if (RunByTrain(name) is { } p && p.Dir == r.Dir && (_central.Hold(name, sid) & HoldKind.Depart) == 0 && !SameTrackBehind(r, st, p)
-                        && !(IsAheadOf(r, p) && !MayOvertake(p, r, st))
+                        && p.Stations.FirstOrDefault(s => s.St.Id == sid && !s.Done) is { } pst && !IsCutOff(p, pst)
+                        // 運転の OrderHold と同じ例外: 始発の列車は、前を走っていなくてもダイヤで先の列車を待つ。場内抑止で来られない列車・進路が競合しない列車は待たない
+                        && !(IsAheadOf(r, p) && !MayOvertake(p, r, st) && !(st.IsStart && r.Dia != null && p.Dia != null))
+                        && !HeldBeforeArrival(p, pst)
+                        && (st.DepartPath.Count == 0 || Circuits(PendingPaths(p, pst)).Any(Circuits(st.DepartPath).ToHashSet().Contains))
                         // 自動の順では、まだ確定していない遠い列車は待たない（運転の OrderHold と同じ）
-                        && !(CentralOrder(sid, r.Dir) == null && p.Stations.FirstOrDefault(s => s.St.Id == sid && !s.Done) is { } pst && !OrderLocked(p, pst))
+                        && !(CentralOrder(sid, r.Dir) == null && !OrderLocked(p, pst))
                         && basePlans.TryGetValue(p, out var pp) && pp.DepAt.TryGetValue(z, out var d2))
                         Max(d2, $"出発順序（{name} が先）");
             return m;

@@ -41,6 +41,17 @@ public sealed partial class RouteEngine
                 }
                 return $"接続待ち（{feeder.Train} の{c.StationName}着を待つ。{blocker.Train} が番線に入れないため着けません。接続を切ってください）";
             }
+            // ほかの詰まり（接続を受ける列車が、まわりまわってこの列車を待っている輪。出発順序・走行順と組んだ形など）も同じ扱い
+            if (InJam(run, feeder))
+            {
+                if (AutoInstructionRule.MayOverridePerson(_crew))
+                {
+                    _connections.SetCut(c.Key, true, InstructionSource.StuckConnectionCut);
+                    _log.Note($"{InstructionSource.StuckConnectionCut.Label}: 接続: {c.StationName} {c.Waiter} の {c.Feeder} 待ちを自動で切りました（司令員不在。{c.Feeder} もまわりまわってこの列車を待っていて、どちらも動けないため: {JamText(_jamGroup[run.Train])}）");
+                    continue;
+                }
+                return $"接続待ち（{feeder.Train} の{c.StationName}着を待つ。{feeder.Train} もこの列車を待っていて、互いに動けません。接続を切ってください）";
+            }
             return $"接続待ち（{feeder.Train} の{c.StationName}着を待つ）";
         }
         return null;
@@ -117,7 +128,9 @@ public sealed partial class RouteEngine
                 var waiting = ws != null && ws.DepartWait.StartsWith("接続待ち", StringComparison.Ordinal) && ws.Depart != GroupState.Requested;
                 // 詰まり: 接続を受ける列車の前の列車が、待つ列車の番線に入れず、接続を受ける列車が着けない（切らないとお互いに動けない）
                 var blocked = waiter != null && ws != null && feeder != null && !cut && arrived == false ? FeederBlockedBy(waiter, ws, feeder)?.Train : null;
-                var alert = waiter != null && !cut && arrived == false && (delay > 0 || waiting && now > c.WaiterDep) || blocked != null;
+                // ほかの詰まり（接続を受ける列車も、まわりまわってこの列車を待っている輪）
+                var jam = blocked == null && waiter != null && feeder != null && !cut && arrived == false && InJam(waiter, feeder);
+                var alert = waiter != null && !cut && arrived == false && (delay > 0 || waiting && now > c.WaiterDep) || blocked != null || jam;
                 if (alert && _connectionNoted.Add(c.Key))
                     _log.Note($"接続の遅れ見込み: {c.StationName} {c.Waiter}（{FormatDiaTime(c.WaiterDep)}発）が {c.Feeder} を待って"
                               + (delay is { } dl && dl > 0 ? $"約{Math.Ceiling(dl / 60)}分遅れる見込み" : "遅れています"));
@@ -139,6 +152,7 @@ public sealed partial class RouteEngine
                     delaySeconds = delay is { } d2 ? (int)Math.Round(Math.Max(0, d2)) : (int?)null,
                     waiting,
                     blocked,
+                    jam,
                     cut,
                     cutBy = _connections.CutMark(c)?.View(), // 切った出所（司令員・自動）
                     alert

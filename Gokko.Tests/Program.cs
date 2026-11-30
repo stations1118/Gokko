@@ -225,6 +225,7 @@ public sealed class Run(Scenario scenario, Options opt, string serverDir, string
                 rules.Observe(tid, ai, dia);
                 // 司令員が出勤している（していた）場面だけ、列車別設定も読んで、司令員が入れていない指示の変化を見る
                 var onDuty = Rules.DispatcherCount(await _http.GetFromJsonAsync<JsonElement>($"{url}/api/tid/crew/role-attendance")) > 0;
+                rules.ObserveJams(dia, onDuty);
                 if (onDuty || rules.WatchesDispatch)
                 {
                     rules.ObserveDispatch(onDuty, await _http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/routes"), dia);

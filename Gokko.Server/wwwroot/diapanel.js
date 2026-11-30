@@ -1507,7 +1507,8 @@
             ${help ? `<span class="muted">（取れずに待っているもの。上から順に取ります）</span>` : ""}
             <button data-log="1" style="margin-left:auto">${showLog ? "記録を閉じる" : "進路の記録を見る"}</button></div>
           ${q.length === 0 ? `<div class="muted">待っている進路はありません</div>` : `<table>${q.map((x, i) =>
-            `<tr><td class="muted">${i + 1}</td><td><b>${esc(x.train)}</b></td><td>${esc(x.station)}</td><td>${esc(x.kind)}</td><td class="muted">${esc(x.wait)}</td></tr>`).join("")}</table>`}
+            `<tr><td class="muted">${i + 1}</td><td><b>${esc(x.train)}</b></td><td>${esc(x.station)}</td><td>${esc(x.kind)}</td><td class="muted">${esc(x.wait)}${x.jam
+              ? `<br><b class="ng" title="互いに待って動けない列車の輪。司令員がいなければ、サーバーが手で決めた順序・走行順・接続を直してほどきます">詰まり: ${esc(x.jam)}</b>` : ""}</td></tr>`).join("")}</table>`}
           ${showLog ? `<div style="margin-top:8px"><b>進路の記録</b> ${help ? `<span class="muted">（新しい順。サーバーの logs フォルダにも日ごとに残ります）</span>` : ""}
             <pre style="max-height:240px;overflow:auto;font-size:12px;margin:4px 0 0">${esc(logLines.join("\n"))}</pre></div>` : ""}`;
         if (el.dataset.key === html) return;

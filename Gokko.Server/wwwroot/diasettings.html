@@ -285,13 +285,14 @@
     const alerts = rows.filter((r) => r.alert);
     const head = $("connAlert");
     head.style.display = alerts.length ? "inline-block" : "none";
-    const blocked = rows.filter((r) => r.blocked && !r.cut).length;
+    const blocked = rows.filter((r) => (r.blocked || r.jam) && !r.cut).length;
     head.textContent = blocked ? `⚠ 接続の詰まり ${blocked}件` : alerts.length ? `⚠ 接続の遅れ見込み ${alerts.length}件` : "";
     $("connSection").classList.toggle("conn-alert", alerts.length > 0);
     const tr = (n) => n == null ? "" : `${n}番線`;
     const state = (r) => {
       if (r.cut) return `<span class="muted">接続を切った（待たない）</span>`;
       if (r.blocked) return `<b class="ng">詰まり: ${esc(r.blocked)} が ${esc(r.waiter)} の番線に入れず、${esc(r.feeder)} が着けません。接続を切ってください</b>`;
+      if (r.jam) return `<b class="ng">詰まり: ${esc(r.feeder)} もまわりまわって ${esc(r.waiter)} を待っていて、互いに動けません。接続を切ってください</b>`;
       if (r.feederState === "接近中") {
         const eta = r.feederEta ? `${esc(r.feederEta)} 着見込み` : "着く見込み不明";
         const late = r.delaySeconds > 0 ? `・<b class="ng">${esc(r.waiter)} が約${Math.ceil(r.delaySeconds / 60)}分遅れる見込み</b>` : "";
@@ -309,7 +310,7 @@
             <td><b>${esc(r.feeder)}</b> ${tr(r.feederTrack)} ${esc(r.feederArr)}着</td>
             <td>${state(r)}</td>
             <td>${r.cut ? `<button data-conn="${esc(r.key)}" data-cut="0">接続を戻す</button>`
-                        : `<button data-conn="${esc(r.key)}" data-cut="1" class="danger">接続を切る</button>`}${r.blocked && !r.cut
+                        : `<button data-conn="${esc(r.key)}" data-cut="1" class="danger">接続を切る</button>`}${(r.blocked || r.jam) && !r.cut
               ? ` <button data-rinji-pick="${esc(r.waiter)}" title="${esc(r.waiter)} から特発臨を立てる欄を開く（折り返して詰まりをほどく）">特発臨…</button>` : ""}</td></tr>`).join("")}</table>`;
     setHtml($("connections"), html);
   }

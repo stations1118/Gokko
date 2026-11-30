@@ -495,9 +495,60 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             new(3.6, "大道寺〜藤江の走行順で、1206A を 1250 より先にする", SwapDaidojiAsync),
             new(4.2, "司令員が退勤する（走行順は入れたまま）", async d => { await d.DispatcherOffAsync(); d.Log("司令員が退勤した"); await LogDaidojiAsync(d); }),
             new(7, "1250・1206A の大道寺の番線", LogDaidojiAsync)
-        ])
+        ]),
 
+        // 詰まり（互いに待つ輪）: 手で決めた出発順序で、入換で入る前の始発列車を、その入換先の番線にいる列車より先にする。
+        // 大道寺4番線: 1103A（12:36:40 着・12:37:40 発）が出てから、Y線の 1299C（12:43 発）が入換で4番線へ入る。
+        // 出発順序を 1299C → 1103A にすると、1103A は出発順序で 1299C を、1299C は4番線を先に使う 1103A を待つ。
+        // 司令員がいなければ、サーバーが順序の 1103A を 1299C の前へ直して出す（自動（詰まりの順序の直し）。決まり「詰まりの輪」「詰まり」で見る）
+        new("手で決めた順序の輪を不在でほどく", "12:15", 35, "大道寺の出発順序を、入換前の 1299C → 4番線の 1103A にする。司令員がいないので、サーバーが順序を直し、1103A・1299C とも出る",
+        [
+            new(18, "大道寺の出発順序を 1299C → 1103A にする", JamDaidojiOrderAsync),
+            // 輪が30秒（実時間。8倍速ではロープレ時刻の4分）続いてから直す。1299C の入換待ちは 12:39:30 ごろから
+            new(31, "1103A が大道寺を出た", async d => await PassedAsync(d, "1103A", "TH65")),
+            new(34, "1299C が大道寺を出た", async d => await PassedAsync(d, "1299C", "TH65"))
+        ]),
+
+        // 同じ輪を、司令員の出勤中に作る。サーバーは順序を直さず（決まり「司令員の出勤中」）、進路を取る順番の表に「詰まり」と出す。
+        // 司令員が順序を自動に戻すと、1103A・1299C とも出る
+        new("手で決めた順序の輪を司令員に知らせる", "12:15", 35, "司令員の出勤中に、大道寺の出発順序を 1299C → 1103A にする。順序は直さず「詰まり」と出し、司令員が自動に戻すと出る",
+        [
+            new(0.3, "司令員が出勤する", async d => { await d.DispatcherOnAsync(); d.Log("司令員（試験の中で作った人）が出勤した"); }),
+            new(18, "大道寺の出発順序を 1299C → 1103A にする", JamDaidojiOrderAsync),
+            new(29, "1103A に「詰まり」が出ている（輪になっていれば）", async d =>
+            {
+                var jams = await d.QueueJamsAsync();
+                var mine = jams.Where(j => j.Train is "1103A" or "1299C").ToList();
+                d.Log(mine.Count > 0 ? $"詰まり: {string.Join("、", mine.Select(j => $"{j.Train}（{j.Jam}）"))}"
+                    : $"1103A・1299C に詰まりは出ていない（輪にならなかった。表の詰まり: {string.Join("、", jams.Select(j => j.Train))}）");
+                if (await d.FixedOrderAsync("TH65") is { } o && o.Contains("1103A 1299C"))
+                    throw new InvalidOperationException($"司令員の出勤中に、大道寺の出発順序が直されました: {o}");
+            }),
+            new(30, "司令員が大道寺の出発順序を自動に戻す", async d =>
+            {
+                await d.PostAsync("route/order", new { station = "TH65", trains = (string[]?)null });
+                d.Log("大道寺の出発順序を自動に戻した");
+            }),
+            new(34, "1103A が大道寺を出た", async d => await PassedAsync(d, "1103A", "TH65"))
+        ])
     ];
+
+    /// <summary>大道寺の出発順序を 1299C → 1103A にする（入換前の 1299C を、4番線の 1103A より先に）。</summary>
+    private static async Task JamDaidojiOrderAsync(Driver d)
+    {
+        d.Log($"大道寺: 1103A {await TrackAtAsync(d, "1103A", "TH65")}・1299C {await TrackAtAsync(d, "1299C", "TH65")}");
+        await d.PostAsync("route/order", new { station = "TH65", trains = new[] { "1299C", "1103A" } });
+        d.Log($"大道寺の出発順序: {await d.FixedOrderAsync("TH65") ?? "（なし）"}");
+    }
+
+    /// <summary>列車がその駅をもう通った（列車別設定にその駅がない・列車がもういない）。まだならエラー。</summary>
+    private static async Task PassedAsync(Driver d, string train, string station)
+    {
+        var where = await TrackAtAsync(d, train, station);
+        if (where.EndsWith("番線") || where == "（番線なし）")
+            throw new InvalidOperationException($"{train} がまだ {station} を出ていません（{where}・{await d.StatusAtAsync(train, station)}）");
+        d.Log($"{train}: {station} {where}");
+    }
 
     /// <summary>大道寺〜藤江の走行順を、今の並び（自動の順）から 1250 と 1206A を入れ替えたものにする（司令用管理画面で並べ替えて送るのと同じ）。</summary>
     private static async Task SwapDaidojiAsync(Driver d)
@@ -690,6 +741,15 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
         return string.Join("、", st.GetProperty("trains").EnumerateArray().Where(t => t.GetProperty("index").GetInt32() >= 0)
             .GroupBy(t => t.GetProperty("direction").GetString())
             .Select(g => $"{g.Key}: {string.Join(" ", g.OrderBy(t => t.GetProperty("index").GetInt32()).Select(t => t.GetProperty("train").GetString()))}"));
+    }
+
+    /// <summary>進路を取る順番の表で「詰まり」（互いに待つ輪）が出ている列車と、その輪。</summary>
+    public async Task<List<(string Train, string Jam)>> QueueJamsAsync()
+    {
+        var dia = await http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/diagram");
+        return dia.GetProperty("queue").EnumerateArray()
+            .Where(x => x.TryGetProperty("jam", out var j) && j.ValueKind == JsonValueKind.String)
+            .Select(x => (x.GetProperty("train").GetString() ?? "", x.GetProperty("jam").GetString() ?? "")).Distinct().ToList();
     }
 
     /// <summary>走っている自動運転の列車の列番。</summary>
