@@ -279,6 +279,35 @@ public sealed class Rules
     private readonly Dictionary<string, List<string>> _opOrders = new();                      // 駅 → 試験が入れた出発順序
     private readonly Dictionary<(string A, string B), List<string>> _opSections = new();      // 区間 → 試験が入れた走行順
     private readonly HashSet<string> _opCuts = new();                                         // 試験が切った・戻した接続の組
+    private readonly HashSet<(string Train, string Station)> _opStops = new();                // 試験が停車・通過・打ち切りを入れた
+
+    /// <summary>待避線（RouteRules.json の passingStations）。駅 → 下り・上りの待避線の番線。呼ぶ側が入れる。</summary>
+    public Dictionary<string, (int Down, int Up)> LoopTracks { get; set; } = new();
+
+    private const string PassLoopRule = "通過列車を待避線へ";
+
+    /// <summary>
+    /// 決まり「通過列車を待避線へ」: その駅を通過する列車の番線が、司令員の指示なしに待避線にならない
+    /// （サーバーの判断・運転整理の案では、通過列車を待避線に入れない。入れるのは司令員が意図して入れるときだけ）。
+    /// routes は列車別設定（/api/admin/routes）。試験が入れた番線・停車の変更（route/track・route/stop）は数えない。
+    /// </summary>
+    public void ObservePassLoop(JsonElement routes)
+    {
+        static string S(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+        foreach (var t in routes.GetProperty("trains").EnumerateArray())
+        {
+            var train = S(t, "train");
+            var down = S(t, "direction") == "下り";
+            foreach (var s in t.GetProperty("stations").EnumerateArray())
+            {
+                var station = S(s, "stationId");
+                if (S(s, "stopType") != "通過" || !LoopTracks.TryGetValue(station, out var loop)) continue;
+                if (!s.TryGetProperty("track", out var tr) || tr.ValueKind != JsonValueKind.Number || tr.GetInt32() != (down ? loop.Down : loop.Up)) continue;
+                if (_opTracks.ContainsKey((train, station)) || _opStops.Contains((train, station))) continue;
+                Report(PassLoopRule, train, $"{S(s, "name")} を通過する {train} の番線が、司令員の指示なしに待避線（{tr.GetInt32()}番線）になった（番線の決め方: {S(s, "source")}）", once: $"{train}|{station}");
+            }
+        }
+    }
 
     /// <summary>司令員の出勤・退勤を見張るか（一度でも出勤したら、そのあとずっと）。見張る間だけ、呼ぶ側が列車別設定を読んで渡す。</summary>
     public bool WatchesDispatch => _dispatcherSeen;
@@ -301,6 +330,7 @@ public sealed class Rules
                 _opTracks[(S("train"), S("station"))] = body.TryGetProperty("track", out var t) && t.ValueKind == JsonValueKind.Number ? t.GetInt32() : null;
                 break;
             case "route/hold": _opHolds.Add((S("train"), S("station"))); break;
+            case "route/stop": _opStops.Add((S("train"), S("station"))); break;
             case "route/order": _opOrders[S("station")] = Trains(); break;
             case "route/section-order": _opSections[SectionKey(S("a"), S("b"))] = Trains(); break;
             case "route/connection": _opCuts.Add(S("key")); break;
