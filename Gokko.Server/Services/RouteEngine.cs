@@ -443,7 +443,11 @@ public sealed partial class RouteEngine
     {
         // 手で決めた順は、決めた列車どうしの前後だけに効かせる。並びに入っていない列車（あとから現れた列車など）は、自動の順の位置のまま
         // （08:44 に決めた水越〜高見沢の走行順に、まだ出ていない 942 だけが残り、09:41 に 942 が現れると、入っていない 914A が 942 のあとに回された。2026-11-30）
-        if (CentralOrder(stationId, dir) is { } manual) return DiaMode && AutoOrder(stationId, dir) is { } auto ? Reorder(auto.ToList(), manual.ToList()) : manual;
+        // 置き方は PlaceManual（手の並びのうち、もうこの駅を出た列車は数えない）
+        if (CentralOrder(stationId, dir) is { } manual)
+            return DiaMode && AutoOrder(stationId, dir) is { } auto
+                ? PlaceManual(auto, manual, t => RunByTrain(t) is { } r && r.Stations.Any(s => s.St.Id == stationId && !s.Done && !IsCutOff(r, s)))
+                : manual;
         return AutoOrder(stationId, dir);
     }
 
@@ -482,7 +486,11 @@ public sealed partial class RouteEngine
     private IReadOnlyList<string>? EffectiveSectionOrder(string a, string b)
     {
         // 手で決めた走行順も、決めた列車どうしの前後だけに効かせる（入っていない列車は自動の順の位置のまま。EffectiveOrder と同じ）
-        if (CentralSectionOrder(a, b) is { } manual) return DiaMode && AutoSectionOrder(a, b) is { } auto ? Reorder(auto.ToList(), manual.ToList()) : manual;
+        // 置き方は PlaceManual（手の並びのうち、もう区間を通り終えた列車は数えない）
+        if (CentralSectionOrder(a, b) is { } manual)
+            return DiaMode && AutoSectionOrder(a, b) is { } auto
+                ? PlaceManual(auto, manual, t => RunByTrain(t) is { } p && !SectionCleared(p, a, b))
+                : manual;
         return AutoSectionOrder(a, b);
     }
 
@@ -1625,6 +1633,34 @@ public sealed partial class RouteEngine
         foreach (var (x, other) in new[] { (a, b), (b, a) })
             foreach (var dir in new[] { Dir.Down, Dir.Up })
                 res = ApplyDepartureSources(res, StrongerThan(DepartureSources(x, other, dir, withAuto: false), DepartureSource.ManualSection));
+        return res;
+    }
+
+    /// <summary>
+    /// 自動の順 auto に、司令員の手の並び manual を効かせる（EffectiveOrder・EffectiveSectionOrder。入れる時の輪の確かめ OrderCheck も、この並びで見る）。
+    /// ・手の並びの列車のうち auto にいる列車は、auto の中でいる位置はそのままに、その位置の中だけを手の並びの順にする（Reorder）
+    /// ・auto にいない手の並びの列車（ダイヤのない列車など）は、まだその駅・区間を使う（stillUses）なら、手の並びの1つ前の列車のすぐあと
+    ///   （なければ1つあとの列車のすぐ前）に入れる。auto の中の位置は取らない（auto にいる手の並びの列車の位置をずらさない）
+    /// ・もう使わない列車（区間を通り終えた・駅を出た）は数えない
+    /// 前は manual をそのまま Reorder に渡していた。Reorder は list にない列車を末尾に足し、その位置も並べ直すので、区間を通り終えた列車が
+    /// 手の並びの頭に残っていると、その列車が自動の順の中の位置を取り、手の並びの最後の列車が末尾（出現前の列車よりも後ろ）へ回された
+    /// （試験: 水越〜高見沢を 1970 → 1873 → 1918A にすると、1873 が片づけられ、1970 が通り終えて高見沢にいる間、1918A が末尾に回り、ダイヤどおり 1918A が先の
+    /// 赤山町〜西赤山と前後が食い違って、1918A と 1797D が互いに待った。2026-12-01）
+    /// </summary>
+    private static IReadOnlyList<string> PlaceManual(IReadOnlyList<string> auto, IReadOnlyList<string> manual, Func<string, bool> stillUses)
+    {
+        var inAuto = manual.Where(auto.Contains).Distinct().ToList();
+        var res = inAuto.Count >= 2 ? Reorder(auto.ToList(), inAuto) : auto.ToList();
+        for (var k = 0; k < manual.Count; k++)
+        {
+            var t = manual[k];
+            if (res.Contains(t) || !stillUses(t)) continue;
+            var prev = manual.Take(k).LastOrDefault(res.Contains);
+            if (prev != null) { res.Insert(res.IndexOf(prev) + 1, t); continue; }
+            var next = manual.Skip(k + 1).FirstOrDefault(res.Contains);
+            if (next != null) res.Insert(res.IndexOf(next), t);
+            else res.Add(t);
+        }
         return res;
     }
 

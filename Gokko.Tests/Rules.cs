@@ -58,6 +58,68 @@ public sealed class Rules
         CheckLeftoverRoutes(tid, trains.Select(t => t.Train).ToHashSet());
         CheckStuck(ai);
         CheckAppear(dia);
+        CheckSectionCrossing(tid);
+    }
+
+    /// <summary>走行順の食い違いが、これだけ（ロープレ時刻の分）続いたら破ったことにする（計画を作り直す間の一瞬の食い違いは見ない）。</summary>
+    private const double CrossingMinutes = 2;
+    private readonly Dictionary<(string Up, string Down), double> _crossing = new(); // 食い違う上下の2本 → 始まった時刻
+
+    /// <summary>
+    /// 決まり「走行順の食い違い」: 上りの列車 U と下りの列車 D が2つの単線区間の走行順に入っていて、館浜から遠い区間では U が先、
+    /// 館浜に近い区間では D が先、の形が続かない。上りは館浜に近い区間から、下りは遠い区間から通るので、この形では、U は近い区間で D を、
+    /// D は遠い区間で U を待ち、互いに動けない（どこかの駅で行き違えば、近い区間では U が先・遠い区間では D が先になる）。
+    /// 見るのは走っている列車だけ（出現前の列車は除く）。どちらの区間でも2本とも司令員が手で並べていれば、司令員の並び（入れる時に輪を断る）なので数えない。
+    /// 2026-12-01: 区間を通り終えた列車が手の並びに残ると、並べ直しで手の並びの列車が末尾に回り、水越〜高見沢では 1797D が先、
+    /// 赤山町〜西赤山では 1918A が先になって互いに待った（場面「走行順を入れたあと、あとから出た列車に順を抜かれない」）
+    /// </summary>
+    private void CheckSectionCrossing(JsonElement tid)
+    {
+        var live = new HashSet<(string, string)>();
+        if (tid.TryGetProperty("sections", out var sections))
+        {
+            // 区間ごとの、走っている列車の並び（列番 → 何番目・向き・手で並べたか）。区間の位置は駅ID の番号（館浜に近いほど大きい）
+            var list = new List<(int Pos, string Name, Dictionary<string, (int I, bool Up, bool Manual)> Trains)>();
+            foreach (var s in sections.EnumerateArray())
+            {
+                var trains = new Dictionary<string, (int, bool, bool)>();
+                var i = 0;
+                foreach (var t in s.GetProperty("trains").EnumerateArray())
+                {
+                    var status = t.GetProperty("status").GetString() ?? "";
+                    var name = t.GetProperty("train").GetString() ?? "";
+                    // 運転の並び（autoIndex）に入っていない列車（ダイヤのない列車など。表では末尾に、見込みの順で出るだけ）も除く
+                    if (status.StartsWith("出現前", StringComparison.Ordinal) || t.GetProperty("autoIndex").GetInt32() < 0 || trains.ContainsKey(name)) { i++; continue; }
+                    trains[name] = (i++, t.GetProperty("direction").GetString() == "上り", t.GetProperty("index").GetInt32() >= 0);
+                }
+                list.Add((StationNumber(s.GetProperty("a").GetString()) + StationNumber(s.GetProperty("b").GetString()), s.GetProperty("name").GetString() ?? "", trains));
+            }
+            foreach (var near in list)
+            foreach (var far in list.Where(f => f.Pos < near.Pos))
+            foreach (var (u, ut) in far.Trains.Where(x => x.Value.Up))
+            {
+                if (!near.Trains.TryGetValue(u, out var un) || !un.Up) continue;
+                foreach (var (dn, dFar) in far.Trains.Where(x => !x.Value.Up && x.Value.I > ut.I))
+                {
+                    // 遠い区間では U が先（dFar.I > ut.I）。近い区間で D が先なら食い違い
+                    if (!near.Trains.TryGetValue(dn, out var dNear) || dNear.I > un.I) continue;
+                    if (ut.Manual && dFar.Manual || un.Manual && dNear.Manual) continue;
+                    live.Add((u, dn));
+                    if (!_crossing.TryGetValue((u, dn), out var since)) _crossing[(u, dn)] = _now;
+                    else if (_now - since >= CrossingMinutes * 60)
+                        Report("走行順の食い違い", u, $"{(int)((_now - since) / 60)}分、{far.Name}では {u} が {dn} より先、{near.Name}では {dn} が {u} より先の走行順のままです（互いに待つ）",
+                            once: $"食い違い|{u}|{dn}");
+                }
+            }
+        }
+        foreach (var k in _crossing.Keys.Where(k => !live.Contains(k)).ToList()) _crossing.Remove(k);
+    }
+
+    /// <summary>駅ID の番号（TH63 → 63、TH66S → 66）。館浜に近いほど大きい。読めなければ 0。</summary>
+    private static int StationNumber(string? id)
+    {
+        var m = Regex.Match(id ?? "", @"\d+");
+        return m.Success ? int.Parse(m.Value) : 0;
     }
 
     /// <summary>決まり「同じ列番」: 同じ列番が2本いない。サーバーが呼び分けのために X・Y・Z や #2 を付けた列車がいない。</summary>

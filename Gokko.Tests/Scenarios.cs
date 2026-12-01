@@ -606,7 +606,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 if (i < 0 || j < 0 || i > j) throw new InvalidOperationException($"藤江〜水越の走行順が、断られた並びになっています: {string.Join(" → ", order)}");
                 d.Log($"藤江〜水越の走行順: {string.Join(" → ", order)}");
             }),
-            // 入った ① は、行き違いを高見沢に移すので、あとから出る列車の並びとの兼ね合いで長く待つ列車が出る（場面「走行順を入れたあと、あとから出た列車に順を抜かれる」）。
+            // 入った ① をそのまま残したときの流れは、場面「走行順を入れたあと、あとから出た列車に順を抜かれない」で見る。
             // この場面は「断られた並びで詰まらない」を見るので、司令員が ① も自動に戻す
             new(11.3, "司令員が水越〜高見沢も自動に戻す", async d =>
             {
@@ -623,11 +623,13 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             })
         ]),
 
-        // 調べてほしい所（2026-11-30 の試験で見つけた）: 司令員の出勤中に、水越〜高見沢の走行順を 1970 → 1873 → 1918A にする（行き違いを水越から高見沢へ移す）。
-        // 手の並びに入るのは、そのとき走っている3本だけ（出現前の列車は入れない）。1918A が水越で 1873 を待って遅れると、あとから出た下りの列車
-        // （1797D、出現前の 1985C・1913A など）が自動の順の位置で 1918A の前に入り、1918A は水越で、まだ出ていない列車まで待ち続ける。
-        // 高見沢の 1970・日野森の 1987C も 1918A を待って、12分より長く止まる（輪ではないので「詰まり」の手当てもない）
-        new("走行順を入れたあと、あとから出た列車に順を抜かれる", "18:55", 40, "司令員の出勤中に、水越〜高見沢の走行順を 1970 → 1873 → 1918A にする。遅れた 1918A の前に、あとから出た列車が入り、1918A・1970・1987C が長く止まる",
+        // 2026-11-30 の試験で見つけた不具合（直した。RouteEngine.PlaceManual）: 司令員の出勤中に、水越〜高見沢の走行順を 1970 → 1873 → 1918A にする
+        // （行き違いを水越から高見沢へ移す。手の並びに入るのは、そのとき走っている3本だけ）。1873 が区間を出て並びから片づけられたあと、
+        // 入れ物は 1970 → 1918A。1970 は区間を通り終えて（高見沢にいて）自動の順にいないのに、並べ直しがその 1970 を末尾に足してその位置まで使ったので、
+        // 1918A が並びの末尾（出現前の列車よりも後ろ）に回り、水越でまだ出ていない列車まで待ち続けた。赤山町〜西赤山ではダイヤどおり 1918A が 1797D より先で、
+        // 区間ごとに前後が食い違って 1918A と 1797D が互いに待ち、高見沢の 1970・日野森の 1987C も 1918A を待って12分より長く止まった。
+        // 直したあと: 通り終えた列車は手の並びで数えず、1918A は自動の順（ダイヤの時刻）の位置のまま。1918A・1970・1987C は止まらずに流れる
+        new("走行順を入れたあと、あとから出た列車に順を抜かれない", "18:55", 40, "司令員の出勤中に、水越〜高見沢の走行順を 1970 → 1873 → 1918A にする。1970・1873 が通り終えても、1918A は出現前の列車の後ろに回らず、1918A・1970・1987C が止まらずに流れる",
         [
             new(0.3, "司令員が出勤する", async d => { await d.DispatcherOnAsync(); d.Log("司令員（試験の中で作った人）が出勤した"); }),
             new(10, "水越〜高見沢を 1970 → 1873 にする", async d =>
@@ -636,9 +638,17 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 await d.PostAsync("route/section-order", new { a = "TH63", b = "TH62", trains = order });
                 d.Log($"水越〜高見沢の走行順: {string.Join(" → ", await d.SectionOrderAsync("TH63", "TH62"))}");
             }),
+            // 1918A が水越を出るまで、水越〜高見沢の走行順で、1918A が出現前の列車より後ろに回っていないか（前は 19:16 ごろから末尾に回った）
+            .. Enumerable.Range(0, 10).Select(i => new Step(16 + i * 2, "1918A が水越〜高見沢の走行順で出現前の列車の後ろに回っていない", NotBehindPendingAsync)),
             new(30, "水越〜高見沢の並びと 1918A の待ち", async d =>
-                d.Log($"水越〜高見沢: {string.Join(" → ", await d.SectionOrderAsync("TH63", "TH62"))}・1918A: {await d.AiStatusAsync("1918A") ?? "いない"}"))
-        ], KnownIssue: "手の並びに入っていない（あとから出た）列車が、遅れた手の並びの列車の前に自動の順で入り、手の並びの列車が出現前の列車まで待ち続ける（サーバーで直すか決める）"),
+                d.Log($"水越〜高見沢: {string.Join(" → ", await d.SectionOrderAsync("TH63", "TH62"))}・1918A: {await d.AiStatusAsync("1918A") ?? "いない"}")),
+            new(38, "1918A が高見沢を、1970 が日野森を、1987C が高見沢を出た（止まらずに流れた）", async d =>
+            {
+                await PassedAsync(d, "1918A", "TH62");
+                await PassedAsync(d, "1970", "TH61");
+                await PassedAsync(d, "1987C", "TH62");
+            })
+        ]),
 
         // 接続の待つ上限（RouteEngine.Connections。相手の遅れ見込みが10分を超えたら、司令員不在なら自動で切る）。
         // 大道寺: 1991C（準急 館浜行。4番線 19:23 発）は、1873（3番線 19:21:30 着）を待つ（ダイヤの「(接)普道③21着」）。
@@ -856,6 +866,20 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         if (i > j) (order[i], order[j]) = (order[j], order[i]);
         d.Log($"{a}〜{b} の走行順（いま）: {string.Join(" → ", await d.SectionOrderAsync(a, b))} → 入れる並び: {string.Join(" → ", order)}");
         return order;
+    }
+
+    /// <summary>
+    /// 水越〜高見沢の走行順で、手の並びの 1918A が、出現前の列車より後ろに回っていない（1918A がもう区間にいなければ見ない）。
+    /// 出現前の列車は、ダイヤの時刻が 1918A より遅い（1918A より早い列車は、もう出ている）ので、後ろに回るのは置き方の誤り
+    /// </summary>
+    private static async Task NotBehindPendingAsync(Driver d)
+    {
+        var list = await d.SectionTrainsAsync("TH63", "TH62");
+        var i = list.FindIndex(x => x.Train == "1918A");
+        if (i < 0) return;
+        var ahead = list.Take(i).Where(x => x.Status.StartsWith("出現前", StringComparison.Ordinal)).Select(x => x.Train).ToList();
+        if (ahead.Count > 0)
+            throw new InvalidOperationException($"1918A が出現前の列車（{string.Join("・", ahead)}）の後ろに回っています: {string.Join(" → ", list.Select(x => x.Train))}");
     }
 
     /// <summary>進路を取る順番の表に、1873・1970 の「詰まり」が出ていれば覚えておく（場面の終わりで失敗にする）。</summary>
@@ -1217,6 +1241,18 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
                                  || s.GetProperty("a").GetString() == b && s.GetProperty("b").GetString() == a);
         return sec.ValueKind == JsonValueKind.Undefined ? new()
             : sec.GetProperty("trains").EnumerateArray().Select(t => t.GetProperty("train").GetString() ?? "").ToList();
+    }
+
+    /// <summary>在線位置の画面の、単線区間 a〜b の走行順（列番と状態。出現前の列車は状態が「出現前」で始まる）。</summary>
+    public async Task<List<(string Train, string Status)>> SectionTrainsAsync(string a, string b)
+    {
+        var state = await http.GetFromJsonAsync<JsonElement>($"{url}/api/tid/state");
+        var sec = state.GetProperty("sections").EnumerateArray()
+            .FirstOrDefault(s => s.GetProperty("a").GetString() == a && s.GetProperty("b").GetString() == b
+                                 || s.GetProperty("a").GetString() == b && s.GetProperty("b").GetString() == a);
+        return sec.ValueKind == JsonValueKind.Undefined ? new()
+            : sec.GetProperty("trains").EnumerateArray()
+                .Select(t => (t.GetProperty("train").GetString() ?? "", t.GetProperty("status").GetString() ?? "")).ToList();
     }
 
     /// <summary>在線位置の画面で、その駅に手で決めた出発順序が出ていれば、その並び（「下り: …」の形）。出ていなければ null。</summary>
