@@ -797,7 +797,8 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         // 1050 が藤江に着いたら、次の対向の 1008A（大道寺 10:12 発）までは時間があるので、出発の進路が出る。
         // ふつうに走るダイヤの列車は、次の駅に着く前にそこの出発の進路を取るので、「道をゆずる」の文はほかの待ちに先を越されやすい
         // （12:05〜12:35 の藤江で試すと、どれも「水越1番線に対向列車」「対向列車が水越を出発」などで待った。動きは同じ）。始発の列車で確かめる
-        // 同じ向きのダイヤの列車 1065（藤江2番線 10:06:55〜10:07:20 停車）は、出発順序で 9991 を待たない。
+        // 同じ向きのダイヤの列車 1065（藤江2番線 10:06:55〜10:07:20 停車）は、出発順序で 9991 を待たない。ただし 9991 が藤江2番線にいる間は、
+        // 場内が「在線（9991）」で待つ（物の上の待ち）。9991 なしより、藤江を出るのが20秒ほど遅れる（ゆずる時間が長いと、もっと遅れうる）
         // ユーザーの代わりは走らないので、出発の進路が出たら運転画面を出て、残る継続乗務の在線を消す
         // （ダイヤ運転中は運転画面を出ても在線が出発の進路ごと残り、ダイヤのない列番は自動運転に引き継がれない。止まり続けると、あとのダイヤの列車がふさがる）
         new("ダイヤのない列車が単線で道をゆずる", "09:55", 18, "時刻表にない 9991 で藤江2番線に出て出発要求をする。大道寺から始発で来る対向の 1050 に道をゆずって藤江で待ち、ダイヤの列車は 9991 を待たない。すき間ができたら出発の進路が出る",
@@ -816,13 +817,13 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 var waits = d.Recall("wait").Select(x => x.Station).ToList();
                 if (!waits.Any(w => w.Contains("ダイヤの列車（1050）に道をゆずる")))
                     throw new InvalidOperationException($"9991 が藤江で対向のダイヤの列車に道をゆずっていません（見た待ち: {string.Join("／", waits)}）");
-                await NoDiaDoneAsync(d, "9991", "TH64", ["1050", "1065"]);
+                await NoDiaDoneAsync(d, "9991", "TH64", [("1050", "TH64_22T", "10:07:05"), ("1065", "TH64_21T", "10:07:20")]);
             })
         ]),
 
         // ダイヤ運転中、ダイヤの列車は、出発順序でダイヤのない列車を待たない（RouteEngine.DiaSkipsNoDia・DiaPassesNoDia）。
         // ユーザーの代わりが、時刻表にない上りの 9992 で津崎1番線（上りの待避線）に出て、動かない。上りのダイヤの列車 1320A（津崎 13:35:10 通過）・
-        // 試9392（13:39 通過）・1360（13:43:25〜13:43:50 停車）・1384C（13:50:50 通過）は、みな2番線を使うので、1番線の 9992 を追い越して流れる
+        // 1360（13:43:25〜13:43:50 停車）・1384C（13:50:50 通過）は、みな2番線を使うので、1番線の 9992 を追い越して流れる（試9392 はダイヤにあるが、試験では走らない）
         // （出発順序・前を走る列車として 9992 を待たない）。13:47 に 9992 が出発要求をしたら、出発の進路が出る（1384C の前でも後でもよい。
         // いつまでも出ない、にならない）。出たら運転画面を出て、残る継続乗務の在線を消す。13:30〜14:00 は、津崎1番線を使うダイヤの列車がいない（次は 1364 の 14:03 着）
         // 浜園の上りは1線なので、9992 を追い越す前のダイヤの列車には、浜園の見込みに「先行列車（9992）が先」が出る（津崎で追い越せば消える。待ちではない）
@@ -835,11 +836,11 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             }),
             new(3, "9992 が在線に出ている", d => NoDiaAppearedAsync(d, "9992", "TH71")),
             .. Every(3.2, 26, 0.2, "9992 の津崎の待ちと、上りのダイヤの列車を見る",
-                d => WatchNoDiaAsync(d, "9992", "TH71", "津崎", ["4R"], ["1320A", "試9392", "1360", "1384C"])),
+                d => WatchNoDiaAsync(d, "9992", "TH71", "津崎", ["4R"], ["1320A", "1360", "1384C"])),
             new(8, "1320A は津崎を通った（9992 を待たない）", d => PassedAsync(d, "1320A", "TH71")),
             new(16.5, "1360 は津崎を出た（9992 を待たない）", d => PassedAsync(d, "1360", "TH71")),
             new(17, "9992 が津崎で出発要求をする", d => NoDiaRequestAsync(d)),
-            new(27, "9992 に出発の進路が出た。ダイヤの列車は 9992 を待っていない", d => NoDiaDoneAsync(d, "9992", "TH71", ["1320A", "試9392", "1360", "1384C"]))
+            new(27, "9992 に出発の進路が出た。ダイヤの列車は 9992 を待っていない", d => NoDiaDoneAsync(d, "9992", "TH71", [("1320A", "TH71_23T", "13:35:10"), ("1360", "TH71_23T", "13:43:50"), ("1384C", "TH71_23T", "13:50:50")]))
         ])
     ];
 
@@ -1010,19 +1011,14 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
     /// ダイヤのない列車 train（ユーザーの代わり）の駅 station の待ちを覚え（"wait"。同じ文は1回）、そこの出発の進路（departRoutes のどれか）が
     /// ゲームに来たら覚えて（"departed"）運転画面を出る。ダイヤ運転中は運転画面を出ても継続乗務の在線が残り（出発の進路もかかったまま）、
     /// ダイヤのない列番は自動運転の列車に引き継がれないので、次に見たときにその在線を消す（"cleared"。司令用管理画面の［消す］と同じ口）。
-    /// ダイヤの列車 diaTrains は、遅れの最大を覚える（"late"）。出発の進路が出るまでは、その駅の状態・自動運転の今の状態に train が出ていれば覚える
+    /// 出発の進路が出るまでは、ダイヤの列車 diaTrains のその駅の状態・自動運転の今の状態に train が出ていれば覚える
     /// （"diaWaited"。ダイヤの列車がダイヤのない列車を待った）。ただし、train がいる番線に入れない待ち（「在線（train）」）は、物の上の待ちとして
-    /// 別に覚える（"diaTrack"。止まったままの列車がいる番線には入れない。遅れにならないかは、遅れの最大で見る）。
+    /// 別に覚える（"diaTrack"。止まったままの列車がいる番線には入れない。遅れにならないかは、終わりに駅を出た時刻で見る）。
     /// この先の駅の見込みの待ち（1線の駅で、追い越す前の「先行列車が先」など）は見ない。
     /// 出発の進路が出たあと、ダイヤの列車が物の上でその列車のうしろに待つのは、正しい動き（在線を消せば流れることを、終わりに確かめる）
     /// </summary>
     private static async Task WatchNoDiaAsync(Driver d, string train, string station, string stationName, string[] departRoutes, string[] diaTrains)
     {
-        foreach (var dia in diaTrains)
-            if (await d.AiTrainAsync(dia) is { } t && t.GetProperty("lateMinutes") is { ValueKind: JsonValueKind.Number } m
-                && d.Recall("late").Where(x => x.Train == dia).Select(x => int.Parse(x.Station)).DefaultIfEmpty(-1).Max() < m.GetInt32())
-                d.Remember("late", dia, m.GetInt32().ToString());
-
         if (d.Recall("departed").Count > 0)
         {
             if (d.Recall("cleared").Count > 0) return;
@@ -1059,19 +1055,37 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         }
     }
 
-    /// <summary>ダイヤのない列車に出発の進路が出て、ダイヤの列車はどれもその列車を順序・単線の判断で待たずに、遅れ1分以内でその駅を通った。</summary>
-    private static async Task NoDiaDoneAsync(Driver d, string train, string station, string[] diaTrains)
+    /// <summary>
+    /// ダイヤのない列車がいても、ダイヤの列車が駅を出る時刻の余裕（秒）。駅を出た時刻は、駅の出口の回路に先頭が入った時刻（在線の記録）で見て、
+    /// ダイヤのその駅の時刻と比べる。ダイヤのない列車を出さない同じ時間帯（ダイヤどおり）でも、出口の回路に入るのはダイヤの時刻の
+    /// 25〜42秒あと（駅を抜ける間と、自動運転の走りのずれ。2026-12-01 に測った: 津崎 1320A +42・1360 +34・1384C +25、藤江 1050 +28・1065 +25）。
+    /// 90秒なら、もともとのずれに50秒ほどの余裕があり、ダイヤのない列車のせいで1分近く遅れたら落ちる。
+    /// （自動運転の列車の一覧の遅れの分は、分に丸めた値で、もともと1分と出る列車があるので使わない）
+    /// </summary>
+    private const int NoDiaExitMarginSeconds = 90;
+
+    /// <summary>
+    /// ダイヤのない列車に出発の進路が出て、ダイヤの列車はどれもその列車を順序・単線の判断で待たずに、その駅を通った。
+    /// exits: ダイヤの列車ごとの、駅の出口の回路と、ダイヤのその駅の時刻（発・通過）。出口の回路に入った時刻が、ダイヤの時刻＋<see cref="NoDiaExitMarginSeconds"/> 以内
+    /// </summary>
+    private static async Task NoDiaDoneAsync(Driver d, string train, string station, (string Train, string Exit, string Dia)[] exits)
     {
         if (d.Recall("departed").Count == 0)
             throw new InvalidOperationException($"{train} に {station} の出発の進路が出ません（いまの待ち: {await d.StatusAtAsync(train, station) ?? "なし"}・見た待ち: {string.Join("／", d.Recall("wait").Select(x => x.Station))}）");
         if (d.Recall("diaWaited") is { Count: > 0 } waited)
             throw new InvalidOperationException($"ダイヤの列車が {train} を待ちました: {string.Join("／", waited.Select(x => $"{x.Train}: {x.Station}"))}");
-        foreach (var t in diaTrains)
+        var occupancy = d.RecordLines("occupancy");
+        foreach (var (t, exit, dia) in exits)
         {
             await PassedAsync(d, t, station);
-            var late = d.Recall("late").Where(x => x.Train == t).Select(x => int.Parse(x.Station)).DefaultIfEmpty(-1).Max();
-            d.Log($"{t} の遅れ（見ていた間の最大）: {(late < 0 ? "不明" : $"{late}分")}");
-            if (late > 1) throw new InvalidOperationException($"{t} が {late}分遅れました（{train} がいる間）");
+            // 在線の記録の行: 「日付 時刻 ロープレ時刻 列番（にぎやかし） 回路 回路 …」
+            var line = occupancy.Select(l => l.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                .FirstOrDefault(p => p.Length > 4 && (p[3] == t || p[3].StartsWith(t + "（", StringComparison.Ordinal)) && p.Skip(4).Contains(exit))
+                ?? throw new InvalidOperationException($"{t} が {exit} に入った記録がありません");
+            var late = (int)(TimeSpan.Parse(line[2]) - TimeSpan.Parse(dia)).TotalSeconds;
+            d.Log($"{t}: {exit} に {line[2]} に入った（ダイヤ {dia} の {late:+0;-0}秒）");
+            if (late > NoDiaExitMarginSeconds)
+                throw new InvalidOperationException($"{t} が {station} を出るのが、ダイヤより {late}秒遅れました（{NoDiaExitMarginSeconds}秒まで）");
         }
     }
 }
