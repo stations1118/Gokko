@@ -786,7 +786,61 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 d.Log($"記録: {line}");
                 if (await d.StatusAtAsync("1382C", "TH76") is { } st) throw new InvalidOperationException($"1382C がまだ館浜を出ていません: {st}");
             })
-        ], Expected: [("詰まり", "1382C")]) // 取り消してから 1385C が待ち始めるまで（13:24〜13:38ごろ）、1382C は抑止で止まったまま
+        ], Expected: [("詰まり", "1382C")]), // 取り消してから 1385C が待ち始めるまで（13:24〜13:38ごろ）、1382C は抑止で止まったまま
+
+        // ダイヤ運転中のダイヤのない列車（時刻表にない列番）は、単線区間へ出ると対向のダイヤの列車をふさぐなら、手前の駅で待つ（RouteEngine.DiaYieldHold）。
+        // ユーザーの代わりが、時刻表にない下りの 9991 で藤江2番線に出て、10:02:30 に出発要求をする（大道寺へ向かう）。
+        // 大道寺からは、対向の上りのダイヤの列車 1050 が始発で 10:04:00 に出る（大道寺1番線。藤江1番線 10:06:30 着）。始発の列車は発車の少し前まで
+        // 出発の進路を取らないので、その間は区間にも大道寺の出発にも対向列車がいない。9991 が大道寺に着く見込み（藤江を出てから2分ほど）は
+        // 1050 が大道寺を出る 10:04:00 より遅いので、9991 は藤江で「ダイヤの列車（1050）に道をゆずる」で待つ
+        // （1050 が出発の進路を取ったあとは、「対向列車（1050）が大道寺を出発」「単線区間に対向列車（1050）」の待ち）。
+        // 1050 が藤江に着いたら、次の対向の 1008A（大道寺 10:12 発）までは時間があるので、出発の進路が出る。
+        // ふつうに走るダイヤの列車は、次の駅に着く前にそこの出発の進路を取るので、「道をゆずる」の文はほかの待ちに先を越されやすい
+        // （12:05〜12:35 の藤江で試すと、どれも「水越1番線に対向列車」「対向列車が水越を出発」などで待った。動きは同じ）。始発の列車で確かめる
+        // 同じ向きのダイヤの列車 1065（藤江2番線 10:06:55〜10:07:20 停車）は、出発順序で 9991 を待たない。
+        // ユーザーの代わりは走らないので、出発の進路が出たら運転画面を出て、残る継続乗務の在線を消す
+        // （ダイヤ運転中は運転画面を出ても在線が出発の進路ごと残り、ダイヤのない列番は自動運転に引き継がれない。止まり続けると、あとのダイヤの列車がふさがる）
+        new("ダイヤのない列車が単線で道をゆずる", "09:55", 18, "時刻表にない 9991 で藤江2番線に出て出発要求をする。大道寺から始発で来る対向の 1050 に道をゆずって藤江で待ち、ダイヤの列車は 9991 を待たない。すき間ができたら出発の進路が出る",
+        [
+            new(2, "時刻表にない 9991 で藤江2番線に出る（動かない）", async d =>
+            {
+                await d.JoinPlayerAsync("9991", ["TH64_15LT"]);
+                d.Log("9991（ユーザーの代わり・ダイヤのない列車）が藤江2番線で運転画面に入った");
+            }),
+            new(4, "9991 が在線に出ている", d => NoDiaAppearedAsync(d, "9991", "TH64")),
+            new(7.5, "9991 が藤江で出発要求をする", d => NoDiaRequestAsync(d)),
+            .. Every(7.6, 15, 0.1, "9991 の藤江の待ちと、ダイヤの列車を見る",
+                d => WatchNoDiaAsync(d, "9991", "TH64", "藤江", ["12L", "13L"], ["1050", "1065"])),
+            new(16, "9991 は対向のダイヤの列車に道をゆずってから出発の進路が出た。ダイヤの列車は 9991 を待っていない", async d =>
+            {
+                var waits = d.Recall("wait").Select(x => x.Station).ToList();
+                if (!waits.Any(w => w.Contains("ダイヤの列車（1050）に道をゆずる")))
+                    throw new InvalidOperationException($"9991 が藤江で対向のダイヤの列車に道をゆずっていません（見た待ち: {string.Join("／", waits)}）");
+                await NoDiaDoneAsync(d, "9991", "TH64", ["1050", "1065"]);
+            })
+        ]),
+
+        // ダイヤ運転中、ダイヤの列車は、出発順序でダイヤのない列車を待たない（RouteEngine.DiaSkipsNoDia・DiaPassesNoDia）。
+        // ユーザーの代わりが、時刻表にない上りの 9992 で津崎1番線（上りの待避線）に出て、動かない。上りのダイヤの列車 1320A（津崎 13:35:10 通過）・
+        // 試9392（13:39 通過）・1360（13:43:25〜13:43:50 停車）・1384C（13:50:50 通過）は、みな2番線を使うので、1番線の 9992 を追い越して流れる
+        // （出発順序・前を走る列車として 9992 を待たない）。13:47 に 9992 が出発要求をしたら、出発の進路が出る（1384C の前でも後でもよい。
+        // いつまでも出ない、にならない）。出たら運転画面を出て、残る継続乗務の在線を消す。13:30〜14:00 は、津崎1番線を使うダイヤの列車がいない（次は 1364 の 14:03 着）
+        // 浜園の上りは1線なので、9992 を追い越す前のダイヤの列車には、浜園の見込みに「先行列車（9992）が先」が出る（津崎で追い越せば消える。待ちではない）
+        new("ダイヤのない列車を複線の駅で追い越す", "13:30", 28, "時刻表にない 9992 で津崎1番線に出て動かない。2番線を通る上りのダイヤの列車は 9992 を待たずに流れる。9992 が出発要求をしたら出発の進路が出る",
+        [
+            new(0.3, "時刻表にない 9992 で津崎1番線に出る（動かない）", async d =>
+            {
+                await d.JoinPlayerAsync("9992", ["TH71_1RAT"]);
+                d.Log("9992（ユーザーの代わり・ダイヤのない列車）が津崎1番線で運転画面に入った");
+            }),
+            new(3, "9992 が在線に出ている", d => NoDiaAppearedAsync(d, "9992", "TH71")),
+            .. Every(3.2, 26, 0.2, "9992 の津崎の待ちと、上りのダイヤの列車を見る",
+                d => WatchNoDiaAsync(d, "9992", "TH71", "津崎", ["4R"], ["1320A", "試9392", "1360", "1384C"])),
+            new(8, "1320A は津崎を通った（9992 を待たない）", d => PassedAsync(d, "1320A", "TH71")),
+            new(16.5, "1360 は津崎を出た（9992 を待たない）", d => PassedAsync(d, "1360", "TH71")),
+            new(17, "9992 が津崎で出発要求をする", d => NoDiaRequestAsync(d)),
+            new(27, "9992 に出発の進路が出た。ダイヤの列車は 9992 を待っていない", d => NoDiaDoneAsync(d, "9992", "TH71", ["1320A", "試9392", "1360", "1384C"]))
+        ])
     ];
 
     /// <summary>
@@ -929,6 +983,97 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             if (++n >= count) break;
         }
     }
+
+    /// <summary>from 分から to 分まで、every 分ごとに同じ操作を入れる（待ちの様子を見続けるとき）。</summary>
+    private static IEnumerable<Step> Every(double from, double to, double every, string text, Func<Driver, Task> f)
+    {
+        for (var at = from; at <= to + 1e-9; at += every) yield return new(Math.Round(at, 2), text, f);
+    }
+
+    /// <summary>ダイヤのない列車（ユーザーの代わり）が在線に出て、列車別設定にその駅がある。</summary>
+    private static async Task NoDiaAppearedAsync(Driver d, string train, string station)
+    {
+        if (await d.AppearReasonAsync(train) is { } reason) throw new InvalidOperationException($"{train} が出現待ちのままです: {reason}");
+        var st = await d.StatusAtAsync(train, station) ?? throw new InvalidOperationException($"{train} の列車別設定に {station} がありません");
+        d.Log($"{train} は在線に出た（{station}: {st}）");
+    }
+
+    /// <summary>ユーザーの代わりが出発要求ボタンを押す（クライアントと同じ口）。</summary>
+    private static async Task NoDiaRequestAsync(Driver d)
+    {
+        var msg = await d.PlayerRequestDepartureAsync();
+        d.Log($"出発要求: {msg}");
+        if (!msg.Contains("出発進路を要求しました")) throw new InvalidOperationException($"出発要求が通りません: {msg}");
+    }
+
+    /// <summary>
+    /// ダイヤのない列車 train（ユーザーの代わり）の駅 station の待ちを覚え（"wait"。同じ文は1回）、そこの出発の進路（departRoutes のどれか）が
+    /// ゲームに来たら覚えて（"departed"）運転画面を出る。ダイヤ運転中は運転画面を出ても継続乗務の在線が残り（出発の進路もかかったまま）、
+    /// ダイヤのない列番は自動運転の列車に引き継がれないので、次に見たときにその在線を消す（"cleared"。司令用管理画面の［消す］と同じ口）。
+    /// ダイヤの列車 diaTrains は、遅れの最大を覚える（"late"）。出発の進路が出るまでは、その駅の状態・自動運転の今の状態に train が出ていれば覚える
+    /// （"diaWaited"。ダイヤの列車がダイヤのない列車を待った）。ただし、train がいる番線に入れない待ち（「在線（train）」）は、物の上の待ちとして
+    /// 別に覚える（"diaTrack"。止まったままの列車がいる番線には入れない。遅れにならないかは、遅れの最大で見る）。
+    /// この先の駅の見込みの待ち（1線の駅で、追い越す前の「先行列車が先」など）は見ない。
+    /// 出発の進路が出たあと、ダイヤの列車が物の上でその列車のうしろに待つのは、正しい動き（在線を消せば流れることを、終わりに確かめる）
+    /// </summary>
+    private static async Task WatchNoDiaAsync(Driver d, string train, string station, string stationName, string[] departRoutes, string[] diaTrains)
+    {
+        foreach (var dia in diaTrains)
+            if (await d.AiTrainAsync(dia) is { } t && t.GetProperty("lateMinutes") is { ValueKind: JsonValueKind.Number } m
+                && d.Recall("late").Where(x => x.Train == dia).Select(x => int.Parse(x.Station)).DefaultIfEmpty(-1).Max() < m.GetInt32())
+                d.Remember("late", dia, m.GetInt32().ToString());
+
+        if (d.Recall("departed").Count > 0)
+        {
+            if (d.Recall("cleared").Count > 0) return;
+            foreach (var id in await d.GhostIdsAsync(train))
+            {
+                await d.PostAsync("continue/delete", new { id });
+                d.Remember("cleared", train, id);
+                d.Log($"{train} の継続乗務の在線を消した");
+            }
+            return;
+        }
+
+        if (await d.StatusAtAsync(train, station) is { } st && d.Recall("wait").All(x => x.Station != st))
+        {
+            d.Remember("wait", train, st);
+            d.Log($"{train} の{stationName}: {st}");
+        }
+        var routes = d.PlayerRoutes().Where(r => r.Interlocking.StartsWith(stationName, StringComparison.Ordinal) && departRoutes.Contains(r.RouteName)).ToList();
+        if (routes.Count > 0)
+        {
+            d.Remember("departed", train, string.Join(" ", routes.Select(r => r.RouteName)));
+            d.Log($"{train} に{stationName}の出発の進路 {string.Join(" ", routes.Select(r => r.RouteName))} が出た。運転画面を出る");
+            d.LeavePlayer();
+            return;
+        }
+        foreach (var dia in diaTrains)
+        {
+            var why = $"{station}: {await d.StatusAtAsync(dia, station)}／{await d.AiStatusAsync(dia)}";
+            if (!why.Contains(train)) continue;
+            var key = why.Replace($"在線（{train}）", "").Contains(train) ? "diaWaited" : "diaTrack";
+            if (d.Recall(key).Any(x => x.Train == dia)) continue;
+            d.Remember(key, dia, why);
+            d.Log($"{dia} が {train} を待っている{(key == "diaTrack" ? "（番線にいるので入れない）" : "")}: {why}");
+        }
+    }
+
+    /// <summary>ダイヤのない列車に出発の進路が出て、ダイヤの列車はどれもその列車を順序・単線の判断で待たずに、遅れ1分以内でその駅を通った。</summary>
+    private static async Task NoDiaDoneAsync(Driver d, string train, string station, string[] diaTrains)
+    {
+        if (d.Recall("departed").Count == 0)
+            throw new InvalidOperationException($"{train} に {station} の出発の進路が出ません（いまの待ち: {await d.StatusAtAsync(train, station) ?? "なし"}・見た待ち: {string.Join("／", d.Recall("wait").Select(x => x.Station))}）");
+        if (d.Recall("diaWaited") is { Count: > 0 } waited)
+            throw new InvalidOperationException($"ダイヤの列車が {train} を待ちました: {string.Join("／", waited.Select(x => $"{x.Train}: {x.Station}"))}");
+        foreach (var t in diaTrains)
+        {
+            await PassedAsync(d, t, station);
+            var late = d.Recall("late").Where(x => x.Train == t).Select(x => int.Parse(x.Station)).DefaultIfEmpty(-1).Max();
+            d.Log($"{t} の遅れ（見ていた間の最大）: {(late < 0 ? "不明" : $"{late}分")}");
+            if (late > 1) throw new InvalidOperationException($"{t} が {late}分遅れました（{train} がいる間）");
+        }
+    }
 }
 
 /// <summary>場面の途中で入れる操作。At は、始めてからのロープレ時刻の分。</summary>
@@ -1011,6 +1156,18 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
 
     /// <summary>ゲームをつないだ列車の代わりが、運転画面を出る（つながったまま）。</summary>
     public void LeavePlayer() => _player?.Leave();
+
+    /// <summary>ユーザーの代わりが出発要求ボタンを押す。サーバーが返した文。</summary>
+    public Task<string> PlayerRequestDepartureAsync() =>
+        _player?.RequestDepartureAsync() ?? throw new InvalidOperationException("ユーザーの代わりがいません");
+
+    /// <summary>その列番で残している継続乗務の在線の ID（ダイヤグラムの continues）。</summary>
+    public async Task<List<string>> GhostIdsAsync(string train)
+    {
+        var dia = await http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/diagram");
+        return dia.GetProperty("continues").EnumerateArray().Where(c => c.GetProperty("train").GetString() == train)
+            .Select(c => c.GetProperty("id").GetString() ?? "").ToList();
+    }
 
     /// <summary>ユーザーの代わりの列番を変えて、その回路に出る。</summary>
     public void RenamePlayer(string train, List<string> circuits) => _player?.Rename(train, circuits);
@@ -1220,6 +1377,9 @@ public sealed class FakePlayer : IAsyncDisposable
     {
         lock (_report) (_report.InGame, _report.TrackCircuits) = (true, circuits);
     }
+
+    /// <summary>出発要求ボタン（クライアントと同じハブの口）。サーバーが返した文。</summary>
+    public Task<string> RequestDepartureAsync() => _hub.InvokeAsync<string>(Protocol.RequestDeparture);
 
     public void Leave()
     {
