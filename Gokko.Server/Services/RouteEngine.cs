@@ -77,8 +77,7 @@ public sealed partial class RouteEngine
             var now = DateTime.UtcNow;
             lock (_lock)
                 return _runs.Values.SelectMany(r => r.Requests)
-                    .Where(q => !q.Released && q.CancelledUtc == null && !q.Entered && q.SeenUtc is { } seen
-                                && _data.ClearTimes.TryGetValue($"{q.Def.Interlock}/{q.Def.Name}", out var sec) && now - seen < TimeSpan.FromSeconds(sec))
+                    .Where(q => q.SeenUtc != null && ClearTimeHolds(q, now))
                     .Select(q => (q.Def.Interlock, q.Def.Name)).Distinct().ToList();
         };
     }
@@ -1703,7 +1702,7 @@ public sealed partial class RouteEngine
     /// </summary>
     /// <summary>
     /// 現示時素のある進路（RouteRules.json の clearTimes。踏切がすぐ先にある出発信号機など）の信号機で、
-    /// ゲームで開通してからまだその秒数がたっていないもの。全員のゲームで停止にしておく。
+    /// 送ったがまだゲームで開通を確かめていないもの、または開通してからまだその秒数がたっていないもの。全員のゲームで停止にしておく。
     /// </summary>
     public List<string> ClearTimeStopSignals()
     {
@@ -1715,10 +1714,21 @@ public sealed partial class RouteEngine
         var now = DateTime.UtcNow;
         lock (_lock)
             return _runs.Values.SelectMany(run => run.Requests)
-                .Where(r => !r.Released && r.CancelledUtc == null && !r.Entered && r.SeenUtc is { } seen && r.Def.Signal.Length > 0
-                            && _data.ClearTimes.TryGetValue($"{r.Def.Interlock}/{r.Def.Name}", out var sec) && now - seen < TimeSpan.FromSeconds(sec))
+                .Where(r => r.Def.Signal.Length > 0 && ClearTimeHolds(r, now))
                 .Select(r => r.Def.Signal).Concat(panel).Distinct().ToList();
     }
+
+    /// <summary>
+    /// 現示時素のある進路の要求で、信号を停止に押さえている間か。進路を送った時から、ゲームで開通を確かめて時素がたつまで。
+    /// 開通を確かめてから押さえ始めると、進路が届いた配信では信号がまだ押さえられておらず、自動運転列車が走り出す。
+    /// 次の配信で停止になり、出発信号機の手前で時素のあいだ止められるか、間に合わずに停止の信号機を越えるかが、配信の間合いで変わっていた
+    /// （場面「番線を変える」の 1121A が津崎の出発 2L の手前で止められ、10分遅れで消された）。
+    /// 時素はロープレ時刻で数える（早回しの試験で、実時間の20秒がロープレ時刻の2分40秒にならないように。本番は等速なので同じ）
+    /// </summary>
+    private bool ClearTimeHolds(RouteReq r, DateTime now) =>
+        !r.Released && r.CancelledUtc == null && !r.Entered
+        && _data.ClearTimes.TryGetValue($"{r.Def.Interlock}/{r.Def.Name}", out var sec)
+        && (r.SeenUtc is not { } seen || (now - seen).TotalSeconds * _clock.Speed < sec);
 
     public List<string> LeverStopSignals()
     {
