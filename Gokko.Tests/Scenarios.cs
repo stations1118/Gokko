@@ -62,7 +62,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         ]),
 
         // 単線の交換駅では変えない: 対向列車のいる番線に変えると、指示どおりに両方が動けなくなる（司令員が見て決める所なので、試験では触らない）
-        new("番線を変える", "12:00", 40, "複線の駅で、これから着く駅の番線を、選べるほかの番線に変える（3回、2本ずつ）",
+        new("番線を変える", "12:00", 40, "複線の駅で、これから止まる駅の番線を、選べるほかの番線に変える（3回、2本ずつ。通過の駅・終着の駅は選ばない）",
         [
             new(2, "2本の番線を変える", d => ChangeTracksAsync(d, 2)),
             new(8, "2本の番線を変える", d => ChangeTracksAsync(d, 2)),
@@ -944,7 +944,9 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         foreach (var (train, st) in await d.UpcomingAsync(minStations: 3))
         {
             if (d.Recall("tracked").Any(x => x.Train == train)) continue;
-            var s = st.Skip(1).FirstOrDefault(x => d.DoubleTrack.Contains(x.Id) && !x.Locked && x.Track is { } t && x.Options.Any(o => o != t));
+            // 通過の駅は選ばない（通過列車の番線を変えると待避線に入れることになり、追い越すはずの列車の後ろにつく。司令員が意図して入れるもの）。
+            // 終着の駅（最後の駅）も選ばない（折り返した列車がその番線に残り、ダイヤでその番線に着く列車が入れなくなる。館浜の 1121A → 回1220A と 回1213A）
+            var s = st.Skip(1).Take(st.Count - 2).FirstOrDefault(x => d.DoubleTrack.Contains(x.Id) && !x.Locked && x.StopType != "通過" && x.Track is { } t && x.Options.Any(o => o != t));
             if (s == null) continue;
             var to = s.Options.First(o => o != s.Track);
             await d.PostAsync("route/track", new { train, station = s.Id, track = to });

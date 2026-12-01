@@ -176,7 +176,15 @@ public sealed partial class RouteEngine
         var yard = IsSignalYard(s.St.Id);
         var deadhead = r.Type == "回送" || (yard && (s.Terminal || s.IsStart));
         if (yard && !deadhead) return false;
-        if (s.StopType == "通過" && !s.IsStart) return list.Any(u => (u.Stop == "通過" || !u.Ends) && (deadhead || u.Passenger));
+        if (s.StopType == "通過" && !s.IsStart)
+        {
+            // 通過列車は待避線に入れない（待避線に入ると、追い越すはずの列車の後ろにつく。入れるのは司令員が意図して入れるときだけ）。
+            // ダイヤで通過列車が使う番線があれば、その番線だけ（止まる列車が使う番線へは回さない）
+            if (_data.PassingStations.TryGetValue(s.St.Id, out var ps) && ps.TrackFor(r.Dir) == track) return false;
+            var passed = uses.Where(kv => kv.Key.Station == s.St.Id && kv.Key.Dir == r.Dir && kv.Value.Any(u => u.Stop == "通過")).Select(kv => kv.Key.Track).ToHashSet();
+            if (passed.Count > 0) return passed.Contains(track) && list.Any(u => u.Stop == "通過" && (deadhead || u.Passenger));
+            return list.Any(u => (u.Stop == "通過" || !u.Ends) && (deadhead || u.Passenger));
+        }
         var passenger = !deadhead && s.StopType == "停車";
         if (!list.Any(u => u.Stop != "通過" && u.Ends == s.Terminal && (!passenger || (u.Passenger && u.Stop == "停車")))) return false;
         return CarsOfTrain is not { } carsOf || StopMarkerTable?.Find(r.Dir, DiaStationName(s.St), track.ToString()) is not { Markers.Count: > 0 } e

@@ -190,7 +190,7 @@ public sealed class Run(Scenario scenario, Options opt, string serverDir, string
         server.BeginErrorReadLine();
         _http.DefaultRequestHeaders.Add("X-Admin-Key", Key);
 
-        var rules = new Rules();
+        var rules = new Rules { LoopTracks = LoopTracks(work) };
         string? error = null;
         try
         {
@@ -231,6 +231,7 @@ public sealed class Run(Scenario scenario, Options opt, string serverDir, string
                 // 司令員が出勤している（していた）場面だけ、列車別設定も読んで、司令員が入れていない指示の変化を見る
                 var onDuty = Rules.DispatcherCount(await _http.GetFromJsonAsync<JsonElement>($"{url}/api/tid/crew/role-attendance")) > 0;
                 rules.ObserveJams(dia, onDuty);
+                rules.ObservePassLoop(await _http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/routes"));
                 if (onDuty || rules.WatchesDispatch)
                 {
                     rules.ObserveDispatch(onDuty, await _http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/routes"), dia);
@@ -314,6 +315,15 @@ public sealed class Run(Scenario scenario, Options opt, string serverDir, string
     }
 
     /// <summary>複線の駅（サーバーのデータ Stations.json から）。</summary>
+    /// <summary>待避線（RouteRules.json の passingStations）。駅 → 下り・上りの待避線の番線。</summary>
+    private static Dictionary<string, (int Down, int Up)> LoopTracks(string serverDir)
+    {
+        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(serverDir, "Data", "RouteRules.json")),
+            new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+        return doc.RootElement.GetProperty("passingStations").EnumerateArray()
+            .ToDictionary(p => p.GetProperty("station").GetString() ?? "", p => (p.GetProperty("下り").GetInt32(), p.GetProperty("上り").GetInt32()));
+    }
+
     private static HashSet<string> DoubleTrackStations(string serverDir)
     {
         using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(serverDir, "Data", "Stations.json")),

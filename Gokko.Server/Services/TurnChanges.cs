@@ -389,6 +389,8 @@ public sealed class TurnChanges(RailData rail)
         foreach (var (d, s, sp) in users.Where(u => u.S.Track == track && Overlaps(u.Span, from, to)).ToList())
         {
             if (keep?.Invoke(d.Number, sid) == true || RouteEngine.TrainInfo(d.Number)?.Dir is not { } dir) continue;
+            // 通過する列車は動かさない（サーバーの判断で通過列車を別の番線・待避線に回さない。司令員が見て決める）
+            if (s.Stop == "通過") continue;
             var routes = st.Routes[dir];
             var canArrive = s == d.Stops[0] || routes.Arrive.ContainsKey(orig);
             var canDepart = s == d.Stops[^1] || routes.Depart.ContainsKey(orig);
