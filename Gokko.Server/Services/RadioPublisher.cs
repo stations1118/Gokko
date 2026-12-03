@@ -14,6 +14,33 @@ public sealed class RadioPublisher(
     IHubContext<GameHub> hub, IHubContext<PhoneHub> phoneHub, IHubContext<RadioMonitorHub> monitorHub, TrainRadio radio, RadioPhones phones,
     RadioMonitors monitors, ILogger<RadioPublisher> logger)
 {
+    /// <summary>状態を送り終わるのを待つ上限。回線の遅い1人を待って、呼んだ人（無線を扱った人）の返事や次の操作を止めないように。</summary>
+    private static readonly TimeSpan StateWait = TimeSpan.FromSeconds(1);
+
+    /// <summary>音声を送り終わるのを待つ上限（20ms ごとに届く。遅い1人を待つと、話している人の次の音声が詰まる）。</summary>
+    private static readonly TimeSpan AudioWait = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>
+    /// 送りを待つ。上限を過ぎたら待たずに戻る（送りはそのまま続く。あとで失敗しても、その例外はここで受けて記録だけにする）。
+    /// </summary>
+    private async Task WaitAtMostAsync(Task send, TimeSpan limit, string what)
+    {
+        if (send.IsCompleted)
+        {
+            await send;
+            return;
+        }
+
+        if (await Task.WhenAny(send, Task.Delay(limit)) == send)
+        {
+            await send;
+            return;
+        }
+
+        _ = send.ContinueWith(t => logger.LogDebug(t.Exception, "{What}を送れませんでした（待つのをやめたあと）", what),
+            CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+    }
+
     public async Task PublishAsync()
     {
         try
@@ -22,7 +49,7 @@ public sealed class RadioPublisher(
             var sends = views.Select(kv => hub.Clients.Client(kv.Key).SendAsync(Protocol.ReceiveRadioState, kv.Value)).ToList();
             if (!phones.IsEmpty) sends.Add(PublishPhonesAsync(views));
             if (!monitors.IsEmpty) sends.Add(PublishMonitorsAsync());
-            await Task.WhenAll(sends);
+            await WaitAtMostAsync(Task.WhenAll(sends), StateWait, "列車無線の状態");
         }
         catch (Exception ex)
         {
@@ -37,7 +64,8 @@ public sealed class RadioPublisher(
         {
             if (monitors.IsEmpty) return;
             var (dispatchers, members, calls) = radio.PublicView();
-            await monitorHub.Clients.Group(RadioMonitorHub.Group).SendAsync("ReceiveMonitorStatus", new RadioMonitorStatus(dispatchers, members, calls));
+            await WaitAtMostAsync(monitorHub.Clients.Group(RadioMonitorHub.Group).SendAsync("ReceiveMonitorStatus", new RadioMonitorStatus(dispatchers, members, calls)),
+                StateWait, "列車無線のモニターへの状態");
         }
         catch (Exception ex)
         {
@@ -54,7 +82,8 @@ public sealed class RadioPublisher(
             if (all.Count == 0) return;
             views ??= radio.Views();
             var byPhone = phones.Links().ToDictionary(kv => kv.Value, kv => kv.Key); // スマホ → PC
-            await Task.WhenAll(all.Keys.Select(phone => phoneHub.Clients.Client(phone).SendAsync(Protocol.ReceivePhoneStatus, StatusOf(phone, byPhone, views))));
+            await WaitAtMostAsync(Task.WhenAll(all.Keys.Select(phone => phoneHub.Clients.Client(phone).SendAsync(Protocol.ReceivePhoneStatus, StatusOf(phone, byPhone, views)))),
+                StateWait, "スマホへの列車無線の状態");
         }
         catch (Exception ex)
         {
@@ -79,7 +108,7 @@ public sealed class RadioPublisher(
         {
             try
             {
-                await monitorHub.Clients.Group(RadioMonitorHub.Group).SendAsync(Protocol.ReceiveRadioAudio, packet);
+                await WaitAtMostAsync(monitorHub.Clients.Group(RadioMonitorHub.Group).SendAsync(Protocol.ReceiveRadioAudio, packet), AudioWait, "列車無線のモニターへの音声");
             }
             catch (Exception ex)
             {
@@ -100,7 +129,7 @@ public sealed class RadioPublisher(
             var sends = new List<Task>();
             if (toPc.Count > 0) sends.Add(hub.Clients.Clients(toPc).SendAsync(Protocol.ReceiveRadioAudio, packet));
             if (toPhone.Count > 0) sends.Add(phoneHub.Clients.Clients(toPhone).SendAsync(Protocol.PhoneReceiveAudio, packet));
-            await Task.WhenAll(sends);
+            await WaitAtMostAsync(Task.WhenAll(sends), AudioWait, "列車無線の音声");
         }
         catch (Exception ex)
         {

@@ -29,6 +29,7 @@ public sealed partial class GameHub(
     [HubMethodName(Protocol.Join)]
     public JoinResult Join(JoinRequest request)
     {
+        if (request == null) return new JoinResult { Message = "参加の申し込みが空です" };
         if (request.ProtocolVersion != Protocol.Version)
         {
             return new JoinResult
@@ -110,6 +111,7 @@ public sealed partial class GameHub(
         }
 
         if (trainRadio.IsDispatcher(Context.ConnectionId)) return true; // 司令員の報告は、つながっている合図だけ
+        if (report == null) return false; // 中身のない報告は受け付けない（下で読む前に。例外で返さない）
 
         if (relay.IsConductor(Context.ConnectionId))
         {
@@ -191,11 +193,17 @@ public sealed partial class GameHub(
         return crewId is { Length: > 0 } && runCurves.Add(crewId, data);
     }
 
+    /// <summary>
+    /// 運転士の扱い（出発要求・入換で動かす・ワープの疑いの無視）をさせない人: 車掌と添乗。
+    /// 自動運転の車掌は、運転士と同じに在線に数えているので扱える。
+    /// </summary>
+    private bool NotDriver() =>
+        (relay.IsConductor(Context.ConnectionId) && !players.IsJoined(Context.ConnectionId)) || relay.IsRider(Context.ConnectionId);
+
     [HubMethodName(Protocol.RequestDeparture)]
     public string RequestDeparture()
     {
-        // 車掌・添乗は出せない（自動運転の車掌は運転士と同じに在線に数えているので出せる）
-        if ((relay.IsConductor(Context.ConnectionId) && !players.IsJoined(Context.ConnectionId)) || relay.IsRider(Context.ConnectionId)) return "出発要求は運転士が出します";
+        if (NotDriver()) return "出発要求は運転士が出します";
         var message = routes.RequestDeparture(Context.ConnectionId);
         broadcaster.Trigger();
         return message;
@@ -205,7 +213,7 @@ public sealed partial class GameHub(
     [HubMethodName(Protocol.ShuntMove)]
     public string ShuntMove()
     {
-        if (relay.IsConductor(Context.ConnectionId) || relay.IsRider(Context.ConnectionId)) return "入換で動かすのは運転士が扱います";
+        if (NotDriver()) return "入換で動かすのは運転士が扱います";
         var message = players.PressShunt(Context.ConnectionId);
         broadcaster.Trigger();
         return message;
@@ -215,7 +223,7 @@ public sealed partial class GameHub(
     [HubMethodName(Protocol.ShuntCancel)]
     public string ShuntCancel()
     {
-        if (relay.IsConductor(Context.ConnectionId) || relay.IsRider(Context.ConnectionId)) return "入換で動かすのは運転士が扱います";
+        if (NotDriver()) return "入換で動かすのは運転士が扱います";
         var message = players.CancelShunt(Context.ConnectionId);
         broadcaster.Trigger();
         return message;
@@ -225,7 +233,7 @@ public sealed partial class GameHub(
     [HubMethodName(Protocol.IgnoreAppearCheck)]
     public string IgnoreAppearCheck()
     {
-        if (relay.IsConductor(Context.ConnectionId) || relay.IsRider(Context.ConnectionId)) return "運転士が扱います";
+        if (NotDriver()) return "運転士が扱います";
         var message = players.IgnoreAppearCheck(Context.ConnectionId);
         broadcaster.Trigger();
         return message;
@@ -240,7 +248,7 @@ public sealed partial class GameHub(
     public void RouteResult(string message)
     {
         // 車掌・添乗のゲームの返事は、運転士の進路の判断に混ぜない（自動運転の車掌は運転士と同じに数えているので混ぜる）
-        if ((relay.IsConductor(Context.ConnectionId) && !players.IsJoined(Context.ConnectionId)) || relay.IsRider(Context.ConnectionId)) return;
+        if (NotDriver()) return;
         if (!string.IsNullOrEmpty(message) && message.Length < 200) routes.ReportResult(Context.ConnectionId, message);
     }
 

@@ -22,6 +22,15 @@ public sealed class StateBroadcaster : BackgroundService
     private readonly ILogger<StateBroadcaster> _logger;
     private readonly SemaphoreSlim _wake = new(0, 1);
 
+    /// <summary>Trigger で起こされても、前の周期の始まりからこれだけはあける（操作が続いても、進路の処理と全員への配信を詰めて回さない）。</summary>
+    private static readonly TimeSpan MinGap = TimeSpan.FromMilliseconds(100);
+
+    /// <summary>
+    /// 接続ごとの、まだ送り終わっていない配信。送り終わるまで、その人への次の配信は飛ばす（毎回「状態の全体」を送るので、飛ばしても次で追いつく）。
+    /// 回線の遅い1人に送りが積み重なったり、その人を待って進路の処理が止まったりしないように。
+    /// </summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Task> _inflight = new();
+
     private readonly CentralControl _central;
     private readonly ProtectionRadio _radio;
     private readonly CrewRelay _crew;
@@ -76,11 +85,15 @@ public sealed class StateBroadcaster : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var interval = TimeSpan.FromMilliseconds(Math.Clamp(_options.BroadcastIntervalMs, 100, 5000));
+        long last = 0;
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
                 await _wake.WaitAsync(interval, stoppingToken);
+                // Trigger で早く起きたときも、前の周期から MinGap はあける（その間の Trigger は1回にまとまる）
+                if (last != 0 && System.Diagnostics.Stopwatch.GetElapsedTime(last) is var since && since < MinGap)
+                    await Task.Delay(MinGap - since, stoppingToken);
             }
             catch (OperationCanceledException)
             {
@@ -89,11 +102,11 @@ public sealed class StateBroadcaster : BackgroundService
 
             try
             {
-                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                var started = last = System.Diagnostics.Stopwatch.GetTimestamp();
                 _routes.Tick();
                 var tickMs = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                 BuildViews();
-                var sendMs = await BroadcastAsync();
+                var sendMs = await BroadcastAsync(interval);
                 // 負荷の記録（管理画面・logs/load-*.log）。全体と、そのうち進路の処理（Tick）と送り終わるのを待った時間
                 _load.RecordBroadcast(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds, tickMs, sendMs);
             }
@@ -120,10 +133,15 @@ public sealed class StateBroadcaster : BackgroundService
         }
     }
 
-    /// <summary>全員へ配信する。戻り値は、送り終わるのを待った時間（ミリ秒。遅い回線の人がいると長くなる）。</summary>
-    private async Task<double> BroadcastAsync()
+    /// <summary>
+    /// 全員へ配信する。戻り値は、送り終わるのを待った時間（ミリ秒。遅い回線の人がいると長くなる）。
+    /// 待つのは maxWait まで（それより遅い人の送りは、待たずに次の周期へ進む。その人への配信は、送り終わるまで飛ばす）。
+    /// </summary>
+    private async Task<double> BroadcastAsync(TimeSpan maxWait)
     {
         var prepStarted = System.Diagnostics.Stopwatch.GetTimestamp(); // 内訳の記録（どこが重いかを見るため。RecordParts）
+        foreach (var (id, task) in _inflight)
+            if (task.IsCompleted) _inflight.TryRemove(new KeyValuePair<string, Task>(id, task));
         var players = _players.Snapshot();
         _occupancy.Record(players); // 在線の記録（変わった列車だけ logs/occupancy-*.log へ）
         var conductors = _crew.Conductors().Where(c => !_players.IsJoined(c.ConnectionId)).ToList(); // 自動運転の車掌は運転士と同じに送る（下の運転士の配信）
@@ -171,6 +189,7 @@ public sealed class StateBroadcaster : BackgroundService
         var activeNames = active.Select(i => i.Crossing).ToList();
         var gameTime = _clock.NowText;
         var shared = players.Where(p => p.Mode == ShareMode.Shared && p.InGame).ToList();
+        var occupancy = Occupancy.Of(shared); // 在線共有の列車がいる回路（1人ごとに全員の回路を集め直さないように、1回だけ数える）
         var leverStops = _routes.LeverStopSignals().Concat(_routes.ClearTimeStopSignals()).ToList(); // 方向てこの向きと、現示時素（踏切）で停止にする信号機
         var forced = _blocks.Forced(); // 強制進行にした閉塞信号機
         var sweep = _blocks.SweepActive(DateTime.UtcNow); // 10秒ごとに、停止にしていない閉塞信号機へ None を送り直す（赤の固定を解く）
@@ -182,10 +201,19 @@ public sealed class StateBroadcaster : BackgroundService
         var sends = new List<Task>(players.Count);
         double signalMs = 0, aiMs = 0, sendCallMs = 0;
         // 送信の呼び出し: SignalR はふつう、呼び出しの中で JSON にして書き込む（ほかの送信で混んでいるときは、あとで別のスレッドで書くので数えられない）
+        // 前の配信をまだ送り終わっていない人には送らない（次の周期で、そのときの状態の全体を送る）
         void Send(string connectionId, ClientState state)
         {
+            if (_inflight.TryGetValue(connectionId, out var pending) && !pending.IsCompleted)
+            {
+                _logger.LogDebug("前の配信を送り終わっていないので飛ばす {ConnectionId}", connectionId);
+                return;
+            }
+
             var sendStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-            sends.Add(SendAsync(connectionId, state));
+            var task = SendAsync(connectionId, state);
+            if (!task.IsCompleted) _inflight[connectionId] = task;
+            sends.Add(task);
             sendCallMs += Ms(sendStarted);
         }
         foreach (var p in players)
@@ -219,7 +247,7 @@ public sealed class StateBroadcaster : BackgroundService
                 // 同じ列車に乗っているはずの相手の列車が止められてしまうため
                 // 入換で動かしている列車（ゲームの中だけで X線へ走っている）は、ほかの列車の在線も方向てこも見ない（サーバーでは X線に止まったまま）
                 var shuntMoving = p.ShuntMove == ShuntMoveState.Moving;
-                var others = shared.Where(o => o.ConnectionId != p.ConnectionId && !SameTrain(o, p)).SelectMany(o => o.TrackCircuits).ToHashSet();
+                var others = occupancy.OthersOf(p);
                 if (shuntMoving) others.Clear();
                 // 連結する列車には、番線で待っている増結車の在線を見せない（止まってから入換信号機で、増結車のいる番線へ入るため）
                 others.ExceptWith(_routes.CouplingIgnored(p.ConnectionId));
@@ -330,8 +358,50 @@ public sealed class StateBroadcaster : BackgroundService
 
         RecordParts(prepMs, Ms(loopStarted), signalMs, aiMs, sendCallMs);
         var waitStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-        await Task.WhenAll(sends);
+        var all = Task.WhenAll(sends);
+        if (!all.IsCompleted) await Task.WhenAny(all, Task.Delay(maxWait)); // 遅い人の分は待ちきらない（SendAsync は例外を外へ出さない）
         return System.Diagnostics.Stopwatch.GetElapsedTime(waitStarted).TotalMilliseconds;
+    }
+
+    /// <summary>
+    /// 在線共有の列車がいる回路を、配信1回につき1回だけ数えたもの。
+    /// 1人ごとの「自分と、同じ列番の列車（<see cref="SameTrain"/>）を除いた、ほかの列車の在線」を、全員の回路を集め直さずに作る。
+    /// </summary>
+    private sealed class Occupancy
+    {
+        private readonly HashSet<string> _all = new();
+        private readonly Dictionary<string, int> _count = new(); // 回路 → そこにいる列車の数
+        private readonly Dictionary<string, Dictionary<string, int>> _byGroup = new(); // 同じ列車のまとまり → 回路 → そのまとまりの列車の数
+
+        /// <summary>同じ列車のまとまり: 列番があれば列番ごと、なければその人だけ。</summary>
+        private static string GroupOf(PlayerInfo p) => p.TrainNumber.Length > 0 ? "t:" + p.TrainNumber : "c:" + p.ConnectionId;
+
+        public static Occupancy Of(List<PlayerInfo> shared)
+        {
+            var o = new Occupancy();
+            foreach (var p in shared)
+            {
+                var key = GroupOf(p);
+                if (!o._byGroup.TryGetValue(key, out var group)) o._byGroup[key] = group = new();
+                foreach (var c in p.TrackCircuits.Distinct())
+                {
+                    o._all.Add(c);
+                    o._count[c] = o._count.GetValueOrDefault(c) + 1;
+                    group[c] = group.GetValueOrDefault(c) + 1;
+                }
+            }
+            return o;
+        }
+
+        /// <summary>p から見た、ほかの列車の在線（p 自身と、同じ列番の列車だけがいる回路を除く）。呼ぶたびに新しい集合を返す（呼ぶ側が書き換える）。</summary>
+        public HashSet<string> OthersOf(PlayerInfo p)
+        {
+            var others = new HashSet<string>(_all);
+            if (_byGroup.TryGetValue(GroupOf(p), out var group))
+                foreach (var (c, n) in group)
+                    if (_count[c] <= n) others.Remove(c);
+            return others;
+        }
     }
 
     /// <summary>
