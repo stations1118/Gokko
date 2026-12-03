@@ -21,6 +21,12 @@ public static class DutyDiagram
         return h * 3600 + m * 60 + (p.Length > 2 && int.TryParse(p[2], out var s) ? s : 0);
     }
 
+    /// <summary>
+    /// 行路で使う時刻（秒）。4時前は翌日として 24時間を足す（0:30 → 24:30）。
+    /// 行路を発車の順に並べる・休憩を入れる・行路のダイヤの時間の幅を決めるときは、0時をまたいでも順が崩れないようこれで読む。
+    /// </summary>
+    public static int? DaySec(string? text) => Sec(text) is { } v ? (v < 4 * 3600 ? v + 24 * 3600 : v) : null;
+
     /// <summary>範囲の駅（館浜〜赤山町。線区の並び）。</summary>
     public static List<string> RangeIds(RailData rail)
     {
@@ -44,11 +50,11 @@ public static class DutyDiagram
         {
             var s = stops[i];
             if (s.StationId == null || !row.TryGetValue(s.StationId, out var r)) continue;
-            if (Sec(s.Arr) is { } a) pts.Add([r, a]);
-            if (Sec(s.Dep) is { } b && b != Sec(s.Arr)) pts.Add([r, b]);
+            if (DaySec(s.Arr) is { } a) pts.Add([r, a]);
+            if (DaySec(s.Dep) is { } b && b != DaySec(s.Arr)) pts.Add([r, b]);
         }
 
-        // 日をまたぐ列車は、前の点より小さくなった時刻に24時間を足す
+        // 日をまたぐ列車は、前の点より小さくなった時刻に24時間を足す（4時前は DaySec で翌日にしてあるので、ふつうは当たらない）
         for (var k = 1; k < pts.Count; k++)
             if (pts[k][1] < pts[k - 1][1] - 12 * 3600) pts[k][1] += 24 * 3600;
         return pts;

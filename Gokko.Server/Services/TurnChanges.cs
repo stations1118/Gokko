@@ -257,6 +257,13 @@ public sealed class TurnChanges(RailData rail)
             var i = _changes.FindLastIndex(c => c.A == no || c.X == no);
             if (i < 0) return $"{no} の後運用は差し替えていません";
             var ch = _changes[i];
+            // あとの差し替えが同じ列車を動かしていれば、先にそちらを取り消してもらう（古い方を戻すと、あとの差し替えを上書きして、
+            // 2本が同じ後運用を持つ）。同じ列車に触れない差し替えは、どの順に戻しても互いに変わらない
+            var mine = new HashSet<string?> { ch.A, ch.X };
+            mine.Remove(null);
+            var later = _changes.Skip(i + 1).Where(c => mine.Contains(c.A) || mine.Contains(c.X)).Select(c => c.A).Distinct().ToList();
+            if (later.Count > 0)
+                return $"{string.Join("・", later)} の差し替えのほうが新しく、同じ列車を動かしています。先に {string.Join("・", later)} を取り消してください";
             _changes.RemoveAt(i);
             if (rail.Dia.TryGetValue(ch.A, out var a)) Put(a, ch.PrevA);
             if (ch.X != null && rail.Dia.TryGetValue(ch.X, out var x)) Put(x, ch.PrevX);
@@ -389,8 +396,8 @@ public sealed class TurnChanges(RailData rail)
         foreach (var (d, s, sp) in users.Where(u => u.S.Track == track && Overlaps(u.Span, from, to)).ToList())
         {
             if (keep?.Invoke(d.Number, sid) == true || RouteEngine.TrainInfo(d.Number)?.Dir is not { } dir) continue;
-            // 通過する列車は動かさない（サーバーの判断で通過列車を別の番線・待避線に回さない。司令員が見て決める）
-            if (s.Stop == "通過") continue;
+            // 通過する列車は動かさない（サーバーの判断で通過列車を別の番線・待避線に回さない。司令員が見て決める）。時刻表の通過は「通」
+            if (s.Stop == "通") continue;
             var routes = st.Routes[dir];
             var canArrive = s == d.Stops[0] || routes.Arrive.ContainsKey(orig);
             var canDepart = s == d.Stops[^1] || routes.Depart.ContainsKey(orig);

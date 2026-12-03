@@ -152,18 +152,30 @@ public sealed class TempTrains
     /// <summary>適用・取消で、ダイヤから外した列番（走っている自動運転の列車を消すため）。</summary>
     public event Action<IReadOnlyCollection<string>>? Removed;
 
-    private void Save()
+    /// <summary>保存する（_lock の中で）。書けなければ理由を返す（呼ぶ側は変更を戻して、その理由を画面へ返す）。</summary>
+    private string? Save()
     {
         try
         {
             var tmp = _path + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(new FileShape { Seq = _seq, Groups = _groups }, Json));
             File.Move(tmp, _path, overwrite: true);
+            return null;
         }
         catch (Exception ex)
         {
             _log?.LogWarning(ex, "{File} に保存できませんでした", FileName);
+            return $"{FileName} に保存できなかったので、変更を取りやめました（{ex.Message}）";
         }
+    }
+
+    /// <summary>保存し、書けなければ before（変更の前に写したもの）に戻して理由を返す（_lock の中で。ダイヤに重ねていない変更だけ）。</summary>
+    private string? SaveOrUndo(List<Group> before, int seqBefore)
+    {
+        if (Save() is not { } err) return null;
+        _groups = before;
+        _seq = seqBefore;
+        return err;
     }
 
     // =========================================================================================
@@ -196,6 +208,8 @@ public sealed class TempTrains
         if (errors.Count > 0) return (null, string.Join("\n", errors), warnings);
         lock (_lock)
         {
+            var before = _groups.Select(Clone).ToList();
+            var seqBefore = _seq;
             Group g;
             if (string.IsNullOrEmpty(id))
             {
@@ -213,7 +227,7 @@ public sealed class TempTrains
             g.Overnight = overnight;
             g.Trains = trains;
             g.UpdatedUtc = DateTime.UtcNow;
-            Save();
+            if (SaveOrUndo(before, seqBefore) is { } saveErr) return (null, saveErr, warnings);
             return (g.Id, null, warnings);
         }
     }
@@ -228,6 +242,9 @@ public sealed class TempTrains
         {
             var g = _groups.FirstOrDefault(x => x.Id == id);
             if (g == null) return "そのグループはありません";
+            // 適用中のグループは、状態を変えられない（取り下げ・削除は断る）ので、戻すときにダイヤを重ね直さなくてよい
+            var before = _groups.Select(Clone).ToList();
+            var seqBefore = _seq;
             var mine = g.Owner == user;
             switch (action)
             {
@@ -266,14 +283,12 @@ public sealed class TempTrains
                     if (!mine && !approver) return "作った人か運転課課長代理だけが消せます";
                     if (g.Applied || g.Status == Approved) return "承認したグループは消せません（取り下げてから消してください）";
                     _groups.Remove(g);
-                    Save();
-                    return null;
+                    return SaveOrUndo(before, seqBefore);
                 default:
                     return "その操作はありません";
             }
             g.UpdatedUtc = DateTime.UtcNow;
-            Save();
-            return null;
+            return SaveOrUndo(before, seqBefore);
         }
     }
 
@@ -302,7 +317,8 @@ public sealed class TempTrains
             removed = on ? new() : g.Trains.Where(t => !t.Base).Select(t => t.Number).ToList(); // 所定の列車の変更は、元に戻るだけ（走っている列車は消さない）
             var msg = ApplyLayer();
             if (msg != null) { g.Applied = !on; ApplyLayer(); return msg; }
-            Save();
+            // 保存できなければ適用・取消を戻す（再起動すると保存の中身に戻るので、画面と食い違わないように）
+            if (Save() is { } saveErr) { g.Applied = !on; ApplyLayer(); return saveErr; }
         }
         if (removed.Count > 0) Removed?.Invoke(removed);
         return null;
@@ -336,7 +352,12 @@ public sealed class TempTrains
                 ApplyLayer();
                 return msg;
             }
-            Save();
+            if (Save() is { } saveErr)
+            {
+                if (on) g.OffUnyo.Add(u); else g.OffUnyo.Remove(u);
+                if (g.Applied) ApplyLayer();
+                return saveErr;
+            }
         }
         if (removed.Count > 0) Removed?.Invoke(removed);
         return null;

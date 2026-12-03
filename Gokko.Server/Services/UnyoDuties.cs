@@ -222,42 +222,21 @@ public static class UnyoDuties
         return chains;
     }
 
-    /// <summary>行路を組んで Data/Duties.{名前}.csv に書く（名前を決めなければ Duties.unyo.csv）。</summary>
+    /// <summary>行路を組んで Data/Duties.{名前}.csv に書く（名前を決めなければ Duties.unyo.csv）。書けなければ例外（理由つき）。</summary>
     public static Result Write(string dataDir, RailData rail, int from, int to, int maxTransferSec, string? name = null)
     {
-        var file = name == null ? FileName : FileNameFor(name, dataDir).File ?? throw new InvalidOperationException(FileNameFor(name, dataDir).Error);
+        string file;
+        if (name == null) file = FileName;
+        else
+        {
+            var (f, err) = FileNameFor(name, dataDir);
+            file = f ?? throw new InvalidOperationException(err);
+        }
         var (csv, info) = Build(rail, from, to, maxTransferSec: maxTransferSec);
-        File.WriteAllText(Path.Combine(dataDir, file), csv, new UTF8Encoding(false));
+        if (DutyEdit.SaveCsv(dataDir, file, csv) is { } writeErr) throw new InvalidOperationException(writeErr);
         return info with { File = file };
     }
 
-    /// <summary>
-    /// 名前から行路表のファイル名（Duties.{名前}.csv）を作る。「Duties.」「.csv」は付けても付けなくてもよい。
-    /// 手で作った行路表（勤怠管理で作った印の行がないもの）と同じ名前なら、上書きしないよう断る。
-    /// </summary>
-    public static (string? File, string? Error) FileNameFor(string? name, string dataDir)
-    {
-        var n = (name ?? "").Trim();
-        if (n.EndsWith(".csv", StringComparison.OrdinalIgnoreCase)) n = n[..^4];
-        if (n.StartsWith("Duties.", StringComparison.OrdinalIgnoreCase)) n = n[7..];
-        if (n.Length == 0) return (null, "行路表の名前を入れてください");
-        if (n.Length > 40 || n.StartsWith('.') || n.Contains("..") || n.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
-            return (null, "行路表の名前に使えない字が入っています（/ \\ : * ? \" < > | など）");
-        if (n.Equals("sample", StringComparison.OrdinalIgnoreCase)) return (null, "その名前は使えません");
-        var file = $"Duties.{n}.csv";
-        var path = Path.Combine(dataDir, file);
-        if (File.Exists(path) && !MadeByKintai(path)) return (null, $"{file} は手で作った行路表なので上書きしません。ほかの名前にしてください");
-        return (file, null);
-    }
-
-    /// <summary>勤怠管理で作った行路表か（2行目に作った印の「#」の行がある）。</summary>
-    public static bool MadeByKintai(string path)
-    {
-        try
-        {
-            var second = File.ReadLines(path).Skip(1).FirstOrDefault() ?? "";
-            return second.StartsWith("# 運行番号から作った行路") || second.StartsWith("# 勤怠管理の「行路を組む」");
-        }
-        catch { return false; }
-    }
+    /// <summary>名前から行路表のファイル名（Duties.{名前}.csv）を作る（<see cref="DutyEdit.FileNameFor"/> と同じ）。</summary>
+    public static (string? File, string? Error) FileNameFor(string? name, string dataDir) => DutyEdit.FileNameFor(name, dataDir);
 }
