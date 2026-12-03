@@ -4,7 +4,7 @@
 // 自動運転の列車は、発駅に着いて止まったら特発臨の列番に変わって走る。ユーザーの列車は、タブレットに特発臨が出る（列番を入れ直してもらう）。
 // ほかの欄から列車を選んで開くときは GokkoRinji.pick(列番)。◆の窓では「打ち切り」を選ぶと、後運用の下に出る（GokkoRinji.popupHtml / popupEvent）。
 window.GokkoRinji = (() => {
-  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const esc = Gokko.esc;
   const suffix = { 特急: "A", 急行: "B", 準急: "C", 区急: "D", 快急: "K" };
   let picker = null;
 

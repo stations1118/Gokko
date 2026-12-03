@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 using Gokko.Server.Services;
 
@@ -67,7 +66,7 @@ public static class RelayPanelEndpoints
         g.MapPost("/{st}/op", (string st, RelayOp req, HttpRequest http, RelayPanels panels, CrewRoster crew, IConfiguration config) =>
         {
             if (panels.Get(st) is not { } s) return Results.NotFound(new { ok = false, message = $"駅 {st} の盤はありません" });
-            var crewId = crew.UserOfToken(http.Headers["X-Crew-Token"].ToString());
+            var crewId = crew.CrewIdOf(http);
             var keyAllowed = crewId != null && crew.HasRole(crewId, CrewRoster.RelayKeyRole);
             // 盤はログインした人だけが扱える（URL を直接開いた人が勝手に触らないように）。鍵は、さらに「信号扱い」の役職が要る
             if (crewId == null) return Results.Ok(new { ok = false, message = "盤を扱うには、社員番号でログインしてください" });
@@ -89,6 +88,6 @@ public static class RelayPanelEndpoints
         var adminKey = config["Gokko:AdminKey"];
         var given = http.Headers["X-Admin-Key"].ToString();
         return !string.IsNullOrEmpty(adminKey) && given.Length > 0
-            && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(given), Encoding.UTF8.GetBytes(adminKey));
+            && ServerOptions.SameSecret(given, adminKey);
     }
 }

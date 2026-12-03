@@ -874,9 +874,32 @@ public sealed class CrewController
     private StopDistanceResult UpdateStop(TciState s, TrainState raw, IReadOnlyList<SignalInfo> signals) =>
         _stopDistance.Update(new StopDistanceInput(
             raw.TotalLength, s.Speed, raw.CarStates?.Count ?? 0,
-            (raw.stationList ?? []).Select(x => new GameStop(x.Name ?? "", x.StopPosName ?? "", x.stopType != StopType.Passing, x.TotalLength)).ToList(),
+            GameStops(raw),
             signals.Select(x => new GameSignal(x.name ?? "", x.phase ?? "", x.distance)).ToList(),
             _game.Latest?.TrackCircuits ?? []));
+
+    private List<GameStop> _gameStops = new();
+
+    /// <summary>
+    /// 停車駅の並び（ゲームの stationList から）。20ms ごとに呼ばれるが、並びはシナリオの間ほとんど変わらないので、
+    /// 前回と同じなら前回作ったものを返す（StopDistance は読むだけで、持ち続けない）。
+    /// </summary>
+    private List<GameStop> GameStops(TrainState raw)
+    {
+        var list = raw.stationList;
+        var n = list?.Count ?? 0;
+        var same = n == _gameStops.Count;
+        for (var i = 0; same && i < n; i++)
+        {
+            var x = list![i];
+            var g = _gameStops[i];
+            same = g.Name == (x.Name ?? "") && g.StopPosName == (x.StopPosName ?? "") && g.Stops == (x.stopType != StopType.Passing) && g.TotalLength == x.TotalLength;
+        }
+
+        if (!same)
+            _gameStops = (list ?? []).Select(x => new GameStop(x.Name ?? "", x.StopPosName ?? "", x.stopType != StopType.Passing, x.TotalLength)).ToList();
+        return _gameStops;
+    }
 
     /// <summary>ランカーブを1つ記録する（運転士は人の運転、車掌は自動運転の間だけ）。</summary>
     private void Record(string mode, TciState s, TrainState raw, StopDistanceResult stop, IReadOnlyList<SignalInfo> signals, double gain, double stopOffset, long now) =>

@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using Gokko.Server.Services;
 
 namespace Gokko.Server;
@@ -11,15 +9,7 @@ public static class ExtensionEndpoints
 
     public static void MapExtensionEndpoints(this WebApplication app, ServerOptions options)
     {
-        var g = app.MapGroup("/api/admin/extension").AddEndpointFilter(async (ctx, next) =>
-        {
-            if (string.IsNullOrEmpty(options.AdminKey))
-                return Results.Problem("AdminKey が設定されていないため、管理機能は無効です", statusCode: 503);
-            var given = ctx.HttpContext.Request.Headers["X-Admin-Key"].ToString();
-            if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(given), Encoding.UTF8.GetBytes(options.AdminKey)))
-                return Results.Problem("管理キーが違います", statusCode: 401);
-            return await next(ctx);
-        });
+        var g = app.MapGroup("/api/admin/extension").AddEndpointFilter((ctx, next) => AdminEndpoints.RequireAdminKey(options, ctx, next));
 
         g.MapGet("", (ExtensionBook book, ExtensionExchange exchange) => Results.Ok(View(book, exchange)));
 

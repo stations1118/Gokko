@@ -30,6 +30,7 @@
 </head>
 <body>
 <main id="main"><h1>Discord ログイン</h1><div class="muted">読み込んでいます…</div></main>
+<script src="common.js"></script>
 <script>
   // #msg=お知らせ&return=戻る画面 … お知らせを出す（許可されなかった・承認待ち・クライアントに戻ってください など）
   // #apply=札 … まだ社員番号と紐づいていない Discord の人。3つから選ぶ
@@ -39,7 +40,7 @@
   const h = new URLSearchParams(location.hash.slice(1));
   history.replaceState(null, "", location.pathname); // 札をアドレスに残さない
   const $ = (id) => document.getElementById(id);
-  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const esc = Gokko.esc;
   let ret = h.get("return") || "";
   const back = () => ret.startsWith("/") && !ret.startsWith("//") ? `<a href="${esc(ret)}">‹ もとの画面に戻る</a>` : "";
   const main = $("main");
@@ -49,10 +50,7 @@
   }
 
   async function post(path, body) {
-    const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    const j = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(j.message || "うまくいきませんでした");
-    return j;
+    return Gokko.post(path, body);
   }
 
   async function apply(ticket) {

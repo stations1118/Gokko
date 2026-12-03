@@ -19,16 +19,16 @@ public static class OnboardEndpoints
         // 今の状態（乗っていなければ aboard = false）
         g.MapGet("", (HttpRequest http, CrewRoster crew, OnboardAudio onboard) =>
         {
-            if (crew.UserOfToken(http.Headers["X-Crew-Token"].ToString()) is not { } id)
-                return Results.Json(new { message = "ログインしてください" }, statusCode: 401);
+            if (crew.CrewIdOf(http) is not { } id)
+                return CrewAuth.LoginRequired();
             return Results.Ok(View(id, onboard));
         });
 
         // ボタンを押した（車内・車外・連絡のどれか。押すたびに入・切。どれか1つ）
         g.MapPost("", (HttpRequest http, OnboardPressRequest req, CrewRoster crew, OnboardAudio onboard) =>
         {
-            if (crew.UserOfToken(http.Headers["X-Crew-Token"].ToString()) is not { } id)
-                return Results.Json(new { message = "ログインしてください" }, statusCode: 401);
+            if (crew.CrewIdOf(http) is not { } id)
+                return CrewAuth.LoginRequired();
             if (onboard.TalkerOf(id) is not { } conn)
                 return Results.BadRequest(new { message = "PC のクライアントで、運転士か車掌として列車に乗ってから使ってください" });
             var result = onboard.Press(conn, req.Action ?? "");

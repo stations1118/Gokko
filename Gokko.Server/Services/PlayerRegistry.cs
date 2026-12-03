@@ -157,6 +157,9 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
 
     public int Count => _players.Count;
 
+    /// <summary>参加している接続の ID（継続乗務の在線・自動運転の列車は入れない）。列車無線の音声の宛先を決めるのに使う（全員の複製を作らない）。</summary>
+    public List<string> ConnectionIds() => _players.Keys.ToList();
+
     public void Add(string connectionId, ShareMode mode, string crewId = "")
     {
         var now = DateTime.UtcNow;

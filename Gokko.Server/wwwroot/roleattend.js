@@ -5,7 +5,7 @@
 // 乗務の出勤（行路）とは別。サーバーは /api/tid/crew/role-attendance・/api/tid/crew/role-attend
 (function () {
   const RELAY = "信号扱い";
-  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const esc = Gokko.esc;
   const style = document.createElement("style");
   style.textContent = `
     .ra-modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: grid; place-items: center; padding: 16px; z-index: 50; }
@@ -42,10 +42,7 @@
     return res.json();
   }
   async function send(token, role, on, station) {
-    const res = await fetch("/api/tid/crew/role-attend", { method: "POST", headers: { "Content-Type": "application/json", "X-Crew-Token": token }, body: JSON.stringify({ role, on, station }) });
-    const j = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(j.message || "うまくいきませんでした");
-    return j;
+    return Gokko.post("/api/tid/crew/role-attend", { role, on, station }, { "X-Crew-Token": token });
   }
   const names = (people) => people.map((p) => esc(p.name)).join("、");
 

@@ -44,6 +44,7 @@
   .menu-link:hover { opacity: 1; }
   .chipg.focus rect { stroke: #ffc400; stroke-width: 3; }
 </style>
+<script src="common.js"></script>
 <script src="menulink.js"></script>
 </head>
 <body>
@@ -88,9 +89,7 @@
   let layout = null;
   const PAD = { left: 1, top: 0.5, right: 2, bottom: 1 }; // マス目
 
-  function esc(s) {
-    return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  }
+  function esc(s) { return Gokko.esc(s); }
 
   // 軌道回路名の画面は、札の中に遅れ（+3）も書くので横を広く取る
   const CHIP = { w: NAMES ? 80 : 66, h: 18, row: 20, stair: 14, max: 5 };
@@ -907,11 +906,7 @@
       }
       if (NAMES && signals.length === 0) { try { signals = await (await fetch("/api/tid/signals", { cache: "no-store" })).json(); } catch (e) {} }
       if (REPLAY) { if (replayState) showReplay(); return; } // 描き直すだけ（ずらすのは新しい時刻を受け取ったときだけ）
-      const res = await fetch("/api/tid/state", { cache: "no-store" });
-      let json = null;
-      try { json = await res.json(); } catch (e) {}
-      if (!res.ok) throw new Error((json && (json.message || json.detail)) || ("HTTP " + res.status));
-      render(json);
+      render(await Gokko.api("/api/tid/state"));
       $("conn").textContent = "接続中"; $("conn").className = "status ok";
       $("error").textContent = "";
     } catch (e) {

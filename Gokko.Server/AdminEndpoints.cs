@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using Gokko.Server.Services;
 
 namespace Gokko.Server;
@@ -131,8 +129,20 @@ public static class AdminEndpoints
     /// <summary>画面向けの JSON の設定（camelCase）。要求のたびに作ると、そのたびに型の調べ直しが走るので、1つを使い回す。</summary>
     private static readonly System.Text.Json.JsonSerializerOptions WebJson = new(System.Text.Json.JsonSerializerDefaults.Web);
 
-    private static bool SameKey(string given, string expected) =>
-        CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(given), Encoding.UTF8.GetBytes(expected));
+    private static bool SameKey(string given, string expected) => ServerOptions.SameSecret(given, expected);
+
+    /// <summary>管理キー（ヘッダー X-Admin-Key）を確かめる。管理画面の呼び出し（/api/admin と、その下の別のまとまり）に付ける。</summary>
+    internal static async ValueTask<object?> RequireAdminKey(ServerOptions options, EndpointFilterInvocationContext ctx, EndpointFilterDelegate next)
+    {
+        if (string.IsNullOrEmpty(options.AdminKey))
+            return Results.Problem("AdminKey が設定されていないため、管理機能は無効です", statusCode: 503);
+
+        var given = ctx.HttpContext.Request.Headers["X-Admin-Key"].ToString();
+        if (!SameKey(given, options.AdminKey))
+            return Results.Problem("管理キーが違います", statusCode: 401);
+
+        return await next(ctx);
+    }
 
     /// <summary>信号制御盤のある駅（盤のデータが入っている駅だけ。路線の順）。信号扱いの出勤の駅の枠に使う。並びは /api/relay/stations と同じ。</summary>
     private static List<(string Id, string Name)> RelayStations(RelayPanels panels, RailData rail, GameData data)
@@ -146,17 +156,7 @@ public static class AdminEndpoints
 
     public static void MapAdminEndpoints(this WebApplication app, ServerOptions options)
     {
-        var admin = app.MapGroup("/api/admin").AddEndpointFilter(async (ctx, next) =>
-        {
-            if (string.IsNullOrEmpty(options.AdminKey))
-                return Results.Problem("AdminKey が設定されていないため、管理機能は無効です", statusCode: 503);
-
-            var given = ctx.HttpContext.Request.Headers["X-Admin-Key"].ToString();
-            if (!SameKey(given, options.AdminKey))
-                return Results.Problem("管理キーが違います", statusCode: 401);
-
-            return await next(ctx);
-        });
+        var admin = app.MapGroup("/api/admin").AddEndpointFilter((ctx, next) => RequireAdminKey(options, ctx, next));
 
         // ダイヤグラムの設定画面（diasettings.html。他の参加者に公開する用）。ヘッダー X-Dia-Key に DiaPassword を付けて呼ぶ。
         // できるのはダイヤグラムの表示と操作と、ロープレ時刻の設定・停止・再開（特発の作動などは触れない。特発の解除と作動を続ける時間の変更はできる）
@@ -164,7 +164,7 @@ public static class AdminEndpoints
         var dia = app.MapGroup("/api/dia").AddEndpointFilter(async (ctx, next) =>
         {
             var crew = ctx.HttpContext.RequestServices.GetRequiredService<CrewRoster>();
-            if (crew.UserOfToken(ctx.HttpContext.Request.Headers["X-Crew-Token"].ToString()) is { } crewId && crew.HasRole(crewId, CrewRoster.DispatcherRole))
+            if (crew.CrewIdOf(ctx.HttpContext.Request) is { } crewId && crew.HasRole(crewId, CrewRoster.DispatcherRole))
                 return await next(ctx);
 
             if (string.IsNullOrEmpty(options.DiaPassword))
@@ -187,9 +187,9 @@ public static class AdminEndpoints
         static async ValueTask<object?> DispatcherOnly(EndpointFilterInvocationContext ctx, EndpointFilterDelegate next)
         {
             var crew = ctx.HttpContext.RequestServices.GetRequiredService<CrewRoster>();
-            var token = ctx.HttpContext.Request.Headers["X-Crew-Token"].ToString();
+            var token = ctx.HttpContext.Request.CrewToken();
             if (crew.UserOfToken(token) is not { } id)
-                return Results.Json(new { message = token.Length > 0 ? "ログインが切れました。もう一度ログインしてください" : "ログインしてください", login = true }, statusCode: 401);
+                return CrewAuth.LoginExpired(token);
             if (!crew.HasRole(id, CrewRoster.DispatcherRole))
                 return Results.Json(new { message = $"ID:{id} には司令員の役職がありません（勤怠管理で振ってもらってください）", login = true }, statusCode: 403);
             return await next(ctx);
@@ -249,7 +249,7 @@ public static class AdminEndpoints
         view.MapGet("/tablet", (HttpRequest http, string? train, RouteEngine engine, DutyRosters rosters, CrewRoster crew, PlayerRegistry players, TokuhatsuRinji rinji) =>
         {
             var roster = rosters.Current;
-            var token = http.Headers["X-Crew-Token"].ToString();
+            var token = http.CrewToken();
             var id = crew.UserOfToken(token);
             if (token.Length > 0 && id == null) return Results.Json(new { message = "ログインが切れました。もう一度ログインしてください", logout = true }, statusCode: 401);
             crew.CrewActive(id); // タブレットを開いている間は、乗務員の自動退勤を数え直す
@@ -275,21 +275,21 @@ public static class AdminEndpoints
         // 出勤（タブレットの［出勤］）: 行路がなければ、空いている行路をランダムに1つ割り当てる（所属を見る。前回と同じ行路は避ける）
         view.MapPost("/crew/attend", (HttpRequest http, CrewRoster crew, DutyRosters rosters) =>
         {
-            if (crew.UserOfToken(http.Headers["X-Crew-Token"].ToString()) is not { } id) return Results.Json(new { message = "ログインしてください" }, statusCode: 401);
+            if (crew.CrewIdOf(http) is not { } id) return CrewAuth.LoginRequired();
             var (ok, error) = crew.Attend(id, rosters.Current);
             return ok == null ? Results.BadRequest(new { message = error }) : Results.Ok(new { duties = ok.Duties, assigned = ok.Assigned, message = ok.Message });
         });
         // 行路を選んで出勤（出勤簿の［この行路で出勤］）: 空いている行路なら、その行路を担当にする。同時に選んだときは先着（2人目には断りを返す）
         view.MapPost("/crew/attend-duty", (HttpRequest http, CrewAttendDutyRequest req, CrewRoster crew, DutyRosters rosters) =>
         {
-            if (crew.UserOfToken(http.Headers["X-Crew-Token"].ToString()) is not { } id) return Results.Json(new { message = "ログインしてください" }, statusCode: 401);
+            if (crew.CrewIdOf(http) is not { } id) return CrewAuth.LoginRequired();
             var (ok, error) = crew.AttendWithDuty(id, req.Duty, rosters.Current);
             return ok == null ? Results.Conflict(new { message = error }) : Results.Ok(new { duties = ok.Duties, assigned = ok.Assigned, message = ok.Message });
         });
         // 退勤（タブレットの［退勤］）: 出勤を外し、担当していた行路（臨変も）を外す
         view.MapPost("/crew/leave", (HttpRequest http, CrewRoster crew) =>
         {
-            if (crew.UserOfToken(http.Headers["X-Crew-Token"].ToString()) is not { } id) return Results.Json(new { message = "ログインしてください" }, statusCode: 401);
+            if (crew.CrewIdOf(http) is not { } id) return CrewAuth.LoginRequired();
             var (released, error) = crew.Leave(id);
             return released == null ? Results.BadRequest(new { message = error })
                 : Results.Ok(new { released, message = released.Count > 0 ? $"退勤しました。行路 {string.Join("・", released)} を外しました" : "退勤しました" });
@@ -299,7 +299,7 @@ public static class AdminEndpoints
         // 信号扱いは駅ごと: 盤のある駅（路線の順）を stations に並べ、駅ごとの出勤者を入れる（だれもいなければ空き）
         view.MapGet("/crew/role-attendance", (HttpRequest http, CrewRoster crew, RelayPanels panels, RailData rail, GameData data) =>
         {
-            var id = crew.UserOfToken(http.Headers["X-Crew-Token"].ToString());
+            var id = crew.CrewIdOf(http);
             var list = crew.RoleAttendees();
             var stations = RelayStations(panels, rail, data);
             object Person((string Id, string Name, DateTime Utc, string Station) p) =>
@@ -321,7 +321,7 @@ public static class AdminEndpoints
         // 司令員・信号扱いの出勤・退勤（その役職の画面を開く前の「出勤」のポップ、出勤者の欄の［退勤］）。信号扱いは扱う駅（station）を付ける
         view.MapPost("/crew/role-attend", (HttpRequest http, CrewRoleAttendRequest req, CrewRoster crew, RelayPanels panels, RailData rail, GameData data) =>
         {
-            if (crew.UserOfToken(http.Headers["X-Crew-Token"].ToString()) is not { } id) return Results.Json(new { message = "ログインしてください" }, statusCode: 401);
+            if (crew.CrewIdOf(http) is not { } id) return CrewAuth.LoginRequired();
             var on = req.On != false;
             var st = on && req.Role == CrewRoster.RelayKeyRole ? RelayStations(panels, rail, data).FirstOrDefault(s => s.Id == req.Station) : default;
             if (on && req.Role == CrewRoster.RelayKeyRole && st.Id == null) return Results.BadRequest(new { message = "扱う駅を選んでください" });
@@ -331,7 +331,7 @@ public static class AdminEndpoints
         // 列番を入れて開いたとき: 行路がなければ、その列車の行路を割り当てる（埋まっていれば臨変）
         view.MapPost("/crew/take", (HttpRequest http, CrewTakeRequest req, CrewRoster crew, DutyRosters rosters) =>
         {
-            if (crew.UserOfToken(http.Headers["X-Crew-Token"].ToString()) is not { } id) return Results.Json(new { message = "ログインしてください" }, statusCode: 401);
+            if (crew.CrewIdOf(http) is not { } id) return CrewAuth.LoginRequired();
             if (string.IsNullOrWhiteSpace(req.Train)) return Results.BadRequest(new { message = "列番を入れてください" });
             var (ok, error) = crew.TakeTrain(id, req.Train, rosters.Current);
             return ok == null ? Results.BadRequest(new { message = error }) : Results.Ok(new { duties = ok.Duties, assigned = ok.Assigned, message = ok.Message });
@@ -346,7 +346,7 @@ public static class AdminEndpoints
         // スマホでログインする QR コード（ログインしている本人に出す。中身は {origin}/menu.html#qr=使い捨ての番号）
         view.MapPost("/crew/qr", (HttpRequest http, CrewQrRequest req, CrewRoster crew) =>
         {
-            if (crew.UserOfToken(http.Headers["X-Crew-Token"].ToString()) is not { } id) return Results.Json(new { message = "ログインしてください" }, statusCode: 401);
+            if (crew.CrewIdOf(http) is not { } id) return CrewAuth.LoginRequired();
             // スマホから見える住所（PC の画面のアドレス）。http・https だけ
             if (!Uri.TryCreate(req.Origin, UriKind.Absolute, out var origin) || (origin.Scheme != "http" && origin.Scheme != "https"))
                 return Results.BadRequest(new { message = "アドレスが正しくありません" });
@@ -364,9 +364,9 @@ public static class AdminEndpoints
         });
         // 乗務メニューから画面を開くときの引き継ぎ札（30秒・1回だけ）。URL を直接開いたときは札がないので、画面がログインを求める
         view.MapPost("/crew/handoff", (HttpRequest http, CrewRoster crew) =>
-            crew.IssueHandoff(http.Headers["X-Crew-Token"].ToString()) is { } code
+            crew.IssueHandoff(http.CrewToken()) is { } code
                 ? Results.Ok(new { code })
-                : Results.Json(new { message = "ログインしてください" }, statusCode: 401));
+                : CrewAuth.LoginRequired());
         view.MapPost("/login/handoff", (CrewQrLoginRequest req, CrewRoster crew) =>
         {
             var (id, token) = crew.RedeemHandoff(req.Code);
@@ -387,8 +387,8 @@ public static class AdminEndpoints
         // 出勤簿のために、名前・所属・乗務の出勤・持っている行路も返す
         view.MapGet("/crew/me", (HttpRequest http, CrewRoster crew, DutyRosters rosters) =>
         {
-            if (crew.InfoOf(crew.UserOfClientToken(http.Headers["X-Crew-Token"].ToString())) is not { } u) // クライアントの仮の合い札でもよい
-                return Results.Json(new { message = "ログインしてください" }, statusCode: 401);
+            if (crew.InfoOf(crew.UserOfClientToken(http.CrewToken())) is not { } u) // クライアントの仮の合い札でもよい
+                return CrewAuth.LoginRequired();
             var l = LinkInfo(crew, u.Id);
             var duties = crew.DutiesOf(u.Id).Where(d => rosters.Current.DutyById(d) != null).ToList();
             return Results.Ok(new { id = u.Id, name = u.Name, depot = u.Depot, roles = u.Roles, attended = crew.AttendedAt(u.Id) != null, duties,
@@ -396,7 +396,7 @@ public static class AdminEndpoints
         });
         view.MapPost("/logout", (HttpRequest http, CrewRoster crew) =>
         {
-            crew.Logout(http.Headers["X-Crew-Token"].ToString());
+            crew.Logout(http.CrewToken());
             return Results.Ok(new { ok = true });
         });
 
@@ -503,7 +503,7 @@ public static class AdminEndpoints
             if (!full)
             {
                 var crew = ctx.HttpContext.RequestServices.GetRequiredService<CrewRoster>();
-                var id = crew.UserOfToken(ctx.HttpContext.Request.Headers["X-Crew-Token"].ToString());
+                var id = crew.CrewIdOf(ctx.HttpContext.Request);
                 dispatcher = id != null && crew.HasRole(id, CrewRoster.DispatcherRole);
                 if (!limited && !dispatcher)
                     return Results.Problem(id == null ? "管理キーが違います" : "勤怠管理は、役職「司令員」の人だけが開けます", statusCode: 401);
@@ -836,7 +836,7 @@ public static class AdminEndpoints
                 if (r > 0) incidents.Note($"ダイヤのリセット: 特発臨 {r}本を取消");
                 incidents.Note(n + t == 0
                     ? "ダイヤのリセット: 取り消す手動の設定はありません"
-                    : $"ダイヤのリセット: 列車ごとの指示・出発順序・走行順 {n}件、後運用の差し替え {t}件を取消");
+                    : $"ダイヤのリセット: 列車ごとの指示・出発順序・走行順・切った接続 {n}件、後運用の差し替え {t}件を取消");
             }
 
             if (req.Clear == true)

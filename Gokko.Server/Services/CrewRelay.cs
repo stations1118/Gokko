@@ -113,6 +113,21 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
     public List<ConductorInfo> Riders() => Copy(_riders);
 
     /// <summary>
+    /// 列車無線を聞ける、車掌と添乗（乗客でない添乗だけ）の接続ID。並びは Conductors・Riders と同じ。
+    /// 音声1パケットごとに宛先を決めるので、Conductors・Riders のように全部の項目を複製しない。
+    /// </summary>
+    public List<string> RadioListenerIds()
+    {
+        var list = new List<string>();
+        foreach (var c in _conductors.Values)
+            lock (c) list.Add(c.ConnectionId);
+        foreach (var r in _riders.Values)
+            lock (r)
+                if (!r.Passenger) list.Add(r.ConnectionId);
+        return list;
+    }
+
+    /// <summary>
     /// 社員番号の人が、その列番に車掌として許可されて乗っているか（中継 /crew の側で）。
     /// 放送装置は、許可された車掌だけに使わせる（列番を入れただけの人に、インターホンを聞かせないため）。
     /// </summary>

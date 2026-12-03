@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using Gokko.Common;
 using Gokko.Server.Services;
 using Microsoft.AspNetCore.SignalR;
@@ -38,7 +36,7 @@ public sealed partial class GameHub(
             };
         }
 
-        if (!PasswordMatches(request.Password))
+        if (!options.PassphraseMatches(request.Password))
             return new JoinResult { Message = "合言葉が違います" };
 
         // 乗務員のログインが要る（社員番号とパスワードでログインして受け取った合い札）
@@ -355,12 +353,5 @@ public sealed partial class GameHub(
         var result = dispatcherProtection.Set(Context.ConnectionId, active, firstStation, lastStation);
         broadcaster.Trigger();
         return result;
-    }
-
-    private bool PasswordMatches(string? given)
-    {
-        if (string.IsNullOrEmpty(options.Password)) return true;
-        return CryptographicOperations.FixedTimeEquals(
-            Encoding.UTF8.GetBytes(given ?? ""), Encoding.UTF8.GetBytes(options.Password));
     }
 }
