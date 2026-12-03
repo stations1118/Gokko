@@ -132,9 +132,82 @@ public sealed partial class RouteEngine
         return from + secs;
     }
 
+    /// <summary>接続の組の、いまの様子（司令用管理画面の一覧と、周期の記録で同じものを使う）。</summary>
+    private sealed record ConnectionState(
+        TrainRun? Waiter, TrainRun? Feeder, bool? Arrived, double? Eta, bool Cut, double? Delay, bool Waiting,
+        string? Blocked, bool OwnTrack, bool Jam, double? FeederLate, bool OverLimit, bool Alert);
+
+    /// <summary>
+    /// 接続の組の、いまの様子。待つ列車か接続を受ける列車が走っていて、待つ列車がまだその駅を出ていない組だけ（ほかは null）。
+    /// _lock の中で呼ぶ。
+    /// </summary>
+    private ConnectionState? StateOf(ConnectionTable.Connection c, double now)
+    {
+        var waiter = _runs.Values.FirstOrDefault(r => r.HasPosition && r.Dia?.Number == c.Waiter);
+        var ws = waiter?.Stations.FirstOrDefault(s => s.St.Id == c.StationId);
+        if (waiter != null && (ws == null || ws.Done || IsCutOff(waiter, ws))) return null; // もう出た・来ない
+        var feeder = ConnectionFeeder(c);
+        if (waiter == null && feeder == null) return null;
+
+        var arrived = feeder == null ? (bool?)null : FeederArrived(feeder, c.StationId);
+        var eta = feeder != null && arrived == false ? FeederEta(feeder, c.StationId) : null;
+        var cut = _connections.IsCut(c);
+        var delay = eta is { } e ? e - c.WaiterDep : (double?)null;
+        var waiting = ws != null && ws.DepartWait.StartsWith("接続待ち", StringComparison.Ordinal) && ws.Depart != GroupState.Requested;
+        var live = waiter != null && ws != null && feeder != null && !cut && arrived == false;
+        // 詰まり: 接続を受ける列車がこの列車のいる番線に着く（この列車が出るまで着けない。ConnectionHold のいちばん目の形）
+        var ownTrack = live && feeder!.Stations.FirstOrDefault(s => s.St.Id == c.StationId) is { Track: { } ft } && ft == ws!.Track && OnOwnTrack(waiter!, ws);
+        // 詰まり: 接続を受ける列車の前の列車が、待つ列車の番線に入れず、接続を受ける列車が着けない（切らないとお互いに動けない）。
+        // 番線に着けないのが接続を受ける列車そのもの（ownTrack）なら、その列車を出す（画面は「X が番線に入れず、着けません」と出す）
+        var blocked = ownTrack ? feeder!.Train : live ? FeederBlockedBy(waiter!, ws!, feeder!)?.Train : null;
+        // ほかの詰まり（接続を受ける列車も、まわりまわってこの列車を待っている輪）
+        var jam = blocked == null && live && InJam(waiter!, feeder!);
+        // 待つ上限: 接続を受ける列車の遅れ見込みが上限（ConnectionLateLimit）を超えた（ConnectionHold と同じ判定。不在なら自動で切る）
+        var feederLate = feeder != null && arrived == false ? FeederLate(feeder, c) : null;
+        var overLimit = blocked == null && !jam && waiter != null && !cut && feederLate > ConnectionLateLimit.TotalSeconds;
+        var alert = waiter != null && !cut && arrived == false && (delay > 0 || waiting && now > c.WaiterDep) || blocked != null || jam || overLimit;
+        return new ConnectionState(waiter, feeder, arrived, eta, cut, delay, waiting, blocked, ownTrack, jam, feederLate, overLimit, alert);
+    }
+
+    /// <summary>
+    /// 接続の遅れ見込み・待つ上限を記録に出す（周期ごと。_lock の中で）。司令用管理画面をだれも開いていなくても書く。1組に1度。
+    /// </summary>
+    private void NoteConnections()
+    {
+        if (!DiaMode) return;
+        var now = NowSec();
+        foreach (var c in _connections.All)
+        {
+            if (StateOf(c, now) is not { } s) continue;
+            if (s.Alert && _connectionNoted.Add(c.Key))
+                _log.Note($"接続の遅れ見込み: {c.StationName} {c.Waiter}（{FormatDiaTime(c.WaiterDep)}発）が {c.Feeder} を待って"
+                          + (s.Delay is { } dl && dl > 0 ? $"約{Math.Ceiling(dl / 60)}分遅れる見込み" : "遅れています"));
+            // 出勤中は自動で切らないので、遅れの知らせに加えて、切るよう知らせる（1組に1度）
+            if (s.OverLimit && !AutoInstructionRule.MayUntangle(JamWaitKind.Instruction, _crew) && _connectionLateNoted.Add(c.Key))
+                _log.Note($"接続の待つ上限: {c.StationName} {c.Waiter} の {c.Feeder} 待ち。{c.Feeder} が約{Math.Ceiling(s.FeederLate!.Value / 60)}分遅れる見込みで、"
+                          + $"待つ上限（{ConnectionLateLimit.TotalMinutes:0}分）を超えています。接続を切ってください（司令員が出勤中のため、自動では切りません）");
+        }
+    }
+
+    /// <summary>
+    /// ロープレ時刻を設定したとき（CentralControl.ResetManual から）: 切った接続（司令員が切った組も、自動で切った組も）を戻し、
+    /// 知らせた組の覚えも消す。ほかの指示（番線・抑止・順序など）が同じ操作で消えるのに合わせる。戻した組（記録用の文）を返す。
+    /// </summary>
+    private List<string> ResetConnections()
+    {
+        var restored = _connections.ResetCuts();
+        lock (_lock)
+        {
+            _connectionNoted.Clear();
+            _connectionLateNoted.Clear();
+        }
+        return restored;
+    }
+
     /// <summary>
     /// 司令用管理画面の接続待ちの一覧。待つ列車か接続を受ける列車が走っていて、待つ列車がまだその駅を出ていない組だけ。
     /// alert: 接続を受ける列車の着く見込みが、待つ列車のダイヤの発車時刻を過ぎる（接続で待つ列車が遅れる見込み）。
+    /// 記録（遅れ見込み・待つ上限）は周期の側（NoteConnections）で書く。
     /// </summary>
     public object ConnectionsView()
     {
@@ -144,32 +217,9 @@ public sealed partial class RouteEngine
             var rows = new List<object>();
             foreach (var c in _connections.All)
             {
-                var waiter = _runs.Values.FirstOrDefault(r => r.HasPosition && r.Dia?.Number == c.Waiter);
-                var ws = waiter?.Stations.FirstOrDefault(s => s.St.Id == c.StationId);
-                if (waiter != null && (ws == null || ws.Done || IsCutOff(waiter, ws))) continue; // もう出た・来ない
-                var feeder = ConnectionFeeder(c);
-                if (waiter == null && feeder == null) continue;
-
-                var arrived = feeder == null ? (bool?)null : FeederArrived(feeder, c.StationId);
-                var eta = feeder != null && arrived == false ? FeederEta(feeder, c.StationId) : null;
-                var cut = _connections.IsCut(c);
-                var delay = eta is { } e ? e - c.WaiterDep : (double?)null;
-                var waiting = ws != null && ws.DepartWait.StartsWith("接続待ち", StringComparison.Ordinal) && ws.Depart != GroupState.Requested;
-                // 詰まり: 接続を受ける列車の前の列車が、待つ列車の番線に入れず、接続を受ける列車が着けない（切らないとお互いに動けない）
-                var blocked = waiter != null && ws != null && feeder != null && !cut && arrived == false ? FeederBlockedBy(waiter, ws, feeder)?.Train : null;
-                // ほかの詰まり（接続を受ける列車も、まわりまわってこの列車を待っている輪）
-                var jam = blocked == null && waiter != null && feeder != null && !cut && arrived == false && InJam(waiter, feeder);
-                // 待つ上限: 接続を受ける列車の遅れ見込みが上限（ConnectionLateLimit）を超えた（ConnectionHold と同じ判定。不在なら自動で切る）
-                var feederLate = feeder != null && arrived == false ? FeederLate(feeder, c) : null;
-                var overLimit = blocked == null && !jam && waiter != null && !cut && feederLate > ConnectionLateLimit.TotalSeconds;
-                var alert = waiter != null && !cut && arrived == false && (delay > 0 || waiting && now > c.WaiterDep) || blocked != null || jam || overLimit;
-                if (alert && _connectionNoted.Add(c.Key))
-                    _log.Note($"接続の遅れ見込み: {c.StationName} {c.Waiter}（{FormatDiaTime(c.WaiterDep)}発）が {c.Feeder} を待って"
-                              + (delay is { } dl && dl > 0 ? $"約{Math.Ceiling(dl / 60)}分遅れる見込み" : "遅れています"));
-                // 出勤中は自動で切らないので、遅れの知らせに加えて、切るよう知らせる（1組に1度）
-                if (overLimit && !AutoInstructionRule.MayUntangle(JamWaitKind.Instruction, _crew) && _connectionLateNoted.Add(c.Key))
-                    _log.Note($"接続の待つ上限: {c.StationName} {c.Waiter} の {c.Feeder} 待ち。{c.Feeder} が約{Math.Ceiling(feederLate!.Value / 60)}分遅れる見込みで、"
-                              + $"待つ上限（{ConnectionLateLimit.TotalMinutes:0}分）を超えています。接続を切ってください（司令員が出勤中のため、自動では切りません）");
+                if (StateOf(c, now) is not { } s) continue;
+                var (waiter, feeder, arrived, eta, cut, delay, waiting, blocked, jam, feederLate, overLimit, alert) =
+                    (s.Waiter, s.Feeder, s.Arrived, s.Eta, s.Cut, s.Delay, s.Waiting, s.Blocked, s.Jam, s.FeederLate, s.OverLimit, s.Alert);
 
                 rows.Add(new
                 {
@@ -188,6 +238,8 @@ public sealed partial class RouteEngine
                     delaySeconds = delay is { } d2 ? (int)Math.Round(Math.Max(0, d2)) : (int?)null,
                     waiting,
                     blocked,
+                    // blocked のうち、接続を受ける列車そのものが、待つ列車のいる番線に着く形（この列車が出るまで着けない）
+                    ownTrack = s.OwnTrack,
                     jam,
                     // 接続を受ける列車の遅れ見込み（秒）と、待つ上限を超えたか（超えたら、切るよう知らせる。不在なら自動で切る）
                     feederLateSeconds = feederLate is { } fl ? (int)Math.Round(Math.Max(0, fl)) : (int?)null,

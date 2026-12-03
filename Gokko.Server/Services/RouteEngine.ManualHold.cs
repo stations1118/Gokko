@@ -18,10 +18,13 @@ public sealed partial class RouteEngine
     /// </summary>
     private void UndoStuckManualHold(TrainRun run, StationRun st)
     {
+        var key = (run.Train, st.St.Id);
         var hold = _central.Hold(run.Train, st.St.Id);
-        if (hold == HoldKind.None) return;
+        // 抑止が外れた（人の手・ロープレ時刻の設定など）・人の抑止に変わったら、待ち始めの時刻も忘れる
+        // （残すと、次にこの駅で手動進路の取消の抑止が入ったとき、30秒待たずに外す候補にしてしまう）
+        if (hold == HoldKind.None) { _cancelHoldWaitSince.Remove(key); return; }
         var mark = _central.HoldMark(run.Train, st.St.Id);
-        if (!AutoInstructionRule.Owns(InstructionSource.ManualRouteCancel, mark)) return; // 人の抑止は外さない
+        if (!AutoInstructionRule.Owns(InstructionSource.ManualRouteCancel, mark)) { _cancelHoldWaitSince.Remove(key); return; } // 人の抑止は外さない
 
         // この列車を待っている、ほかの列車
         var stuck = new[] { $"在線（{run.Train}）", $"対向列車（{run.Train}）" };
@@ -29,13 +32,12 @@ public sealed partial class RouteEngine
         var mine = new HashSet<string>();
         if ((hold & HoldKind.Arrive) != 0) mine.UnionWith(Circuits(st.ArrivePath));
         if ((hold & HoldKind.Depart) != 0) mine.UnionWith(Circuits(st.DepartPath));
-        if (mine.Count == 0) return;
+        if (mine.Count == 0) { _cancelHoldWaitSince.Remove(key); return; }
         var other = _runs.Values.FirstOrDefault(o => o != run
             && o.Stations.Any(s => !s.Done && (s.Arrive == GroupState.Waiting && WaitsForMe(s.ArriveWait) || s.Depart == GroupState.Waiting && WaitsForMe(s.DepartWait)))
             // その列車が、抑止している進路にいるか、そこへ進路を取っている
             && (o.Player.TrackCircuits.Any(mine.Contains)
                 || o.Requests.Any(r => !r.Released && r.CancelledUtc == null && r.Def.Circuits.Any(mine.Contains))));
-        var key = (run.Train, st.St.Id);
         var mutual = other != null;
         if (other == null)
         {
