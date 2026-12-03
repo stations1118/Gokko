@@ -525,11 +525,13 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
             if (e == null) return $"{key} の特発臨はありません";
         }
 
-        // 後運用の差し替えを先に戻す（特発臨をダイヤから外す前に）。
-        // 戻せなかった（あとから同じ列車を動かす差し替えが入っている）ときは、特発臨も取り消さない。外すと、ダイヤにない列車の差し替えが残るため。
-        // もう差し替えが残っていない（司令員が先に取り消した・ロープレ時刻の設定で消えた）ときは、そのまま取り消す
-        if (e.TurnLinked && rail.Turns.Cancel(key) is { } turnError && rail.Turns.HasChange(key))
+        // 後運用の差し替えを先に戻す（特発臨をダイヤから外す前に）。特発臨が立てた列車（切り離し・連結の回送も）が出てくる差し替えは、
+        // 特発臨がつないだものも、司令員があとから入れたものも全部戻し、特発臨を立てる前の姿にする。
+        // 戻せない（あとから、戻す差し替えの列車を動かした、関わらない差し替えが入っている）ときは、どれも戻さず、特発臨も取り消さない。
+        // 外すと、ダイヤにない列車の差し替えが残るため
+        if (rail.Turns.CancelAllOf(e.Trains().Select(d => d.Number).ToList(), key, out var undone) is { } turnError)
             return $"{key} の後運用の差し替えを戻せないため、特発臨を取り消せません（{turnError}）";
+        foreach (var u in undone) TurnChanges.ClearDirectInstructions(central, u);
         lock (_lock)
         {
             _entries.Remove(e);
