@@ -1190,6 +1190,9 @@ public sealed partial class MainForm : Form
     // 毎周期の処理
     // =====================================================================================
 
+    private string _tickErrorMessage = "";
+    private long _tickErrorMs;
+
     private async void OnTick(object? sender, EventArgs e)
     {
         if (_busy || _closing || _previewMode) return;
@@ -1247,6 +1250,18 @@ public sealed partial class MainForm : Form
             UpdateView(state);
             UpdateLinkView();
         }
+        catch (Exception ex)
+        {
+            // async void なので、ここで受けないとソフトごと落ちる。記録に残し、お知らせは同じものを続けて出さない（周期は0.5秒）
+            Program.LogError("毎周期の処理", ex);
+            var now = Environment.TickCount64;
+            if (ex.Message != _tickErrorMessage || now - _tickErrorMs > 30_000)
+            {
+                _tickErrorMessage = ex.Message;
+                _tickErrorMs = now;
+                if (!_closing) ShowMessage("内部のエラー（処理は続けます）: " + ex.Message);
+            }
+        }
         finally
         {
             _busy = false;
@@ -1303,7 +1318,7 @@ public sealed partial class MainForm : Form
             ShowMessage(accept ? $"{who}の車掌乗務を許可しました" : $"{who}の車掌乗務を断りました");
         };
         form.Show();
-        System.Media.SystemSounds.Asterisk.Play();
+        KeyBeep.Notice();
     }
 
     /// <summary>運転士: 申し込みが取り消された（車掌が抜けた・列番を変えた）。</summary>
@@ -1324,7 +1339,7 @@ public sealed partial class MainForm : Form
         if (a.State == ApprovalState.Declined && _lastApproval != ApprovalState.Declined)
         {
             new CrewPromptForm("車掌乗務", a.Message, yesNo: false).Show();
-            System.Media.SystemSounds.Exclamation.Play();
+            KeyBeep.Warn();
         }
 
         _lastApproval = a.State;
@@ -1951,7 +1966,7 @@ public sealed partial class MainForm : Form
             var report = CreateReport(game, _game.IsConnected, EffectiveTrainNumber(game));
             if (!await _server.ToggleProtectionRadioAsync(report))
             {
-                System.Media.SystemSounds.Beep.Play();
+                KeyBeep.Error();
                 ShowMessage("防護無線を発報できませんでした（運転画面で、路線の上にいるときに押してください）");
             }
         }
@@ -1965,43 +1980,71 @@ public sealed partial class MainForm : Form
     {
         if (!_closing)
         {
-            _backButton.Enabled = _connectButton.Enabled = false;
-            _radioAudioTimer.Stop();
-            _tabletForm?.Close(); // 乗務タブレットの窓も閉じる（位置と大きさを覚える）
-            _closingClock = true;
-            _clockForm?.Close(); // ロープレ時計も閉じる（位置と大きさを覚え、開いていたことも覚えたまま）
-            _radioAudio?.Update(false);
-            _voiceConsole?.Shutdown();
-            _extPhone?.Shutdown();
-            _onboardTimer.Stop();
-            CloseOnboardPopup();
-            _onboardAudio?.Dispose();
-            foreach (var f in _requestForms.Values.ToList()) f.CloseSilently(); // 届いていた申し込みの窓も閉じる
-            _requestForms.Clear();
-            _linkForm?.Close();
-            _link.Dispose();
-            // 作動させた特発・進路・信号・他列車の表示を戻してから閉じる
+            // async void なので、どこかで例外が出ても残りの片づけを続け、最後に必ず閉じる（途中で止まると窓が閉じられなくなる）
+            void Step(string what, Action action)
+            {
+                try { action(); }
+                catch (Exception ex) { Program.LogError("終了: " + what, ex); }
+            }
+
+            async Task StepAsync(string what, Func<Task> action)
+            {
+                try { await action(); }
+                catch (Exception ex) { Program.LogError("終了: " + what, ex); }
+            }
+
             e.Cancel = true;
             _closing = true;
+            Step("窓・音", () =>
+            {
+                _backButton.Enabled = _connectButton.Enabled = false;
+                _radioAudioTimer.Stop();
+                _tabletForm?.Close(); // 乗務タブレットの窓も閉じる（位置と大きさを覚える）
+                _closingClock = true;
+                _clockForm?.Close(); // ロープレ時計も閉じる（位置と大きさを覚え、開いていたことも覚えたまま）
+                _radioAudio?.Update(false);
+            });
+            Step("列車無線", () => _voiceConsole?.Shutdown());
+            Step("内線電話", () => _extPhone?.Shutdown());
+            Step("放送装置", () =>
+            {
+                _onboardTimer.Stop();
+                CloseOnboardPopup();
+                _onboardAudio?.Dispose();
+            });
+            Step("申し込みの窓", () =>
+            {
+                foreach (var f in _requestForms.Values.ToList()) f.CloseSilently(); // 届いていた申し込みの窓も閉じる
+                _requestForms.Clear();
+            });
+            Step("通信状況", () =>
+            {
+                _linkForm?.Close();
+                _link.Dispose();
+            });
+            // 作動させた特発・進路・信号・他列車の表示を戻してから閉じる
             _timer.Stop();
             _config.TrainNumber = _confirmedTrain;
             _config.Save();
-            await _server.StopAsync();
-            await _otherRoutes.ClearAllAsync(_game);
-            if (_crewPanel != null) await _crewPanel.StopAsync();
-            _crewPanel?.Shutdown();
-            await LeaveGameModesAsync();
+            await StepAsync("サーバー", () => _server.StopAsync());
+            await StepAsync("ほかの列車の進路", () => _otherRoutes.ClearAllAsync(_game));
+            if (_crewPanel != null) await StepAsync("乗務", () => _crewPanel.StopAsync());
+            Step("乗務", () => _crewPanel?.Shutdown());
+            await StepAsync("ゲームの設定", LeaveGameModesAsync);
             // ワンマンの強制も外す（このソフトを使わずに遊ぶときは、ゲームの設定どおりに）
             if (_onemanApplied && _game.IsConnected)
-                try { await SendOnemanAsync(false); } catch { }
-            _game.Stop();
+                await StepAsync("ワンマン", () => SendOnemanAsync(false));
+            Step("ゲーム", () => _game.Stop());
             // モードを選ぶ画面に戻ったあとも音や窓が残らないように、ここで捨てる
-            _radioAudio?.Dispose();
-            _radioAudio = null;
-            _voiceConsole?.Dispose();
-            _extPhone?.Dispose();
-            _timer.Dispose();
-            _radioAudioTimer.Dispose();
+            Step("後片づけ", () =>
+            {
+                _radioAudio?.Dispose();
+                _radioAudio = null;
+                _voiceConsole?.Dispose();
+                _extPhone?.Dispose();
+                _timer.Dispose();
+                _radioAudioTimer.Dispose();
+            });
             Close();
             return;
         }

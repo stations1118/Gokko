@@ -141,31 +141,102 @@ public sealed class ClientConfig
     private static string FilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "GokkoClient", "client.json");
 
+    /// <summary>保存のたびに1つ前の設定を残すファイル（設定が読めなかったとき、こちらから読む）。</summary>
+    private static string BackupPath => FilePath + ".bak";
+
+    private static readonly object SaveLock = new();
+
+    /// <summary>
+    /// 読み込みで起きたこと（設定が読めず、1つ前の設定か既定値で始めたとき）。起動時にお知らせする。何もなければ空。
+    /// </summary>
+    public static string LoadMessage { get; private set; } = "";
+
     public static ClientConfig Load()
     {
+        LoadMessage = "";
+        if (!File.Exists(FilePath))
+        {
+            // 置きかえの途中で止まって本体がないときは、1つ前の設定を使う
+            if (TryRead(BackupPath, out var fromBackup, out _)) return fromBackup;
+            return new ClientConfig();
+        }
+
+        if (TryRead(FilePath, out var config, out var error)) return config;
+
+        // 読めなかった: 次の保存で上書きして消えないように、壊れたファイルを別名で残す
+        var kept = "";
         try
         {
-            if (File.Exists(FilePath))
-                return JsonSerializer.Deserialize<ClientConfig>(File.ReadAllText(FilePath)) ?? new ClientConfig();
+            kept = $"{FilePath}.broken-{DateTime.Now:yyyyMMdd-HHmmss}";
+            File.Copy(FilePath, kept, overwrite: true);
         }
         catch
         {
-            // 壊れていたら既定値で始める
+            kept = "";
         }
 
+        var keptText = kept.Length > 0 ? $"\n読めなかったファイルは {kept} に残しました。" : "";
+        if (TryRead(BackupPath, out var backup, out _))
+        {
+            LoadMessage = $"設定ファイルが読めなかったため、1つ前に保存した設定で始めます（{error}）。{keptText}";
+            return backup;
+        }
+
+        LoadMessage = $"設定ファイルが読めなかったため、既定の設定で始めます（{error}）。社員番号・キーの割り当てなどは設定し直してください。{keptText}";
         return new ClientConfig();
     }
 
+    private static bool TryRead(string path, out ClientConfig config, out string error)
+    {
+        config = new ClientConfig();
+        error = "";
+        try
+        {
+            if (!File.Exists(path)) return false;
+            if (JsonSerializer.Deserialize<ClientConfig>(File.ReadAllText(path)) is not { } read)
+            {
+                error = "中身が空";
+                return false;
+            }
+
+            config = read;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 保存する。一時ファイルに書いてから置きかえる（書いている途中で落ちても、設定ファイルが半端にならない）。
+    /// 置きかえる前の設定は .bak に残す。
+    /// </summary>
     public void Save()
     {
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+            var json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
+            lock (SaveLock)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+                var temp = FilePath + ".tmp";
+                using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+                using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
+                {
+                    writer.Write(json);
+                    writer.Flush();
+                    stream.Flush(flushToDisk: true);
+                }
+
+                if (File.Exists(FilePath)) File.Replace(temp, FilePath, BackupPath, ignoreMetadataErrors: true);
+                else File.Move(temp, FilePath);
+            }
         }
         catch
         {
-            // 保存できなくても動作には影響しない
+            // 保存できなくても動作には影響しない（前の設定ファイルはそのまま残る）
         }
     }
 }

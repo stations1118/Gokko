@@ -64,10 +64,12 @@ public sealed class RouteApplier
             }
         }
 
-        foreach (var d in state.DeleteRoutes.GroupBy(d => d.Interlocking).Select(g => g.First()))
+        // ゲームにある進路だけから、連動装置ごとに1つ選ぶ（先にゲームにない取消を選ぶと、同じ連動装置の2つめがいつまでも送られない。
+        // 車掌へ届く取消は、車掌のゲームにあるかを見ずに並ぶ）
+        foreach (var d in state.DeleteRoutes.Where(d => present.Contains((d.Interlocking, d.RouteName)))
+                     .GroupBy(d => d.Interlocking).Select(g => g.First()))
         {
             var key = (d.Interlocking, d.RouteName);
-            if (!present.Contains(key)) continue;
             if (_deleteSentAt.TryGetValue(key, out var at) && now - at < Resend) continue;
             try
             {

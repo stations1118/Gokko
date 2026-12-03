@@ -212,9 +212,9 @@ public sealed class OnboardPopupForm : Form
         var canTalk = st?.CanTalk == true;
         var otherBroadcasting = st != null && st.Broadcast != OnboardChannel.None && st.BroadcasterId != st.SelfId;
         // 押されているボタンは水色（「入」とは書かない）
-        Paint(_inside, st is { Broadcast: OnboardChannel.Inside } && st.BroadcasterId == st.SelfId, canTalk && !otherBroadcasting, MainForm.PressedColor);
-        Paint(_outside, st is { Broadcast: OnboardChannel.Outside } && st.BroadcasterId == st.SelfId, canTalk && !otherBroadcasting, MainForm.PressedColor);
-        Paint(_intercom, st?.Intercom == true, canTalk, MainForm.PressedColor);
+        PaintToggle(_inside, st is { Broadcast: OnboardChannel.Inside } && st.BroadcasterId == st.SelfId, canTalk && !otherBroadcasting, MainForm.PressedColor);
+        PaintToggle(_outside, st is { Broadcast: OnboardChannel.Outside } && st.BroadcasterId == st.SelfId, canTalk && !otherBroadcasting, MainForm.PressedColor);
+        PaintToggle(_intercom, st?.Intercom == true, canTalk, MainForm.PressedColor);
         var intercomText = "連絡" + (_intercomKey.Length > 0 ? $"\n{_intercomKey}" : "");
         if (_intercom.Text != intercomText) _intercom.Text = intercomText;
         if (_inside.Text != _insideKey) _inside.Text = _insideKey;
@@ -226,7 +226,7 @@ public sealed class OnboardPopupForm : Form
         if (_monitor.Checked != _settings.OnboardMonitor) _monitor.Checked = _settings.OnboardMonitor; // タブで変えたら合わせる
     }
 
-    private static void Paint(CheckBox b, bool on, bool enabled, Color color)
+    private static void PaintToggle(CheckBox b, bool on, bool enabled, Color color)
     {
         b.Checked = on;
         b.Enabled = enabled || on;

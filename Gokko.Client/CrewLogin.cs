@@ -73,7 +73,7 @@ internal static class CrewApi
 /// <summary>小さな入力画面の共通部分（縦に並べるだけ）。</summary>
 internal abstract class CrewDialogBase : Form
 {
-    protected readonly TableLayoutPanel Layout = new() { Dock = DockStyle.Fill, ColumnCount = 2, Padding = new Padding(14), AutoSize = true };
+    protected new readonly TableLayoutPanel Layout = new() { Dock = DockStyle.Fill, ColumnCount = 2, Padding = new Padding(14), AutoSize = true };
     protected readonly Label Message = new() { ForeColor = Color.Firebrick, AutoSize = true, MaximumSize = new Size(400, 0) };
 
     protected CrewDialogBase(string title)

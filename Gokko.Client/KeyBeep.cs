@@ -11,7 +11,7 @@ internal static class KeyBeep
     private const int Rate = 44100;
     private static readonly WaveFormat Format = new(Rate, 16, 1);
     private static readonly byte[] Tone = MakeTone(2000, 0.06, 0.25);
-    private static DateTime _last = DateTime.MinValue;
+    private static readonly Dictionary<byte[], DateTime> LastPlayed = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>周波数・長さ（秒）・大きさ（0〜1）の短い音。はじめと終わりを少し丸めて、プツッという音を消す。</summary>
     private static byte[] MakeTone(double hz, double seconds, double volume)
@@ -30,20 +30,50 @@ internal static class KeyBeep
         return bytes;
     }
 
-    public static void Play()
+    // お知らせの音（Windows のシステムの音の代わり）。SystemSounds（MessageBeep）は SoundPlayer と同じ PlaySound の系統で鳴るため、
+    // 防護無線の警報音（SoundPlayer のループ）を止めることがある。キーの「ピッ」と同じく NAudio で鳴らす
+    private static readonly byte[] NoticeTone = Join(MakeTone(1320, 0.08, 0.25), Silence(0.05), MakeTone(1320, 0.08, 0.25));
+    private static readonly byte[] WarnTone = Join(MakeTone(880, 0.12, 0.3), Silence(0.04), MakeTone(660, 0.16, 0.3));
+    private static readonly byte[] ErrorTone = MakeTone(440, 0.25, 0.3);
+
+    private static byte[] Silence(double seconds) => new byte[(int)(Rate * seconds) * 2];
+
+    private static byte[] Join(params byte[][] parts) => parts.SelectMany(p => p).ToArray();
+
+    /// <summary>キーの「ピッ」。</summary>
+    public static void Play() => Play(Tone, 40);
+
+    /// <summary>届いた知らせ（SystemSounds.Asterisk の代わり）。</summary>
+    public static void Notice() => Play(NoticeTone, 300);
+
+    /// <summary>注意（SystemSounds.Exclamation の代わり）。</summary>
+    public static void Warn() => Play(WarnTone, 300);
+
+    /// <summary>できなかった（SystemSounds.Beep の代わり）。</summary>
+    public static void Error() => Play(ErrorTone, 300);
+
+    private static void Play(byte[] tone, int minGapMs)
     {
         var now = DateTime.UtcNow;
-        if ((now - _last).TotalMilliseconds < 40) return; // 続けて押しても、音が重なりすぎないように
-        _last = now;
+        lock (LastPlayed)
+        {
+            // 続けて鳴らしても、同じ音が重なりすぎないように
+            if (LastPlayed.TryGetValue(tone, out var last) && (now - last).TotalMilliseconds < minGapMs) return;
+            LastPlayed[tone] = now;
+        }
+
+        WaveOutEvent? output = null;
         try
         {
-            var output = new WaveOutEvent();
-            output.Init(new RawSourceWaveStream(new MemoryStream(Tone, false), Format));
-            output.PlaybackStopped += (_, _) => output.Dispose();
+            output = new WaveOutEvent();
+            output.Init(new RawSourceWaveStream(new MemoryStream(tone, false), Format));
+            var playing = output;
+            output.PlaybackStopped += (_, _) => playing.Dispose();
             output.Play();
         }
         catch
         {
+            output?.Dispose();
             // 音の出口がないなど。キーの動きには関係ないので、何もしない
         }
     }

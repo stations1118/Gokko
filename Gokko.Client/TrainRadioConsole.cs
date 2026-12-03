@@ -409,7 +409,7 @@ public sealed class TrainRadioConsole : Form
             var result = await _server.RadioCommandAsync(method, args);
             _notice = result.Message;
             _noticeUntil = DateTime.UtcNow.AddSeconds(5);
-            if (!result.Ok) System.Media.SystemSounds.Beep.Play();
+            if (!result.Ok) KeyBeep.Error();
         }
         finally
         {

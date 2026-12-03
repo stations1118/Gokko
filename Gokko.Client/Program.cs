@@ -9,6 +9,32 @@ internal static class Program
     {
         ApplicationConfiguration.Initialize();
 
+        // 受け皿: 画面の処理で受け損ねた例外は、記録に残してお知らせし、ソフトは続ける（落とさない）。
+        // UI 以外のスレッドの例外は止められないので、記録だけ残す
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, e) =>
+        {
+            LogError("画面の処理", e.Exception);
+            try
+            {
+                MessageBox.Show($"内部のエラーが起きました（処理は続けます）。\n{e.Exception.Message}\n\n記録: {ErrorLogPath}",
+                    "Gokko", MessageBoxButtons.OK); // 印は付けない（印の音は防護無線の警報音を止めることがある）
+            }
+            catch
+            {
+                // お知らせを出せなくても続ける
+            }
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
+            if (e.ExceptionObject is Exception ex) LogError("処理（終了します）", ex);
+        };
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            LogError("待たなかった処理", e.Exception);
+            e.SetObserved();
+        };
+
         // 開発用: 環境変数 GOKKO_PANEL_PREVIEW に PNG のパスを入れると、車掌用操作盤の見本の画像を作って終わる（ゲーム・サーバーにはつながない）
         // 開発用: GOKKO_ONBOARD_PREVIEW に PNG のパスを入れると、放送装置のポップの見本の画像を作って終わる
         // 開発用: GOKKO_ONBOARD_SOUND にフォルダを入れると、放送の音の見本（同梱のチャイムを放送装置に通したもの）を WAV で書き出して終わる
@@ -41,6 +67,8 @@ internal static class Program
         // 接続のモードは起動時に選ぶ（元の画面の［モード選択へ］で、ログインしたまま選び直せる）。
         // 在線共有なら、シナリオを始める前に他列車を消す必要があるため、TRAIN CREW につながった時点ですぐ設定する
         var config = ClientConfig.Load();
+        if (ClientConfig.LoadMessage.Length > 0)
+            MessageBox.Show(ClientConfig.LoadMessage, "Gokko（設定）", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 
         // 乗務員のログイン（Discord。移行のあいだは社員番号とパスワードも）。ログインしないと使えない
         CrewSession crew;
@@ -106,6 +134,28 @@ internal static class Program
 
             if (!back) return;
             CloseLeftoverForms();
+        }
+    }
+
+    private static readonly object ErrorLogLock = new();
+
+    /// <summary>受け損ねた例外の記録（この exe のフォルダの crew-logs\client-errors.log）。</summary>
+    internal static string ErrorLogPath => Path.Combine(LinkMonitor.LogDir, "client-errors.log");
+
+    /// <summary>例外を記録に残す（書けなくても何もしない）。どのスレッドから呼んでもよい。</summary>
+    internal static void LogError(string where, Exception ex)
+    {
+        try
+        {
+            lock (ErrorLogLock)
+            {
+                Directory.CreateDirectory(LinkMonitor.LogDir);
+                File.AppendAllText(ErrorLogPath, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{where}] {ex}{Environment.NewLine}{Environment.NewLine}");
+            }
+        }
+        catch
+        {
+            // 記録できなくても続ける
         }
     }
 
