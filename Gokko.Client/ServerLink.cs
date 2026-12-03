@@ -308,36 +308,27 @@ public sealed partial class ServerLink
         }
     }
 
-    private async Task RunAsync(string url, string password, string crewToken, CancellationToken ct)
-    {
-        while (!ct.IsCancellationRequested)
-        {
-            Status = ServerStatus.Connecting;
-            var conn = new HubConnectionBuilder().WithUrl(url).Build();
-            var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            conn.Closed += _ =>
+    private Task RunAsync(string url, string password, string crewToken, CancellationToken ct) =>
+        HubReconnectLoop.RunAsync(url, ct,
+            register: conn =>
             {
-                closed.TrySetResult();
-                return Task.CompletedTask;
-            };
-            conn.On<ClientState>(Protocol.ReceiveState, s =>
+                conn.On<ClientState>(Protocol.ReceiveState, s =>
+                {
+                    Interlocked.Exchange(ref _stateReceivedTick, Environment.TickCount64);
+                    _state = s;
+                    _onboard = s.Onboard;
+                    AcceptRadioState(s.TrainRadio);
+                });
+                conn.On<TrainRadioState>(Protocol.ReceiveRadioState, AcceptRadioState);
+                conn.On<TrainRadioPacket>(Protocol.ReceiveRadioAudio, packet =>
+                {
+                    if (_joined) RadioAudioReceived?.Invoke(packet);
+                });
+                RegisterExtension(conn); // 内線電話（ServerLink.Extension.cs）
+                RegisterOnboard(conn); // 列車ごとの放送装置（ServerLink.Onboard.cs）
+            },
+            connected: async (conn, untilClosed) =>
             {
-                Interlocked.Exchange(ref _stateReceivedTick, Environment.TickCount64);
-                _state = s;
-                _onboard = s.Onboard;
-                AcceptRadioState(s.TrainRadio);
-            });
-            conn.On<TrainRadioState>(Protocol.ReceiveRadioState, AcceptRadioState);
-            conn.On<TrainRadioPacket>(Protocol.ReceiveRadioAudio, packet =>
-            {
-                if (_joined) RadioAudioReceived?.Invoke(packet);
-            });
-            RegisterExtension(conn); // 内線電話（ServerLink.Extension.cs）
-            RegisterOnboard(conn); // 列車ごとの放送装置（ServerLink.Onboard.cs）
-
-            try
-            {
-                await conn.StartAsync(ct);
                 var result = await conn.InvokeAsync<JoinResult>(
                     Protocol.Join, new JoinRequest { ProtocolVersion = Protocol.Version, Password = password, Mode = Mode, Role = Role, CrewToken = crewToken, Passenger = Passenger }, ct);
                 if (result.Ok && Role == CrewRole.Rider && !result.Onboard)
@@ -346,7 +337,7 @@ public sealed partial class ServerLink
                 {
                     Status = ServerStatus.Rejected;
                     Message = result.Message;
-                    return; // 接続の破棄は finally で行う
+                    return false; // つなぎ直さない（接続の破棄は輪の側で行う）
                 }
 
                 Crossings = result.Crossings;
@@ -356,18 +347,12 @@ public sealed partial class ServerLink
                 Status = ServerStatus.Connected;
                 Message = "";
 
-                await Task.WhenAny(closed.Task, Task.Delay(Timeout.Infinite, ct));
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                // 切断ボタン
-            }
-            catch (Exception)
-            {
-                // 例外の文面には接続先のアドレスが入ることがあるので、画面には出さない
-                Message = "サーバーに接続できません";
-            }
-            finally
+                await untilClosed;
+                return true;
+            },
+            // 例外の文面には接続先のアドレスが入ることがあるので、画面には出さない
+            failed: () => Message = "サーバーに接続できません",
+            ended: () =>
             {
                 if (_joined && !ct.IsCancellationRequested) ReconnectCount++; // 参加できていたのに切れた
                 RttMs = -1;
@@ -376,28 +361,9 @@ public sealed partial class ServerLink
                 _state = null;
                 _onboard = null;
                 lock (_radioGate) _trainRadio = null;
-                try
-                {
-                    await conn.DisposeAsync();
-                }
-                catch
-                {
-                    // 破棄中のエラーは無視する
-                }
-            }
-
-            if (ct.IsCancellationRequested) break;
-            Status = ServerStatus.Connecting;
-            try
-            {
-                await Task.Delay(3000, ct);
-            }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
-        }
-    }
+            },
+            attempting: () => Status = ServerStatus.Connecting,
+            waiting: () => Status = ServerStatus.Connecting);
 
     /// <summary>「https://example.duckdns.org」のように入力されたら、末尾に /hub を付ける。</summary>
     public static string NormalizeUrl(string url)
