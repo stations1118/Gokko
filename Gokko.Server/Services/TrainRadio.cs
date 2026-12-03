@@ -124,6 +124,20 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
         return list.Select(m => m with { Name = m.Key.Length > 0 ? crew.InfoOf(m.Key)?.Name ?? "" : "" }).ToList();
     }
 
+    /// <summary>
+    /// 無線を聞ける人の接続ID と、司令員か（Members と同じ顔ぶれ）。音声1パケットごとに宛先を決めるのに使うので、
+    /// 名前・列番は作らない（Members は参加者の複製と、1人ずつの名前の引き当てをする）。
+    /// </summary>
+    private IEnumerable<(string Id, bool IsDispatcher)> MemberIds()
+    {
+        foreach (var id in players.ConnectionIds())
+            if (!PlayerRegistry.IsVirtual(id)) yield return (id, false);
+        foreach (var id in relay.RadioListenerIds())
+            yield return (id, false);
+        foreach (var id in _dispatchers.Keys)
+            yield return (id, true);
+    }
+
     /// <summary>参加者の名前（「1040列車（運転士）」など）。いなければ空。</summary>
     public string LabelOf(string id)
     {
@@ -425,10 +439,10 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
             // 司令員の声は、ほかの司令員には送らない（司令員どうしは別の通話（Discord）で話している。列車無線は列車との交信用）
             // 運転士・車掌の声は、個別通話でも司令員みんなに届く（司令員は列車の声をすべて聞ける）
             if (_dispatchers.ContainsKey(id))
-                return call.Private ? [call.Caller!] : Members().Where(m => !m.IsDispatcher).Select(m => m.Id).Distinct().ToList();
+                return call.Private ? [call.Caller!] : MemberIds().Where(m => !m.IsDispatcher).Select(m => m.Id).Distinct().ToList();
             if (call.Private)
                 return _dispatchers.Keys.Where(m => m != id).Distinct().ToList();
-            return Members().Select(m => m.Id).Where(m => m != id).Distinct().ToList();
+            return MemberIds().Select(m => m.Id).Where(m => m != id).Distinct().ToList();
         }
     }
 

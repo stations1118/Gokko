@@ -243,6 +243,16 @@ public sealed class TurnChanges(RailData rail)
         return null;
     }
 
+    /// <summary>列車 train が関わる差し替え（後運用の差し替え・直接折返・途中折返し）が残っているか。</summary>
+    public bool HasChange(string train)
+    {
+        lock (_lock)
+        {
+            var no = RailData.NormalizeTrain(train);
+            return _changes.Any(c => c.A == no || c.X == no);
+        }
+    }
+
     /// <summary>列車 train が関わる、いちばん新しい差し替えを取り消す。取り消すものがなければ理由を返す。</summary>
     public string? Cancel(string train) => Cancel(train, out _);
 

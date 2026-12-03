@@ -29,7 +29,7 @@ public sealed class ArrivalBoards
 
     public ArrivalBoards(string dataDir, IWebHostEnvironment env, RailData rail, ILogger<ArrivalBoards>? logger = null)
     {
-        var adj = LoadAdjacency(Path.Combine(dataDir, "TrackCircuits.json"));
+        var adj = TrackAdjacency.Load(Path.Combine(dataDir, "TrackCircuits.json"));
         var bells = LoadBells(Path.Combine(env.WebRootPath ?? Path.Combine(AppContext.BaseDirectory, "wwwroot"), "relaypanel", "stations"), logger);
 
         foreach (var st in rail.ControlStations)
@@ -102,29 +102,6 @@ public sealed class ArrivalBoards
         }
 
         return dist;
-    }
-
-    private static Dictionary<string, HashSet<string>> LoadAdjacency(string path)
-    {
-        var adj = new Dictionary<string, HashSet<string>>();
-        if (!File.Exists(path)) return adj;
-        using var doc = JsonDocument.Parse(File.ReadAllText(path, Encoding.UTF8), new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
-        if (!doc.RootElement.TryGetProperty("trackCircuits", out var list)) return adj;
-        HashSet<string> Of(string n) => adj.TryGetValue(n, out var s) ? s : adj[n] = new HashSet<string>();
-        foreach (var tc in list.EnumerateArray())
-        {
-            var name = tc.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
-            if (name.Length == 0 || !tc.TryGetProperty("adjacent", out var a)) continue;
-            foreach (var x in a.EnumerateArray())
-            {
-                var other = x.GetString() ?? "";
-                if (other.Length == 0) continue;
-                Of(name).Add(other); // つながりは両向きにする（片方にしか書いていない所もあるため）
-                Of(other).Add(name);
-            }
-        }
-
-        return adj;
     }
 
     /// <summary>信号制御盤の駅ごとの、接近ボタンの回路（when の回路も含める）。</summary>

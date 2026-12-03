@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using Gokko.Common;
 using Gokko.Server.Services;
 using Microsoft.AspNetCore.SignalR;
@@ -16,7 +14,7 @@ public sealed class CrewHub(CrewRelay relay, CrewRoster crew, ServerOptions opti
     {
         if (request.ProtocolVersion != Protocol.Version)
             return new JoinResult { Message = $"クライアントの版が違います（サーバー: {Protocol.Version}、クライアント: {request.ProtocolVersion}）" };
-        if (!PasswordMatches(request.Password)) return new JoinResult { Message = "合言葉が違います" };
+        if (!options.PassphraseMatches(request.Password)) return new JoinResult { Message = "合言葉が違います" };
         // 社員番号とユーザー名（運転士に「○○さんが乗務します」と出すため）
         if (crew.InfoOf(crew.UserOfClientToken(request.CrewToken)) is not { } me)
             return new JoinResult { Message = "ログインが切れました。クライアントを起動し直して、社員番号とパスワードでログインしてください" };
@@ -56,11 +54,4 @@ public sealed class CrewHub(CrewRelay relay, CrewRoster crew, ServerOptions opti
     }
 
     private bool Joined => Context.Items.ContainsKey(JoinedKey);
-
-    private bool PasswordMatches(string? given)
-    {
-        if (string.IsNullOrEmpty(options.Password)) return true;
-        return CryptographicOperations.FixedTimeEquals(
-            Encoding.UTF8.GetBytes(given ?? ""), Encoding.UTF8.GetBytes(options.Password));
-    }
 }

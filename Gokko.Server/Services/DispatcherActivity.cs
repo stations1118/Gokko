@@ -24,7 +24,7 @@ public static class DispatcherActivityExtensions
         app.Use(async (ctx, next) =>
         {
             if (!HttpMethods.IsGet(ctx.Request.Method) && !HttpMethods.IsHead(ctx.Request.Method)
-                && ctx.Request.Headers["X-Crew-Token"].ToString() is { Length: > 0 } token)
+                && ctx.Request.CrewToken() is { Length: > 0 } token)
                 crew.Touch(crew.UserOfToken(token));
             await next(ctx);
         });

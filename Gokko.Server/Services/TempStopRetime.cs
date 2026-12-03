@@ -245,22 +245,12 @@ public sealed class TempStopRetime
     /// <summary>列車 d の時刻を e のとおりに変えた、新しい列車（d は変えない）。</summary>
     private static DiaTrain Apply(DiaTrain d, TrainEdit e)
     {
-        var n = new DiaTrain
+        var stops = d.Stops.Select(s => e.Stops.FirstOrDefault(y => y.St == s.StationId) is not { } x ? s : s with
         {
-            Number = d.Number, Type = d.Type, TypeLabel = d.TypeLabel, Dest = d.Dest, TerminalId = d.TerminalId, Next = d.Next,
-            Unyo = d.Unyo, Cars = d.Cars, Turn = e.Turn != null && d.Turn != null ? d.Turn with { Time = e.Turn } : d.Turn
-        };
-        foreach (var s in d.Stops)
-        {
-            var x = e.Stops.FirstOrDefault(y => y.St == s.StationId);
-            n.Stops.Add(x == null ? s : s with
-            {
-                Arr = x.SetArr ? x.Arr : s.Arr,
-                Dep = x.SetDep ? x.Dep : s.Dep
-            });
-        }
-        foreach (var (k, v) in d.Stations) n.Stations[k] = v;
-        return n;
+            Arr = x.SetArr ? x.Arr : s.Arr,
+            Dep = x.SetDep ? x.Dep : s.Dep
+        });
+        return d.Copy(stops, e.Turn != null && d.Turn != null ? d.Turn with { Time = e.Turn } : d.Turn);
     }
 
     private static int? Sec(string? hms)
