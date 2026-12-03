@@ -305,43 +305,48 @@ public sealed class TurnChanges(RailData rail)
 
     /// <summary>
     /// trains（特発臨が立てた列車）のどれかが出てくる差し替えを、新しいものから全部戻す（特発臨の取消。特発臨を立てる前の姿に戻す）。
-    /// 司令員が入れた差し替えも戻す。1件ずつ「自動（特発臨）: 特発臨 {by} の取消で戻す: …」と記録に残す（司令員のものはそう書く）。
-    /// あとから、戻す差し替えの列車を動かした、関わらない差し替えがあれば、どれも戻さずに理由を返す（戻すと、その差し替えを上書きして、
-    /// 2本が同じ後運用を持つため）。undone は、戻した直接折返・途中折返し（呼ぶ側が番線・打ち切りの指定を外す）。
+    /// 司令員が入れた差し替えも戻す。
+    /// 特発臨に関わらない差し替えでも、戻す差し替えの列車を、あとから動かしたものは一緒に戻す（ユーザーの決め。残すと、戻した差し替えが
+    /// それを上書きして、受け持つ列車のいない後運用や、2本が同じ後運用を持つ形になるため）。一緒に戻したものの列車を、さらにあとから
+    /// 動かしたものも、たどって一緒に戻す。だから断ることはない。
+    /// 1件ずつ「自動（特発臨）: 特発臨 {by} の取消で戻す: …」と記録に残す（司令員のものは「（司令員の差し替え）」、
+    /// 一緒に戻した関わらないものは「（同じ列車を動かしていたので一緒に戻す）」と書く）。
+    /// undone は、戻した直接折返・途中折返し（呼ぶ側が番線・打ち切りの指定を外す）。
     /// </summary>
-    public string? CancelAllOf(IReadOnlyCollection<string> trains, string by, out List<DirectTurn> undone)
+    public void CancelAllOf(IReadOnlyCollection<string> trains, string by, out List<DirectTurn> undone)
     {
         undone = new List<DirectTurn>();
         var messages = new List<string>();
         lock (_lock)
         {
-            var mine = _changes.Select((c, i) => (c, i)).Where(x => trains.Any(x.c.Involves)).Select(x => x.i).ToList();
-            if (mine.Count == 0) return null;
-            var set = mine.ToHashSet();
-            var blockers = new List<string>();
-            foreach (var i in mine)
+            var mine = _changes.Select((c, i) => (c, i)).Where(x => trains.Any(x.c.Involves)).Select(x => x.i).ToHashSet();
+            if (mine.Count == 0) return;
+            // 戻すものの列車を、あとから動かした差し替えを、たどって足す
+            var set = new HashSet<int>(mine);
+            var queue = new Queue<int>(mine);
+            while (queue.Count > 0)
             {
+                var i = queue.Dequeue();
                 var moved = new HashSet<string?> { _changes[i].A, _changes[i].X };
                 moved.Remove(null);
-                blockers.AddRange(_changes.Skip(i + 1).Select((c, k) => (c, k: i + 1 + k))
-                    .Where(x => !set.Contains(x.k) && (moved.Contains(x.c.A) || moved.Contains(x.c.X))).Select(x => x.c.A));
+                for (var k = i + 1; k < _changes.Count; k++)
+                    if (!set.Contains(k) && (moved.Contains(_changes[k].A) || moved.Contains(_changes[k].X)))
+                    {
+                        set.Add(k);
+                        queue.Enqueue(k);
+                    }
             }
-            if (blockers.Count > 0)
-            {
-                var names = string.Join("・", blockers.Distinct());
-                return $"{names} の差し替えのほうが新しく、戻す差し替えと同じ列車を動かしています。先に {names} を取り消してください";
-            }
-            foreach (var i in mine.OrderByDescending(i => i))
+            foreach (var i in set.OrderByDescending(i => i))
             {
                 var dispatcher = _changes[i].Source is not { } src || src.ByPerson;
-                messages.Add(UndoLocked(i, out var u) + (dispatcher ? "（司令員の差し替え）" : ""));
+                var note = (dispatcher ? "（司令員の差し替え）" : "") + (mine.Contains(i) ? "" : "（同じ列車を動かしていたので一緒に戻す）");
+                messages.Add(UndoLocked(i, out var u) + note);
                 if (u != null) undone.Add(u);
             }
         }
 
         foreach (var m in messages)
             Changed?.Invoke($"{InstructionSource.Tokuhatsu.Label}: 特発臨 {by} の取消で戻す: {m}");
-        return null;
     }
 
     /// <summary>
