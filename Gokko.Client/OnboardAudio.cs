@@ -12,31 +12,12 @@ namespace Gokko.Client;
 /// ・受話: 車内放送は車内のスピーカー、車外放送はホームに響く拡声器、インターホンは電話のような音にして流す。
 ///   音量は放送とインターホンで別（列車無線の受話音量とも別）
 /// </summary>
-public sealed class OnboardAudio : IDisposable
+public sealed class OnboardAudio : VoiceAudioBase
 {
-    private const int Rate = TrainRadioFormat.SampleRate;
-    private static readonly TimeSpan GateHold = TimeSpan.FromMilliseconds(400);
-
-    private readonly ServerLink _server;
-    private readonly RadioSettings _settings;
-    private readonly object _gate = new();
     private readonly Dictionary<(string Sender, OnboardChannel Channel), OnboardVoice> _voices = new();
-    private MixingSampleProvider? _mixer;
-    private WaveOutEvent? _output;
-    private IRadioMicrophone? _mic;
-    private Channel<byte[]>? _frames;
-    private CancellationTokenSource? _sendCancel;
-    private long _micRetryTick, _outputRetryTick, _gateOpenUntil;
     private volatile OnboardState? _state;
-    private volatile bool _online, _disposed, _transmitting;
     private volatile OnboardChannel _sendChannel;
     private volatile float _micLevel;
-    private volatile string _error = "";
-
-    public string Error => _error;
-
-    /// <summary>いま声を送っているか（ノイズゲートが開いている）。</summary>
-    public bool Transmitting => _transmitting;
 
     /// <summary>送っている先（放送・インターホン。マイクを開いていなければ None）。</summary>
     public OnboardChannel SendChannel => _sendChannel;
@@ -90,10 +71,8 @@ public sealed class OnboardAudio : IDisposable
         }
     }
 
-    public OnboardAudio(ServerLink server, RadioSettings settings)
+    public OnboardAudio(ServerLink server, RadioSettings settings) : base(server, settings)
     {
-        _server = server;
-        _settings = settings;
         _server.OnboardAudioReceived += Receive;
     }
 
@@ -104,7 +83,7 @@ public sealed class OnboardAudio : IDisposable
         _state = online ? state : null;
         _online = online;
         _micLevel *= .7f;
-        EnsureOutput();
+        EnsureOutput("放送装置の音を出せません: ");
 
         var broadcastGain = Math.Clamp(_settings.BroadcastVolume, 0, 2);
         var intercomGain = Math.Clamp(_settings.IntercomVolume, 0, 2);
@@ -132,7 +111,7 @@ public sealed class OnboardAudio : IDisposable
             : s.Intercom ? OnboardChannel.Intercom
             : OnboardChannel.None;
         var open = online && _sendChannel != OnboardChannel.None;
-        if (open && _mic == null && Environment.TickCount64 >= _micRetryTick) StartMicrophone();
+        if (open && _mic == null && Environment.TickCount64 >= _micRetryTick) StartMicrophone("（Windows の設定で、マイクの使用を許可してください）");
         if (!open && _mic != null) StopMicrophone();
         if (!open) _transmitting = false;
     }
@@ -143,95 +122,24 @@ public sealed class OnboardAudio : IDisposable
         return key.Length > 0 && _settings.SpeakerVolumes.TryGetValue(key, out var v) ? Math.Clamp(v, 0, 2) : 1f;
     }
 
-    private void EnsureOutput()
-    {
-        if (_output != null || Environment.TickCount64 < _outputRetryTick) return;
-        try
-        {
-            _mixer = new MixingSampleProvider(WaveFormat.CreateIeeeFloatWaveFormat(Rate, 1)) { ReadFully = true };
-            _output = new WaveOutEvent { DeviceNumber = -1, DesiredLatency = 120, NumberOfBuffers = 3 };
-            _output.Init(_mixer);
-            _output.Play();
-        }
-        catch (Exception ex)
-        {
-            _error = "放送装置の音を出せません: " + ex.Message;
-            _outputRetryTick = Environment.TickCount64 + 5000;
-            try { _output?.Dispose(); } catch { }
-            _output = null;
-            _mixer = null;
-        }
-    }
-
     // ---- マイク ----
 
-    private void StartMicrophone()
-    {
-        try
-        {
-            var mic = RadioMicrophone.Open(_settings.EchoCancel, _settings.InputDeviceId ?? "", out var note);
-            if (note.Length > 0) _error = note;
-            else if (_error.StartsWith("マイク")) _error = "";
-            var frames = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(4)
-                { SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.DropOldest });
-            var cancel = new CancellationTokenSource();
-            var encoder = RadioCodec.CreateEncoder();
-            mic.Frame += pcm => OnFrame(pcm, encoder, frames);
-            mic.Failed += message =>
-            {
-                _error = message;
-                _micRetryTick = Environment.TickCount64 + 3000;
-                StopMicrophone();
-            };
-            _frames = frames;
-            _sendCancel = cancel;
-            _mic = mic;
-            _ = SendLoopAsync(frames, cancel.Token);
-        }
-        catch (Exception ex)
-        {
-            _error = "マイクを開けません: " + ex.Message + "（Windows の設定で、マイクの使用を許可してください）";
-            _micRetryTick = Environment.TickCount64 + 3000;
-        }
-    }
-
-    private void StopMicrophone()
-    {
-        var mic = _mic;
-        _mic = null;
-        _transmitting = false;
-        _sendCancel?.Cancel();
-        _frames?.Writer.TryComplete();
-        _sendCancel = null;
-        _frames = null;
-        if (mic == null) return;
-        try { mic.Dispose(); } catch { }
-        _micLevel = 0;
-    }
+    protected override void OnMicrophoneClosed() => _micLevel = 0;
 
     /// <summary>
     /// マイクの 40ms 分: 感度をかけ、ノイズゲートを通ったものだけ送る（声を出すと自動で送る。GateHold だけ余韻を残す）。
     /// 送る音量（放送装置だけの設定）は、ゲートを見たあとにかける（音量を下げても、声を拾わなくならないように）。割れないように頭を丸める。
     /// </summary>
-    private void OnFrame(byte[] pcm, RadioEncoder encoder, Channel<byte[]> frames)
+    private protected override void OnFrame(byte[] pcm, RadioEncoder encoder, Channel<byte[]> frames)
     {
         var gain = Math.Clamp(_settings.MicGain, 0.25f, TrainRadioAudio.MaxMicGain);
         var send = Math.Clamp(_settings.OnboardSendGain, 0f, 2f);
         var n = pcm.Length / 2;
         var x = new float[n];
-        var peak = 0f;
-        for (var i = 0; i < n; i++)
-        {
-            x[i] = BitConverter.ToInt16(pcm, i * 2) / 32768f * gain;
-            peak = Math.Max(peak, Math.Abs(x[i]));
-        }
+        var peak = ReadSamples(pcm, gain, x);
 
         // 自動で音量をそろえる（列車無線の［音の設定］と同じ設定。上げるのはゆっくり、下げるのは速く）
-        if (_settings.AutoGain && peak >= _settings.Gate)
-        {
-            var desired = Math.Clamp(0.4f / Math.Max(peak, 0.002f), 0.5f, 8f);
-            _agc += (desired - _agc) * (desired < _agc ? 0.5f : 0.08f);
-        }
+        if (_settings.AutoGain && peak >= _settings.Gate) _agc = StepAgc(_agc, peak);
         else if (!_settings.AutoGain) _agc = 1f;
 
         var samples = new short[n];
@@ -260,34 +168,11 @@ public sealed class OnboardAudio : IDisposable
     /// <summary>モニター（自分の声）の話し手の印。</summary>
     private const string MonitorId = "(self)";
 
-    /// <summary>0.8 を超えたところだけ、なだらかに抑える（音割れを防ぐ）。</summary>
-    private static float SoftLimit(float v)
+    protected override Task? SendFrameAsync(byte[] opus, CancellationToken ct)
     {
-        var a = Math.Abs(v);
-        if (a <= 0.8f) return v;
-        return Math.Sign(v) * (0.8f + 0.2f * (float)Math.Tanh((a - 0.8f) / 0.2f));
-    }
-
-    private async Task SendLoopAsync(Channel<byte[]> frames, CancellationToken ct)
-    {
-        try
-        {
-            await foreach (var opus in frames.Reader.ReadAllAsync(ct))
-            {
-                var channel = _sendChannel;
-                if (channel == OnboardChannel.None || !_online || !_server.HasFreshState) continue;
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                timeout.CancelAfter(TimeSpan.FromSeconds(1));
-                await _server.SendOnboardAudioAsync(new OnboardPacket { Channel = channel, Opus = opus }, timeout.Token);
-            }
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (Exception ex)
-        {
-            _error = "音声を送れません: " + ex.Message;
-        }
+        var channel = _sendChannel;
+        if (channel == OnboardChannel.None || !_online || !_server.HasFreshState) return null;
+        return _server.SendOnboardAudioAsync(new OnboardPacket { Channel = channel, Opus = opus }, ct);
     }
 
     // ---- 受話 ----
@@ -329,23 +214,10 @@ public sealed class OnboardAudio : IDisposable
     public void Suspend()
     {
         Synchronize(null, false);
-        lock (_gate)
-        {
-            foreach (var v in _voices.Values) _mixer?.RemoveMixerInput(v);
-            _voices.Clear();
-        }
+        RemoveVoices(_voices);
     }
 
-    public void Dispose()
-    {
-        if (_disposed) return;
-        _disposed = true;
-        _server.OnboardAudioReceived -= Receive;
-        StopMicrophone();
-        try { _output?.Stop(); } catch { }
-        try { _output?.Dispose(); } catch { }
-        _output = null;
-    }
+    protected override void Unsubscribe() => _server.OnboardAudioReceived -= Receive;
 }
 
 /// <summary>

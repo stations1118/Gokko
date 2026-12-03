@@ -11,48 +11,25 @@ namespace Gokko.Client;
 /// ・受話: 人ごとの音量 × 受話音量。無線風の音（選んだとき）。防護無線の受報中は小さくする
 /// （共同制作者の「列車無線」のパーツをもとに、音の設定を足したもの）
 /// </summary>
-public sealed class TrainRadioAudio : IDisposable
+public sealed class TrainRadioAudio : VoiceAudioBase
 {
-    private const int Rate = TrainRadioFormat.SampleRate;
-    private static readonly TimeSpan GateHold = TimeSpan.FromMilliseconds(400);
-
     /// <summary>マイクの感度（ブースト）の上限（10倍 = +20dB）。</summary>
     public const float MaxMicGain = 10f;
 
-    private const float AgcTarget = 0.4f;
-    private const float AgcMaxBoost = 8f;
     private float _agc = 1f;
 
-    private readonly ServerLink _server;
-    private readonly RadioSettings _settings;
-    private readonly object _gate = new();
     private readonly Dictionary<string, RadioVoice> _voices = new(); // 話した人の接続ID → 声
     private readonly RingTone _ring = new();
     private readonly ChimeTone _chime = new();
     private long _chimeCallId;
-    private MixingSampleProvider? _mixer;
-    private WaveOutEvent? _output;
 
-    private IRadioMicrophone? _mic;
-    private Channel<byte[]>? _frames;
-    private CancellationTokenSource? _sendCancel;
     private volatile bool _micWanted;
     private volatile bool _micTest;
-    private long _micRetryTick;
-    private long _outputRetryTick;
-    private long _gateOpenUntil;
 
     private volatile TrainRadioState? _state;
-    private volatile bool _online;
     private volatile float _duck = 1f;
     private volatile float _micLevel;
-    private volatile bool _transmitting;
-    private volatile string _error = "";
     private volatile string _micKind = "";
-    private volatile bool _disposed;
-
-    /// <summary>直近のエラー（なければ空）。</summary>
-    public string Error => _error;
 
     /// <summary>マイクの大きさ（感度をかけたあと。0〜1）。</summary>
     public float MicLevel => _micLevel;
@@ -62,9 +39,6 @@ public sealed class TrainRadioAudio : IDisposable
 
     /// <summary>マイクを開いているか。</summary>
     public bool MicrophoneOpen => _mic != null;
-
-    /// <summary>いま送っているか（ノイズゲートが開いている）。</summary>
-    public bool Transmitting => _transmitting;
 
     /// <summary>マイクの種類（「エコー除去あり」など）。</summary>
     public string MicKind => _micKind;
@@ -76,10 +50,8 @@ public sealed class TrainRadioAudio : IDisposable
         set => _micTest = value;
     }
 
-    public TrainRadioAudio(ServerLink server, RadioSettings settings)
+    public TrainRadioAudio(ServerLink server, RadioSettings settings) : base(server, settings)
     {
-        _server = server;
-        _settings = settings;
         _server.RadioAudioReceived += Receive;
     }
 
@@ -92,7 +64,7 @@ public sealed class TrainRadioAudio : IDisposable
         _duck = protectionAlarm ? .18f : 1f;
         _micLevel *= .8f;
 
-        EnsureOutput();
+        EnsureOutput("受話の音を出せません: ", _ring, _chime);
         var volume = Math.Clamp(_settings.Volume, 0, 1);
 
         // 声: 聞こえる通話の話し手だけ残す。人ごとの音量・無線風をかけ直す
@@ -157,7 +129,7 @@ public sealed class TrainRadioAudio : IDisposable
         // マイク: 自分が通話の当事者のとき（一斉通告なら司令員だけ。チャイムを待たずにすぐ開く）。音の設定のテスト中も開く
         _micWanted = online && _state?.MyCall != null && !_state.PhoneLinked; // スマホを受話器にしているあいだは開かない
         var open = _micWanted || _micTest;
-        if (open && _mic == null && Environment.TickCount64 >= _micRetryTick) StartMicrophone();
+        if (open && _mic == null && Environment.TickCount64 >= _micRetryTick) StartMicrophone("（Windows の設定で、マイクの使用を許可してください）");
         if (!open && _mic != null) StopMicrophone();
         if (!_micWanted) _transmitting = false;
     }
@@ -186,90 +158,26 @@ public sealed class TrainRadioAudio : IDisposable
         _micRetryTick = 0;
     }
 
-    private void EnsureOutput()
-    {
-        if (_output != null || Environment.TickCount64 < _outputRetryTick) return;
-        try
-        {
-            _mixer = new MixingSampleProvider(WaveFormat.CreateIeeeFloatWaveFormat(Rate, 1)) { ReadFully = true };
-            _mixer.AddMixerInput(_ring);
-            _mixer.AddMixerInput(_chime);
-            _output = new WaveOutEvent { DeviceNumber = -1, DesiredLatency = 120, NumberOfBuffers = 3 };
-            _output.Init(_mixer);
-            _output.Play();
-        }
-        catch (Exception ex)
-        {
-            _error = "受話の音を出せません: " + ex.Message;
-            _outputRetryTick = Environment.TickCount64 + 5000;
-            try { _output?.Dispose(); } catch { }
-            _output = null;
-            _mixer = null;
-        }
-    }
-
     // ---- マイク ----
 
-    private void StartMicrophone()
+    private protected override void OnMicrophoneOpened(IRadioMicrophone mic, string note)
     {
-        try
-        {
-            var mic = RadioMicrophone.Open(_settings.EchoCancel, _settings.InputDeviceId ?? "", out var note);
-            _micKind = mic.Kind;
-            if (note.Length > 0) _error = note;
-            else if (_error.StartsWith("マイク")) _error = "";
-            var frames = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(4)
-                { SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.DropOldest });
-            var cancel = new CancellationTokenSource();
-            var encoder = RadioCodec.CreateEncoder();
-            mic.Frame += pcm => OnFrame(pcm, encoder, frames);
-            mic.Failed += message =>
-            {
-                _error = message;
-                _micRetryTick = Environment.TickCount64 + 3000;
-                StopMicrophone();
-            };
-            _frames = frames;
-            _sendCancel = cancel;
-            _mic = mic;
-            _ = SendLoopAsync(frames, cancel.Token);
-        }
-        catch (Exception ex)
-        {
-            _error = "マイクを開けません: " + ex.Message + "（Windows の設定で、マイクの使用を許可してください）";
-            _micRetryTick = Environment.TickCount64 + 3000;
-        }
+        _micKind = mic.Kind;
+        base.OnMicrophoneOpened(mic, note);
     }
 
-    private void StopMicrophone()
-    {
-        var mic = _mic;
-        _mic = null;
-        _transmitting = false;
-        _sendCancel?.Cancel();
-        _frames?.Writer.TryComplete();
-        _sendCancel = null;
-        _frames = null;
-        if (mic == null) return;
-        try { mic.Dispose(); } catch { }
-        _micLevel = 0;
-    }
+    protected override void OnMicrophoneClosed() => _micLevel = 0;
 
     /// <summary>
     /// マイクの 40ms 分: 感度（ブースト）をかけ、ノイズゲートを通ったものだけ送る。
     /// 自動で音量をそろえる（AGC）が入なら、送る声を目安の大きさまで持ち上げる（大きすぎれば下げる）。最後に、割れないように頭を丸め、Opus で圧縮する。
     /// </summary>
-    private void OnFrame(byte[] pcm, RadioEncoder encoder, Channel<byte[]> frames)
+    private protected override void OnFrame(byte[] pcm, RadioEncoder encoder, Channel<byte[]> frames)
     {
         var gain = Math.Clamp(_settings.MicGain, 0.25f, MaxMicGain);
         var n = pcm.Length / 2;
         var x = new float[n];
-        var peak = 0f;
-        for (var i = 0; i < n; i++)
-        {
-            x[i] = BitConverter.ToInt16(pcm, i * 2) / 32768f * gain;
-            peak = Math.Max(peak, Math.Abs(x[i]));
-        }
+        var peak = ReadSamples(pcm, gain, x);
 
         _micLevel = Math.Max(_micLevel, Math.Min(peak, 1f));
         var now = Environment.TickCount64;
@@ -278,13 +186,8 @@ public sealed class TrainRadioAudio : IDisposable
         _transmitting = open && _micWanted;
         if (!_transmitting) return;
 
-        if (_settings.AutoGain)
-        {
-            // 声の山が目安（0.4）になるように。上げるのはゆっくり、下げるのは速く（急に大声を出しても割れにくい）
-            var desired = Math.Clamp(AgcTarget / Math.Max(peak, 0.002f), 0.5f, AgcMaxBoost);
-            _agc += (desired - _agc) * (desired < _agc ? 0.5f : 0.08f);
-        }
-        else _agc = 1f;
+        // 声の山が目安（0.4）になるように。上げるのはゆっくり、下げるのは速く（急に大声を出しても割れにくい）
+        _agc = _settings.AutoGain ? StepAgc(_agc, peak) : 1f;
 
         var samples = new short[n];
         for (var i = 0; i < n; i++)
@@ -294,34 +197,11 @@ public sealed class TrainRadioAudio : IDisposable
         if (packet != null) frames.Writer.TryWrite(packet);
     }
 
-    /// <summary>0.8 を超えたところだけ、なだらかに抑える（音割れを防ぐ）。</summary>
-    private static float SoftLimit(float v)
+    protected override Task? SendFrameAsync(byte[] opus, CancellationToken ct)
     {
-        var a = Math.Abs(v);
-        if (a <= 0.8f) return v;
-        return Math.Sign(v) * (0.8f + 0.2f * (float)Math.Tanh((a - 0.8f) / 0.2f));
-    }
-
-    private async Task SendLoopAsync(Channel<byte[]> frames, CancellationToken ct)
-    {
-        try
-        {
-            await foreach (var opus in frames.Reader.ReadAllAsync(ct))
-            {
-                var call = _state?.MyCall;
-                if (call == null || !_online || !_server.HasFreshState) continue;
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                timeout.CancelAfter(TimeSpan.FromSeconds(1));
-                await _server.SendRadioAudioAsync(new TrainRadioPacket { SessionId = call.Id, Opus = opus }, timeout.Token);
-            }
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (Exception ex)
-        {
-            _error = "音声を送れません: " + ex.Message;
-        }
+        var call = _state?.MyCall;
+        if (call == null || !_online || !_server.HasFreshState) return null;
+        return _server.SendRadioAudioAsync(new TrainRadioPacket { SessionId = call.Id, Opus = opus }, ct);
     }
 
     // ---- 受話 ----
@@ -359,21 +239,8 @@ public sealed class TrainRadioAudio : IDisposable
     public void Suspend()
     {
         Synchronize(null, false, false);
-        lock (_gate)
-        {
-            foreach (var v in _voices.Values) _mixer?.RemoveMixerInput(v);
-            _voices.Clear();
-        }
+        RemoveVoices(_voices);
     }
 
-    public void Dispose()
-    {
-        if (_disposed) return;
-        _disposed = true;
-        _server.RadioAudioReceived -= Receive;
-        StopMicrophone();
-        try { _output?.Stop(); } catch { }
-        try { _output?.Dispose(); } catch { }
-        _output = null;
-    }
+    protected override void Unsubscribe() => _server.RadioAudioReceived -= Receive;
 }
