@@ -228,6 +228,8 @@ public sealed class RelayStation
     private long _seq;
     private long _version;
     private string _lastJson = "";
+    private int _viewers;    // いま状態を受け取っている画面（/events）の数。0 の間は状態の JSON を作らない
+    private bool _stale;     // 見ている人がいなくて、状態の JSON を作らずにおいた（次に読むときに作る）
     private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public RelayStationData Data { get; }
@@ -868,6 +870,14 @@ public sealed class RelayStation
 
     private void Publish()
     {
+        // 見ている人がいなければ、0.2秒ごとに状態全体を JSON にしない。次に画面が読むときに作る（Read）
+        if (_viewers == 0) { _stale = true; return; }
+        PublishCore();
+    }
+
+    private void PublishCore()
+    {
+        _stale = false;
         var json = JsonSerializer.Serialize(Snapshot(), Json);
         var hasNewEvents = _events.Count > 0 && _events[^1].Seq > _publishedSeq;
         if (json == _lastJson && !hasNewEvents) return;
@@ -885,6 +895,7 @@ public sealed class RelayStation
     {
         lock (_lock)
         {
+            if (_stale || _lastJson == "") PublishCore();
             var events = _events.Where(e => e.Seq > afterSeq).Select(e => new { type = e.Type, id = e.Id }).ToList();
             var json = "{\"v\":" + _version + ",\"now\":" + Now() + ",\"state\":" + _lastJson + ",\"events\":" + JsonSerializer.Serialize(events, Json) + "}";
             return (_version, _seq, json);
@@ -892,6 +903,10 @@ public sealed class RelayStation
     }
 
     public long CurrentSeq { get { lock (_lock) return _seq; } }
+
+    /// <summary>状態を受け取る画面（/events）が開いた・閉じた。見ている人がいない駅は、状態の JSON を作らない。</summary>
+    public void AddViewer() { lock (_lock) _viewers++; }
+    public void RemoveViewer() { lock (_lock) _viewers = Math.Max(0, _viewers - 1); }
 
     // ---- 時間の経過・ゲームの在線 ----
 
@@ -1140,7 +1155,7 @@ public sealed class RelayStation
             }
             case "occ":
             {
-                // 試験用: 線路をクリックして在線を置く・消す（relaypanel.html?test=1 のときだけ画面から送る）
+                // 試験用: 線路をクリックして在線を置く・消す（relaypanel.html?test=1 のときだけ画面から送る。窓口が、試験を許したサーバーか管理キーのときだけ通す）
                 if (!_known.Contains(id)) return "その回路はありません";
                 if (!_testOcc.Remove(id)) _testOcc.Add(id);
                 return null;
@@ -1158,11 +1173,13 @@ public sealed class RelayPanels : IDisposable
     private readonly PlayerRegistry _players;
     private readonly CentralControl _central;
     private readonly Timer _timer;
+    private readonly ILogger<RelayPanels> _logger;
 
     public RelayPanels(IWebHostEnvironment env, PlayerRegistry players, CentralControl central, IncidentManager incidents, ILogger<RelayPanels> logger, RailData rail)
     {
         _players = players;
         _central = central;
+        _logger = logger;
         var root = env.WebRootPath ?? Path.Combine(AppContext.BaseDirectory, "wwwroot");
         var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true, ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
         // 信号制御盤と電子連動装置（denshirendo.html）の駅。どちらも同じ仕組みで動かす（駅ID は1駅に1つ）
@@ -1240,10 +1257,31 @@ public sealed class RelayPanels : IDisposable
             foreach (var id in _seen.Keys.Where(id => players.All(p => p.ConnectionId != id)).ToList()) _seen.Remove(id);
             var auto = _central.AutoRouteRequests(); // ロックの外で（RouteEngine のロックの中から盤を読むので、盤のロックの中では呼ばない）
             var held = _central.AutoHeldRoutes();
-            foreach (var s in _stations.Values) s.Tick(occ, routes, trains, auto, held);
+            // 1駅が例外を出しても、ほかの駅は続ける（後ろに並ぶ駅が毎回飛ばされないように）
+            foreach (var (id, s) in _stations)
+            {
+                try { s.Tick(occ, routes, trains, auto, held); }
+                catch (Exception e) { LogError(id, e); }
+            }
         }
-        catch { /* 次の回でやり直す */ }
+        catch (Exception e) { LogError("", e); /* 次の回でやり直す */ }
         finally { Interlocked.Exchange(ref _ticking, 0); }
+    }
+
+    // 例外の記録は、駅ごとに1分に1回まで（0.2秒ごとに同じ例外を出し続けないように）。間に飛ばした回数も添える
+    private readonly Dictionary<string, (long At, int Skipped)> _errorLogged = new();   // Tick の中だけで使う
+    private void LogError(string station, Exception e)
+    {
+        var now = Environment.TickCount64;
+        if (_errorLogged.TryGetValue(station, out var last) && now - last.At < 60_000)
+        {
+            _errorLogged[station] = (last.At, last.Skipped + 1);
+            return;
+        }
+        _errorLogged[station] = (now, 0);
+        var skipped = last.Skipped > 0 ? $"（前の記録のあと {last.Skipped} 回）" : "";
+        if (station == "") _logger.LogError(e, "信号制御盤の時間の経過で例外{Skipped}", skipped);
+        else _logger.LogError(e, "信号制御盤 {Station} の時間の経過で例外{Skipped}", station, skipped);
     }
 
     /// <summary>盤のある駅（駅ID と駅名）。内線電話の駅の一覧に使う。</summary>
