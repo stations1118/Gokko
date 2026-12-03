@@ -233,7 +233,7 @@ public sealed class AiTrains : BackgroundService
             if ((t.Plan[i].Dep ?? t.Plan[i].Arr) is { } d) (at, due) = (t.Plan[i], d);
         if (at == null) return null;
         foreach (var number in new[] { t.Number, t.Dia.Number }.Distinct())
-            if (_central.OpenAt(number, at.StationId) is { } openAt && GameAt(openAt, now) > due) due = GameAt(openAt, now);
+            if (_central.OpenAt(number, at.StationId) is { } openAt && Wrap(GameAt(openAt, now) - due) > TimeSpan.Zero) due = GameAt(openAt, now);
         var raw = Wrap(now - due).TotalSeconds;
 
         // 人が止めている・待てば動く待ちは、止まっている間だけ数えない（走っている間の理由の文は、この先の駅のことなので見ない）。
@@ -342,7 +342,7 @@ public sealed class AiTrains : BackgroundService
             _enabled = on;
             _spawned.Clear();
             _catchUpNext = on;
-            if (!on) _trains.Clear();
+            if (!on) ClearTrains();
         }
 
         _log.Note(on ? "にぎやかし: 自動運転列車アリにしました（ダイヤの列車を時刻に合わせて出します）" : "にぎやかし: 自動運転列車ナシにしました（走っていた列車は消しました）");
@@ -399,10 +399,10 @@ public sealed class AiTrains : BackgroundService
             // 出す駅は Add で駅を指定しなかったときと同じ選び方
             var stops = dia.Stops.Where(s => s.StationId != null && _rail.Stations.TryGetValue(s.StationId, out var sd) && sd.RouteControl).ToList();
             var start = stops.Take(Math.Max(0, stops.Count - 1))
-                .FirstOrDefault(s => Time(s.Dep ?? s.Arr) is { } t && t >= now && !PassesWithoutTrack(s, dir));
-            if (start == null || Time(start.Dep ?? start.Arr) is not { } dep || dep > now + PendingHorizon) continue;
+                .FirstOrDefault(s => Time(s.Dep ?? s.Arr) is { } t && Wrap(t - now) >= TimeSpan.Zero && !PassesWithoutTrack(s, dir));
+            if (start == null || Time(start.Dep ?? start.Arr) is not { } dep || Wrap(dep - now) > PendingHorizon) continue;
             var hms = start.Dep ?? start.Arr ?? "";
-            list.Add((dep, new CandidateView(number, dia.TypeLabel, start.Name, hms.Length >= 5 ? hms[..5] : hms,
+            list.Add((Wrap(dep - now), new CandidateView(number, dia.TypeLabel, start.Name, hms.Length >= 5 ? hms[..5] : hms,
                 dia.Dest.Length > 0 ? dia.Dest : dia.Stops[^1].Name, CarsOf(number), pending.Contains(number))));
         }
 
@@ -504,7 +504,7 @@ public sealed class AiTrains : BackgroundService
             foreach (var s in stops)
             {
                 if (stationName is { Length: > 0 } && s.Name != stationName) continue;
-                if (stationName is not { Length: > 0 } && now is { } n && Time(s.Dep ?? s.Arr) is { } t && t < n) continue;
+                if (stationName is not { Length: > 0 } && now is { } n && Time(s.Dep ?? s.Arr) is { } t && Wrap(t - n) < TimeSpan.Zero) continue;
                 if (s == stops.LastOrDefault() && stationName is not { Length: > 0 }) continue; // 終着には出さない
                 if (stationName is not { Length: > 0 } && PassesWithoutTrack(s, dir.Value)) continue;
                 start = s;
@@ -569,7 +569,7 @@ public sealed class AiTrains : BackgroundService
                 TrainNumberTyped = true, JoinedUtc = DateTime.UtcNow, LastReportUtc = DateTime.UtcNow, TakesOver = takesOver?.ConnectionId,
                 // 引き継いだ在線の進路（ゲームに開通している進路）も引き継ぐ。空のまま始めると、RouteEngine が「ゲームで解除された」と見て、その進路を捨てる
                 GameRoutes = takesOver != null ? new HashSet<(string, string)>(takesOver.GameRoutes) : new HashSet<(string, string)>(),
-                Stops = train.Plan.Select(p => new StopInfo { Name = p.Name, StopType = p.Stops ? "StopForPassenger" : "Passing" }).ToList()
+                Stops = StopInfos(train.Plan)
             };
             train.Status = $"{st.Name} {track}番線で発車待ち";
             UpdateInfo(train);
@@ -605,7 +605,19 @@ public sealed class AiTrains : BackgroundService
 
     public void RemoveAll()
     {
-        lock (_lock) _trains.Clear();
+        lock (_lock) ClearTrains();
+    }
+
+    /// <summary>
+    /// 走っている列車を全部消す（ナシにした・全部消した・ロープレ時刻を飛ばした）。ロックの中で呼ぶ。
+    /// 切り離しを待っている車両（<see cref="_splitsAfterLeave"/>・<see cref="_pendingSplits"/>）も一緒に捨てる。残すと、元の列車がもういないので
+    /// 「番線から出た」とみなされ、切り離した車両だけが次の周期に出てしまう
+    /// </summary>
+    private void ClearTrains()
+    {
+        _trains.Clear();
+        _splitsAfterLeave.Clear();
+        _pendingSplits.Clear();
     }
 
     private IEnumerable<PlayerInfo> Snapshot()
@@ -816,6 +828,15 @@ public sealed class AiTrains : BackgroundService
                         catch (Exception stepError)
                         {
                             if (_errorLogged.Add(t.Id)) _logger?.LogError(stepError, "にぎやかしの列車 {Train} でエラー", t.Number);
+                            // 動かせない列車も、遅れで消す決まりは飛ばさない（飛ばすと、例外を出し続ける列車がいつまでも残り、番線・駅間をふさぐ）
+                            try
+                            {
+                                RemoveIfLate(t, _clock.IsRunning ? dt * _clock.Speed : 0, protectedStop, shielded.Contains(t.Id), standIn);
+                            }
+                            catch (Exception lateError)
+                            {
+                                if (_errorLogged.Add(t.Id + " 遅れ")) _logger?.LogError(lateError, "にぎやかしの列車 {Train} の遅れの判断でエラー", t.Number);
+                            }
                             continue;
                         }
                         if (t.Status != t.LoggedStatus)
@@ -869,13 +890,51 @@ public sealed class AiTrains : BackgroundService
                     _lastSpawnUtc = now;
                     AutoSpawn(users, snapshot, standIn);
                     TakeOverStaleGhosts();
+                    PruneNotes(snapshot);
                 }
             }
             catch (Exception ex)
             {
-                _logger?.LogError(ex, "にぎやかしの列車でエラー");
+                LogCycleError(ex, now);
             }
         }
+    }
+
+    private string? _cycleErrorKey;   // 最後に記録した周期全体の例外（種類と文）
+    private DateTime _cycleErrorUtc;  // それを記録した時刻
+    private int _cycleErrorSkipped;   // 同じ例外で記録しなかった回数
+
+    /// <summary>
+    /// 周期全体の例外を記録に出す。同じ例外（種類と文が同じ）は1分に1回だけ書き、その間に書かなかった回数を添える
+    /// （200ms ごとの周期で同じ例外が続くと、記録が同じ行で埋まる）。
+    /// </summary>
+    private void LogCycleError(Exception ex, DateTime now)
+    {
+        var key = ex.GetType().FullName + ": " + ex.Message;
+        if (key == _cycleErrorKey && now - _cycleErrorUtc < TimeSpan.FromMinutes(1)) { _cycleErrorSkipped++; return; }
+        var skipped = key == _cycleErrorKey ? _cycleErrorSkipped : 0;
+        (_cycleErrorKey, _cycleErrorUtc, _cycleErrorSkipped) = (key, now, 0);
+        _logger?.LogError(ex, "にぎやかしの列車でエラー（同じエラーをこの前の記録から {Skipped}回、記録せずにいました）", skipped);
+    }
+
+    /// <summary>
+    /// 「1回だけ記録する」ための覚えのうち、もういない列車・接続の分を消す（2秒ごと）。消さないと、列車を出し入れするたびに増え続ける。
+    /// 列車ID は出すたびに新しくなるので、消した列車の分を消しても、同じ列車の記録が二度出ることはない
+    /// </summary>
+    private void PruneNotes(List<PlayerInfo> snapshot)
+    {
+        lock (_lock)
+        {
+            _errorLogged.RemoveWhere(k => !_trains.ContainsKey(k.Split(' ')[0]));
+            _placeRefused.RemoveWhere(k => !_trains.ContainsKey(k.Id));
+            _jumpRefused.RemoveWhere(k => !_trains.ContainsKey(k.Id));
+            var numbers = _trains.Values.Select(t => t.Number).ToHashSet();
+            _cancelNoted.RemoveWhere(n => !numbers.Contains(n));
+        }
+        // 引き継ぎ済みの印は、その接続が参加している間だけ要る（入り直すと接続ID が変わる）
+        var conns = snapshot.Select(p => p.ConnectionId).ToHashSet();
+        foreach (var key in _handedOver.Keys)
+            if (!conns.Contains(key.Conn)) _handedOver.TryRemove(key, out _);
     }
 
     /// <summary>
@@ -1284,7 +1343,7 @@ public sealed class AiTrains : BackgroundService
         t.PlanIndex = 0;
         t.Dwelling = false;
         t.Info.TrainNumber = number;
-        t.Info.Stops = t.Plan.Select(p => new StopInfo { Name = p.Name, StopType = p.Stops ? "StopForPassenger" : "Passing" }).ToList();
+        t.Info.Stops = StopInfos(t.Plan);
         t.Info.LastCenter = null;
         if (stabled)
         {
@@ -1532,7 +1591,7 @@ public sealed class AiTrains : BackgroundService
         t.EndSignal = null;
         t.Info.TrainNumber = number;
         t.Info.GameRoutes.Clear();
-        t.Info.Stops = t.Plan.Select(p => new StopInfo { Name = p.Name, StopType = p.Stops ? "StopForPassenger" : "Passing" }).ToList();
+        t.Info.Stops = StopInfos(t.Plan);
         t.Info.LastCenter = null;
     }
 
@@ -1563,7 +1622,7 @@ public sealed class AiTrains : BackgroundService
 
         t.Dia = nd;
         _spawned.Add(RailData.NormalizeTrain(nd.Number));
-        t.Info.Stops = t.Plan.Select(p => new StopInfo { Name = p.Name, StopType = p.Stops ? "StopForPassenger" : "Passing" }).ToList();
+        t.Info.Stops = StopInfos(t.Plan);
         t.Shown = $"{t.Number} → {nd.Number}";
     }
 
@@ -2127,7 +2186,8 @@ public sealed class AiTrains : BackgroundService
         if (!_signalRuns[run].Keys.Any(k => k.StartsWith(st.Name, StringComparison.Ordinal))) return false;
         // 番線のない進路（江ノ原信号場の本線の通過など）は、記録の走りが番線に入った（江ノ原車庫へ入った）なら当てはまらない
         if (_trackRuns[run].TryGetValue(st.Name, out var rt)) return track == rt;
-        return !t.Plan.Any(p => p.Name == st.Name && p.Stops);
+        // 一覧の駅名はダイヤの駅名（江原検など、駅の設定の名前と違う所がある）なので、駅ID で比べる
+        return !t.Plan.Any(p => p.StationId == st.Id && p.Stops);
     }
 
     // =========================================================================================
@@ -2333,7 +2393,7 @@ public sealed class AiTrains : BackgroundService
                 ConnectionId = train.Id, Mode = ShareMode.Shared, InGame = true, TrainCrewConnected = true, TrainNumber = number,
                 TrainNumberTyped = true, JoinedUtc = DateTime.UtcNow, LastReportUtc = DateTime.UtcNow, TakesOver = info.ConnectionId,
                 GameRoutes = new HashSet<(string, string)>(info.GameRoutes), // 進路も引き継ぐ（Add と同じ）
-                Stops = train.Plan.Select(p => new StopInfo { Name = p.Name, StopType = p.Stops ? "StopForPassenger" : "Passing" }).ToList()
+                Stops = StopInfos(train.Plan)
             };
 
             // ダイヤで止まる駅にいる: そこに止まっていることにする（発車時刻が来て、出発の進路が開いたら発車）
@@ -2375,14 +2435,14 @@ public sealed class AiTrains : BackgroundService
         foreach (var p in snapshot.Where(p => !p.ConnectionId.StartsWith(PlayerRegistry.AiPrefix) && p.TrainNumber.Length > 0))
         {
             if (_rail.DiaOf(p.TrainNumber) is not { Unyo: { } u } ud || ud.Stops.Select(s => Time(s.Arr ?? s.Dep)).FirstOrDefault(t => t != null) is not { } first) continue;
-            userUnyo[u] = userUnyo.TryGetValue(u, out var old) && old < first ? old : first;
+            userUnyo[u] = userUnyo.TryGetValue(u, out var old) && !IsLater(old, first) ? old : first;
         }
         lock (_lock)
         {
             if (!_enabled || now is null) _pending = [];
             if (!_enabled || now is not { } n || !_clock.IsRunning) return;
             // ロープレ時刻を戻したら、出した記録を消す（もう一度出せるように）
-            if (_lastGame is { } lg && n < lg - TimeSpan.FromMinutes(2)) { _spawned.Clear(); _heldSeen.Clear(); }
+            if (_lastGame is { } lg && Wrap(n - lg) < -TimeSpan.FromMinutes(2)) { _spawned.Clear(); _heldSeen.Clear(); }
             // アリにした直後と、ロープレ時刻を飛ばした（2分より大きく進めた・戻した）ときだけ、途中を走っているはずの列車を途中の駅から出す
             // 日付をまたいだだけ（23:59 → 0:00）は、飛ばしたことにしない
             var jumped = _lastGame is { } lg2 && Math.Abs(Wrap(n - lg2).TotalMinutes) > 2;
@@ -2392,7 +2452,7 @@ public sealed class AiTrains : BackgroundService
                 // 残すと、前の時刻のダイヤのまま大きく遅れた列車として走り続け、新しい時刻の列車と重なって詰まる
                 // （17:35 から 19:00 へ飛ばしたら、17時台の 13本が残り、大道寺・江ノ原信号場のまわりで 11本が動けなくなった）
                 if (_trains.Count > 0) jumpRemoved = _trains.Count;
-                _trains.Clear();
+                ClearTrains();
                 _spawned.Clear();
                 _heldSeen.Clear();
             }
@@ -2440,27 +2500,27 @@ public sealed class AiTrains : BackgroundService
                 // （始発駅の候補と最初の発車時刻は、ダイヤが変わるまで変わらないので SpawnPlans で作り置く）
                 // 赤山町でユーザーが待っている列車は、いつも線区に入る最初の駅（三郷）から出す。途中の駅から出すと、赤山町を通らず、
                 // ユーザーが待ちっぱなしになる（待っている間にロープレ時刻を飛ばして、走ってきていた列車が消えたとき）
-                var start = !standing && _catchUpAt is { } cu && firstDep < cu - TimeSpan.FromSeconds(30)
-                    ? cands.FirstOrDefault(s => Time(s.Dep ?? s.Arr) is { } t && t >= cu - TimeSpan.FromSeconds(30))
+                var start = !standing && _catchUpAt is { } cu && Wrap(firstDep - cu) < -TimeSpan.FromSeconds(30)
+                    ? cands.FirstOrDefault(s => Time(s.Dep ?? s.Arr) is { } t && Wrap(t - cu) >= -TimeSpan.FromSeconds(30))
                     : cands[0];
                 if (start?.StationId is not { } startId || Time(start.Dep ?? start.Arr) is not { } dep) continue;
                 if (!standInDia && dia.Unyo is { } du && userUnyo.TryGetValue(du, out var userFirst) && IsLater(dep, userFirst)) continue; // ユーザーの運行番号のこの先の列車（赤山町で待っている列車そのものは除く）
 
                 // 司令員の指示（ダイヤグラムの◆）は、出現前でも列番で入れておける: 発車時刻（その時刻に合わせて出す）・抑止（外すまで出さない）・番線
                 var due = dep;
-                if (_central.OpenAt(number, startId) is { } openAt && GameAt(openAt, n) > due) due = GameAt(openAt, n);
+                if (_central.OpenAt(number, startId) is { } openAt && Wrap(GameAt(openAt, n) - due) > TimeSpan.Zero) due = GameAt(openAt, n);
                 var held = _central.IsHeld(number, startId);
                 if (held) _heldSeen[number] = n;
                 // 始発駅で長く出せなかった列車は、もう出さない（抑止していた間は数えない）
-                var lateFrom = _heldSeen.TryGetValue(number, out var hs) && hs > due ? hs : due;
-                if (n - lateFrom > WaitLimits.GiveUp && !standing) continue; // ユーザーが赤山町で待っている列車は、遅れても出す
-                if (due > n + PendingHorizon) continue;
+                var lateFrom = _heldSeen.TryGetValue(number, out var hs) && Wrap(hs - due) > TimeSpan.Zero ? hs : due;
+                if (Wrap(n - lateFrom) > WaitLimits.GiveUp && !standing) continue; // ユーザーが赤山町で待っている列車は、遅れても出す
+                if (Wrap(due - n) > PendingHorizon) continue;
 
                 // 三郷を通過する下り（新大路方から入ってくる）: 通過時刻の20秒前に2番線に出す（早く出すと、通過列車がホームで長く待つ）
                 var entryPass = startId == EntryStation && start.Stop != "停" && startDir == Dir.Down;
                 var track = _central.TrackOverride(number, startId);
-                pending.Add(new PendingTrain(number, startId, track ?? start.Track, track != null, due, held, n > due));
-                if (held || due - n > (entryPass ? TimeSpan.FromSeconds(EntryLeadSeconds) : TimeSpan.FromMinutes(2))) continue;
+                pending.Add(new PendingTrain(number, startId, track ?? start.Track, track != null, due, held, Wrap(n - due) > TimeSpan.Zero));
+                if (held || Wrap(due - n) > (entryPass ? TimeSpan.FromSeconds(EntryLeadSeconds) : TimeSpan.FromMinutes(2))) continue;
                 todo.Add((number, start.Name, track));
             }
             // 出現前の列車が、このあと続けて・折り返して走る列番は、出さない（その列車が出れば、走っている列車の続きとして covered に入る）。
@@ -2711,9 +2771,11 @@ public sealed class AiTrains : BackgroundService
     /// </summary>
     public List<(double Before, double Kmh)> ApproachLimits(string station, Dir dir, int track, string signal, double before, double? after)
     {
+        // 走行記録の番線は駅の設定の名前（江ノ原信号場）で書いてある。停止位置の表の駅名はダイヤの名前（江原検）なので、読み替えて探す
+        var runStation = StationIdOfName(station) is { } sid && _rail.Stations.TryGetValue(sid, out var sd) ? sd.Name : station;
         for (var i = 0; i < _signalRuns.Count; i++)
         {
-            if (!_trackRuns[i].TryGetValue(station, out var tr) || tr != track || !_signalRuns[i].TryGetValue(signal, out var at) || _limitRuns[i].Count == 0) continue;
+            if (!(_trackRuns[i].TryGetValue(station, out var tr) || _trackRuns[i].TryGetValue(runStation, out tr)) || tr != track || !_signalRuns[i].TryGetValue(signal, out var at) || _limitRuns[i].Count == 0) continue;
             var marker = after is { } a ? at + a : at - before;
             var lims = _limitRuns[i];
             var result = new List<(double, double)>();
@@ -2726,6 +2788,28 @@ public sealed class AiTrains : BackgroundService
         }
         return new List<(double, double)>();
     }
+
+    /// <summary>
+    /// 駅名（駅の設定の名前か、ダイヤの駅名）から駅ID を求める。ダイヤの駅名は、駅の設定の名前と違う所がある（江原検 → 江ノ原信号場）。
+    /// 分からなければ null。停目までの距離の表（<see cref="StopTargets"/>）も使う
+    /// </summary>
+    public string? StationIdOfName(string name)
+    {
+        if (_rail.Stations.Values.FirstOrDefault(s => s.Name == name) is { } st) return st.Id;
+        var names = _diaStationIds; // ダイヤ（臨時列車の足し外し）が変わったら作り直す。作ったものは差し替えるだけなので、ロックなしで読める
+        if (!ReferenceEquals(names.Dia, _rail.Dia))
+        {
+            var map = new Dictionary<string, string>();
+            foreach (var d in _rail.Dia.Values)
+                foreach (var s in d.Stops)
+                    if (s.StationId != null) map.TryAdd(s.Name, s.StationId);
+            _diaStationIds = names = new DiaStationIds(_rail.Dia, map);
+        }
+        return names.Map.TryGetValue(name, out var id) ? id : null;
+    }
+
+    private sealed record DiaStationIds(Dictionary<string, DiaTrain>? Dia, Dictionary<string, string> Map);
+    private volatile DiaStationIds _diaStationIds = new(null, new());
 
     private StopSpec? FindStop(string station, Dir dir, int track) =>
         _stops.FirstOrDefault(s => s.Station == station && s.Dir == dir && s.Track == track)
@@ -2823,8 +2907,24 @@ public sealed class AiTrains : BackgroundService
         return d >= 0;
     }
 
-    private static TimeSpan? Time(string? hms) =>
-        hms != null && TimeSpan.TryParseExact(hms, [@"hh\:mm\:ss", @"h\:mm\:ss", @"hh\:mm", @"h\:mm"], CultureInfo.InvariantCulture, out var t) ? t : null;
+    /// <summary>
+    /// ダイヤの時刻の文字（"HH:mm:ss"・"HH:mm"）を、0時〜24時の時刻にする。0時を過ぎた時刻は、ダイヤでは "24:01:30" のように書くので、
+    /// 24時台以上は24時間を引く（ロープレ時刻 <see cref="GameClock.Now"/> と同じ範囲。前後の比べは <see cref="Wrap"/>・<see cref="IsLater"/> で見る）。
+    /// 前は TimeSpan の hh で読んでいて、24時台が読めず、0時を過ぎた時刻がすべて「時刻なし」になっていた（発車時刻を待たない・始発が24時台の列車を出さない）
+    /// </summary>
+    private static TimeSpan? Time(string? hms)
+    {
+        if (hms == null) return null;
+        var p = hms.Split(':');
+        if (p.Length is < 2 or > 3) return null;
+        var ns = NumberStyles.None;
+        var inv = CultureInfo.InvariantCulture;
+        if (!int.TryParse(p[0], ns, inv, out var h) || !int.TryParse(p[1], ns, inv, out var m) || p[1].Length != 2) return null;
+        var s = 0;
+        if (p.Length == 3 && (!int.TryParse(p[2], ns, inv, out s) || p[2].Length != 2)) return null;
+        if (p[0].Length is < 1 or > 2 || h > 47 || m > 59 || s > 59) return null;
+        return new TimeSpan(h % 24, m, s);
+    }
 
     /// <summary>
     /// 時刻表の1駅 → 停車・通過の一覧の1駅。
@@ -2845,7 +2945,7 @@ public sealed class AiTrains : BackgroundService
             return new PlanStop(s.Name, s.StationId!, false, s.Track, null, Time(s.Dep ?? s.Arr), dia, s);
         return ov == null && _routes.EventStops.Times(dia, dia.Stops.IndexOf(s)) is { } ev
             ? new PlanStop(s.Name, s.StationId!, true, s.Track, Time(ev.Arr), Time(ev.Dep), dia, s)
-            : new PlanStop(s.Name, s.StationId!, s.Stop == "停", s.Track, Time(s.Arr), Time(s.Dep), dia, s);
+            : new PlanStop(s.Name, s.StationId!, s.Stop is "停" or "運停", s.Track, Time(s.Arr), Time(s.Dep), dia, s, OpStop: s.Stop == "運停" && ov != "停車");
     }
 
     /// <summary>
@@ -2866,7 +2966,7 @@ public sealed class AiTrains : BackgroundService
                 _log.Note($"にぎやかし: {t.Number} の {t.Plan[ci].Name} での打ち切りを外しました");
             }
             (t.CutStation, t.CutRest, t.CutWasStop) = (null, null, false);
-            t.Info.Stops = t.Plan.Select(p => new StopInfo { Name = p.Name, StopType = p.Stops ? "StopForPassenger" : "Passing" }).ToList();
+            t.Info.Stops = StopInfos(t.Plan);
             return;
         }
         for (var i = Math.Max(0, from); i < t.Plan.Count - 1; i++)
@@ -2884,7 +2984,7 @@ public sealed class AiTrains : BackgroundService
             t.Plan.RemoveRange(i + 1, t.Plan.Count - i - 1);
             t.Plan[i] = p with { Stops = true };
             if (t.Info != null)
-                t.Info.Stops = t.Plan.Select(q => new StopInfo { Name = q.Name, StopType = q.Stops ? "StopForPassenger" : "Passing" }).ToList();
+                t.Info.Stops = StopInfos(t.Plan);
             _log.Note($"にぎやかし: {t.Number} は {p.Name} で打ち切り");
             break;
         }
@@ -2924,12 +3024,12 @@ public sealed class AiTrains : BackgroundService
                 if ((StopX(t, np) is { } x ? x - t.Head : EstimateDistance(t, np)) is { } dist && dist < braking) continue;
             }
             t.Plan[i] = np;
-            if (np.Stops == p.Stops) continue;
+            if (np.Stops == p.Stops && np.OpStop == p.OpStop) continue;
             changed = true;
-            _log.Note($"にぎやかし: {t.Number} {p.Name} を{(np.Stops ? "臨時停車" : "通過")}にしました");
+            if (np.Stops != p.Stops) _log.Note($"にぎやかし: {t.Number} {p.Name} を{(np.Stops ? "臨時停車" : "通過")}にしました");
         }
         if (changed && t.Info != null)
-            t.Info.Stops = t.Plan.Select(p => new StopInfo { Name = p.Name, StopType = p.Stops ? "StopForPassenger" : "Passing" }).ToList();
+            t.Info.Stops = StopInfos(t.Plan);
     }
 
     // =========================================================================================
@@ -2940,8 +3040,18 @@ public sealed class AiTrains : BackgroundService
     private sealed record StopSpec(string Station, Dir Dir, int Track, string Signal, double Before, double? After, double? CoupleBefore = null, double? StopBBefore = null);
     private sealed record SegCircuit(string Name, double Start, double End);
     private sealed record Seg(string? Signal, RouteDef? Route, double Start, double End, List<SegCircuit> Circuits);
-    /// <summary>停車・通過の一覧の1駅。Dia・Src は、時刻表のどの駅から作ったか（催物用臨停設定が変わったら作り直す。出す駅・折り返しの最初の駅は null）。</summary>
-    private sealed record PlanStop(string Name, string StationId, bool Stops, int? Track, TimeSpan? Arr, TimeSpan? Dep, DiaTrain? Dia = null, DiaStop? Src = null);
+    /// <summary>
+    /// 停車・通過の一覧の1駅。Dia・Src は、時刻表のどの駅から作ったか（催物用臨停設定が変わったら作り直す。出す駅・折り返しの最初の駅は null）。
+    /// Stops は止まる駅、OpStop はそのうち運転停車（客扱いをしない。ダイヤの「運停」。発車時刻になるまで出ないのは、ほかの停車と同じ）。
+    /// </summary>
+    private sealed record PlanStop(string Name, string StationId, bool Stops, int? Track, TimeSpan? Arr, TimeSpan? Dep, DiaTrain? Dia = null, DiaStop? Src = null, bool OpStop = false);
+
+    /// <summary>
+    /// 停車・通過の一覧を、ほかの参加者と同じ形（ゲームの stopType）にする。運転停車は StopForOperation（プレイヤーの列車と同じく、進路の判断は
+    /// 止まる駅として扱い、表示は「運転停車」）
+    /// </summary>
+    private static List<StopInfo> StopInfos(IEnumerable<PlanStop> plan) =>
+        plan.Select(p => new StopInfo { Name = p.Name, StopType = !p.Stops ? "Passing" : p.OpStop ? "StopForOperation" : "StopForPassenger" }).ToList();
 
     private sealed class Train
     {

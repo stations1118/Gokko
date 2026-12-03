@@ -9,6 +9,7 @@ namespace Gokko.Server.Services;
 /// ・6両停目の位置: AiTrains.json の stops（番線ごとに、信号機の何 m 手前か）
 /// ・両数の停目: 停止位置目標の表（StopMarkers.*.csv）
 /// ・番線の軌道回路・場内信号機: 駅の設定（TrackRoutes.json）。クライアントが、実際に入った番線を見分けるのに使う
+/// 表の駅名は、停止位置の表・停止位置目標の表と同じくダイヤの駅名（江原検など）。駅の設定・走行記録の名前（江ノ原信号場）とは、駅ID で読み替える
 /// </summary>
 public static class StopTargets
 {
@@ -36,7 +37,8 @@ public static class StopTargets
         {
             if (markers.Find(dir, station, track.Length > 0 ? track : null) is { } e)
                 t.Markers = e.Markers.Select(m => new StopTargetMarker { Cars = m.Cars, Offset = m.Offset }).ToList();
-            var st = rail.Stations.Values.FirstOrDefault(x => x.Name == station);
+            // 表の駅名はダイヤの駅名（江原検など）で、駅の設定の名前（江ノ原信号場）と違う所がある。駅ID に読み替えて探す
+            var st = ai.StationIdOfName(station) is { } sid && rail.Stations.TryGetValue(sid, out var sd) ? sd : null;
             if (st != null && int.TryParse(track, NumberStyles.None, CultureInfo.InvariantCulture, out var n))
             {
                 if (st.TrackCircuit.TryGetValue(n, out var c)) t.Circuit = c;
