@@ -297,7 +297,7 @@ public sealed class AiTrains : BackgroundService
                 var step = t.Dir.Step();
                 var front = t.Dir == Dir.Down ? t.Info.Zones.Max() : t.Info.Zones.Min();
                 var why = (t.PlanDetail ?? t.RouteMessage ?? "") + " " + t.Status;
-                if (!blockers.Any(b => b.Dir == t.Dir && b.Number != t.Number && b.Zones.Any(z => (z - front) * step is >= 1 and <= 2) || NamesTrain(why, b.Number))) continue;
+                if (!blockers.Any(b => b.Dir == t.Dir && b.Number != t.Number && b.Zones.Any(z => (z - front) * step is >= 1 and <= 2) || RouteEngine.MentionsTrain(why, b.Number))) continue;
                 shielded.Add(t.Id);
                 blockers.Add((t.Number, t.Dir, t.Info.Zones));
                 added = true;
@@ -305,19 +305,6 @@ public sealed class AiTrains : BackgroundService
             if (!added) break;
         }
         return shielded;
-    }
-
-    /// <summary>文の中に、その列番が1つの列番として出ているか（1873 は 1873C・回1873 の中では数えない）。</summary>
-    private static bool NamesTrain(string text, string number)
-    {
-        if (number.Length == 0) return false;
-        for (var i = text.IndexOf(number, StringComparison.Ordinal); i >= 0; i = text.IndexOf(number, i + 1, StringComparison.Ordinal))
-        {
-            var before = i > 0 && char.IsLetterOrDigit(text[i - 1]);
-            var after = i + number.Length < text.Length && char.IsLetterOrDigit(text[i + number.Length]);
-            if (!before && !after) return true;
-        }
-        return false;
     }
 
     // =========================================================================================

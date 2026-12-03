@@ -351,9 +351,10 @@ public sealed partial class RouteEngine
 
     /// <summary>
     /// 待ちの理由の文に、その列番がそのまま出ているか。前後が英数字・文字なら別の列番の一部とみなす
-    /// （777 は 1777 にも 777A にも当てない）。待ちの理由の文は、列番の前後を括弧・空白・「・」で区切って書く。
+    /// （777 は 1777 にも 777A にも、1873 は 1873C・回1873 にも当てない）。待ちの理由の文は、列番の前後を括弧・空白・「・」で区切って書く。
+    /// 自動運転列車の待ちの文（AiTrains.ShieldedByUsers）もこれで読む。
     /// </summary>
-    private static bool MentionsTrain(string why, string train)
+    internal static bool MentionsTrain(string why, string train)
     {
         if (train.Length == 0) return false;
         for (var i = why.IndexOf(train, StringComparison.Ordinal); i >= 0; i = why.IndexOf(train, i + 1, StringComparison.Ordinal))
