@@ -36,6 +36,7 @@ public static class Program
         if (ClientCheck.Run() != 0) return 1;
 
         var root = FindRoot();
+        CleanOldTemp();
         var serverDir = opt.ServerDir ?? BuildServer(root);
         if (serverDir == null) return 2;
         var known = Known.Load(Path.Combine(root, "Gokko.Tests", "known.txt"));
@@ -71,8 +72,10 @@ public static class Program
             bool Expected(Violation v) => r.Scenario.Expected?.Any(e => e.Rule == v.Rule && (e.Train == "*" || e.Train == v.Train)) == true;
             var fresh = issue != null ? new List<Violation>() : r.Violations.Where(v => !known.Covers(v) && !Expected(v)).ToList();
             var old = r.Violations.Count - fresh.Count;
+            // 列車が1本も出なかった場面は、決まりを何も見ていないので落とす（サーバー・時計・自動運転列車が動いていない）
+            var noTrains = r.TrainsSeen == 0;
             Console.WriteLine($"== {r.Scenario.Slice} から {r.Scenario.Minutes}分 {r.Scenario.Name}: 列車 {r.TrainsSeen}本、破った決まり {fresh.Count}件" + (old > 0 ? $"（ほかに、分かっているもの {old}件）" : "")
-                              + (r.Error != null ? $"　※ {r.Error}" : ""));
+                              + (r.Error != null ? $"　※ {r.Error}" : "") + (noTrains ? "　※ 列車が1本も出ませんでした（決まりを見ていません）" : ""));
             foreach (var v in fresh) Console.WriteLine($"  ✗ [{v.Rule}] {v.GameTime} {v.Train} {v.Text}");
             foreach (var v in r.Violations.Where(v => issue != null || known.Covers(v) || Expected(v)))
                 Console.WriteLine($"  （{(Expected(v) && issue == null && !known.Covers(v) ? "場面の見込みどおり" : "分かっている")}）[{v.Rule}] {v.GameTime} {v.Train} {v.Text}");
@@ -80,8 +83,10 @@ public static class Program
             if (issue != null)
                 Console.WriteLine(r.Violations.Count > 0 ? $"  ※ 既知の不具合の場面です: {issue}"
                     : "  ※ 既知の不具合の場面ですが、今回は決まりを破りませんでした。直ったなら、Scenarios.cs のこの場面の KnownIssue を外してください");
-            if (fresh.Count > 0 || r.Error != null) failed++;
+            if (fresh.Count > 0 || r.Error != null || noTrains) failed++;
         }
+        // 自分でビルドしたサーバーは消す（--server で渡されたものは残す）
+        if (opt.ServerDir == null) TryDeleteDir(serverDir);
         Console.WriteLine();
         if (opt.SelfTest)
         {
@@ -101,10 +106,37 @@ public static class Program
         return dir?.FullName ?? Directory.GetCurrentDirectory();
     }
 
+    /// <summary>試験の作業の置き場（TEMP の下）。</summary>
+    public static string TempRoot => Path.Combine(Path.GetTempPath(), "gokko-tests");
+
+    /// <summary>前の試験が残した作業のフォルダ（途中で止めた・消せなかったもの）のうち、1日より古いものを消す。走っている最中のほかの試験のものは消さない。</summary>
+    private static void CleanOldTemp()
+    {
+        if (!Directory.Exists(TempRoot)) return;
+        foreach (var dir in Directory.GetDirectories(TempRoot))
+        {
+            var name = Path.GetFileName(dir);
+            if (!name.StartsWith("run-", StringComparison.Ordinal) && !name.StartsWith("server-", StringComparison.Ordinal)) continue;
+            if (Directory.GetLastWriteTimeUtc(dir) > DateTime.UtcNow.AddDays(-1)) continue;
+            TryDeleteDir(dir);
+        }
+    }
+
+    /// <summary>フォルダを消す。サーバーを止めた直後はファイルがつかまれていることがあるので、少し待って何回か試す。消せなくても止めない。</summary>
+    public static void TryDeleteDir(string dir)
+    {
+        for (var i = 0; i < 5 && Directory.Exists(dir); i++)
+        {
+            try { Directory.Delete(dir, true); return; }
+            catch (Exception) when (i < 4) { Thread.Sleep(500); }
+            catch (Exception) { Console.WriteLine($"  （作業のフォルダを消せませんでした: {dir}）"); }
+        }
+    }
+
     /// <summary>サーバーをビルドして、出力先のフォルダを返す（失敗したら null）。</summary>
     private static string? BuildServer(string root)
     {
-        var outDir = Path.Combine(Path.GetTempPath(), "gokko-tests", "server-" + Guid.NewGuid().ToString("N")[..8]);
+        var outDir = Path.Combine(Program.TempRoot, "server-" + Guid.NewGuid().ToString("N")[..8]);
         Console.WriteLine("サーバーをビルドしています…");
         var p = Process.Start(new ProcessStartInfo("dotnet", $"build \"{Path.Combine(root, "Gokko.Server")}\" -c Release -nologo -v q -o \"{outDir}\"")
         {
@@ -115,6 +147,7 @@ public static class Program
         if (p.ExitCode == 0) return outDir;
         Console.WriteLine("サーバーのビルドに失敗しました");
         Console.WriteLine(text);
+        TryDeleteDir(outDir);
         return null;
     }
 }
@@ -171,7 +204,7 @@ public sealed class Run(Scenario scenario, Options opt, string serverDir, string
         var name = scenario.Folder;
         var slice = scenario.Slice;
         var ops = new List<string>();
-        var work = Path.Combine(Path.GetTempPath(), "gokko-tests", $"run-{name}-{Guid.NewGuid().ToString("N")[..6]}");
+        var work = Path.Combine(Program.TempRoot, $"run-{name}-{Guid.NewGuid().ToString("N")[..6]}");
         CopyDir(serverDir, work);
         // 前の記録・名簿は持ち込まない
         foreach (var f in Directory.GetFiles(Path.Combine(work, "Data"), "Crew.*")) File.Delete(f);
@@ -200,19 +233,26 @@ public sealed class Run(Scenario scenario, Options opt, string serverDir, string
             await PostAsync(url, "clock", new { speed = opt.Speed });
             await PostAsync(url, "ai-trains/mode", new { on = true });
 
-            var realSeconds = scenario.Minutes * 60 / opt.Speed;
+            // 場面の長さ・操作の時刻は、サーバーのロープレ時刻で数える（実際の時間×速さで数えると、サーバーの時計とずれる）。
+            // 進んだ分は、在線位置の答えの gameTime から足していく。10分より大きく飛んだ分（場面がロープレ時刻を設定し直した）は足さない
+            var gameSeconds = scenario.Minutes * 60.0;
+            var limitSeconds = gameSeconds / opt.Speed * 2 + 60; // ロープレ時刻が進まないときの打ち切り（実際の時間）
+            double elapsed = 0;
+            var lastDaySec = Rules.TryParseTime(slice, out var startSec) ? startSec : -1; // 設定した始めの時刻から数える
             var started = Stopwatch.StartNew();
             var injected = !opt.SelfTest;
             await using var driver = new Driver(_http, url, text => { lock (ops) ops.Add(text); }, DoubleTrackStations(work), rules.NoteOperation,
                 kind => ReadLogs(work, kind));
             var steps = new Queue<Step>(scenario.Steps.OrderBy(x => x.At));
-            while (started.Elapsed.TotalSeconds < realSeconds)
+            while (elapsed < gameSeconds)
             {
                 await Task.Delay(1000);
                 if (server.HasExited) throw new InvalidOperationException("サーバーが止まりました");
+                if (started.Elapsed.TotalSeconds > limitSeconds)
+                    throw new InvalidOperationException($"ロープレ時刻が進みません（実際の時間で {limitSeconds:0}秒たっても {elapsed / 60:0.0}分しか進んでいません）");
                 if (!injected && started.Elapsed.TotalSeconds > 20) injected = await InjectHoldAsync(url);
                 // 場面の操作: 始めてからのロープレ時刻の分になったら入れる
-                while (steps.Count > 0 && started.Elapsed.TotalSeconds * opt.Speed / 60 >= steps.Peek().At)
+                while (steps.Count > 0 && elapsed / 60 >= steps.Peek().At)
                 {
                     var step = steps.Dequeue();
                     lock (ops) ops.Add($"[{step.At}分] {step.Text}");
@@ -225,7 +265,17 @@ public sealed class Run(Scenario scenario, Options opt, string serverDir, string
                     }
                 }
                 var tid = await _http.GetFromJsonAsync<JsonElement>($"{url}/api/tid/state");
-                var ai = await _http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/ai-trains");
+                if (tid.TryGetProperty("gameTime", out var gt) && gt.ValueKind == JsonValueKind.String && Rules.TryParseTime(gt.GetString() ?? "", out var daySec))
+                {
+                    if (lastDaySec >= 0)
+                    {
+                        var delta = daySec - lastDaySec;
+                        if (delta < -12 * 3600) delta += 86400; // 0時をまたいだ
+                        if (delta is >= 0 and <= 600) elapsed += delta;
+                    }
+                    lastDaySec = daySec;
+                }
+                var ai =await _http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/ai-trains");
                 var dia = await _http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/diagram");
                 rules.Observe(tid, ai, dia);
                 // 司令員が出勤している（していた）場面だけ、列車別設定も読んで、司令員が入れていない指示の変化を見る
@@ -265,12 +315,14 @@ public sealed class Run(Scenario scenario, Options opt, string serverDir, string
         File.WriteAllText(Path.Combine(keep, "server.log"), log);
         File.WriteAllLines(Path.Combine(keep, "violations.txt"), rules.Violations.Select(v => $"[{v.Rule}] {v.GameTime} {v.Train} {v.Text}")
             .Concat(rules.Excused.Select(v => $"（破りにしない: 司令員不在で詰まりをほどいた）[{v.Rule}] {v.GameTime} {v.Train} {v.Text}"))
-            .Concat(rules.Counts.Select(c => $"（数）{c}")));
+            .Concat(rules.Counts.Select(c => $"（数）{c}"))
+            .Concat(error != null ? [$"（場面の確かめに失敗・走らせられなかった）{error}"] : Array.Empty<string>())
+            .Concat(rules.TrainsSeen == 0 ? ["（列車が1本も出ませんでした。決まりを見ていません）"] : Array.Empty<string>()));
         File.WriteAllLines(Path.Combine(keep, "operations.txt"), ops); // 入れた操作（どの列車に何をしたか）
         var logs = Path.Combine(work, "logs");
         if (Directory.Exists(logs))
             foreach (var f in Directory.GetFiles(logs)) File.Copy(f, Path.Combine(keep, Path.GetFileName(f)), true);
-        try { Directory.Delete(work, true); } catch { }
+        Program.TryDeleteDir(work);
 
         Console.WriteLine($"  {slice} から {scenario.Minutes}分 {scenario.Name} … 終わり（列車 {rules.TrainsSeen}本・破った決まり {rules.Violations.Count}件）");
         foreach (var o in ops) Console.WriteLine($"      {o}");

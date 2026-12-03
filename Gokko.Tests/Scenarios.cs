@@ -50,6 +50,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                     d.Remember("held", train, st[1].Id);
                     d.Log($"{train} を {st[1].Name} で抑止");
                 }
+                NoTarget(d.Recall("held").Count, "抑止できる列車");
             }),
             new(9, "抑止を外す", async d =>
             {
@@ -91,15 +92,19 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                     d.Log($"{train} を {pass.Name} に臨時停車");
                     if (++n >= 3) break;
                 }
+                NoTarget(n, "臨時停車を入れられる列車");
                 // 打ち切り: 終着の2つ手前より前の、止まる駅
+                var cuts = 0;
                 foreach (var (train, st) in trains.AsEnumerable().Reverse())
                 {
                     var cut = st.Skip(1).Take(st.Count - 3).FirstOrDefault(s => s.StopType != "通過" && !s.Locked);
                     if (cut == null) continue;
                     await d.PostAsync("route/stop", new { train, station = cut.Id, kind = "打ち切り" });
                     d.Log($"{train} を {cut.Name} で打ち切り");
+                    cuts++;
                     break;
                 }
+                NoTarget(cuts, "打ち切りを入れられる列車");
             })
         ]),
 
@@ -990,7 +995,16 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 }
             }
         }
-        d.Log("対向列車と同じ番線に変えられる列車がありません");
+        NoTarget(0, "対向列車と同じ番線に変えられる列車");
+    }
+
+    /// <summary>
+    /// 場面の操作が相手の列車を1本も見つけられなかったら、場面の確かめの失敗にする（何も入れずに合格にしない）。
+    /// 投げた例外は、結果・operations.txt・violations.txt に残る。
+    /// </summary>
+    private static void NoTarget(int done, string what)
+    {
+        if (done == 0) throw new InvalidOperationException($"{what}が見つからず、操作を1つも入れられませんでした（場面が確かめたいことを確かめていません）");
     }
 
     private static async Task ChangeTracksAsync(Driver d, int count)
@@ -1009,6 +1023,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             d.Log($"{train} の {s.Name} を {s.Track}番線 → {to}番線");
             if (++n >= count) break;
         }
+        NoTarget(n, "番線を変えられる列車");
     }
 
     /// <summary>from 分から to 分まで、every 分ごとに同じ操作を入れる（待ちの様子を見続けるとき）。</summary>
