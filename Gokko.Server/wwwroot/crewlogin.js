@@ -21,7 +21,7 @@
 
     async function logout() {
       const t = token();
-      if (t) { try { await fetch("/api/tid/logout", { method: "POST", headers: { "X-Crew-Token": t } }); } catch (e) {} }
+      await Gokko.crewLogout(t);
       GokkoCrew.logout();
       showWho();
       onLogout && onLogout();
@@ -36,10 +36,8 @@
     async function go() {
       $("loginMsg").textContent = "";
       try {
-        const res = await fetch("/api/tid/login", { method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: $("loginId").value.trim(), password: $("loginPw").value, passphrase: GokkoCrew.passphrase(panel) }) });
-        const j = await res.json().catch(() => ({}));
-        if (!res.ok) { $("loginMsg").textContent = j.message || "ログインできません"; return; }
+        const { ok, json: j } = await Gokko.crewLogin($("loginId").value.trim(), $("loginPw").value, panel);
+        if (!ok) { $("loginMsg").textContent = j.message || "ログインできません"; return; }
         GokkoCrew.login(j.id, j.token);
         $("loginPw").value = "";
         hide();

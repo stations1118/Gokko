@@ -4,9 +4,7 @@
 (() => {
   const TYPE_COLORS = { "普通": "var(--text)", "準急": "#1e6fd9", "区急": "#18a33a", "急行": "#f08a00", "快急": "#b04fd0", "特急": "#d62828", "回送": "#888" };
 
-  function esc(s) {
-    return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  }
+  function esc(s) { return Gokko.esc(s); }
 
   // 時刻はロープレ時刻で出す（gameclock.js。ロープレ時刻がなければ、この PC の時計のまま）
   function hhmm(ms, sec) {

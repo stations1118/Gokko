@@ -87,6 +87,7 @@
   #login input { margin: 0 6px 0 2px; }
   #loginMsg { color: #c00000; margin: 6px 0 0; }
 </style>
+<script src="common.js"></script>
 <script src="menulink.js"></script>
 <script src="crewsession.js"></script>
 </head>
@@ -233,16 +234,14 @@
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
-  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const esc = Gokko.esc;
   const status = (t) => { $("status").textContent = t; };
 
   const login = GokkoLogin.create({ who: $("who"), panel: $("login"), onLogin: () => start(), onLogout: () => start() });
 
   async function api(method, path, body) {
-    const res = await fetch("/api/untenka" + path, {
-      method, headers: { "X-Crew-Token": login.token(), "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined, cache: "no-store"
-    });
-    const j = await res.json().catch(() => ({}));
+    const { res, json } = await Gokko.request("/api/untenka" + path, { method, headers: { "X-Crew-Token": login.token() }, body });
+    const j = json || {};
     if (res.status === 401) { login.show(j.message); throw new Error(j.message || "ログインしてください"); }
     if (!res.ok) { const e = new Error(j.message || `エラー（${res.status}）`); e.data = j; throw e; }
     return j;

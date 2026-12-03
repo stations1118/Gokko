@@ -158,62 +158,47 @@ public sealed class CrewLink
         }
     }
 
-    private async Task RunAsync(string url, CancellationToken ct)
-    {
-        while (!ct.IsCancellationRequested)
-        {
-            var conn = new HubConnectionBuilder().WithUrl(url).Build();
-            var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            conn.Closed += _ =>
+    private Task RunAsync(string url, CancellationToken ct) =>
+        HubReconnectLoop.RunAsync(url, ct,
+            register: conn =>
             {
-                closed.TrySetResult();
-                return Task.CompletedTask;
-            };
-            conn.On<DriverInput>(CrewProtocol.ReceiveDriverInput, i => DriverInputReceived?.Invoke(i));
-            conn.On<ConductorInput>(CrewProtocol.ReceiveConductorInput, i => ConductorInputReceived?.Invoke(i));
-            conn.On<CrewStatus>(CrewProtocol.ReceiveStatus, s => Status = s);
-            conn.On<ConductorRequest>(CrewProtocol.ReceiveConductorRequest, r => ConductorRequested?.Invoke(r));
-            conn.On<string>(CrewProtocol.ReceiveRequestCancelled, id => RequestCancelled?.Invoke(id));
-            conn.On<CrewApproval>(CrewProtocol.ReceiveApproval, a =>
+                conn.On<DriverInput>(CrewProtocol.ReceiveDriverInput, i => DriverInputReceived?.Invoke(i));
+                conn.On<ConductorInput>(CrewProtocol.ReceiveConductorInput, i => ConductorInputReceived?.Invoke(i));
+                conn.On<CrewStatus>(CrewProtocol.ReceiveStatus, s => Status = s);
+                conn.On<ConductorRequest>(CrewProtocol.ReceiveConductorRequest, r => ConductorRequested?.Invoke(r));
+                conn.On<string>(CrewProtocol.ReceiveRequestCancelled, id => RequestCancelled?.Invoke(id));
+                conn.On<CrewApproval>(CrewProtocol.ReceiveApproval, a =>
+                {
+                    Approval = a;
+                    ApprovalReceived?.Invoke(a);
+                });
+            },
+            connected: async (conn, untilClosed) =>
             {
-                Approval = a;
-                ApprovalReceived?.Invoke(a);
-            });
-
-            using var pingCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            try
+                using var pingCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                try
+                {
+                    _conn = conn;
+                    _joinedTrain = "";
+                    await JoinAsync();
+                    _ = PingLoopAsync(conn, pingCts.Token);
+                    await untilClosed;
+                    return true;
+                }
+                finally
+                {
+                    pingCts.Cancel();
+                }
+            },
+            failed: () => Message = "中継につながりません",
+            ended: () =>
             {
-                await conn.StartAsync(ct);
-                _conn = conn;
-                _joinedTrain = "";
-                await JoinAsync();
-                _ = PingLoopAsync(conn, pingCts.Token);
-                await Task.WhenAny(closed.Task, Task.Delay(Timeout.Infinite, ct));
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                // 切断ボタン
-            }
-            catch
-            {
-                Message = "中継につながりません";
-            }
-            finally
-            {
-                pingCts.Cancel();
                 RttMs = -1;
                 _joined = false;
                 _conn = null;
                 Status = null;
                 Approval = null;
-                try { await conn.DisposeAsync(); } catch { }
-            }
-
-            if (ct.IsCancellationRequested) break;
-            try { await Task.Delay(3000, ct); }
-            catch (OperationCanceledException) { break; }
-        }
-    }
+            });
 
     /// <summary>つながっている間、2秒ごとに中継との往復の時間を測る（返事が5秒なければ -1）。</summary>
     private async Task PingLoopAsync(HubConnection conn, CancellationToken ct)
