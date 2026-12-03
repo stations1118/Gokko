@@ -392,8 +392,6 @@ public sealed class CentralControl(GameClock clock)
         Changed?.Invoke($"{source.Label}: {train} {station} {HoldLabel(kind)}{(hold ? "" : "解除")}");
     }
 
-    private readonly HashSet<(string Train, string Station)> _cancels = new();
-
     public void Force(string train, string station, InstructionSource source)
     {
         lock (_lock)
@@ -550,7 +548,6 @@ public sealed class CentralControl(GameClock clock)
         _tracks.Clear();
         _holds.Clear();
         _forces.Clear();
-        _cancels.Clear();
         _manual.Clear();
         _openAt.Clear();
         _stops.Clear();

@@ -742,9 +742,6 @@ public sealed partial class RouteEngine
     private int TriggerAhead(TrainRun run, StationRun st) =>
         run.Stations.TakeWhile(s => s != st).LastOrDefault() is { } prev && _data.IsSingleTrack(prev.St.Id, st.St.Id) ? 1 : TriggerStationsAhead;
 
-    /// <summary>ダイヤグラムの◆で指定した開通時刻を使うか。フリーモードでは時刻に依らず開通させるので使わない（ダイヤモードで使う）。</summary>
-    public static bool UseOpenTime => false;
-
     private sealed class StationRun
     {
         /// <summary>手前の駅での打ち切りで扱わなくなったことを、進路の記録に書いた。</summary>
@@ -882,9 +879,6 @@ public sealed partial class RouteEngine
         public List<Partner> Partners { get; } = new();
 
         public bool Passing => Partners.Count > 0;
-
-        /// <summary>発車順（集中扱い）で、先の列車を待っているところ。</summary>
-        public bool OrderWaiting { get; set; }
 
         public List<int> Options { get; set; } = new();
     }
@@ -3445,7 +3439,7 @@ public sealed partial class RouteEngine
             var wait = st.ForceShunt ? InterlockConflict(run, path, occupied, st.CouplePartner)
                 : PanelControlled(run, st) ? PanelWait
                 : _central.IsHeld(run.Train, st.St.Id) ? "抑止（集中扱い）"
-                : TimeWait(run, st, now) ?? DiaShuntHold(run, st) ?? AfterHold(run, st, path) ?? DiaShuntTrackHold(run, st, to)
+                : DiaShuntHold(run, st) ?? AfterHold(run, st, path) ?? DiaShuntTrackHold(run, st, to)
                   ?? DepartFirstHold(run, st, path.Concat(choice.ThenRoutes))
                   ?? (st.CoupleWaiting is { } cw ? $"増結車（{cw}）が番線に入るまで" : null)
                   ?? (st.CouplePartner is { } cpart ? InterlockConflict(run, path, occupied, cpart) : Conflict(run, st, path, occupied, departure: false));
@@ -3494,7 +3488,6 @@ public sealed partial class RouteEngine
         var central = _central.IsCentral(st.St.Id) && !_central.IsForced(run.Train, st.St.Id);
         // 盤で扱っている駅（管理画面で駅扱い、かつ信号制御盤の解放の鍵が R）は、自動では進路を取らない。手動（駅扱いの強制進路）だけ通す
         var panel = PanelControlled(run, st);
-        var timeWait = TimeWait(run, st, now);
 
         // 場内（通過を含む）を開通できるか。先に判定だけして、送るのは出発のあと
         string? arriveWait = null, approachWait = null;
@@ -3508,7 +3501,7 @@ public sealed partial class RouteEngine
                 arriveWait = panel ? PanelWait
                     : arriveHeld ? "場内抑止（集中扱い）"
                     : central ? "集中扱い（開通指示待ち）"
-                    : timeWait ?? SingleEntryHold(run, st) ?? PrevDepartHold(run, st) ?? (approachWait = ApproachHold(run, st)) ?? (st.Track == null ? DepartTimeHold(run, st, now) : null)
+                    : SingleEntryHold(run, st) ?? PrevDepartHold(run, st) ?? (approachWait = ApproachHold(run, st)) ?? (st.Track == null ? DepartTimeHold(run, st, now) : null)
                       ?? DiaStartFirstHold(run, st)
                       ?? (conflict = Conflict(run, st, CoupleArrivePath(st), occupied, departure: false));
             if (arriveWait == null && !st.ForceArrive && st.CoupleWaiting is { } cw) arriveWait = $"増結車（{cw}）が番線に入るまで";
@@ -3523,7 +3516,6 @@ public sealed partial class RouteEngine
 
         // 出発順序待ちの判断は、下の出発の判断でも使う（同じ判断を2回しない）
         var orderHold = st.DepartPath.Count > 0 && st.Depart != GroupState.Requested ? OrderHold(run, st, st.DepartPath) : null;
-        st.OrderWaiting = orderHold != null;
 
         // 出発（場内より先に送る）。場内を開通できない（先行列車が番線にいるなど）うちは、出発も要求しない
         st.DepartBlocked = false;
@@ -3534,7 +3526,6 @@ public sealed partial class RouteEngine
             else if (panel) wait = PanelWait;
             else if (departHeld) wait = "出発抑止（集中扱い）";
             else if (central) wait = "集中扱い（開通指示待ち）";
-            else if (timeWait != null) wait = timeWait;
             else if (st.IsStart && !st.DepartureRequested) wait = "出発要求待ち";
             // 出発も場内と一緒に開ける駅（浜園）でも、手前の駅の出発がまだなら（待避線で待っているなど）出発を取らない。
             // 津崎で待避する上りが浜園の出発 3R を先に取り、浜園1番に入る追い越しの列車の出発をふさいでいた（2026-11-29）
@@ -4008,13 +3999,6 @@ public sealed partial class RouteEngine
         if (!run.Player.TrackCircuits.Contains(platform)) return false;
         if (st.Overhang) return true; // 番線より長い列車が、入りきらないまま止まった（UpdateStations）
         return (before ?? st.ArrivePath.SelectMany(r => r.Circuits)).Where(c => c != platform).All(c => !run.Player.TrackCircuits.Contains(c));
-    }
-
-    /// <summary>ダイヤグラムで開通時刻が指定されていて、まだその時刻になっていなければ、待つ理由。開通指示があれば待たない。フリーモードでは使わない。</summary>
-    private string? TimeWait(TrainRun run, StationRun st, DateTime now)
-    {
-        if (!UseOpenTime || _central.IsForced(run.Train, st.St.Id)) return null;
-        return _central.OpenAt(run.Train, st.St.Id) is { } t && now < t ? $"開通時刻待ち（{_clock.TextAt(t)}）" : null;
     }
 
     private void Request(TrainRun run, StationRun st, List<RouteDef> path, bool departure, DateTime now)
@@ -4893,7 +4877,6 @@ public sealed partial class RouteEngine
                 // 開通の時刻（開通済みならその時刻、まだなら2つ手前の駅に着く見込み）は、説明に出す
                 var markers = r.Stations.Where(s => !s.Done && !IsCutOff(r, s)).Select(s =>
                 {
-                    var openAt = UseOpenTime ? _central.OpenAt(r.Train, s.St.Id) : null;
                     var started = s.Arrive == GroupState.Requested || s.Depart == GroupState.Requested || s.Shunt == GroupState.Requested;
 
                     // 通過・到着の予想。今いる駅（始発・停車中）は今
@@ -4908,10 +4891,10 @@ public sealed partial class RouteEngine
                     var source = here ? "在線" : stops ? "到着予想" : "通過予想";
 
                     // 開通の時刻
-                    DateTime? open = openAt;
-                    var openSource = openAt != null ? "指定" : "見込み";
+                    DateTime? open = null;
+                    var openSource = "見込み";
                     if (started) (open, openSource) = (s.TriggeredUtc != default ? s.TriggeredUtc : open, "開通済み");
-                    else if (openAt == null)
+                    else
                     {
                         if (s.Triggered) (open, openSource) = (s.TriggeredUtc, "到着済み");
                         else if (_data.Line.StationAtZone(s.Zone - 2 * TriggerAhead(r, s) * step) is { } prev)
