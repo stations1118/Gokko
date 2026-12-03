@@ -152,6 +152,7 @@
     try { localStorage.setItem("gokkoArrivalsStation", id); } catch (e) {}
     history.replaceState(null, "", "?station=" + encodeURIComponent(id));
     data = null; error = "読み込み中";
+    render(); // 前の駅の盤をすぐ消す（描き直すと選ぶ欄の選択も外れるので、読めたあとの描き直しが止まらない）
     refresh();
   }
 
@@ -172,13 +173,17 @@
   async function refresh() {
     if (busy || !station) return;
     busy = true;
+    const st = station;
+    let res = null, j = null, failed = false;
     try {
-      const res = await fetch("/api/tid/arrivals?station=" + encodeURIComponent(station), { cache: "no-store" });
-      const j = await res.json().catch(() => ({}));
-      if (!res.ok) { error = j.message || "読み込めませんでした"; data = null; }
-      else { data = j; error = ""; lastOk = Date.now(); }
-    } catch (e) { error = "サーバーにつながりません"; }
+      res = await fetch("/api/tid/arrivals?station=" + encodeURIComponent(st), { cache: "no-store" });
+      j = await res.json().catch(() => ({}));
+    } catch (e) { failed = true; }
     busy = false;
+    if (st !== station) { refresh(); return; } // 読んでいる間に駅が変わった: 前の駅の結果は捨てて、読み直す
+    if (failed) error = "サーバーにつながりません";
+    else if (!res.ok) { error = j.message || "読み込めませんでした"; data = null; }
+    else { data = j; error = ""; lastOk = Date.now(); }
     // 駅を選ぶ欄を開いている間は描き直さない（選びにくくなるので）
     if (document.activeElement && document.activeElement.id === "st") return;
     render();

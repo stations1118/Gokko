@@ -303,20 +303,32 @@
   }
 
   // ---- 接続 ----
-  let conn = null, status = null, closed = false, connected = false;
+  let conn = null, status = null, closed = false, connected = false, gen = 0;
   async function start() {
     show("monitor");
     closed = false;
+    // 5秒後につなぎ直す（ログインし直して start が新しく始まったら、古い予約は捨てる）
+    const g = ++gen, again = () => { if (!closed && g === gen) setTimeout(() => { if (!closed && g === gen) start(); }, 5000); };
     conn = new signalR.HubConnectionBuilder().withUrl("/radio-monitor")
       .withAutomaticReconnect({ nextRetryDelayInMilliseconds: (c) => closed ? null : Math.min(10000, [0, 1000, 2000, 5000][c.previousRetryCount] ?? 10000) })
       .build();
     conn.on("ReceiveMonitorStatus", (s) => { status = s; render(); });
     conn.on("ReceiveRadioAudio", receive);
     conn.onreconnecting(() => { connected = false; render(); });
-    conn.onreconnected(() => join());
-    conn.onclose(() => { connected = false; status = null; render(); if (!closed) setTimeout(() => { if (!closed) start(); }, 5000); });
-    try { await conn.start(); await join(); }
-    catch (e) { $("error").textContent = "サーバーにつながりません: " + e.message; connected = false; render(); }
+    const c = conn;
+    c.onreconnected(() => join().catch(() => c.stop().catch(() => {})));
+    c.onclose(() => { if (g !== gen) return; connected = false; status = null; render(); again(); });
+    try { await c.start(); }
+    catch (e) {
+      // 最初の接続に失敗したときは onclose が来ないので、ここでつなぎ直しを決める
+      $("error").textContent = "サーバーにつながりません: " + e.message; connected = false; render();
+      again();
+      return;
+    }
+    $("error").textContent = "";
+    // 入るのに失敗したら（サーバーの中のエラーなど）、いったん切る。onclose でつなぎ直す
+    try { await join(); }
+    catch (e) { $("error").textContent = "サーバーにつながりません: " + e.message; c.stop().catch(() => {}); }
   }
   async function join() {
     const r = await conn.invoke("Join", token);

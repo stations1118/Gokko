@@ -465,11 +465,15 @@
   const dutyFilters = { all: ["すべての行路", () => true], driver: ["運転士が空き", (d) => !d.drivers.length], conductor: ["車掌が空き", (d) => !d.conductors.length] };
   let dutyFilter = "all";
   try { const f = localStorage.getItem("gokkoTabletDutyFilter"); if (dutyFilters[f]) dutyFilter = f; } catch (e) {}
+  let dutiesReading = false;
   async function refreshDuties() {
     const box = document.getElementById("duty-pane");
-    if (!box) return;
+    if (!box || dutiesReading) return;
     let duties;
+    dutiesReading = true;
     try { duties = (await (await fetch("/api/tid/duties", { cache: "no-store" })).json()).duties; } catch (e) { return; }
+    finally { dutiesReading = false; }
+    if (!Array.isArray(duties)) return; // サーバーがエラーを返したとき（次の読み直しを待つ）
     if (!duties.length) { box.innerHTML = "<span class='t-muted'>行路表（Duties.csv）はまだありません</span>"; return; }
     const slot = (kind, people) => people.length
       ? `<div class="slot"><span class="k">${kind}</span><span class="n">${people.map((p) =>
@@ -600,17 +604,23 @@
     }
     if (Date.now() > obMsgUntil) document.getElementById("ob-msg").textContent = (s.members || []).join("／");
   }
+  // 読み直しは1つずつ（遅いときに重ならないように）。読んでいる間にボタンを押したら、その読みの結果は捨てる（押したあとの状態で上書きしない）
+  let obReading = false, obSeq = 0;
   async function refreshOnboard() {
-    if (!token || obBusy) { if (!token) showOnboard(null); return; }
+    if (!token || obBusy || obReading) { if (!token) showOnboard(null); return; }
+    obReading = true;
+    const seq = obSeq;
     try {
       const res = await fetch("/api/tid/onboard", { cache: "no-store", headers: { "X-Crew-Token": token } });
-      showOnboard(res.ok ? await res.json() : null);
+      const s = res.ok ? await res.json() : null;
+      if (seq === obSeq && !obBusy) showOnboard(s);
     } catch (e) { /* つながらなければ、そのまま */ }
+    finally { obReading = false; }
   }
   ob.addEventListener("click", async (ev) => {
     const b = ev.target.closest("[data-ob]");
     if (!b || obBusy) return;
-    obBusy = true;
+    obBusy = true; obSeq++;
     try {
       const j = await post("/onboard", { action: b.dataset.ob });
       document.getElementById("ob-msg").textContent = j.message || "";
@@ -697,7 +707,16 @@
       const sink = m.ctx.createGain(); sink.gain.value = 0; // 処理を動かし続けるため、無音で出力につなぐ
       source.connect(m.node); m.node.connect(sink); sink.connect(m.ctx.destination);
       m.conn = new signalR.HubConnectionBuilder().withUrl("/onboard-phone").withAutomaticReconnect().build();
-      m.conn.onreconnected(async () => { try { await m.conn.invoke("Join", token); await m.conn.invoke("SetMic", true); } catch (e) {} });
+      // つなぎ直しても入れなかったとき・つなぎ直しをあきらめて切れたときは、スマホのマイクを切る（「入」のまま声を捨て続けない）
+      const lost = (text) => { if (obMic !== m) return; obStopMic(m); obMicView(); obMsg(text); };
+      m.conn.onreconnected(async () => {
+        try {
+          const r = await m.conn.invoke("Join", token);
+          if (!r.ok) { lost("スマホのマイクを切りました: " + (r.message || "入れませんでした")); return; }
+          await m.conn.invoke("SetMic", true);
+        } catch (e) {}
+      });
+      m.conn.onclose(() => lost("サーバーとの接続が切れたので、スマホのマイクを切りました（PC のマイクに戻しました）"));
       await m.conn.start();
       const j = await m.conn.invoke("Join", token);
       if (!j.ok) throw new Error(j.message);
@@ -750,9 +769,14 @@
   });
   window.addEventListener("pagehide", () => obStopMic());
 
-  let stopped = false;
+  let stopped = false, refreshing = false;
+  // 読み直しは1つずつ（サーバーが遅いとき、2秒ごとの読み直しが重なって古い結果で描き直さないように）
   async function refresh() {
-    if (stopped) return;
+    if (stopped || refreshing) return;
+    refreshing = true;
+    try { await refreshOnce(); } finally { refreshing = false; }
+  }
+  async function refreshOnce() {
     let notice = null;
     try {
       const q = new URLSearchParams();
@@ -769,6 +793,7 @@
         if (user && data.crew && data.crew !== user) setUser(data.crew, token); // 勤怠管理で社員番号が変わった
       }
     } catch (e) { error = "サーバーにつながりません"; }
+    if (stopped) return; // 読んでいる間にログインの画面へ移った
     document.title = data ? `${data.train} 乗務タブレット` : "乗務タブレット";
     // 描き直しても、時刻表のスクロールの位置は残す（初めて出すときは、次の駅が見える所まで送る）
     const oldScroll = document.querySelector(".staff-scroll");
