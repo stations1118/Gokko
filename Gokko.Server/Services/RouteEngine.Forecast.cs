@@ -29,9 +29,6 @@ public sealed partial class RouteEngine
     /// <summary>列車が走り始めたことを覚える（時刻を戻したら、それより後に覚えたものは無いものとして扱う）。</summary>
     private void NoteSeen(string train) => _seenAt[train] = NowSec();
 
-    /// <summary>ダイヤの時刻（運転日の秒）。4時より前は翌日として扱う（NowSec と合わせる）。</summary>
-    private static double? DaySec(string? text) => ParseDiaTime(text) is { } v ? (v < 4 * 3600 ? v + 86400 : v) : null;
-
     /// <summary>駅・向きごとの予告の並び（列番 → 順位。小さいほど先）。</summary>
     private sealed class ForecastRank
     {
@@ -89,7 +86,7 @@ public sealed partial class RouteEngine
         {
             if (TrainInfo(dia.Number) is not { Dir: Dir.Down } info) continue;
             var stop = dia.Stops.FirstOrDefault(x => x.StationId is { } sid && EdgeStations.Contains(sid) && x.Stop != "運停");
-            if (stop == null || dia.TerminalId == stop.StationId || DaySec(stop.Dep ?? stop.Arr) is not { } t) continue;
+            if (stop == null || dia.TerminalId == stop.StationId || DiaTime.DaySec(stop.Dep ?? stop.Arr) is not { } t) continue;
             var start = dia.Stops[0].StationId is { } first && EdgeStations.Contains(first) ? first : "";
             edge.Add((new PlannedTrain(dia.Number, dia, info.Dir, null, start, EdgeStations), t));
         }
@@ -120,7 +117,7 @@ public sealed partial class RouteEngine
         var stop = p.Dia.Stops.FirstOrDefault(x => x.StationId == stationId);
         if (stop == null) return null;
         var arr = StopArr(p.Dia, stop); // 催物用臨停設定の臨時停車は、通過時刻の少し前に着く
-        return depart ? DaySec(stop.Dep) ?? DaySec(arr) : DaySec(arr) ?? DaySec(stop.Dep);
+        return depart ? DiaTime.DaySec(stop.Dep) ?? DiaTime.DaySec(arr) : DiaTime.DaySec(arr) ?? DiaTime.DaySec(stop.Dep);
     }
 
     /// <summary>

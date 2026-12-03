@@ -110,37 +110,14 @@ public sealed partial class RouteEngine
     private double NowSec()
     {
         var t = _clock.Now ?? TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, Japan).TimeOfDay;
-        var sec = t.TotalSeconds;
-        return sec < 4 * 3600 ? sec + 86400 : sec;
+        return DiaTime.DaySec(t.TotalSeconds);
     }
 
     /// <summary>
     /// ダイヤの時刻（運転日の秒）まで、あと何秒か（過ぎていれば負）。±12時間に収める: 臨時列車の 0時〜4時の時刻（"00:30:00"）や、
     /// 終夜運転で4時をまたいで待つ列車（3時台に、4時20分の発車を待つ）も、すぐ先の時刻として数える。
     /// </summary>
-    private double Until(double sec)
-    {
-        var d = sec - NowSec();
-        while (d > 12 * 3600) d -= 86400;
-        while (d < -12 * 3600) d += 86400;
-        return d;
-    }
-
-    /// <summary>"HH:mm:ss"（24時以降も可）→ 運転日の秒。</summary>
-    private static double? ParseDiaTime(string? text)
-    {
-        if (string.IsNullOrEmpty(text)) return null;
-        var p = text.Split(':');
-        if (p.Length < 2 || !int.TryParse(p[0], out var hh) || !int.TryParse(p[1], out var mm)) return null;
-        var ss = p.Length > 2 && int.TryParse(p[2], out var x) ? x : 0;
-        return hh * 3600 + mm * 60 + ss;
-    }
-
-    private static string FormatDiaTime(double sec)
-    {
-        var t = (int)Math.Round(sec);
-        return $"{t / 3600 % 24:00}:{t / 60 % 60:00}:{t % 60:00}";
-    }
+    private double Until(double sec) => DiaTime.Wrap(sec - NowSec());
 
     /// <summary>
     /// ダイヤのその駅の時刻（運転日の秒。4時前は翌日）。depart なら発（通過）時刻、なければ着。arrive なら着時刻、なければ発。
@@ -166,7 +143,7 @@ public sealed partial class RouteEngine
                 _diaShuntTimes = _data.Dia.Values
                     .Select(d => _data.Turns.TurnOf(d))
                     .Where(t => t is { Kind: "折返", How: "入換", Number: not null, Time: not null })
-                    .Select(t => (t!.Number!, T: DaySec(t.Time))) // 4時前は翌日（DiaSec とじかに比べる）
+                    .Select(t => (t!.Number!, T: DiaTime.DaySec(t.Time))) // 4時前は翌日（DiaSec とじかに比べる）
                     .Where(x => x.T != null)
                     .GroupBy(x => x.Item1).ToDictionary(g => g.Key, g => g.First().T!.Value);
                 _diaShuntVersion = ver;
@@ -219,7 +196,7 @@ public sealed partial class RouteEngine
         {
             var stop = _data.DiaOf(after)?.Stops.FirstOrDefault(x => x.StationId == st.St.Id);
             // 日をまたぐ時刻（0時〜4時の臨時列車・終夜運転）でも正しく比べる（Until）
-            passed = ParseDiaTime(stop?.Arr ?? stop?.Dep) is not { } due || Until(due) <= 0;
+            passed = DiaTime.Sec(stop?.Arr ?? stop?.Dep) is not { } due || Until(due) <= 0;
         }
         if (passed)
         {
@@ -275,7 +252,7 @@ public sealed partial class RouteEngine
     {
         if (!DiaMode || run.Dia == null || _central.OpenAt(run.Train, st.St.Id) != null) return null;
         if (!DiaShuntTimes.TryGetValue(run.Dia.Number, out var t)) return null;
-        return Until(t) > DepartLeadSeconds ? $"入換時刻待ち（{FormatDiaTime(t)} 入換。{DepartLeadSeconds}秒前に開通）" : null;
+        return Until(t) > DepartLeadSeconds ? $"入換時刻待ち（{DiaTime.Format(t)} 入換。{DepartLeadSeconds}秒前に開通）" : null;
     }
 
     /// <summary>
@@ -317,7 +294,7 @@ public sealed partial class RouteEngine
         if (DiaSec(run, st.St.Id, depart: true) is not { } dep) return null;
         if (ShortDwell(run, st)) return null;
         var lead = DepartLead(st);
-        return Until(dep) > lead ? $"発車時刻待ち（{FormatDiaTime(dep)} 発。{lead}秒前に開通）" : null;
+        return Until(dep) > lead ? $"発車時刻待ち（{DiaTime.Format(dep)} 発。{lead}秒前に開通）" : null;
     }
 
     /// <summary>入換より出発を先にする時間（秒）。出発する列車の発車時刻のこの秒数前から、その出発の進路と重なる入換を待たせる。</summary>
@@ -350,7 +327,7 @@ public sealed partial class RouteEngine
             if (WaitsOnShunter(run, st, os)) continue;
             // 出発する列車が、まわりまわってこの入換を待っている（3本以上の輪）なら、入換が先（WaitsOnShunter は2段まで）
             if (JamSkip(run, st, o, "入換の出発を先に")) continue;
-            return $"出発を先に（{o.Train} {FormatDiaTime(d)} 発）";
+            return $"出発を先に（{o.Train} {DiaTime.Format(d)} 発）";
         }
         return null;
     }
@@ -397,15 +374,12 @@ public sealed partial class RouteEngine
     private bool ShortDwell(TrainRun run, StationRun st)
     {
         if (!DiaMode || run.Dia == null || st.IsStart || st.DepartStop) return false;
-        if (ParseDiaTime(run.Dia.Stops.FirstOrDefault(x => x.StationId == st.St.Id)?.Arr) is not { } arr) return false;
+        if (DiaTime.Sec(run.Dia.Stops.FirstOrDefault(x => x.StationId == st.St.Id)?.Arr) is not { } arr) return false;
         double? dep = _central.OpenAt(run.Train, st.St.Id) is { } t
             ? NowSec() + (t - DateTime.UtcNow).TotalSeconds * _clock.Speed
             : DiaSec(run, st.St.Id, depart: true);
         if (dep is not { } d) return false;
-        var dwell = d - arr;
-        while (dwell > 43200) dwell -= 86400;
-        while (dwell < -43200) dwell += 86400;
-        return dwell <= ShortDwellSeconds;
+        return DiaTime.Wrap(d - arr) <= ShortDwellSeconds;
     }
 
     /// <summary>
@@ -559,7 +533,7 @@ public sealed partial class RouteEngine
                 var sid = dia.Stops[ctrl[k]].StationId!;
                 var nx = dia.Stops[ctrl[k + 1]].StationId!;
                 if (!(sid == a && nx == b || sid == b && nx == a)) continue;
-                var t = k == 0 ? leave : DaySec(dia.Stops[ctrl[k]].Dep ?? dia.Stops[ctrl[k]].Arr) + shift;
+                var t = k == 0 ? leave : DiaTime.DaySec(dia.Stops[ctrl[k]].Dep ?? dia.Stops[ctrl[k]].Arr) + shift;
                 if (t != null) list.Add((p, info, sid, t.Value));
                 break;
             }
@@ -575,8 +549,8 @@ public sealed partial class RouteEngine
     {
         if (_runs.Values.Any(r => r.Train == p.Number) || _data.DiaOf(p.Number) is not { } dia) return null;
         var from = dia.Stops.FindIndex(x => x.StationId == p.Station);
-        if (from < 0 || DaySec(dia.Stops[from].Dep ?? dia.Stops[from].Arr) is not { } diaDep) return null;
-        var due = p.Due.TotalSeconds < 4 * 3600 ? p.Due.TotalSeconds + 86400 : p.Due.TotalSeconds;
+        if (from < 0 || DiaTime.DaySec(dia.Stops[from].Dep ?? dia.Stops[from].Arr) is not { } diaDep) return null;
+        var due = DiaTime.DaySec(p.Due.TotalSeconds);
         var leave = Math.Max(due, NowSec());
         return (dia, from, leave - diaDep, leave);
     }
@@ -590,8 +564,8 @@ public sealed partial class RouteEngine
         var i = dia.Stops.FindIndex(from, x => x.StationId == sid);
         if (i < 0) return null;
         double? sec = i == from ? leave
-            : depart ? DaySec(dia.Stops[i].Dep ?? dia.Stops[i].Arr) + shift
-            : DaySec(dia.Stops[i].Arr ?? dia.Stops[i].Dep) + shift;
+            : depart ? DiaTime.DaySec(dia.Stops[i].Dep ?? dia.Stops[i].Arr) + shift
+            : DiaTime.DaySec(dia.Stops[i].Arr ?? dia.Stops[i].Dep) + shift;
         return sec is { } v ? now.AddSeconds((v - NowSec()) / ClockSpeed) : null;
     }
 
@@ -3201,15 +3175,15 @@ public sealed partial class RouteEngine
             // 待たなくてよい先の列車（出発抑止中・同じ番線の後ろ・進路が競合しない）は書かない。待つはずの列車を待たなかったときだけ
             if ((_central.Hold(p.Train, st.St.Id) & HoldKind.Depart) != 0 || SameTrackBehind(run, st, p) || !Circuits(PendingPaths(p, ps)).Any(mine.Contains)) continue;
             if (IsAheadOf(run, p) && !MayOvertake(p, run, st)) continue; // 後ろを走る列車（遅れて順序が入れ替わった）は待たない
-            ahead.Add($"{p.Train}（ダイヤ {FormatDiaTime(pd)}）");
+            ahead.Add($"{p.Train}（ダイヤ {DiaTime.Format(pd)}）");
         }
         if (ahead.Count == 0) return;
 
         var order = EffectiveOrder(st.St.Id, run.Dir);
         var planText = order == null ? "なし"
-            : string.Join("・", order.Select(t => _orderPlan?.Times.TryGetValue((t, st.St.Id), out var ot) == true ? $"{t} {FormatDiaTime(ot.Dep)}" : t));
+            : string.Join("・", order.Select(t => _orderPlan?.Times.TryGetValue((t, st.St.Id), out var ot) == true ? $"{t} {DiaTime.Format(ot.Dep)}" : t));
         var how = st.ForceDepart ? "駅扱い" : _central.IsForced(run.Train, st.St.Id) ? "開通指示" : CentralOrder(st.St.Id, run.Dir) != null ? "手で決めた順" : "自動";
-        RouteLogLine(now, $"順序の確認: {run.Train} {st.St.Name}（ダイヤ {FormatDiaTime(myDia)}）を、ダイヤで先の {string.Join("、", ahead)}より先に出発（{how}）。"
+        RouteLogLine(now, $"順序の確認: {run.Train} {st.St.Name}（ダイヤ {DiaTime.Format(myDia)}）を、ダイヤで先の {string.Join("、", ahead)}より先に出発（{how}）。"
                           + $"出発順序: {planText}");
     }
 
@@ -5015,8 +4989,8 @@ public sealed partial class RouteEngine
             if (runs.Any(r => r.Train == p.Number) || _data.DiaOf(p.Number) is not { } dia || TrainInfo(p.Number) is not { } info) continue;
             if (!_data.Stations.TryGetValue(p.Station, out var st)) continue;
             var from = dia.Stops.FindIndex(x => x.StationId == p.Station);
-            if (from < 0 || DaySec(dia.Stops[from].Dep ?? dia.Stops[from].Arr) is not { } diaDep) continue;
-            var due = p.Due.TotalSeconds < 4 * 3600 ? p.Due.TotalSeconds + 86400 : p.Due.TotalSeconds;
+            if (from < 0 || DiaTime.DaySec(dia.Stops[from].Dep ?? dia.Stops[from].Arr) is not { } diaDep) continue;
+            var due = DiaTime.DaySec(p.Due.TotalSeconds);
             var leave = Math.Max(due, nowSec); // 時刻を過ぎても出せていなければ、今から
             var shift = leave - diaDep;
 
@@ -5030,10 +5004,10 @@ public sealed partial class RouteEngine
             {
                 var s = dia.Stops[i];
                 if (s.StationId == null || _data.Line.ZoneOfStation(s.StationId) is var z && z < 0) continue;
-                double? arrSec = i == from ? null : DaySec(s.Arr) + shift;
-                var depBase = i == from ? leave : DaySec(s.Dep) + shift;
+                double? arrSec = i == from ? null : DiaTime.DaySec(s.Arr) + shift;
+                var depBase = i == from ? leave : DiaTime.DaySec(s.Dep) + shift;
                 // 遅れていれば、停車時間を最小（標準の停車時分）まで縮めて取り戻す（走っている列車の見込みと同じ。ダイヤより早くは出ない）
-                if (i != from && DaySec(s.Dep) is { } diaD && arrSec is { } ar && DaySec(s.Arr) is { } diaA)
+                if (i != from && DiaTime.DaySec(s.Dep) is { } diaD && arrSec is { } ar && DiaTime.DaySec(s.Arr) is { } diaA)
                 {
                     depBase = Math.Max(diaD, ar + Math.Min(Math.Max(0, diaD - diaA), _data.DefaultDwellSeconds));
                     shift = depBase.Value - diaD;
@@ -5160,7 +5134,7 @@ public sealed partial class RouteEngine
         if (j < 0 || !_data.IsSingleTrack(sid, dia.Stops[j].StationId!)) return null;
         var nextId = dia.Stops[j].StationId!;
         var zb = _data.Line.ZoneOfStation(nextId);
-        if (DaySec(dia.Stops[j].Arr ?? dia.Stops[j].Dep) is not { } arrB) return null;
+        if (DiaTime.DaySec(dia.Stops[j].Arr ?? dia.Stops[j].Dep) is not { } arrB) return null;
         var (lo, hi) = (Math.Min(z, zb), Math.Max(z, zb));
 
         // 走行順に入っていれば（ダイヤ運転中）、運転と同じく、走行順で先の対向列車だけを待つ（その列車がこの駅に着くまで）
@@ -5619,7 +5593,7 @@ public sealed partial class RouteEngine
                         var arrived = s.StationId != null && run.ActualArr.ContainsKey(s.StationId);
                         var passed = i <= lastPassed;
                         // 到着見込み: 遅れがあれば定刻に足す。なければ、次の駅だけ走行時間から見込む
-                        var scheduledSeconds = ParseDiaTime(scheduled);
+                        var scheduledSeconds = DiaTime.Sec(scheduled);
                         double? expectedSeconds = !passed && !arrived && run.Delay is { } delay && scheduledSeconds is { } sec
                             ? sec + Math.Max(0, delay) : null;
                         if (expectedSeconds == null && !passed && !arrived && scheduled != null
@@ -5629,10 +5603,10 @@ public sealed partial class RouteEngine
                             && _model.SecondsTo(RunType(run), run.Dir, run.Front, run.Fraction, nextId) is { } remaining)
                         {
                             // 4時前は、時刻表と同じく前の日の24時以降として数える（定刻の 24:35 と比べられるように）
-                            var nowSeconds = now.TotalSeconds < 4 * 3600 ? now.TotalSeconds + 86400 : now.TotalSeconds;
+                            var nowSeconds = DiaTime.DaySec(now.TotalSeconds);
                             expectedSeconds = nowSeconds + remaining;
                         }
-                        var expected = expectedSeconds is { } eta ? FormatDiaTime(eta) : null;
+                        var expected = expectedSeconds is { } eta ? DiaTime.Format(eta) : null;
                         // 到着見込みが定刻より後の分（画面で赤く出す）
                         var isLate = expectedSeconds is { } estimate && scheduledSeconds is { } plan
                             && Math.Floor(Math.Round(estimate) / 60) > Math.Floor(plan / 60);
@@ -5680,12 +5654,12 @@ public sealed partial class RouteEngine
                 if (stop == dest && (stop.Dep == null || dia.Dest.Length == 0 || stop.Name == dia.Dest)) break;
                 // 通過の駅は、催物用臨停設定で臨時停車になりうる種別だけ（出すかは、案内のときに設定を見て決める。発は通過時刻）
                 // 秒は運転日の秒（4時前は翌日。NowSec と比べる）
-                if (stop.Stop == "通" && stop.StationId != null && EventStops.KindOrder.Contains(dia.Type) && (stop.Dep ?? stop.Arr) is { } passAt && DaySec(passAt) is { } passSec)
+                if (stop.Stop == "通" && stop.StationId != null && EventStops.KindOrder.Contains(dia.Type) && (stop.Dep ?? stop.Arr) is { } passAt && DiaTime.DaySec(passAt) is { } passSec)
                 {
                     entries.Add((stop.StationId, new PassengerDeparture(dia.Number, dia.Type, dia.Dest.Length > 0 ? dia.Dest : dest.Name, passAt, stop.Track, info.Dir, passSec, dia, dia.Stops.IndexOf(stop))));
                     continue;
                 }
-                if (stop.Stop != "停" || stop.StationId == null || stop.Dep == null || DaySec(stop.Dep) is not { } sec) continue;
+                if (stop.Stop != "停" || stop.StationId == null || stop.Dep == null || DiaTime.DaySec(stop.Dep) is not { } sec) continue;
                 entries.Add((stop.StationId, new PassengerDeparture(dia.Number, dia.Type, dia.Dest.Length > 0 ? dia.Dest : dest.Name, stop.Dep, stop.Track, info.Dir, sec)));
             }
         }
@@ -5748,7 +5722,7 @@ public sealed partial class RouteEngine
 
             return new
             {
-                time = FormatDiaTime(now),
+                time = DiaTime.Format(now),
                 boards = new[] { Dir.Up, Dir.Down }.Select(dir => new
                 {
                     direction = dir.Label(),
@@ -5891,7 +5865,7 @@ public sealed partial class RouteEngine
             var sp = DutySpan(x);
             if (x.Kind != "休憩")
             {
-                if (DaySec(sp.Dep) is { } t1 && DaySec(sp.Arr) is { } t2 && t2 > t1) handle += t2 - t1; // 4時前は翌日（0時をまたぐ列車）
+                if (DiaTime.DaySec(sp.Dep) is { } t1 && DiaTime.DaySec(sp.Arr) is { } t2 && t2 > t1) handle += t2 - t1; // 4時前は翌日（0時をまたぐ列車）
                 first ??= sp.Dep;
                 last = sp.Arr ?? last;
             }
@@ -5940,7 +5914,7 @@ public sealed partial class RouteEngine
         var running = items.FirstOrDefault(x => runningNumbers.Contains(x.Train));
         if (running != null) return running.Train;
         var now = NowSec();
-        var ordered = items.Select(x => (x, Arr: DaySec(DutySpan(x).Arr), Dep: DaySec(DutySpan(x).Dep))) // NowSec と比べるので 4時前は翌日
+        var ordered = items.Select(x => (x, Arr: DiaTime.DaySec(DutySpan(x).Arr), Dep: DiaTime.DaySec(DutySpan(x).Dep))) // NowSec と比べるので 4時前は翌日
             .OrderBy(t => t.Dep ?? double.MaxValue).ToList();
         return (ordered.FirstOrDefault(t => t.Arr is { } a && a >= now).x ?? ordered[^1].x).Train;
     }
@@ -6004,8 +5978,8 @@ public sealed partial class RouteEngine
                     dep = special ? s.Dep ?? s.Arr : s.Dep,
                     track = s.Track ?? (s.StationId != null && dia.Stations.TryGetValue(s.StationId, out var ds) ? ds.Track : null),
                     note = s.Note ?? "",
-                    actArr = s.StationId != null && run != null && run.ActualArr.TryGetValue(s.StationId, out var aa) ? FormatDiaTime(aa) : null,
-                    actDep = s.StationId != null && run != null && run.ActualDep.TryGetValue(s.StationId, out var ad) ? FormatDiaTime(ad) : null,
+                    actArr = s.StationId != null && run != null && run.ActualArr.TryGetValue(s.StationId, out var aa) ? DiaTime.Format(aa) : null,
+                    actDep = s.StationId != null && run != null && run.ActualDep.TryGetValue(s.StationId, out var ad) ? DiaTime.Format(ad) : null,
                     passed,
                     route = st != null && control ? ClientStatus(run!, st) : null
                 };
@@ -6027,7 +6001,7 @@ public sealed partial class RouteEngine
                 unyo = _data.Turns.UnyoOf(dia),
                 running = run is { HasPosition: true },
                 delay = run?.Delay is { } dl && dl >= 60 ? (int)(dl / 60) : (int?)null,
-                gameTime = FormatDiaTime(NowSec()),
+                gameTime = DiaTime.Format(NowSec()),
                 next = nextIndex,
                 renumber = dia.Next is { } nx ? new { number = nx.Number, station = _data.Line.StationName(nx.StationId) } : null,
                 // 後運用（差し替えていれば changed、時刻表の後運用が original）
@@ -6179,7 +6153,7 @@ public sealed partial class RouteEngine
                 boards.Add(new { direction = dir.Label(), stages = stages.Where(s => shown.Contains(s.Run)).ToList() });
             }
 
-            return new { station = watch.Id, name = watch.Name, gameTime = FormatDiaTime(NowSec()), boards };
+            return new { station = watch.Id, name = watch.Name, gameTime = DiaTime.Format(NowSec()), boards };
         }
     }
 
@@ -6247,7 +6221,7 @@ public sealed partial class RouteEngine
                     }
 
                 var delay = Math.Max(0, run?.Delay ?? 0);
-                string? Shift(string? t) => run != null && ParseDiaTime(t) is { } v ? FormatDiaTime(v + delay) : null;
+                string? Shift(string? t) => run != null && DiaTime.Sec(t) is { } v ? DiaTime.Format(v + delay) : null;
                 // 番線: 所定（ダイヤ）と、今決まっている番線（走っている列車はその駅で決めた番線、なければ集中扱いの番線変更）
                 int? PlanTrack(int i) => dia.Stops[i].Track ?? (dia.Stops[i].StationId is { } psid && dia.Stations.TryGetValue(psid, out var pds) ? pds.Track : null);
                 int? NowTrack(string? sid)
@@ -6262,8 +6236,8 @@ public sealed partial class RouteEngine
                     var nowTrack = NowTrack(r.Sid);
                     var arrDone = i <= lastPassed || r.Sid != null && run != null && run.ActualArr.ContainsKey(r.Sid);
                     var depDone = i <= lastPassed || r.Sid != null && run != null && run.ActualDep.ContainsKey(r.Sid);
-                    var actArr = r.Sid != null && run != null && run.ActualArr.TryGetValue(r.Sid, out var aa) ? FormatDiaTime(aa) : Shift(r.Arr);
-                    var actDep = r.Sid != null && run != null && run.ActualDep.TryGetValue(r.Sid, out var ad) ? FormatDiaTime(ad) : Shift(r.Dep);
+                    var actArr = r.Sid != null && run != null && run.ActualArr.TryGetValue(r.Sid, out var aa) ? DiaTime.Format(aa) : Shift(r.Arr);
+                    var actDep = r.Sid != null && run != null && run.ActualDep.TryGetValue(r.Sid, out var ad) ? DiaTime.Format(ad) : Shift(r.Dep);
                     return (object)new
                     {
                         name = r.Name, control = Control(r.Sid), stop = r.Stop,

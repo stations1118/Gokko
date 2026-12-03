@@ -93,7 +93,7 @@ public sealed partial class RouteEngine
         if (PlanEnd(r) is { } end && end != ts.Zone) return null;
         if (!p.ArrAt.TryGetValue(ts.Zone, out var at)) return null;
         var i = nd.Stops.FindIndex(s => s.StationId == turn);
-        if (i < 0 || DaySec(nd.Stops[i].Dep) is not { } dep) return null;
+        if (i < 0 || DiaTime.DaySec(nd.Stops[i].Dep) is not { } dep) return null;
         var arr = NowSec() + (at - now).TotalSeconds * ClockSpeed;
         var delay = arr + o.TurnbackMinSeconds - dep;
         if (delay <= 0) return null;

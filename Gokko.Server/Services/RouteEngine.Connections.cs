@@ -180,7 +180,7 @@ public sealed partial class RouteEngine
         {
             if (StateOf(c, now) is not { } s) continue;
             if (s.Alert && _connectionNoted.Add(c.Key))
-                _log.Note($"接続の遅れ見込み: {c.StationName} {c.Waiter}（{FormatDiaTime(c.WaiterDep)}発）が {c.Feeder} を待って"
+                _log.Note($"接続の遅れ見込み: {c.StationName} {c.Waiter}（{DiaTime.Format(c.WaiterDep)}発）が {c.Feeder} を待って"
                           + (s.Delay is { } dl && dl > 0 ? $"約{Math.Ceiling(dl / 60)}分遅れる見込み" : "遅れています"));
             // 出勤中は自動で切らないので、遅れの知らせに加えて、切るよう知らせる（1組に1度）
             if (s.OverLimit && !AutoInstructionRule.MayUntangle(JamWaitKind.Instruction, _crew) && _connectionLateNoted.Add(c.Key))
@@ -227,14 +227,14 @@ public sealed partial class RouteEngine
                     station = c.StationName,
                     waiter = c.Waiter,
                     waiterTrack = c.WaiterTrack,
-                    waiterDep = FormatDiaTime(c.WaiterDep),
+                    waiterDep = DiaTime.Format(c.WaiterDep),
                     waiterRunning = waiter != null,
                     feeder = c.Feeder,
                     feederTrack = c.FeederTrack,
-                    feederArr = FormatDiaTime(c.FeederArr),
+                    feederArr = DiaTime.Format(c.FeederArr),
                     // 接続を受ける列車: 走っていない（待たない）・着いた・来ない・見込み
                     feederState = feeder == null ? "走っていない" : arrived switch { true => "到着", null => "この駅に来ない", _ => "接近中" },
-                    feederEta = eta is { } x ? FormatDiaTime(x) : null,
+                    feederEta = eta is { } x ? DiaTime.Format(x) : null,
                     delaySeconds = delay is { } d2 ? (int)Math.Round(Math.Max(0, d2)) : (int?)null,
                     waiting,
                     blocked,
