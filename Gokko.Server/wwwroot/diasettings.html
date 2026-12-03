@@ -299,6 +299,8 @@
     const tr = (n) => n == null ? "" : `${n}番線`;
     const state = (r) => {
       if (r.cut) return `<span class="muted">接続を切った（待たない）</span>`;
+      // ownTrack: 接続を受ける列車が、待つ列車のいる番線に着く形（待つ列車が出ないと着けない）
+      if (r.blocked && r.ownTrack) return `<b class="ng">詰まり: ${esc(r.feeder)} は ${esc(r.waiter)} のいる番線に着くので着けません。接続を切ってください</b>`;
       if (r.blocked) return `<b class="ng">詰まり: ${esc(r.blocked)} が ${esc(r.waiter)} の番線に入れず、${esc(r.feeder)} が着けません。接続を切ってください</b>`;
       if (r.jam) return `<b class="ng">詰まり: ${esc(r.feeder)} もまわりまわって ${esc(r.waiter)} を待っていて、互いに動けません。接続を切ってください</b>`;
       if (r.overLimit) {
