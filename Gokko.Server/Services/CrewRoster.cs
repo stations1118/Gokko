@@ -478,31 +478,51 @@ public sealed class CrewRoster
             Execute(connection, transaction, "DELETE FROM applications WHERE key = $key", ("$key", key)));
     }
 
-    private void SetAttendance(string id, DateTime? at)
+    private void SetAttendance(string id, DateTime? at) =>
+        ExecuteUpdate((connection, transaction) => WriteAttendance(connection, transaction, id, at));
+
+    private void SetRoleAttendance(string role, string id, RoleAttend? attendance) =>
+        ExecuteUpdate((connection, transaction) => WriteRoleAttendance(connection, transaction, role, id, attendance));
+
+    /// <summary>乗務の出勤を DB に書く（at が null なら外す）。出勤の書き込みはすべてここを通す。</summary>
+    private static void WriteAttendance(SqliteConnection connection, SqliteTransaction transaction, string id, DateTime? at)
     {
-        ExecuteUpdate((connection, transaction) =>
-        {
-            Execute(connection, transaction, "DELETE FROM attendance WHERE user_id = $id", ("$id", id));
-            if (at.HasValue)
-                Execute(connection, transaction,
-                    "INSERT INTO attendance (user_id, utc) VALUES ($id, $utc)",
-                    ("$id", id), ("$utc", DateTimeText(at.Value)));
-        });
+        Execute(connection, transaction, "DELETE FROM attendance WHERE user_id = $id", ("$id", id));
+        if (at.HasValue)
+            Execute(connection, transaction,
+                "INSERT INTO attendance (user_id, utc) VALUES ($id, $utc)",
+                ("$id", id), ("$utc", DateTimeText(at.Value)));
     }
 
-    private void SetRoleAttendance(string role, string id, RoleAttend? attendance)
+    /// <summary>役職の出勤を DB に書く（attendance が null なら外す）。役職の出勤の書き込みはすべてここを通す。</summary>
+    private static void WriteRoleAttendance(SqliteConnection connection, SqliteTransaction transaction, string role, string id, RoleAttend? attendance)
     {
-        ExecuteUpdate((connection, transaction) =>
-        {
+        Execute(connection, transaction,
+            "DELETE FROM role_attendance WHERE role = $role AND user_id = $id",
+            ("$role", role), ("$id", id));
+        if (attendance != null)
             Execute(connection, transaction,
-                "DELETE FROM role_attendance WHERE role = $role AND user_id = $id",
-                ("$role", role), ("$id", id));
-            if (attendance != null)
-                Execute(connection, transaction,
-                    "INSERT INTO role_attendance (role, user_id, utc, station) VALUES ($role, $id, $utc, $station)",
-                    ("$role", role), ("$id", id),
-                    ("$utc", DateTimeText(attendance.Utc)), ("$station", attendance.Station));
-        });
+                "INSERT INTO role_attendance (role, user_id, utc, station) VALUES ($role, $id, $utc, $station)",
+                ("$role", role), ("$id", id),
+                ("$utc", DateTimeText(attendance.Utc)), ("$station", attendance.Station));
+    }
+
+    /// <summary>
+    /// 行路の担当を DB に書く（担当・自動で割り当てた印・前回の行路）。auto が false なら自動の印を外す。
+    /// 担当は上書き（メモリでは空いている行路にしか入れないので、DB がそろっていれば上書きは起きない）。
+    /// </summary>
+    private static void WriteAssignment(SqliteConnection connection, SqliteTransaction transaction, string duty, string user, bool auto)
+    {
+        Execute(connection, transaction,
+            "INSERT INTO assignments (duty, user_id) VALUES ($duty, $id) ON CONFLICT(duty) DO UPDATE SET user_id = excluded.user_id",
+            ("$duty", duty), ("$id", user));
+        Execute(connection, transaction,
+            auto ? "INSERT INTO auto_assignments (duty) VALUES ($duty) ON CONFLICT(duty) DO NOTHING"
+                 : "DELETE FROM auto_assignments WHERE duty = $duty",
+            ("$duty", duty));
+        Execute(connection, transaction,
+            "INSERT INTO last_duties (user_id, duty) VALUES ($id, $duty) ON CONFLICT(user_id) DO UPDATE SET duty = excluded.duty",
+            ("$id", user), ("$duty", duty));
     }
 
     private static string DateTimeText(DateTime value) =>
@@ -1345,9 +1365,7 @@ public sealed class CrewRoster
             {
                 UpsertUser(connection, transaction, u);
                 SyncUserRelations(connection, transaction, u);
-                if (!on) Execute(connection, transaction,
-                    "DELETE FROM role_attendance WHERE role = $role AND user_id = $id",
-                    ("$role", role), ("$id", u.Id));
+                if (!on) WriteRoleAttendance(connection, transaction, role!, u.Id, null);
             });
             return null;
         }
@@ -1408,12 +1426,7 @@ public sealed class CrewRoster
                 Execute(connection, transaction, "DELETE FROM auto_assignments WHERE duty = $duty", ("$duty", duty));
                 if (resolvedUser != null)
                 {
-                    Execute(connection, transaction,
-                        "INSERT INTO assignments (duty, user_id) VALUES ($duty, $user)",
-                        ("$duty", duty), ("$user", resolvedUser));
-                    Execute(connection, transaction,
-                        "INSERT INTO last_duties (user_id, duty) VALUES ($user, $duty) ON CONFLICT(user_id) DO UPDATE SET duty = excluded.duty",
-                        ("$user", resolvedUser), ("$duty", duty));
+                    WriteAssignment(connection, transaction, duty, resolvedUser, auto: false);
                     Execute(connection, transaction, "DELETE FROM extras WHERE duty = $duty AND user_id = $user",
                         ("$duty", duty), ("$user", resolvedUser));
                 }
@@ -1538,7 +1551,7 @@ public sealed class CrewRoster
         _crewActive.Remove(u.Id);
         ExecuteUpdate((connection, transaction) =>
         {
-            Execute(connection, transaction, "DELETE FROM attendance WHERE user_id = $id", ("$id", u.Id));
+            WriteAttendance(connection, transaction, u.Id, null);
             Execute(connection, transaction, "DELETE FROM extras WHERE user_id = $id", ("$id", u.Id));
             Execute(connection, transaction, "DELETE FROM assignments WHERE user_id = $id", ("$id", u.Id));
             foreach (var duty in owned)
@@ -1708,9 +1721,7 @@ public sealed class CrewRoster
         ExecuteUpdate((connection, transaction) =>
         {
             foreach (var id in gone)
-                Execute(connection, transaction,
-                    "DELETE FROM role_attendance WHERE role = $role AND user_id = $id",
-                    ("$role", DispatcherRole), ("$id", id));
+                WriteRoleAttendance(connection, transaction, DispatcherRole, id, null);
         });
         if (DispatcherAutoLeft is { } h) ThreadPool.QueueUserWorkItem(_ => { foreach (var id in gone) h(id); });
     }
@@ -1794,19 +1805,12 @@ public sealed class CrewRoster
                     Execute(connection, transaction,
                         "INSERT INTO extras (duty, user_id, utc) VALUES ($duty, $id, $utc)",
                         ("$duty", duty.Id), ("$id", u.Id), ("$utc", DateTimeText(now)));
+                    Execute(connection, transaction,
+                        "INSERT INTO last_duties (user_id, duty) VALUES ($id, $duty) ON CONFLICT(user_id) DO UPDATE SET duty = excluded.duty",
+                        ("$id", u.Id), ("$duty", duty.Id));
                 }
                 else
-                {
-                    Execute(connection, transaction,
-                        "INSERT INTO assignments (duty, user_id) VALUES ($duty, $id)",
-                        ("$duty", duty.Id), ("$id", u.Id));
-                    Execute(connection, transaction,
-                        "INSERT INTO auto_assignments (duty) VALUES ($duty) ON CONFLICT(duty) DO NOTHING",
-                        ("$duty", duty.Id));
-                }
-                Execute(connection, transaction,
-                    "INSERT INTO last_duties (user_id, duty) VALUES ($id, $duty) ON CONFLICT(user_id) DO UPDATE SET duty = excluded.duty",
-                    ("$id", u.Id), ("$duty", duty.Id));
+                    WriteAssignment(connection, transaction, duty.Id, u.Id, auto: true);
             });
             return duty.Id;
         }
@@ -1874,24 +1878,8 @@ public sealed class CrewRoster
             if (!has) picked = PickFor(u, roster);
             ExecuteUpdate((connection, transaction) =>
             {
-                var at = _attend.TryGetValue(u.Id, out var attendance) ? attendance : (DateTime?)null;
-                Execute(connection, transaction, "DELETE FROM attendance WHERE user_id = $id", ("$id", u.Id));
-                if (at.HasValue)
-                    Execute(connection, transaction,
-                        "INSERT INTO attendance (user_id, utc) VALUES ($id, $utc)",
-                        ("$id", u.Id), ("$utc", DateTimeText(at.Value)));
-                if (picked != null)
-                {
-                    Execute(connection, transaction,
-                        "INSERT INTO assignments (duty, user_id) VALUES ($duty, $id) ON CONFLICT(duty) DO UPDATE SET user_id = excluded.user_id",
-                        ("$duty", picked), ("$id", u.Id));
-                    Execute(connection, transaction,
-                        "INSERT INTO auto_assignments (duty) VALUES ($duty) ON CONFLICT(duty) DO NOTHING",
-                        ("$duty", picked));
-                    Execute(connection, transaction,
-                        "INSERT INTO last_duties (user_id, duty) VALUES ($id, $duty) ON CONFLICT(user_id) DO UPDATE SET duty = excluded.duty",
-                        ("$id", u.Id), ("$duty", picked));
-                }
+                WriteAttendance(connection, transaction, u.Id, _attend.TryGetValue(u.Id, out var attendance) ? attendance : null);
+                if (picked != null) WriteAssignment(connection, transaction, picked, u.Id, auto: true);
             });
             var duties = DutiesOfLocked(u.Id);
             _log?.LogInformation("乗務員 ID:{Id} が出勤しました（行路 {Duties}{Auto}）", u.Id, duties.Count > 0 ? string.Join("・", duties) : "なし", picked != null ? "・自動で割り当て" : "");
@@ -1942,17 +1930,8 @@ public sealed class CrewRoster
             _lastDuty[u.Id] = duty.Id;
             ExecuteUpdate((connection, transaction) =>
             {
-                Execute(connection, transaction, "DELETE FROM attendance WHERE user_id = $id", ("$id", u.Id));
-                Execute(connection, transaction,
-                    "INSERT INTO attendance (user_id, utc) VALUES ($id, $utc)",
-                    ("$id", u.Id), ("$utc", DateTimeText(_attend[u.Id])));
-                Execute(connection, transaction,
-                    "INSERT INTO assignments (duty, user_id) VALUES ($duty, $id) ON CONFLICT(duty) DO UPDATE SET user_id = excluded.user_id",
-                    ("$duty", duty.Id), ("$id", u.Id));
-                Execute(connection, transaction, "DELETE FROM auto_assignments WHERE duty = $duty", ("$duty", duty.Id));
-                Execute(connection, transaction,
-                    "INSERT INTO last_duties (user_id, duty) VALUES ($id, $duty) ON CONFLICT(user_id) DO UPDATE SET duty = excluded.duty",
-                    ("$id", u.Id), ("$duty", duty.Id));
+                WriteAttendance(connection, transaction, u.Id, _attend[u.Id]);
+                WriteAssignment(connection, transaction, duty.Id, u.Id, auto: false);
             });
             return (new AttendResult(u.Id, DutiesOfLocked(u.Id), duty.Id, $"出勤しました。行路 {duty.Id} を担当します"), null);
         }
@@ -2006,24 +1985,9 @@ public sealed class CrewRoster
 
             ExecuteUpdate((connection, transaction) =>
             {
-                var at = _attend.TryGetValue(u.Id, out var attendance) ? attendance : (DateTime?)null;
-                Execute(connection, transaction, "DELETE FROM attendance WHERE user_id = $id", ("$id", u.Id));
-                if (at.HasValue)
-                    Execute(connection, transaction,
-                        "INSERT INTO attendance (user_id, utc) VALUES ($id, $utc)",
-                        ("$id", u.Id), ("$utc", DateTimeText(at.Value)));
+                WriteAttendance(connection, transaction, u.Id, _attend.TryGetValue(u.Id, out var attendance) ? attendance : null);
                 if (free.Count > 0)
-                {
-                    Execute(connection, transaction,
-                        "INSERT INTO assignments (duty, user_id) VALUES ($duty, $id)",
-                        ("$duty", picked), ("$id", u.Id));
-                    Execute(connection, transaction,
-                        "INSERT INTO auto_assignments (duty) VALUES ($duty) ON CONFLICT(duty) DO NOTHING",
-                        ("$duty", picked));
-                    Execute(connection, transaction,
-                        "INSERT INTO last_duties (user_id, duty) VALUES ($id, $duty) ON CONFLICT(user_id) DO UPDATE SET duty = excluded.duty",
-                        ("$id", u.Id), ("$duty", picked));
-                }
+                    WriteAssignment(connection, transaction, picked, u.Id, auto: true);
                 else
                 {
                     Execute(connection, transaction,
@@ -2054,15 +2018,7 @@ public sealed class CrewRoster
                     foreach (var (uid, duty) in result)
                     {
                         if (duty == null) continue;
-                        Execute(connection, transaction,
-                            "INSERT INTO assignments (duty, user_id) VALUES ($duty, $id) ON CONFLICT(duty) DO UPDATE SET user_id = excluded.user_id",
-                            ("$duty", duty), ("$id", uid));
-                        Execute(connection, transaction,
-                            "INSERT INTO auto_assignments (duty) VALUES ($duty) ON CONFLICT(duty) DO NOTHING",
-                            ("$duty", duty));
-                        Execute(connection, transaction,
-                            "INSERT INTO last_duties (user_id, duty) VALUES ($id, $duty) ON CONFLICT(user_id) DO UPDATE SET duty = excluded.duty",
-                            ("$id", uid), ("$duty", duty));
+                        WriteAssignment(connection, transaction, duty, uid, auto: true);
                     }
                 });
             return result;
