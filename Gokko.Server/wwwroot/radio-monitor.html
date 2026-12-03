@@ -364,8 +364,7 @@
   setInterval(() => {
     render();
     // しばらく声の来ない人の展開器を片づける
-    const now = performance.now();
-    for (const [id, v] of voices) if (v.decoder && now - v.last > 30000) { try { v.decoder.free(); } catch (e) {} voices.delete(id); }
+    voices.sweep(30000);
   }, 150);
 
   if (token) start(); else show("login");
