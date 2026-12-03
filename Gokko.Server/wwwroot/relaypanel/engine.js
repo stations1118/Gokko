@@ -305,67 +305,22 @@
   // 画面の点を盤の座標に（新しく置くとき）
   function panelOf(x, y) { const p = svg.createSVGPoint(); p.x = x; p.y = y; return p.matrixTransform(svg.getScreenCTM().inverse()); }
 
-  // 小窓（tid.html・ダイヤグラムなど）。どこにでも置け、大きさも変えられる
-  const popKey = 'relayPops:' + ST;
-  let pops = store.get(popKey, []), popZ = 40;
-  const savePops = () => store.set(popKey, pops);
-  function openPop(p, isNew) {
-    const box = document.createElement('div');
-    box.className = 'pop';
-    const place = () => { p.w = Math.max(220, p.w); p.h = Math.max(120, p.h); putBox(box, p); };
-    box.innerHTML = `<div class="bar"><span></span><input type="range" class="zoom" min="40" max="200" step="5" title="中の画面の大きさ"><button title="しまう（中の画面は動いたまま。無線モニターなら聞こえ続ける。上のボタンでまた出す）">－</button><button title="新しいタブで開く">↗</button><button title="閉じる">×</button></div><iframe></iframe><div class="grip" title="大きさを変える"></div>`;
-    box.querySelector('span').textContent = p.title;
-    const frame = box.querySelector('iframe');
-    frame.src = p.url;
-    // 中の画面の大きさ（%）。同じサーバーの画面なので、中の html に zoom をかける。読み直すたびにかけ直す
-    const zoomIn = box.querySelector('.zoom');
-    zoomIn.value = p.zoom || 100;
-    const applyZoom = () => { try { frame.contentDocument.documentElement.style.zoom = (p.zoom || 100) / 100; } catch (e) {} };
-    frame.addEventListener('load', applyZoom);
-    zoomIn.addEventListener('input', () => { p.zoom = +zoomIn.value; applyZoom(); });
-    zoomIn.addEventListener('change', savePops);
-    zoomIn.addEventListener('pointerdown', e => e.stopPropagation());
-    const [stowBtn, openBtn, closeBtn] = box.querySelectorAll('button');
-    stowBtn.onclick = () => { box.classList.add('stowed'); markStowed(); };
-    openBtn.onclick = () => window.open(p.url, '_blank');
-    closeBtn.onclick = () => { box.remove(); placed.delete(place); pops = pops.filter(q => q !== p); savePops(); markStowed(); };
-    box._pop = p;
-    box.querySelector('.bar').addEventListener('pointerdown', e => { if (e.target.tagName !== 'BUTTON' && e.target.tagName !== 'INPUT') dragMove(e, p, savePops); });
-    // 右下の角で大きさを変える（中の画面がマウスを取らないように、動かしている間は iframe を止める）
-    box.querySelector('.grip').addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); dragSize(e, p, savePops); });
-    // 触った小窓を前へ（入れ替えると中の画面が読み直しになり、ボタンも押せなくなるので、重なりの順だけ変える）
-    box.addEventListener('pointerdown', () => { box.style.zIndex = ++popZ; }, true);
-    document.body.appendChild(box);
-    placed.add(place); place();
-    if (isNew) { pops.push(p); savePops(); }
-  }
-  // しまった小窓（中の画面は動いたまま）。同じ画面のボタンに印を付ける。しまったことは覚えない（読み直すと出る）
-  function markStowed() {
-    const urls = new Set([...document.querySelectorAll('.pop.stowed')].map(b => b._pop.url));
-    const own = new Set([...document.querySelectorAll('#tools button[data-pop]')].map(b => b.dataset.pop));
-    for (const b of document.querySelectorAll('#tools button[data-pop]')) b.classList.toggle('stowed', urls.has(b.dataset.pop));
-    document.getElementById('popUrl').classList.toggle('stowed', [...urls].some(u => !own.has(u))); // 「ほか…」で開いたもの
-  }
-  // 初めの大きさは 720×420。ボタンに data-w・data-h があれば、その大きさ（画面の点で）
-  // 同じ画面をしまってあれば、新しく開かずに、それを出す
-  function newPop(url, title, w = 720, h = 420) {
-    const stowed = [...document.querySelectorAll('.pop.stowed')].find(b => b._pop.url === url);
-    if (stowed) { stowed.classList.remove('stowed'); stowed.style.zIndex = ++popZ; markStowed(); return; }
-    const n = pops.length, at = panelOf(60 + n * 30, 60 + n * 30);
-    openPop({ url, title, px: at.x, py: at.y, w: w / zoomNow(), h: h / zoomNow() }, true);
-  }
-  for (const b of document.querySelectorAll('#tools button[data-pop]')) b.onclick = () => newPop(b.dataset.pop, b.dataset.title, +b.dataset.w || 720, +b.dataset.h || 420);
-  document.getElementById('popUrl').onclick = () => {
-    // 「ほか…」で開いてしまった小窓があれば、先にそれを出す
-    const own = new Set([...document.querySelectorAll('#tools button[data-pop]')].map(b => b.dataset.pop));
-    const others = [...document.querySelectorAll('.pop.stowed')].filter(b => !own.has(b._pop.url));
-    if (others.length) { for (const b of others) { b.classList.remove('stowed'); b.style.zIndex = ++popZ; } markStowed(); return; }
-    const u = prompt('小窓で開く画面（このサーバーの中の画面。例: tid.html?names=1）', 'tid.html');
-    if (!u) return;
-    const url = new URL(u, location.href);
-    if (url.origin !== location.origin) return toast('このサーバーの画面だけ開けます');
-    newPop(url.pathname.slice(1) + url.search, url.pathname.slice(1));
-  };
+  // 小窓（tid.html・ダイヤグラムなど）。どこにでも置け、大きさも変えられる（作りは floattools.js。電子連動装置と同じ）
+  const pops = GokkoFloat.pops({
+    key: 'relayPops:' + ST,
+    tools: '#tools button[data-pop]',
+    popUrl: document.getElementById('popUrl'),
+    stowTitle: 'しまう（中の画面は動いたまま。無線モニターなら聞こえ続ける。上のボタンでまた出す）',
+    onForeign: () => toast('このサーバーの画面だけ開けます'),
+    place: (box, p) => {
+      const place = () => { p.w = Math.max(220, p.w); p.h = Math.max(120, p.h); putBox(box, p); };
+      placed.add(place); place();
+      return () => placed.delete(place);
+    },
+    move: (e, p, done) => dragMove(e, p, done),
+    size: (e, p, done) => dragSize(e, p, done),
+    newAt: (n, w, h) => { const at = panelOf(60 + n * 30, 60 + n * 30); return { px: at.x, py: at.y, w: w / zoomNow(), h: h / zoomNow() }; },
+  });
 
   // デジタル時計（ロープレの時刻。設定していなければこの PC の時刻）。枠は clock-face.svg（320×160）で、数字などの置き場所はその中の注記に合わせる。
   // 日付と曜日は、ロープレの日付がないので、この PC の今日
@@ -379,19 +334,7 @@
     if (c.px == null) { const at = panelOf(24, 24); c.px = at.x; c.py = at.y; }
     const box = document.createElement('div');
     box.id = 'clock';
-    const svg = el('svg', { viewBox: '0 0 320 160' }, box);
-    const part = (name, x, y, w, h) => el('image', { href: PARTS + name + '.svg', x, y, width: w, height: h, preserveAspectRatio: 'none' }, svg);
-    part('clock-face', 0, 0, 320, 160);
-    const digit = (x, y, w, h) => { const e = part('clock-digit-8', x, y, w, h); return v => v == null ? e.setAttribute('visibility', 'hidden') : (e.removeAttribute('visibility'), setImg(e, `clock-digit-${v}`)); };
-    const D = {
-      h: [digit(18, 18, 49, 84), digit(67, 18, 49, 84)],
-      m: [digit(140.5, 18, 49, 84), digit(189.5, 18, 49, 84)],
-      s: [digit(246.5, 54, 28, 48), digit(274.5, 54, 28, 48)],
-      mo: [digit(24, 116, 15.75, 27), digit(41, 116, 15.75, 27)],
-      d: [digit(72, 116, 15.75, 27), digit(89, 116, 15.75, 27)],
-    };
-    const colon = part('clock-colon', 116, 18, 24.5, 84);
-    const wday = part('clock-wday-0', 268, 116, 27, 27);
+    box._stop = GokkoFloat.clockFace(box);   // 絵と動きは floattools.js（電子連動装置の時計と同じ）
     const grip = document.createElement('div');
     grip.className = 'grip';
     box.appendChild(grip);
@@ -400,22 +343,11 @@
       e.preventDefault();
       if (e.target === grip) dragSize(e, c, saveClock, true); else dragMove(e, c, saveClock);
     });
-    const two = (pair, n, blankTens) => { pair[0](blankTens && n < 10 ? null : Math.floor(n / 10)); pair[1](n % 10); };
-    const tick = () => {
-      const s = Math.floor(GokkoClock.daySec(GokkoClock.now()) + 0.002) % 86400;
-      two(D.h, Math.floor(s / 3600)); two(D.m, Math.floor(s / 60) % 60); two(D.s, s % 60);
-      colon.style.opacity = (Date.now() % 1000) < 500 ? 1 : 0.25;   // 点は 1 秒ごとに点滅
-      const today = new Date();
-      two(D.mo, today.getMonth() + 1, true); two(D.d, today.getDate());
-      setImg(wday, `clock-wday-${today.getDay()}`);
-    };
-    tick();
-    box._timer = setInterval(tick, 250);
     document.body.appendChild(box);
     placed.add(clockPlace); clockPlace();
     clockBox = box;
   }
-  function hideClock() { if (clockBox) { clearInterval(clockBox._timer); clockBox.remove(); placed.delete(clockPlace); clockBox = null; } }
+  function hideClock() { if (clockBox) { clockBox._stop(); clockBox.remove(); placed.delete(clockPlace); clockBox = null; } }
   document.getElementById('clockBtn').onclick = () => {
     clockSet.on = !clockBox;
     clockSet.on ? showClock() : hideClock();
@@ -423,7 +355,7 @@
   };
   // 盤ができてから置く（盤の座標が決まってから）
   function restorePlaced() {
-    for (const p of pops) openPop(p, false);
+    pops.restore();
     if (clockSet.on) showClock();
   }
 
@@ -444,7 +376,7 @@
   who.onclick = async () => {
     if (crew) {
       if (!confirm(`ID:${crew.id} をログアウトしますか？`)) return;
-      try { await fetch('/api/tid/logout', { method: 'POST', headers: { 'X-Crew-Token': crew.token } }); } catch (e) {}
+      await Gokko.crewLogout(crew.token);
       crew = null; GokkoCrew.logout(); showWho(); return;
     }
     askLogin('');
@@ -455,9 +387,8 @@
     loginMsg.textContent = '';
     const id = document.getElementById('loginId').value.trim(), password = document.getElementById('loginPw').value;
     try {
-      const res = await fetch('/api/tid/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, password, passphrase: GokkoCrew.passphrase(login) }) });
-      const j = await res.json();
-      if (!res.ok) { loginMsg.textContent = j.message || 'ログインできません'; return; }
+      const { ok, json: j } = await Gokko.crewLogin(id, password, login);
+      if (!ok) { loginMsg.textContent = j.message || 'ログインできません'; return; }
       crew = { id: j.id, token: j.token }; GokkoCrew.login(j.id, j.token); showWho();
       document.getElementById('loginPw').value = '';
       login.classList.remove('open');
