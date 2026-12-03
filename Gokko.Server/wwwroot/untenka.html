@@ -271,6 +271,7 @@
     return `${p(Math.floor(v / 3600))}:${p(Math.floor(v / 60) % 60)}:${p(v % 60)}`;
   }
   const short = (t) => (t ? String(t).replace(/:00$/, "") : "");
+  const shortH = (t) => esc(short(t)); // HTML に書くとき（時刻は手で打った文字なので、ほかの欄と同じく esc する）
 
   // ---- 向き: 列車の駅の並びから ----
   function dirOf(t) {
@@ -429,7 +430,7 @@
     const cands = p ? p.stops.slice(1).filter((s) => s.stop === "停") : [];
     $("sSt").innerHTML = cands.length ? cands.map((s, i) => {
       const last = s === p.stops[p.stops.length - 1];
-      return `<option value="${esc(s.st)}" ${last ? "selected" : ""}>${esc(stById[s.st]?.name || s.st)} ${short(s.arr || s.dep)}着${s.track != null ? ` ${s.track}番線` : ""}${last ? "（終点）" : ""}</option>`;
+      return `<option value="${esc(s.st)}" ${last ? "selected" : ""}>${esc(stById[s.st]?.name || s.st)} ${shortH(s.arr || s.dep)}着${s.track != null ? ` ${s.track}番線` : ""}${last ? "（終点）" : ""}</option>`;
     }).join("") : `<option value="">${p ? "（停車する駅がありません）" : "（列番を入れると選べます）"}</option>`;
   }
   $("sMake").onclick = () => {
@@ -499,7 +500,7 @@
       .sort((a, b) => (sec(a.stops[0].dep) ?? 0) - (sec(b.stops[0].dep) ?? 0));
     const keep = $("yNext").value;
     $("yNext").innerHTML = `<option value="">（なし。最後の番線で止めておく）</option>` + cands.map((x) =>
-      `<option value="${esc(x.number)}" ${x.number === keep ? "selected" : ""}>${esc(x.number)} ${short(x.stops[0].dep)}発 ${esc(x.dest || stById[x.stops[x.stops.length - 1].st]?.name || "")}行${(sec(x.stops[0].dep) ?? 0) < lastT ? "（入換より前に出る）" : ""}</option>`).join("");
+      `<option value="${esc(x.number)}" ${x.number === keep ? "selected" : ""}>${esc(x.number)} ${shortH(x.stops[0].dep)}発 ${esc(x.dest || stById[x.stops[x.stops.length - 1].st]?.name || "")}行${(sec(x.stops[0].dep) ?? 0) < lastT ? "（入換より前に出る）" : ""}</option>`).join("");
   }
   $("ySteps").onchange = (ev) => {
     const i = ev.target.dataset.y, it = ev.target.dataset.yt;
@@ -627,11 +628,11 @@
     const keepSplit = spParent && !splits.some((x) => x.number === spParent);
     const splitOpt = (x) => {
       const s = x.stops.find((y) => y.st === t.stops[0].st), last = s === x.stops[x.stops.length - 1];
-      return `<option value="解:${esc(x.number)}" ${x.number === spParent ? "selected" : ""}>${esc(x.number)} から切り離し（${short(s.arr || s.dep)}着${s.track != null ? ` ${s.track}番線` : ""}${last ? "・終点" : ""}${x.base ? "・所定" : ""}）</option>`;
+      return `<option value="解:${esc(x.number)}" ${x.number === spParent ? "selected" : ""}>${esc(x.number)} から切り離し（${shortH(s.arr || s.dep)}着${s.track != null ? ` ${s.track}番線` : ""}${last ? "・終点" : ""}${x.base ? "・所定" : ""}）</option>`;
     };
     $("tPrev").innerHTML = `<option value="">なし</option>` + (cands.length || keep ? `<optgroup label="留置の所定列車から続けて（終夜）">` + cands.map((p) => {
       const l = p.stops[p.stops.length - 1];
-      return `<option value="${esc(p.name)}" ${p.name === t.from ? "selected" : ""}>${esc(p.name)} ${short(l.arr || l.dep)}着 ${l.track != null ? l.track + "番線" : ""}${p.unyo ? `（運行${esc(p.unyo)}）` : ""}</option>`;
+      return `<option value="${esc(p.name)}" ${p.name === t.from ? "selected" : ""}>${esc(p.name)} ${shortH(l.arr || l.dep)}着 ${l.track != null ? l.track + "番線" : ""}${p.unyo ? `（運行${esc(p.unyo)}）` : ""}</option>`;
     }).join("") + (keep ? `<option value="${esc(t.from)}" selected>${esc(t.from)}（発駅で終わらない列車）</option>` : "") + `</optgroup>` : "")
       + (splits.length || keepSplit ? `<optgroup label="切り離した車両で出る">` + splits.map(splitOpt).join("")
         + (keepSplit ? `<option value="解:${esc(spParent)}" selected>${esc(spParent)} から切り離し（今は発駅に停車しない・時刻が合わない）</option>` : "") + `</optgroup>` : "");
@@ -760,8 +761,8 @@
       const x = cands.find((y) => y.number === n);
       const endSt = t.stops[t.stops.length - 1]?.st, xs = x && x.stops.find((s) => s.st === endSt);
       const info = !x ? (how === "連結" ? "（この駅に止まらない列車）" : "（終点から出ない列車）")
-        : how === "連結" ? ` ${short(xs?.arr || xs?.dep)}着 ${xs?.track != null ? xs.track + "番線" : ""}${x.base ? "（所定）" : ""}` : x.stops.length === 1 ? ` ${short(x.stops[0].arr)} 構内入換で${x.stops[0].track ?? ""}番線へ`
-        : x.base ? ` ${short(x.stops[0]?.dep)}発 ${x.stops[0]?.track != null ? x.stops[0].track + "番線" : ""}（所定の始発）` : ` ${short(x.stops[0]?.dep)}発 ${esc(x.dest || "")}行`;
+        : how === "連結" ? ` ${shortH(xs?.arr || xs?.dep)}着 ${xs?.track != null ? xs.track + "番線" : ""}${x.base ? "（所定）" : ""}` : x.stops.length === 1 ? ` ${shortH(x.stops[0].arr)} 構内入換で${x.stops[0].track ?? ""}番線へ`
+        : x.base ? ` ${shortH(x.stops[0]?.dep)}発 ${x.stops[0]?.track != null ? x.stops[0].track + "番線" : ""}（所定の始発）` : ` ${shortH(x.stops[0]?.dep)}発 ${esc(x.dest || "")}行`;
       return `<option value="${esc(n)}" ${n === t.turnNext ? "selected" : ""}>${esc(n)}${info}</option>`;
     }).join("") + (cands.some((x) => !x.number) ? `<option value="" disabled>（列番を入れていない列車は選べません）</option>` : "");
     const outs = shuntOutsOf(t);
@@ -1568,7 +1569,9 @@
     // 駅と駅の間は、所定の最速タイム（なければ SNAP 秒）より短くしない（走る時間が0の縦の線や、ありえない速さにならないように）
     const runMin = (a, b) => Math.max(SNAP, (a && b && minRuns.get(`${a.st}>${b.st}`)) || 0);
     const prevT = p ? Math.max(sec(p.arr) ?? -Infinity, sec(p.dep) ?? -Infinity) + runMin(p, s) : null;
-    const nextT = n ? (sec(n.arr) ?? sec(n.dep)) - runMin(s, n) : null;
+    // 次の駅に時刻がまだないときは、次の駅で止めない（前は null から引いて、ずらせる幅が負の数になっていた）
+    const nextAt = n ? sec(n.arr) ?? sec(n.dep) : null;
+    const nextT = nextAt != null ? nextAt - runMin(s, n) : null;
     const arr = sec(s.arr), dep = sec(s.dep);
     if (k === "a") {
       const b = arr ?? dep;
@@ -1788,7 +1791,13 @@
     } catch (e) { showMsgs([e.message]); }
   };
 
-  async function save() {
+  // 保存・申請などは、送っている間はもう一度押しても送らない（新しいグループを2回押すと、同じグループが2つできていた）
+  let saving = null, acting = false;
+  function save() {
+    if (!saving) saving = saveOnce().finally(() => { saving = null; });
+    return saving;
+  }
+  async function saveOnce() {
     try {
       fillAllPassTimes(); // 時刻を入れていない通過駅は、線が通る時刻を入れてから保存する
       const j = await api("POST", "/groups", { id: cur.id, name: cur.name, trains: cur.trains, overnight: !!cur.overnight });
@@ -1804,15 +1813,18 @@
   $("save").onclick = save;
 
   async function act(action, confirmText) {
+    if (acting || saving) return;
     if (confirmText && !confirm(confirmText)) return;
-    if (action === "submit" && dirty && !(await save())) return;
+    acting = true;
     try {
+      if (action === "submit" && dirty && !(await save())) return;
       await api("POST", "/act", { id: cur.id, action, comment: $("comment").value });
       $("comment").value = "";
       if (action === "delete") { cur = null; dirty = false; await loadGroups(); drawEditor(); status("削除しました"); return; }
       await loadGroups(cur.id);
       showMsgs([], [], { submit: "申請しました。運転課課長代理の承認を待ちます", withdraw: "取り下げて下書きに戻しました", approve: "承認しました", reject: "差し戻しました" }[action]);
     } catch (e) { showMsgs((e.message || "").split("\n")); }
+    finally { acting = false; }
   }
   $("submit").onclick = () => act("submit", "このグループを申請しますか？（申請中は直せません）");
   $("withdraw").onclick = () => act("withdraw", "取り下げて下書きに戻しますか？（もう一度申請・承認が要ります）");

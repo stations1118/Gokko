@@ -389,9 +389,11 @@
 
   // スマホでログインする QR コード（5分で切れ、1回だけ使える。閉じるか4分半たったら出し直す）
   let qrTimer = null;
-  async function showQr() {
+  async function showQr(again) {
     const box = document.getElementById("qrBox"), info = document.getElementById("qrInfo"), err = document.getElementById("qrErr");
-    document.getElementById("qrModal").hidden = false;
+    const modal = document.getElementById("qrModal");
+    if (again === true && modal.hidden) return; // 出し直しの時刻に、もう閉じていた
+    modal.hidden = false;
     box.textContent = "作っています…"; info.textContent = ""; err.textContent = "";
     clearTimeout(qrTimer);
     try {
@@ -403,7 +405,8 @@
       info.textContent = `スマホのカメラで読んでください。ID:${j.id} でログインします（${until} まで・1回だけ使えます）`;
       if (/^(localhost|127\.|\[::1\])/.test(location.hostname))
         err.textContent = "この画面は localhost で開いているので、スマホからはつながりません。スマホから見えるアドレス（PC の IP など）でこの画面を開き直してください";
-      qrTimer = setTimeout(showQr, 270000);
+      // 作っている間に閉じられていたら、出し直さない（前は閉じても4分半後にひとりでに開き、それが続いた）
+      if (!modal.hidden) { clearTimeout(qrTimer); qrTimer = setTimeout(() => showQr(true), 270000); }
     } catch (e) { box.textContent = ""; err.textContent = e.message; }
   }
   document.getElementById("qrTile").onclick = showQr;

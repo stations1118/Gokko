@@ -906,7 +906,7 @@
         } catch (e) {}
       }
       if (NAMES && signals.length === 0) { try { signals = await (await fetch("/api/tid/signals", { cache: "no-store" })).json(); } catch (e) {} }
-      if (REPLAY) { if (replayState) showReplay(); return; }
+      if (REPLAY) { if (replayState) showReplay(); return; } // 描き直すだけ（ずらすのは新しい時刻を受け取ったときだけ）
       const res = await fetch("/api/tid/state", { cache: "no-store" });
       let json = null;
       try { json = await res.json(); } catch (e) {}
@@ -922,7 +922,8 @@
 
   // replay: 無線の交信記録（radio-log.html）に埋め込む用。サーバーには聞かず、親の画面から渡された「その時刻の在線」を描く。
   // focus の列車（話している列車）の札を黄色の枠で囲み、見える所までずらす
-  let replayState = null, replayFocus = "";
+  // 札の所までずらすのは、親の画面から新しい時刻を受け取ったあとの1回だけ（前は毎秒ずらし直し、ほかの所を見ようとしても引き戻された）
+  let replayState = null, replayFocus = "", replayScroll = false;
   function showReplay() {
     if (!layout || !replayState) return;
     render(replayState);
@@ -930,6 +931,8 @@
     const g = replayFocus && [...document.querySelectorAll(".chipg")].find((x) => x.dataset.train === replayFocus);
     if (!g) return;
     g.classList.add("focus");
+    if (!replayScroll) return;
+    replayScroll = false;
     const r = g.getBoundingClientRect(), sc = $("scroll");
     const want = sc.scrollLeft + r.left + r.width / 2 - sc.clientWidth / 2;
     if (Math.abs(want - sc.scrollLeft) > sc.clientWidth * 0.3) sc.scrollLeft = want;
@@ -938,7 +941,7 @@
   }
   if (REPLAY) addEventListener("message", (ev) => {
     if (ev.origin !== location.origin || !ev.data || !ev.data.gokkoTidReplay) return;
-    replayState = ev.data.gokkoTidReplay; replayFocus = ev.data.focus || "";
+    replayState = ev.data.gokkoTidReplay; replayFocus = ev.data.focus || ""; replayScroll = true;
     showReplay();
   });
 

@@ -228,9 +228,18 @@
     });
     let json = null;
     try { json = await res.json(); } catch (e) {}
+    if (res.status === 401) throw loginError(json);
     if (!res.ok) throw new Error((json && (json.message || json.detail)) || ("HTTP " + res.status));
     return json;
   }
+  // 401: 合言葉が違う・司令員のログインが切れた。どうすれば入れるかを出す（前は「接続できません」だけで、入り直し方が出なかった）
+  function loginError(json) {
+    const why = (json && (json.message || json.detail)) || "合言葉が違います";
+    const e = new Error(`${why}。合言葉を入れて［保存］を押すか、司令員は乗務メニューでログインし直してから開いてください`);
+    e.login = true;
+    return e;
+  }
+  window.gokkoDiaLoginError = loginError; // 下の催物用の欄でも同じ文にする
 
   async function act(method, path, body) {
     try { await api(method, path, body); $("error").textContent = ""; await refresh(); }
@@ -345,7 +354,7 @@
 
   // ---- 運転整理の案（サーバーが2分ごとに裏で計算した案。/api/dia/auto-dispatch）。出すだけで、押すまで何も変えない ----
   // 「この案を入れる」は、司令員が手でする操作（走行順・出発順序・番線）と同じ API を順に呼ぶ
-  let suggestion = null, appliedAt = null;
+  let suggestion = null, appliedAt = null, applying = false;
   const minutes = (s) => `${(Math.round(s / 6) / 10).toFixed(1)}分`;
   const sign = (s) => (s > 0 ? "+" : s < 0 ? "−" : "±") + minutes(Math.abs(s));
   function renderSuggestion(s) {
@@ -377,36 +386,43 @@
     try { renderSuggestion(await api("GET", "/auto-dispatch")); } catch (e) { /* 読めないときは前のまま（接続の表示はほかの欄に任せる） */ }
   }
   $("suggest").addEventListener("click", async (ev) => {
-    if (!ev.target.closest("#suggestApply") || !suggestion || !suggestion.suggested) return;
+    const btn = ev.target.closest("#suggestApply");
+    if (!btn || applying || !suggestion || !suggestion.suggested) return;
     const s = suggestion;
     const ageMin = (Date.now() - Date.parse(s.computedAt)) / 60000;
     // 確かめる窓は改行を出さないので、整理は「／」で区切る
     const detail = s.changes.map((c, i) => `${"①②③④⑤"[i] || i + 1} ${c.label}`).join(" ／ ")
       + (ageMin >= 3 ? `（${Math.floor(ageMin)}分前の計算です。列車の位置が変わっているかもしれません）` : "");
-    if (!(await GokkoDia.ask("この運転整理を入れますか？", detail))) return;
-    // 整理は1つずつ送る。途中の1つが断られる（例: 入れると列車が互いに待つ輪になる並びは、サーバーが 400 で断る）と、
-    // 前の整理だけが入ったまま残るので、どこまで入ったか・何が断られたか・何を入れていないかを出す（入れた分は自動では戻さない）
-    const mark = (i) => "①②③④⑤"[i] || `${i + 1}.`;
-    let done = 0;
+    applying = true; btn.disabled = true; // 送っている間は押せない（2回押すと、同じ整理を2回送る）
     try {
-      for (const c of s.changes) {
-        if (c.kind === "走行順") await api("POST", "/route/section-order", { a: c.station, b: c.station2, trains: c.order });
-        else if (c.kind === "出発順序") await api("POST", "/route/order", { station: c.station, direction: c.direction, trains: c.order });
-        else await api("POST", "/route/track", { train: c.train, station: c.station, track: c.track });
-        done++;
+      if (!(await GokkoDia.ask("この運転整理を入れますか？", detail))) return;
+      // 整理は1つずつ送る。途中の1つが断られる（例: 入れると列車が互いに待つ輪になる並びは、サーバーが 400 で断る）と、
+      // 前の整理だけが入ったまま残るので、どこまで入ったか・何が断られたか・何を入れていないかを出す（入れた分は自動では戻さない）
+      const mark = (i) => "①②③④⑤"[i] || `${i + 1}.`;
+      let done = 0;
+      try {
+        for (const c of s.changes) {
+          if (c.kind === "走行順") await api("POST", "/route/section-order", { a: c.station, b: c.station2, trains: c.order });
+          else if (c.kind === "出発順序") await api("POST", "/route/order", { station: c.station, direction: c.direction, trains: c.order });
+          else await api("POST", "/route/track", { train: c.train, station: c.station, track: c.track });
+          done++;
+        }
+        appliedAt = s.computedAt;
+        $("error").textContent = "";
+      } catch (e) {
+        const list = (from, to) => s.changes.slice(from, to).map((c, i) => `${mark(from + i)} ${c.label}`).join("／");
+        const failed = s.changes[done];
+        $("error").textContent = "運転整理の案を入れる途中で断られました。"
+          + (done > 0 ? `入れた整理: ${list(0, done)}（入ったまま残っています。戻すときは、その並び・番線を自動に戻してください）。` : "入れた整理はありません。")
+          + (failed ? `断られた整理: ${mark(done)} ${failed.label}（${e.message}）。` : `（${e.message}）`)
+          + (done + 1 < s.changes.length ? `入れていない整理: ${list(done + 1, s.changes.length)}。` : "");
       }
-      appliedAt = s.computedAt;
-      $("error").textContent = "";
-    } catch (e) {
-      const list = (from, to) => s.changes.slice(from, to).map((c, i) => `${mark(from + i)} ${c.label}`).join("／");
-      const failed = s.changes[done];
-      $("error").textContent = "運転整理の案を入れる途中で断られました。"
-        + (done > 0 ? `入れた整理: ${list(0, done)}（入ったまま残っています。戻すときは、その並び・番線を自動に戻してください）。` : "入れた整理はありません。")
-        + (failed ? `断られた整理: ${mark(done)} ${failed.label}（${e.message}）。` : `（${e.message}）`)
-        + (done + 1 < s.changes.length ? `入れていない整理: ${list(done + 1, s.changes.length)}。` : "");
+      renderSuggestion(s);
+      await refresh();
+    } finally {
+      applying = false;
+      if (btn.isConnected) btn.disabled = false;
     }
-    renderSuggestion(s);
-    await refresh();
   });
   loadSuggestion(); setInterval(loadSuggestion, 5000);
 
@@ -462,7 +478,7 @@
       $("conn").textContent = key || !crewToken ? "接続中" : "司令員のログインで接続中"; $("conn").className = "status ok";
       $("error").textContent = "";
     } catch (e) {
-      $("conn").textContent = "接続できません"; $("conn").className = "status ng";
+      $("conn").textContent = e.login ? "合言葉を入力してください（司令員は、乗務メニューでログインしてから開いてください）" : "接続できません"; $("conn").className = "status ng";
       $("error").textContent = e.message;
     }
   }
@@ -588,6 +604,7 @@
       body: body ? JSON.stringify(body) : undefined, cache: "no-store"
     });
     const j = await res.json().catch(() => ({}));
+    if (res.status === 401 && window.gokkoDiaLoginError) throw window.gokkoDiaLoginError(j);
     if (!res.ok) throw new Error(j.message || j.detail || ("HTTP " + res.status));
     return j;
   }
@@ -648,22 +665,25 @@
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const crewToken = GokkoCrew.token();
+  // 合言葉は、ほかの欄と同じく保存したもの（前は入力欄の文字で、保存する前の打ちかけの合言葉で送っていた）
+  const savedKey = () => { try { return localStorage.getItem("gokkoDiaKey") || ""; } catch (e) { return ""; } };
   async function api(method, path, body) {
     const res = await fetch("/api/dia" + path, {
       method,
-      headers: { "X-Dia-Key": $("key").value, ...(crewToken ? { "X-Crew-Token": crewToken } : {}), "Content-Type": "application/json" },
+      headers: { "X-Dia-Key": savedKey(), ...(crewToken ? { "X-Crew-Token": crewToken } : {}), "Content-Type": "application/json" },
       body: body ? JSON.stringify(body) : undefined,
       cache: "no-store"
     });
     let json = null;
     try { json = await res.json(); } catch (e) {}
+    if (res.status === 401 && window.gokkoDiaLoginError) throw window.gokkoDiaLoginError(json);
     if (!res.ok) throw new Error((json && (json.message || json.detail)) || ("HTTP " + res.status));
     return json;
   }
 
   let filled = false, lastHtml = "";
   async function load() {
-    if (!$("key").value && !crewToken) return;
+    if (!savedKey() && !crewToken) return;
     let d;
     try { d = await api("GET", "/event-stops"); } catch (e) { return; } // 読めないときは、上の接続の表示に任せる
     if (!filled) {

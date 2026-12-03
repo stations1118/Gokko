@@ -775,7 +775,8 @@
       const day = dayOn(), sp = GokkoClock.speed(), minPx = c.minPx; // あとで設定が変わっても、この配置の幅のまま
       // 終日表示の左端: 今の運用日の 3時（3時前なら前の日の 3時。26時までが1日）
       const since = ((GokkoClock.daySec(now) - DAY_FROM) % 86400 + 86400) % 86400;
-      const t0 = day ? now - since / sp * 1000 : now - c.pastMin * 60000;
+      // 終日表示の左端はミリ秒で丸める（毎秒の計算の小さな誤差で座標の文字が変わり、図を全部作り直さないように）
+      const t0 = day ? Math.round(now - since / sp * 1000) : now - c.pastMin * 60000;
       const t1 = day ? t0 + DAY_LEN / sp * 1000 : now + c.futureMin * 60000;
       const w = left + (t1 - t0) / 60000 * c.minPx + RIGHT;
       // 時刻表の時刻（ロープレ時刻のその日の秒）→ 実際の時刻。終日表示はその運用日の中（3時前は 24時過ぎ）、ふだんは今にいちばん近いその時刻
@@ -1154,8 +1155,9 @@
           : `<line x1="${x}" x2="${x}" y1="${TOP - 6}" y2="${L.height - 18}" stroke="var(--line)" stroke-width="${five ? 1 : 0.4}"/>`);
         if (min % every === 0) parts.push(`<text x="${x}" y="${L.height - 4}" text-anchor="middle" font-size="10" fill="var(--muted)">${hhmm(t)}</text>`);
       }
+      // 今の線は毎秒動くので、比べる中身には入れず、あとで線の位置だけ書き換える（終日表示の大きな図を毎秒作り直さないように）
       const nx = L.x(L.now);
-      parts.push(`<line x1="${nx}" x2="${nx}" y1="${TOP - 10}" y2="${L.height - 18}" stroke="var(--danger)" stroke-width="1.2"/>`);
+      parts.push(`<line data-now="1" x1="0" x2="0" y1="${TOP - 10}" y2="${L.height - 18}" stroke="var(--danger)" stroke-width="1.2"/>`);
       // 時刻表だけのときは、走っている列車がいないものとして、全部の列車の計画の線を引く。進路の順番のときは、順番どおりに並べ直した線
       const simple = simpleOn() || orderOn();
       if (planWanted() && plan) parts.push(orderOn() ? orderLines(d, L) : planLines(simpleOn() ? { ...d, trains: [] } : d, L));
@@ -1193,8 +1195,8 @@
         const { hist, fc } = smoothBetween(tr);
         if (hist.length > 1) parts.push(`<polyline points="${pts(hist)}" fill="none" stroke="${color}" stroke-width="2"/>`);
         if (fc.length > 1) parts.push(`<polyline points="${pts(fc)}" fill="none" stroke="${color}" stroke-width="1.6" stroke-dasharray="5 4"/>`);
-        const cur = fc[0];
-        labelQueue.push({
+        const cur = fc[0] || hist[hist.length - 1]; // 見込みが空（着いたばかりなど）なら、実績の最後
+        if (cur) labelQueue.push({
           train: tr.train, color,
           at: { x: L.x(cur.t), y: L.y(cur.y, cur.row ?? tracks[cur.y]) },
           pts: [...hist, ...fc].map((p) => ({ x: L.x(p.t), y: L.y(p.y, p.row ?? tracks[p.y]) }))
@@ -1243,6 +1245,8 @@
       }
       const html = parts.join("");
       if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
+      const nowLine = box.querySelector("line[data-now]");
+      if (nowLine) { nowLine.setAttribute("x1", nx); nowLine.setAttribute("x2", nx); }
       lastL = L;
       if (jumpNow) { jumpNow = false; if (L.day) scrollToNow(); }
     }
@@ -1352,8 +1356,17 @@
       return pt.matrixTransform(svg.getScreenCTM().inverse());
     }
 
+    // ◆の g から列車と◆を引く。添字だけで引くと、読み直しで並びが変わったとき（ずらしている間は描き直さない）別の列車になるので、
+    // 列番と駅で確かめる（同じ駅を2回通る列車もあるので、添字の◆が同じ駅ならそれを使う）
+    function markerOf(el) {
+      const tr = diagram && diagram.trains.find((t) => t.train === el.dataset.train);
+      if (!tr) return {};
+      const at = tr.markers[Number(el.dataset.mi)];
+      return { tr, m: at && at.stationId === el.dataset.station ? at : tr.markers.find((x) => x.stationId === el.dataset.station) };
+    }
+
     function open(el) {
-      const tr = diagram.trains[Number(el.dataset.ti)], m = tr && tr.markers[Number(el.dataset.mi)];
+      const { tr, m } = markerOf(el);
       if (!m) return;
       openPopup({ train: tr.train, marker: m, diagram, act, api, onClose: () => { box.dataset.html = ""; render(diagram); } });
       box.dataset.html = ""; render(diagram); // 選んだ◆に印
@@ -1437,12 +1450,13 @@
         }
         return;
       }
+      const marker = markerOf(m).m;
+      if (!marker) return; // 読み直しで、その列車・◆がなくなった
       ev.preventDefault();
       if (dragging) cancelDrag();
       m.setPointerCapture(ev.pointerId);
-      const tr = diagram.trains[Number(m.dataset.ti)];
       dragging = { el: m, train: m.dataset.train, station: m.dataset.station, x0: Number(m.dataset.x), y0: Number(m.dataset.y), x: Number(m.dataset.x),
-                   label: m.dataset.tip.split(":")[0], canDrag: m.dataset.drag === "1", marker: tr.markers[Number(m.dataset.mi)], mode: null,
+                   label: m.dataset.tip.split(":")[0], canDrag: m.dataset.drag === "1", marker, mode: null,
                    cx: ev.clientX, cy: ev.clientY };
     });
     // 押している途中で取り消された（タッチのスクロール・ウィンドウの切り替えなど）: 元に戻す。
@@ -1884,7 +1898,14 @@
       for (const c of box.querySelectorAll("input[data-trial]")) c.checked = on.map(String).includes(c.dataset.trial);
     }
 
+    // 前の読み込みが終わっていなければ重ねて投げず、終わったらもう1回だけ読む（遅いとき、古い答えがあとから来て表示が戻らないように）
+    let refreshing = false, refreshAgain = false;
     async function refresh() {
+      if (refreshing) { refreshAgain = true; return; }
+      refreshing = true;
+      try { do { refreshAgain = false; await refreshOnce(); } while (refreshAgain); } finally { refreshing = false; }
+    }
+    async function refreshOnce() {
       try {
         const d = await api("GET", "/ai-trains");
         for (const r of el.querySelectorAll(`input[name="${name}"]`)) r.checked = (r.value === "on") === !!d.enabled;
@@ -1903,7 +1924,7 @@
             + `<td><button data-ai-remove="${esc(t.id)}">消す</button></td></tr>`).join("")}</table>`;
         if (html !== last) { q("list").innerHTML = html; last = html; }
         if (onTrains) onTrains(list);
-      } catch (e) { /* 接続の失敗は画面の上の表示に出る */ }
+      } catch (e) { console.warn("自動運転列車の欄を読めませんでした", e); } // 接続の失敗は画面の上の表示に出る
     }
 
     // 送って、結果を手入力の欄の下に出す。うまくいったら true
