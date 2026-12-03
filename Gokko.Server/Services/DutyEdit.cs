@@ -21,7 +21,7 @@ public static class DutyEdit
         public string Note = "";
     }
 
-    /// <summary>列車の、from の駅の発車時刻（秒）。わからなければ大きな数。</summary>
+    /// <summary>列車の、from の駅の発車時刻と to の駅の着時刻（秒。4時前は翌日）。わからなければ大きな数。</summary>
     private static (int Dep, int Arr, string? FromName, string? ToName) Span(RailData rail, Item x)
     {
         if (rail.DiaOf(x.Train) is not { } d) return (int.MaxValue, int.MaxValue, x.From, x.To);
@@ -29,7 +29,7 @@ public static class DutyEdit
         if (inLine.Count == 0) inLine = d.Stops;
         var a = x.From != null ? d.Stops.FirstOrDefault(s => s.Name == x.From) ?? inLine[0] : inLine[0];
         var b = x.To != null ? d.Stops.LastOrDefault(s => s.Name == x.To) ?? inLine[^1] : inLine[^1];
-        return (DutyDiagram.Sec(a.Dep ?? a.Arr) ?? int.MaxValue, DutyDiagram.Sec(b.Arr ?? b.Dep) ?? int.MaxValue, a.Name, b.Name);
+        return (DutyDiagram.DaySec(a.Dep ?? a.Arr) ?? int.MaxValue, DutyDiagram.DaySec(b.Arr ?? b.Dep) ?? int.MaxValue, a.Name, b.Name);
     }
 
     /// <summary>
@@ -80,7 +80,7 @@ public static class DutyEdit
             duties[to].Add(moved);
         }
 
-        Write(dataDir, outFile, rail, roster, duties, order);
+        if (Write(dataDir, outFile, rail, roster, duties, order) is { } writeErr) return (null, writeErr, null);
         return (outFile, null, to);
     }
 
@@ -99,7 +99,7 @@ public static class DutyEdit
         if (duties.ContainsKey(b)) return (null, $"行路 {b} はもうあります");
         duties[b] = items;
         order[order.IndexOf(a)] = b;
-        Write(dataDir, outFile, rail, roster, duties, order);
+        if (Write(dataDir, outFile, rail, roster, duties, order) is { } writeErr) return (null, writeErr);
         return (outFile, null);
     }
 
@@ -116,8 +116,8 @@ public static class DutyEdit
             .Select(x => new Item { Kind = x.Kind, Train = x.Train, From = x.From, To = x.To, Note = x.Note }).ToList()),
          roster.Duties.Select(d => d.Id).ToList());
 
-    /// <summary>行路を CSV に書く。列車を発車の順に並べ、5分以上あく所に「休憩」を入れる。列車のない行路は書かない。</summary>
-    private static void Write(string dataDir, string outFile, RailData rail, DutyRoster roster, Dictionary<string, List<Item>> duties, List<string> order)
+    /// <summary>行路を CSV に書く。列車を発車の順に並べ、5分以上あく所に「休憩」を入れる。列車のない行路は書かない。書けなければ理由を返す。</summary>
+    private static string? Write(string dataDir, string outFile, RailData rail, DutyRoster roster, Dictionary<string, List<Item>> duties, List<string> order)
     {
         var csv = new StringBuilder();
         csv.AppendLine("行路番号,順,種別,列車番号,開始駅,終了駅,備考");
@@ -136,7 +136,35 @@ public static class DutyEdit
             }
         }
 
-        File.WriteAllText(Path.Combine(dataDir, outFile), csv.ToString(), new UTF8Encoding(false));
+        return SaveCsv(dataDir, outFile, csv.ToString());
+    }
+
+    // 行路表の CSV を書く間のロック（行路を組む・運行番号から作るが同時に来ても、同じファイルを同時に書かない）
+    private static readonly object FileLock = new();
+
+    /// <summary>
+    /// 行路表の CSV（勤怠管理で作るもの）を書く。一時ファイルに書いてから置きかえる（途中で止まっても、前の中身が半分だけ残らない）。
+    /// 書く直前にも、手で作った行路表でないかを確かめる。書けなければ理由を返す。
+    /// </summary>
+    public static string? SaveCsv(string dataDir, string file, string text)
+    {
+        var path = Path.Combine(dataDir, file);
+        lock (FileLock)
+        {
+            if (File.Exists(path) && !MadeByKintai(path)) return $"{file} は手で作った行路表なので上書きしません。ほかの名前にしてください";
+            var tmp = path + ".tmp";
+            try
+            {
+                File.WriteAllText(tmp, text, new UTF8Encoding(false));
+                File.Move(tmp, path, overwrite: true);
+                return null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                try { File.Delete(tmp); } catch { /* 消せなくても、次に書くときに上書きする */ }
+                return $"{file} に書けませんでした（{ex.Message}）";
+            }
+        }
     }
 
     /// <summary>
