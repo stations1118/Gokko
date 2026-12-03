@@ -52,7 +52,8 @@ public sealed class Rules
         _nowText = text;
         if (_lastDay >= 0 && daySec < _lastDay - 12 * 3600) _dayOffset += 86400; // 0時をまたいだ
         // ロープレ時刻を飛ばした（設定し直した）: 待ち始めの時刻が合わなくなるので、数え直す
-        if (_lastDay >= 0 && Math.Abs(daySec + _dayOffset - _now) > 600)
+        var jumped = _lastDay >= 0 && Math.Abs(daySec + _dayOffset - _now) > 600;
+        if (jumped)
         {
             _waiting.Clear();
             _appearing.Clear();
@@ -64,6 +65,7 @@ public sealed class Rules
         }
         _lastDay = daySec;
         _now = daySec + _dayOffset;
+        if (jumped) _lastOpAt = _now; // 列車を出し直した直後の見込みの変わりようは、決まり「見込みの線が飛ぶ」で見ない
 
         var trains = tid.GetProperty("tid").GetProperty("trains").EnumerateArray()
             .Select(t => (Train: t.GetProperty("train").GetString() ?? "", Circuits: t.GetProperty("circuits").EnumerateArray().Select(c => c.GetString() ?? "").ToList()))
@@ -101,7 +103,7 @@ public sealed class Rules
     /// 待っている列車の見込みは、待った分だけ少しずつ遅れる（1回に数秒）。一度に大きく遅れるのは、見込みの計算の誤り
     /// （11/29 本番の、出現前の 848 を待って 806A の見込みの線が約39分のびた件）。
     /// 早まるほう（詰まりをほどいた・遅れた列車を消した）は見ない。今いる駅の◆（在線）、出現前の列車が出た境（出現前の線と走る線は作り方が違う）、
-    /// 試験が操作を入れた直後（<see cref="JumpQuietMinutes"/> 分）とロープレ時刻の設定も見ない。<see cref="JumpNoteMinutes"/> 分より大きいものは数えて結果に出す。
+    /// 試験が操作を入れた・ロープレ時刻を設定した直後（<see cref="JumpQuietMinutes"/> 分）も見ない。<see cref="JumpNoteMinutes"/> 分より大きいものは数えて結果に出す。
     /// </summary>
     private void CheckForecastJump(JsonElement dia)
     {
