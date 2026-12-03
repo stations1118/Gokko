@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using Gokko.Server.Services;
 
@@ -40,6 +41,7 @@ public static class RelayPanelEndpoints
             ctx.Response.Headers["X-Accel-Buffering"] = "no";
             var ct = ctx.RequestAborted;
             long seq = s.CurrentSeq, sent = -1;
+            s.AddViewer();   // 見ている人がいる間だけ、盤が状態の JSON を作る
             try
             {
                 while (!ct.IsCancellationRequested)
@@ -58,18 +60,35 @@ public static class RelayPanelEndpoints
                 }
             }
             catch (OperationCanceledException) { }
+            finally { s.RemoveViewer(); }
         });
 
         // 操作。鍵は、ヘッダー X-Crew-Token（社員番号でログインした合い札）の人に役職があるときだけ
-        g.MapPost("/{st}/op", (string st, RelayOp req, HttpRequest http, RelayPanels panels, CrewRoster crew) =>
+        g.MapPost("/{st}/op", (string st, RelayOp req, HttpRequest http, RelayPanels panels, CrewRoster crew, IConfiguration config) =>
         {
             if (panels.Get(st) is not { } s) return Results.NotFound(new { ok = false, message = $"駅 {st} の盤はありません" });
             var crewId = crew.UserOfToken(http.Headers["X-Crew-Token"].ToString());
             var keyAllowed = crewId != null && crew.HasRole(crewId, CrewRoster.RelayKeyRole);
             // 盤はログインした人だけが扱える（URL を直接開いた人が勝手に触らないように）。鍵は、さらに「信号扱い」の役職が要る
             if (crewId == null) return Results.Ok(new { ok = false, message = "盤を扱うには、社員番号でログインしてください" });
+            // 試験用の在線置き（?test=1 の画面から送る）は、試験を許したサーバーか、管理キーを付けたときだけ
+            if (req.Op == "occ" && !TestOccAllowed(http, config))
+                return Results.Ok(new { ok = false, message = "試験用の在線置きは、サーバーの設定（Gokko:RelayPanelTestOcc）で許したときだけ使えます" });
             var error = s.Operate(req.Op ?? "", req.Id ?? "", req.Dir, keyAllowed, crewId);
             return Results.Ok(new { ok = error == null, message = error });
         });
+    }
+
+    /// <summary>
+    /// 試験用の在線置きを許すか。設定 Gokko:RelayPanelTestOcc が true（試験のサーバー。環境変数なら Gokko__RelayPanelTestOcc=true）か、
+    /// ヘッダー X-Admin-Key が管理キーと同じとき。本番では設定しないので、ログインしただけの人は在線を置けない。
+    /// </summary>
+    private static bool TestOccAllowed(HttpRequest http, IConfiguration config)
+    {
+        if (config.GetValue<bool>("Gokko:RelayPanelTestOcc")) return true;
+        var adminKey = config["Gokko:AdminKey"];
+        var given = http.Headers["X-Admin-Key"].ToString();
+        return !string.IsNullOrEmpty(adminKey) && given.Length > 0
+            && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(given), Encoding.UTF8.GetBytes(adminKey));
     }
 }
