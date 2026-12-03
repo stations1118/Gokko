@@ -82,6 +82,11 @@ public sealed class AiTrains : BackgroundService
     private readonly List<Dictionary<string, double>> _signalRuns = new();
     private readonly List<List<(double Pos, double Kmh)>> _limitRuns = new(); // _signalRuns と同じ並び。制限速度が変わった地点
     private readonly List<Dictionary<string, int>> _trackRuns = new(); // _signalRuns と同じ並び。その走りで止まった駅の番線
+    // 読み込んだあとで作り置くもの（LoadDistances。毎周期、列車ごとに探し直さない）
+    private readonly List<double> _signalRunEnds = new(); // _signalRuns と同じ並び。その走りのいちばん先の信号機の位置
+    private readonly Dictionary<string, List<int>> _limitRunsBySignal = new(); // 信号機 → その信号機があり、制限の記録がある走り（並びの順）
+    private readonly Dictionary<(string Station, Dir Dir, int Track), StopSpec> _stopByTrack = new(); // _stops の、駅・向き・番線ごとの最初のもの
+    private readonly Dictionary<(string Station, Dir Dir), StopSpec> _stopByStation = new(); // _stops の、駅・向きごとの最初のもの
     private readonly Dictionary<(string, string), double?> _chainCache = new(); // ChainDistance の答え
     private Dictionary<string, List<(string To, double D)>>? _chainEdges; // ChainDistance の道（記録の隣どうしの信号機）
     private readonly List<StopSpec> _stops = new();
@@ -1440,7 +1445,7 @@ public sealed class AiTrains : BackgroundService
         var here = t.Path.SelectMany(s => s.Circuits).LastOrDefault(c => c.Start < t.Head)?.Name;
         if (here == null || st.TrackCircuit.FirstOrDefault(kv => kv.Value == here) is not { Value: not null } hit) return false;
         var track = hit.Key;
-        if (_stops.FirstOrDefault(s => s.Station == p.Name && s.Dir == t.Dir && s.Track == track) is { } spec && BoundaryOf(t, spec.Signal) != null) return false;
+        if (StopOf(p.Name, t.Dir, track) is { } spec && BoundaryOf(t, spec.Signal) != null) return false;
 
         var before = ((FindStop(p.Name, t.Dir, track) ?? FindStop(st.Name, t.Dir, track))?.Before ?? 20)
                      + MarkerOffset(t, p.Name, t.Dir, track, t.Plan.Count > 0 && t.Plan[^1].StationId == p.StationId);
@@ -1896,7 +1901,7 @@ public sealed class AiTrains : BackgroundService
             }
 
         var spec = st != null && st.RouteControl
-            ? _stops.FirstOrDefault(s => s.Station == p.Name && s.Dir == t.Dir && s.Track == (track ?? -1))
+            ? StopOf(p.Name, t.Dir, track ?? -1)
             : FindStop(p.Name, t.Dir, 0);
         const double Margin = 5;
         if (spec != null && BoundaryOf(t, spec.Signal) is { } b)
@@ -1950,7 +1955,7 @@ public sealed class AiTrains : BackgroundService
     /// </summary>
     private (double Couple, double StopB, bool Marker)? CouplePos(Train t, PlanStop p)
     {
-        var spec = _stops.FirstOrDefault(s => s.Station == p.Name && s.Dir == t.Dir && s.Track == (p.Track ?? -1));
+        var spec = StopOf(p.Name, t.Dir, p.Track ?? -1);
         if (spec == null) return null;
         if (spec.CoupleBefore is { } cb) return (cb, spec.StopBBefore ?? cb, true);
         if (spec.After != null || CouplePartnerAt(t, p) is not { } partner) return null;
@@ -2015,7 +2020,7 @@ public sealed class AiTrains : BackgroundService
     /// <summary>次の停車駅までの距離の見込み（最後に過ぎた信号機から、走ったときの記録で）。</summary>
     private double? EstimateDistance(Train t, PlanStop p)
     {
-        var spec = FindStop(p.Name, t.Dir, p.Track ?? 0) ?? _stops.FirstOrDefault(s => s.Station == p.Name && s.Dir == t.Dir);
+        var spec = FindStop(p.Name, t.Dir, p.Track ?? 0) ?? StopOf(p.Name, t.Dir);
         if (spec == null) return null;
         var passed = t.Path.LastOrDefault(s => s.Signal != null && s.Start <= t.Head);
         if (passed?.Signal is not { } from) return null;
@@ -2098,8 +2103,7 @@ public sealed class AiTrains : BackgroundService
         var refX = refSeg?.Start ?? t.PathEnd;
         // 使う記録: 目印の信号機がある記録のうち、この先 1500m の駅の進路（番線）に当てはまるもの。なければ目印の信号機がある記録すべて
         var routesAhead = t.Path.Where(s => s.Route != null && s.End > t.Head - t.Length && s.Start <= t.Head + 1500).Select(s => s.Route!).ToList();
-        var candidates = refSignal == null ? new List<int>()
-            : Enumerable.Range(0, _signalRuns.Count).Where(i => _signalRuns[i].ContainsKey(refSignal) && _limitRuns[i].Count > 0).ToList();
+        var candidates = refSignal != null && _limitRunsBySignal.TryGetValue(refSignal, out var withSignal) ? withSignal : new List<int>();
         var covering = candidates.Where(i => routesAhead.All(d => RecordCovers(i, d, t))).ToList();
         var use = covering.Count > 0 ? covering : candidates;
 
@@ -2109,7 +2113,7 @@ public sealed class AiTrains : BackgroundService
             var at = _signalRuns[i][refSignal!];
             var lims = _limitRuns[i];
             var p0 = at + (t.Head - refX);
-            var end = Math.Max(_signalRuns[i].Values.Max(), lims[^1].Pos) + 300; // 記録の走った範囲の終わり（最後の信号機・制限の少し先まで）
+            var end = Math.Max(_signalRunEnds[i], lims[^1].Pos) + 300; // 記録の走った範囲の終わり（最後の信号機・制限の少し先まで）
             if (p0 > end) continue;
             double LimitAt(double p)
             {
@@ -2799,8 +2803,13 @@ public sealed class AiTrains : BackgroundService
     private volatile DiaStationIds _diaStationIds = new(null, new());
 
     private StopSpec? FindStop(string station, Dir dir, int track) =>
-        _stops.FirstOrDefault(s => s.Station == station && s.Dir == dir && s.Track == track)
-        ?? (track == 0 ? _stops.FirstOrDefault(s => s.Station == station && s.Dir == dir) : null);
+        StopOf(station, dir, track) ?? (track == 0 ? StopOf(station, dir) : null);
+
+    /// <summary>停止位置の表（_stops）の、その駅・向き・番線のもの（同じものが2つあれば先のもの）。</summary>
+    private StopSpec? StopOf(string station, Dir dir, int track) => _stopByTrack.GetValueOrDefault((station, dir, track));
+
+    /// <summary>停止位置の表（_stops）の、その駅・向きのもの（番線を問わない。いちばん先のもの）。</summary>
+    private StopSpec? StopOf(string station, Dir dir) => _stopByStation.GetValueOrDefault((station, dir));
 
     /// <summary>
     /// 両数に合った停目が、停止位置の表（AiTrains.json の stops。6両の列車で測ったので6両停目）から何 m 手前にあるか（停止位置目標の表から）。
@@ -2851,6 +2860,20 @@ public sealed class AiTrains : BackgroundService
         catch (Exception ex)
         {
             _logger?.LogWarning(ex, "AiTrains.json を読めませんでした");
+        }
+
+        // 作り置き（読めたところまで）
+        for (var i = 0; i < _signalRuns.Count; i++)
+        {
+            _signalRunEnds.Add(_signalRuns[i].Count > 0 ? _signalRuns[i].Values.Max() : double.NegativeInfinity);
+            if (i >= _limitRuns.Count || _limitRuns[i].Count == 0) continue;
+            foreach (var sig in _signalRuns[i].Keys)
+                (_limitRunsBySignal.TryGetValue(sig, out var l) ? l : _limitRunsBySignal[sig] = new()).Add(i);
+        }
+        foreach (var s in _stops)
+        {
+            _stopByTrack.TryAdd((s.Station, s.Dir, s.Track), s);
+            _stopByStation.TryAdd((s.Station, s.Dir), s);
         }
     }
 

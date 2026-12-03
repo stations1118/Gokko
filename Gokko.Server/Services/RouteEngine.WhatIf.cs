@@ -60,8 +60,9 @@ public sealed partial class RouteEngine
         Dictionary<(TrainRun, int, bool), string>? why = null, Dictionary<TrainRun, List<(int Z, bool Dep, double Sec)>>? bends = null)
     {
         why ??= new();
-        // 走行順は、この計算の間は変わらないので、区間ごとに1回だけ出す
+        // 走行順・出発順序は、この計算の間は変わらないので、区間・駅ごとに1回だけ出す
         var sectionOrders = new Dictionary<(string, string), IReadOnlyList<string>?>();
+        var stationOrders = new Dictionary<(string, Dir), IReadOnlyList<string>?>();
         var basePlans = runs.ToDictionary(r => r, r => Plan(r, now, z => SlideDepart(r, z)));
         var plans = basePlans;
         for (var pass = 0; pass < 4; pass++)
@@ -79,6 +80,8 @@ public sealed partial class RouteEngine
 
         IReadOnlyList<string>? SectionOrderOf(string a, string b) =>
             sectionOrders.TryGetValue((a, b), out var o) ? o : sectionOrders[(a, b)] = EffectiveSectionOrder(a, b);
+        IReadOnlyList<string>? StationOrderOf(string sid, Dir dir) =>
+            stationOrders.TryGetValue((sid, dir), out var o) ? o : stationOrders[(sid, dir)] = EffectiveOrder(sid, dir);
         DateTime? MinDepart(TrainRun r, int z)
         {
             DateTime? m = SlideDepart(r, z);
@@ -100,7 +103,7 @@ public sealed partial class RouteEngine
 
             // 駅の出発順序: 先の列車がこの駅を出たあと。待たない例外は運転の OrderHold と同じ（RouteEngine.OrderWaits.cs）。
             // 出発の進路がまだ決まっていなければ、進路の重なりは見ない（重なるとみなす）
-            if (EffectiveOrder(sid, r.Dir) is { } order && order.Contains(r.Train))
+            if (StationOrderOf(sid, r.Dir) is { } order && order.Contains(r.Train))
             {
                 var mine = st.DepartPath.Count == 0 ? null : Circuits(st.DepartPath).ToHashSet();
                 foreach (var name in order.TakeWhile(t => t != r.Train))

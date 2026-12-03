@@ -1327,6 +1327,7 @@ public sealed partial class RouteEngine
 
             BuildOutputs(now);
         }
+        FlushRouteFile();
     }
 
     /// <summary>
@@ -1529,10 +1530,44 @@ public sealed partial class RouteEngine
         var line = $"{_clock.TextAt(now)} {text}"; // 画面の記録はロープレ時刻（ファイルには実際の日時も書く）
         _routeLog.Add(line);
         if (_routeLog.Count > 500) _routeLog.RemoveAt(0);
-        // 書けなくても進路の判断は続ける（DailyLog は例外を出さない）
-        var local = now.ToLocalTime();
-        _routeFile.Append(now, $"{local:yyyy-MM-dd HH:mm:ss} {line}{Environment.NewLine}",
-            () => $"{local:yyyy-MM-dd HH:mm:ss} この日の進路の記録が {_routeFile.MaxMb}MB を超えたので、ここで書くのをやめます{Environment.NewLine}");
+        // ファイルへは、ロックの外でまとめて書く（FlushRouteFile。毎周期の終わり）
+        _routeFilePending.Add((now, $"{now.ToLocalTime():yyyy-MM-dd HH:mm:ss} {line}{Environment.NewLine}"));
+    }
+
+    /// <summary>まだファイルに書いていない進路の記録の行（_lock の中で足す）。</summary>
+    private List<(DateTime At, string Text)> _routeFilePending = new();
+
+    /// <summary>
+    /// 進路の記録の行を、ファイルにまとめて書く（日付ごとに1回）。_lock の外で呼ぶ（Tick の終わり）。
+    /// 周期の外で書いた行（手動進路など）も、次の周期の終わりに書く。書けなくても進路の判断は続ける（DailyLog は例外を出さない）
+    /// </summary>
+    private void FlushRouteFile()
+    {
+        List<(DateTime At, string Text)> lines;
+        lock (_lock)
+        {
+            if (_routeFilePending.Count == 0) return;
+            (lines, _routeFilePending) = (_routeFilePending, new());
+        }
+        var sb = new System.Text.StringBuilder();
+        DateTime? day = null;
+        var at = lines[0].At;
+        foreach (var (a, text) in lines)
+        {
+            var d = a.ToLocalTime().Date;
+            if (day != null && d != day) Write();
+            (day, at) = (d, a);
+            sb.Append(text);
+        }
+        Write();
+
+        void Write()
+        {
+            var local = at.ToLocalTime();
+            _routeFile.Append(at, sb.ToString(),
+                () => $"{local:yyyy-MM-dd HH:mm:ss} この日の進路の記録が {_routeFile.MaxMb}MB を超えたので、ここで書くのをやめます{Environment.NewLine}");
+            sb.Clear();
+        }
     }
 
     /// <summary>進路の記録のファイル（logs/routes-yyyyMMdd.log）。ふだんは1日 300〜400KB。何かが繰り返し書き続けても、1日 20MB で止める。</summary>
