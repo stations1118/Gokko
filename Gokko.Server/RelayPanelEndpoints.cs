@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 using Gokko.Server.Services;
 
@@ -89,6 +88,6 @@ public static class RelayPanelEndpoints
         var adminKey = config["Gokko:AdminKey"];
         var given = http.Headers["X-Admin-Key"].ToString();
         return !string.IsNullOrEmpty(adminKey) && given.Length > 0
-            && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(given), Encoding.UTF8.GetBytes(adminKey));
+            && ServerOptions.SameSecret(given, adminKey);
     }
 }

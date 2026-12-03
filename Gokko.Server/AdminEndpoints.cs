@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using Gokko.Server.Services;
 
 namespace Gokko.Server;
@@ -131,8 +129,20 @@ public static class AdminEndpoints
     /// <summary>画面向けの JSON の設定（camelCase）。要求のたびに作ると、そのたびに型の調べ直しが走るので、1つを使い回す。</summary>
     private static readonly System.Text.Json.JsonSerializerOptions WebJson = new(System.Text.Json.JsonSerializerDefaults.Web);
 
-    private static bool SameKey(string given, string expected) =>
-        CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(given), Encoding.UTF8.GetBytes(expected));
+    private static bool SameKey(string given, string expected) => ServerOptions.SameSecret(given, expected);
+
+    /// <summary>管理キー（ヘッダー X-Admin-Key）を確かめる。管理画面の呼び出し（/api/admin と、その下の別のまとまり）に付ける。</summary>
+    internal static async ValueTask<object?> RequireAdminKey(ServerOptions options, EndpointFilterInvocationContext ctx, EndpointFilterDelegate next)
+    {
+        if (string.IsNullOrEmpty(options.AdminKey))
+            return Results.Problem("AdminKey が設定されていないため、管理機能は無効です", statusCode: 503);
+
+        var given = ctx.HttpContext.Request.Headers["X-Admin-Key"].ToString();
+        if (!SameKey(given, options.AdminKey))
+            return Results.Problem("管理キーが違います", statusCode: 401);
+
+        return await next(ctx);
+    }
 
     /// <summary>信号制御盤のある駅（盤のデータが入っている駅だけ。路線の順）。信号扱いの出勤の駅の枠に使う。並びは /api/relay/stations と同じ。</summary>
     private static List<(string Id, string Name)> RelayStations(RelayPanels panels, RailData rail, GameData data)
@@ -146,17 +156,7 @@ public static class AdminEndpoints
 
     public static void MapAdminEndpoints(this WebApplication app, ServerOptions options)
     {
-        var admin = app.MapGroup("/api/admin").AddEndpointFilter(async (ctx, next) =>
-        {
-            if (string.IsNullOrEmpty(options.AdminKey))
-                return Results.Problem("AdminKey が設定されていないため、管理機能は無効です", statusCode: 503);
-
-            var given = ctx.HttpContext.Request.Headers["X-Admin-Key"].ToString();
-            if (!SameKey(given, options.AdminKey))
-                return Results.Problem("管理キーが違います", statusCode: 401);
-
-            return await next(ctx);
-        });
+        var admin = app.MapGroup("/api/admin").AddEndpointFilter((ctx, next) => RequireAdminKey(options, ctx, next));
 
         // ダイヤグラムの設定画面（diasettings.html。他の参加者に公開する用）。ヘッダー X-Dia-Key に DiaPassword を付けて呼ぶ。
         // できるのはダイヤグラムの表示と操作と、ロープレ時刻の設定・停止・再開（特発の作動などは触れない。特発の解除と作動を続ける時間の変更はできる）

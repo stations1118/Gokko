@@ -7,9 +7,16 @@ public sealed class ServerOptions
     public string Password { get; set; } = "";
 
     /// <summary>参加の合言葉が合っているか（合言葉が空なら、いつも合う）。</summary>
-    public bool PassphraseMatches(string? given) =>
-        string.IsNullOrEmpty(Password) || System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
-            System.Text.Encoding.UTF8.GetBytes(given ?? ""), System.Text.Encoding.UTF8.GetBytes(Password));
+    public bool PassphraseMatches(string? given) => string.IsNullOrEmpty(Password) || SameSecret(given, Password);
+
+    /// <summary>
+    /// 合言葉・鍵を比べる（合言葉・管理キー・勤怠管理の鍵・司令用管理画面の合言葉は、すべてここで比べる）。
+    /// 両方を SHA-256 にしてから比べるので、長さが違っても、どこまで合っていても、かかる時間は変わらない。
+    /// </summary>
+    public static bool SameSecret(string? given, string expected) =>
+        System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(given ?? "")),
+            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(expected)));
 
     /// <summary>管理画面の鍵。空なら管理機能は無効（安全のため）。</summary>
     public string AdminKey { get; set; } = "";
