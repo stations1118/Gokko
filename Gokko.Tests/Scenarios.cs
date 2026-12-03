@@ -34,7 +34,108 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
     {
         var list = PlainSlices.Select(s => Plain(s, minutes)).ToList();
         list.AddRange(Operations());
+        list.Add(TokuhatsuCancel());
         return list;
+    }
+
+    /// <summary>
+    /// 特発臨の取消で、その特発臨の列車が出てくる後運用の差し替えを全部戻す（ユーザーが決めた。2026-12-04。#246）。
+    /// 司令員が入れた差し替えも、同じ列車をあとから動かした関わらない差し替えも一緒に戻し、時刻表どおりの後運用に戻る。
+    /// 後運用は、時刻表の計画の線（/api/admin/diagram/plan の turn）で見る。始めに読んだ全列車の後運用と、取り消したあとが同じなら、差し替えは1件も残っていない。
+    /// 84運行の 1684C（館浜 16:44 → 大道寺 17:00:15）の後運用は 1785C、回1786（大道寺 17:33:50 着）の後運用は 86運行の 1787C。
+    /// </summary>
+    private static Scenario TokuhatsuCancel()
+    {
+        Dictionary<string, string?>? before = null; // 始めの後運用（時刻表どおり）
+
+        async Task Expect(Driver d, string train, string? turn)
+        {
+            var now = (await d.TurnsAsync()).GetValueOrDefault(train);
+            if (now != turn) throw new InvalidOperationException($"{train} の後運用が {now ?? "なし"} です（{turn ?? "なし"} のはず）");
+        }
+        async Task Turn(Driver d, string train, string next)
+        {
+            await d.PostAsync("route/turn", new { train, next });
+            d.Log($"司令員が {train} の後運用を {next} に差し替えた");
+        }
+        async Task Cancel(Driver d, string number)
+        {
+            await d.PostAsync("rinji/cancel", new { number });
+            d.Log($"特発臨 {number} を取り消した");
+        }
+        // 取り消したあと: 全列車の後運用が始めと同じ（差し替えが1件も残っていない）。出来事の記録に「特発臨 列番 の取消で戻す」が count 行あり、
+        // そのうち「（司令員の差し替え）」が byDispatcher 行、mustHave を含む行がある
+        async Task AllBack(Driver d, string number, int count, int byDispatcher, string? mustHave = null)
+        {
+            var now = await d.TurnsAsync();
+            var diff = before!.Where(kv => now.TryGetValue(kv.Key, out var v) && v != kv.Value).Select(kv => $"{kv.Key}: {kv.Value ?? "なし"} → {now[kv.Key] ?? "なし"}").ToList();
+            if (diff.Count > 0) throw new InvalidOperationException($"特発臨 {number} を取り消しても、後運用が時刻表どおりに戻っていません: {string.Join("、", diff)}");
+            if (now.ContainsKey(number)) throw new InvalidOperationException($"取り消した特発臨 {number} が計画の線に残っています");
+            var lines = d.RecordLines("incidents").Where(l => l.Contains($"特発臨 {number} の取消で戻す: ")).ToList();
+            foreach (var l in lines) d.Log($"記録: {l}");
+            if (lines.Count != count) throw new InvalidOperationException($"記録の「特発臨 {number} の取消で戻す」が {lines.Count}行です（{count}行のはず）");
+            var mine = lines.Count(l => l.Contains("（司令員の差し替え）"));
+            if (mine != byDispatcher) throw new InvalidOperationException($"記録の「（司令員の差し替え）」が {mine}行です（{byDispatcher}行のはず）");
+            if (mustHave != null && !lines.Any(l => l.Contains(mustHave))) throw new InvalidOperationException($"記録に「{mustHave}」がありません");
+            if (!d.RecordLines("incidents").Any(l => l.Contains($"特発臨を取消: {number}"))) throw new InvalidOperationException($"記録に「特発臨を取消: {number}」がありません");
+        }
+        static Dictionary<string, object?> Depot(string number) => new()
+        {
+            ["number"] = number, ["type"] = "普通", ["dest"] = "TH65", ["dep"] = "16:50", ["depot"] = "江原検", ["linkTurn"] = false
+        };
+
+        return new("特発臨の取消で後運用の差し替えが全部戻る", "16:30", 20,
+            "特発臨の後運用を司令員が差し替えたあとで取り消すと、司令員の差し替えも、同じ列車を動かした差し替えも一緒に戻り、時刻表どおりの後運用に戻る（出庫の特発臨2つと、走っている 1684C からつないだ特発臨）",
+        [
+            new(0.3, "始めの後運用を読む（1684C は 1785C、回1786 は 1787C）", async d =>
+            {
+                before = await d.TurnsAsync();
+                await Expect(d, "1684C", "1785C");
+                await Expect(d, "回1786", "1787C");
+                d.Log($"後運用を読んだ（{before.Count}本）");
+            }),
+
+            // ① 出庫の特発臨 9684 に、司令員が 1785C → 1787C と続けて差し替えて取り消す。2件とも「（司令員の差し替え）」で戻る
+            new(0.6, "江原検から出庫の特発臨 9684 を立てる", async d => d.Log($"特発臨 9684: {await d.TokuhatsuAsync(Depot("9684"))}")),
+            new(1, "9684 の後運用を 1785C にする（1684C は後運用なし）", async d =>
+            {
+                await Turn(d, "9684", "1785C");
+                await Expect(d, "9684", "1785C");
+                await Expect(d, "1684C", null);
+            }),
+            new(1.5, "9684 の後運用を 1787C にする（回1786 は 1785C）", async d =>
+            {
+                await Turn(d, "9684", "1787C");
+                await Expect(d, "9684", "1787C");
+                await Expect(d, "回1786", "1785C");
+            }),
+            new(2, "特発臨 9684 を取り消す", d => Cancel(d, "9684")),
+            new(2.5, "後運用が時刻表どおりに戻り、記録に2件（司令員の差し替え）", d => AllBack(d, "9684", 2, 2)),
+
+            // ② 出庫の特発臨 9686 を 1785C につないだあと、関わらない 1684C の後運用を 1787C に差し替えてから取り消す。1684C の差し替えも一緒に戻る
+            new(3, "江原検から出庫の特発臨 9686 を立てる", async d => d.Log($"特発臨 9686: {await d.TokuhatsuAsync(Depot("9686"))}")),
+            new(3.5, "9686 の後運用を 1785C にする", d => Turn(d, "9686", "1785C")),
+            new(4, "1684C の後運用を 1787C にする（回1786 は後運用なし）", async d =>
+            {
+                await Turn(d, "1684C", "1787C");
+                await Expect(d, "1684C", "1787C");
+                await Expect(d, "回1786", null);
+            }),
+            new(4.5, "特発臨 9686 を取り消す", d => Cancel(d, "9686")),
+            new(5, "1684C の差し替えも一緒に戻り、時刻表どおり", d => AllBack(d, "9686", 2, 2, "（同じ列車を動かしていたので一緒に戻す）")),
+
+            // ③ 走っている 1684C を新野崎で特発臨 9684C に切り替え「後運用につなぐ」で 1785C につなぐ。司令員が 1787C に差し替えて取り消す。
+            // 特発臨がつないだ差し替えには「（司令員の差し替え）」が付かない
+            new(14.5, "走っている 1684C から、新野崎で特発臨 9684C を立てて後運用につなぐ", async d =>
+            {
+                d.Log($"1684C: {await d.AiWhereAsync("1684C") ?? "走っていない"}");
+                d.Log($"特発臨 9684C: {await d.TokuhatsuAsync(new() { ["train"] = "1684C", ["station"] = "TH67", ["number"] = "9684C", ["type"] = "準急", ["dest"] = "TH65", ["linkTurn"] = true })}");
+                await Expect(d, "9684C", "1785C");
+            }),
+            new(15, "9684C の後運用を 1787C にする", d => Turn(d, "9684C", "1787C")),
+            new(15.5, "特発臨 9684C を取り消す", d => Cancel(d, "9684C")),
+            new(16, "後運用が時刻表どおりに戻り、記録に2件（司令員の差し替えは1件）", d => AllBack(d, "9684C", 2, 1))
+        ]);
     }
 
     /// <summary>司令員の操作を入れる場面。</summary>
@@ -1302,6 +1403,38 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
         var res = await (adminKey ? http : plain).SendAsync(req);
         var json = await res.Content.ReadFromJsonAsync<JsonElement>();
         return (json.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True, json.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() ?? "" : "");
+    }
+
+    /// <summary>
+    /// 後運用（時刻表の計画の線 /api/admin/diagram/plan の turn。後運用の差し替え・途中折返しを入れたもの）。列番 → 後運用の列番（なければ null）。
+    /// </summary>
+    public async Task<Dictionary<string, string?>> TurnsAsync()
+    {
+        var plan = await http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/diagram/plan");
+        return plan.GetProperty("trains").EnumerateArray().GroupBy(t => t.GetProperty("train").GetString() ?? "")
+            .ToDictionary(g => g.Key, g => g.First().TryGetProperty("turn", out var tu) && tu.ValueKind == JsonValueKind.Object ? tu.GetProperty("number").GetString() : null);
+    }
+
+    /// <summary>
+    /// 特発臨を立てる（司令用管理画面の「特発臨」の欄と同じ口）。先にスジの案（rinji/draft）を引き、その駅・時刻のまま立てる（rinji）。
+    /// request は TokuhatsuRinji.Request と同じ形（train・station・number・type・dest・dep・linkTurn・depot）。立てた特発臨の駅の並び（記録用の文）を返す。
+    /// </summary>
+    public async Task<string> TokuhatsuAsync(Dictionary<string, object?> request)
+    {
+        var res = await http.PostAsJsonAsync($"{url}/api/admin/rinji/draft", request);
+        var text = await res.Content.ReadAsStringAsync();
+        if (!res.IsSuccessStatusCode) throw new InvalidOperationException($"特発臨のスジの案を引けません: {MessageOf(text)}");
+        using var plan = JsonDocument.Parse(text);
+        var stops = plan.RootElement.GetProperty("stops").EnumerateArray().Select(s => new
+        {
+            st = s.GetProperty("st").GetString(), stop = s.GetProperty("stop").GetString(),
+            arr = s.GetProperty("arr").ValueKind == JsonValueKind.String ? s.GetProperty("arr").GetString() : null,
+            dep = s.GetProperty("dep").ValueKind == JsonValueKind.String ? s.GetProperty("dep").GetString() : null,
+            track = s.GetProperty("track").ValueKind == JsonValueKind.Number ? s.GetProperty("track").GetInt32() : (int?)null
+        }).ToList();
+        var create = new Dictionary<string, object?>(request) { ["stops"] = stops };
+        await PostAsync("rinji", create);
+        return string.Join(" → ", stops.Where(s => s.stop != "通").Select(s => $"{s.st} {s.dep ?? s.arr}"));
     }
 
     /// <summary>信号制御盤のある駅のうち、盤のデータがある最初の駅と、その駅の最初の進路の回路（試験用の在線置きの相手）。</summary>
