@@ -3154,25 +3154,7 @@ public sealed partial class RouteEngine
         var waiting = new List<string>();
         foreach (var name in order.Take(idx))
         {
-            if (RunByTrain(name) is not { HasPosition: true } p || HasPassed(p, st)) continue;
-            if ((_central.Hold(name, st.St.Id) & HoldKind.Depart) != 0) continue; // 出発抑止中の列車は待たない（ほかの列車を先に出す）
-            if (StalledUser(p)) continue; // 運転画面にいるのに10分動かないユーザーの列車は待たない（動いたら元に戻る。RouteEngine.Stalled.cs）
-            if (p.Stations.FirstOrDefault(s => s.St.Id == st.St.Id && !s.Done) is not { } ps || IsCutOff(p, ps)) continue; // その駅を通らない
-            if (HeldBeforeArrival(p, ps)) continue; // 場内抑止で、まだ駅に来ていない列車も待たない（来られない）
-            if (DepartedFrom(p, ps)) continue; // 先の列車はもう出発信号機を過ぎた（最後尾が構内に残っていても、順番は済んでいる）
-            // ダイヤ運転の自動の順（手で決めていない）では、まだ駅に近づいていない遠い列車は待たない。出発順序には計画の順で並ぶが、
-            // 待つのは近づいてから（遅れた・止まったままの遠い列車を、始発の列車がずっと待つ形にしない。OrderLocked）
-            if (DiaMode && CentralOrder(st.St.Id, run.Dir) == null && !OrderLocked(p, ps)) continue;
-            if (DiaSkipsNoDia(run, p, st.St.Id)) continue; // ダイヤの列車は、ダイヤのない列車を順序では待たない
-            if (SameTrackBehind(run, st, p)) continue; // 同じ番線の後ろの列車は追い越させられない
-            // 後ろを走る列車は、ダイヤ・司令員が決めた追い越しでなければ待たない（遅れで順序が入れ替わっていても、前の列車が先。
-            // 後ろの列車は AheadHold で前の列車を待つので、ここで待つとお互いに動けなくなる）
-            // ただし自分がこの駅の始発（番線で発車を待っている）なら、前を走っているわけではないので、ダイヤの順で先の列車を待つ
-            // （新野崎4番線・駒野5・6番線の始発が、遅れて来る先の列車より先に出て、そのあとの駅でも前をふさいでいた。2026-11-29 平地線）
-            // （先の列車は AheadHold で、ダイヤで先なら始発列車を待たない。ダイヤのない列車どうしは今までどおり待たない＝お互いに待たないように）
-            var startWaits = st.IsStart && run.Dia != null && p.Dia != null;
-            if (p.Dir == run.Dir && !startWaits && IsAheadOf(run, p) && !MayOvertake(p, run, st)) continue;
-            if (!Circuits(PendingPaths(p, ps)).Any(mine.Contains)) continue; // 競合しない
+            if (RunByTrain(name) is not { } p || OrderWaitsFor(run, st, p, mine) == null) continue; // 待たない例外は RouteEngine.OrderWaits.cs
             // 詰まり（先の列車が、まわりまわってこの列車を待っている輪）になっても、順序はダイヤと司令員が決めるので待ったまま
             // （進路を取る順番の表に「詰まり」と出る。司令員が直す）
             waiting.Add(name);
@@ -4201,19 +4183,9 @@ public sealed partial class RouteEngine
         var order = EffectiveSectionOrder(st.St.Id, next); // ダイヤ運転中は、手で決めていなければダイヤの時刻順
         if (order != null && order.Contains(run.Train))
         {
-            // 逆向きの列車は、区間を通り終えるまで待つ。同じ向きの列車は、この駅を出て区間に入れば続けて出てよい
-            // （単線区間は続行運転ができる。間隔は閉塞信号機と前方在線で守る）
-            // 同じ番線で後ろにいる同じ向きの列車も待たない（追い越せないので、順が先でも実際には後から出る。待つとお互いに動けなくなる）
+            // 待たない例外（区間を通り終えた・抑止中・同じ番線の後ろ・後ろを走る列車など）は RouteEngine.OrderWaits.cs
             var before = order.TakeWhile(t => t != run.Train)
-                .Where(t => RunByTrain(t) is { } p && !SectionCleared(p, st.St.Id, next) && !(p.Dir == run.Dir && EnteredSection(p, st))
-                            // 区間へ出る駅で抑止中（まだ区間に入っていない）の列車は待たない。抑止は自動で外れないので、待つとずっと動けない
-                            && !HeldBeforeSection(p, p.Dir == run.Dir ? st.St.Id : next)
-                            && !StalledUser(p) // 運転画面にいるのに10分動かないユーザーの列車は待たない（動いたら元に戻る。RouteEngine.Stalled.cs）
-                            && !SameTrackBehind(run, st, p)
-                            // 後ろを走る同じ向きの列車は、ダイヤ・司令員が決めた追い越しでなければ待たない（後ろの列車は AheadHold で自分を待つ）
-                            && !(p.Dir == run.Dir && IsAheadOf(run, p) && !MayOvertake(p, run, st))
-                            // 先の対向列車が、この駅で自分のいる番線に入れずに待っているなら、自分が先（待つとお互いに動けない）
-                            && !(p.Dir != run.Dir && NextTrackBlocker(p, st.St.Id)?.Run == run))
+                .Where(t => RunByTrain(t) is { } p && SectionOrderWaitsFor(run, st, next, p))
                 .ToList();
             // 出現前の自動運転列車（まだ走っていない対向列車）で、走行順が先のもの。出す前から待つ
             // （先に区間へ出ると、出てきた列車が対向列車を待つことになる。抑止中・時刻を過ぎても出せていない列車は走行順に入らない）

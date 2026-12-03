@@ -90,28 +90,24 @@ public sealed partial class RouteEngine
             // 手で決めていなければ、運転と同じ自動の走行順（EffectiveSectionOrder）で。単線区間に同じ時刻に2本いる線にしない
             if (NextControlStation(r, st) is { } nx && _data.IsSingleTrack(sid, nx) && SectionOrderOf(sid, nx) is { } so && so.Contains(r.Train))
                 foreach (var name in so.TakeWhile(t => t != r.Train))
-                    if (RunByTrain(name) is { } p && basePlans.TryGetValue(p, out var pp) && !SectionCleared(p, sid, nx) && !SameTrackBehind(r, st, p)
-                        && !(p.Dir == r.Dir && IsAheadOf(r, p) && !MayOvertake(p, r, st)))
+                    // 待たない例外は運転の SingleTrackHold と同じ（RouteEngine.OrderWaits.cs）
+                    if (RunByTrain(name) is { } p && basePlans.TryGetValue(p, out var pp) && SectionOrderWaitsFor(r, st, nx, p))
                         Max(p.Dir == r.Dir ? pp.DepAt.TryGetValue(z, out var d1) ? d1 : null : pp.ArrAt.TryGetValue(z, out var a1) ? a1 : null,
                             $"単線区間の走行順（{name} が先）");
                     // 出現前の自動運転列車が先なら、その列車のダイヤ（出す時刻のずれの分ずらす）の着・発のあと
                     else if (RunByTrain(name) == null && TrainInfo(name) is { } ni)
                         Max(PendingTimeAt(name, z, depart: ni.Dir == r.Dir, now), $"単線区間の走行順（{name}（出現前）が先）");
 
-            // 駅の出発順序: 同じ向きの先の列車がこの駅を出たあと
+            // 駅の出発順序: 先の列車がこの駅を出たあと。待たない例外は運転の OrderHold と同じ（RouteEngine.OrderWaits.cs）。
+            // 出発の進路がまだ決まっていなければ、進路の重なりは見ない（重なるとみなす）
             if (EffectiveOrder(sid, r.Dir) is { } order && order.Contains(r.Train))
+            {
+                var mine = st.DepartPath.Count == 0 ? null : Circuits(st.DepartPath).ToHashSet();
                 foreach (var name in order.TakeWhile(t => t != r.Train))
-                    if (RunByTrain(name) is { } p && p.Dir == r.Dir && (_central.Hold(name, sid) & HoldKind.Depart) == 0 && !SameTrackBehind(r, st, p)
-                        && p.Stations.FirstOrDefault(s => s.St.Id == sid && !s.Done) is { } pst && !IsCutOff(p, pst)
-                        // 運転の OrderHold と同じ例外: 始発の列車は、前を走っていなくてもダイヤで先の列車を待つ。場内抑止で来られない列車・進路が競合しない列車は待たない
-                        && !(IsAheadOf(r, p) && !MayOvertake(p, r, st) && !(st.IsStart && r.Dia != null && p.Dia != null))
-                        && !HeldBeforeArrival(p, pst)
-                        && (st.DepartPath.Count == 0 || Circuits(PendingPaths(p, pst)).Any(Circuits(st.DepartPath).ToHashSet().Contains))
-                        // 自動の順では、まだ確定していない遠い列車は待たない（運転の OrderHold と同じ）
-                        && !(CentralOrder(sid, r.Dir) == null && !OrderLocked(p, pst))
-                        && !DiaSkipsNoDia(r, p, sid) // ダイヤの列車は、ダイヤのない列車を順序では待たない（運転の OrderHold と同じ）
+                    if (RunByTrain(name) is { } p && OrderWaitsFor(r, st, p, mine) != null
                         && basePlans.TryGetValue(p, out var pp) && pp.DepAt.TryGetValue(z, out var d2))
                         Max(d2, $"出発順序（{name} が先）");
+            }
             return m;
         }
     }
