@@ -11,11 +11,9 @@ namespace Gokko.Client;
 /// </summary>
 public sealed class RouteApplier
 {
-    private static readonly TimeSpan Resend = TimeSpan.FromSeconds(3);
-
     private readonly HashSet<long> _seen = new();
-    private readonly Dictionary<long, DateTime> _sentAt = new();
-    private readonly Dictionary<(string, string), DateTime> _deleteSentAt = new();
+    private readonly ResendTimer<long> _sentAt = new();
+    private readonly ResendTimer<(string, string)> _deleteSentAt = new();
 
     public void Reset()
     {
@@ -30,10 +28,7 @@ public sealed class RouteApplier
     /// </param>
     public async Task TickAsync(GameLink link, ClientState? state, string trainNumber, IReadOnlySet<(string Interlock, string Route)>? mirrored = null)
     {
-        var game = link.Latest;
-        if (state == null || !link.IsConnected || game is not { InGame: true } || game.Routes == null) return;
-
-        var present = game.Routes.Select(r => (r.Interlock, r.Route)).ToHashSet();
+        if (!RouteSync.TryRead(link, state, out var game, out var present)) return;
         var now = DateTime.UtcNow;
 
         foreach (var r in state.Routes)
@@ -48,15 +43,15 @@ public sealed class RouteApplier
                 continue;
             }
 
-            if (_sentAt.TryGetValue(r.Id, out var at) && now - at < Resend) continue;
+            if (_sentAt.Waiting(r.Id, now)) continue;
             try
             {
                 // 列車番号は、ゲームの列車名（ダイヤ名）を送る。列番を手入力していても、ゲームの中でその進路を走るのはゲームの列車のため
                 var train = game.DiaName.Length > 0 ? game.DiaName : r.TrainNumber.Length > 0 ? r.TrainNumber : trainNumber;
                 // 列選: サーバーがダイヤの種別表記から作った文字があればそれ（手入力の列番がシナリオと違っても正しく出す）、なければゲームの種別から
-                var indicator = r.UseTrainType ? (r.Indicator.Length > 0 ? r.Indicator : TrainTypeIndicator(game.TrainClass)) : r.Indicator;
+                var indicator = RouteSync.Indicator(r, game);
                 await link.SendCommandAsync("SetRoute", [r.Interlocking, r.RouteName, indicator, train, r.StopType]);
-                _sentAt[r.Id] = now;
+                _sentAt.Mark(r.Id, now);
             }
             catch
             {
@@ -70,11 +65,11 @@ public sealed class RouteApplier
                      .GroupBy(d => d.Interlocking).Select(g => g.First()))
         {
             var key = (d.Interlocking, d.RouteName);
-            if (_deleteSentAt.TryGetValue(key, out var at) && now - at < Resend) continue;
+            if (_deleteSentAt.Waiting(key, now)) continue;
             try
             {
                 await link.SendCommandAsync("DeleteRoute2", [d.Interlocking, d.RouteName]);
-                _deleteSentAt[key] = now;
+                _deleteSentAt.Mark(key, now);
             }
             catch
             {
@@ -85,7 +80,7 @@ public sealed class RouteApplier
         // サーバーの指示からなくなった Id の記録は捨てる（サーバーは解除済みの指示を二度と出さないので安全）
         var live = state.Routes.Select(r => r.Id).ToHashSet();
         _seen.RemoveWhere(id => !live.Contains(id));
-        foreach (var id in _sentAt.Keys.Where(id => !live.Contains(id)).ToList()) _sentAt.Remove(id);
+        _sentAt.ForgetWhere(id => !live.Contains(id));
     }
 
     /// <summary>
@@ -116,20 +111,9 @@ public sealed class RouteApplier
         var game = link.Latest;
         if (!link.IsConnected || game?.Routes == null) return;
         // 自列車の進路: ゲームの列車名（ダイヤ名）か、入力した列番で設定したもの
-        var mine = game.Routes.Where(r => r.Train == trainNumber || r.Train == game.DiaName || trainNumber.Length == 0).ToList();
-        foreach (var r in mine)
-        {
-            try
-            {
-                await link.SendCommandAsync("DeleteRoute2", [r.Interlock, r.Route]);
-                await Task.Delay(100);
-            }
-            catch
-            {
-                return;
-            }
-        }
-
+        var mine = game.Routes.Where(r => r.Train == trainNumber || r.Train == game.DiaName || trainNumber.Length == 0)
+            .Select(r => (r.Interlock, r.Route)).ToList();
+        if (!await RouteSync.DeleteEachAsync(link, mine)) return; // 送れなければ記録は残す（もとのまま）
         Reset();
     }
 }

@@ -12,12 +12,10 @@ namespace Gokko.Client;
 /// </summary>
 public sealed class OtherRouteApplier
 {
-    private static readonly TimeSpan Resend = TimeSpan.FromSeconds(3);
-
     /// <summary>自分が設定した、ほかの列車の進路（連動装置・進路名）。</summary>
     private readonly HashSet<(string Interlock, string Route)> _mine = new();
-    private readonly Dictionary<(string, string), DateTime> _sentAt = new();
-    private readonly Dictionary<(string, string), DateTime> _deleteSentAt = new();
+    private readonly ResendTimer<(string, string)> _sentAt = new();
+    private readonly ResendTimer<(string, string)> _deleteSentAt = new();
 
     /// <summary>自分のゲームに設定した、ほかの列車の進路（RouteApplier が自分の進路と取り違えないように）。</summary>
     public IReadOnlySet<(string Interlock, string Route)> Mirrored => _mine;
@@ -31,10 +29,7 @@ public sealed class OtherRouteApplier
 
     public async Task TickAsync(GameLink link, ClientState? state)
     {
-        var game = link.Latest;
-        if (state == null || !link.IsConnected || game is not { InGame: true } || game.Routes == null) return;
-
-        var present = game.Routes.Select(r => (r.Interlock, r.Route)).ToHashSet();
+        if (!RouteSync.TryRead(link, state, out var game, out var present)) return;
         var own = state.Routes.Select(r => (r.Interlocking, r.RouteName)).ToHashSet();
         var wanted = state.OtherRoutes.Where(r => !own.Contains((r.Interlocking, r.RouteName))).ToList();
         var wantedKeys = wanted.Select(r => (r.Interlocking, r.RouteName)).ToHashSet();
@@ -45,15 +40,15 @@ public sealed class OtherRouteApplier
         {
             var key = (r.Interlocking, r.RouteName);
             if (present.Contains(key)) { _mine.Add(key); continue; }
-            if (_sentAt.TryGetValue(key, out var at) && now - at < Resend) continue;
+            if (_sentAt.Waiting(key, now)) continue;
             try
             {
                 var train = game.DiaName.Length > 0 ? game.DiaName : r.TrainNumber;
                 // 出発信号機の列選は、自分の列車の種別（サーバーが入れる。なければゲームの種別から）。
                 // ゲームには自分の列車名で設定するので、ほかの列車の種別を入れると運転台の列選の表示に出てしまうため
-                var indicator = r.UseTrainType && r.Indicator.Length == 0 ? RouteApplier.TrainTypeIndicator(game.TrainClass) : r.Indicator;
+                var indicator = RouteSync.Indicator(r, game);
                 await link.SendCommandAsync("SetRoute", [r.Interlocking, r.RouteName, indicator, train, r.StopType]);
-                _sentAt[key] = now;
+                _sentAt.Mark(key, now);
                 _mine.Add(key);
             }
             catch
@@ -71,15 +66,15 @@ public sealed class OtherRouteApplier
             if (!present.Contains(g))
             {
                 _mine.Remove(g);
-                _deleteSentAt.Remove(g);
+                _deleteSentAt.Forget(g);
                 continue;
             }
 
-            if (_deleteSentAt.TryGetValue(g, out var at) && now - at < Resend) continue;
+            if (_deleteSentAt.Waiting(g, now)) continue;
             try
             {
                 await link.SendCommandAsync("DeleteRoute2", [g.Interlock, g.Route]);
-                _deleteSentAt[g] = now;
+                _deleteSentAt.Mark(g, now);
             }
             catch
             {
@@ -87,7 +82,7 @@ public sealed class OtherRouteApplier
             }
         }
 
-        foreach (var k in _sentAt.Keys.Where(k => !wantedKeys.Contains(k)).ToList()) _sentAt.Remove(k);
+        _sentAt.ForgetWhere(k => !wantedKeys.Contains(k));
     }
 
     /// <summary>自分が設定した、ほかの列車の進路をすべて取り消す（在線共有モードをやめるとき・終了時・ゲームの手動切断）。</summary>
@@ -96,19 +91,7 @@ public sealed class OtherRouteApplier
         var game = link.Latest;
         if (!link.IsConnected || game?.Routes == null) { Reset(); return; }
         var present = game.Routes.Select(r => (r.Interlock, r.Route)).ToHashSet();
-        foreach (var k in _mine.Where(present.Contains).ToList())
-        {
-            try
-            {
-                await link.SendCommandAsync("DeleteRoute2", [k.Interlock, k.Route]);
-                await Task.Delay(100);
-            }
-            catch
-            {
-                break;
-            }
-        }
-
+        await RouteSync.DeleteEachAsync(link, _mine.Where(present.Contains).ToList()); // 送れなくなっても、記録は捨てる（もとのまま）
         Reset();
     }
 }
