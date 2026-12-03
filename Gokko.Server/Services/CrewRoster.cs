@@ -205,7 +205,17 @@ public sealed class CrewRoster
         }
         catch (Exception ex)
         {
-            _log?.LogWarning(ex, "{File} を読めませんでした（空で始めます）", DatabaseFileName);
+            // 途中まで読んだもの（名簿だけ・割り当ての途中まで、など）では始めない。空で始め、DB には書かない（Save・ExecuteUpdate が _loaded を見る）。
+            // 途中までの名簿のまま書くと、読めなかった人と同じ社員番号を新しく振って上書きする、などが起きるため
+            _users = new();
+            _assign = new();
+            _attend = new();
+            _roleAttend = new();
+            _lastDuty = new();
+            _auto = new();
+            _applications = new();
+            _extras = new();
+            _log?.LogError(ex, "{File} を読めませんでした。空で始め、再起動して読めるまで {File} には書きません", DatabaseFileName, DatabaseFileName);
         }
     }
 
@@ -355,6 +365,13 @@ public sealed class CrewRoster
 
     private void ExecuteUpdate(Action<SqliteConnection, SqliteTransaction> update)
     {
+        // 起動時に読み込めなかったとき（メモリは空）は、部分の書き込みもしない（読めなかった中身を消したり上書きしたりしないように）
+        if (!_loaded)
+        {
+            _log?.LogWarning("{File} を読み込めなかったため、書き込みません", DatabaseFileName);
+            return;
+        }
+
         try
         {
             using var connection = OpenConnection();
@@ -865,6 +882,14 @@ public sealed class CrewRoster
 
     private void Fail(string key)
     {
+        if (key.Length > 64) key = key[..64]; // 長い入力を、そのまま表の見出しにしない
+        // 締め出しの時間が過ぎたものは捨てる（ない社員番号での失敗も入るので、捨てないと表が増え続ける）
+        if (_failures.Count >= 64)
+        {
+            var now = DateTime.UtcNow;
+            foreach (var k in _failures.Where(x => x.Value.Until <= now).Select(x => x.Key).ToList()) _failures.Remove(k);
+        }
+
         var f = _failures.GetValueOrDefault(key);
         if (f.Count >= MaxFailures && DateTime.UtcNow >= f.Until) f = default;
         _failures[key] = (f.Count + 1, DateTime.UtcNow + LockTime);
@@ -923,6 +948,7 @@ public sealed class CrewRoster
         lock (_lock)
         {
             var key = "login:" + NormalizeId(id);
+            if (key.Length > 64) key = key[..64]; // Fail と同じ見出しにする
             if (Locked(key) is { } l) return (null, null, l);
             var u = Find(id);
             if (u != null && u.PasswordHash.Length == 0 && u.DiscordHash.Length > 0) return (null, null, "この社員番号は Discord と紐づけてあります。Discord でログインしてください");
@@ -1252,6 +1278,9 @@ public sealed class CrewRoster
                 if (_crewActive.Remove(u.Id, out var active)) _crewActive[nid] = active;
                 if (_attend.Remove(u.Id, out var at)) _attend[nid] = at;
                 if (_lastDuty.Remove(u.Id, out var ld)) _lastDuty[nid] = ld;
+                if (_lastAction.Remove(u.Id, out var la)) _lastAction[nid] = la; // 最後の操作（出勤中の司令員が、番号を変えただけで自動退勤にならないように）
+                if (_followSeen.Remove(u.Id, out var fs)) _followSeen[nid] = fs;
+                if (_followHold.Remove(u.Id)) _followHold.Add(nid);
                 foreach (var x in _extras.Where(x => x.User == u.Id)) x.User = nid;
                 foreach (var people in _roleAttend.Values)
                     if (people.Remove(u.Id, out var roleAttendance))
@@ -1519,23 +1548,30 @@ public sealed class CrewRoster
     }
 
     /// <summary>
-    /// 全員の出勤を外す（運転会のおわりに。司令員・信号扱いの出勤も）。乗務で出勤していた人の行路（臨変も）も外す（退勤と同じ）。
-    /// 出勤していない人に残っている割り当てはそのまま。
+    /// 全員の出勤を外す（運転会のおわりに）。外すのは、乗務（運転士）の出勤と、行路の割り当て（臨変も）だけ。
+    /// 出勤していた人は退勤と同じに外し、出勤していない人に残っている割り当ても外す。
+    /// 司令員・信号扱いなど、役職の出勤は外さない。外した出勤の人数を返す。
     /// </summary>
     public int ClearAttendance()
     {
         lock (_lock)
         {
-            var n = _attend.Count + _roleAttend.Values.Sum(x => x.Count);
+            var n = _attend.Count;
             foreach (var uid in _attend.Keys.ToList())
                 if (Find(uid) is { } u) LeaveLocked(u);
+            foreach (var uid in _assign.Values.Concat(_extras.Select(x => x.User)).Distinct().ToList())
+                _followHold.Add(uid); // 外された人も、運転したままの列車の行路を取り直さない（Assign で外したときと同じ）
             _attend.Clear();
-            _roleAttend.Clear();
+            _assign.Clear();
+            _auto.Clear();
+            _extras.Clear();
             _crewActive.Clear();
             ExecuteUpdate((connection, transaction) =>
             {
                 Execute(connection, transaction, "DELETE FROM attendance");
-                Execute(connection, transaction, "DELETE FROM role_attendance");
+                Execute(connection, transaction, "DELETE FROM assignments");
+                Execute(connection, transaction, "DELETE FROM auto_assignments");
+                Execute(connection, transaction, "DELETE FROM extras");
             });
             return n;
         }

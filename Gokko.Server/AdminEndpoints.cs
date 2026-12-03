@@ -664,7 +664,7 @@ public static class AdminEndpoints
                 return Results.NotFound(new { message = $"行路 {req.Duty} はいまの行路表（{rosters.Current.File}）にありません" });
             return crew.Assign(req.Duty, req.User) is { } err ? Results.BadRequest(new { message = err }) : Results.Ok(new { ok = true });
         });
-        // 全員の出勤を外す（割り当てはそのまま）
+        // 全員の出勤を外す（乗務の出勤と、行路の割り当て・臨変だけ。司令員・信号扱いなど役職の出勤はそのまま）
         g.MapPost("/crew/attend/clear", (CrewRoster crew) => Results.Ok(new { ok = true, count = crew.ClearAttendance() }));
         // 出勤していて行路のない人に、空いている行路をランダムに割り当てる（所属・前回の行路・列車の重なりを見る）
         g.MapPost("/crew/auto-assign", (CrewRoster crew, DutyRosters rosters) =>
@@ -984,24 +984,25 @@ public static class AdminEndpoints
         // 防護無線の発報を解除する（押したまま離れた参加者など）
         g.MapPost("/radio/clear", (IdRequest req, ProtectionRadio radio, DispatcherProtection dispatcherProtection, StateBroadcaster broadcaster) =>
         {
-            if (req.Id.StartsWith("区間防護:"))
+            var id = req.Id ?? ""; // id が null でも 500 にしない
+            if (id.StartsWith("区間防護:"))
             {
-                if (!dispatcherProtection.Clear(req.Id["区間防護:".Length..])) return Results.NotFound(new { message = "その区間防護はもうありません" });
+                if (!dispatcherProtection.Clear(id["区間防護:".Length..])) return Results.NotFound(new { message = "その区間防護はもうありません" });
                 broadcaster.Trigger();
                 return Results.Ok(new { ok = true });
             }
 
-            if (!radio.Clear(req.Id)) return Results.NotFound(new { message = "その発報はもうありません" });
+            if (!radio.Clear(id)) return Results.NotFound(new { message = "その発報はもうありません" });
             broadcaster.Trigger();
             return Results.Ok(new { ok = true });
         });
 
         g.MapPost("/players/kick", (IdRequest req, PlayerRegistry players) =>
-            players.Kick(req.Id) ? Results.Ok(new { ok = true }) : Results.NotFound(new { message = "その参加者はもういません" }));
+            players.Kick(req.Id ?? "") ? Results.Ok(new { ok = true }) : Results.NotFound(new { message = "その参加者はもういません" }));
 
         // 継続乗務で残している在線を消す
         g.MapPost("/continue/delete", (IdRequest req, PlayerRegistry players) =>
-            players.RemoveGhost(req.Id) ? Results.Ok(new { ok = true }) : Results.NotFound(new { message = "その継続乗務申請はもうありません" }));
+            players.RemoveGhost(req.Id ?? "") ? Results.Ok(new { ok = true }) : Results.NotFound(new { message = "その継続乗務申請はもうありません" }));
 
         // 閉塞信号機: 停止にしているもの（だれの在線か・方向てこ）と、強制進行にしているもの
         // 司令用管理画面が1秒ごとに読む（開いている画面の数だけ）ので、0.5 秒は同じ答えを使い回す（操作のあとは捨てる）

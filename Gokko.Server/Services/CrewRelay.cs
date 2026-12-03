@@ -174,12 +174,14 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
         if (train.Length > 64) train = train[..64];
         var m = _members.GetOrAdd(connectionId, id => new Member { ConnectionId = id });
         string oldTrain;
+        CrewRole oldRole;
         string? rejected = null;
         string? cancelRequest = null;
         lock (_joinLock)
         lock (m)
         {
             oldTrain = m.TrainNumber;
+            oldRole = m.Role;
             m.CrewId = crewId;
             m.Name = name;
             if (role == CrewRole.Driver) m.AllowConductor = req.AllowConductor;
@@ -207,9 +209,11 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
             }
         }
 
-        if (oldTrain != train || role == CrewRole.Driver)
+        // 列番か役が変わった（同じ列番で役だけ変えて入り直したときも、前の役のグループから出す）
+        var moved = oldTrain != train || oldRole != role;
+        if (moved || role == CrewRole.Driver)
         {
-            if (oldTrain != train)
+            if (moved)
             {
                 foreach (var r in new[] { CrewRole.Driver, CrewRole.Conductor, CrewRole.Rider })
                     if (oldTrain.Length > 0) await hub.Groups.RemoveFromGroupAsync(connectionId, Group(oldTrain, r));
@@ -220,7 +224,8 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
             }
 
             if (cancelRequest != null && oldTrain.Length > 0) await CancelRequestAsync(oldTrain, cancelRequest);
-            if (oldTrain.Length > 0 && oldTrain != train) await DriverGoneAsync(oldTrain, role, connectionId);
+            // 前の列番から運転士が抜けたか（前の役で見る。同じ列番で運転士から車掌などに変えたときも、運転士は抜けている）
+            if (oldTrain.Length > 0 && moved) await DriverGoneAsync(oldTrain, oldRole, connectionId);
             if (oldTrain.Length > 0 && oldTrain != train) await SendStatusAsync(oldTrain);
             if (train.Length > 0) await SendStatusAsync(train);
         }
