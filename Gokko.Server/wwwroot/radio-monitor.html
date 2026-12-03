@@ -111,6 +111,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.7/signalr.min.js"></script>
 <script src="menulink.js"></script>
 <script src="crewsession.js"></script>
+<script src="voice.js"></script>
 <script src="voicefx.js"></script>
 <script>
   // 小窓（iframe）や ?embed=1 のときは、受信機を小さい窓に収める
@@ -172,8 +173,6 @@
   // ・ログイン（/api/tid/login）の合い札で /radio-monitor に参加する。サーバーは共通通話・一斉通告の音声と状態だけを送ってくる
   // ・音声は Opus（16kHz・モノラル・40ms ごと）。radio.html と同じく libopus の WebAssembly で展開する
   // ・ブラウザは触るまで音を出せないので、黄色のボタンで受信を始める（もう一度押すと切る）
-  const OPUS_URL = "https://cdn.jsdelivr.net/npm/libopus-wasm@0.4.1/dist/index.js";
-  const RATE = 16000, MAX_PACKET = 400;
   const $ = (id) => document.getElementById(id);
 
   // ログインはこのタブの中だけ（crewsession.js）。乗務メニューから開けば引き継ぎ、URL を直接開いたタブではログインを求める
@@ -210,7 +209,8 @@
 
   // ---- 音 ----
   let ctx = null, opus = null, outGain = null, voiceFx = null, listening = false, rxUntil = 0, lastSender = "";
-  const voices = new Map(); // 話した人の接続ID → { decoder, waiting, next, last }
+  // 話した人の接続ID ごとに展開して流す（voice.js）。受信を切っているあいだは流さない
+  const voices = GokkoVoice.player({ ctx: () => ctx, opus: () => opus, input: () => voiceFx.input, canPlay: () => listening });
   let volume = 1;
   try { volume = Number(localStorage.getItem("gokkoRadioMonitorVolume") || "1"); } catch (e) {}
   if (!(volume >= 0 && volume <= 2)) volume = 1;
@@ -224,15 +224,14 @@
 
   async function openAudio() {
     if (!ctx) {
-      ctx = new (window.AudioContext || window.webkitAudioContext)();
+      ctx = GokkoVoice.newContext();
       outGain = ctx.createGain(); outGain.gain.value = volume; outGain.connect(ctx.destination);
       voiceFx = GokkoVoiceFx.radio(ctx); voiceFx.output.connect(outGain); // 受けた声は無線風にしてから音量へ
       ctx.onstatechange = render;
     }
     await ctx.resume();
-    // 先に無音を鳴らして、iPhone で音が出る状態にする
-    const silent = ctx.createBufferSource(); silent.buffer = ctx.createBuffer(1, 1, ctx.sampleRate); silent.connect(ctx.destination); silent.start();
-    if (!opus) opus = await import(OPUS_URL);
+    GokkoVoice.unlock(ctx); // 先に無音を鳴らして、iPhone で音が出る状態にする
+    if (!opus) opus = await GokkoVoice.loadOpus();
   }
 
   function click(freq) {
@@ -247,7 +246,6 @@
     if (listening) {
       listening = false;
       click(520);
-      for (const v of voices.values()) { try { v.decoder && v.decoder.free(); } catch (e) {} }
       voices.clear();
       render();
       return;
@@ -260,45 +258,13 @@
     render();
   };
 
-  function fromBase64(text) { const s = atob(text); const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i); return b; }
-
   // サーバーが共通通話・一斉通告の声だけを送ってくる
   function receive(packet) {
     if (!packet || !packet.opus) return;
     rxUntil = performance.now() + 500;
     lastSender = packet.senderId;
     if (!listening || !ctx || !opus) return;
-    const bytes = fromBase64(packet.opus);
-    if (bytes.length === 0 || bytes.length > MAX_PACKET) return;
-    let v = voices.get(packet.senderId);
-    if (!v) {
-      // 展開器は話す人ごと（前の音を覚えている）。できるまでに届いたものは貯めておく
-      v = { decoder: null, waiting: [bytes], next: 0, last: performance.now() };
-      voices.set(packet.senderId, v);
-      opus.createDecoder({ sampleRate: RATE, channels: 1 }).then((d) => {
-        v.decoder = d;
-        for (const b of v.waiting.splice(0)) play(v, b);
-      }).catch(() => voices.delete(packet.senderId));
-      return;
-    }
-    if (!v.decoder) { if (v.waiting.length < 10) v.waiting.push(bytes); return; }
-    play(v, bytes);
-  }
-
-  function play(v, bytes) {
-    if (!ctx || !listening) return;
-    let pcm;
-    try { pcm = v.decoder.decodeFloat(bytes); } catch (e) { return; }
-    if (!pcm || pcm.length === 0) return;
-    const buffer = ctx.createBuffer(1, pcm.length, RATE);
-    buffer.getChannelData(0).set(pcm);
-    const src = ctx.createBufferSource(); src.buffer = buffer; src.connect(voiceFx.input);
-    // 少し貯めてから流す（届く間隔のゆれを吸収する）。遅れすぎたら詰め直す
-    const t = ctx.currentTime;
-    if (v.next < t + 0.02 || v.next > t + 0.6) v.next = t + 0.12;
-    src.start(v.next);
-    v.next += buffer.duration;
-    v.last = performance.now();
+    voices.push(packet.senderId, GokkoVoice.fromBase64(packet.opus));
   }
 
   // ---- 接続 ----
