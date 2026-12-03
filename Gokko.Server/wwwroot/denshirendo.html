@@ -66,6 +66,7 @@
 </style>
 <script src="menulink.js"></script>
 <script src="crewsession.js"></script>
+<script src="crewlogin.js"></script>
 </head>
 <body>
 <!-- 電子連動装置（試作）。denshirendo.html?screen=TH61-TH59 で開く（付けなければ日野森・西赤山）。?test=1 で線路をクリックして在線を置ける（試験用）。
@@ -96,14 +97,13 @@
   </footer>
   <div id="lost">サーバーとの接続が切れました　つなぎ直しています</div>
 </div>
+<!-- ログインの小窓（crewlogin.js）。合言葉の欄と［Discord でログイン］は、サーバーにあるときだけ crewsession.js が足す -->
 <div id="login">
-  合言葉
-  <input id="loginPass" type="password" autocomplete="off">
-  駅扱いを切り換える人の社員番号
+  <span id="pwPart">駅扱いを切り換える人の社員番号
   <input id="loginId" autocomplete="username" inputmode="numeric">
   パスワード
   <input id="loginPw" type="password" autocomplete="current-password">
-  <button id="loginGo">ログイン</button> <button id="loginClose">閉じる</button>
+  <button id="loginGo">ログイン</button></span> <button id="loginClose">閉じる</button>
   <p id="loginMsg"></p>
 </div>
 <script src="gameclock.js"></script>
@@ -129,41 +129,19 @@
 
   // ---- ログイン（駅扱いの切り換えに使う。信号制御盤と同じく、役職「信号扱い」の人だけ） ----
   // ログインの持ち方は信号制御盤と同じ（crewsession.js）。メニューから開いた・信号制御盤の駅を選ぶ画面から来たときは、そのログインのまま
-  let crew = GokkoCrew.get();   // { id, token }
-  const who = document.getElementById('who'), login = document.getElementById('login'), loginMsg = document.getElementById('loginMsg');
-  const showWho = () => { who.textContent = crew ? `ID:${crew.id}` : 'ログイン'; };
-  showWho();
-  who.onclick = async () => {
-    if (crew) {
-      if (!confirm(`ID:${crew.id} をログアウトしますか？`)) return;
-      try { await fetch('/api/tid/logout', { method: 'POST', headers: { 'X-Crew-Token': crew.token } }); } catch (e) {}
-      crew = null; GokkoCrew.logout(); showWho(); return;
-    }
-    login.classList.add('open'); document.getElementById('loginId').focus();
-  };
-  document.getElementById('loginClose').onclick = () => login.classList.remove('open');
-  document.getElementById('loginGo').onclick = async () => {
-    loginMsg.textContent = '';
-    const id = document.getElementById('loginId').value.trim(), password = document.getElementById('loginPw').value;
-    try {
-      const res = await fetch('/api/tid/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, password, passphrase: document.getElementById('loginPass').value }) });
-      const j = await res.json();
-      if (!res.ok) { loginMsg.textContent = j.message || 'ログインできません'; return; }
-      crew = { id: j.id, token: j.token }; GokkoCrew.login(j.id, j.token); showWho();
-      document.getElementById('loginPw').value = '';
-      login.classList.remove('open');
-    } catch (e) { loginMsg.textContent = 'サーバーにつながりません'; }
-  };
+  // ログインの小窓は共通の crewlogin.js（Discord のボタン・合言葉の欄も、ほかの画面と同じに出る）
+  const login = GokkoLogin.create({ who: document.getElementById('who'), panel: document.getElementById('login') });
 
   async function send(st, op, id, dir) {
     try {
       const headers = { 'Content-Type': 'application/json' };
-      if (crew) headers['X-Crew-Token'] = crew.token;
+      if (login.token()) headers['X-Crew-Token'] = login.token();
       const res = await fetch(`/api/relay/${st}/op`, { method: 'POST', headers, body: JSON.stringify({ op, id, dir }) });
-      const j = await res.json();
+      const j = await res.json().catch(() => null);
+      if (!j) return null;
       if (!j.ok && j.message && j.message.includes('ログイン')) {
-        if (j.message.startsWith('盤を扱うには')) { crew = null; GokkoCrew.clear(); showWho(); }   // 合い札がもう使えない
-        login.classList.add('open');
+        if (j.message.startsWith('盤を扱うには')) { GokkoCrew.clear(); login.showWho(); }   // 合い札がもう使えない
+        login.show(j.message);
       }
       return j;
     } catch (e) { return null; }
@@ -488,7 +466,11 @@
   function connect(st) {
     const es = new EventSource(`/api/relay/${st}/events`);
     es.onmessage = e => { const m = JSON.parse(e.data); ST[st].S = m.state; ST[st].live = true; document.getElementById('lost').style.display = 'none'; beat(); draw(); };
-    es.onerror = () => { ST[st].live = false; document.getElementById('lost').style.display = 'block'; beat(); };
+    es.onerror = () => {
+      ST[st].live = false; document.getElementById('lost').style.display = 'block'; beat();
+      // ブラウザがつなぎ直しをやめた（サーバーがエラーを返したなど）ときは、少し待って自分でつなぎ直す
+      if (es.readyState === EventSource.CLOSED) { es.close(); setTimeout(() => connect(st), 3000); }
+    };
   }
   async function pollTid() {
     try { const j = await (await fetch('/api/tid/state', { cache: 'no-store' })).json(); tid = j.tid || tid; draw(); } catch (e) {}
@@ -499,11 +481,21 @@
   const tick = () => { document.getElementById('clock').textContent = window.GokkoClock ? GokkoClock.fmt(Date.now(), true) : new Date().toLocaleTimeString(); };
   tick(); setInterval(tick, 500);
 
+  // 読み込めなかったら、黙って真っ黒のままにせず、上の枠に出す
+  const getJson = async url => { const res = await fetch(url, { cache: 'no-store' }); if (!res.ok) throw new Error(`${url} を読めません（${res.status}）`); return res.json(); };
   (async () => {
-    L = await (await fetch(`denshirendo/screens/${SCREEN}.json`, { cache: 'no-store' })).json();
-    for (const st of L.stations) {
-      const data = await (await fetch(`/api/relay/${st}/station`)).json();
-      ST[st] = { data, S: null, routes: Object.fromEntries(data.routes.map(r => [r.name, { ...r, overrun: r.overrun || [], approach: r.approach || [] }])) };
+    try {
+      L = await getJson(`denshirendo/screens/${SCREEN}.json`);
+      for (const st of L.stations) {
+        const data = await getJson(`/api/relay/${st}/station`);
+        ST[st] = { data, S: null, routes: Object.fromEntries(data.routes.map(r => [r.name, { ...r, overrun: r.overrun || [], approach: r.approach || [] }])) };
+      }
+    } catch (e) {
+      L = null;
+      const lost = document.getElementById('lost');
+      lost.textContent = `画面を読み込めませんでした　開き直してください（${e.message}）`;
+      lost.style.display = 'block';
+      return;
     }
     build();
     for (const st of L.stations) connect(st);

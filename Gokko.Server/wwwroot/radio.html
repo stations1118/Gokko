@@ -463,6 +463,8 @@
     try { wakeLock && wakeLock.release(); } catch (e) {}
     ctx = null; voiceFx = null; stream = null; micNode = null; encoder = null; wakeLock = null;
     updateResume();
+    // 音を閉じたので、同じ音を使う内線電話（携帯）も止める（ほかの端末に替わった・入れなかった・受話器を閉じた）
+    window.dispatchEvent(new Event("gokko-radio-stopped"));
   }
 
   $("startBtn").onclick = async () => {
@@ -514,7 +516,8 @@
       }
       setOpen(box.classList.contains("hidden"));
     };
-    $("closeBtn").addEventListener("click", () => { phone.stop(); setOpen(false); });
+    // 列車無線の音を閉じたら（受話器を閉じた・ほかの端末に替わった・入れなかった）、内線電話も止めてしまう
+    window.addEventListener("gokko-radio-stopped", () => { if (phone.running) phone.stop(); setOpen(false); });
     // 着信したら携帯電話を出す
     let was = false;
     setInterval(() => { const r = phone.running && phone.ringing; if (r && !was) setOpen(true); was = r; }, 300);

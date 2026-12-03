@@ -480,7 +480,8 @@
       lastActive = act ? act.id : null;
       if (act) offHook = true;
       if (!act || act.status !== "talking") transferArmed = false;
-      if (state && state.kind === "replaced") { closed = true; conn && conn.stop().catch(() => {}); }
+      // ほかの端末に替わった: 接続だけでなく、マイク・音・時計も片づける（開き直せるように）。「切れました」の表示は残す
+      if (state && state.kind === "replaced") { const s = state; stop(); state = s; render(); return; }
       updateSounds();
       render();
     }

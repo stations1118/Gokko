@@ -726,6 +726,7 @@
       img(skin('key-switch-key'), x - 44, y - 44, 88, 88, turnG);
       const hit = el('circle', { cx: x, cy: y, r: 46, fill: 'transparent', class: 'hit' }, L.top);
       onClicks(hit, dir => {
+        if (!S?.key) return;   // サーバーの状態がまだ届いていない
         if (dir === 'tap') {   // スマホ: タップで抜き差し
           if (!S.key.inserted) return send('key', 'insert');
           if (S.key.pos === 'R') return;   // R のままでは抜けない
@@ -864,7 +865,11 @@
       if (m.events?.length) playEvents(m.events);
       draw();
     };
-    es.onerror = () => { toast('サーバーとの接続が切れました。つなぎ直しています'); };
+    es.onerror = () => {
+      toast('サーバーとの接続が切れました。つなぎ直しています');
+      // ブラウザがつなぎ直しをやめた（サーバーがエラーを返したなど）ときは、少し待って自分でつなぎ直す
+      if (es.readyState === EventSource.CLOSED) { es.close(); setTimeout(connect, 3000); }
+    };
   }
 
   setInterval(() => { blink = !blink; draw(); }, 450);

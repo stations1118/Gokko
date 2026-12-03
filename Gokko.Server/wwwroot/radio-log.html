@@ -293,6 +293,8 @@
   const fmt = (ms) => { const s = Math.max(0, ms) / 1000, m = Math.floor(s / 60); return String(m).padStart(2, "0") + ":" + (s - m * 60).toFixed(1).padStart(4, "0"); };
   const mmss = (ms) => { const s = Math.round(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
   const longText = (sec) => sec >= 3600 ? `${Math.floor(sec / 3600)}時間${Math.floor(sec / 60) % 60}分` : sec >= 60 ? `${Math.floor(sec / 60)}分${sec % 60}秒` : `${sec}秒`;
+  // ゲームの1日は 4時に始まる（0〜3時台は前の日の続き）。並べる・絞り込むときは 0〜3時台を 24〜27時として比べる
+  const daySec = (sec) => sec == null ? null : sec < 4 * 3600 ? sec + 86400 : sec;
   const gameAt = (e, ms) => e.gameStart ? hms(toSec(e.gameStart) + ms / 1000) : "";
   const hourOf = (e) => e.gameStart ? `${Number(e.gameStart.slice(0, 2))}時台` : "ゲーム内時刻なし";
 
@@ -324,12 +326,17 @@
   }
 
   function filtered() {
-    const from = toSec($("from").value), to = toSec($("to").value), train = $("train").value.trim();
+    const from = daySec(toSec($("from").value)), to = daySec(toSec($("to").value)), train = $("train").value.trim();
+    // 両方入れて、ゲームの1日の中で前後が逆（例: 3:00〜5:00）なら、時計の上で 0時をまたぐ範囲として見る
+    const wrap = from != null && to != null && from > to + 59;
+    const inRange = (g) => {
+      if (wrap) { const r = g % 86400, f = from % 86400, t = to % 86400; return f <= t + 59 ? r >= f && r <= t + 59 : r >= f || r <= t + 59; }
+      return (from == null || g >= from) && (to == null || g <= to + 59);
+    };
     return entries.filter((e) => {
       if (e.kind === "共通" ? !$("kCommon").checked : !$("kBroadcast").checked) return false;
-      const g = toSec(e.gameStart);
-      if (from != null && (g == null || g < from)) return false;
-      if (to != null && (g == null || g > to + 59)) return false;
+      const g = daySec(toSec(e.gameStart));
+      if ((from != null || to != null) && (g == null || !inRange(g))) return false;
       if (train && !(e.trains || []).concat(e.train ? [e.train] : []).some((t) => t.includes(train))) return false;
       return true;
     });
@@ -338,7 +345,7 @@
   const trainsText = (e) => e.kind === "共通" ? (e.train || "－") : (e.trains.length ? "応答: " + e.trains.join("・") : "－");
 
   function renderList() {
-    shown = filtered().sort((a, b) => (toSec(a.gameStart) ?? 1e9) - (toSec(b.gameStart) ?? 1e9) || a.startUtc.localeCompare(b.startUtc));
+    shown = filtered().sort((a, b) => (daySec(toSec(a.gameStart)) ?? 1e9) - (daySec(toSec(b.gameStart)) ?? 1e9) || a.startUtc.localeCompare(b.startUtc));
     const rows = [];
     let grp = "";
     shown.forEach((e, i) => {
@@ -417,7 +424,7 @@
   async function open(e) {
     if (!e) return;
     stopPlay();
-    cur = e; pos = 0; buffer = null; packets = []; tidSnaps = [];
+    cur = e; pos = 0; buffer = null; map = null; packets = []; tidSnaps = [];
     const seq = ++loadSeq;
     renderList();
     $("pErr").textContent = "";
@@ -431,8 +438,8 @@
       if (seq !== loadSeq) return;
       packets = parse(buf); tidSnaps = Array.isArray(tid) ? tid : [];
       await audio();
-      await build();
       if (seq !== loadSeq) return;
+      if (!await build(seq)) return;
       $("sMsg").textContent = `${e.gameStart || e.start} の交信を選択しています`;
     } catch (err) {
       if (seq !== loadSeq) return;
@@ -441,22 +448,23 @@
     }
   }
 
-  // 展開して、再生の時刻に並べた音（全員を混ぜたもの）と、話した人ごとの波形の山を作る
-  async function build() {
-    const e = cur;
-    map = timeMap(e, $("squeeze").checked);
-    const total = Math.max(1, Math.ceil(map.total / 1000 * RATE) + RATE / 10);
+  // 展開して、再生の時刻に並べた音（全員を混ぜたもの）と、話した人ごとの波形の山を作る。
+  // 展開の途中で別の交信を選んだら（loadSeq が変わったら）、作ったものは捨てて false を返す（前の交信の音や波形で上書きしない）
+  async function build(seq) {
+    const e = cur, pks = packets;
+    const m = timeMap(e, $("squeeze").checked);
+    const total = Math.max(1, Math.ceil(m.total / 1000 * RATE) + RATE / 10);
     const mix = new Float32Array(total), binLen = RATE * BIN_MS / 1000;
-    peaks = e.speakers.map(() => new Float32Array(Math.ceil(total / binLen) + 1));
+    const pkAll = e.speakers.map(() => new Float32Array(Math.ceil(total / binLen) + 1));
     const decoders = new Map();
     try {
-      for (const p of packets) {
+      for (const p of pks) {
         let d = decoders.get(p.s);
         if (!d) { d = await opus.createDecoder({ sampleRate: RATE, channels: 1 }); decoders.set(p.s, d); }
         let pcm;
         try { pcm = d.decodeFloat(p.bytes); } catch (err) { continue; }
         if (!pcm) continue;
-        const at = Math.round(map.toPlay(p.ms) / 1000 * RATE), pk = peaks[p.s];
+        const at = Math.round(m.toPlay(p.ms) / 1000 * RATE), pk = pkAll[p.s];
         for (let i = 0; i < pcm.length && at + i < total; i++) {
           mix[at + i] += pcm[i];
           const b = ((at + i) / binLen) | 0, a = Math.abs(pcm[i]);
@@ -464,12 +472,15 @@
         }
       }
     } finally { for (const d of decoders.values()) try { d.free(); } catch (err) {} }
+    if (seq !== loadSeq || e !== cur) return false;
     for (let i = 0; i < total; i++) mix[i] = Math.max(-1, Math.min(1, mix[i]));
+    map = m; peaks = pkAll;
     buffer = ctx.createBuffer(1, total, RATE);
     buffer.getChannelData(0).set(mix);
     lanes();
     utts();
     draw();
+    return true;
   }
 
   function speakerTitle(sp) {
@@ -565,7 +576,7 @@
     if (!cur || !buffer) return;
     const orig = map.toOrig(now());
     stopPlay();
-    await build();
+    if (!await build(loadSeq)) return; // 作り直している間に別の交信を選んだ
     pos = map.toPlay(orig); draw();
   };
   const starts = () => cur && map ? cur.utterances.map((u) => map.toPlay(u.at)).sort((a, b) => a - b) : [];
