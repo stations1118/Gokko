@@ -107,6 +107,7 @@
     .err { color: #ff9a8a; }
   }
 </style>
+<script src="common.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.7/signalr.min.js"></script>
 <script src="menulink.js"></script>
 <script src="crewsession.js"></script>
@@ -193,10 +194,8 @@
   $("loginBtn").onclick = async () => {
     $("loginError").textContent = "";
     try {
-      const res = await fetch("/api/tid/login", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: $("loginId").value.trim(), password: $("loginPw").value, passphrase: GokkoCrew.passphrase($("loginView")) }) });
-      const j = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(j.message || "ログインできませんでした");
+      const { ok, json: j } = await Gokko.crewLogin($("loginId").value.trim(), $("loginPw").value, $("loginView"));
+      if (!ok) throw new Error(j.message || "ログインできませんでした");
       setUser(j.id, j.token, "login");
       $("loginPw").value = "";
       start();
@@ -205,7 +204,7 @@
   $("loginPw").addEventListener("keydown", (e) => { if (e.key === "Enter") $("loginBtn").click(); });
   GokkoCrew.discordButton($("loginView"), $("loginError")); // Discord でログイン（戻ってきたら crewsession.js が受け取る）
   $("logoutBtn").onclick = async () => {
-    try { await fetch("/api/tid/logout", { method: "POST", headers: { "X-Crew-Token": token } }); } catch (e) {}
+    await Gokko.crewLogout(token);
     stop(); setUser("", ""); show("login");
   };
 
@@ -346,7 +345,7 @@
   }
 
   // ---- 表示 ----
-  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const esc = Gokko.esc;
   function speakerLabel(id) {
     for (const c of (status && status.calls) || [])
       for (const s of [c.dispatcher, c.caller, ...(c.responders || [])]) if (s && s.id === id) return s.label;

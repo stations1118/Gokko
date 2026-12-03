@@ -67,6 +67,7 @@
   #suggest details { margin-top: 8px; }
   #suggest .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 </style>
+<script src="common.js"></script>
 <script src="menulink.js"></script>
 <script src="crewsession.js"></script>
 </head>
@@ -215,21 +216,14 @@
     if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
   }
 
-  function esc(s) {
-    return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  }
+  function esc(s) { return Gokko.esc(s); }
 
   async function api(method, path, body) {
-    const res = await fetch("/api/dia" + path, {
-      method,
-      headers: { "X-Dia-Key": key, ...(crewToken ? { "X-Crew-Token": crewToken } : {}), "Content-Type": "application/json" },
-      body: body ? JSON.stringify(body) : undefined,
-      cache: "no-store"
+    const { res, json } = await Gokko.request("/api/dia" + path, {
+      method, headers: { "X-Dia-Key": key, ...(crewToken ? { "X-Crew-Token": crewToken } : {}) }, body,
     });
-    let json = null;
-    try { json = await res.json(); } catch (e) {}
     if (res.status === 401) throw loginError(json);
-    if (!res.ok) throw new Error((json && (json.message || json.detail)) || ("HTTP " + res.status));
+    if (!res.ok) throw new Error(Gokko.errorText(json, res));
     return json;
   }
   // 401: 合言葉が違う・司令員のログインが切れた。どうすれば入れるかを出す（前は「接続できません」だけで、入り直し方が出なかった）
@@ -593,19 +587,18 @@
 // 適用すると所定の時刻表に重ねて、ダイヤグラムに出し、自動運転の列車として走らせる（ユーザーが乗る列車は出さない）。所定の時刻表は変えない
 (() => {
   const $ = (id) => document.getElementById(id);
-  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const esc = Gokko.esc;
   const short = (t) => (t ? String(t).replace(/:00$/, "") : "");
   async function api(method, body, path) {
     let key = "";
     try { key = localStorage.getItem("gokkoDiaKey") || ""; } catch (e) {}
     const token = GokkoCrew.token();
-    const res = await fetch("/api/dia/temptrains" + (path || ""), {
-      method, headers: { "X-Dia-Key": key, ...(token ? { "X-Crew-Token": token } : {}), "Content-Type": "application/json" },
-      body: body ? JSON.stringify(body) : undefined, cache: "no-store"
+    const { res, json } = await Gokko.request("/api/dia/temptrains" + (path || ""), {
+      method, headers: { "X-Dia-Key": key, ...(token ? { "X-Crew-Token": token } : {}) }, body,
     });
-    const j = await res.json().catch(() => ({}));
+    const j = json || {};
     if (res.status === 401 && window.gokkoDiaLoginError) throw window.gokkoDiaLoginError(j);
-    if (!res.ok) throw new Error(j.message || j.detail || ("HTTP " + res.status));
+    if (!res.ok) throw new Error(Gokko.errorText(j, res));
     return j;
   }
   let last = "";
@@ -663,21 +656,16 @@
 // ---- 催物用臨停設定: 駅・種別・向き・時間帯で、まとめて臨時停車にする（/api/dia/event-stops） ----
 (() => {
   const $ = (id) => document.getElementById(id);
-  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const esc = Gokko.esc;
   const crewToken = GokkoCrew.token();
   // 合言葉は、ほかの欄と同じく保存したもの（前は入力欄の文字で、保存する前の打ちかけの合言葉で送っていた）
   const savedKey = () => { try { return localStorage.getItem("gokkoDiaKey") || ""; } catch (e) { return ""; } };
   async function api(method, path, body) {
-    const res = await fetch("/api/dia" + path, {
-      method,
-      headers: { "X-Dia-Key": savedKey(), ...(crewToken ? { "X-Crew-Token": crewToken } : {}), "Content-Type": "application/json" },
-      body: body ? JSON.stringify(body) : undefined,
-      cache: "no-store"
+    const { res, json } = await Gokko.request("/api/dia" + path, {
+      method, headers: { "X-Dia-Key": savedKey(), ...(crewToken ? { "X-Crew-Token": crewToken } : {}) }, body,
     });
-    let json = null;
-    try { json = await res.json(); } catch (e) {}
     if (res.status === 401 && window.gokkoDiaLoginError) throw window.gokkoDiaLoginError(json);
-    if (!res.ok) throw new Error((json && (json.message || json.detail)) || ("HTTP " + res.status));
+    if (!res.ok) throw new Error(Gokko.errorText(json, res));
     return json;
   }
 

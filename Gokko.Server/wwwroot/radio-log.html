@@ -142,6 +142,7 @@
   .gokko-discord { margin-top: 8px; }
   [hidden] { display: none !important; }
 </style>
+<script src="common.js"></script>
 <script src="menulink.js"></script>
 <script src="crewsession.js"></script>
 <script src="voicefx.js"></script>
@@ -253,7 +254,7 @@
   const OPUS_URL = "https://cdn.jsdelivr.net/npm/libopus-wasm@0.4.1/dist/index.js";
   const RATE = 16000, BIN_MS = 20;
   const $ = (id) => document.getElementById(id);
-  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const esc = Gokko.esc;
 
   // ---- ログイン（crewsession.js。乗務メニューから開けば引き継ぐ） ----
   let user = GokkoCrew.id(), token = GokkoCrew.token();
@@ -262,10 +263,8 @@
   $("loginBtn").onclick = async () => {
     $("loginError").textContent = "";
     try {
-      const res = await fetch("/api/tid/login", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: $("loginId").value.trim(), password: $("loginPw").value, passphrase: GokkoCrew.passphrase($("loginView")) }) });
-      const j = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(j.message || "ログインできませんでした");
+      const { ok, json: j } = await Gokko.crewLogin($("loginId").value.trim(), $("loginPw").value, $("loginView"));
+      if (!ok) throw new Error(j.message || "ログインできませんでした");
       user = j.id; token = j.token; GokkoCrew.login(user, token);
       $("loginPw").value = "";
       showLogin(false); renderWho(); loadDays();
@@ -276,7 +275,7 @@
   GokkoCrew.discordButton($("loginView"), $("loginError"));
   $("cmdLogin").onclick = async () => {
     if (!user) { showLogin(true); return; }
-    try { await fetch("/api/tid/logout", { method: "POST", headers: { "X-Crew-Token": token } }); } catch (e) {}
+    await Gokko.crewLogout(token);
     GokkoCrew.logout(); user = ""; token = ""; renderWho(); stopPlay(); showLogin(true);
   };
 

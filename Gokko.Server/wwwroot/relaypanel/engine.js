@@ -444,7 +444,7 @@
   who.onclick = async () => {
     if (crew) {
       if (!confirm(`ID:${crew.id} をログアウトしますか？`)) return;
-      try { await fetch('/api/tid/logout', { method: 'POST', headers: { 'X-Crew-Token': crew.token } }); } catch (e) {}
+      await Gokko.crewLogout(crew.token);
       crew = null; GokkoCrew.logout(); showWho(); return;
     }
     askLogin('');
@@ -455,9 +455,8 @@
     loginMsg.textContent = '';
     const id = document.getElementById('loginId').value.trim(), password = document.getElementById('loginPw').value;
     try {
-      const res = await fetch('/api/tid/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, password, passphrase: GokkoCrew.passphrase(login) }) });
-      const j = await res.json();
-      if (!res.ok) { loginMsg.textContent = j.message || 'ログインできません'; return; }
+      const { ok, json: j } = await Gokko.crewLogin(id, password, login);
+      if (!ok) { loginMsg.textContent = j.message || 'ログインできません'; return; }
       crew = { id: j.id, token: j.token }; GokkoCrew.login(j.id, j.token); showWho();
       document.getElementById('loginPw').value = '';
       login.classList.remove('open');

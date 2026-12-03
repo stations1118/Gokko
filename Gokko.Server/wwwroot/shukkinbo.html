@@ -60,6 +60,7 @@
   .flash.ng { background: #3a1d1d; border-color: #b94a48; }
   @media (max-width: 600px) { body { padding: 10px; } td.cur { display: none; } th.cur { display: none; } }
 </style>
+<script src="common.js"></script>
 <script src="crewsession.js"></script>
 <script src="menulink.js"></script>
 <script src="gameclock.js"></script>
@@ -110,7 +111,7 @@
   // ログインしていて行路を持っていなければ、選べる行路（空いていて、ほかの人の行路と列車が重ならない）に［この行路で出勤］を出す
   // （同時に選んだときは先着。2人目にはサーバーが断りを返すので、知らせて読み直す）。選ばずにタブレットの［出勤］を押せば、今までどおりランダム
   const $ = (id) => document.getElementById(id);
-  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const esc = Gokko.esc;
   const tm = (iso) => `<span class="time">${GokkoClock.fmt(Date.parse(iso))}</span>`;
   const FREE = `<span class="free">空き</span>`;
   const filters = { all: ["すべての行路", () => true], pickable: ["選べる行路", (d) => d.pickable], taken: ["人のいる行路", (d) => d.drivers.length || d.conductors.length],
@@ -178,10 +179,7 @@
   }
   function flash(text, ng) { $("flash").innerHTML = text ? `<div class="flash${ng ? " ng" : ""}">${esc(text)}</div>` : ""; }
   async function post(path, body) {
-    const res = await fetch("/api/tid" + path, { method: "POST", headers: { "Content-Type": "application/json", "X-Crew-Token": token() }, body: JSON.stringify(body || {}) });
-    const j = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(j.message || "うまくいきませんでした");
-    return j;
+    return Gokko.post("/api/tid" + path, body, { "X-Crew-Token": token() });
   }
   let busy = false;
   document.addEventListener("click", async (ev) => {

@@ -76,6 +76,7 @@
   .linkbox button { font: inherit; font-size: 15px; padding: 8px 14px; border-radius: 8px; border: 1px solid; color: #fff; cursor: pointer; }
   .linkbox button.later { background: none; border-color: var(--line); color: var(--muted); }
 </style>
+<script src="common.js"></script>
 <script src="roleattend.js"></script>
 <script src="crewsession.js"></script>
 </head>
@@ -346,10 +347,8 @@
     ev.preventDefault();
     $("loginErr").textContent = "";
     try {
-      const res = await fetch("/api/tid/login", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: $("loginId").value.trim(), password: $("loginPw").value, passphrase: GokkoCrew.passphrase($("loginBox")) }) });
-      const j = await res.json().catch(() => ({}));
-      if (!res.ok) { $("loginErr").textContent = j.message || "ログインできませんでした"; return; }
+      const { ok, json: j } = await Gokko.crewLogin($("loginId").value.trim(), $("loginPw").value, $("loginBox"));
+      if (!ok) { $("loginErr").textContent = j.message || "ログインできませんでした"; return; }
       save(j.id, j.token);
       $("loginPw").value = "";
       notice("");
@@ -359,7 +358,7 @@
   });
   $("logout").onclick = async () => {
     if (!confirm(`${$("login").textContent.replace(" でログイン中", "")} をログアウトしますか？`)) return;
-    try { await fetch("/api/tid/logout", { method: "POST", headers: { "X-Crew-Token": token } }); } catch (e) {}
+    await Gokko.crewLogout(token);
     save("", "");
     notice("");
     showLoggedOut();
