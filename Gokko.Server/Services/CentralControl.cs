@@ -251,8 +251,9 @@ public sealed class CentralControl(GameClock clock)
         lock (_lock) return _cuts.GetValueOrDefault(train);
     }
 
-    /// <summary>臨時停車・臨時通過・打ち切りの指示を変えるたびに増える（自動運転列車の停車駅を作り直す合図）。</summary>
-    public int StopVersion { get; private set; }
+    /// <summary>臨時停車・臨時通過・打ち切りの指示を変えるたびに増える（自動運転列車の停車駅を作り直す合図）。増やすのは _lock の中で。</summary>
+    public int StopVersion { get { lock (_lock) return _stopVersion; } }
+    private int _stopVersion;
 
     /// <summary>臨時停車・臨時通過・打ち切りの指示が変わった（浜園の特急の臨時停車の時刻を作り直す合図）。</summary>
     public event Action? StopsChanged;
@@ -266,9 +267,9 @@ public sealed class CentralControl(GameClock clock)
             Mark(MStop, train, station, source, kind is "停車" or "通過" or "打ち切り");
             if (kind == "打ち切り") { _cuts[train] = station; CutVersion++; }
             else if (_cuts.GetValueOrDefault(train) == station) { _cuts.Remove(train); CutVersion++; }
+            _stopVersion++;
         }
 
-        StopVersion++;
         StopsChanged?.Invoke();
         Changed?.Invoke($"{source.Label}: {train} {station} {StopLabel(kind)}");
     }
@@ -473,16 +474,25 @@ public sealed class CentralControl(GameClock clock)
         {
             removed = DescribeAll();
             n = ResetManualCore(out hadStops);
+            if (hadStops) _stopVersion++;
         }
-        if (hadStops)
+        if (hadStops) StopsChanged?.Invoke();
+        // ほかで持っている指示（切った接続。RouteEngine がつなぐ）も同じ操作で戻す。ロックの外で呼ぶ
+        if (ResetOthers is { } others)
         {
-            StopVersion++;
-            StopsChanged?.Invoke();
+            var more = others();
+            n += more.Count;
+            removed.AddRange(more);
         }
         // 画面の記録は件数だけ（呼ぶ側）。取り消した中身は、1件1行でファイルにだけ残す
         foreach (var item in removed) Recorded?.Invoke($"集中扱い（ロープレ時刻の設定で取消）: {item}");
         return n;
     }
+
+    /// <summary>
+    /// ResetManual で一緒に戻す、ほかで持っている指示（切った接続）。戻したものを1件1行の文で返す（記録と件数に足す）。
+    /// </summary>
+    public Func<List<string>>? ResetOthers { get; set; }
 
     /// <summary>_lock の中で: いま入っている指示を、1件ずつ「列番 駅 中身〔出所・時刻〕」の形にする（ResetManual の記録用）。</summary>
     private List<string> DescribeAll()

@@ -375,6 +375,9 @@ public sealed class RailData
     /// <summary>記事（待避・連絡・交換）を作り直せなかったときの理由（なければ null）。</summary>
     public string? NotesError { get; private set; }
 
+    /// <summary>記事を作り直せなかったことを記録に出す先（RouteEngine がつなぐ）。つないでいなければ標準エラーに出す。</summary>
+    public Action<string>? NotesErrorLog { get; set; }
+
     /// <summary>
     /// 所定のダイヤに、時刻の差し替えと臨時列車を重ねた表を作り直す（_extraLock の中で）。source の出どころの足せなかった列番を返す。
     /// 重ねた列車と、その相手の列車の待避・連絡・交換の記事も作り直す（<see cref="DiaNotes"/>）。
@@ -409,10 +412,15 @@ public sealed class RailData
         try
         {
             foreach (var (n, t) in DiaNotes.Rewrite(_baseDia, overlay)) d[n] = t;
+            NotesError = null;
         }
         catch (Exception ex)
         {
             NotesError = ex.Message; // 記事が作れなくても、表は差し替える（記事は所定のまま）
+            var message = $"記事（待避・連絡・交換）を作り直せませんでした。記事は所定のままです: {ex.GetType().Name}: {ex.Message}";
+            if (NotesErrorLog is { } log)
+                try { log(message); } catch { Console.Error.WriteLine(message); }
+            else Console.Error.WriteLine(message);
         }
         _dia = d;
         return skipped;

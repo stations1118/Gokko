@@ -62,6 +62,8 @@ public sealed partial class RouteEngine
         _players = players;
         _log = log;
         _approach = new ApproachTrigger(data);
+        data.NotesErrorLog = log.Note; // ダイヤの記事を作り直せなかったら記録に出す
+        central.ResetOthers = ResetConnections; // ロープレ時刻の設定で、切った接続も戻す（RouteEngine.Connections.cs）
         central.Changed += _ => Interlocked.Increment(ref _centralVersion); // 運転順序を作り直す目安（RouteEngine.OrderPlan.cs）
         EventStops = eventStops;
         eventStops.Changed += _ => Interlocked.Increment(ref _centralVersion);
@@ -140,14 +142,11 @@ public sealed partial class RouteEngine
         return $"{t / 3600 % 24:00}:{t / 60 % 60:00}:{t % 60:00}";
     }
 
-    /// <summary>ダイヤのその駅の時刻（運転日の秒）。depart なら発（通過）時刻、なければ着。arrive なら着時刻、なければ発。</summary>
-    private double? DiaSec(TrainRun run, string stationId, bool depart)
-    {
-        var stop = run.Dia?.Stops.FirstOrDefault(x => x.StationId == stationId);
-        if (stop == null) return null;
-        var arr = StopArr(run.Dia!, stop); // 催物用臨停設定の臨時停車は、通過時刻の少し前に着く
-        return depart ? ParseDiaTime(stop.Dep) ?? ParseDiaTime(arr) : ParseDiaTime(arr) ?? ParseDiaTime(stop.Dep);
-    }
+    /// <summary>
+    /// ダイヤのその駅の時刻（運転日の秒。4時前は翌日）。depart なら発（通過）時刻、なければ着。arrive なら着時刻、なければ発。
+    /// NowSec（4時前は 24時以降）とじかに比べるので、「00:30」と書いた時刻も「24:30」と同じ値にする（DiaDaySec と同じ）。
+    /// </summary>
+    private double? DiaSec(TrainRun run, string stationId, bool depart) => DiaDaySec(run, stationId, depart);
 
     /// <summary>ダイヤの着時刻。催物用臨停設定で臨時停車になる駅（時刻表では通過）は、通過時刻 − 停車時間。</summary>
     private string? StopArr(DiaTrain dia, DiaStop stop) =>
@@ -167,7 +166,7 @@ public sealed partial class RouteEngine
                 _diaShuntTimes = _data.Dia.Values
                     .Select(d => _data.Turns.TurnOf(d))
                     .Where(t => t is { Kind: "折返", How: "入換", Number: not null, Time: not null })
-                    .Select(t => (t!.Number!, T: ParseDiaTime(t.Time)))
+                    .Select(t => (t!.Number!, T: DaySec(t.Time))) // 4時前は翌日（DiaSec とじかに比べる）
                     .Where(x => x.T != null)
                     .GroupBy(x => x.Item1).ToDictionary(g => g.Key, g => g.First().T!.Value);
                 _diaShuntVersion = ver;
@@ -364,12 +363,27 @@ public sealed partial class RouteEngine
     {
         var why = os.DepartWait;
         if (why.Length == 0) return false;
-        if (why.Contains(run.Train, StringComparison.Ordinal)) return true;
-        foreach (var t in _runs.Values.Where(t => t != run && t.Train.Length > 0 && why.Contains(t.Train, StringComparison.Ordinal)))
+        if (MentionsTrain(why, run.Train)) return true;
+        foreach (var t in _runs.Values.Where(t => t != run && t.Train.Length > 0 && MentionsTrain(why, t.Train)))
             if (t.Stations.FirstOrDefault(s => !s.Done && s.St.Id == st.St.Id) is { } ts
                 && (!st.IsStart && ts.Track == st.Track
-                    || ts.ArriveWait.Contains(run.Train, StringComparison.Ordinal) || ts.DepartWait.Contains(run.Train, StringComparison.Ordinal)))
+                    || MentionsTrain(ts.ArriveWait, run.Train) || MentionsTrain(ts.DepartWait, run.Train)))
                 return true;
+        return false;
+    }
+
+    /// <summary>
+    /// 待ちの理由の文に、その列番がそのまま出ているか。前後が英数字・文字なら別の列番の一部とみなす
+    /// （777 は 1777 にも 777A にも当てない）。待ちの理由の文は、列番の前後を括弧・空白・「・」で区切って書く。
+    /// </summary>
+    private static bool MentionsTrain(string why, string train)
+    {
+        if (train.Length == 0) return false;
+        for (var i = why.IndexOf(train, StringComparison.Ordinal); i >= 0; i = why.IndexOf(train, i + 1, StringComparison.Ordinal))
+        {
+            var end = i + train.Length;
+            if ((i == 0 || !char.IsLetterOrDigit(why[i - 1])) && (end == why.Length || !char.IsLetterOrDigit(why[end]))) return true;
+        }
         return false;
     }
 
@@ -654,6 +668,12 @@ public sealed partial class RouteEngine
     /// <summary>駅・向き・番線ごとの、進路を取り始める位置の一覧（確かめる用）。margin は限界点からの余裕（閉塞の数）。</summary>
     public List<object> ApproachTable(int margin)
     {
+        // ApproachTrigger の作り置き（ふつうの Dictionary）は周期の中でも読み書きするので、同じロックの中で使う
+        lock (_lock) return ApproachTableLocked(margin);
+    }
+
+    private List<object> ApproachTableLocked(int margin)
+    {
         var list = new List<object>();
         foreach (var st in _data.ControlStations)
         foreach (var dir in new[] { Dir.Down, Dir.Up })
@@ -902,10 +922,16 @@ public sealed partial class RouteEngine
         public DateTime ExpectedPassUtc { get; init; }
     }
 
+    /// <summary>抜けた駅の順序外しを全部やり直したときの、集中扱いの指示の版（_centralVersion）。</summary>
+    private long _orderSweepVersion = -1;
+
     private sealed class TrainRun
     {
         public required string ConnId { get; set; }
         public required string Train { get; init; }
+
+        /// <summary>済になって、出発順序・走行順から外した駅（駅ID）。毎周期すべての駅で外し直さないため。</summary>
+        public HashSet<string> OrderCleaned { get; } = new();
 
         /// <summary>
         /// ゲームの列番（同じ列番の列車がほかにいて、サーバーでは Train に接尾辞 X・Y・Z を付けて呼び分けているときの、元の列番）。
@@ -1180,6 +1206,11 @@ public sealed partial class RouteEngine
             }
             foreach (var id in _mirroredTo.Keys.Where(id => !_runs.ContainsKey(id)).ToList()) _mirroredTo.Remove(id);
             _mirrorLeftoverLogged.RemoveWhere(x => !_runs.ContainsKey(x.Conn));
+            _holdLogged.RemoveWhere(x => !_runs.ContainsKey(x.Conn));
+            // 手動進路の取消の抑止で、待ち始めを覚えた列車がいなくなったら忘れる
+            foreach (var k in _cancelHoldWaitSince.Keys.Where(k => _runs.Values.All(r => r.Train != k.Train)).ToList()) _cancelHoldWaitSince.Remove(k);
+            // 「残っていた進路を取消」の記録は、その進路がゲームから消えたら忘れる（同じ進路がまた残ったら、また記録する）
+            _orphanLogged.RemoveWhere(x => !_runs.TryGetValue(x.Conn, out var orun) || !orun.Player.GameRoutes.Contains((x.Interlock, x.Route)));
             // 列番の読み替え（途中駅で列番が変わる列車）は、運転画面を出た・ゲームの列番が変わったら忘れる
             foreach (var id in _renumber.Keys.Where(id => snapshot.All(p => p.ConnectionId != id || p.TrainNumber != _renumber[id].From)).ToList())
                 _renumber.Remove(id);
@@ -1251,6 +1282,9 @@ public sealed partial class RouteEngine
                 };
             }
 
+            // 出現待ちの記録は、出現待ちでなくなったら忘れる（同じ接続・列番がまた出現待ちになったら、また記録する）
+            _appearLogged.RemoveWhere(x => !_appear.TryGetValue(x.Conn, out var ap) || ap.Train != x.Train);
+
             // 臨時停車で時刻を変えた・戻した列車は、新しい時刻の表を読む（停車駅の一覧はそのまま。時刻だけ変わる）
             var diaNow = _data.Dia;
             foreach (var run in _runs.Values)
@@ -1270,6 +1304,9 @@ public sealed partial class RouteEngine
             foreach (var c in run.Player.TrackCircuits)
                 occupied[c] = run;
 
+            // 集中扱いの指示が前の周期から変わったか（変わったら、抜けた駅の順序外しを全部やり直す）
+            var orderVersion = Interlocked.Read(ref _centralVersion);
+            var sweepOrders = orderVersion != _orderSweepVersion;
             foreach (var run in _runs.Values.Where(r => r.HasPosition))
             {
                 if (!run.Initialized) Initialize(run);
@@ -1285,14 +1322,17 @@ public sealed partial class RouteEngine
                     _renumber[run.ConnId] = (run.Player.TrainNumber, next.Number);
                     _log.Note($"列番の読み替え: {run.Train} → {next.Number}（{ns.St.Name}に到着）");
                 }
-                // 駅を抜けた列車は、その駅の出発順序と、手前の単線区間の走行順から外す
+                // 駅を抜けた列車は、その駅の出発順序と、手前の単線区間の走行順から外す。毎周期すべての駅を見直さず、
+                // 済になった駅を1度だけ見る。集中扱いの指示が変わったら（抜けた列車を順序に入れ直したなど）、済の駅をもう一度全部見る
                 for (var i = 0; i < run.Stations.Count; i++)
                 {
                     if (!run.Stations[i].Done) continue;
+                    if (!run.OrderCleaned.Add(run.Stations[i].St.Id) && !sweepOrders) continue;
                     _central.RemoveFromOrder(run.Stations[i].St.Id, run.Train, "駅を抜けた");
                     if (i > 0) _central.RemoveFromSectionOrder(run.Stations[i - 1].St.Id, run.Stations[i].St.Id, run.Train, "区間を抜けた");
                 }
             }
+            _orderSweepVersion = orderVersion;
 
             RefreshOrderPlan(now);
 
@@ -1304,6 +1344,7 @@ public sealed partial class RouteEngine
                 .ToList();
             foreach (var (run, st) in pending) Process(run, st, occupied, now);
             UpdateJams(now); // 待ちの輪（詰まり）をさがす。次の周期の待ちの判断で使う（RouteEngine.Jams.cs）
+            NoteConnections(); // 接続の遅れ見込み・待つ上限を記録に出す（司令用管理画面を開いていなくても）
 
             // これから進路を取る順番（取れずに待っているもの。処理した順）
             _queue = pending.Where(x => !x.St.Done).SelectMany(x => new[]
@@ -1441,6 +1482,28 @@ public sealed partial class RouteEngine
         _runs[to] = run;
         if (_renumber.Remove(from, out var rn)) _renumber[to] = rn;
         if (_assigned.Remove(from, out var asg)) _assigned[to] = asg;
+        // 接続ID で覚えているものも移す（古い ID のままだと、待避の相手が「いなくなった」になる・切り離した車両が元の列車を待たずに出る・
+        // 写した進路をもう一度送る・同じ記録をもう一度出す）
+        foreach (var r in _runs.Values)
+        foreach (var s in r.Stations)
+            for (var i = 0; i < s.Partners.Count; i++)
+                if (s.Partners[i] is { } pt && pt.Conn == from) s.Partners[i] = new Partner { Conn = to, Train = pt.Train, ExpectedPassUtc = pt.ExpectedPassUtc };
+        for (var i = 0; i < _splitsAfterLeave.Count; i++)
+            if (_splitsAfterLeave[i].Conn == from) _splitsAfterLeave[i] = _splitsAfterLeave[i] with { Conn = to };
+        if (_mirroredTo.Remove(from, out var sent)) _mirroredTo[to] = sent;
+        Rekey(_holdLogged, x => x.Conn == from, x => x with { Conn = to });
+        Rekey(_orphanLogged, x => x.Conn == from, x => x with { Conn = to });
+        Rekey(_mirrorLeftoverLogged, x => x.Conn == from, x => x with { Conn = to });
+    }
+
+    /// <summary>集合の中の当てはまる要素を、map で作り直した要素に置きかえる（接続ID を移すとき）。</summary>
+    private static void Rekey<T>(HashSet<T> set, Func<T, bool> match, Func<T, T> map)
+    {
+        foreach (var x in set.Where(match).ToList())
+        {
+            set.Remove(x);
+            set.Add(map(x));
+        }
     }
 
     /// <summary>接続ごとに割り振ったサーバーの列番（ゲームの列番 → サーバーの列番）。ゲームの列番が変わるまで同じものを使う。</summary>
@@ -2692,6 +2755,9 @@ public sealed partial class RouteEngine
     {
         st.HoldKept = "";
         var hold = _central.Hold(run.Train, st.St.Id);
+        // 抑止が外れたら「取り消しません」の記録を忘れる（次に同じ駅で抑止したら、また記録する）
+        if ((hold & HoldKind.Arrive) == 0) _holdLogged.Remove((run.ConnId, st.St.Id, false));
+        if ((hold & HoldKind.Depart) == 0) _holdLogged.Remove((run.ConnId, st.St.Id, true));
         if (hold == HoldKind.None || st.ManualUsed) return;
         foreach (var departure in new[] { false, true })
         {
@@ -5644,12 +5710,13 @@ public sealed partial class RouteEngine
                 // 最後の停車駅は終着なので出さない。ただし発時刻があり、行き先がその先（路線の外）なら、そこからも発車する
                 if (stop == dest && (stop.Dep == null || dia.Dest.Length == 0 || stop.Name == dia.Dest)) break;
                 // 通過の駅は、催物用臨停設定で臨時停車になりうる種別だけ（出すかは、案内のときに設定を見て決める。発は通過時刻）
-                if (stop.Stop == "通" && stop.StationId != null && EventStops.KindOrder.Contains(dia.Type) && (stop.Dep ?? stop.Arr) is { } passAt && ParseDiaTime(passAt) is { } passSec)
+                // 秒は運転日の秒（4時前は翌日。NowSec と比べる）
+                if (stop.Stop == "通" && stop.StationId != null && EventStops.KindOrder.Contains(dia.Type) && (stop.Dep ?? stop.Arr) is { } passAt && DaySec(passAt) is { } passSec)
                 {
                     entries.Add((stop.StationId, new PassengerDeparture(dia.Number, dia.Type, dia.Dest.Length > 0 ? dia.Dest : dest.Name, passAt, stop.Track, info.Dir, passSec, dia, dia.Stops.IndexOf(stop))));
                     continue;
                 }
-                if (stop.Stop != "停" || stop.StationId == null || stop.Dep == null || ParseDiaTime(stop.Dep) is not { } sec) continue;
+                if (stop.Stop != "停" || stop.StationId == null || stop.Dep == null || DaySec(stop.Dep) is not { } sec) continue;
                 entries.Add((stop.StationId, new PassengerDeparture(dia.Number, dia.Type, dia.Dest.Length > 0 ? dia.Dest : dest.Name, stop.Dep, stop.Track, info.Dir, sec)));
             }
         }
@@ -5855,7 +5922,7 @@ public sealed partial class RouteEngine
             var sp = DutySpan(x);
             if (x.Kind != "休憩")
             {
-                if (ParseDiaTime(sp.Dep) is { } t1 && ParseDiaTime(sp.Arr) is { } t2 && t2 > t1) handle += t2 - t1;
+                if (DaySec(sp.Dep) is { } t1 && DaySec(sp.Arr) is { } t2 && t2 > t1) handle += t2 - t1; // 4時前は翌日（0時をまたぐ列車）
                 first ??= sp.Dep;
                 last = sp.Arr ?? last;
             }
@@ -5904,7 +5971,7 @@ public sealed partial class RouteEngine
         var running = items.FirstOrDefault(x => runningNumbers.Contains(x.Train));
         if (running != null) return running.Train;
         var now = NowSec();
-        var ordered = items.Select(x => (x, Arr: ParseDiaTime(DutySpan(x).Arr), Dep: ParseDiaTime(DutySpan(x).Dep)))
+        var ordered = items.Select(x => (x, Arr: DaySec(DutySpan(x).Arr), Dep: DaySec(DutySpan(x).Dep))) // NowSec と比べるので 4時前は翌日
             .OrderBy(t => t.Dep ?? double.MaxValue).ToList();
         return (ordered.FirstOrDefault(t => t.Arr is { } a && a >= now).x ?? ordered[^1].x).Train;
     }
@@ -6331,7 +6398,7 @@ public sealed partial class RouteEngine
                 turn = DiaMode && r.Dia != null ? _data.Turns.View(r.Dia) : null, // 後運用（差し替えの候補つき）
                 position = r.HasPosition ? _data.Line.DescribeZones(r.Player.Zones) : "不明",
                 // ゲームに今ある進路（手動進路の取消用）
-                gameRoutes = r.Player.GameRoutes.Select(g => new { interlock = g.Item1, route = g.Item2 }),
+                gameRoutes = r.Player.GameRoutes.Select(g => new { interlock = g.Item1, route = g.Item2 }).ToList(), // lock の中で写しきる（JSON にするのはロックの外）
                 stations = r.Stations.Where(s => !s.Done).Select(s => new
                 {
                     stationId = s.St.Id,
@@ -6357,7 +6424,7 @@ public sealed partial class RouteEngine
                         stop = _central.StopMark(r.Train, s.St.Id)?.View(),
                         openAt = _central.OpenAtMark(r.Train, s.St.Id)?.View()
                     }
-                })
+                }).ToList()
             }).ToList();
         }
     }
