@@ -37,7 +37,11 @@ public sealed class Rules
     private int _badTimes;    // 続けて読めなかった回数
     private bool _timeRead;   // 一度でも読めた
 
-    public void Observe(JsonElement tid, JsonElement ai, JsonElement dia)
+    /// <param name="aiLagSeconds">
+    /// 在線位置（tid。ロープレ時刻を読む）を読み始めてから、自動運転列車の一覧（ai）の答えが返るまでの実際の秒。
+    /// ai の答えは、読んだロープレ時刻より後のものなので、決まり「早発」は、この分（×速さ）を足した時刻を、出たのを見た時刻の上の端にする
+    /// </param>
+    public void Observe(JsonElement tid, JsonElement ai, JsonElement dia, double aiLagSeconds = 0)
     {
         var text = tid.TryGetProperty("gameTime", out var gt) && gt.ValueKind == JsonValueKind.String ? gt.GetString() ?? "" : "";
         if (!TryParseTime(text, out var daySec))
@@ -79,7 +83,7 @@ public sealed class Rules
         CheckAppear(dia);
         CheckSectionCrossing(tid);
         CheckForecastJump(dia);
-        CheckEarlyDeparture(ai);
+        CheckEarlyDeparture(ai, _now + Math.Max(0, aiLagSeconds) * Speed);
     }
 
     // ---- 決まり「見込みの線が飛ぶ」 ----
@@ -147,15 +151,18 @@ public sealed class Rules
     /// <summary>ダイヤの止まる駅の発車時刻（列番 → 駅名（在線位置の駅名）→ その日の秒。24時台は 86400 より大きい）。呼ぶ側が入れる。</summary>
     public Dictionary<string, Dictionary<string, double>> DepTimes { get; set; } = new();
     /// <summary>
-    /// 発車時刻より、これだけ（ロープレ時刻の秒）前に出たら破り。出たのを見るのはかならず走り出したあと（1秒に1回読む）なので、
-    /// 見た時刻が発車時刻より前なら本当に早い。ロープレ時刻の文の秒の切り捨ての分だけゆとりを置く
-    /// （直す前の 0時またぎでは、最低の停車時間だけ止まって、発車時刻の 8〜14秒前に走り出していた）。
+    /// 発車時刻より、これだけ（ロープレ時刻の秒）前に出たら破り。出たのを見た時刻は、自動運転列車の一覧の答えが返った時刻（上の端。
+    /// 在線位置で読んだロープレ時刻＋2つの読みのあいだの実際の時間×速さ）で数える。答えは走り出したあとのものなので、
+    /// 上の端が発車時刻より前なら本当に早い。ロープレ時刻の文の秒の切り捨ての分だけゆとりを置く
+    /// （直す前の 0時またぎでは、最低の停車時間だけ止まって、発車時刻の 4〜24秒前に走り出していた）。
+    /// 2026-12-04: 読みのあいだを足さずに在線位置のロープレ時刻で比べていて、混んでいるとき（あいだが実際の 0.75秒＝ロープレ 6秒）に、
+    /// 時刻どおり出た 1760 を「早く出た」としていた
     /// </summary>
     private const double EarlySeconds = 2;
     private const string EarlyRule = "早発";
     private readonly Dictionary<string, string> _atStation = new(); // 列番 → 止まっていた駅（ダイヤで止まる駅だけ）
 
-    /// <summary>自動運転列車が駅を出たのを見たもの（列番・駅名・ロープレ時刻の文・通しの秒）。場面の確かめが読む。</summary>
+    /// <summary>自動運転列車が駅を出たのを見たもの（列番・駅名・ロープレ時刻の文・通しの秒）。時刻は、出たのを見た時刻の上の端（<see cref="EarlySeconds"/>）。場面の確かめが読む。</summary>
     public List<(string Train, string Station, string At, double Sec)> Departures { get; } = new();
 
     /// <summary>
@@ -165,7 +172,8 @@ public sealed class Rules
     /// 0時を過ぎた24時台の時刻も、そのまま比べる（ロープレ時刻は通しの秒なので、0時を過ぎると 86400 より大きい）。
     /// 2026-12-03: 24時台の時刻を読めず発車時刻を待たなかった件・運転停車で止まらなかった件（#238）
     /// </summary>
-    private void CheckEarlyDeparture(JsonElement ai)
+    /// <param name="seenBy">自動運転列車の一覧の答えが返った時刻（通しの秒。出たのを見た時刻の上の端）</param>
+    private void CheckEarlyDeparture(JsonElement ai, double seenBy)
     {
         var live = new HashSet<string>();
         foreach (var t in ai.GetProperty("trains").EnumerateArray())
@@ -179,10 +187,10 @@ public sealed class Rules
             if (_atStation.TryGetValue(train, out var was) && (was != where || status.StartsWith("走行中", StringComparison.Ordinal)))
             {
                 _atStation.Remove(train);
-                Departures.Add((train, was, _nowText, _now));
+                Departures.Add((train, was, Clock(seenBy), seenBy));
                 var dep = deps[was];
-                if (_now < dep - EarlySeconds)
-                    Report(EarlyRule, train, $"{was}を、発車時刻 {Clock(dep)} より {(dep - _now) / 60:0.0}分早く出ました", once: $"早発|{train}|{was}");
+                if (seenBy < dep - EarlySeconds)
+                    Report(EarlyRule, train, $"{was}を、発車時刻 {Clock(dep)} より {(dep - seenBy) / 60:0.0}分早く出ました（{Clock(seenBy)} までに出た）", once: $"早発|{train}|{was}");
             }
             // 駅に止まって発車を待っている（状態が「駅 に停車中（…発）」）ときから数える。引上線で折り返して番線へ入換で入る動きも
             // 場所は同じ駅のまま駅の外にかかるので、止まる前は数えない

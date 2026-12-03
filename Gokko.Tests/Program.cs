@@ -264,6 +264,8 @@ public sealed class Run(Scenario scenario, Options opt, string serverDir, string
                         lock (ops) ops.Add($"  ✗ {stepError.Message}");
                     }
                 }
+                // 在線位置（ロープレ時刻）を読み始めてから、自動運転列車の一覧の答えが返るまでの実際の時間（決まり「早発」の、出たのを見た時刻の上の端に足す）
+                var readClock = Stopwatch.StartNew();
                 var tid = await _http.GetFromJsonAsync<JsonElement>($"{url}/api/tid/state");
                 if (tid.TryGetProperty("gameTime", out var gt) && gt.ValueKind == JsonValueKind.String && Rules.TryParseTime(gt.GetString() ?? "", out var daySec))
                 {
@@ -275,9 +277,10 @@ public sealed class Run(Scenario scenario, Options opt, string serverDir, string
                     }
                     lastDaySec = daySec;
                 }
-                var ai =await _http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/ai-trains");
+                var ai = await _http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/ai-trains");
+                var aiLag = readClock.Elapsed.TotalSeconds;
                 var dia = await _http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/diagram");
-                rules.Observe(tid, ai, dia);
+                rules.Observe(tid, ai, dia, aiLag);
                 // 司令員が出勤している（していた）場面だけ、列車別設定も読んで、司令員が入れていない指示の変化を見る
                 var onDuty = Rules.DispatcherCount(await _http.GetFromJsonAsync<JsonElement>($"{url}/api/tid/crew/role-attendance")) > 0;
                 rules.ObserveJams(dia, onDuty);

@@ -970,14 +970,15 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         }
     }
 
-    /// <summary>決まり「早発」が、自動運転列車 train が駅 station を出たのを見ていて、出たのが発車時刻 dep（"hh:mm:ss"）より後。</summary>
+    /// <summary>決まり「早発」が、自動運転列車 train が駅 station を出たのを見ていて、出たのを見た時刻（上の端）が発車時刻 dep（"hh:mm:ss"）より前でない。</summary>
     private static Task DepartedAfterAsync(Driver d, string train, string station, string dep)
     {
         var left = d.DeparturesOf(train).Where(x => x.Station == station).ToList();
         if (left.Count == 0) throw new InvalidOperationException($"{train} が{station}に止まって出たのを見ていません（見た駅: {string.Join("、", d.DeparturesOf(train).Select(x => x.Station))}）");
         Rules.TryParseTime(dep, out var depSec);
-        d.Log($"{train} は{station}を {left[0].At} に出た（発車時刻 {dep}）");
-        if (left[0].Sec < depSec) throw new InvalidOperationException($"{train} が{station}を、発車時刻 {dep} より前の {left[0].At} に出ました");
+        d.Log($"{train} は{station}を {left[0].At} までに出た（発車時刻 {dep}）");
+        // 時刻は、出たのを見た時刻の上の端（決まり「早発」と同じ。ロープレ時刻の文の秒の切り捨て分の2秒をゆとりに置く）
+        if (left[0].Sec < depSec - 2) throw new InvalidOperationException($"{train} が{station}を、発車時刻 {dep} より前の {left[0].At} までに出ました");
         return Task.CompletedTask;
     }
 
