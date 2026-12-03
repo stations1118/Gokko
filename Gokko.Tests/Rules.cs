@@ -31,10 +31,25 @@ public sealed class Rules
     private double _lastDay = -1, _dayOffset;
     private string _nowText = "";
 
+    /// <summary>決まり「時刻が読めない」: ロープレ時刻が、これだけの回（1秒に1回読む）続けて読めない。</summary>
+    private const int BadTimeLimit = 10;
+    private const string BadTimeRule = "時刻が読めない";
+    private int _badTimes;    // 続けて読めなかった回数
+    private bool _timeRead;   // 一度でも読めた
+
     public void Observe(JsonElement tid, JsonElement ai, JsonElement dia)
     {
-        _nowText = tid.GetProperty("gameTime").GetString() ?? "";
-        if (!TryParseTime(_nowText, out var daySec)) return;
+        var text = tid.TryGetProperty("gameTime", out var gt) && gt.ValueKind == JsonValueKind.String ? gt.GetString() ?? "" : "";
+        if (!TryParseTime(text, out var daySec))
+        {
+            // 時刻が読めない回は決まりを見られない。続いたら、見ていないのに合格にしないよう破りにする
+            if (++_badTimes >= BadTimeLimit)
+                Report(BadTimeRule, "-", $"ロープレ時刻（gameTime）が {_badTimes}回続けて読めません（「{text}」）。この間の決まりは見ていません", once: "時刻");
+            return;
+        }
+        _badTimes = 0;
+        _timeRead = true;
+        _nowText = text;
         if (_lastDay >= 0 && daySec < _lastDay - 12 * 3600) _dayOffset += 86400; // 0時をまたいだ
         // ロープレ時刻を飛ばした（設定し直した）: 待ち始めの時刻が合わなくなるので、数え直す
         if (_lastDay >= 0 && Math.Abs(daySec + _dayOffset - _now) > 600)
@@ -502,16 +517,21 @@ public sealed class Rules
         {
             var label = Regex.Match(v.Text, "^接続（(.+?)）").Groups[1].Value;
             var station = Regex.Match(v.Text, "^(.+?)の(番線|抑止が外れました)").Groups[1].Value; // 抑止: 手動進路の取消の抑止を外した（RouteEngine.ManualHold）
+            // 番線・抑止の記録は「番線変更: 列番 駅 …」「抑止: 列番 駅 の…」。列番そのもの（777 が 1777・回777 に当たらない）と、その直後の駅で見る
+            var trainAt = new Regex($@"(?:^|[\s:])(?:{Regex.Escape(v.Train)})\s+{Regex.Escape(station)}(?=\s|$)");
             var hit = label.Length > 0 ? lines.Any(l => l.Contains(label.Replace(" 待ち", ""))) // 記録は「駅 待つ列車 の 受ける列車 待ちを自動で切りました」
-                : station.Length > 0 && lines.Any(l => l.Contains(v.Train) && l.Contains(station));
+                : station.Length > 0 && v.Train.Length > 0 && lines.Any(l => trainAt.IsMatch(l));
             if (!hit) continue;
             Violations.Remove(v);
             Excused.Add(v);
         }
     }
 
-    /// <summary>走り終えたあとの確かめ（今は、途中で見たものだけで決める）。</summary>
-    public void Finish() { }
+    /// <summary>走り終えたあとの確かめ。ロープレ時刻が一度も読めなかったら、決まりを1つも見ていないので破りにする。</summary>
+    public void Finish()
+    {
+        if (!_timeRead) Report(BadTimeRule, "-", "ロープレ時刻（gameTime）が一度も読めませんでした。決まりを見ていません", once: "時刻");
+    }
 
     /// <summary>
     /// 数えて結果に出すだけのもの（破りにしない）。決まり「遅れで消した」「ダイヤどおりで順を外した」の数と中身。
@@ -604,7 +624,8 @@ public sealed class Rules
         Violations.Add(new Violation(rule, _nowText, train, text));
     }
 
-    private static bool TryParseTime(string text, out double sec)
+    /// <summary>「hh:mm」「hh:mm:ss」をその日の秒にする。読めなければ false。</summary>
+    public static bool TryParseTime(string text, out double sec)
     {
         sec = 0;
         var p = text.Split(':');
