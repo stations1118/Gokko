@@ -48,9 +48,9 @@ public static class DiscordEndpoints
             string? user = null;
             if (link)
             {
-                var given = http.Headers["X-Crew-Token"].ToString();
+                var given = http.CrewToken();
                 // クライアント（poll）は、パスワードでログインした直後（仮の合い札）にも紐づけを勧める
-                if ((req.Poll == true ? crew.UserOfClientToken(given) : crew.UserOfToken(given)) is not { } id) return Results.Json(new { message = "ログインしてください" }, statusCode: 401);
+                if ((req.Poll == true ? crew.UserOfClientToken(given) : crew.UserOfToken(given)) is not { } id) return CrewAuth.LoginRequired();
                 if (crew.InfoOf(id)?.Discord == true) return Results.BadRequest(new { message = "もう Discord と紐づけてあります" });
                 user = id;
             }

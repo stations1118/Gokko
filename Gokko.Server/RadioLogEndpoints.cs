@@ -13,7 +13,7 @@ public static class RadioLogEndpoints
         var log = app.MapGroup("/api/radio-log").AddEndpointFilter(async (ctx, next) =>
         {
             var crew = ctx.HttpContext.RequestServices.GetRequiredService<CrewRoster>();
-            if (crew.UserOfToken(ctx.HttpContext.Request.Headers["X-Crew-Token"].ToString()) is null)
+            if (crew.CrewIdOf(ctx.HttpContext.Request) is null)
                 return Results.Json(new { message = "ログインが切れました。社員番号とパスワードでログインし直してください" }, statusCode: 401);
             return await next(ctx);
         });

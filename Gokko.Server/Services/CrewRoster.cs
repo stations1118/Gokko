@@ -52,6 +52,9 @@ public sealed class CrewRoster
     private readonly ILogger<CrewRoster>? _log;
     private bool _loaded; // 起動時に DB（か Crew.json）を読み終えたか
     private List<CrewUser> _users = new();
+    // 合い札のハッシュ → 人（引くたびに全員の合い札を探さないための索引）。null なら次に引くときに作り直す。
+    // 合い札を出したとき・人を消したときに null にする。外した合い札は、引いたあとで本人の TokenHashes にあるか確かめるので、作り直さなくてよい
+    private Dictionary<string, CrewUser>? _byToken;
     private Dictionary<string, string> _assign = new(); // 行路番号 → 社員番号
     private Dictionary<string, DateTime> _attend = new(); // 出勤した人（社員番号 → 出勤した時刻 UTC）
     private Dictionary<string, Dictionary<string, RoleAttend>> _roleAttend = new(); // 役職の出勤（司令員・信号扱い → 社員番号 → 出勤した時刻・駅）。乗務の出勤とは別
@@ -885,8 +888,9 @@ public sealed class CrewRoster
     }
 
     /// <param name="provisional">仮の合い札にする（PC のクライアントで、合言葉なしにログインしたとき）</param>
-    private static string IssueToken(CrewUser u, bool provisional = false)
+    private string IssueToken(CrewUser u, bool provisional = false)
     {
+        _byToken = null;
         var t = NewToken();
         u.TokenHashes.Add(TokenHash(t));
         if (provisional) u.PendingTokenHashes.Add(TokenHash(t));
@@ -1214,12 +1218,25 @@ public sealed class CrewRoster
         return UserOfToken(h.Token) is { } id ? (id, h.Token) : (null, null);
     }
 
+    /// <summary>合い札のハッシュの持ち主（_lock の中で呼ぶ）。仮の合い札でも返す。</summary>
+    private CrewUser? UserOfTokenHashLocked(string hash)
+    {
+        if (_byToken == null)
+        {
+            _byToken = new Dictionary<string, CrewUser>(StringComparer.Ordinal);
+            foreach (var u in _users)
+                foreach (var h in u.TokenHashes)
+                    _byToken.TryAdd(h, u); // 名簿の先の人を優先（もとの FirstOrDefault と同じ）
+        }
+        return _byToken.TryGetValue(hash, out var found) && found.TokenHashes.Contains(hash) ? found : null;
+    }
+
     /// <summary>合い札から、ログインしている人の社員番号。使えない合い札・仮の合い札なら null。</summary>
     public string? UserOfToken(string? token)
     {
         if (string.IsNullOrEmpty(token)) return null;
         var h = TokenHash(token);
-        lock (_lock) return _users.FirstOrDefault(u => u.TokenHashes.Contains(h) && !u.PendingTokenHashes.Contains(h))?.Id;
+        lock (_lock) return UserOfTokenHashLocked(h) is { } u && !u.PendingTokenHashes.Contains(h) ? u.Id : null;
     }
 
     /// <summary>
@@ -1230,7 +1247,7 @@ public sealed class CrewRoster
     {
         if (string.IsNullOrEmpty(token)) return null;
         var h = TokenHash(token);
-        lock (_lock) return _users.FirstOrDefault(u => u.TokenHashes.Contains(h))?.Id;
+        lock (_lock) return UserOfTokenHashLocked(h)?.Id;
     }
 
     /// <summary>仮の合い札を本物にする（クライアントが合言葉を入れて参加できたとき）。</summary>
@@ -1384,6 +1401,7 @@ public sealed class CrewRoster
         {
             if (Find(id) is not { } u) return false;
             _users.Remove(u);
+            _byToken = null;
             var mine = _assign.Where(x => x.Value == u.Id).Select(x => x.Key).ToList();
             foreach (var d in mine) { _assign.Remove(d); _auto.Remove(d); }
             _seen.Remove(u.Id);
