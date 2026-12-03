@@ -28,10 +28,11 @@ public sealed class JoystickPoller
 
     /// <summary>
     /// 押した・離したボタンを返す（前回から変わったものだけ）。つながっていない番号は、5秒ごとにだけ確かめ直す（毎回確かめると重いため）。
+    /// 20ms ごとに呼ばれるので、変わったものがなければ一覧を作らない。
     /// </summary>
-    public List<(string Binding, bool Down)> Poll()
+    public IReadOnlyList<(string Binding, bool Down)> Poll()
     {
-        var changes = new List<(string, bool)>();
+        List<(string, bool)>? changes = null;
         var now = Environment.TickCount64;
         var rescan = now - _lastScanMs > 5000;
         if (rescan) _lastScanMs = now;
@@ -43,7 +44,7 @@ public sealed class JoystickPoller
             {
                 if (_present[id])
                     for (var b = 0; b < 32; b++)
-                        if ((_last[id] & (1u << b)) != 0) changes.Add(($"Joy{id}:{b + 1}", false)); // 抜けたら、押していたボタンは離したことにする
+                        if ((_last[id] & (1u << b)) != 0) (changes ??= new()).Add(($"Joy{id}:{b + 1}", false)); // 抜けたら、押していたボタンは離したことにする
                 _present[id] = false;
                 _last[id] = 0;
                 continue;
@@ -55,11 +56,13 @@ public sealed class JoystickPoller
             _last[id] = info.dwButtons;
             if (first || diff == 0) continue; // つないだ直後に押しっぱなしだったボタンは、押したことにしない
             for (var b = 0; b < 32; b++)
-                if ((diff & (1u << b)) != 0) changes.Add(($"Joy{id}:{b + 1}", (info.dwButtons & (1u << b)) != 0));
+                if ((diff & (1u << b)) != 0) (changes ??= new()).Add(($"Joy{id}:{b + 1}", (info.dwButtons & (1u << b)) != 0));
         }
 
-        return changes;
+        return changes ?? NoChanges;
     }
+
+    private static readonly IReadOnlyList<(string Binding, bool Down)> NoChanges = [];
 
     /// <summary>割り当ての文字列が、コントローラーのボタンか。</summary>
     public static bool IsJoystick(string binding) => binding.StartsWith("Joy", StringComparison.Ordinal) && binding.Contains(':');
