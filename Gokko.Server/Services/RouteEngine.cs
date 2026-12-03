@@ -2699,18 +2699,15 @@ public sealed partial class RouteEngine
         if (st.TrackSource != "集中" || st.Track is not { } track || _central.TrackOverride(run.Train, st.St.Id) == null) return null;
         if (_central.TrackMark(run.Train, st.St.Id) is not { Source.ByPerson: true } mark) return null; // 自動の処理が入れた番線は消さない
         // この列車を止めている対向列車: 場内が「在線」で待っているか、手前の駅の出発が「この駅のこの番線に対向列車」で待っている
-        var m = st.Arrive == GroupState.Waiting ? Regex.Match(st.ArriveWait, "在線（(.+?)）") : Match.Empty;
-        if (!m.Success)
-        {
-            var ahead = Regex.Escape($"{st.St.Name}{track}番線に対向列車（") + "(.+?)）";
-            m = run.Stations.Where(s => !s.Done && s != st && s.Depart == GroupState.Waiting).Select(s => Regex.Match(s.DepartWait, ahead)).FirstOrDefault(x => x.Success) ?? Match.Empty;
-        }
-        if (!m.Success) return null;
-        var other = _runs.Values.FirstOrDefault(o => o != run && o.Train == m.Groups[1].Value);
+        // （待ちの種類と相手の列番は、待ちの文に添えたもの。RouteEngine.WaitTags.cs）
+        var blocker = (st.Arrive == GroupState.Waiting && TagOf(st.ArriveWait) is { Kind: WaitKind.Occupied } occ ? occ : null)
+                      ?? run.Stations.Where(s => !s.Done && s != st && s.Depart == GroupState.Waiting).Select(s => TagOf(s.DepartWait))
+                          .FirstOrDefault(t => t is { Kind: WaitKind.Opposing, Wrapped: false } && t.StationId == st.St.Id && t.Track == track);
+        if (blocker == null) return null;
+        var other = _runs.Values.FirstOrDefault(o => o != run && o.Train == blocker.Train);
         if (other == null || other.Dir == run.Dir) return null;
         // その対向列車も、この列車を待っている（「単線区間に対向列車（この列車）」「○○△番線に対向列車（この列車）」）
-        var stuck = $"対向列車（{run.Train}）";
-        if (!other.Stations.Any(s => !s.Done && s.Depart == GroupState.Waiting && s.DepartWait.Contains(stuck))) return null;
+        if (!other.Stations.Any(s => !s.Done && s.Depart == GroupState.Waiting && TagOf(s.DepartWait) is { Kind: WaitKind.Opposing } t && t.Train == run.Train)) return null;
         if (run.Requests.Any(r => r.Station == st && !r.Released && r.CancelledUtc == null && r.Def.Circuits.Any(run.Player.TrackCircuits.Contains))) return null; // もう進路に入っている
         // 人の番線を消すのは、詰まりをほどくときだけ（出所の決まり。出勤の判定は ResolveJams が JamRules の種類で AutoInstructionRule.MayUntangle を通す）
         if (!AutoInstructionRule.MayChange(InstructionSource.StuckTrackUndo, mark, _crew, untangle: true)) return null;
@@ -3556,7 +3553,7 @@ public sealed partial class RouteEngine
             // 出発も場内と一緒に開ける駅（浜園）でも、手前の駅の出発がまだなら（待避線で待っているなど）出発を取らない。
             // 津崎で待避する上りが浜園の出発 3R を先に取り、浜園1番に入る追い越しの列車の出発をふさいでいた（2026-11-29）
             else if (DepartBeforeArrive(st) && !st.IsStart && (PrevDepartHold(run, st) ?? ApproachHold(run, st)) is { } aw) wait = aw;
-            else if (needArrive && arriveWait != null && !DepartBeforeArrive(st)) wait = $"場内待ち（{arriveWait}）";
+            else if (needArrive && arriveWait != null && !DepartBeforeArrive(st)) wait = Wrapped($"場内待ち（{arriveWait}）", arriveWait);
             else if (st.CouplePartner != null || st.CoupleWaiting != null) wait = "連結待ち";
             else if (needArrive && LeadsToSingleTrack(run, st)) wait = "単線区間のため、場内の開通後に判断";
             else if (orderHold is { } ow) wait = ow;
@@ -3753,7 +3750,7 @@ public sealed partial class RouteEngine
             }
             if (InterlockConflict(run, [second], occupied, partner) is { } why)
             {
-                st.ArriveWait = $"連結の入換信号機待ち（{why}）";
+                st.ArriveWait = Wrapped($"連結の入換信号機待ち（{why}）", why);
                 return;
             }
             run.Requests.Add(new RouteReq { Def = second, Id = ++_seq, Station = st, Departure = false, RequestedUtc = now });
@@ -3947,7 +3944,7 @@ public sealed partial class RouteEngine
         // ignore: 見ない列車（連結で、番線で待っている増結車。その在線と、まだ残っている入換の進路）
         var circuits = Circuits(path).ToHashSet();
         foreach (var c in circuits)
-            if (occupied.TryGetValue(c, out var o) && o != run && o != ignore) return $"在線（{o.Train}）";
+            if (occupied.TryGetValue(c, out var o) && o != run && o != ignore) return Tagged($"在線（{o.Train}）", WaitKind.Occupied, o.Train);
         foreach (var other in _runs.Values.Where(o => o != run && o != ignore))
             if (other.Requests.Any(r => StillHeld(other, r) && LiveCircuits(other, r).Any(circuits.Contains)))
                 return $"進路が重なる（{other.Train}）";
@@ -4057,7 +4054,7 @@ public sealed partial class RouteEngine
     {
         var circuits = Circuits(path).ToHashSet();
         foreach (var c in circuits)
-            if (occupied.TryGetValue(c, out var o) && o != run) return $"在線（{o.Train}）";
+            if (occupied.TryGetValue(c, out var o) && o != run) return Tagged($"在線（{o.Train}）", WaitKind.Occupied, o.Train);
 
         if (AheadHold(run, st, departure, outerHome ? circuits : null) is { } ahead) return ahead;
 
@@ -4088,7 +4085,7 @@ public sealed partial class RouteEngine
             var last = path[^1];
             if (_data.Signals.TryGetValue(last.Signal, out var sig))
                 foreach (var c in sig.StopProtectsFor(k => k == (last.Interlock, last.Name)))
-                    if (occupied.TryGetValue(c, out var o) && o != run) return $"前方在線（{o.Train}）";
+                    if (occupied.TryGetValue(c, out var o) && o != run) return Tagged($"前方在線（{o.Train}）", WaitKind.Occupied, o.Train);
         }
 
         return null;
@@ -4110,9 +4107,9 @@ public sealed partial class RouteEngine
             var i = rest.FindIndex(s => s.St.Id == next);
             if (i < 0 || rest[i].Track != track || IsCutOff(o, rest[i])) continue;
             var oStep = o.Dir.Step();
-            if ((o.Front - nextZone) * oStep >= 0) return (o, $"{nextName}{track}番線に対向列車（{o.Train}）");
+            if ((o.Front - nextZone) * oStep >= 0) return (o, Tagged($"{nextName}{track}番線に対向列車（{o.Train}）", WaitKind.Opposing, o.Train, next, track));
             if (i == 0 && o.Front == nextZone - oStep || i == 1 && rest[0].Depart == GroupState.Requested)
-                return (o, $"{nextName}{track}番線に対向列車（{o.Train}）が向かっている");
+                return (o, Tagged($"{nextName}{track}番線に対向列車（{o.Train}）が向かっている", WaitKind.Opposing, o.Train, next, track));
         }
         return null;
     }
@@ -4150,11 +4147,11 @@ public sealed partial class RouteEngine
         // ---- 必ず待つ: 区間に対向列車がいる、相手の駅で対向列車の出発進路が出ている ----
         foreach (var other in _runs.Values.Where(o => o != run && o.HasPosition && o.Dir != run.Dir))
         {
-            if (InSection(other, lo, hi)) return $"単線区間に対向列車（{other.Train}）";
+            if (InSection(other, lo, hi)) return Tagged($"単線区間に対向列車（{other.Train}）", WaitKind.Opposing, other.Train);
             // 相手がもう区間を通り終えて（こちらの駅に入りきって）いれば、相手の出発進路の記録が残っていても待たない
             if (other.Requests.Any(r => !r.Released && r.CancelledUtc == null && r.Departure && r.Station.St.Id == next)
                 && !SectionCleared(other, st.St.Id, next))
-                return $"対向列車（{other.Train}）が{nextName}を出発";
+                return Tagged($"対向列車（{other.Train}）が{nextName}を出発", WaitKind.Opposing, other.Train);
         }
 
         var section = _data.SingleTrackSections.FirstOrDefault(s => s.Item1 == st.St.Id && s.Item2 == next || s.Item2 == st.St.Id && s.Item1 == next);
@@ -4162,7 +4159,7 @@ public sealed partial class RouteEngine
         foreach (var other in _runs.Values.Where(o => o != run && o.HasPosition))
             if (other.Requests.Any(r => !r.Released && r.CancelledUtc == null && DepartSection(r.Def, other.Dir) is { } ds && ds.Section == section && ds.Dir != run.Dir)
                 && !SectionCleared(other, st.St.Id, next))
-                return $"対向列車（{other.Train}）の出発進路が{st.St.Name}〜{nextName}へ出ています";
+                return Tagged($"対向列車（{other.Train}）の出発進路が{st.St.Name}〜{nextName}へ出ています", WaitKind.Opposing, other.Train);
 
         // ---- 方向てこ: 区間が逆向きに鎖錠されている間は、こちら向きの出発を開通させない ----
         if (_levers.TryGetValue(section, out var lever) && lever.Locked && lever.Dir != run.Dir)
@@ -4226,7 +4223,7 @@ public sealed partial class RouteEngine
             // 詰まり（相手が、まわりまわってこの列車を待っている）なら、先に通すのをやめる
             if ((st.OpposingWaits.Contains(o.Train) || JamSkipped(run, st, o)) && JamSkip(run, st, o, "対向列車を先に通す"))
             { st.OpposingWaits.Remove(o.Train); continue; }
-            if (st.OpposingWaits.Contains(o.Train)) return $"対向列車（{o.Train}）を先に通す（{nextName}から）";
+            if (st.OpposingWaits.Contains(o.Train)) return Tagged($"対向列車（{o.Train}）を先に通す（{nextName}から）", WaitKind.Opposing, o.Train);
             if (st.OpposingWaits.Count + WaitedDone(st) >= MaxOpposingWaits) break;
 
             // 相手が自分を先に通すと決めているなら、待たない
@@ -4246,7 +4243,7 @@ public sealed partial class RouteEngine
             st.OpposingWaits.Add(o.Train);
             st.WaitedTotal++;
             _log.Note($"単線: {run.Train} は {st.St.Name} で対向の {o.Train} を先に通す（{nextName}に 自分が着く {mineArrNext:0}秒後・相手が出る {theirLeaveNext:0}秒後）");
-            return $"対向列車（{o.Train}）を先に通す（{nextName}から）";
+            return Tagged($"対向列車（{o.Train}）を先に通す（{nextName}から）", WaitKind.Opposing, o.Train);
         }
 
         return null;

@@ -27,8 +27,8 @@ public sealed partial class RouteEngine
         if (!AutoInstructionRule.Owns(InstructionSource.ManualRouteCancel, mark)) { _cancelHoldWaitSince.Remove(key); return; } // 人の抑止は外さない
 
         // この列車を待っている、ほかの列車
-        var stuck = new[] { $"在線（{run.Train}）", $"対向列車（{run.Train}）" };
-        bool WaitsForMe(string wait) => stuck.Any(s => wait.Contains(s, StringComparison.Ordinal));
+        // （「在線（この列車）」「対向列車（この列車）」の待ち。待ちの種類と相手の列番は、待ちの文に添えたもの。RouteEngine.WaitTags.cs）
+        bool WaitsForMe(string wait) => TagOf(wait) is { Kind: WaitKind.Occupied or WaitKind.Opposing } t && t.Train == run.Train;
         var mine = new HashSet<string>();
         if ((hold & HoldKind.Arrive) != 0) mine.UnionWith(Circuits(st.ArrivePath));
         if ((hold & HoldKind.Depart) != 0) mine.UnionWith(Circuits(st.DepartPath));

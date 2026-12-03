@@ -62,10 +62,10 @@ public sealed partial class RouteEngine
                 why = () => $"{c.Feeder} の遅れ見込みが約{min}分で、接続を待つ上限（{ConnectionLateLimit.TotalMinutes:0}分）を超えたため";
             }
 
-            if (stuck == null || why == null) return $"接続待ち（{feeder.Train} の{c.StationName}着を待つ）";
+            if (stuck == null || why == null) return Tagged($"接続待ち（{feeder.Train} の{c.StationName}着を待つ）", WaitKind.Connection, feeder.Train);
             // 接続待ちは、司令員が切るか決めるもの。ここでは候補に挙げるだけ（切るのは ResolveJams で、司令員が出勤していないときだけ）
             OfferConnectionCut(c, run, feeder, loop, why);
-            return $"接続待ち（{feeder.Train} の{c.StationName}着を待つ。{stuck}）";
+            return Tagged($"接続待ち（{feeder.Train} の{c.StationName}着を待つ。{stuck}）", WaitKind.Connection, feeder.Train);
         }
         return null;
     }
@@ -153,7 +153,7 @@ public sealed partial class RouteEngine
         var eta = feeder != null && arrived == false ? FeederEta(feeder, c.StationId) : null;
         var cut = _connections.IsCut(c);
         var delay = eta is { } e ? e - c.WaiterDep : (double?)null;
-        var waiting = ws != null && ws.DepartWait.StartsWith("接続待ち", StringComparison.Ordinal) && ws.Depart != GroupState.Requested;
+        var waiting = ws != null && TagOf(ws.DepartWait) is { Kind: WaitKind.Connection, Wrapped: false } && ws.Depart != GroupState.Requested;
         var live = waiter != null && ws != null && feeder != null && !cut && arrived == false;
         // 詰まり: 接続を受ける列車がこの列車のいる番線に着く（この列車が出るまで着けない。ConnectionHold のいちばん目の形）
         var ownTrack = live && feeder!.Stations.FirstOrDefault(s => s.St.Id == c.StationId) is { Track: { } ft } && ft == ws!.Track && OnOwnTrack(waiter!, ws);
