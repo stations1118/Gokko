@@ -71,6 +71,7 @@
   #pick p { margin: 0 0 10px; color: #ffb7a8; }
   #pick p:empty { display: none; }
 </style>
+<script src="common.js"></script>
 <script src="menulink.js"></script>
 <script src="crewsession.js"></script>
 </head>
@@ -147,7 +148,7 @@
   document.getElementById('pickBtn').onclick = () => open();
   document.getElementById('pickClose').onclick = () => pick.classList.remove('open');
   // 盤と内線電話機（電話機は盤の駅の電話。読む順を守る）
-  if (has) for (const src of ['relaypanel/engine.js', 'extension/extphone.js', 'extension/panelphone.js']) { const sc = document.createElement('script'); sc.src = src; sc.async = false; document.body.appendChild(sc); }
+  if (has) for (const src of ['floattools.js', 'relaypanel/engine.js', 'extension/extphone.js', 'extension/panelphone.js']) { const sc = document.createElement('script'); sc.src = src; sc.async = false; document.body.appendChild(sc); }
   else { document.getElementById('start').style.display = 'none'; document.getElementById('tools').style.display = 'none'; open(); }
 })();
 </script>

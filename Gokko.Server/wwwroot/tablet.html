@@ -160,6 +160,7 @@
   #onboard .ob-meter i { display: block; height: 100%; width: 0; background: #4ade80; }
   #onboard .ob-meter.tx i { background: #f87171; }
 </style>
+<script src="common.js"></script>
 <script src="menulink.js"></script>
 <script src="crewsession.js"></script>
 <script src="roleattend.js"></script>
@@ -222,14 +223,11 @@
     GokkoRoleAttend.guard(a.dataset.role, token, (station) => { location.href = a.getAttribute("href") + (station ? "?st=" + encodeURIComponent(station) : ""); }); // 信号扱いは出勤した駅の盤
   });
   async function post(path, body) {
-    const res = await fetch("/api/tid" + path, { method: "POST", headers: { "Content-Type": "application/json", ...(token ? { "X-Crew-Token": token } : {}) }, body: JSON.stringify(body || {}) });
-    const j = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(j.message || "うまくいきませんでした");
-    return j;
+    return Gokko.post("/api/tid" + path, body, token ? { "X-Crew-Token": token } : {});
   }
   let layout = null, data = null, lastOk = 0, error = "";
 
-  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const esc = Gokko.esc;
   const circled = (n) => n >= 1 && n <= 20 ? String.fromCharCode(0x2460 + n - 1) : (n ?? "");
   const sec = (t) => { if (!t) return null; const p = t.split(":").map(Number); return p[0] * 3600 + p[1] * 60 + (p[2] || 0); };
   const typeColor = { "特急": "#c62828", "快急": "#7b3fb5", "急行": "#d9731f", "区急": "#2e8b57", "準急": "#1e88f0", "普通": "#607089", "回送": "#ffffff" };

@@ -10,30 +10,14 @@ namespace Gokko.Client;
 /// 呼出音・呼出中の音（リングバック）・保留音・キャッチホンの音・ボタンの音は <see cref="PhoneTones"/> で作る。
 /// マイクの選び方・エコー除去・感度・ノイズゲートは、列車無線の［音の設定］と同じものを使う。
 /// </summary>
-public sealed class ExtensionAudio : IDisposable
+public sealed class ExtensionAudio : VoiceAudioBase
 {
-    private const int Rate = TrainRadioFormat.SampleRate;
-    private static readonly TimeSpan GateHold = TimeSpan.FromMilliseconds(400);
-
-    private readonly ServerLink _server;
-    private readonly RadioSettings _settings;
-    private readonly object _gate = new();
     private readonly Dictionary<string, RadioVoice> _voices = new();
     private readonly PhoneTones _tones = new();
-    private MixingSampleProvider? _mixer;
-    private WaveOutEvent? _output;
-    private IRadioMicrophone? _mic;
-    private Channel<byte[]>? _frames;
-    private CancellationTokenSource? _sendCancel;
-    private long _micRetryTick, _outputRetryTick, _gateOpenUntil;
     private volatile ExtensionCall? _talking;
     private volatile ExtensionState? _state;
-    private volatile bool _online, _disposed, _transmitting;
     private volatile float _volume = 1f;
-    private volatile string _error = "";
 
-    public string Error => _error;
-    public bool Transmitting => _transmitting;
     public bool Muted { get; set; }
 
     /// <summary>卓上の電話機で受話器を上げて、まだ番号を押していないとき（内線発信音を鳴らす）。</summary>
@@ -46,10 +30,8 @@ public sealed class ExtensionAudio : IDisposable
         set => _volume = Math.Clamp(value, 0, 2);
     }
 
-    public ExtensionAudio(ServerLink server, RadioSettings settings)
+    public ExtensionAudio(ServerLink server, RadioSettings settings) : base(server, settings)
     {
-        _server = server;
-        _settings = settings;
         _server.ExtensionAudioReceived += Receive;
     }
 
@@ -62,7 +44,7 @@ public sealed class ExtensionAudio : IDisposable
         if (_disposed) return;
         _state = online ? state : null;
         _online = online;
-        EnsureOutput();
+        EnsureOutput("受話の音を出せません: ", _tones);
 
         var calls = _state?.Calls ?? new();
         var active = calls.FirstOrDefault(c => c.Status is "talking" or "outgoing");
@@ -95,74 +77,15 @@ public sealed class ExtensionAudio : IDisposable
         }
 
         var want = online && _talking != null && _state?.HandsetLinked != true && !Muted;
-        if (want && _mic == null && Environment.TickCount64 >= _micRetryTick) StartMicrophone();
+        if (want && _mic == null && Environment.TickCount64 >= _micRetryTick) StartMicrophone("（列車無線と同時に使うと開けないことがあります）");
         if (!want && _mic != null) StopMicrophone();
         if (!want) _transmitting = false;
     }
 
-    private void EnsureOutput()
-    {
-        if (_output != null || Environment.TickCount64 < _outputRetryTick) return;
-        try
-        {
-            _mixer = new MixingSampleProvider(WaveFormat.CreateIeeeFloatWaveFormat(Rate, 1)) { ReadFully = true };
-            _mixer.AddMixerInput(_tones);
-            _output = new WaveOutEvent { DeviceNumber = -1, DesiredLatency = 120, NumberOfBuffers = 3 };
-            _output.Init(_mixer);
-            _output.Play();
-        }
-        catch (Exception ex)
-        {
-            _error = "受話の音を出せません: " + ex.Message;
-            _outputRetryTick = Environment.TickCount64 + 5000;
-            try { _output?.Dispose(); } catch { }
-            _output = null;
-            _mixer = null;
-        }
-    }
+    /// <summary>開いたときの注意をそのまま出す（なければエラーを消す）。</summary>
+    private protected override void OnMicrophoneOpened(IRadioMicrophone mic, string note) => _error = note;
 
-    private void StartMicrophone()
-    {
-        try
-        {
-            var mic = RadioMicrophone.Open(_settings.EchoCancel, _settings.InputDeviceId ?? "", out var note);
-            _error = note;
-            var frames = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(4) { SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.DropOldest });
-            var cancel = new CancellationTokenSource();
-            var encoder = RadioCodec.CreateEncoder();
-            mic.Frame += pcm => OnFrame(pcm, encoder, frames);
-            mic.Failed += message =>
-            {
-                _error = message;
-                _micRetryTick = Environment.TickCount64 + 3000;
-                StopMicrophone();
-            };
-            _frames = frames;
-            _sendCancel = cancel;
-            _mic = mic;
-            _ = SendLoopAsync(frames, cancel.Token);
-        }
-        catch (Exception ex)
-        {
-            _error = "マイクを開けません: " + ex.Message + "（列車無線と同時に使うと開けないことがあります）";
-            _micRetryTick = Environment.TickCount64 + 3000;
-        }
-    }
-
-    private void StopMicrophone()
-    {
-        var mic = _mic;
-        _mic = null;
-        _transmitting = false;
-        _sendCancel?.Cancel();
-        _frames?.Writer.TryComplete();
-        _sendCancel = null;
-        _frames = null;
-        if (mic == null) return;
-        try { mic.Dispose(); } catch { }
-    }
-
-    private void OnFrame(byte[] pcm, RadioEncoder encoder, Channel<byte[]> frames)
+    private protected override void OnFrame(byte[] pcm, RadioEncoder encoder, Channel<byte[]> frames)
     {
         var gain = Math.Clamp(_settings.MicGain, 0.25f, TrainRadioAudio.MaxMicGain);
         var n = pcm.Length / 2;
@@ -183,26 +106,11 @@ public sealed class ExtensionAudio : IDisposable
         if (packet != null) frames.Writer.TryWrite(packet);
     }
 
-    private async Task SendLoopAsync(Channel<byte[]> frames, CancellationToken ct)
+    protected override Task? SendFrameAsync(byte[] opus, CancellationToken ct)
     {
-        try
-        {
-            await foreach (var opus in frames.Reader.ReadAllAsync(ct))
-            {
-                var call = _talking;
-                if (call == null || !_online) continue;
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                timeout.CancelAfter(TimeSpan.FromSeconds(1));
-                await _server.SendExtensionAudioAsync(new TrainRadioPacket { SessionId = call.Id, Opus = opus }, timeout.Token);
-            }
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (Exception ex)
-        {
-            _error = "音声を送れません: " + ex.Message;
-        }
+        var call = _talking;
+        if (call == null || !_online) return null;
+        return _server.SendExtensionAudioAsync(new TrainRadioPacket { SessionId = call.Id, Opus = opus }, ct);
     }
 
     private void Receive(TrainRadioPacket packet)
@@ -230,23 +138,10 @@ public sealed class ExtensionAudio : IDisposable
     public void Suspend()
     {
         Synchronize(null, false, _tones.Keitai);
-        lock (_gate)
-        {
-            foreach (var v in _voices.Values) _mixer?.RemoveMixerInput(v);
-            _voices.Clear();
-        }
+        RemoveVoices(_voices);
     }
 
-    public void Dispose()
-    {
-        if (_disposed) return;
-        _disposed = true;
-        _server.ExtensionAudioReceived -= Receive;
-        StopMicrophone();
-        try { _output?.Stop(); } catch { }
-        try { _output?.Dispose(); } catch { }
-        _output = null;
-    }
+    protected override void Unsubscribe() => _server.ExtensionAudioReceived -= Receive;
 }
 
 /// <summary>

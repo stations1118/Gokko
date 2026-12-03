@@ -81,6 +81,7 @@
   .row button { border: 1px solid var(--line); background: var(--bar); color: var(--fg); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
   .err { color: #ffb4b4; }
 </style>
+<script src="common.js"></script>
 <script src="menulink.js"></script>
 </head>
 <body>
@@ -92,7 +93,7 @@
   const params = new URLSearchParams(location.search);
   let station = params.get("station") || "";
   try { if (!station) station = localStorage.getItem("gokkoArrivalsStation") || ""; } catch (e) {}
-  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const esc = Gokko.esc;
   const typeColor = { "特急": "#c62828", "快急": "#7b3fb5", "急行": "#d9731f", "区急": "#2e8b57", "準急": "#1e88f0", "普通": "#607089", "回送": "#7a7a7a" };
   const ORD = ["第一", "第二", "第三", "第四", "第五", "第六", "第七", "第八"];
   let stations = [], data = null, lastOk = 0, error = "";
