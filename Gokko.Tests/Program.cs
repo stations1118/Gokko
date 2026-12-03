@@ -223,7 +223,7 @@ public sealed class Run(Scenario scenario, Options opt, string serverDir, string
         server.BeginErrorReadLine();
         _http.DefaultRequestHeaders.Add("X-Admin-Key", Key);
 
-        var rules = new Rules { LoopTracks = LoopTracks(work) };
+        var rules = new Rules { LoopTracks = LoopTracks(work), Speed = opt.Speed, DepTimes = DepTimes(work) };
         string? error = null;
         try
         {
@@ -242,7 +242,7 @@ public sealed class Run(Scenario scenario, Options opt, string serverDir, string
             var started = Stopwatch.StartNew();
             var injected = !opt.SelfTest;
             await using var driver = new Driver(_http, url, text => { lock (ops) ops.Add(text); }, DoubleTrackStations(work), rules.NoteOperation,
-                kind => ReadLogs(work, kind));
+                kind => ReadLogs(work, kind), () => rules.Departures);
             var steps = new Queue<Step>(scenario.Steps.OrderBy(x => x.At));
             while (elapsed < gameSeconds)
             {
@@ -264,6 +264,8 @@ public sealed class Run(Scenario scenario, Options opt, string serverDir, string
                         lock (ops) ops.Add($"  ✗ {stepError.Message}");
                     }
                 }
+                // 在線位置（ロープレ時刻）を読み始めてから、自動運転列車の一覧の答えが返るまでの実際の時間（決まり「早発」の、出たのを見た時刻の上の端に足す）
+                var readClock = Stopwatch.StartNew();
                 var tid = await _http.GetFromJsonAsync<JsonElement>($"{url}/api/tid/state");
                 if (tid.TryGetProperty("gameTime", out var gt) && gt.ValueKind == JsonValueKind.String && Rules.TryParseTime(gt.GetString() ?? "", out var daySec))
                 {
@@ -275,9 +277,10 @@ public sealed class Run(Scenario scenario, Options opt, string serverDir, string
                     }
                     lastDaySec = daySec;
                 }
-                var ai =await _http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/ai-trains");
+                var ai = await _http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/ai-trains");
+                var aiLag = readClock.Elapsed.TotalSeconds;
                 var dia = await _http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/diagram");
-                rules.Observe(tid, ai, dia);
+                rules.Observe(tid, ai, dia, aiLag);
                 // 司令員が出勤している（していた）場面だけ、列車別設定も読んで、司令員が入れていない指示の変化を見る
                 var onDuty = Rules.DispatcherCount(await _http.GetFromJsonAsync<JsonElement>($"{url}/api/tid/crew/role-attendance")) > 0;
                 rules.ObserveJams(dia, onDuty);
@@ -374,6 +377,32 @@ public sealed class Run(Scenario scenario, Options opt, string serverDir, string
             new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
         return doc.RootElement.GetProperty("passingStations").EnumerateArray()
             .ToDictionary(p => p.GetProperty("station").GetString() ?? "", p => (p.GetProperty("下り").GetInt32(), p.GetProperty("上り").GetInt32()));
+    }
+
+    /// <summary>
+    /// ダイヤ（Timetable.json）の止まる駅（停・運停）の発車時刻。列番 → 駅名（在線位置の駅名。LineData.json の stations）→ その日の秒。
+    /// 発車時刻がなければ着の時刻（自動運転列車と同じ）。終着の駅は入れない。決まり「早発」が使う。
+    /// </summary>
+    private static Dictionary<string, Dictionary<string, double>> DepTimes(string serverDir)
+    {
+        var opts = new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
+        using var line = JsonDocument.Parse(File.ReadAllText(Path.Combine(serverDir, "Data", "LineData.json")), opts);
+        var names = line.RootElement.GetProperty("stations").EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString() ?? p.Name);
+        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(serverDir, "Data", "Timetable.json")), opts);
+        var map = new Dictionary<string, Dictionary<string, double>>();
+        static string? S(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        foreach (var t in doc.RootElement.GetProperty("trains").EnumerateArray())
+        {
+            var stops = t.GetProperty("stops").EnumerateArray().ToList();
+            var deps = new Dictionary<string, double>();
+            foreach (var s in stops.Take(stops.Count - 1))
+            {
+                if (S(s, "stop") is not ("停" or "運停") || S(s, "st") is not { } st || !names.TryGetValue(st, out var name)) continue;
+                if ((S(s, "dep") ?? S(s, "arr")) is { } time && Rules.TryParseTime(time, out var sec)) deps[name] = sec;
+            }
+            if (deps.Count > 0 && S(t, "number") is { } number) map[number] = deps;
+        }
+        return map;
     }
 
     private static HashSet<string> DoubleTrackStations(string serverDir)

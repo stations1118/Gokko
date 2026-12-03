@@ -1100,21 +1100,8 @@ public static class AdminEndpoints
             else if (string.IsNullOrWhiteSpace(req.Next))
             {
                 error = rail.Turns.Cancel(train, out var undone);
-                if (undone is { } u)
-                {
-                    // 戻すのは、折り返しの変更が入れたもの（出所 TurnChange で、値も同じ）だけ。戻すのも司令員の操作（記録は「集中扱い」）。
-                    // 司令員があとから番線・停車の欄で入れ直したもの（出所 Dispatcher）は、同じ値でも別の値でも戻さない
-                    bool Mine(InstructionMark? mark) => AutoInstructionRule.Owns(InstructionSource.TurnChange, mark);
-                    if (u.Midway && Mine(central.StopMark(S(u.Train), u.Station)) && central.StopOverride(S(u.Train), u.Station) == "打ち切り")
-                        central.SetStop(S(u.Train), u.Station, null, InstructionSource.TurnChange);
-                    if (Mine(central.TrackMark(S(u.Train), u.Station)) && central.TrackOverride(S(u.Train), u.Station) == u.Track)
-                        central.SetTrack(S(u.Train), u.Station, null, InstructionSource.TurnChange);
-                    if (Mine(central.TrackMark(u.Next, u.Station)) && central.TrackOverride(u.Next, u.Station) == u.Track)
-                        central.SetTrack(u.Next, u.Station, null, InstructionSource.TurnChange);
-                    foreach (var (mt, mk) in u.Moved)
-                        if (Mine(central.TrackMark(mt, u.Station)) && central.TrackOverride(mt, u.Station) == mk)
-                            central.SetTrack(mt, u.Station, null, InstructionSource.TurnChange);
-                }
+                // 戻すのも司令員の操作（記録は「集中扱い」）
+                if (undone is { } u) TurnChanges.ClearDirectInstructions(central, u, S);
             }
             else error = rail.Turns.Set(train, req.Next);
             return error != null ? Results.BadRequest(new { message = error }) : Results.Ok(new { ok = true });

@@ -20,7 +20,13 @@ public sealed class TurnChanges(RailData rail)
     private Dictionary<string, string>? _pred;
     private Dictionary<string, string>? _nextPred;
 
-    private sealed record Change(string A, string? X, DiaTurn? PrevA, DiaTurn? PrevX, DiaTurn? NewA, DiaTurn? NewX, DirectTurn? Direct = null);
+    // Source は入れた人（記録用。特発臨が自動でつないだものは InstructionSource.Tokuhatsu、ほかは司令員）
+    private sealed record Change(string A, string? X, DiaTurn? PrevA, DiaTurn? PrevX, DiaTurn? NewA, DiaTurn? NewX, DirectTurn? Direct = null, InstructionSource? Source = null)
+    {
+        /// <summary>この差し替えに train が出てくるか（差し替えた列車 A・X としても、前後の後運用の列番としても、直接折返・途中折返しの後運用としても）。</summary>
+        public bool Involves(string train) =>
+            A == train || X == train || PrevA?.Number == train || PrevX?.Number == train || NewA?.Number == train || NewX?.Number == train || Direct?.Next == train;
+    }
 
     /// <summary>
     /// 直接折返: 列車 Train が駅 Station の Track 番線に着き、そこで後運用 Next になって出る。
@@ -233,7 +239,7 @@ public sealed class TurnChanges(RailData rail)
 
             Put(a, newA);
             if (x != null) Put(x, newX);
-            _changes.Add(new Change(a.Number, x?.Number, curA, curX, newA, newX));
+            _changes.Add(new Change(a.Number, x?.Number, curA, curX, newA, newX, Source: source));
             Version++;
             message = $"後運用の差し替え: {a.Number} の後運用 {curA?.Number ?? "なし"} → {c.Number}"
                 + (x != null ? $"（{x.Number} の後運用は {newX?.Number ?? "なし"}）" : "");
@@ -241,16 +247,6 @@ public sealed class TurnChanges(RailData rail)
 
         Changed?.Invoke($"{(source ?? InstructionSource.Dispatcher).Label}: {message}");
         return null;
-    }
-
-    /// <summary>列車 train が関わる差し替え（後運用の差し替え・直接折返・途中折返し）が残っているか。</summary>
-    public bool HasChange(string train)
-    {
-        lock (_lock)
-        {
-            var no = RailData.NormalizeTrain(train);
-            return _changes.Any(c => c.A == no || c.X == no);
-        }
     }
 
     /// <summary>列車 train が関わる、いちばん新しい差し替えを取り消す。取り消すものがなければ理由を返す。</summary>
@@ -274,30 +270,103 @@ public sealed class TurnChanges(RailData rail)
             var later = _changes.Skip(i + 1).Where(c => mine.Contains(c.A) || mine.Contains(c.X)).Select(c => c.A).Distinct().ToList();
             if (later.Count > 0)
                 return $"{string.Join("・", later)} の差し替えのほうが新しく、同じ列車を動かしています。先に {string.Join("・", later)} を取り消してください";
-            _changes.RemoveAt(i);
-            if (rail.Dia.TryGetValue(ch.A, out var a)) Put(a, ch.PrevA);
-            if (ch.X != null && rail.Dia.TryGetValue(ch.X, out var x)) Put(x, ch.PrevX);
-            Version++;
-            if (ch.Direct is { Midway: true } mt)
-            {
-                _direct.Remove(ch.A);
-                undone = mt;
-                message = $"途中折返しを取消: {ch.A} は {mt.Next} に折り返さず、終点まで走る（打ち切りと {mt.Track}番線の指定を外す）"
-                    + (ch.X != null ? $"（{ch.X} の後運用は {ch.PrevX?.Number ?? "なし"} に戻す）" : "");
-            }
-            else if (ch.Direct is { } dt)
-            {
-                _direct.Remove(ch.A);
-                undone = dt;
-                message = $"直接折返を取消: {ch.A} は {dt.Next} に入換で折り返す（{dt.Track}番線の指定を外す）";
-            }
-            else
-                message = $"後運用の差し替えを取消: {ch.A} の後運用を {ch.PrevA?.Number ?? "なし"} に戻す"
-                    + (ch.X != null ? $"（{ch.X} は {ch.PrevX?.Number ?? "なし"}）" : "");
+            message = UndoLocked(i, out undone);
         }
 
         Changed?.Invoke($"{InstructionSource.Dispatcher.Label}: {message}");
         return null;
+    }
+
+    /// <summary>_lock の中で: i 番目の差し替えを戻す。記録の文を返す。直接折返・途中折返しなら undone にその指定（呼ぶ側が番線・打ち切りの指定を外す）。</summary>
+    private string UndoLocked(int i, out DirectTurn? undone)
+    {
+        undone = null;
+        var ch = _changes[i];
+        _changes.RemoveAt(i);
+        if (rail.Dia.TryGetValue(ch.A, out var a)) Put(a, ch.PrevA);
+        if (ch.X != null && rail.Dia.TryGetValue(ch.X, out var x)) Put(x, ch.PrevX);
+        Version++;
+        if (ch.Direct is { Midway: true } mt)
+        {
+            _direct.Remove(ch.A);
+            undone = mt;
+            return $"途中折返しを取消: {ch.A} は {mt.Next} に折り返さず、終点まで走る（打ち切りと {mt.Track}番線の指定を外す）"
+                + (ch.X != null ? $"（{ch.X} の後運用は {ch.PrevX?.Number ?? "なし"} に戻す）" : "");
+        }
+        if (ch.Direct is { } dt)
+        {
+            _direct.Remove(ch.A);
+            undone = dt;
+            return $"直接折返を取消: {ch.A} は {dt.Next} に入換で折り返す（{dt.Track}番線の指定を外す）";
+        }
+        return $"後運用の差し替えを取消: {ch.A} の後運用を {ch.PrevA?.Number ?? "なし"} に戻す"
+            + (ch.X != null ? $"（{ch.X} は {ch.PrevX?.Number ?? "なし"}）" : "");
+    }
+
+    /// <summary>
+    /// trains（特発臨が立てた列車）のどれかが出てくる差し替えを、新しいものから全部戻す（特発臨の取消。特発臨を立てる前の姿に戻す）。
+    /// 司令員が入れた差し替えも戻す。
+    /// 特発臨に関わらない差し替えでも、戻す差し替えの列車を、あとから動かしたものは一緒に戻す（ユーザーの決め。残すと、戻した差し替えが
+    /// それを上書きして、受け持つ列車のいない後運用や、2本が同じ後運用を持つ形になるため）。一緒に戻したものの列車を、さらにあとから
+    /// 動かしたものも、たどって一緒に戻す。だから断ることはない。
+    /// 1件ずつ「自動（特発臨）: 特発臨 {by} の取消で戻す: …」と記録に残す（司令員のものは「（司令員の差し替え）」、
+    /// 一緒に戻した関わらないものは「（同じ列車を動かしていたので一緒に戻す）」と書く）。
+    /// undone は、戻した直接折返・途中折返し（呼ぶ側が番線・打ち切りの指定を外す）。
+    /// </summary>
+    public void CancelAllOf(IReadOnlyCollection<string> trains, string by, out List<DirectTurn> undone)
+    {
+        undone = new List<DirectTurn>();
+        var messages = new List<string>();
+        lock (_lock)
+        {
+            var mine = _changes.Select((c, i) => (c, i)).Where(x => trains.Any(x.c.Involves)).Select(x => x.i).ToHashSet();
+            if (mine.Count == 0) return;
+            // 戻すものの列車を、あとから動かした差し替えを、たどって足す
+            var set = new HashSet<int>(mine);
+            var queue = new Queue<int>(mine);
+            while (queue.Count > 0)
+            {
+                var i = queue.Dequeue();
+                var moved = new HashSet<string?> { _changes[i].A, _changes[i].X };
+                moved.Remove(null);
+                for (var k = i + 1; k < _changes.Count; k++)
+                    if (!set.Contains(k) && (moved.Contains(_changes[k].A) || moved.Contains(_changes[k].X)))
+                    {
+                        set.Add(k);
+                        queue.Enqueue(k);
+                    }
+            }
+            foreach (var i in set.OrderByDescending(i => i))
+            {
+                var dispatcher = _changes[i].Source is not { } src || src.ByPerson;
+                var note = (dispatcher ? "（司令員の差し替え）" : "") + (mine.Contains(i) ? "" : "（同じ列車を動かしていたので一緒に戻す）");
+                messages.Add(UndoLocked(i, out var u) + note);
+                if (u != null) undone.Add(u);
+            }
+        }
+
+        foreach (var m in messages)
+            Changed?.Invoke($"{InstructionSource.Tokuhatsu.Label}: 特発臨 {by} の取消で戻す: {m}");
+    }
+
+    /// <summary>
+    /// 戻した直接折返・途中折返し u の、番線・打ち切りの指定を外す。外すのは、折り返しの変更が入れたもの（出所 TurnChange で、値も同じ）だけ。
+    /// 司令員があとから番線・停車の欄で入れ直したもの（出所 Dispatcher）は、同じ値でも別の値でも外さない。
+    /// map は列番の読み替え（同じ列番が2本走っていてサーバーで別の名で呼んでいる列車。なければそのまま）。
+    /// </summary>
+    public static void ClearDirectInstructions(CentralControl central, DirectTurn u, Func<string, string>? map = null)
+    {
+        string S(string t) => map?.Invoke(t) ?? t;
+        bool Mine(InstructionMark? mark) => AutoInstructionRule.Owns(InstructionSource.TurnChange, mark);
+        if (u.Midway && Mine(central.StopMark(S(u.Train), u.Station)) && central.StopOverride(S(u.Train), u.Station) == "打ち切り")
+            central.SetStop(S(u.Train), u.Station, null, InstructionSource.TurnChange);
+        if (Mine(central.TrackMark(S(u.Train), u.Station)) && central.TrackOverride(S(u.Train), u.Station) == u.Track)
+            central.SetTrack(S(u.Train), u.Station, null, InstructionSource.TurnChange);
+        if (Mine(central.TrackMark(u.Next, u.Station)) && central.TrackOverride(u.Next, u.Station) == u.Track)
+            central.SetTrack(u.Next, u.Station, null, InstructionSource.TurnChange);
+        foreach (var (mt, mk) in u.Moved)
+            if (Mine(central.TrackMark(mt, u.Station)) && central.TrackOverride(mt, u.Station) == mk)
+                central.SetTrack(mt, u.Station, null, InstructionSource.TurnChange);
     }
 
     /// <summary>差し替えをすべて取り消して、時刻表どおりに戻す（ロープレ時刻を設定したとき）。取り消した数を返す。</summary>
