@@ -155,7 +155,7 @@ public sealed class AiTrains : BackgroundService
         _central = central;
         _log = log;
         _logger = logger;
-        _adj = LoadAdjacency(Path.Combine(dataDir, "TrackCircuits.json"));
+        _adj = TrackAdjacency.Load(Path.Combine(dataDir, "TrackCircuits.json"));
         _routesBySignal = rail.Routes.Values.Where(r => r.Signal.Length > 0).GroupBy(r => r.Signal).ToDictionary(g => g.Key, g => g.ToList());
         LoadDistances(Path.Combine(dataDir, "AiTrains.json"));
         _unyoCars = UnyoCars.Load(dataDir, rail.BaseDia.Values.Select(d => d.Unyo).OfType<string>().ToHashSet());
@@ -2875,29 +2875,6 @@ public sealed class AiTrains : BackgroundService
             _stopByTrack.TryAdd((s.Station, s.Dir, s.Track), s);
             _stopByStation.TryAdd((s.Station, s.Dir), s);
         }
-    }
-
-    private static Dictionary<string, HashSet<string>> LoadAdjacency(string path)
-    {
-        var adj = new Dictionary<string, HashSet<string>>();
-        if (!File.Exists(path)) return adj;
-        using var doc = JsonDocument.Parse(File.ReadAllText(path, Encoding.UTF8), new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
-        if (!doc.RootElement.TryGetProperty("trackCircuits", out var list)) return adj;
-        HashSet<string> Of(string n) => adj.TryGetValue(n, out var s) ? s : adj[n] = new HashSet<string>();
-        foreach (var tc in list.EnumerateArray())
-        {
-            var name = tc.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
-            if (name.Length == 0 || !tc.TryGetProperty("adjacent", out var a)) continue;
-            foreach (var x in a.EnumerateArray())
-            {
-                var other = x.GetString() ?? "";
-                if (other.Length == 0) continue;
-                Of(name).Add(other);
-                Of(other).Add(name);
-            }
-        }
-
-        return adj;
     }
 
     /// <summary>
