@@ -59,6 +59,8 @@ public sealed class Rules
             _overlap.Clear();
             _leftover.Clear();
             _lastInstructions = null;
+            _forecast.Clear();
+            _atStation.Clear();
         }
         _lastDay = daySec;
         _now = daySec + _dayOffset;
@@ -74,7 +76,122 @@ public sealed class Rules
         CheckStuck(ai);
         CheckAppear(dia);
         CheckSectionCrossing(tid);
+        CheckForecastJump(dia);
+        CheckEarlyDeparture(ai);
     }
+
+    // ---- 決まり「見込みの線が飛ぶ」 ----
+
+    /// <summary>早回しの速さ（ダイヤ図の◆の時刻は実際の時刻なので、ロープレ時刻に直すのに使う）。呼ぶ側が入れる。</summary>
+    public double Speed { get; set; } = 8;
+    /// <summary>1回読むあいだに、駅の見込みの時刻がこれだけ（ロープレ時刻の分）遅れたら破り。</summary>
+    private const double JumpMinutes = 15;
+    /// <summary>これだけ（分）遅れたら、破りにはせず数える。</summary>
+    private const double JumpNoteMinutes = 5;
+    /// <summary>試験が操作を入れてから、これだけ（ロープレ時刻の分）は見ない（操作で見込みが変わるのは正しい動き）。</summary>
+    private const double JumpQuietMinutes = 3;
+    private const string JumpRule = "見込みの線が飛ぶ";
+    private readonly Dictionary<(string Train, string Station, bool Pending), double> _forecast = new(); // 列車・駅 → 見込みの着（通過）の時刻（通しの秒）
+    private double _lastOpAt = double.NegativeInfinity; // 試験が最後に操作を入れた時刻（通しの秒）
+    private readonly List<string> _smallJumps = new();
+
+    /// <summary>
+    /// 決まり「見込みの線が飛ぶ」: ダイヤ図（/api/admin/diagram）の◆の、着・通過の見込み（arriveAt）が、操作していないのに、
+    /// 1回読むあいだ（ロープレ時刻で数秒）に <see cref="JumpMinutes"/> 分より遅れない。
+    /// 待っている列車の見込みは、待った分だけ少しずつ遅れる（1回に数秒）。一度に大きく遅れるのは、見込みの計算の誤り
+    /// （11/29 本番の、出現前の 848 を待って 806A の見込みの線が約39分のびた件）。
+    /// 早まるほう（詰まりをほどいた・遅れた列車を消した）は見ない。今いる駅の◆（在線）、出現前の列車が出た境（出現前の線と走る線は作り方が違う）、
+    /// 試験が操作を入れた直後（<see cref="JumpQuietMinutes"/> 分）とロープレ時刻の設定も見ない。<see cref="JumpNoteMinutes"/> 分より大きいものは数えて結果に出す。
+    /// </summary>
+    private void CheckForecastJump(JsonElement dia)
+    {
+        if (!dia.TryGetProperty("now", out var nowEl) || !nowEl.TryGetDateTimeOffset(out var diaNow) || !dia.TryGetProperty("trains", out var trains)) return;
+        var quiet = _now - _lastOpAt >= JumpQuietMinutes * 60;
+        var live = new HashSet<(string, string, bool)>();
+        foreach (var t in trains.EnumerateArray())
+        {
+            if (!t.TryGetProperty("markers", out var markers) || markers.ValueKind != JsonValueKind.Array) continue;
+            var train = t.GetProperty("train").GetString() ?? "";
+            var list = markers.EnumerateArray().ToList();
+            var pending = list.Any(m => m.TryGetProperty("source", out var s) && s.GetString()?.StartsWith("出現前", StringComparison.Ordinal) == true);
+            foreach (var m in list)
+            {
+                var source = m.TryGetProperty("source", out var so) ? so.GetString() ?? "" : "";
+                if (source == "在線" || !m.TryGetProperty("arriveAt", out var at) || at.ValueKind != JsonValueKind.String || !at.TryGetDateTimeOffset(out var atUtc)) continue;
+                var station = m.TryGetProperty("stationId", out var sid) ? sid.GetString() ?? "" : "";
+                var key = (train, station, pending);
+                live.Add(key);
+                var game = _now + (atUtc - diaNow).TotalSeconds * Speed;
+                if (_forecast.TryGetValue(key, out var prev) && quiet)
+                {
+                    var jump = game - prev;
+                    var name = m.TryGetProperty("name", out var nm) ? nm.GetString() ?? station : station;
+                    if (jump >= JumpMinutes * 60)
+                        Report(JumpRule, train, $"{name}の見込みの時刻が、操作していないのに一度に {jump / 60:0}分遅れました（{Clock(prev)} → {Clock(game)}。{source}）", once: $"飛び|{train}");
+                    else if (jump >= JumpNoteMinutes * 60 && _smallJumps.Count < 30)
+                        _smallJumps.Add($"{_nowText} {train} {name} {jump / 60:0}分（{Clock(prev)} → {Clock(game)}）");
+                }
+                _forecast[key] = game;
+            }
+        }
+        foreach (var k in _forecast.Keys.Where(k => !live.Contains(k)).ToList()) _forecast.Remove(k);
+    }
+
+    /// <summary>通しの秒を「hh:mm:ss」にする（24時を過ぎたら 0時から）。</summary>
+    private static string Clock(double sec) => TimeSpan.FromSeconds(Math.Floor((sec % 86400 + 86400) % 86400)).ToString(@"hh\:mm\:ss");
+
+    // ---- 決まり「早発」 ----
+
+    /// <summary>ダイヤの止まる駅の発車時刻（列番 → 駅名（在線位置の駅名）→ その日の秒。24時台は 86400 より大きい）。呼ぶ側が入れる。</summary>
+    public Dictionary<string, Dictionary<string, double>> DepTimes { get; set; } = new();
+    /// <summary>
+    /// 発車時刻より、これだけ（ロープレ時刻の秒）前に出たら破り。出たのを見るのはかならず走り出したあと（1秒に1回読む）なので、
+    /// 見た時刻が発車時刻より前なら本当に早い。ロープレ時刻の文の秒の切り捨ての分だけゆとりを置く
+    /// （直す前の 0時またぎでは、最低の停車時間だけ止まって、発車時刻の 8〜14秒前に走り出していた）。
+    /// </summary>
+    private const double EarlySeconds = 2;
+    private const string EarlyRule = "早発";
+    private readonly Dictionary<string, string> _atStation = new(); // 列番 → 止まっていた駅（ダイヤで止まる駅だけ）
+
+    /// <summary>自動運転列車が駅を出たのを見たもの（列番・駅名・ロープレ時刻の文・通しの秒）。場面の確かめが読む。</summary>
+    public List<(string Train, string Station, string At, double Sec)> Departures { get; } = new();
+
+    /// <summary>
+    /// 決まり「早発」: 自動運転列車が、ダイヤで止まる駅（停・運停）を、発車時刻より前に出ない。
+    /// 自動運転列車の一覧（/api/admin/ai-trains）で、その駅に停車中（場所がその駅の中だけ）だった列車が、走り出した（状態が「走行中」）か
+    /// 駅の外にかかったときを「出た」とする。
+    /// 0時を過ぎた24時台の時刻も、そのまま比べる（ロープレ時刻は通しの秒なので、0時を過ぎると 86400 より大きい）。
+    /// 2026-12-03: 24時台の時刻を読めず発車時刻を待たなかった件・運転停車で止まらなかった件（#238）
+    /// </summary>
+    private void CheckEarlyDeparture(JsonElement ai)
+    {
+        var live = new HashSet<string>();
+        foreach (var t in ai.GetProperty("trains").EnumerateArray())
+        {
+            // 終着でダイヤの次の列番を続けて走る列車は「895C → 回1095」と出る（AiTrains.ChainNext）。続けて走っている列番で見る
+            var train = ShownTrain(t.GetProperty("train").GetString() ?? "");
+            if (!DepTimes.TryGetValue(train, out var deps)) continue;
+            live.Add(train);
+            var where = t.GetProperty("where").GetString() ?? "";
+            var status = t.GetProperty("status").GetString() ?? "";
+            if (_atStation.TryGetValue(train, out var was) && (was != where || status.StartsWith("走行中", StringComparison.Ordinal)))
+            {
+                _atStation.Remove(train);
+                Departures.Add((train, was, _nowText, _now));
+                var dep = deps[was];
+                if (_now < dep - EarlySeconds)
+                    Report(EarlyRule, train, $"{was}を、発車時刻 {Clock(dep)} より {(dep - _now) / 60:0.0}分早く出ました", once: $"早発|{train}|{was}");
+            }
+            // 駅に止まって発車を待っている（状態が「駅 に停車中（…発）」）ときから数える。引上線で折り返して番線へ入換で入る動きも
+            // 場所は同じ駅のまま駅の外にかかるので、止まる前は数えない
+            else if (deps.ContainsKey(where) && status.StartsWith(where + " に停車中", StringComparison.Ordinal)) _atStation[train] = where;
+        }
+        foreach (var k in _atStation.Keys.Where(k => !live.Contains(k)).ToList()) _atStation.Remove(k);
+    }
+
+    /// <summary>自動運転列車の一覧の列番が「895C → 回1095」の形なら、矢印の後ろ（いま走っている列番）。</summary>
+    public static string ShownTrain(string shown) =>
+        shown.LastIndexOf(" → ", StringComparison.Ordinal) is var i and >= 0 ? shown[(i + 3)..] : shown;
 
     /// <summary>走行順の食い違いが、これだけ（ロープレ時刻の分）続いたら破ったことにする（計画を作り直す間の一瞬の食い違いは見ない）。</summary>
     private const double CrossingMinutes = 2;
@@ -339,6 +456,7 @@ public sealed class Rules
         string S(string name) => body.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
         List<string> Trains() => body.TryGetProperty("trains", out var v) && v.ValueKind == JsonValueKind.Array
             ? v.EnumerateArray().Select(x => x.GetString() ?? "").ToList() : new();
+        _lastOpAt = _now; // 決まり「見込みの線が飛ぶ」は、操作の直後を見ない
         switch (path)
         {
             case "route/track":
@@ -531,6 +649,12 @@ public sealed class Rules
     public void Finish()
     {
         if (!_timeRead) Report(BadTimeRule, "-", "ロープレ時刻（gameTime）が一度も読めませんでした。決まりを見ていません", once: "時刻");
+        // 決まり「見込みの線が飛ぶ」の、破りにしない大きさのもの（数えるだけ。ふだんより増えていないかの目安）
+        if (_smallJumps.Count > 0)
+        {
+            Counts.Add($"見込みの線が {JumpNoteMinutes:0}〜{JumpMinutes:0}分飛んだ（操作していない時）: {_smallJumps.Count}回{(_smallJumps.Count >= 30 ? "以上" : "")}");
+            foreach (var j in _smallJumps.Take(10)) Counts.Add($"  {j}");
+        }
     }
 
     /// <summary>

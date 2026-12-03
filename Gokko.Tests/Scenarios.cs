@@ -1140,11 +1140,61 @@ public sealed record StationInfo(string Id, string Name, string StopType, int? T
 /// <summary>場面の操作から使う道具（司令用管理画面と同じ API を呼ぶ）。</summary>
 /// <param name="onPost">試験が入れた操作（API の道と中身）を知らせる先。決まり「司令員の出勤中」が、試験の操作を数えないために使う</param>
 /// <param name="readLog">サーバーの記録のファイルを読む（"routes"＝進路の記録、"incidents"＝出来事の記録。走っている途中のもの）</param>
+/// <param name="departures">決まり「早発」が見た、自動運転列車が駅を出たもの（列番・駅名・ロープレ時刻の文・通しの秒）</param>
 public sealed class Driver(HttpClient http, string url, Action<string> log, IReadOnlySet<string> doubleTrack, Action<string, JsonElement>? onPost = null,
-    Func<string, string>? readLog = null) : IAsyncDisposable
+    Func<string, string>? readLog = null, Func<IReadOnlyList<(string Train, string Station, string At, double Sec)>>? departures = null) : IAsyncDisposable
 {
     private FakePlayer? _player;
     private string? _dispatcherToken;
+
+    /// <summary>決まり「早発」が見た、その列車が駅を出たもの（駅名・ロープレ時刻の文・通しの秒）。</summary>
+    public List<(string Station, string At, double Sec)> DeparturesOf(string train) =>
+        (departures?.Invoke() ?? []).Where(x => x.Train == train).Select(x => (x.Station, x.At, x.Sec)).ToList();
+
+    /// <summary>
+    /// 自動運転の列車の一覧の場所と状態（場所は「新野崎」「新野崎・新野崎〜浜園」など）。走っていなければ null。
+    /// 終着でダイヤの次の列番を続けて走る列車（一覧では「895C → 回1095」）も、続けて走っている列番で探す。
+    /// </summary>
+    public async Task<(string Where, string Status)?> AiPlaceAsync(string train)
+    {
+        var ai = await http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/ai-trains");
+        foreach (var t in ai.GetProperty("trains").EnumerateArray())
+            if (Rules.ShownTrain(t.GetProperty("train").GetString() ?? "") == train)
+                return (t.GetProperty("where").GetString() ?? "", t.GetProperty("status").GetString() ?? "");
+        return null;
+    }
+
+    /// <summary>自動運転の列車の一覧の場所。走っていなければ null（<see cref="AiPlaceAsync"/>）。</summary>
+    public async Task<string?> AiWhereAsync(string train) => (await AiPlaceAsync(train))?.Where;
+
+    /// <summary>
+    /// 信号制御盤の操作（/api/relay/駅/op）を、司令員のログインの合い札で送る（先に <see cref="DispatcherOnAsync"/> で作っておく）。
+    /// adminKey が false なら管理キーを付けない（試験の HttpClient はふだん管理キーを付けているので、別の HttpClient で送る）。返ってきた ok と文。
+    /// </summary>
+    public async Task<(bool Ok, string Message)> RelayOpAsync(string station, object body, bool adminKey)
+    {
+        using var plain = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"{url}/api/relay/{station}/op") { Content = JsonContent.Create(body) };
+        req.Headers.Add("X-Crew-Token", _dispatcherToken ?? "");
+        var res = await (adminKey ? http : plain).SendAsync(req);
+        var json = await res.Content.ReadFromJsonAsync<JsonElement>();
+        return (json.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True, json.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() ?? "" : "");
+    }
+
+    /// <summary>信号制御盤のある駅のうち、盤のデータがある最初の駅と、その駅の最初の進路の回路（試験用の在線置きの相手）。</summary>
+    public async Task<(string Station, string Circuit)> RelayCircuitAsync()
+    {
+        var stations = await http.GetFromJsonAsync<JsonElement>($"{url}/api/relay/stations");
+        foreach (var s in stations.EnumerateArray().Where(s => s.GetProperty("ready").GetBoolean()))
+        {
+            var id = s.GetProperty("id").GetString() ?? "";
+            var data = await http.GetFromJsonAsync<JsonElement>($"{url}/api/relay/{id}/station");
+            if (!data.TryGetProperty("routes", out var routes)) continue;
+            foreach (var r in routes.EnumerateArray())
+                if (r.TryGetProperty("circuits", out var c) && c.GetArrayLength() > 0) return (id, c[0].GetString() ?? "");
+        }
+        throw new InvalidOperationException("信号制御盤の盤のデータのある駅が見つかりません");
+    }
 
     /// <summary>
     /// 司令員を1人出勤させる（タブレット・乗務メニューの「出勤」と同じ口）。試験の中で乗務員を作り、役職「司令員」を振って、ログインして出勤する。
