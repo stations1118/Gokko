@@ -856,8 +856,130 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             new(16.5, "1360 は津崎を出た（9992 を待たない）", d => PassedAsync(d, "1360", "TH71")),
             new(17, "9992 が津崎で出発要求をする", d => NoDiaRequestAsync(d)),
             new(27, "9992 に出発の進路が出た。ダイヤの列車は 9992 を待っていない", d => NoDiaDoneAsync(d, "9992", "TH71", [("1320A", "TH71_23T", "13:35:10"), ("1360", "TH71_23T", "13:43:50"), ("1384C", "TH71_23T", "13:50:50")]))
+        ]),
+
+        // 運転停車（ダイヤの「運停」）: 自動運転列車も止まり、発車時刻になるまで出ない（ユーザーが決めた。2026-12-03。#238 で直した）。
+        // 回1095（大道寺で 895C から列番が変わる回送）は、新野崎4番線に 10:43:30 着・10:48:50 発の運転停車（客扱いなし）。
+        // 直す前は、運転停車を通過として走り、新野崎に止まらなかった
+        new("運転停車で発車時刻まで止まる", "10:28", 26, "回1095 は新野崎4番線で運転停車（10:43:30 着・10:48:50 発）。着いてから発車時刻まで止まり、時刻より前に出ない",
+        [
+            .. Every(16.5, 20.5, 0.5, "回1095 が新野崎に止まっている（発車時刻 10:48:50 より前に出ていない）", d => StaysAtAsync(d, "回1095", "新野崎")),
+            new(25, "回1095 が新野崎を発車時刻より後に出た", d => DepartedAfterAsync(d, "回1095", "新野崎", "10:48:50"))
+        ]),
+
+        // 0時をまたぐ自動運転列車（#238 で直した）: ダイヤの24時台の時刻（"24:01:30"）を読めず「時刻なし」になり、発車時刻を待たなかった。
+        // 2365（高見沢 24:01:30・水越 24:04:00・藤江 24:06:05 発、大道寺 24:08:50 着）と 2398（津崎 24:03:50・浜園 24:06:00・新野崎 24:11:40 発、
+        // 大道寺 24:15:55 着）が、0時を過ぎた駅を発車時刻より前に出ない（決まり「早発」で全部の止まる駅を見る）。
+        // ダイヤには、24時台に始発駅を出る列車がない（いちばん遅い始発は 2365 の日野森 23:59:00）ので、24時台の始発は見られない
+        new("0時をまたぐ自動運転列車", "23:50", 26, "2365・2398 が、0時を過ぎた24時台の時刻の駅を、発車時刻より前に出ない（決まり「早発」）。0時を過ぎてから2駅以上を出たのを見る",
+        [
+            new(25.5, "2365・2398 が0時を過ぎてから止まる駅を出た（発車時刻より前に出ていない）", d =>
+            {
+                foreach (var train in new[] { "2365", "2398" })
+                {
+                    var after = d.DeparturesOf(train).Where(x => x.Sec >= 86400).ToList();
+                    d.Log($"{train} が0時を過ぎてから出た駅: {(after.Count == 0 ? "なし" : string.Join("、", after.Select(x => $"{x.Station} {x.At}")))}");
+                    if (after.Count < 2) throw new InvalidOperationException($"{train} が0時を過ぎてから止まる駅を出たのを {after.Count}駅しか見ていません（{d.DeparturesOf(train).Count}駅を見た）。決まり「早発」で見ていません");
+                }
+                return Task.CompletedTask;
+            })
+        ]),
+
+        // 列番が別の列番の一部になる2本（872 と 3872）が、同じ駅（新野崎）で入換と出発をする（#241 で、入換の列車を待つかの判断が、
+        // 区切りなしの Contains で 872 が 3872 に当たっていたのを直した）。3872 は新野崎1番線に 08:30:30 に着き、入換で4番線へ移って 3873 で 08:46:20 に出る。
+        // 872 は新野崎2番線 08:34:50 発（3872 の接続を受ける）。どちらも詰まらず、872 は新野崎を出て、3873 も新野崎を出る
+        new("列番の一部が同じ2本が新野崎で入換と出発", "08:20", 32, "3872 が新野崎1番線に着いて入換で4番線へ移り 3873 で出る間に、872 が新野崎2番線から出る。872 が 3872 の入換を待ち続けず、どちらも出る",
+        [
+            new(10.5, "3872 が新野崎に着いた", async d => d.Log($"3872: {await d.AiWhereAsync("3872") ?? "いない"}（{await d.AiStatusAsync("3872") ?? "-"}）・872: {await d.AiWhereAsync("872") ?? "いない"}")),
+            new(19, "872 が新野崎を出た（3872 の入換を待ち続けていない）", d => PassedAsync(d, "872", "TH67")),
+            new(31, "3872 が入換をして、3873 で新野崎を出た", async d =>
+            {
+                if ((await d.AiTrainsAsync()).Contains("3872")) throw new InvalidOperationException($"3872 が入換をしていません: {await d.AiWhereAsync("3872")}（{await d.AiStatusAsync("3872")}）");
+                await PassedAsync(d, "3873", "TH67");
+            })
+        ]),
+
+        // 接続を切ったあとロープレ時刻を設定すると、接続待ちが戻る（ユーザーが決めた。2026-12-03。#241 で直した。
+        // ロープレ時刻の設定は、手で入れた指示をまとめて消す。接続の切りも、司令員が切った組も自動で切った組も戻す）。
+        // 大道寺の 1991C（19:23 発）は 1873（19:21:30 着）を待つ（ダイヤの「(接)」）。試験が切ってから、ロープレ時刻を 19:16 に設定する
+        new("接続を切ったあとロープレ時刻を設定すると戻る", "18:55", 26, "大道寺で 1991C が 1873 を待つ接続を切り、ロープレ時刻を 19:16 に設定する。接続待ちが戻る（切れていない）",
+        [
+            new(19.5, "1991C の 1873 待ちを切る", async d =>
+            {
+                if (await d.ConnectionRowAsync("1991C") is not { } row) throw new InvalidOperationException("接続待ちの一覧に 1991C がいません");
+                var key = row.GetProperty("key").GetString() ?? "";
+                await d.PostAsync("route/connection", new { key, cut = true });
+                if (await d.ConnectionRowAsync("1991C") is not { } after || !after.GetProperty("cut").GetBoolean()) throw new InvalidOperationException("接続を切れませんでした");
+                d.Log($"1991C の接続を切った（{key}）");
+            }),
+            new(20, "ロープレ時刻を 19:16 に設定する", async d =>
+            {
+                await d.PostAsync("clock", new { time = "19:16:00", running = true });
+                d.Log("ロープレ時刻を 19:16 に設定");
+            }),
+            new(24, "1991C の 1873 待ちが戻っている", async d =>
+            {
+                var line = d.RecordLines("incidents").FirstOrDefault(l => l.Contains("1991C の 1873 待ち") && l.Contains("接続の切り"));
+                d.Log($"記録: {line ?? "（戻した記録なし）"}");
+                if (await d.ConnectionRowAsync("1991C") is not { } row) throw new InvalidOperationException("ロープレ時刻を設定したあと、接続待ちの一覧に 1991C がいません");
+                if (row.GetProperty("cut").GetBoolean()) throw new InvalidOperationException("ロープレ時刻を設定しても、接続が切れたままです");
+            })
+        ]),
+
+        // 試験の仕組みの口の守り（#233・#235 で直した）:
+        // ・信号制御盤の試験用の在線置き（op=occ）は、ログインしただけの人には断り、管理キーを付けたときだけ通す（試験のサーバーは Gokko:RelayPanelTestOcc を設定しない）
+        // ・全員の出勤を外す（勤怠管理）は、乗務の出勤と行路だけを外し、司令員の出勤は残す（ユーザーが決めた。2026-12-03）
+        new("信号制御盤の在線置きと出勤の外しの守り", "12:00", 4, "ログインしただけの人の信号制御盤の在線置きは断られ、管理キーつきなら通る。全員の出勤を外しても、司令員の出勤は残る",
+        [
+            new(0.3, "司令員が出勤する", async d => { await d.DispatcherOnAsync(); d.Log("司令員（試験の中で作った人）が出勤した"); }),
+            new(0.6, "信号制御盤の在線置きは、ログインだけでは断られ、管理キーつきなら通る", async d =>
+            {
+                var (station, circuit) = await d.RelayCircuitAsync();
+                var plain = await d.RelayOpAsync(station, new { op = "occ", id = circuit }, adminKey: false);
+                d.Log($"{station} {circuit} ログインだけ: {(plain.Ok ? "通った" : "断られた")}（{plain.Message}）");
+                if (plain.Ok) throw new InvalidOperationException("ログインしただけの人の、試験用の在線置きが通りました");
+                var keyed = await d.RelayOpAsync(station, new { op = "occ", id = circuit }, adminKey: true);
+                d.Log($"{station} {circuit} 管理キーつき: {(keyed.Ok ? "通った" : "断られた")}（{keyed.Message}）");
+                if (!keyed.Ok) throw new InvalidOperationException($"管理キーをつけた試験用の在線置きが断られました: {keyed.Message}");
+                var back = await d.RelayOpAsync(station, new { op = "occ", id = circuit }, adminKey: true); // 置いた在線を消す
+                if (!back.Ok) throw new InvalidOperationException($"置いた在線を消せませんでした: {back.Message}");
+            }),
+            new(1, "全員の出勤を外しても、司令員の出勤は残る", async d =>
+            {
+                await d.PostAsync("crew/attend/clear", new { });
+                if (!await d.DispatcherOnDutyAsync()) throw new InvalidOperationException("全員の出勤を外したら、司令員の出勤まで外れました");
+                d.Log("全員の出勤を外した。司令員の出勤は残っている");
+            }),
+            new(1.5, "司令員が退勤する", async d => { await d.DispatcherOffAsync(); d.Log("司令員が退勤した"); })
         ])
     ];
+
+    /// <summary>
+    /// 自動運転列車 train が、駅 station（在線位置の駅名）に止まっているか、まだ着いていない。決まり「早発」が、その駅を出たのを見ていたら（発車時刻の前）失敗。
+    /// 着く前（遅れている）は、記録に出すだけ。
+    /// </summary>
+    private static async Task StaysAtAsync(Driver d, string train, string station)
+    {
+        var (where, status) = await d.AiPlaceAsync(train) ?? throw new InvalidOperationException($"{train} が走っていません");
+        if (d.DeparturesOf(train).FirstOrDefault(x => x.Station == station) is { Station: not null } left)
+            throw new InvalidOperationException($"{train} が、発車時刻より前の {left.At} に{station}を出ました（いま: {where}）");
+        if (d.Recall("stays").All(x => x.Station != status))
+        {
+            d.Remember("stays", train, status);
+            d.Log($"{train}: {where}（{status}）");
+        }
+    }
+
+    /// <summary>決まり「早発」が、自動運転列車 train が駅 station を出たのを見ていて、出たのが発車時刻 dep（"hh:mm:ss"）より後。</summary>
+    private static Task DepartedAfterAsync(Driver d, string train, string station, string dep)
+    {
+        var left = d.DeparturesOf(train).Where(x => x.Station == station).ToList();
+        if (left.Count == 0) throw new InvalidOperationException($"{train} が{station}に止まって出たのを見ていません（見た駅: {string.Join("、", d.DeparturesOf(train).Select(x => x.Station))}）");
+        Rules.TryParseTime(dep, out var depSec);
+        d.Log($"{train} は{station}を {left[0].At} に出た（発車時刻 {dep}）");
+        if (left[0].Sec < depSec) throw new InvalidOperationException($"{train} が{station}を、発車時刻 {dep} より前の {left[0].At} に出ました");
+        return Task.CompletedTask;
+    }
 
     /// <summary>
     /// 単線区間 a〜b の、いまの走行順（在線位置の画面の並び）で、first を second より先にした並び（ほかの列車の前後はそのまま。司令用管理画面で並べ替えて送るのと同じ）。
