@@ -210,15 +210,49 @@ public sealed class DiaTrain
     public Dictionary<string, (string StopType, int? Track)> Stations { get; } = new();
 
     /// <summary>この列車を写して、「終点のあと」だけ差し替えたもの（終夜運転で、留置になる所定の列車を臨時列車につなぐ）。</summary>
-    public DiaTrain WithTurn(DiaTurn? turn)
+    public DiaTrain WithTurn(DiaTurn? turn) => Copy(Stops, turn);
+
+    /// <summary>
+    /// この列車を写して、時刻表（stops）と「終点のあと」（turn）を差し替えたもの（この列車は変えない）。
+    /// 列車の写しはすべてここで作る（項目を足したときに、写し漏れが出ないように）。駅ごとの停車・番線（Stations）はそのまま写す。
+    /// </summary>
+    public DiaTrain Copy(IEnumerable<DiaStop> stops, DiaTurn? turn)
     {
         var c = new DiaTrain
         {
             Number = Number, Type = Type, TypeLabel = TypeLabel, Dest = Dest, TerminalId = TerminalId, Next = Next, Unyo = Unyo, Cars = Cars, Turn = turn
         };
-        c.Stops.AddRange(Stops);
+        c.Stops.AddRange(stops);
         foreach (var (k, v) in Stations) c.Stations[k] = v;
         return c;
+    }
+}
+
+/// <summary>軌道回路のつながり（TrackCircuits.json の adjacent）。</summary>
+public static class TrackAdjacency
+{
+    /// <summary>回路名 → となりの回路。つながりは両向きにする（片方にしか書いていない所もあるため）。ファイルがなければ空。</summary>
+    public static Dictionary<string, HashSet<string>> Load(string path)
+    {
+        var adj = new Dictionary<string, HashSet<string>>();
+        if (!File.Exists(path)) return adj;
+        using var doc = JsonDocument.Parse(File.ReadAllText(path, Encoding.UTF8), new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+        if (!doc.RootElement.TryGetProperty("trackCircuits", out var list)) return adj;
+        HashSet<string> Of(string n) => adj.TryGetValue(n, out var s) ? s : adj[n] = new HashSet<string>();
+        foreach (var tc in list.EnumerateArray())
+        {
+            var name = tc.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
+            if (name.Length == 0 || !tc.TryGetProperty("adjacent", out var a)) continue;
+            foreach (var x in a.EnumerateArray())
+            {
+                var other = x.GetString() ?? "";
+                if (other.Length == 0) continue;
+                Of(name).Add(other);
+                Of(other).Add(name);
+            }
+        }
+
+        return adj;
     }
 }
 

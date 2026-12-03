@@ -19,13 +19,13 @@ public static class UntenkaEndpoints
         var g = app.MapGroup("/api/untenka").AddEndpointFilter(async (ctx, next) =>
         {
             var crew = ctx.HttpContext.RequestServices.GetRequiredService<CrewRoster>();
-            var token = ctx.HttpContext.Request.Headers["X-Crew-Token"].ToString();
+            var token = ctx.HttpContext.Request.CrewToken();
             if (crew.UserOfToken(token) is null)
-                return Results.Json(new { message = token.Length > 0 ? "ログインが切れました。もう一度ログインしてください" : "ログインしてください", login = true }, statusCode: 401);
+                return CrewAuth.LoginExpired(token);
             return await next(ctx);
         });
 
-        static string Me(HttpContext ctx, CrewRoster crew) => crew.UserOfToken(ctx.Request.Headers["X-Crew-Token"].ToString())!;
+        static string Me(HttpContext ctx, CrewRoster crew) => crew.CrewIdOf(ctx.Request)!;
 
         // 入力に使う決まりごと（駅・番線・種別・標準運転時分）。画面を開いたときに1回だけ読む
         g.MapGet("/base", (HttpContext ctx, CrewRoster crew, RailData rail, TempTrains temp) =>

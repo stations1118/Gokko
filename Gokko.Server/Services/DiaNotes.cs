@@ -797,17 +797,7 @@ public static class DiaNotes
         return $"{head}{TypeChar(u.Train)}{DestChar(u.Train.Dest)}{track}{sec / 60 % 60:00}{how}";
     }
 
-    private static DiaTrain Copy(DiaTrain d, List<DiaStop> stops)
-    {
-        var n = new DiaTrain
-        {
-            Number = d.Number, Type = d.Type, TypeLabel = d.TypeLabel, Dest = d.Dest, TerminalId = d.TerminalId, Next = d.Next,
-            Unyo = d.Unyo, Cars = d.Cars, Turn = d.Turn
-        };
-        n.Stops.AddRange(stops);
-        foreach (var (k, v) in d.Stations) n.Stations[k] = v;
-        return n;
-    }
+    private static DiaTrain Copy(DiaTrain d, List<DiaStop> stops) => d.Copy(stops, d.Turn);
 
     private static int? Sec(string? hms)
     {
