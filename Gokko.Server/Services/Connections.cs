@@ -96,7 +96,7 @@ public sealed class ConnectionTable(RailData data)
                     foreach (Match m in NoteRx.Matches(s.Note))
                     {
                         var arrive = m.Groups["k"].Value == "着"; // 相手が着く（この列車が待つ）
-                        var mine = arrive ? Sec(s.Dep) : Sec(s.Arr) ?? Sec(s.Dep);
+                        var mine = arrive ? DiaTime.Sec(s.Dep) : DiaTime.Sec(s.Arr) ?? DiaTime.Sec(s.Dep);
                         if (mine == null) continue;
                         var other = Find(trains, t, sid, m, arrive, mine.Value);
                         if (other == null) continue;
@@ -125,20 +125,11 @@ public sealed class ConnectionTable(RailData data)
         return trains.Where(o => o != self && o.Type.StartsWith(type, StringComparison.Ordinal))
             .Select(o => (Train: o, Stop: o.Stops.FirstOrDefault(x => x.StationId == sid)))
             .Where(x => x.Stop != null && (track == null || x.Stop.Track == track))
-            .Select(x => (x.Train, x.Stop!, T: (arrive ? Sec(x.Stop!.Arr) ?? Sec(x.Stop!.Dep) : Sec(x.Stop!.Dep)) ?? -1))
+            .Select(x => (x.Train, x.Stop!, T: (arrive ? DiaTime.Sec(x.Stop!.Arr) ?? DiaTime.Sec(x.Stop!.Dep) : DiaTime.Sec(x.Stop!.Dep)) ?? -1))
             .Where(x => x.T >= 0 && (int)(x.T / 60) % 60 == mm && Math.Abs(x.T - mine) <= 40 * 60)
             .OrderBy(x => dest.Length > 0 && x.Train.Stops.LastOrDefault()?.Name.Contains(dest) == true ? 0 : 1)
             .ThenBy(x => Math.Abs(x.T - mine))
             .Select(x => ((DiaTrain, DiaStop, double)?)x)
             .FirstOrDefault();
-    }
-
-    private static double? Sec(string? text)
-    {
-        if (string.IsNullOrEmpty(text)) return null;
-        var p = text.Split(':');
-        if (p.Length < 2 || !int.TryParse(p[0], out var hh) || !int.TryParse(p[1], out var mm)) return null;
-        var ss = p.Length > 2 && int.TryParse(p[2], out var x) ? x : 0;
-        return hh * 3600 + mm * 60 + ss;
     }
 }

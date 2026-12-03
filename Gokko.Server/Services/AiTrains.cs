@@ -82,6 +82,11 @@ public sealed class AiTrains : BackgroundService
     private readonly List<Dictionary<string, double>> _signalRuns = new();
     private readonly List<List<(double Pos, double Kmh)>> _limitRuns = new(); // _signalRuns と同じ並び。制限速度が変わった地点
     private readonly List<Dictionary<string, int>> _trackRuns = new(); // _signalRuns と同じ並び。その走りで止まった駅の番線
+    // 読み込んだあとで作り置くもの（LoadDistances。毎周期、列車ごとに探し直さない）
+    private readonly List<double> _signalRunEnds = new(); // _signalRuns と同じ並び。その走りのいちばん先の信号機の位置
+    private readonly Dictionary<string, List<int>> _limitRunsBySignal = new(); // 信号機 → その信号機があり、制限の記録がある走り（並びの順）
+    private readonly Dictionary<(string Station, Dir Dir, int Track), StopSpec> _stopByTrack = new(); // _stops の、駅・向き・番線ごとの最初のもの
+    private readonly Dictionary<(string Station, Dir Dir), StopSpec> _stopByStation = new(); // _stops の、駅・向きごとの最初のもの
     private readonly Dictionary<(string, string), double?> _chainCache = new(); // ChainDistance の答え
     private Dictionary<string, List<(string To, double D)>>? _chainEdges; // ChainDistance の道（記録の隣どうしの信号機）
     private readonly List<StopSpec> _stops = new();
@@ -150,7 +155,7 @@ public sealed class AiTrains : BackgroundService
         _central = central;
         _log = log;
         _logger = logger;
-        _adj = LoadAdjacency(Path.Combine(dataDir, "TrackCircuits.json"));
+        _adj = TrackAdjacency.Load(Path.Combine(dataDir, "TrackCircuits.json"));
         _routesBySignal = rail.Routes.Values.Where(r => r.Signal.Length > 0).GroupBy(r => r.Signal).ToDictionary(g => g.Key, g => g.ToList());
         LoadDistances(Path.Combine(dataDir, "AiTrains.json"));
         _unyoCars = UnyoCars.Load(dataDir, rail.BaseDia.Values.Select(d => d.Unyo).OfType<string>().ToHashSet());
@@ -233,8 +238,8 @@ public sealed class AiTrains : BackgroundService
             if ((t.Plan[i].Dep ?? t.Plan[i].Arr) is { } d) (at, due) = (t.Plan[i], d);
         if (at == null) return null;
         foreach (var number in new[] { t.Number, t.Dia.Number }.Distinct())
-            if (_central.OpenAt(number, at.StationId) is { } openAt && Wrap(GameAt(openAt, now) - due) > TimeSpan.Zero) due = GameAt(openAt, now);
-        var raw = Wrap(now - due).TotalSeconds;
+            if (_central.OpenAt(number, at.StationId) is { } openAt && DiaTime.Wrap(GameAt(openAt, now) - due) > TimeSpan.Zero) due = GameAt(openAt, now);
+        var raw = DiaTime.Wrap(now - due).TotalSeconds;
 
         // 人が止めている・待てば動く待ちは、止まっている間だけ数えない（走っている間の理由の文は、この先の駅のことなので見ない）。
         // ユーザーの列車のせいの待ち（shielded）は、遅いユーザーの列車の後ろをゆっくり走っている間も数えない
@@ -297,7 +302,7 @@ public sealed class AiTrains : BackgroundService
                 var step = t.Dir.Step();
                 var front = t.Dir == Dir.Down ? t.Info.Zones.Max() : t.Info.Zones.Min();
                 var why = (t.PlanDetail ?? t.RouteMessage ?? "") + " " + t.Status;
-                if (!blockers.Any(b => b.Dir == t.Dir && b.Number != t.Number && b.Zones.Any(z => (z - front) * step is >= 1 and <= 2) || NamesTrain(why, b.Number))) continue;
+                if (!blockers.Any(b => b.Dir == t.Dir && b.Number != t.Number && b.Zones.Any(z => (z - front) * step is >= 1 and <= 2) || RouteEngine.MentionsTrain(why, b.Number))) continue;
                 shielded.Add(t.Id);
                 blockers.Add((t.Number, t.Dir, t.Info.Zones));
                 added = true;
@@ -305,19 +310,6 @@ public sealed class AiTrains : BackgroundService
             if (!added) break;
         }
         return shielded;
-    }
-
-    /// <summary>文の中に、その列番が1つの列番として出ているか（1873 は 1873C・回1873 の中では数えない）。</summary>
-    private static bool NamesTrain(string text, string number)
-    {
-        if (number.Length == 0) return false;
-        for (var i = text.IndexOf(number, StringComparison.Ordinal); i >= 0; i = text.IndexOf(number, i + 1, StringComparison.Ordinal))
-        {
-            var before = i > 0 && char.IsLetterOrDigit(text[i - 1]);
-            var after = i + number.Length < text.Length && char.IsLetterOrDigit(text[i + number.Length]);
-            if (!before && !after) return true;
-        }
-        return false;
     }
 
     // =========================================================================================
@@ -364,7 +356,7 @@ public sealed class AiTrains : BackgroundService
         }
         return list;
 
-        static TimeSpan? DayTime(string? hms) => Time(hms) is { } t && t < TimeSpan.FromHours(4) ? t + TimeSpan.FromDays(1) : Time(hms);
+        static TimeSpan? DayTime(string? hms) => DiaTime.TimeOfDay(hms) is { } t ? TimeSpan.FromSeconds(DiaTime.DaySec(t.TotalSeconds)) : null;
         static string? Hm(string? hms) => hms is { Length: >= 5 } ? hms[..5] : hms;
     }
 
@@ -399,10 +391,10 @@ public sealed class AiTrains : BackgroundService
             // 出す駅は Add で駅を指定しなかったときと同じ選び方
             var stops = dia.Stops.Where(s => s.StationId != null && _rail.Stations.TryGetValue(s.StationId, out var sd) && sd.RouteControl).ToList();
             var start = stops.Take(Math.Max(0, stops.Count - 1))
-                .FirstOrDefault(s => Time(s.Dep ?? s.Arr) is { } t && Wrap(t - now) >= TimeSpan.Zero && !PassesWithoutTrack(s, dir));
-            if (start == null || Time(start.Dep ?? start.Arr) is not { } dep || Wrap(dep - now) > PendingHorizon) continue;
+                .FirstOrDefault(s => DiaTime.TimeOfDay(s.Dep ?? s.Arr) is { } t && DiaTime.Wrap(t - now) >= TimeSpan.Zero && !PassesWithoutTrack(s, dir));
+            if (start == null || DiaTime.TimeOfDay(start.Dep ?? start.Arr) is not { } dep || DiaTime.Wrap(dep - now) > PendingHorizon) continue;
             var hms = start.Dep ?? start.Arr ?? "";
-            list.Add((Wrap(dep - now), new CandidateView(number, dia.TypeLabel, start.Name, hms.Length >= 5 ? hms[..5] : hms,
+            list.Add((DiaTime.Wrap(dep - now), new CandidateView(number, dia.TypeLabel, start.Name, hms.Length >= 5 ? hms[..5] : hms,
                 dia.Dest.Length > 0 ? dia.Dest : dia.Stops[^1].Name, CarsOf(number), pending.Contains(number))));
         }
 
@@ -504,7 +496,7 @@ public sealed class AiTrains : BackgroundService
             foreach (var s in stops)
             {
                 if (stationName is { Length: > 0 } && s.Name != stationName) continue;
-                if (stationName is not { Length: > 0 } && now is { } n && Time(s.Dep ?? s.Arr) is { } t && Wrap(t - n) < TimeSpan.Zero) continue;
+                if (stationName is not { Length: > 0 } && now is { } n && DiaTime.TimeOfDay(s.Dep ?? s.Arr) is { } t && DiaTime.Wrap(t - n) < TimeSpan.Zero) continue;
                 if (s == stops.LastOrDefault() && stationName is not { Length: > 0 }) continue; // 終着には出さない
                 if (stationName is not { Length: > 0 } && PassesWithoutTrack(s, dir.Value)) continue;
                 start = s;
@@ -547,7 +539,7 @@ public sealed class AiTrains : BackgroundService
             foreach (var s in dia.Stops.Skip(from))
             {
                 if (s.StationId == null || !InArea(s.StationId)) continue;
-                train.Plan.Add(s == start ? new PlanStop(s.Name, s.StationId, true, s.Track, Time(s.Arr), Time(s.Dep), dia, s) : PlanOf(dia, s));
+                train.Plan.Add(s == start ? new PlanStop(s.Name, s.StationId, true, s.Track, DiaTime.TimeOfDay(s.Arr), DiaTime.TimeOfDay(s.Dep), dia, s) : PlanOf(dia, s));
             }
 
             // 最初の道筋: 出す番線の軌道回路。停止位置は、番線ごとの表（出発信号機の手前）から
@@ -561,8 +553,8 @@ public sealed class AiTrains : BackgroundService
             train.StartHead = train.Head;
             train.StartTrack = track;
             // 出す前に抑止で止めていた分は、遅れに数えない（RemoveIfLate。抑止を外してすぐ、遅れで消さないように）
-            if (auto && _heldSeen.TryGetValue(number, out var heldAt) && Time(start.Dep ?? start.Arr) is { } startDue)
-                train.ExcusedSeconds = Math.Max(0, Wrap(heldAt - startDue).TotalSeconds);
+            if (auto && _heldSeen.TryGetValue(number, out var heldAt) && DiaTime.TimeOfDay(start.Dep ?? start.Arr) is { } startDue)
+                train.ExcusedSeconds = Math.Max(0, DiaTime.Wrap(heldAt - startDue).TotalSeconds);
             train.Info = new PlayerInfo
             {
                 ConnectionId = train.Id, Mode = ShareMode.Shared, InGame = true, TrainCrewConnected = true, TrainNumber = number,
@@ -1029,7 +1021,7 @@ public sealed class AiTrains : BackgroundService
             if (!t.Plan.Skip(t.DwellIndex + 1).Any()) ChainNext(t);
             var stopNow = t.Plan[t.DwellIndex];
             var depAt = stopNow.Dep ?? stopNow.Arr;
-            var ready = (utcNow - t.ArrivedUtc).TotalSeconds * _clock.Speed >= MinDwellSeconds && (depAt == null || nowGame == null || IsLater(nowGame.Value, depAt.Value));
+            var ready = (utcNow - t.ArrivedUtc).TotalSeconds * _clock.Speed >= MinDwellSeconds && (depAt == null || nowGame == null || DiaTime.IsLater(nowGame.Value, depAt.Value));
             var terminal = !t.Plan.Skip(t.DwellIndex + 1).Any();
             if (terminal)
             {
@@ -1047,7 +1039,7 @@ public sealed class AiTrains : BackgroundService
                         return;
                     }
 
-                    if (ready && (depAt == null || nowGame == null || Wrap(nowGame.Value - depAt.Value) > TimeSpan.FromSeconds(60))) t.FinishedUtc ??= utcNow - TerminalLinger;
+                    if (ready && (depAt == null || nowGame == null || DiaTime.Wrap(nowGame.Value - depAt.Value) > TimeSpan.FromSeconds(60))) t.FinishedUtc ??= utcNow - TerminalLinger;
                     t.Status = ready ? $"{stopNow.Name} で出発の進路待ち（この先は線区の外）" : $"{stopNow.Name} に停車中（{(depAt is { } d0 ? d0.ToString(@"hh\:mm\:ss") : "")}発。この先は線区の外）";
                     UpdateInfo(t);
                     return;
@@ -1093,7 +1085,7 @@ public sealed class AiTrains : BackgroundService
                     // 自動進路構成が扱う駅がもうない（入換の進路を開けない）まま、
                     // 次の列番の発車1分前になったら、この列車は消す（次の列番は、その時刻にダイヤの番線へ出す）
                     if (t.PlanDetail == null && nowGame is { } ng1 && _rail.DiaOf(sn)?.Stops.FirstOrDefault(s => s.StationId == stopNow.StationId) is { } ns
-                        && Time(ns.Dep ?? ns.Arr) is { } nsDep && Wrap(ng1 - nsDep) >= -TimeSpan.FromSeconds(60))
+                        && DiaTime.TimeOfDay(ns.Dep ?? ns.Arr) is { } nsDep && DiaTime.Wrap(ng1 - nsDep) >= -TimeSpan.FromSeconds(60))
                     {
                         t.FinishedUtc ??= utcNow - TerminalLinger;
                         t.Status = $"{stopNow.Name} で入換の進路が開かないので終わり（{sn} は {stopNow.Name} の番線に出します）";
@@ -1110,7 +1102,7 @@ public sealed class AiTrains : BackgroundService
                 if (t.Number.StartsWith("連") && t.Number[1..] is { Length: > 0 } cn)
                 {
                     if (nowGame is { } ng2 && _rail.DiaOf(cn)?.Stops.FirstOrDefault(s => s.StationId == stopNow.StationId) is { } cs
-                        && Time(cs.Dep ?? cs.Arr) is { } cdep && Wrap(ng2 - cdep) > WaitLimits.GiveUp)
+                        && DiaTime.TimeOfDay(cs.Dep ?? cs.Arr) is { } cdep && DiaTime.Wrap(ng2 - cdep) > WaitLimits.GiveUp)
                     {
                         t.FinishedUtc ??= utcNow - TerminalLinger;
                         t.Status = $"{stopNow.Name} で {cn} が来ないので終わり";
@@ -1134,7 +1126,7 @@ public sealed class AiTrains : BackgroundService
             }
 
             // 赤山町で始めるはずのユーザーがまだ来ていない（三郷から来る下り）: 発車時刻から WaitLimits.StandInWait まで待つ。来たら Tick で引き継ぐ
-            if (ready && stopNow.StationId == StandInStation && _standInExpected.Contains(t.Number) && nowGame is { } ngw && depAt is { } dw && !IsLater(ngw, dw + WaitLimits.StandInWait))
+            if (ready && stopNow.StationId == StandInStation && _standInExpected.Contains(t.Number) && nowGame is { } ngw && depAt is { } dw && !DiaTime.IsLater(ngw, dw + WaitLimits.StandInWait))
             {
                 t.Status = $"{stopNow.Name} でユーザーの列車（{t.Number}）を待っています（{(dw + WaitLimits.StandInWait).ToString(@"hh\:mm")} まで。来なければ自動運転のまま先へ）";
                 UpdateInfo(t);
@@ -1179,7 +1171,7 @@ public sealed class AiTrains : BackgroundService
         {
             if (next != null && (next.Arr ?? next.Dep) is { } due)
             {
-                var remain = Wrap(due - ng).TotalSeconds;
+                var remain = DiaTime.Wrap(due - ng).TotalSeconds;
                 var dist = stopX is { } x ? x - t.Head : EstimateDistance(t, next);
                 if (dist is { } dd && dd > 0)
                     cruise = remain <= 10 ? 110 / 3.6 : Math.Clamp(dd / remain * 1.1, 35 / 3.6, 110 / 3.6);
@@ -1190,7 +1182,7 @@ public sealed class AiTrains : BackgroundService
             foreach (var pass in t.Plan.Skip(t.PlanIndex).TakeWhile(p => p != next).Where(p => !p.Stops))
             {
                 if ((pass.Dep ?? pass.Arr) is not { } pdue || EstimateDistance(t, pass) is not { } pd || pd <= 0) continue;
-                var prem = Wrap(pdue - ng).TotalSeconds;
+                var prem = DiaTime.Wrap(pdue - ng).TotalSeconds;
                 if (prem > 10) cruise = Math.Min(cruise, Math.Max(35 / 3.6, pd / prem * 1.1));
             }
         }
@@ -1334,7 +1326,7 @@ public sealed class AiTrains : BackgroundService
         {
             if (s.StationId == null || !InArea(s.StationId)) continue;
             var isFirst = t.Plan.Count == 0;
-            t.Plan.Add(isFirst ? new PlanStop(s.Name, s.StationId, true, s.Track, null, Time(s.Dep) ?? Time(turn.Time), nd, s) : PlanOf(nd, s));
+            t.Plan.Add(isFirst ? new PlanStop(s.Name, s.StationId, true, s.Track, null, DiaTime.TimeOfDay(s.Dep) ?? DiaTime.TimeOfDay(turn.Time), nd, s) : PlanOf(nd, s));
         }
 
         // 今いる軌道回路（引上線）から、反対向きに道筋を作り直す
@@ -1453,7 +1445,7 @@ public sealed class AiTrains : BackgroundService
         var here = t.Path.SelectMany(s => s.Circuits).LastOrDefault(c => c.Start < t.Head)?.Name;
         if (here == null || st.TrackCircuit.FirstOrDefault(kv => kv.Value == here) is not { Value: not null } hit) return false;
         var track = hit.Key;
-        if (_stops.FirstOrDefault(s => s.Station == p.Name && s.Dir == t.Dir && s.Track == track) is { } spec && BoundaryOf(t, spec.Signal) != null) return false;
+        if (StopOf(p.Name, t.Dir, track) is { } spec && BoundaryOf(t, spec.Signal) != null) return false;
 
         var before = ((FindStop(p.Name, t.Dir, track) ?? FindStop(st.Name, t.Dir, track))?.Before ?? 20)
                      + MarkerOffset(t, p.Name, t.Dir, track, t.Plan.Count > 0 && t.Plan[^1].StationId == p.StationId);
@@ -1516,7 +1508,7 @@ public sealed class AiTrains : BackgroundService
         }
 
         var old = t.Number;
-        Become(t, number, nd, dir, st, track, platform, i, Time(_rail.Turns.TurnOf(t.Dia)?.Time), utcNow);
+        Become(t, number, nd, dir, st, track, platform, i, DiaTime.TimeOfDay(_rail.Turns.TurnOf(t.Dia)?.Time), utcNow);
         t.Status = $"{st.Name} {track}番線で折り返し（{old} → {number}）";
         _log.Note($"にぎやかし: {old} は {st.Name} で折り返して {number} になりました");
         return true;
@@ -1567,7 +1559,7 @@ public sealed class AiTrains : BackgroundService
         t.StartTrack = track;
         t.Plan.Clear();
         var first = nd.Stops[i];
-        t.Plan.Add(new PlanStop(first.Name, st.Id, true, track, null, Time(first.Dep) ?? depFallback));
+        t.Plan.Add(new PlanStop(first.Name, st.Id, true, track, null, DiaTime.TimeOfDay(first.Dep) ?? depFallback));
         foreach (var s in nd.Stops.Skip(i + 1))
         {
             if (s.StationId == null || !InArea(s.StationId)) continue;
@@ -1613,7 +1605,7 @@ public sealed class AiTrains : BackgroundService
         var i = nd.Stops.FindIndex(s => s.StationId == here.StationId);
         if (i < 0 || i == nd.Stops.Count - 1) return;
         var first = nd.Stops[i];
-        t.Plan[t.DwellIndex] = here with { Dep = Time(first.Dep) ?? here.Dep };
+        t.Plan[t.DwellIndex] = here with { Dep = DiaTime.TimeOfDay(first.Dep) ?? here.Dep };
         foreach (var s in nd.Stops.Skip(i + 1))
         {
             if (s.StationId == null || !InArea(s.StationId)) continue;
@@ -1909,7 +1901,7 @@ public sealed class AiTrains : BackgroundService
             }
 
         var spec = st != null && st.RouteControl
-            ? _stops.FirstOrDefault(s => s.Station == p.Name && s.Dir == t.Dir && s.Track == (track ?? -1))
+            ? StopOf(p.Name, t.Dir, track ?? -1)
             : FindStop(p.Name, t.Dir, 0);
         const double Margin = 5;
         if (spec != null && BoundaryOf(t, spec.Signal) is { } b)
@@ -1963,7 +1955,7 @@ public sealed class AiTrains : BackgroundService
     /// </summary>
     private (double Couple, double StopB, bool Marker)? CouplePos(Train t, PlanStop p)
     {
-        var spec = _stops.FirstOrDefault(s => s.Station == p.Name && s.Dir == t.Dir && s.Track == (p.Track ?? -1));
+        var spec = StopOf(p.Name, t.Dir, p.Track ?? -1);
         if (spec == null) return null;
         if (spec.CoupleBefore is { } cb) return (cb, spec.StopBBefore ?? cb, true);
         if (spec.After != null || CouplePartnerAt(t, p) is not { } partner) return null;
@@ -2028,7 +2020,7 @@ public sealed class AiTrains : BackgroundService
     /// <summary>次の停車駅までの距離の見込み（最後に過ぎた信号機から、走ったときの記録で）。</summary>
     private double? EstimateDistance(Train t, PlanStop p)
     {
-        var spec = FindStop(p.Name, t.Dir, p.Track ?? 0) ?? _stops.FirstOrDefault(s => s.Station == p.Name && s.Dir == t.Dir);
+        var spec = FindStop(p.Name, t.Dir, p.Track ?? 0) ?? StopOf(p.Name, t.Dir);
         if (spec == null) return null;
         var passed = t.Path.LastOrDefault(s => s.Signal != null && s.Start <= t.Head);
         if (passed?.Signal is not { } from) return null;
@@ -2111,8 +2103,7 @@ public sealed class AiTrains : BackgroundService
         var refX = refSeg?.Start ?? t.PathEnd;
         // 使う記録: 目印の信号機がある記録のうち、この先 1500m の駅の進路（番線）に当てはまるもの。なければ目印の信号機がある記録すべて
         var routesAhead = t.Path.Where(s => s.Route != null && s.End > t.Head - t.Length && s.Start <= t.Head + 1500).Select(s => s.Route!).ToList();
-        var candidates = refSignal == null ? new List<int>()
-            : Enumerable.Range(0, _signalRuns.Count).Where(i => _signalRuns[i].ContainsKey(refSignal) && _limitRuns[i].Count > 0).ToList();
+        var candidates = refSignal != null && _limitRunsBySignal.TryGetValue(refSignal, out var withSignal) ? withSignal : new List<int>();
         var covering = candidates.Where(i => routesAhead.All(d => RecordCovers(i, d, t))).ToList();
         var use = covering.Count > 0 ? covering : candidates;
 
@@ -2122,7 +2113,7 @@ public sealed class AiTrains : BackgroundService
             var at = _signalRuns[i][refSignal!];
             var lims = _limitRuns[i];
             var p0 = at + (t.Head - refX);
-            var end = Math.Max(_signalRuns[i].Values.Max(), lims[^1].Pos) + 300; // 記録の走った範囲の終わり（最後の信号機・制限の少し先まで）
+            var end = Math.Max(_signalRunEnds[i], lims[^1].Pos) + 300; // 記録の走った範囲の終わり（最後の信号機・制限の少し先まで）
             if (p0 > end) continue;
             double LimitAt(double p)
             {
@@ -2434,18 +2425,18 @@ public sealed class AiTrains : BackgroundService
         var userUnyo = new Dictionary<string, TimeSpan>();
         foreach (var p in snapshot.Where(p => !p.ConnectionId.StartsWith(PlayerRegistry.AiPrefix) && p.TrainNumber.Length > 0))
         {
-            if (_rail.DiaOf(p.TrainNumber) is not { Unyo: { } u } ud || ud.Stops.Select(s => Time(s.Arr ?? s.Dep)).FirstOrDefault(t => t != null) is not { } first) continue;
-            userUnyo[u] = userUnyo.TryGetValue(u, out var old) && !IsLater(old, first) ? old : first;
+            if (_rail.DiaOf(p.TrainNumber) is not { Unyo: { } u } ud || ud.Stops.Select(s => DiaTime.TimeOfDay(s.Arr ?? s.Dep)).FirstOrDefault(t => t != null) is not { } first) continue;
+            userUnyo[u] = userUnyo.TryGetValue(u, out var old) && !DiaTime.IsLater(old, first) ? old : first;
         }
         lock (_lock)
         {
             if (!_enabled || now is null) _pending = [];
             if (!_enabled || now is not { } n || !_clock.IsRunning) return;
             // ロープレ時刻を戻したら、出した記録を消す（もう一度出せるように）
-            if (_lastGame is { } lg && Wrap(n - lg) < -TimeSpan.FromMinutes(2)) { _spawned.Clear(); _heldSeen.Clear(); }
+            if (_lastGame is { } lg && DiaTime.Wrap(n - lg) < -TimeSpan.FromMinutes(2)) { _spawned.Clear(); _heldSeen.Clear(); }
             // アリにした直後と、ロープレ時刻を飛ばした（2分より大きく進めた・戻した）ときだけ、途中を走っているはずの列車を途中の駅から出す
             // 日付をまたいだだけ（23:59 → 0:00）は、飛ばしたことにしない
-            var jumped = _lastGame is { } lg2 && Math.Abs(Wrap(n - lg2).TotalMinutes) > 2;
+            var jumped = _lastGame is { } lg2 && Math.Abs(DiaTime.Wrap(n - lg2).TotalMinutes) > 2;
             if (jumped)
             {
                 // 飛ばす前から走っていた列車は消して、新しい時刻で出し直す（ナシ → アリにしたときと同じ）。
@@ -2500,27 +2491,27 @@ public sealed class AiTrains : BackgroundService
                 // （始発駅の候補と最初の発車時刻は、ダイヤが変わるまで変わらないので SpawnPlans で作り置く）
                 // 赤山町でユーザーが待っている列車は、いつも線区に入る最初の駅（三郷）から出す。途中の駅から出すと、赤山町を通らず、
                 // ユーザーが待ちっぱなしになる（待っている間にロープレ時刻を飛ばして、走ってきていた列車が消えたとき）
-                var start = !standing && _catchUpAt is { } cu && Wrap(firstDep - cu) < -TimeSpan.FromSeconds(30)
-                    ? cands.FirstOrDefault(s => Time(s.Dep ?? s.Arr) is { } t && Wrap(t - cu) >= -TimeSpan.FromSeconds(30))
+                var start = !standing && _catchUpAt is { } cu && DiaTime.Wrap(firstDep - cu) < -TimeSpan.FromSeconds(30)
+                    ? cands.FirstOrDefault(s => DiaTime.TimeOfDay(s.Dep ?? s.Arr) is { } t && DiaTime.Wrap(t - cu) >= -TimeSpan.FromSeconds(30))
                     : cands[0];
-                if (start?.StationId is not { } startId || Time(start.Dep ?? start.Arr) is not { } dep) continue;
-                if (!standInDia && dia.Unyo is { } du && userUnyo.TryGetValue(du, out var userFirst) && IsLater(dep, userFirst)) continue; // ユーザーの運行番号のこの先の列車（赤山町で待っている列車そのものは除く）
+                if (start?.StationId is not { } startId || DiaTime.TimeOfDay(start.Dep ?? start.Arr) is not { } dep) continue;
+                if (!standInDia && dia.Unyo is { } du && userUnyo.TryGetValue(du, out var userFirst) && DiaTime.IsLater(dep, userFirst)) continue; // ユーザーの運行番号のこの先の列車（赤山町で待っている列車そのものは除く）
 
                 // 司令員の指示（ダイヤグラムの◆）は、出現前でも列番で入れておける: 発車時刻（その時刻に合わせて出す）・抑止（外すまで出さない）・番線
                 var due = dep;
-                if (_central.OpenAt(number, startId) is { } openAt && Wrap(GameAt(openAt, n) - due) > TimeSpan.Zero) due = GameAt(openAt, n);
+                if (_central.OpenAt(number, startId) is { } openAt && DiaTime.Wrap(GameAt(openAt, n) - due) > TimeSpan.Zero) due = GameAt(openAt, n);
                 var held = _central.IsHeld(number, startId);
                 if (held) _heldSeen[number] = n;
                 // 始発駅で長く出せなかった列車は、もう出さない（抑止していた間は数えない）
-                var lateFrom = _heldSeen.TryGetValue(number, out var hs) && Wrap(hs - due) > TimeSpan.Zero ? hs : due;
-                if (Wrap(n - lateFrom) > WaitLimits.GiveUp && !standing) continue; // ユーザーが赤山町で待っている列車は、遅れても出す
-                if (Wrap(due - n) > PendingHorizon) continue;
+                var lateFrom = _heldSeen.TryGetValue(number, out var hs) && DiaTime.Wrap(hs - due) > TimeSpan.Zero ? hs : due;
+                if (DiaTime.Wrap(n - lateFrom) > WaitLimits.GiveUp && !standing) continue; // ユーザーが赤山町で待っている列車は、遅れても出す
+                if (DiaTime.Wrap(due - n) > PendingHorizon) continue;
 
                 // 三郷を通過する下り（新大路方から入ってくる）: 通過時刻の20秒前に2番線に出す（早く出すと、通過列車がホームで長く待つ）
                 var entryPass = startId == EntryStation && start.Stop != "停" && startDir == Dir.Down;
                 var track = _central.TrackOverride(number, startId);
-                pending.Add(new PendingTrain(number, startId, track ?? start.Track, track != null, due, held, Wrap(n - due) > TimeSpan.Zero));
-                if (held || Wrap(due - n) > (entryPass ? TimeSpan.FromSeconds(EntryLeadSeconds) : TimeSpan.FromMinutes(2))) continue;
+                pending.Add(new PendingTrain(number, startId, track ?? start.Track, track != null, due, held, DiaTime.Wrap(n - due) > TimeSpan.Zero));
+                if (held || DiaTime.Wrap(due - n) > (entryPass ? TimeSpan.FromSeconds(EntryLeadSeconds) : TimeSpan.FromMinutes(2))) continue;
                 todo.Add((number, start.Name, track));
             }
             // 出現前の列車が、このあと続けて・折り返して走る列番は、出さない（その列車が出れば、走っている列車の続きとして covered に入る）。
@@ -2668,7 +2659,7 @@ public sealed class AiTrains : BackgroundService
             if (stops.Count < 2) continue;
             var startDir = RouteEngine.TrainInfo(number)?.Dir; // 列車の向きは列番で決まる（走っている列車の向きも同じ）
             var cands = stops.Take(stops.Count - 1).Where(s => !(startDir is { } sd2 && PassesWithoutTrack(s, sd2))).ToList();
-            if (cands.Count == 0 || Time(cands[0].Dep ?? cands[0].Arr) is not { } firstDep) continue;
+            if (cands.Count == 0 || DiaTime.TimeOfDay(cands[0].Dep ?? cands[0].Arr) is not { } firstDep) continue;
             list.Add((dia, number, startDir, cands, firstDep));
         }
         _spawnPlans = (all, list);
@@ -2812,8 +2803,13 @@ public sealed class AiTrains : BackgroundService
     private volatile DiaStationIds _diaStationIds = new(null, new());
 
     private StopSpec? FindStop(string station, Dir dir, int track) =>
-        _stops.FirstOrDefault(s => s.Station == station && s.Dir == dir && s.Track == track)
-        ?? (track == 0 ? _stops.FirstOrDefault(s => s.Station == station && s.Dir == dir) : null);
+        StopOf(station, dir, track) ?? (track == 0 ? StopOf(station, dir) : null);
+
+    /// <summary>停止位置の表（_stops）の、その駅・向き・番線のもの（同じものが2つあれば先のもの）。</summary>
+    private StopSpec? StopOf(string station, Dir dir, int track) => _stopByTrack.GetValueOrDefault((station, dir, track));
+
+    /// <summary>停止位置の表（_stops）の、その駅・向きのもの（番線を問わない。いちばん先のもの）。</summary>
+    private StopSpec? StopOf(string station, Dir dir) => _stopByStation.GetValueOrDefault((station, dir));
 
     /// <summary>
     /// 両数に合った停目が、停止位置の表（AiTrains.json の stops。6両の列車で測ったので6両停目）から何 m 手前にあるか（停止位置目標の表から）。
@@ -2865,65 +2861,20 @@ public sealed class AiTrains : BackgroundService
         {
             _logger?.LogWarning(ex, "AiTrains.json を読めませんでした");
         }
-    }
 
-    private static Dictionary<string, HashSet<string>> LoadAdjacency(string path)
-    {
-        var adj = new Dictionary<string, HashSet<string>>();
-        if (!File.Exists(path)) return adj;
-        using var doc = JsonDocument.Parse(File.ReadAllText(path, Encoding.UTF8), new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
-        if (!doc.RootElement.TryGetProperty("trackCircuits", out var list)) return adj;
-        HashSet<string> Of(string n) => adj.TryGetValue(n, out var s) ? s : adj[n] = new HashSet<string>();
-        foreach (var tc in list.EnumerateArray())
+        // 作り置き（読めたところまで）
+        for (var i = 0; i < _signalRuns.Count; i++)
         {
-            var name = tc.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
-            if (name.Length == 0 || !tc.TryGetProperty("adjacent", out var a)) continue;
-            foreach (var x in a.EnumerateArray())
-            {
-                var other = x.GetString() ?? "";
-                if (other.Length == 0) continue;
-                Of(name).Add(other);
-                Of(other).Add(name);
-            }
+            _signalRunEnds.Add(_signalRuns[i].Count > 0 ? _signalRuns[i].Values.Max() : double.NegativeInfinity);
+            if (i >= _limitRuns.Count || _limitRuns[i].Count == 0) continue;
+            foreach (var sig in _signalRuns[i].Keys)
+                (_limitRunsBySignal.TryGetValue(sig, out var l) ? l : _limitRunsBySignal[sig] = new()).Add(i);
         }
-
-        return adj;
-    }
-
-    /// <summary>a が b と同じか後の時刻か（日をまたぐ所は、12時間以内の差で見る）。</summary>
-    /// <summary>時刻の差を ±12時間に収める（0時をまたぐ: 23:46 から見た 00:30 発は 44分後。終夜運転の列車など）。</summary>
-    private static TimeSpan Wrap(TimeSpan d)
-    {
-        while (d > TimeSpan.FromHours(12)) d -= TimeSpan.FromDays(1);
-        while (d < TimeSpan.FromHours(-12)) d += TimeSpan.FromDays(1);
-        return d;
-    }
-
-    private static bool IsLater(TimeSpan a, TimeSpan b)
-    {
-        var d = (a - b).TotalHours;
-        if (d > 12) d -= 24;
-        if (d < -12) d += 24;
-        return d >= 0;
-    }
-
-    /// <summary>
-    /// ダイヤの時刻の文字（"HH:mm:ss"・"HH:mm"）を、0時〜24時の時刻にする。0時を過ぎた時刻は、ダイヤでは "24:01:30" のように書くので、
-    /// 24時台以上は24時間を引く（ロープレ時刻 <see cref="GameClock.Now"/> と同じ範囲。前後の比べは <see cref="Wrap"/>・<see cref="IsLater"/> で見る）。
-    /// 前は TimeSpan の hh で読んでいて、24時台が読めず、0時を過ぎた時刻がすべて「時刻なし」になっていた（発車時刻を待たない・始発が24時台の列車を出さない）
-    /// </summary>
-    private static TimeSpan? Time(string? hms)
-    {
-        if (hms == null) return null;
-        var p = hms.Split(':');
-        if (p.Length is < 2 or > 3) return null;
-        var ns = NumberStyles.None;
-        var inv = CultureInfo.InvariantCulture;
-        if (!int.TryParse(p[0], ns, inv, out var h) || !int.TryParse(p[1], ns, inv, out var m) || p[1].Length != 2) return null;
-        var s = 0;
-        if (p.Length == 3 && (!int.TryParse(p[2], ns, inv, out s) || p[2].Length != 2)) return null;
-        if (p[0].Length is < 1 or > 2 || h > 47 || m > 59 || s > 59) return null;
-        return new TimeSpan(h % 24, m, s);
+        foreach (var s in _stops)
+        {
+            _stopByTrack.TryAdd((s.Station, s.Dir, s.Track), s);
+            _stopByStation.TryAdd((s.Station, s.Dir), s);
+        }
     }
 
     /// <summary>
@@ -2938,14 +2889,14 @@ public sealed class AiTrains : BackgroundService
         var ov = s.StationId != null ? _central.StopOverride(dia.Number, s.StationId) : null;
         if (ov == "停車" && s.Stop == "通")
         {
-            var dep = Time(s.Dep ?? s.Arr);
-            return new PlanStop(s.Name, s.StationId!, true, s.Track, Time(s.Arr) ?? dep - TimeSpan.FromSeconds(EventStops.DwellSeconds), dep, dia, s);
+            var dep = DiaTime.TimeOfDay(s.Dep ?? s.Arr);
+            return new PlanStop(s.Name, s.StationId!, true, s.Track, DiaTime.TimeOfDay(s.Arr) ?? dep - TimeSpan.FromSeconds(EventStops.DwellSeconds), dep, dia, s);
         }
         if (ov == "通過" && s != dia.Stops[0] && s != dia.Stops[^1])
-            return new PlanStop(s.Name, s.StationId!, false, s.Track, null, Time(s.Dep ?? s.Arr), dia, s);
+            return new PlanStop(s.Name, s.StationId!, false, s.Track, null, DiaTime.TimeOfDay(s.Dep ?? s.Arr), dia, s);
         return ov == null && _routes.EventStops.Times(dia, dia.Stops.IndexOf(s)) is { } ev
-            ? new PlanStop(s.Name, s.StationId!, true, s.Track, Time(ev.Arr), Time(ev.Dep), dia, s)
-            : new PlanStop(s.Name, s.StationId!, s.Stop is "停" or "運停", s.Track, Time(s.Arr), Time(s.Dep), dia, s, OpStop: s.Stop == "運停" && ov != "停車");
+            ? new PlanStop(s.Name, s.StationId!, true, s.Track, DiaTime.TimeOfDay(ev.Arr), DiaTime.TimeOfDay(ev.Dep), dia, s)
+            : new PlanStop(s.Name, s.StationId!, s.Stop is "停" or "運停", s.Track, DiaTime.TimeOfDay(s.Arr), DiaTime.TimeOfDay(s.Dep), dia, s, OpStop: s.Stop == "運停" && ov != "停車");
     }
 
     /// <summary>
@@ -3013,7 +2964,7 @@ public sealed class AiTrains : BackgroundService
             if (t.Dwelling ? i == t.DwellIndex : i == 0 && t.PlanIndex == 0)
             {
                 // 止まっている駅・まだ出ていない最初の駅: 発車時刻だけ（臨時停車の駅でも、書いてある発時刻＝通過時刻に出る）
-                t.Plan[i] = p with { Dep = Time(src.Dep) ?? p.Dep, Dia = pd, Src = src };
+                t.Plan[i] = p with { Dep = DiaTime.TimeOfDay(src.Dep) ?? p.Dep, Dia = pd, Src = src };
                 continue;
             }
             var np = PlanOf(pd, src);

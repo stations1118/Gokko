@@ -99,9 +99,7 @@ public sealed partial class RouteEngine
                 for (var i = 0; i < j; i++)
                 {
                     var p = list[i];
-                    if (p.Dir == r.Dir && EnteredSection(p, st)) continue;
-                    if (HeldBeforeSection(p, p.Dir == r.Dir ? st.St.Id : next) || SameTrackBehind(r, st, p)) continue;
-                    if (p.Dir == r.Dir && IsAheadOf(r, p) && !MayOvertake(p, r, st)) continue;
+                    if (!SectionOrderWaitsFor(r, st, next, p)) continue; // 待たない例外は運転と同じ（RouteEngine.OrderWaits.cs）
                     // 同じ向きは、p がこの駅を出たら。対向は、p が区間を通り終えてこの駅に着いたら
                     if (Node(p, st.St.Id, p.Dir == r.Dir) is not { } theirs) continue;
                     waits.Add(new OrderWait(theirs, mine, p.Dir == r.Dir
@@ -116,22 +114,17 @@ public sealed partial class RouteEngine
         foreach (var dir in new[] { Dir.Down, Dir.Up })
         {
             if (EffectiveOrder(station.Id, dir) is not { Count: >= 2 } order) continue;
-            var manual = CentralOrder(station.Id, dir);
             var list = order.Select(RunByTrain).OfType<TrainRun>().ToList();
             for (var j = 1; j < list.Count; j++)
             {
                 var r = list[j];
                 if (r.Stations.FirstOrDefault(s => s.St.Id == station.Id && !s.Done) is not { } st || Node(r, station.Id, true) is not { } mine) continue;
+                // 出発の進路がまだ決まっていなければ、進路の重なりは見ない（重なるとみなす）
+                var path = st.DepartPath.Count == 0 ? null : Circuits(st.DepartPath).ToHashSet();
                 for (var i = 0; i < j; i++)
                 {
                     var p = list[i];
-                    if (p.Dir != r.Dir || (_central.Hold(p.Train, station.Id) & HoldKind.Depart) != 0) continue;
-                    if (p.Stations.FirstOrDefault(s => s.St.Id == station.Id && !s.Done) is not { } ps || IsCutOff(p, ps) || HeldBeforeArrival(p, ps)) continue;
-                    if (DiaMode && manual == null && !OrderLocked(p, ps)) continue;
-                    if (DiaSkipsNoDia(r, p, station.Id)) continue;
-                    if (SameTrackBehind(r, st, p)) continue;
-                    if (IsAheadOf(r, p) && !MayOvertake(p, r, st) && !(st.IsStart && r.Dia != null && p.Dia != null)) continue;
-                    if (st.DepartPath.Count > 0 && !Circuits(PendingPaths(p, ps)).Any(Circuits(st.DepartPath).ToHashSet().Contains)) continue;
+                    if (OrderWaitsFor(r, st, p, path) == null) continue; // 待たない例外は運転と同じ（RouteEngine.OrderWaits.cs）
                     if (Node(p, station.Id, true) is not { } theirs) continue;
                     waits.Add(new OrderWait(theirs, mine, $"{r.Train} は {station.Name}の出発順序で {p.Train} が先に出るのを待つ"));
                 }

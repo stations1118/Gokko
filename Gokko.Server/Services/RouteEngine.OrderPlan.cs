@@ -52,7 +52,7 @@ public sealed partial class RouteEngine
         var stop = run.Dia?.Stops.FirstOrDefault(x => x.StationId == stationId);
         if (stop == null) return null;
         var arr = StopArr(run.Dia!, stop); // 催物用臨停設定の臨時停車は、通過時刻の少し前に着く
-        return depart ? DaySec(stop.Dep) ?? DaySec(arr) : DaySec(arr) ?? DaySec(stop.Dep);
+        return depart ? DiaTime.DaySec(stop.Dep) ?? DiaTime.DaySec(arr) : DiaTime.DaySec(arr) ?? DiaTime.DaySec(stop.Dep);
     }
 
     /// <summary>
