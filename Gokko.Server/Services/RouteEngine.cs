@@ -2215,10 +2215,7 @@ public sealed partial class RouteEngine
         (st.Depart, st.DepartWait) = (GroupState.None, "");
         if (stopChanged)
         {
-            st.Triggered = false;
-            st.Locked = false;
-            st.Partners.Clear();
-            (st.Arrive, st.ArriveWait) = (GroupState.None, "");
+            Untrigger(st);
             // Clear() は使わない（ResolvePaths で駅の進路の表のリストそのものを指しているので、消すとその番線の進路がどの列車でも取れなくなる）
             st.ArrivePath = new List<RouteDef>();
             st.DepartPath = new List<RouteDef>();
@@ -2273,12 +2270,8 @@ public sealed partial class RouteEngine
             // 手前の駅で行き止まりの番線に入る・打ち切りの指定がある（打ち切り）なら、この駅は扱わない。開通済みの進路があれば取り消す
             if (IsCutOff(run, st))
             {
-                foreach (var req in run.Requests.Where(r => r.Station == st && !r.Released && r.CancelledUtc == null)) req.CancelledUtc = now;
-                st.Triggered = false;
-                st.Locked = false;
-                st.Partners.Clear();
-                (st.Arrive, st.ArriveWait) = (GroupState.None, "");
-                (st.Depart, st.DepartWait) = (GroupState.None, "");
+                foreach (var req in OpenRequests(run, st)) req.CancelledUtc = now;
+                Untrigger(st);
                 if (!st.CutOffLogged)
                 {
                     st.CutOffLogged = true;
@@ -2647,19 +2640,12 @@ public sealed partial class RouteEngine
             // 効かせる時（周期の終わり）にも、まだ同じ形か確かめる
             if (StuckTrackPartner(run, st) is not { } other) return [];
             var old = st.Track;
-            var active = run.Requests.Where(r => r.Station == st && !r.Released && r.CancelledUtc == null).ToList();
+            var active = OpenRequests(run, st);
             _central.SetTrack(run.Train, st.St.Id, null, InstructionSource.StuckTrackUndo);
             ChooseTrack(run, st);
             if (st.Track == old)
                 return [new JamDone($"番線変更: {run.Train} {st.St.Name} {old}番線の指示を自動で取り消しました。ほかに選べる番線はありません", $"{other.Train} がいて、どちらも動けないため")];
-            foreach (var r in active) r.CancelledUtc = now;
-            st.LoopArrivedUtc = null;
-            st.InTrackUtc = null;
-            st.StoppedUtc = null;
-            st.Partners.Clear();
-            (st.Arrive, st.ArriveWait) = (GroupState.None, "");
-            (st.Depart, st.DepartWait) = (GroupState.None, "");
-            ResolvePaths(run, st);
+            RestartAfterTrackChange(run, st, active, now);
             return [new JamDone($"番線変更: {run.Train} {st.St.Name} {old}番線の指示を自動で取り消し、{st.Track?.ToString() ?? "-"}番線に戻しました", $"{old}番線に {other.Train} がいて、どちらも動けないため")];
         });
     }
@@ -2699,22 +2685,49 @@ public sealed partial class RouteEngine
         if (want == null || want == st.Track || !st.Options.Contains(want.Value)) return;
         if (st.IsStart && st.ShuntFrom != null) return; // 入換の番線は、入換要求の前に ChooseTrack で決まる
 
-        var active = run.Requests.Where(r => r.Station == st && !r.Released && r.CancelledUtc == null).ToList();
+        var active = OpenRequests(run, st);
         if (active.Any(r => r.Def.Circuits.Any(run.Player.TrackCircuits.Contains)))
             return; // もう進路に入っている
 
-        foreach (var r in active) r.CancelledUtc = now;
         var old = st.Track;
-        st.Track = want;
+        (st.Track, st.TrackSource) = (want, "集中");
+        RestartAfterTrackChange(run, st, active, now);
+        _log.Note($"番線変更: {run.Train} {st.St.Name} {old?.ToString() ?? "-"}番線 → {want}番線" + (active.Count > 0 ? "（開通済みの進路を取り消して取り直し）" : ""));
+    }
+
+    /// <summary>駅 st の、まだ解放も取消もしていない進路（要求したもの）。</summary>
+    private static List<RouteReq> OpenRequests(TrainRun run, StationRun st) =>
+        run.Requests.Where(r => r.Station == st && !r.Released && r.CancelledUtc == null).ToList();
+
+    /// <summary>場内・出発を「まだ要求していない」に戻す（待ちの理由も消す）。</summary>
+    private static void ResetGroups(StationRun st)
+    {
+        (st.Arrive, st.ArriveWait) = (GroupState.None, "");
+        (st.Depart, st.DepartWait) = (GroupState.None, "");
+    }
+
+    /// <summary>駅の判断を始めからやり直す（取り始め・進路の確定・待避の相手を忘れ、場内・出発を「まだ」に戻す）。進路の取消は呼ぶ側で。</summary>
+    private static void Untrigger(StationRun st)
+    {
+        st.Triggered = false;
+        st.Locked = false;
+        st.Partners.Clear();
+        ResetGroups(st);
+    }
+
+    /// <summary>
+    /// 番線を変えたあと: 進路 cancel を取り消し、待避線に着いた・番線に入りきった・止まった時刻と待避の相手を忘れ、
+    /// 場内・出発を「まだ」に戻して、新しい番線の進路を引き直す。番線（st.Track）は呼ぶ側で変えておく。
+    /// </summary>
+    private void RestartAfterTrackChange(TrainRun run, StationRun st, IEnumerable<RouteReq> cancel, DateTime now)
+    {
+        foreach (var r in cancel) r.CancelledUtc = now;
         st.LoopArrivedUtc = null;
         st.InTrackUtc = null;
         st.StoppedUtc = null;
-        st.TrackSource = "集中";
         st.Partners.Clear();
-        (st.Arrive, st.ArriveWait) = (GroupState.None, "");
-        (st.Depart, st.DepartWait) = (GroupState.None, "");
+        ResetGroups(st);
         ResolvePaths(run, st);
-        _log.Note($"番線変更: {run.Train} {st.St.Name} {old?.ToString() ?? "-"}番線 → {want}番線" + (active.Count > 0 ? "（開通済みの進路を取り消して取り直し）" : ""));
     }
 
     /// <summary>
@@ -2835,7 +2848,7 @@ public sealed partial class RouteEngine
         void UseTrack(int? want)
         {
             if (want == st.Track) { st.TrackSource = "駅扱い"; return; }
-            var active = run.Requests.Where(r => r.Station == st && !r.Released && r.CancelledUtc == null).ToList();
+            var active = OpenRequests(run, st);
             foreach (var r in active.Where(r => !r.Def.Circuits.Any(run.Player.TrackCircuits.Contains))) r.CancelledUtc = now;
             (st.Track, st.TrackSource) = (want, "駅扱い");
             st.Partners.Clear();
@@ -3384,12 +3397,11 @@ public sealed partial class RouteEngine
         if (!st.IsStart && !st.ManualUsed && (st.Arrive == GroupState.Requested || st.Depart == GroupState.Requested)
             && AheadHold(run, st, departure: st.Depart == GroupState.Requested) is { } aheadWhy)
         {
-            var active = run.Requests.Where(r => r.Station == st && !r.Released && r.CancelledUtc == null).ToList();
+            var active = OpenRequests(run, st);
             if (!active.Any(r => r.Def.Circuits.Any(run.Player.TrackCircuits.Contains)))
             {
                 foreach (var r in active) r.CancelledUtc = now;
-                (st.Arrive, st.ArriveWait) = (GroupState.None, "");
-                (st.Depart, st.DepartWait) = (GroupState.None, "");
+                ResetGroups(st);
                 _log.Note($"進路を譲る: {run.Train} {st.St.Name} … {aheadWhy}（{string.Join("・", active.Select(r => r.Def.Name))} を取消）");
             }
         }
