@@ -304,7 +304,7 @@ public sealed partial class MainForm
         {
             var result = await _server.OnboardCommandAsync(method, arg);
             ShowMessage(result.Message);
-            if (!result.Ok) System.Media.SystemSounds.Beep.Play();
+            if (!result.Ok) KeyBeep.Error();
         }
         finally
         {
@@ -376,7 +376,7 @@ public sealed partial class MainForm
         var (text, color) = audio == null ? ("", Color.Gray)
             : audio.Error.Length > 0 ? (audio.Error, Color.Firebrick)
             : audio.Transmitting ? ($"● 送話中（{ChannelName(send)}）", Color.Firebrick)
-            : send != OnboardChannel.None ? ($"マイク待機中（{ChannelName(send)}", Color.FromArgb(90, 96, 108))
+            : send != OnboardChannel.None ? ($"マイク待機中（{ChannelName(send)}）", Color.FromArgb(90, 96, 108))
             : (canTalk ? "マイクOFF" : st?.HearsIntercom == true ? "聞くだけ（放送・インターホン）" : st != null ? "聞くだけ（放送）" : "", Color.Gray);
         if (_onboardSend.Text != text) _onboardSend.Text = text;
         _onboardSend.ForeColor = color == Color.FromArgb(90, 96, 108) ? Mon.Dim : Mon.OnBlack(color);

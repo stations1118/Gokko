@@ -277,6 +277,7 @@ public sealed class CrewController
         ClosePanel();
         CloseLog();
         _tci.Dispose();
+        _timer.Dispose(); // 窓を閉じるときだけ呼ばれる（このあと使わない）
     }
 
     // =====================================================================================
@@ -382,6 +383,8 @@ public sealed class CrewController
         if (_emergency) _tci.SetAtoNotch(0);
         if (_localBuzzerOn) _tci.SetButton("Buzzer", false);
         _emergency = _reOpen = _joukou = _buzzer = _gameBuzzer = _localBuzzerOn = false;
+        // 運転士: 車掌スイッチで入れたままの非常ブレーキ・再開閉・乗降促進は、乗っている車掌・添乗のゲームでも切る
+        if (_role == CrewRole.Driver) RelayDriverPanel("");
         var panel = _panel;
         _panel = null;
         if (closed) return;
@@ -498,6 +501,7 @@ public sealed class CrewController
         if (s == null || !s.InGame)
         {
             CloseLog(); // 運転画面を出たら、次のシナリオは別のファイルにする
+            DropKeyEventsOutsideGame();
             return;
         }
 
@@ -561,6 +565,24 @@ public sealed class CrewController
         WriteDriverLog(input, s);
         _lastSent = input;
         _lastSentMs = input.ClientMs;
+    }
+
+    /// <summary>
+    /// 運転士: 運転画面の外で扱ったキー・ボタンは、あとで（運転画面に入ったときに）まとめて送らない。
+    /// 車掌スイッチの入・切（非常ブレーキ・再開閉・乗降促進）だけは、車掌・添乗のゲームと食い違わないように残す（ドア・NFB の押しは捨てる）。
+    /// </summary>
+    private void DropKeyEventsOutsideGame()
+    {
+        if (_driverKeyEvents.IsEmpty) return;
+        var keep = new List<string>();
+        while (_driverKeyEvents.TryDequeue(out var ev))
+        {
+            if (!ev.StartsWith(DriverInput.PanelPrefix, StringComparison.Ordinal)) continue;
+            var name = ev[DriverInput.PanelPrefix.Length..ev.LastIndexOf(':')];
+            if (name is DriverInput.PanelEmergency or "ReOpenSW" or "JoukouSokusin") keep.Add(ev);
+        }
+
+        foreach (var ev in keep) _driverKeyEvents.Enqueue(ev);
     }
 
     /// <summary>運転士のゲームに、車掌の非常ブレーキ・再開閉・乗降促進・ブザーの状態を合わせる（変わったときだけ送る）。</summary>
@@ -687,6 +709,16 @@ public sealed class CrewController
             _heldDriverActions.Clear();
         }
 
+        // 運転士の操作が途絶えたら、運転士の車掌スイッチで入れたままの非常ブレーキ・再開閉・乗降促進も戻す（自分の操作盤で入れているものは触らない）
+        if (age >= StaleMs && (_driverPanelEmergency || _heldPanelButtons.Count > 0))
+        {
+            if (_driverPanelEmergency && !_emergency) _tci.SetAtoNotch(0);
+            _driverPanelEmergency = false;
+            foreach (var name in _heldPanelButtons)
+                if (!(name == "ReOpenSW" && _reOpen) && !(name == "JoukouSokusin" && _joukou)) _tci.SetButton(name, false);
+            _heldPanelButtons.Clear();
+        }
+
         // 運転士のブザーは、押している間だけ自分のゲームでも鳴らす
         var driverBuzzer = input != null && age < StaleMs && input.Buzzer;
         if (driverBuzzer != _driverBuzzer)
@@ -760,14 +792,7 @@ public sealed class CrewController
         }
     }
 
-    /// <summary>
-    /// 添乗: 自分のゲームのドアを、運転士のゲームのドアに合わせる（運転士のゲームのドアは、車掌がいれば車掌の操作で動いている）。
-    /// 読めるのは「全部閉まった」「開いた」だけなので、開いたら駅の開く側を開け、閉まりきったら左右とも閉める。
-    /// </summary>
-    /// <summary>
-    /// 運転士の操作（ノッチ・ドアの開閉など）を受け取る人がいるか（車掌か添乗）。
-    /// 添乗は、車掌がいない列車（運転士だけ）でも、運転士のゲームのドアに合わせて自分のゲームのドアを開け閉めする。
-    /// </summary>
+    /// <summary>添乗: 自分のゲームのドアを押す（押したばかりの間は、運転士のドアに合わせ直さない）。</summary>
     private void RiderDoor(string action, long now)
     {
         _ = _tci.PressAsync(action, 50);
@@ -817,7 +842,6 @@ public sealed class CrewController
         Message?.Invoke("自動運転: ノッチは自動で扱います。ドアは操作盤で扱い、閉めたらブザーで発車の合図をしてください");
     }
 
-    /// <summary>停目の表を読む（読めなければゲームの距離だけで動く）。読めたら、停目までの残りを出し直す（記録は次の駅間から）。</summary>
     /// <summary>自動運転の見込みの値（ランカーブから集計した表）を読む。読めなければ目安で走る。自動運転が入っていれば差し替える。</summary>
     private async Task LoadBrakeProfilesAsync()
     {
@@ -836,6 +860,7 @@ public sealed class CrewController
         }
     }
 
+    /// <summary>停目の表を読む（読めなければゲームの距離だけで動く）。読めたら、停目までの残りを出し直す（記録は次の駅間から）。</summary>
     private async Task LoadStopTableAsync()
     {
         var table = await StopDistance.LoadTableAsync();
@@ -893,8 +918,16 @@ public sealed class CrewController
         _autoBrake = brake;
     }
 
+    /// <summary>
+    /// 運転士の操作（ノッチ・ドアの開閉など）を受け取る人がいるか（車掌か添乗）。
+    /// 添乗は、車掌がいない列車（運転士だけ）でも、運転士のゲームのドアに合わせて自分のゲームのドアを開け閉めする。
+    /// </summary>
     private bool HasFollowers => _crew.Status is { } st && (st.Conductors > 0 || st.Riders > 0);
 
+    /// <summary>
+    /// 添乗: 自分のゲームのドアを、運転士のゲームのドアに合わせる（運転士のゲームのドアは、車掌がいれば車掌の操作で動いている）。
+    /// 読めるのは「全部閉まった」「開いた」だけなので、開いたら駅の開く側を開け、閉まりきったら左右とも閉める。
+    /// </summary>
     private void FollowDriverDoors(DriverInput? input, long age, TciState s, long now)
     {
         if (input == null || age >= StaleMs || s.Speed >= 0.5f || input.AllClose == s.AllClose)
@@ -950,8 +983,11 @@ public sealed class CrewController
                 return;
             case "ReOpenSW" or "JoukouSokusin":
                 _tci.SetButton(name, down);
+                if (down) _heldPanelButtons.Add(name);
+                else _heldPanelButtons.Remove(name);
                 return;
             case DriverInput.PanelEmergency:
+                _driverPanelEmergency = down;
                 if (!_emergency) _tci.SetAtoNotch(down ? -8 : 0); // 自分の操作盤で非常をかけているときは触らない
                 return;
         }
@@ -976,6 +1012,8 @@ public sealed class CrewController
     private bool _driverBuzzer; // 運転士のブザーが届いている
     private readonly ConcurrentQueue<string> _driverActions = new();
     private readonly HashSet<string> _heldDriverActions = new(); // 運転士のキーで押したままのボタン（運転士の操作が途絶えたら離す）
+    private readonly HashSet<string> _heldPanelButtons = new(); // 運転士の車掌スイッチで入れたままの再開閉・乗降促進（運転士の操作が途絶えたら戻す）
+    private bool _driverPanelEmergency; // 運転士の車掌スイッチの非常ブレーキが入っている
 
     /// <summary>自分（車掌）のゲームのブザー: 操作盤で押しているか、運転士のブザーが届いている間だけ入れる。</summary>
     private void UpdateLocalBuzzer()
