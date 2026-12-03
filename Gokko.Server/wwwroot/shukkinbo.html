@@ -192,8 +192,12 @@
     busy = true; b.disabled = true;
     try { flash((await post(duty ? "/crew/attend-duty" : "/crew/leave", duty ? { duty } : {})).message); }
     catch (e) { flash(e.message, true); }
-    busy = false;
-    $("dutySum").dataset.html = ""; refresh();
+    finally {
+      // 断られたときも押せるように戻す（表の中身が変わらないと作り直されず、ボタンが押せないまま残っていた）
+      busy = false; b.disabled = false;
+      for (const id of ["dutySum", "duties", "me"]) $(id).dataset.html = "";
+    }
+    refresh();
   });
 
   async function refresh() {

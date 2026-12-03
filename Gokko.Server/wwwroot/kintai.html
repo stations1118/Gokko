@@ -149,7 +149,8 @@
           ［出勤者に自動で割り当てる］を押すと、出勤していて行路のない人に、出勤した順にまとめて割り当てます。自動で割り当てた行路には「自」と出ます。直すときは下の担当者の欄で選び直してください。<br>
           タブレットで列番を入れて開いた人は、その列車の行路が割り当てられます。ほかの人がもう持っていたときは、あとから来た人が「臨変」になります。<br>
           出勤簿では、空いている行路を選んで出勤できます（同時に選んだときは先着）。<br>
-          退勤（タブレット・出勤簿の［退勤］、乗務員タブの出勤の［取消］、［全員の出勤を外す］）をすると、その人の行路（臨変も）は外れ、ほかの人が選べるようになります。
+          退勤（タブレット・出勤簿の［退勤］、乗務員タブの出勤の［取消］）をすると、その人の行路（臨変も）は外れ、ほかの人が選べるようになります。
+          ［全員の出勤を外す］は、乗務の出勤と、すべての行路の割り当て（臨変も）を外します。司令員・信号扱いの出勤は外しません。
           出勤した人がタブレットも開かず運転もしないまま30分たったときも、自動で退勤になり、行路が外れます。</div>
         <div class="row"><button id="autoAssign">出勤者に自動で割り当てる</button> <button id="clearAttend">全員の出勤を外す</button>
           　出勤: <span id="attendInfo">－</span></div>
@@ -276,7 +277,12 @@
   }
   async function act(method, path, body) {
     try { const r = await api(method, path, body); await refresh(); return r; }
-    catch (e) { await box(esc(e.message), ["OK"], true); return null; }
+    catch (e) {
+      // 断られたら、表を作り直して本当の中身に戻す（選び直した欄が、送れていない値のまま残らないように）
+      document.querySelectorAll("[data-html]").forEach((el) => { el.dataset.html = ""; });
+      refresh();
+      await box(esc(e.message), ["OK"], true); return null;
+    }
   }
 
   function showTab() {
@@ -426,7 +432,14 @@
         : `<span><b>${esc(r.role)}</b>（${r.people.length} 名）: ${r.people.length ? r.people.map(who).join("、") : `<span class="muted">いません</span>`}</span>`).join(""));
     } catch (e) { /* 読めなければ前の表示のまま */ }
   }
+  // 前の読み込みが終わっていなければ重ねて投げず、終わったらもう1回だけ読む（遅いとき、古い答えがあとから来て表が戻らないように）
+  let refreshing = false, refreshAgain = false;
   async function refresh() {
+    if (refreshing) { refreshAgain = true; return; }
+    refreshing = true;
+    try { do { refreshAgain = false; await refreshOnce(); } while (refreshAgain); } finally { refreshing = false; }
+  }
+  async function refreshOnce() {
     $("clock").textContent = GokkoClock.fmt(GokkoClock.now()); // ロープレ時刻（なければこの PC の時計）
     if (!key && !crewToken) { $("conn").textContent = "管理キーを入力して［接続］を押してください（司令員は、乗務メニューでログインしてから開いてください）"; return; }
     try {
@@ -503,8 +516,8 @@
           g += `<polyline points="${x(p[1])},${y(p[0])} ${x(n[1])},${y(n[0])}" fill="none" stroke="${c}" stroke-dasharray="1 3" opacity="${on ? 1 : .15}"/>`; }
         g += `<polyline points="${l.points.map((p) => `${x(p[1])},${y(p[0])}`).join(" ")}" fill="none" stroke="${c}" stroke-width="${q && on ? 3 : 1.6}" ${dash} opacity="${on ? 1 : .15}"><title>${esc(tip)}　${esc(l.train)}</title></polyline>`;
       });
-      const s = d.lines[0].points[0];
-      if (on) g += `<text x="${x(s[1]) - 2}" y="${y(s[0]) + (s[0] === 0 ? -3 : 12)}" font-size="10" fill="${c}" text-anchor="end">${esc(d.id)}</text>`;
+      const s = d.lines[0] && d.lines[0].points[0]; // 列車のない行路（行路表に番号だけある行路など）は、行路番号を書かない
+      if (on && s) g += `<text x="${x(s[1]) - 2}" y="${y(s[0]) + (s[0] === 0 ? -3 : 12)}" font-size="10" fill="${c}" text-anchor="end">${esc(d.id)}</text>`;
     });
     setHtml($("dutyDia"), `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" style="background:#fff;display:block">${g}</svg>`);
   }
@@ -626,7 +639,7 @@
       : r.results.map((x) => `ID:${esc(x.user)} → ${x.duty ? `行路 <b class="mono">${esc(x.duty)}</b>` : `<span class="ng">空いている行路がありません</span>`}`).join("<br>"));
   };
   $("clearAttend").onclick = async () => {
-    if (await box("全員の出勤を外しますか？<br>司令員・信号扱いの出勤も外れます。出勤していた人の行路の割り当て（臨変も）も外れます。", ["はい", "いいえ"], true) === "はい") await act("POST", "/crew/attend/clear");
+    if (await box("全員の出勤を外しますか？<br>乗務の出勤と、すべての行路の割り当て（臨変も）が外れます。司令員・信号扱いの出勤は外れません。", ["はい", "いいえ"], true) === "はい") await act("POST", "/crew/attend/clear");
   };
   $("loadDuties").onclick = async () => {
     const f = $("dutyFile").value;
@@ -641,7 +654,7 @@
     const name = $("unyoName").value.trim().replace(/^Duties\./i, "").replace(/\.csv$/i, "") || "unyo";
     const file = `Duties.${name}.csv`;
     if (await box(`${esc(from)}〜${esc(to)} の行路を運行番号から作りますか？<br>行路表は ${esc(file)} に切り替わり、いまの割り当て（臨変も）はすべて外れます。`
-      + ((data.dutyFiles || []).includes(file) ? `<br>${esc(file)} はもうあるので、上書きします。` : ""), ["はい", "いいえ"], true) !== "はい") return;
+      + (((data && data.dutyFiles) || []).includes(file) ? `<br>${esc(file)} はもうあるので、上書きします。` : ""), ["はい", "いいえ"], true) !== "はい") return;
     const r = await act("POST", "/duties/unyo", { from, to, maxTransfer: Number($("unyoTransfer").value) || 30, name });
     if (r) await box(esc(r.message));
   };

@@ -204,11 +204,12 @@ window.GokkoRinji = (() => {
         if (form.depot || form.split) { form.cars = form.depot ? 6 : 2; f("cars").value = form.cars; }
         form.station = ""; form.dest = ""; form.couple = ""; form.numberTouched = false; plan = null; drawPlan(); fillSelects();
       }
-      else if (t.dataset.f === "cars") { form.cars = Math.max(1, Math.min(10, Number(t.value) || 6)); t.value = form.cars; if (plan) plan.cars = form.cars; drawPlan(); }
+      // 両数・列番を変えても、表で直した時刻・番線は残す（表を描き直す前に読み取る）
+      else if (t.dataset.f === "cars") { form.cars = Math.max(1, Math.min(10, Number(t.value) || 6)); t.value = form.cars; if (plan) { readPlan($("[data-plan]"), plan, ""); plan.cars = form.cars; } drawPlan(); }
       else if (t.dataset.f === "station") { form.station = t.value; form.dest = ""; plan = null; drawPlan(); fillSelects(); }
       else if (t.dataset.f === "type") { form.type = t.value; autoNumber(); if (plan) { readPlan($("[data-plan]"), plan, ""); draft(); } }
       else if (t.dataset.f === "dest") { form.dest = t.value; form.couple = ""; autoNumber(); plan = null; drawPlan(); }
-      else if (t.dataset.f === "number") { form.number = t.value.trim(); form.numberTouched = form.number !== ""; drawPlan(); }
+      else if (t.dataset.f === "number") { form.number = t.value.trim(); form.numberTouched = form.number !== ""; readPlan($("[data-plan]"), plan, ""); drawPlan(); }
       else if (t.dataset.f === "dep") form.dep = t.value.trim();
       else if (t.dataset.link !== undefined) form.linkTurn = t.checked;
       else if (t.dataset.after !== undefined) {

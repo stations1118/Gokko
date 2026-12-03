@@ -152,19 +152,23 @@
     if (!asked) { asked = true; login.show(message); }
   }
 
+  let loadFailed = false;
   async function refresh() {
     if (login) {
       if (login.shown()) return; // ログインの小窓を出している間は読まない
       login.showWho();
       if (!login.token()) { needLogin(""); return; }
-    } else if (!keyOf()) { $("error").textContent = admin ? "管理キーを保存すると、図を出します" : "合言葉を保存すると、図を出します"; tellHeight(); return; }
+    } else if (!keyOf() && !(embed && !admin && GokkoCrew.token())) { $("error").textContent = admin ? "管理キーを保存すると、図を出します" : "合言葉を保存すると、図を出します"; tellHeight(); return; }
     try {
       diagramView.update(sharedDiagram() || await api("GET", "/diagram"));
-      if ($("error").textContent.endsWith("図を出します")) $("error").textContent = "";
+      // 読めなかったときの文（合言葉が違うなど）も、読めたら消す（前は合言葉を直したあとも残っていた）。操作が断られた文は消さない
+      if (loadFailed || $("error").textContent.endsWith("図を出します")) $("error").textContent = "";
+      loadFailed = false;
       $("main").hidden = false;
     } catch (e) {
       if (login && e.login) { needLogin(e.message); return; }
       $("error").textContent = e.message;
+      loadFailed = true;
     }
     tellHeight();
   }
