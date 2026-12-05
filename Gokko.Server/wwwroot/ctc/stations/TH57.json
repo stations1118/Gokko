@@ -1,0 +1,23 @@
+{
+  "_": "三郷（TH57）の進路のデータ。三郷には信号制御盤を作らない（screen が ctc）。自動運転列車と自動進路は三郷から始まるので、人間卒業モードの画面（tid.html?ctc=）から4つの進路を直接取れるようにする。進路てこ式（dest を書かない）。回路・接近区間は Data/Interlockings.json の三郷連動装置に合わせる",
+  "id": "TH57",
+  "name": "三郷",
+  "interlock": "三郷連動装置",
+  "screen": "ctc",
+  "approachTime": 60,
+  "points": [
+    {"n": "21", "circuit": "TH57_21T"}
+  ],
+  "signalLevers": [
+    {"n": "12", "side": "LR", "kind": "main"},
+    {"n": "13", "side": "R", "kind": "main"},
+    {"n": "14", "side": "L", "kind": "main"}
+  ],
+  "destButtons": [],
+  "routes": [
+    {"name": "12R", "lever": "12", "side": "R", "points": {"21": "N"}, "circuits": ["TH57_21T", "TH57_12RT"], "approach": ["AS1T", "AS2T"], "stops": ["12L"]},
+    {"name": "13R", "lever": "13", "side": "R", "points": {}, "circuits": ["TH57_13RT"], "departure": true, "approach": ["AS2T", "TH57_21T", "TH57_12RT"], "stops": []},
+    {"name": "14L", "lever": "14", "side": "L", "points": {}, "circuits": ["TH57_14LT"], "approach": [], "stops": []},
+    {"name": "12L", "lever": "12", "side": "L", "points": {"21": "R"}, "circuits": ["TH57_21T", "AS2T"], "departure": true, "approach": ["TH57_14LT"], "stops": ["12R"]}
+  ]
+}

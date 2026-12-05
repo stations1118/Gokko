@@ -4,20 +4,26 @@ namespace Gokko.Server.Services;
 public sealed record GraduateSection(string Id, string Name, string[] Stations);
 
 /// <summary>
-/// 人間卒業モード: 自動進路で取っている進路を、人が1人で、在線位置の画面のボタンから全部取る。
+/// 人間卒業モード: 自動進路で取っている進路を、人が在線位置の画面のボタンから全部取る。
 /// 動くのは、司令用管理画面でその駅を含む区間を許可していて、かつ画面から申請が出ているとき。
 /// 申請は信号制御盤の解放の鍵（R）と同じ働きで、その駅を自動の進路から切り離す（<see cref="CentralControl.IsPanelControlled"/>）。
-/// 進路の取り方は信号制御盤と同じ（同じ <see cref="RelayStation"/> を扱う）。
+/// 進路の取り方は信号制御盤と同じ（同じ <see cref="RelayStation"/> を扱う）。三郷は信号制御盤がなく、この画面だけで扱う（wwwroot/ctc/stations）。
+/// 駅扱い（信号制御盤の解放の鍵が R）の駅は、信号制御盤の操作だけが効き、この画面からは扱えない。
 /// </summary>
 public static class GraduateSections
 {
+    private static readonly string[] TatehamaDaidoji = ["TH76", "TH75", "TH71", "TH70", "TH67", "TH66S", "TH65"];
+    private static readonly string[] FujieMisato = ["TH64", "TH63", "TH62", "TH61", "TH59", "TH58", "TH57"];
+
     /// <summary>
-    /// 区間の一覧。いまは大道寺の試作だけ。あとで 館浜〜大道寺・藤江〜三郷・館浜〜三郷 を足す
+    /// 区間の一覧。2人のときは 館浜〜大道寺 と 藤江〜三郷、1人のときは 館浜〜三郷
     /// （区間は重なってよい。駅は、許可した区間のどれかに入っていれば動く）。
     /// </summary>
     public static readonly IReadOnlyList<GraduateSection> All =
     [
-        new("TH65", "大道寺（試作）", ["TH65"]),
+        new("TH76-TH65", "館浜〜大道寺", TatehamaDaidoji),
+        new("TH64-TH57", "藤江〜三郷", FujieMisato),
+        new("TH76-TH57", "館浜〜三郷", [.. TatehamaDaidoji, .. FujieMisato]),
     ];
 
     public static GraduateSection? Get(string id) => All.FirstOrDefault(s => s.Id == id);
