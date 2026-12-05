@@ -31,6 +31,10 @@ public static class RelayPanelEndpoints
         g.MapGet("/{st}/station", (string st, RelayPanels panels) =>
             panels.Get(st) is { } s ? Results.Text(s.DataJson, "application/json", Encoding.UTF8) : Results.NotFound(new { message = $"駅 {st} の盤はありません" }));
 
+        // 盤の状態を1回だけ（試験・調べ用。中身は /events と同じ形）
+        g.MapGet("/{st}/state", (string st, RelayPanels panels) =>
+            panels.Get(st) is { } s ? Results.Text(s.Read(s.CurrentSeq).Json, "application/json", Encoding.UTF8) : Results.NotFound(new { message = $"駅 {st} の盤はありません" }));
+
         // 盤の状態を、変わるたびに送る（Server-Sent Events）。出来事（てこ・ボタン・鍵・転換・接近）は、音を鳴らすのに使う
         g.MapGet("/{st}/events", async (string st, HttpContext ctx, RelayPanels panels) =>
         {

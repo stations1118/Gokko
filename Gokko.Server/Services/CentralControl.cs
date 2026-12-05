@@ -392,12 +392,48 @@ public sealed class CentralControl(GameClock clock)
     }
 
     /// <summary>
-    /// 盤で扱っている駅（管理画面で駅扱い、かつ盤の解放の鍵が R）。自動の進路から切り離し、手動でないと進路を取らない
+    /// 盤で扱っている駅（管理画面で駅扱い、かつ盤の解放の鍵が R）。人間卒業モードで、区間の許可と画面からの申請がそろった駅も同じ。自動の進路から切り離し、手動でないと進路を取らない
     /// （管理画面の「駅扱い（強制進路）」は通す）。
     /// </summary>
     public bool IsPanelControlled(string station)
     {
-        lock (_lock) return _localStations.Contains(station) && _panelKeys.Contains(station);
+        lock (_lock) return _localStations.Contains(station) && _panelKeys.Contains(station)
+                            || _graduateApplied.Contains(station) && GraduateAllowedLocked(station);
+    }
+
+    // ---- 人間卒業モード（GraduateSections）: 区間の許可（司令用管理画面）と、駅ごとの申請（画面から。盤の解放の鍵と同じ働き） ----
+    private readonly HashSet<string> _graduateAllowed = new();   // 許可した区間の ID
+    private readonly HashSet<string> _graduateApplied = new();   // 申請の出ている駅
+
+    private bool GraduateAllowedLocked(string station) =>
+        GraduateSections.All.Any(s => _graduateAllowed.Contains(s.Id) && s.Stations.Contains(station));
+
+    /// <summary>駅が、許可した人間卒業モードの区間に入っているか。</summary>
+    public bool GraduateAllowed(string station)
+    {
+        lock (_lock) return GraduateAllowedLocked(station);
+    }
+
+    public bool GraduateSectionAllowed(string section)
+    {
+        lock (_lock) return _graduateAllowed.Contains(section);
+    }
+
+    public bool GraduateApplied(string station)
+    {
+        lock (_lock) return _graduateApplied.Contains(station);
+    }
+
+    /// <summary>区間の許可を出す・取り消す（司令用管理画面から）。</summary>
+    public void SetGraduateAllowed(string section, bool allow)
+    {
+        lock (_lock) { if (allow) _graduateAllowed.Add(section); else _graduateAllowed.Remove(section); }
+    }
+
+    /// <summary>駅の申請が出ているか（信号制御盤の駅から知らせる）。</summary>
+    public void SetGraduateApplied(string station, bool on)
+    {
+        lock (_lock) { if (on) _graduateApplied.Add(station); else _graduateApplied.Remove(station); }
     }
 
     /// <summary>駅の扱い: train（列車扱い）/ central（集中扱い）/ local（駅扱い）。</summary>
