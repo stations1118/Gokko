@@ -10,7 +10,7 @@
 
   // ボタンの大きさ（px）。正方形に近い形で、名前は2段（"31L" の下に "A"）。まとめたボタン（総括制御）だけ幅を広く。
   // 進路の向きへ浅く尖った形で、尖りの頂点がボタンの端（幅に含む）
-  const COLW = 22, COMBOW = 30, ROWH = 22, GAP = 2, TIP = 4;
+  const COLW = 28, COMBOW = 38, ROWH = 28, GAP = 2, TIP = 5;
   let conf = null;          // ctc-layout.json
   let section = null;       // { name, stations }
   const data = {};          // 駅 → 盤の駅データ（進路・てこ）
@@ -36,7 +36,7 @@
     /* ボタンは進路の向きへ尖った矢印の形（dr＝右へ、dl＝左へ）。縁は外の形、塗りは内の形（1.5px 内側）で描く。信号が開いたら、下の端に緑の帯 */
     .rb { position: absolute; width: ${COLW}px; height: ${ROWH}px; pointer-events: auto; cursor: pointer; isolation: isolate;
           display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; padding: 0; border: none; border-radius: 0;
-          font: 700 9px/1 "Yu Gothic UI", "Hiragino Sans", system-ui, sans-serif; letter-spacing: 0;
+          font: 700 11px/1 "Yu Gothic UI", "Hiragino Sans", system-ui, sans-serif; letter-spacing: 0;
           transition: transform .06s; white-space: nowrap; background: var(--edge); color: var(--ink); clip-path: var(--outer); }
     .rb::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--fill); clip-path: var(--inner); }
     .rb.dr { --outer: polygon(0 0, calc(100% - ${TIP}px) 0, 100% 50%, calc(100% - ${TIP}px) 100%, 0 100%);
