@@ -1361,6 +1361,7 @@ public sealed partial class AiTrains : BackgroundService
         t.Dwelling = false;
         t.Info.TrainNumber = number;
         t.Info.Stops = StopInfos(t.Plan);
+        t.PlanVersion = null; // 時刻表にない駅の臨時停車を足し直す
         t.Info.LastCenter = null;
         if (stabled)
         {
@@ -1609,6 +1610,7 @@ public sealed partial class AiTrains : BackgroundService
         t.Info.TrainNumber = number;
         t.Info.GameRoutes.Clear();
         t.Info.Stops = StopInfos(t.Plan);
+        t.PlanVersion = null; // 時刻表にない駅の臨時停車を足し直す
         t.Info.LastCenter = null;
     }
 
@@ -1640,6 +1642,7 @@ public sealed partial class AiTrains : BackgroundService
         t.Dia = nd;
         _spawned.Add(RailData.NormalizeTrain(nd.Number));
         t.Info.Stops = StopInfos(t.Plan);
+        t.PlanVersion = null; // 時刻表にない駅の臨時停車を足し直す
         t.Shown = $"{t.Number} → {nd.Number}";
     }
 
@@ -3007,8 +3010,63 @@ public sealed partial class AiTrains : BackgroundService
             changed = true;
             if (np.Stops != p.Stops) _log.Note($"にぎやかし: {t.Number} {p.Name} を{(np.Stops ? "臨時停車" : "通過")}にしました");
         }
+        if (SyncExtraStops(t)) changed = true;
         if (changed && t.Info != null)
             t.Info.Stops = StopInfos(t.Plan);
+    }
+
+    /// <summary>
+    /// 時刻表に載っていない駅（準急の羽衣橋など、進路を扱わない駅）の、司令の臨時停車（停車・運転停車）。
+    /// これから通る隣どうしの駅の間にあれば、止まる駅として足す（時刻はないので、最低の停車時間だけ止まって出る）。外したら、まだ着いていなければ除く。
+    /// 今の速さではもう止まりきれない所なら足さない。足した・除いたら true。
+    /// </summary>
+    private bool SyncExtraStops(Train t)
+    {
+        var from = t.Dwelling ? t.DwellIndex + 1 : t.PlanIndex;
+        if (from < 0) return false;
+        var changed = false;
+        var chain = _rail.Line.StationIds;
+        int Ci(string id) { for (var k = 0; k < chain.Count; k++) if (chain[k] == id) return k; return -1; }
+        string NumberAt(int i) => t.Plan[Math.Min(i, t.Plan.Count - 1)].Dia?.Number ?? t.Dia.Number;
+        bool Wanted(string number, string station) => _central.StopOverride(number, station) is "停車" or "運転停車";
+        // 外した臨時停車を除く
+        for (var i = t.Plan.Count - 1; i >= from; i--)
+        {
+            var p = t.Plan[i];
+            if (!p.Extra || Wanted(NumberAt(i + 1), p.StationId)) continue;
+            t.Plan.RemoveAt(i);
+            changed = true;
+            _log.Note($"にぎやかし: {t.Number} {p.Name} の臨時停車を外しました");
+        }
+        // 隣どうしの駅の間の、時刻表にない駅
+        for (var i = Math.Max(from, 1); i < t.Plan.Count; i++)
+        {
+            var (a, b) = (Ci(t.Plan[i - 1].StationId), Ci(t.Plan[i].StationId));
+            if (a < 0 || b < 0 || Math.Abs(a - b) < 2) continue;
+            var number = NumberAt(i);
+            var step = b > a ? 1 : -1;
+            var add = new List<PlanStop>();
+            for (var k = a + step; k != b; k += step)
+            {
+                var id = chain[k];
+                if (_rail.Stations.TryGetValue(id, out var sd) && sd.RouteControl) continue;
+                if (!InArea(id) || !Wanted(number, id) || t.Plan.Any(x => x.StationId == id)) continue;
+                var np = new PlanStop(_rail.Line.StationName(id), id, true, null, null, null, Extra: true,
+                    OpStop: _central.StopOverride(number, id) == "運転停車");
+                if (i == from)
+                {
+                    var braking = t.Speed * t.Speed / (2 * Decel) + 10;
+                    if ((StopX(t, np) is { } x ? x - t.Head : EstimateDistance(t, np)) is { } dist && dist < braking) continue;
+                }
+                add.Add(np);
+            }
+            if (add.Count == 0) continue;
+            t.Plan.InsertRange(i, add);
+            foreach (var np in add) _log.Note($"にぎやかし: {t.Number} {np.Name} を臨時停車にしました（時刻表にない駅）");
+            i += add.Count;
+            changed = true;
+        }
+        return changed;
     }
 
     // =========================================================================================
@@ -3022,8 +3080,9 @@ public sealed partial class AiTrains : BackgroundService
     /// <summary>
     /// 停車・通過の一覧の1駅。Dia・Src は、時刻表のどの駅から作ったか（催物用臨停設定が変わったら作り直す。出す駅・折り返しの最初の駅は null）。
     /// Stops は止まる駅、OpStop はそのうち運転停車（客扱いをしない。ダイヤの「運停」。発車時刻になるまで出ないのは、ほかの停車と同じ）。
+    /// Extra は、時刻表にない駅に足した司令の臨時停車（<see cref="SyncExtraStops"/>）。
     /// </summary>
-    private sealed record PlanStop(string Name, string StationId, bool Stops, int? Track, TimeSpan? Arr, TimeSpan? Dep, DiaTrain? Dia = null, DiaStop? Src = null, bool OpStop = false);
+    private sealed record PlanStop(string Name, string StationId, bool Stops, int? Track, TimeSpan? Arr, TimeSpan? Dep, DiaTrain? Dia = null, DiaStop? Src = null, bool OpStop = false, bool Extra = false);
 
     /// <summary>
     /// 停車・通過の一覧を、ほかの参加者と同じ形（ゲームの stopType）にする。運転停車は StopForOperation（プレイヤーの列車と同じく、進路の判断は
