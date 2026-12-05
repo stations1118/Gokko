@@ -1,8 +1,11 @@
 // 信号制御盤（relaypanel.html）の FAX。その駅あての運転通告書（運転整理の通告。司令用管理画面で入れた運転整理から、サーバーが発行する）が届くと、
-// FAX から紙が印字されて出てくる。右上の「FAX」で出し入れする。盤の上のどこにでも置ける（上の帯を引っぱる）。
-// ・確認ボタンはない（FAX なので、出てくるだけ）。出てきた紙は「手元」にたまり、押すと読み返せる
+// 盤の上に FAX が出てきて、呼び出し音のあと口から紙が押し出されて生えてくる（音は sounds/fax-receive.wav）。
+// ・FAX の機械の絵は、紙が出てくる間だけ。出終わると機械は消え、紙だけが同じ場所に残る（× で閉じる）
+// ・出てきた紙は「手元の運転通告書」（別の窓。右上の「FAX」で出し入れする）にたまる。押すと、その紙だけを出して読み返せる
+//   手元の窓は、紙が届いても位置・大きさが変わらない
+// ・確認ボタンはない（FAX なので、出てくるだけ）
 // ・取り消された通告書には「取消」の印が付く（あとから取消の通告が届いたときも、手元の紙に印が付く）
-// ・しまっていても受信する（届くと「FAX」のボタンが点滅し、FAX が出てくる）
+// ・どちらの窓も盤の上のどこにでも置ける（上の帯を引っぱる）。大きさは ⊖ ⊕ か右下の角。それぞれ覚えておく
 // ・紙は /api/relay/<駅>/fax/events（届くたびにその駅の今日の一覧が来る）。開いたときの一覧は手元に入れるだけで、印字はしない
 (() => {
   const params = new URLSearchParams(location.search);
@@ -18,15 +21,21 @@
 
   const style = document.createElement('style');
   style.textContent = `
-    #faxBox { position: fixed; z-index: 44; display: none; filter: drop-shadow(0 8px 20px rgba(0,0,0,.55)); }
-    #faxBox.open { display: block; }
-    #faxBox .grab { display: flex; align-items: center; gap: 6px; background: #2a3330; color: #e6ece8; font-size: 12px; padding: 3px 6px 3px 10px;
+    .fx-win { position: fixed; z-index: 44; display: none; filter: drop-shadow(0 8px 20px rgba(0,0,0,.55)); }
+    .fx-win.open { display: block; }
+    .fx-win .grab { display: flex; align-items: center; gap: 6px; background: #2a3330; color: #e6ece8; font-size: 12px; padding: 3px 6px 3px 10px;
                     border-radius: 8px 8px 0 0; cursor: move; touch-action: none; }
-    #faxBox .grab span { flex: 1; }
-    #faxBox .grab button { background: none; border: none; color: #e6ece8; font-size: 15px; cursor: pointer; padding: 0 4px; }
-    #faxBox .size { position: absolute; right: -2px; bottom: -2px; width: 22px; height: 22px; cursor: nwse-resize; touch-action: none; z-index: 2;
+    .fx-win .grab span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .fx-win .grab button { background: none; border: none; color: #e6ece8; font-size: 15px; cursor: pointer; padding: 0 4px; }
+    .fx-win .size { position: absolute; right: -2px; bottom: -2px; width: 22px; height: 22px; cursor: nwse-resize; touch-action: none; z-index: 3;
                     background: linear-gradient(135deg, transparent 50%, rgba(230,236,232,.75) 50% 58%, transparent 58% 68%, rgba(230,236,232,.75) 68% 76%, transparent 76%); }
-    #faxBox .body { width: 470px; background: #3b4441; border-radius: 0 0 10px 10px; padding: 18px 0 10px; }
+
+    /* 紙の窓。受信中（.receiving）だけ FAX の機械を出し、ふだんは紙だけ */
+    #faxBox .body { width: 420px; }
+    #faxBox.receiving .body { width: 470px; background: #3b4441; border-radius: 0 0 10px 10px; padding: 18px 0 10px; }
+    #faxBox:not(.receiving) .fx-machine { display: none; }
+    #faxBox:not(.receiving) .fx-out { margin: 0; }
+    #faxBox:not(.receiving) .grab { border-radius: 6px 6px 0 0; }
 
     /* FAX の本体（上から見た卓上の機械）。紙は前の口から出てくる */
     .fx-machine { position: relative; margin: 0 10px; height: 118px; border-radius: 14px 14px 6px 6px;
@@ -46,18 +55,17 @@
     .fx-machine .keys { position: absolute; right: 16px; top: 18px; display: grid; grid-template-columns: repeat(3, 26px); gap: 4px; }
     .fx-machine .keys b { height: 13px; border-radius: 3px; background: linear-gradient(#fbfbf9, #cfccc5); border: 1px solid #8a867e; box-shadow: 0 2px 0 #8a867e; }
     .fx-machine .name { position: absolute; left: 18px; top: 70px; font-size: 10px; letter-spacing: .3em; color: #77736b; }
-    .fx-machine .slot { position: absolute; left: 22px; right: 22px; bottom: 8px; height: 9px; border-radius: 4px; background: #262624;
+    .fx-machine .slot { position: absolute; left: 10px; right: 10px; bottom: 8px; height: 9px; border-radius: 4px; background: #262624;
                         box-shadow: inset 0 2px 3px #000; }
     @keyframes fx-blink { 50% { opacity: .15; } }
 
-    /* 出てきた紙 */
-    .fx-out { position: relative; margin: -12px auto 0; width: 420px; overflow: hidden; }
-    .fx-out.idle { height: auto; }
-    .fx-out .empty { margin: 22px 0 4px; text-align: center; color: #a9b3af; font-size: 12px; }
+    /* 紙。受信中は、紙の口（.slot）の真ん中から本体の手前に重ねて出す */
+    .fx-out { position: relative; z-index: 2; margin: -13px auto 0; width: 420px; }
     .fx-out .clip { overflow: hidden; }
-    .fx-out .clip.printing { transition: height 4.2s steps(28, end); }
+    .fx-out .clip.printing { filter: drop-shadow(0 3px 3px rgba(0,0,0,.35)); }
     .fx-sheet { position: relative; width: 420px; background: #fbfbf8; padding: 18px 20px 16px; box-sizing: border-box; color: #333;
-                font-family: "Yu Mincho", "Hiragino Mincho ProN", "MS Mincho", serif; box-shadow: inset 0 8px 8px -8px rgba(0,0,0,.4); }
+                font-family: "Yu Mincho", "Hiragino Mincho ProN", "MS Mincho", serif; }
+    #faxBox.receiving .fx-sheet { box-shadow: inset 0 8px 8px -8px rgba(0,0,0,.4); }
     .fx-sheet .tx { font-family: "MS Gothic", Consolas, monospace; font-size: 11px; border-bottom: 1px solid #999; padding-bottom: 4px; margin-bottom: 10px;
                     display: flex; justify-content: space-between; }
     .fx-sheet h2 { text-align: center; font-size: 19px; letter-spacing: .8em; padding-left: .8em; margin: 4px 0 12px; font-weight: 600; }
@@ -85,27 +93,73 @@
     .fx-sheet .stamp.thunk { animation: fx-thunk .35s ease-out; }
     @keyframes fx-thunk { from { transform: rotate(-14deg) scale(1.8); opacity: 0; } to { transform: rotate(-14deg) scale(1); opacity: .82; } }
 
-    /* 手元にためた紙 */
-    .fx-tray { margin: 8px 10px 0; background: #2a3330; border-radius: 6px; padding: 5px 6px; color: #e6ece8; font-size: 12px; }
-    .fx-tray .h { display: flex; justify-content: space-between; color: #b7c2bd; margin: 0 2px 4px; }
-    .fx-tray .list { display: flex; flex-direction: column; gap: 3px; max-height: 118px; overflow: auto; }
-    .fx-tray button { display: flex; gap: 8px; align-items: center; text-align: left; font: inherit; background: #f2f1ec; color: #222; border: 1px solid #b7b3ab;
-                      border-radius: 2px; padding: 3px 7px; cursor: pointer; box-shadow: 1px 1px 0 #8a867e; }
-    .fx-tray button.cur { outline: 2px solid #e6c35c; }
-    .fx-tray button .no { font-family: Consolas, "MS Gothic", monospace; }
-    .fx-tray button .what { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-    .fx-tray button .cx { color: #fff; background: #c62828; border-radius: 2px; padding: 0 4px; font-size: 11px; }
-    .fx-tray button.cancelled .what { text-decoration: line-through; color: #777; }
-    .fx-tray button.unread::before { content: "●"; color: #d9442e; font-size: 9px; }
+    /* 手元の運転通告書（別の窓） */
+    #faxTray .body { width: 330px; background: #2a3330; border-radius: 0 0 8px 8px; padding: 6px; box-sizing: border-box; color: #e6ece8; font-size: 12px; }
+    #faxTray .list { display: flex; flex-direction: column; gap: 3px; height: 230px; overflow: auto; }
+    #faxTray .list .none { color: #a9b3af; padding: 2px 4px; }
+    #faxTray button.item { display: flex; gap: 8px; align-items: center; text-align: left; font: inherit; background: #f2f1ec; color: #222; border: 1px solid #b7b3ab;
+                           border-radius: 2px; padding: 3px 7px; cursor: pointer; box-shadow: 1px 1px 0 #8a867e; flex: none; }
+    #faxTray button.item.cur { outline: 2px solid #e6c35c; }
+    #faxTray button.item .no { font-family: Consolas, "MS Gothic", monospace; }
+    #faxTray button.item .what { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    #faxTray button.item .cx { color: #fff; background: #c62828; border-radius: 2px; padding: 0 4px; font-size: 11px; }
+    #faxTray button.item.cancelled .what { text-decoration: line-through; color: #777; }
+    #faxTray button.item.unread::before { content: "●"; color: #d9442e; font-size: 9px; }
     #faxBtn.ringing { background: #b33a2e !important; animation: fxRing .5s steps(2, start) infinite; }
     #faxBtn .n { display: inline-block; min-width: 14px; margin-left: 4px; padding: 0 3px; border-radius: 7px; background: #d9442e; color: #fff; font-size: 11px; line-height: 14px; }
     @keyframes fxRing { 50% { background: #3a1a17; } }`;
   document.head.appendChild(style);
 
-  const box = document.createElement('div');
-  box.id = 'faxBox';
-  box.innerHTML = `<div class="grab"><span>FAX（${ST}）</span><button class="z" data-z="-1" title="小さくする">⊖</button><button class="z" data-z="1" title="大きくする">⊕</button><button class="hide" title="しまう（受信は続ける）">－</button></div>
-    <div class="body">
+  // ---- 盤の上に置く窓（電話機と同じ。画面の位置で覚える） ----
+  function makeWin(id, key, title, inner, def) {
+    const box = document.createElement('div');
+    box.id = id; box.className = 'fx-win';
+    box.innerHTML = `<div class="grab"><span>${title}</span><button class="z" data-z="-1" title="小さくする">⊖</button><button class="z" data-z="1" title="大きくする">⊕</button><button class="hide" title="閉じる">×</button></div>
+      <div class="body">${inner}</div><div class="size" title="引っぱって大きさを変える"></div>`;
+    document.body.appendChild(box);
+    const body = box.querySelector('.body');
+    const w = { box, body, pos: store.get(key + 'Pos', null), zoom: Number(store.get(key + 'Zoom', 0)) || 0, onHide: null };
+    w.setZoom = (z, save) => {
+      w.zoom = Math.round(Math.min(1.8, Math.max(0.45, z)) * 100) / 100;
+      body.style.zoom = w.zoom;
+      if (save) store.set(key + 'Zoom', w.zoom);
+    };
+    // 置く。dy は、置いた場所からずらす分（機械が消えたあと紙を同じ場所に残すため。覚えない）
+    w.place = (dy = 0) => {
+      const bw = box.offsetWidth || 340;
+      const x = Math.min(Math.max(0, w.pos ? w.pos.x : def.x()), Math.max(0, innerWidth - bw));
+      const y = Math.min(Math.max(0, (w.pos ? w.pos.y : def.y()) + dy), Math.max(0, innerHeight - 40));
+      box.style.left = x + 'px'; box.style.top = y + 'px';
+    };
+    w.isOpen = () => box.classList.contains('open');
+    w.show = open => { box.classList.toggle('open', open); if (open) w.place(); else if (w.onHide) w.onHide(); };
+    box.querySelector('.grab .hide').onclick = () => w.show(false);
+    box.querySelectorAll('.grab .z').forEach(b => b.onclick = () => w.setZoom(w.zoom + 0.1 * Number(b.dataset.z), true));
+    w.setZoom(w.zoom > 0 ? w.zoom : def.zoom(), false);
+    const size = box.querySelector('.size');
+    size.addEventListener('pointerdown', e => {
+      e.preventDefault();
+      const sx = e.clientX, sy = e.clientY, z0 = w.zoom, w0 = box.offsetWidth;
+      size.setPointerCapture(e.pointerId);
+      const move = m => { const dx = m.clientX - sx, dy = (m.clientY - sy) * 0.6, d = Math.abs(dx) > Math.abs(dy) ? dx : dy; w.setZoom(z0 * (w0 + d) / w0, false); };
+      const up = () => { size.removeEventListener('pointermove', move); size.removeEventListener('pointerup', up); w.setZoom(w.zoom, true); };
+      size.addEventListener('pointermove', move); size.addEventListener('pointerup', up);
+    });
+    const grab = box.querySelector('.grab');
+    grab.addEventListener('pointerdown', e => {
+      if (e.target.tagName === 'BUTTON') return;
+      const sx = e.clientX, sy = e.clientY, ox = box.offsetLeft, oy = box.offsetTop;
+      grab.setPointerCapture(e.pointerId);
+      const move = m => { w.pos = { x: ox + m.clientX - sx, y: oy + m.clientY - sy }; w.place(); };
+      const up = () => { grab.removeEventListener('pointermove', move); grab.removeEventListener('pointerup', up); store.set(key + 'Pos', w.pos); };
+      grab.addEventListener('pointermove', move); grab.addEventListener('pointerup', up);
+    });
+    addEventListener('resize', () => { if (w.isOpen()) w.place(); });
+    return w;
+  }
+
+  // 紙の窓（受信中は FAX の機械＋紙、ふだんは紙だけ）
+  const fax = makeWin('faxBox', 'relayFax', `FAX（${ST}）`, `
       <div class="fx-machine">
         <div class="tray-in"></div>
         <div class="lcd"><div class="l1">待機中</div><div class="l2"></div></div>
@@ -114,60 +168,21 @@
         <div class="name">FACSIMILE</div>
         <div class="slot"></div>
       </div>
-      <div class="fx-out"><div class="clip"></div></div>
-      <div class="fx-tray"><div class="h"><span>手元の運転通告書</span><span class="cnt"></span></div><div class="list"></div></div>
-    </div><div class="size" title="引っぱって大きさを変える"></div>`;
-  document.body.appendChild(box);
-  const body = box.querySelector('.body'), clip = box.querySelector('.fx-out .clip'), listEl = box.querySelector('.fx-tray .list');
-  const lcd1 = box.querySelector('.lcd .l1'), lcd2 = box.querySelector('.lcd .l2'), rxLamp = box.querySelector('.lamps .rx');
-  const station = { name: '' };
+      <div class="fx-out"><div class="clip"></div></div>`,
+    { x: () => 16, y: () => 48, zoom: () => Math.min(1, (innerHeight - 60) / 700) });
+  // 手元の運転通告書（別の窓。右上の「FAX」で出し入れ）
+  const tray = makeWin('faxTray', 'relayFaxTray', '手元の運転通告書', `<div class="list"></div>`,
+    { x: () => Math.max(0, innerWidth - 360), y: () => 90, zoom: () => 1 });
 
-  // ---- 置き場所・大きさ（電話機と同じ。画面の位置で覚える） ----
-  let pos = store.get('relayFaxPos', null), zoom = Number(store.get('relayFaxZoom', 0)) || 0;
-  const ZMIN = 0.45, ZMAX = 1.8, BASE_H = 860;
-  function setZoom(z, save) {
-    zoom = Math.round(Math.min(ZMAX, Math.max(ZMIN, z)) * 100) / 100;
-    body.style.zoom = zoom;
-    if (save) store.set('relayFaxZoom', zoom);
-    place();
-  }
-  function place() {
-    const w = box.offsetWidth || 480;
-    const x = Math.min(Math.max(0, pos ? pos.x : 16), Math.max(0, innerWidth - w));
-    const y = Math.min(Math.max(0, pos ? pos.y : 48), Math.max(0, innerHeight - 40));
-    box.style.left = x + 'px'; box.style.top = y + 'px';
-  }
-  function show(open) {
-    box.classList.toggle('open', open); button.classList.toggle('open', open);
-    if (open) { place(); unread.clear(); renderTray(); }
-    badge();
-  }
-  button.onclick = () => show(!box.classList.contains('open'));
-  box.querySelector('.grab .hide').onclick = () => show(false);
-  box.querySelectorAll('.grab .z').forEach(b => b.onclick = () => setZoom(zoom + 0.1 * Number(b.dataset.z), true));
-  setZoom(zoom > 0 ? zoom : Math.min(1, (innerHeight - 60) / BASE_H), false);
+  const clip = fax.box.querySelector('.fx-out .clip'), listEl = tray.box.querySelector('.list');
+  const faxTitle = fax.box.querySelector('.grab span'), trayTitle = tray.box.querySelector('.grab span');
+  const lcd1 = fax.box.querySelector('.lcd .l1'), lcd2 = fax.box.querySelector('.lcd .l2'), rxLamp = fax.box.querySelector('.lamps .rx');
 
-  const size = box.querySelector('.size');
-  size.addEventListener('pointerdown', e => {
-    e.preventDefault();
-    const sx = e.clientX, sy = e.clientY, z0 = zoom, w0 = box.offsetWidth;
-    size.setPointerCapture(e.pointerId);
-    const move = m => { const dx = m.clientX - sx, dy = (m.clientY - sy) * 0.55, d = Math.abs(dx) > Math.abs(dy) ? dx : dy; setZoom(z0 * (w0 + d) / w0, false); };
-    const up = () => { size.removeEventListener('pointermove', move); size.removeEventListener('pointerup', up); setZoom(zoom, true); };
-    size.addEventListener('pointermove', move); size.addEventListener('pointerup', up);
-  });
-  const grab = box.querySelector('.grab');
-  grab.addEventListener('pointerdown', e => {
-    if (e.target.tagName === 'BUTTON') return;
-    const sx = e.clientX, sy = e.clientY, ox = box.offsetLeft, oy = box.offsetTop;
-    grab.setPointerCapture(e.pointerId);
-    const move = m => { pos = { x: ox + m.clientX - sx, y: oy + m.clientY - sy }; place(); };
-    const up = () => { grab.removeEventListener('pointermove', move); grab.removeEventListener('pointerup', up); store.set('relayFaxPos', pos); };
-    grab.addEventListener('pointermove', move); grab.addEventListener('pointerup', up);
-  });
-  addEventListener('resize', () => { if (box.classList.contains('open')) place(); });
+  button.onclick = () => { tray.show(!tray.isOpen()); button.classList.toggle('open', tray.isOpen()); if (tray.isOpen()) { unread.clear(); renderTray(); } badge(); };
+  tray.onHide = () => { button.classList.remove('open'); badge(); };
+  fax.onHide = () => { current = null; renderTray(); };
 
-  // ---- 音（受信の呼び出し音と、印字の音。Web Audio で作る。音量は盤と同じ） ----
+  // ---- 音（受信の呼び出し音は Web Audio で作り、紙が出てくる音は録音を鳴らす。音量は盤と同じ） ----
   let actx = null;
   function audio() {
     if (!actx) try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return null; }
@@ -187,19 +202,23 @@
     o.connect(a); a.connect(c.destination); o.start(c.currentTime + t0); o.stop(c.currentTime + t0 + len + 0.02);
   }
   function ringSound() { for (let i = 0; i < 2; i++) { tone(1300, i * 0.5, 0.18, 0.05); tone(1300, i * 0.5 + 0.22, 0.18, 0.05); } }
-  // 印字: ヘッドの「ジッ」と紙送りの「カタ」を、印字の間くり返す
-  function printSound(sec) {
-    const c = audio(); if (!c || volume() <= 0) return;
-    const n = c.sampleRate, buf = c.createBuffer(1, n * sec, n), d = buf.getChannelData(0);
-    for (let i = 0; i < d.length; i++) {
-      const t = i / n, ph = (t * 6.6) % 1;            // 1秒に 6.6 行
-      const head = ph < 0.62 ? (Math.random() * 2 - 1) * 0.35 * (0.6 + 0.4 * Math.sin(t * 2 * Math.PI * 180)) : 0;
-      const feed = ph > 0.66 && ph < 0.72 ? Math.sin(t * 2 * Math.PI * 95) * 0.6 : 0;
-      d[i] = head + feed;
-    }
-    const s = c.createBufferSource(), f = c.createBiquadFilter(), a = c.createGain();
-    s.buffer = buf; f.type = 'bandpass'; f.frequency.value = 2200; f.Q.value = 0.7; a.gain.value = 0.18 * volume();
-    s.connect(f); f.connect(a); a.connect(c.destination); s.start();
+  // 紙が出てくる音（sounds/fax-receive.wav。5秒。0.3秒に送り出しの「カチ」、4.3秒に切り落としの「カチ」。その間が紙送り）。
+  // 紙の動きはこの間に合わせる（OUT_AT から OUT_SEC 秒）
+  const OUT_AT = 0.3, OUT_SEC = 4.0;
+  let outBuf = null, outLoading = null;
+  function loadOut() {
+    const c = audio(); if (!c) return Promise.resolve(null);
+    if (outBuf) return Promise.resolve(outBuf);
+    return outLoading ||= fetch('relaypanel/sounds/fax-receive.wav').then(r => r.arrayBuffer())
+      .then(b => new Promise((ok, ng) => c.decodeAudioData(b, ok, ng))).then(b => (outBuf = b)).catch(() => { outLoading = null; return null; });
+  }
+  addEventListener('pointerdown', () => loadOut(), { once: true });
+  async function outSound() {
+    const c = audio(), b = await loadOut();
+    if (!c || !b || volume() <= 0) return;
+    const s = c.createBufferSource(), a = c.createGain();
+    s.buffer = b; a.gain.value = 1.6 * volume();   // 録音が小さめなので、盤のほかの音とそろうよう少し上げる
+    s.connect(a); a.connect(c.destination); s.start();
   }
 
   // ---- 紙（運転通告書）の絵 ----
@@ -227,61 +246,89 @@
 
   // ---- 手元 ----
   const sheets = new Map();     // 番号 → 通告書（届いたもの。読み直すまで消さない）
-  const unread = new Set();
+  const unread = new Set();     // 手元の窓を閉じている間に届いたもの（「FAX」のボタンに数を出す）
   let current = null, printing = false;
   const queue = [];
+  const sorted = () => [...sheets.values()].sort((a, b) => (b.day + b.number).localeCompare(a.day + a.number));
 
   function what(f) {
     const all = (f.fields || []).flatMap(x => x.lines);
     return (f.train ? `${f.train}列車 ` : '') + (all[0] ? all[0].replace(new RegExp('^' + (f.train || '\\0') + '列車 '), '') : '') + (all.length > 1 ? ` ほか${all.length - 1}件` : '');
   }
+  // 手元の一覧。窓の大きさは変えず、中だけ書き直す（読んでいた所が動かないよう、スクロールの位置も残す）
   function renderTray() {
-    const list = [...sheets.values()].sort((a, b) => (b.day + b.number).localeCompare(a.day + a.number));
-    box.querySelector('.fx-tray .cnt').textContent = `${list.length} 枚`;
-    listEl.innerHTML = list.length ? '' : '<div style="color:#a9b3af;padding:2px 4px">まだ届いていません</div>';
+    const list = sorted(), top = listEl.scrollTop;
+    trayTitle.textContent = `手元の運転通告書（${list.length} 枚）`;
+    listEl.innerHTML = list.length ? '' : '<div class="none">まだ届いていません</div>';
     for (const f of list) {
       const b = document.createElement('button');
-      b.className = (f.number === current ? 'cur ' : '') + (f.cancelled ? 'cancelled ' : '') + (unread.has(f.number) ? 'unread' : '');
+      b.className = 'item ' + (f.number === current ? 'cur ' : '') + (f.cancelled ? 'cancelled ' : '') + (unread.has(f.number) ? 'unread' : '');
       b.innerHTML = `<span class="no">第${esc(f.number)}号</span><span>${esc(String(f.gameTime || '').slice(0, 5))}</span><span class="what">${esc(what(f))}</span>${f.cancelled ? '<span class="cx">取消</span>' : ''}`;
-      b.onclick = () => { if (!printing) { current = f.number; unread.delete(f.number); showSheet(f); renderTray(); } };
+      b.onclick = () => { if (!printing) openSheet(f); };
       listEl.appendChild(b);
     }
+    listEl.scrollTop = top;
   }
-  function showSheet(f) {
+  // 手元の紙を、紙だけで出す
+  function openSheet(f) {
+    current = f.number; unread.delete(f.number);
+    fax.box.classList.remove('receiving');
     clip.classList.remove('printing');
     clip.style.height = 'auto';
-    clip.innerHTML = f ? sheetHtml(f) : '<div class="empty">FAX はまだ届いていません</div>';
+    clip.innerHTML = sheetHtml(f);
+    faxTitle.textContent = `運転通告書 第${f.number}号`;
+    fax.show(true);
+    renderTray(); badge();
   }
   function badge() {
-    const n = box.classList.contains('open') ? 0 : unread.size;
+    const n = tray.isOpen() ? 0 : unread.size;
     button.innerHTML = 'FAX' + (n ? `<span class="n">${n}</span>` : '');
-    button.classList.toggle('ringing', n > 0);
+    button.classList.toggle('ringing', printing);
   }
   function lcd(a, b, blink) { lcd1.innerHTML = blink ? `<span class="blink">${esc(a)}</span>` : esc(a); lcd2.textContent = b || ''; }
 
-  // 1枚を印字して出す（受信の呼び出し → 紙が少しずつ出てくる）
+  // 1枚を出す（FAX が出てきて、呼び出し → 紙が口から生えてくる → 機械が消えて紙だけ残る）
   async function print(f) {
     printing = true;
-    if (!box.classList.contains('open')) show(true);
-    current = f.number; renderTray();
+    current = f.number;
+    fax.box.classList.add('receiving');
+    faxTitle.textContent = `FAX（${ST}） 受信中`;
+    clip.classList.remove('printing');
+    clip.style.height = '0px';
+    clip.innerHTML = '';
+    fax.show(true);
+    renderTray(); badge();
     rxLamp.classList.add('on');
     lcd('受信中', `${String(f.gameTime || '').slice(0, 5)} 館浜司令`, true);
     ringSound();
     await new Promise(r => setTimeout(r, 1300));
-    clip.classList.remove('printing');
-    clip.style.height = '0px';
-    clip.innerHTML = sheetHtml(f);
-    const h = clip.firstElementChild.offsetHeight;
+    // 紙は口の奥から押し出されて生えてくる: 見える丈（clip の高さ）が伸びるのに合わせて、紙そのものも上から下へ送られる
+    // （紙の下の端が先に出て、最後に頭の送り状の行が口から抜ける）。紙送りの音に合わせて、少しずつ送る
+    await loadOut();
+    clip.innerHTML = sheetHtml(sheets.get(f.number) || f);
+    const sheet = clip.firstElementChild, h = sheet.offsetHeight;
+    sheet.style.transform = `translateY(${-h}px)`;
     void clip.offsetHeight;
+    const tr = `${OUT_SEC}s steps(64, end) ${OUT_AT}s`;
+    clip.style.transition = `height ${tr}`;
+    sheet.style.transition = `transform ${tr}`;
     clip.classList.add('printing');
+    outSound();
     clip.style.height = h + 'px';
-    printSound(4.2);
-    await new Promise(r => setTimeout(r, 4300));
+    sheet.style.transform = 'translateY(0)';
+    await new Promise(r => setTimeout(r, (OUT_AT + OUT_SEC) * 1000 + 150));
     clip.classList.remove('printing');
+    clip.style.transition = ''; sheet.style.transition = ''; sheet.style.transform = '';
     clip.style.height = 'auto';
     rxLamp.classList.remove('on');
     lcd('受信しました', `第${f.number}号 P.1/1`);
-    if (box.classList.contains('open')) unread.delete(f.number);
+    await new Promise(r => setTimeout(r, 600));
+    // 機械を消して紙だけにする。紙は画面の同じ場所に残す（窓をその分ずらす）
+    const before = clip.getBoundingClientRect().top;
+    fax.box.classList.remove('receiving');
+    faxTitle.textContent = `運転通告書 第${f.number}号`;
+    const after = clip.getBoundingClientRect().top;
+    fax.box.style.top = (fax.box.offsetTop + before - after) + 'px';
     printing = false;
     renderTray(); badge();
     if (queue.length) print(queue.shift());
@@ -290,36 +337,31 @@
   // 一覧を受け取る。初めの一覧は手元に入れるだけ。あとから増えた番号は印字する。取消の印が付いたものは手元の紙に印を押す
   let first = true;
   function receive(data) {
-    if (data.stationName) station.name = data.stationName;
     for (const f of data.faxes || []) {
       const old = sheets.get(f.number);
       sheets.set(f.number, f);
       if (first) continue;
-      if (!old) { unread.add(f.number); queue.push(f); }
-      else if (f.cancelled && !old.cancelled && current === f.number && !printing) {
+      if (!old) { if (!tray.isOpen()) unread.add(f.number); queue.push(f); }
+      else if (f.cancelled && !old.cancelled && current === f.number && fax.isOpen()) {
         const sheet = clip.querySelector('.fx-sheet');
         if (sheet && !sheet.querySelector('.stamp')) sheet.insertAdjacentHTML('beforeend', stampHtml(f, true));
       }
     }
     if (first) {
       first = false;
-      const last = [...sheets.values()].sort((a, b) => (b.day + b.number).localeCompare(a.day + a.number))[0];
-      current = last ? last.number : null;
-      showSheet(last || null);
+      const last = sorted()[0];
       lcd('待機中', last ? `最終 第${last.number}号` : '');
     }
     renderTray(); badge();
     if (!printing && queue.length) print(queue.shift());
   }
 
-  showSheet(null); renderTray(); badge();
+  renderTray(); badge();
   let es = null;
   function connect() {
     try { es && es.close(); } catch (e) {}
     es = new EventSource(`/api/relay/${encodeURIComponent(ST)}/fax/events`);
     es.onmessage = ev => { try { receive(JSON.parse(ev.data)); } catch (e) {} };
-    es.onerror = () => { lcd('回線を確認中', '', true); };
-    es.onopen = () => { if (!printing) lcd('待機中', current ? `最終 第${current}号` : ''); };
   }
   connect();
 })();
