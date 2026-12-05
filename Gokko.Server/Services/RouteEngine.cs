@@ -745,6 +745,10 @@ public sealed partial class RouteEngine
 
     private sealed class StationRun
     {
+        /// <summary>盤で扱う駅の、場内・出発の取り遅れの記録（RouteEngine.PanelLate.cs）。</summary>
+        public PanelLateMark PanelArrive { get; } = new();
+        public PanelLateMark PanelDepart { get; } = new();
+
         /// <summary>手前の駅での打ち切りで扱わなくなったことを、進路の記録に書いた。</summary>
         public bool CutOffLogged { get; set; }
 
@@ -3601,6 +3605,9 @@ public sealed partial class RouteEngine
             }
             else (st.Arrive, st.ArriveWait) = (GroupState.Waiting, arriveWait);
         }
+
+        // 盤で扱う駅: 自動なら進路を取っていた時に人が取れていなければ、進路の記録に書く（RouteEngine.PanelLate.cs）
+        PanelLateCheck(run, st, panel, hold, orderHold, occupied, now);
     }
 
     // =========================================================================================

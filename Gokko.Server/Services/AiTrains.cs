@@ -25,7 +25,7 @@ namespace Gokko.Server.Services;
 /// ・自分で番線を選ぶのは出すときだけ。ダイヤ運転モードではダイヤの番線にだけ出し、空いていなければ待つ。時刻を過ぎた駅には出さない（順序を崩さない）
 /// ・ユーザーの列車（出勤した行路の列車・入力された列番）は出さない。ユーザーがその列番で出てきたら、途中駅からでも消してユーザーに運転させる
 /// </summary>
-public sealed class AiTrains : BackgroundService
+public sealed partial class AiTrains : BackgroundService
 {
     private static readonly TimeSpan TickInterval = TimeSpan.FromMilliseconds(200);
     private const double Accel = 0.65;          // m/s²（約 2.3km/h/s）
@@ -160,6 +160,8 @@ public sealed class AiTrains : BackgroundService
         LoadDistances(Path.Combine(dataDir, "AiTrains.json"));
         _unyoCars = UnyoCars.Load(dataDir, rail.BaseDia.Values.Select(d => d.Unyo).OfType<string>().ToHashSet());
         foreach (var p in _unyoCars.Problems) { _logger?.LogWarning("両数の表: {Problem}", p); _log.Note($"両数の表: {p}"); }
+        _crossingStops = CrossingStops.Load(dataDir, rail.Signals.Keys.ToHashSet());
+        foreach (var p in _crossingStops.Problems) { _logger?.LogWarning("踏切の止まる所: {Problem}", p); _log.Note($"踏切の止まる所: {p}"); }
         players.VirtualTrains = Snapshot;
         players.StandInHold = StandInReason;
         routes.PendingTrains = () => _pending;
@@ -732,6 +734,8 @@ public sealed class AiTrains : BackgroundService
                 activeProtection.Clear();
                 _protectionRadio.CopyActiveRangesTo(activeProtection);
                 _dispatcherProtection.CopyActiveRangesTo(activeProtection);
+                // 作動中の踏切の特発（自分のロックの外で集める。AiTrains.Crossing.cs）
+                var activeCrossings = _log.Snapshot().GroupBy(i => i.Crossing).ToDictionary(g => g.Key, g => g.First());
 
                 List<string> departures = new();
                 List<string>? statusLines = null;
@@ -746,6 +750,7 @@ public sealed class AiTrains : BackgroundService
                     _userInGame = inGame;
                     _standInExpected = expected;
                     _couplePartners = couplePartners;
+                    _activeCrossings = activeCrossings;
                     // ユーザーの列車が連結を終えたら、番線で待っていた増結車（自動運転）を消す
                     foreach (var (partner, train) in coupled)
                         foreach (var p in _trains.Values.Where(x => x.Number == partner).ToList())
@@ -823,7 +828,7 @@ public sealed class AiTrains : BackgroundService
                             // 動かせない列車も、遅れで消す決まりは飛ばさない（飛ばすと、例外を出し続ける列車がいつまでも残り、番線・駅間をふさぐ）
                             try
                             {
-                                RemoveIfLate(t, _clock.IsRunning ? dt * _clock.Speed : 0, protectedStop, shielded.Contains(t.Id), standIn);
+                                RemoveIfLate(t, _clock.IsRunning ? dt * _clock.Speed : 0, protectedStop || t.CrossingHold != null, shielded.Contains(t.Id), standIn);
                             }
                             catch (Exception lateError)
                             {
@@ -844,7 +849,8 @@ public sealed class AiTrains : BackgroundService
                             _log.Note($"にぎやかし: {t.Number} は {t.Status}。在線を消しました");
                             continue;
                         }
-                        if (RemoveIfLate(t, _clock.IsRunning ? dt * _clock.Speed : 0, protectedStop, shielded.Contains(t.Id), standIn)) continue;
+                        // 踏切の特発で止まっている（復帰を確かめている）間も、防護無線と同じく人・出来事が止めている分として遅れに数えない
+                        if (RemoveIfLate(t, _clock.IsRunning ? dt * _clock.Speed : 0, protectedStop || t.CrossingHold != null, shielded.Contains(t.Id), standIn)) continue;
                     }
                     _standInPassed = passedEdge;
                 }
@@ -977,6 +983,9 @@ public sealed class AiTrains : BackgroundService
         double? stopX = next != null ? StopX(t, next) : null;
         var target = t.PathEnd - (t.Blocked ? SignalMargin : 2);
         if (stopX is { } sx && sx < target + 0.01) target = sx;
+
+        // 踏切の特発: 道筋の先の踏切に特発が出ていれば、踏切の手前で止まる所を決める。復帰したら確かめてから動く（AiTrains.Crossing.cs）
+        UpdateCrossingHold(t, dt, stopX);
 
         if (protectedStop)
         {
@@ -1193,6 +1202,14 @@ public sealed class AiTrains : BackgroundService
 
         var room = Math.Max(0, target - t.Head);
         var allowed = Math.Sqrt(2 * Decel * room);
+        // 踏切の特発で止まる: 踏切の手前の止まる所までで止まる（見えたのが近ければ、強めのブレーキで）
+        if (t.CrossingHold != null)
+        {
+            if (_activeCrossings.ContainsKey(t.CrossingHold)) cruise = Math.Min(cruise, CrossingApproachSpeed);
+            var crossRoom = Math.Max(0, t.CrossingStopX - t.Head);
+            room = Math.Min(room, crossRoom);
+            allowed = Math.Min(allowed, Math.Sqrt(2 * t.CrossingDecel * crossRoom));
+        }
         var v = Math.Min(Math.Min(t.Speed + Accel * dt, cruise), allowed);
         if (t.Speed > cruise) v = Math.Max(cruise, t.Speed - Decel * dt);
         v = Math.Min(v, allowed);
@@ -1245,6 +1262,7 @@ public sealed class AiTrains : BackgroundService
         while (t.PlanIndex < t.Plan.Count && !t.Plan[t.PlanIndex].Stops && Passed(t, t.Plan[t.PlanIndex])) t.PlanIndex++;
 
         t.Status = t.Shunting ? "入換（引上げ）中" : t.Speed > 0 ? "走行中" : t.Blocked ? $"{t.EndSignal} の手前で停止" + ((t.PlanDetail ?? t.RouteMessage) is { Length: > 0 } why ? $"（{why}）" : "") : "停止";
+        if (!t.Dwelling && CrossingStatus(t) is { } crossingStatus) t.Status = crossingStatus;
         Release(t);
         UpdateInfo(t);
     }
@@ -3041,6 +3059,12 @@ public sealed class AiTrains : BackgroundService
         public bool Received { get; set; }
         public HashSet<(int First, int Last)> ReceivedRanges { get; } = new();
         public bool BrakingForProtection { get; set; }
+        /// <summary>踏切の特発で止まる・止まっている踏切（AiTrains.Crossing.cs）。止まる所は CrossingStopX、そこまでのブレーキは CrossingDecel。</summary>
+        public string? CrossingHold { get; set; }
+        public double CrossingStopX { get; set; }
+        public double CrossingDecel { get; set; }
+        /// <summary>特発が復帰してから、動き出すまでに確かめる残り（ロープレ時刻の秒）。</summary>
+        public double CrossingConfirmLeft { get; set; }
         public bool Dwelling { get; set; }
         public int DwellIndex { get; set; }
         public DateTime ArrivedUtc { get; set; }

@@ -21,6 +21,8 @@
     <Content Update="Data\**\*.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- 踏切の閉塞。特発の復帰を、列車のいる閉塞で判定する -->
     <Content Include="Data\CrossingBlocks.csv" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- 自動運転列車が踏切の特発を見て止まる所（踏切の手前の信号機と、そこから踏切までの距離） -->
+    <Content Include="Data\CrossingStops.csv" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- 行路表。勤怠管理の画面で Duties*.csv から選んで読む（既定は Duties.csv。Duties.full.csv は館浜〜大路の本来の行路） -->
     <Content Include="Data\Duties.csv;Data\Duties.full.csv" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- 運行番号ごとの両数。スプレッドシートから書き出した CSV をそのまま置く（見出しの「運行番号」「両数」の列だけ読む） -->
