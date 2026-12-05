@@ -111,6 +111,16 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             }),
             new(2, "特発臨 9684 を取り消す", d => Cancel(d, "9684")),
             new(2.5, "後運用が時刻表どおりに戻り、記録に2件（司令員の差し替え）", d => AllBack(d, "9684", 2, 2)),
+            new(2.7, "運転整理の記録: 差し替え2回は1件ずつ、取消で戻した2つは操作1回の1件に入る", async d =>
+            {
+                var turns = (await d.DiaChangesAsync()).Where(c => c.Kind == "turn" && c.Train == "9684").ToList();
+                foreach (var c in turns) d.Log($"運転整理の記録: {c.Op} {c.SourceLabel} {c.Operation} {c.Text}");
+                var sets = turns.Where(c => c.Action == "set" && c.SourceKind == "dispatcher" && c.Operation == "route/turn").ToList();
+                if (sets.Count != 2 || sets[0].Op == sets[1].Op) throw new InvalidOperationException($"司令員の差し替えの記録が {sets.Count}件です（別々の2件のはず）");
+                var clears = turns.Where(c => c.Action == "clear" && c.SourceLabel == "自動（特発臨）" && c.Operation == "rinji/cancel").ToList();
+                if (clears.Count != 2 || clears[0].Op != clears[1].Op) throw new InvalidOperationException($"特発臨の取消で戻した記録が {clears.Count}件・{clears.Select(c => c.Op).Distinct().Count()}操作です（1操作に2つのはず）");
+                if (clears.Any(c => c.BeforeOp is not { } b || !sets.Any(x => x.Op == b))) throw new InvalidOperationException("取消の記録が、差し替えの記録を指していません");
+            }),
 
             // ② 出庫の特発臨 9686 を 1785C につないだあと、関わらない 1684C の後運用を 1787C に差し替えてから取り消す。1684C の差し替えも一緒に戻る
             new(3, "江原検から出庫の特発臨 9686 を立てる", async d => d.Log($"特発臨 9686: {await d.TokuhatsuAsync(Depot("9686"))}")),
@@ -160,6 +170,20 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                     await d.PostAsync("route/hold", new { train, station, hold = false });
                     d.Log($"{train} の抑止を外す");
                 }
+            }),
+            new(9.5, "運転整理の記録に、抑止と解除が1件ずつ出所つきで残り、解除は抑止の記録を指す", async d =>
+            {
+                var changes = await d.DiaChangesAsync();
+                foreach (var (train, station) in d.Recall("held"))
+                {
+                    var mine = changes.Where(c => c.Kind == "hold" && c.Train == train && c.Station == station).ToList();
+                    var set = mine.FirstOrDefault(c => c.Action == "set" && c.After == "抑止" && c.SourceKind == "dispatcher" && c.Operation == "route/hold");
+                    if (set == null) throw new InvalidOperationException($"{train} の抑止が運転整理の記録にありません（{string.Join(" / ", mine.Select(c => c.Text))}）");
+                    var clear = mine.FirstOrDefault(c => c.Action == "clear" && c.Before == "抑止" && c.Op > set.Op);
+                    if (clear == null) throw new InvalidOperationException($"{train} の抑止の解除が運転整理の記録にありません（{string.Join(" / ", mine.Select(c => c.Text))}）");
+                    if (clear.BeforeOp != set.Op) throw new InvalidOperationException($"{train} の解除の記録が、抑止の記録 {set.Op} を指していません（{clear.BeforeOp?.ToString() ?? "なし"}）");
+                    d.Log($"運転整理の記録: {set.Op} {set.Text} → {clear.Op} {clear.Text}");
+                }
             })
         ]),
 
@@ -190,6 +214,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                     var pass = st.Skip(1).FirstOrDefault(s => s.StopType == "通過" && !s.Locked);
                     if (pass == null) continue;
                     await d.PostAsync("route/stop", new { train, station = pass.Id, kind = "停車" });
+                    d.Remember("tempStop", train, pass.Id);
                     d.Log($"{train} を {pass.Name} に臨時停車");
                     if (++n >= 3) break;
                 }
@@ -201,11 +226,25 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                     var cut = st.Skip(1).Take(st.Count - 3).FirstOrDefault(s => s.StopType != "通過" && !s.Locked);
                     if (cut == null) continue;
                     await d.PostAsync("route/stop", new { train, station = cut.Id, kind = "打ち切り" });
+                    d.Remember("cut", train, cut.Id);
                     d.Log($"{train} を {cut.Name} で打ち切り");
                     cuts++;
                     break;
                 }
                 NoTarget(cuts, "打ち切りを入れられる列車");
+            }),
+            new(3, "運転整理の記録に、臨時停車（所定は通過）と打ち切りが残る", async d =>
+            {
+                var changes = await d.DiaChangesAsync();
+                foreach (var (key, after, scheduled) in new[] { ("tempStop", "停車", "通過"), ("cut", "打ち切り", (string?)null) })
+                    foreach (var (train, station) in d.Recall(key))
+                    {
+                        var c = changes.FirstOrDefault(c => c.Kind == "stop" && c.Train == train && c.Station == station && c.Action == "set" && c.After == after);
+                        if (c == null) throw new InvalidOperationException($"{train} の{after}が運転整理の記録にありません");
+                        if (scheduled != null && c.Scheduled != scheduled) throw new InvalidOperationException($"{train} の{after}の記録の所定が {c.Scheduled ?? "なし"} です（{scheduled} のはず）");
+                        if (c.SourceKind != "dispatcher" || c.Operation != "route/stop") throw new InvalidOperationException($"{train} の{after}の記録の出所・操作が違います（{c.SourceLabel}・{c.Operation}）");
+                        d.Log($"運転整理の記録: {c.Op} {c.Text}");
+                    }
             })
         ]),
 
@@ -1403,6 +1442,31 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
         var res = await (adminKey ? http : plain).SendAsync(req);
         var json = await res.Content.ReadFromJsonAsync<JsonElement>();
         return (json.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True, json.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() ?? "" : "");
+    }
+
+    /// <summary>運転整理の記録の明細1つ（/api/admin/dia-changes。Op は記録の1件の番号、Operation は操作の名前 "route/hold" など）。</summary>
+    public sealed record DiaChange(long Op, string? Operation, string Kind, string Action, string? Train, string? Station, string? Scheduled,
+        string? Before, string? After, string SourceKind, string SourceLabel, long? BeforeOp, string Text);
+
+    /// <summary>運転整理の記録の明細（記録のある運転日を全部。古い順）。</summary>
+    public async Task<List<DiaChange>> DiaChangesAsync()
+    {
+        var first = await http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/dia-changes");
+        var list = new List<DiaChange>();
+        static string? S(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        foreach (var day in first.GetProperty("days").EnumerateArray().Select(x => x.GetString() ?? "").OrderBy(x => x, StringComparer.Ordinal))
+        {
+            var json = day == S(first, "day") ? first : await http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/dia-changes?day={day}");
+            foreach (var op in json.GetProperty("ops").EnumerateArray())
+                foreach (var i in op.GetProperty("items").EnumerateArray())
+                {
+                    var src = i.GetProperty("source");
+                    list.Add(new DiaChange(op.GetProperty("id").GetInt64(), S(op, "operation"), S(i, "kind")!, S(i, "action")!, S(i, "train"), S(i, "station"),
+                        S(i, "scheduled"), S(i, "before"), S(i, "after"), S(src, "kind")!, S(src, "label")!,
+                        i.TryGetProperty("beforeOp", out var b) && b.ValueKind == JsonValueKind.Number ? b.GetInt64() : null, S(i, "text") ?? ""));
+                }
+        }
+        return list.OrderBy(c => c.Op).ToList();
     }
 
     /// <summary>

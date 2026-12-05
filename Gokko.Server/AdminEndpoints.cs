@@ -892,6 +892,7 @@ public static class AdminEndpoints
     {
         TokuhatsuRinjiEndpoints.MapTokuhatsuRinji(g); // 特発臨（運転整理のために、その場で立てる臨時列車）
         g.MapEventStops(); // 催物用臨停設定（EventStopEndpoints.cs）
+        g.MapDiaChanges(); // 運転整理の記録（DiaChangeEndpoints.cs）
         // 運転整理の案（RouteEngine.Suggest.cs。裏で決めた間隔で計算したもの。読むだけで、何も動かさない）
         g.MapGet("/auto-dispatch", (RouteEngine engine) => Results.Ok(engine.SuggestionView()));
 

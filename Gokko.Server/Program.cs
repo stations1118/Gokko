@@ -39,6 +39,7 @@ builder.Services.AddSingleton<IncidentManager>();
 builder.Services.AddSingleton<RunTimeModel>();
 builder.Services.AddSingleton<SignalCalculator>();
 builder.Services.AddSingleton<CentralControl>();
+builder.Services.AddSingleton(sp => new DiaChangeLog(dataDir, sp.GetRequiredService<RailData>(), sp.GetRequiredService<GameClock>(), sp.GetService<ILogger<DiaChangeLog>>())); // 運転整理の記録（通常ダイヤからの変更。Data/DiaChanges.db）
 builder.Services.AddSingleton<TokuhatsuRinji>(); // 特発臨（運転整理のために司令員がその場で立てる臨時列車。メモリだけ）
 builder.Services.AddSingleton<EventStops>(); // 催物用臨停設定（司令用管理画面。再起動で消える）
 builder.Services.AddSingleton(sp => new TempStopRetime(dataDir, rail, sp.GetRequiredService<CentralControl>(), sp.GetRequiredService<EventStops>(), sp.GetService<ILogger<TempStopRetime>>())); // 浜園の特急の臨時停車の時刻（Data/TempStopRetime.json）
@@ -110,6 +111,11 @@ central.Changed += message => incidentLog.Note(message);
 // 片づけ（抜けた列車を順序から外す など）・ロープレ時刻の設定で取り消した中身は、出来事の記録のファイルにだけ残す（画面には多すぎる）
 central.Recorded += message => incidentLog.NoteFileOnly(message);
 rail.Turns.Changed += message => incidentLog.Note(message);
+// 運転整理の記録（通常ダイヤからの変更）: 指示・折り返しの変更・催物用臨停設定を、出所つきで1件ずつ残す（見るだけで、指示の動きは変えない）
+var diaChanges = app.Services.GetRequiredService<DiaChangeLog>();
+central.Altered += diaChanges.OnInstruction;
+rail.Turns.Altered += diaChanges.OnTurn;
+app.Services.GetRequiredService<EventStops>().Altered += diaChanges.OnEventStop;
 app.Services.GetRequiredService<EventStops>().Changed += message => incidentLog.Note(message);
 // 浜園の特急の臨時停車: 指示・催物用臨停設定が変わったら、特急と関わる列車の時刻を臨停用にする・所定に戻す
 app.Services.GetRequiredService<EventStops>().BaseOf = d => rail.BaseDia.GetValueOrDefault(d.Number);
@@ -146,6 +152,21 @@ if (string.IsNullOrEmpty(options.Password))
 
 // 画面の API ごとの時間（サーバーの負荷）。操作のあとは、使い回している答えを捨てる
 app.UseLoadTiming(app.Services.GetRequiredService<ServerLoad>(), app.Services.GetRequiredService<ResponseCache>());
+
+// 運転整理の記録: API の呼び出し1回（GET 以外）で入った変更を、まとめて1件にする
+app.Use(async (ctx, next) =>
+{
+    if (HttpMethods.IsGet(ctx.Request.Method) || HttpMethods.IsHead(ctx.Request.Method) || !ctx.Request.Path.StartsWithSegments("/api", out var rest))
+    {
+        await next(ctx);
+        return;
+    }
+    // 操作の名前は、グループ（/api/dia など）を除いた道（"route/turn"）
+    var path = rest.Value ?? "";
+    var cut = path.IndexOf('/', 1);
+    using (diaChanges.Begin(cut > 0 ? path[(cut + 1)..] : path.TrimStart('/')))
+        await next(ctx);
+});
 
 // 司令員の操作（画面の GET 以外）を覚える。30分操作がなければ自動で退勤（CrewRoster.DispatcherIdleLimit）
 app.UseDispatcherActivity(crewRoster);
