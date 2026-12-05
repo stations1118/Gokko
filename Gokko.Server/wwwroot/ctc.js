@@ -196,6 +196,47 @@
     return out;
   }
 
+
+  // ---- 信号機の記号（信号制御盤の信号表示灯と同じ形を、白地に合わせた色で）----
+  // 1本の柱に、入換信号機（扇形）と主信号機（丸に ✕）を並べる。足は信号機の場所、進む向きへ伸ばす。左へ進む信号は足で 180° 回す。
+  // 埋め込みの灯は、その信号機の進路の信号が開いていれば緑、そうでなければ赤。置き場は ctc-layout.json の signals
+  // （[x, y, 置く側 "a"＝線の上・"b"＝線の下, てこ…]。てこは "9R" のように番号と向き）
+  function signalSvg(X, Y, layout) {
+    const out = [];
+    for (const st of section.stations) {
+      const stn = layout.stations.find((x) => x.id === st);
+      for (const [x, y, side, ...levers] of (conf.signals && conf.signals[st]) || []) {
+        if (!stn) continue;
+        const kinds = levers.map((lv) => ({ lv, kind: (data[st].signalLevers.find((l) => l.n === lv.slice(0, -1)) || {}).kind }));
+        const shunt = kinds.find((k) => k.kind === "shunt"), main = kinds.find((k) => k.kind !== "shunt");
+        const px = X(stn.x0 + x), py = Y(y) + (side === "b" ? 1 : -1) * 22;
+        const left = levers[0].endsWith("L");
+        const p = [`<line x1="0" y1="-6" x2="0" y2="6"/>`, `<line x1="0" y1="0" x2="8" y2="0"/>`];
+        let cx = 8;
+        if (shunt) {
+          p.push(`<path d="M8,8 V-8 H24 A16,16 0 0 1 8,8 Z M8,-8 L19.3,3.3"/>`);
+          p.push(`<circle class="lamp" data-st="${esc(st)}" data-lv="${esc(shunt.lv)}" cx="14.8" cy="-1.3" r="3.2"/>`);
+          cx = 24;
+        }
+        if (main) {
+          const c = cx + 8;
+          if (!shunt) p.push(`<line x1="${cx}" y1="0" x2="${c - 7.5}" y2="0"/>`);
+          p.push(`<circle cx="${c}" cy="0" r="7.5"/><path d="M${c - 5.3},-5.3 L${c + 5.3},5.3 M${c + 5.3},-5.3 L${c - 5.3},5.3"/>`);
+          p.push(`<circle class="lamp" data-st="${esc(st)}" data-lv="${esc(main.lv)}" cx="${c}" cy="0" r="3.4"/>`);
+        }
+        out.push(`<g transform="translate(${px},${py})${left ? " rotate(180)" : ""}">${p.join("")}</g>`);
+      }
+    }
+    return `<svg id="ctcSig" width="1" height="1" style="position:absolute;left:0;top:0;overflow:visible;pointer-events:none">
+      <g fill="none" stroke="#4b5563" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">${out.join("")}</g></svg>`;
+  }
+
+  // てこ（"9R"）の進路のどれかの信号が開いているか
+  function leverGo(st, lv) {
+    const s = state[st];
+    if (!s || !data[st]) return false;
+    return data[st].routes.some((r) => r.lever + r.side === lv && s.go.includes(r.name));
+  }
   let placed = [];
   function draw({ X, Y, layout, map }) {
     const scroll = map.parentElement;
@@ -213,7 +254,7 @@
       last.key = key;
       placed = buttons(X, Y, layout);
       overlay.innerHTML = placed.map((b, i) => `<button class="rb ${kindOf(b.st, b.id)} ${dirOf(b.st, b.id)}${b.id.includes("+") ? " combo" : ""}" data-i="${i}"
-        style="left:${b.left}px;top:${b.top}px" title="${esc(b.id.includes("+") ? b.id.replace("+", " と ") + " をいっしょに取る（総括制御）" : b.id)}"><span class="lab">${esc(b.id)}</span></button>`).join("");
+        style="left:${b.left}px;top:${b.top}px" title="${esc(b.id.includes("+") ? b.id.replace("+", " と ") + " をいっしょに取る（総括制御）" : b.id)}"><span class="lab">${esc(b.id)}</span></button>`).join("") + signalSvg(X, Y, layout);
     }
     paint();
   }
@@ -231,6 +272,10 @@
       const sec = s.sec != null ? `<span class="sec">${s.sec}</span>` : "";
       const html = `<span class="lab">${esc(b.id)}${sec}</span>`;
       if (el.innerHTML !== html) el.innerHTML = html;
+    });
+    overlay.querySelectorAll("#ctcSig .lamp").forEach((el) => {
+      const fill = leverGo(el.dataset.st, el.dataset.lv) ? "#22c55e" : "#d62828";
+      if (el.getAttribute("fill") !== fill) { el.setAttribute("fill", fill); el.setAttribute("stroke", "none"); }
     });
   }
   setInterval(paint, 500);   // 時素の秒を進める
