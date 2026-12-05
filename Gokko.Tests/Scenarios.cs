@@ -35,7 +35,80 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         var list = PlainSlices.Select(s => Plain(s, minutes)).ToList();
         list.AddRange(Operations());
         list.Add(TokuhatsuCancel());
+        list.Add(CrossingStop());
         return list;
+    }
+
+    /// <summary>
+    /// 踏切の特発で自動運転列車が止まる（AiTrains.Crossing.cs。ユーザーが決めた。2026-12-05）。
+    /// 駒野3号踏切（駒野〜河原崎。上りは上り閉塞26 の 63m 先）の特発を、1382C（館浜 13:24 発の上り）が来る前に作動させる。
+    /// 1382C が踏切の手前で止まり（状態「駒野3号踏切 の特発により停車中」、記録「…踏切の手前で停止します」）、止まったのを見てから
+    /// 特発を復帰させると、復帰を確かめて（記録「…運転を再開します」）動き出すこと、止まっていた分で遅れて消されないことを確かめる。
+    /// 下りの列車も同じ踏切で止まるが、復帰させるまでは12分より短い。
+    /// </summary>
+    private static Scenario CrossingStop()
+    {
+        const string crossing = "駒野3号踏切";
+        const string train = "1382C";
+        double? stoppedAt = null, releasedAt = null;
+        var resumed = false;
+
+        async Task Watch(Driver d, double at)
+        {
+            var place = await d.AiPlaceAsync(train);
+            if (place is not { } p) return;
+            if (stoppedAt == null && p.Status.Contains($"{crossing} の特発により停車中"))
+            {
+                stoppedAt = at;
+                d.Log($"{train} が {crossing} の手前で止まった: {p.Where}「{p.Status}」");
+                return;
+            }
+            // 止まったのを見てから 1分たったら復帰させる
+            if (stoppedAt is { } s && releasedAt == null && at - s >= 1)
+            {
+                await d.PostAsync("release", new { crossing });
+                releasedAt = at;
+                d.Log($"{crossing} の特発を復帰させた（{train}: {p.Where}「{p.Status}」）");
+                return;
+            }
+            if (releasedAt != null && !resumed && !p.Status.Contains("特発"))
+            {
+                resumed = true;
+                d.Log($"{train} が動き出した: {p.Where}「{p.Status}」");
+            }
+        }
+
+        var steps = new List<Step>
+        {
+            new(0.5, $"{crossing} の特発を作動させる", async d =>
+            {
+                await d.PostAsync("trigger", new { crossing, reason = "試験（踏切に支障物）" });
+                d.Log($"{crossing} の特発を作動させた");
+            })
+        };
+        for (var m = 2.0; m <= 18; m += 0.5)
+        {
+            var at = m;
+            steps.Add(new(at, $"{train} を見る", d => Watch(d, at)));
+        }
+        steps.Add(new(19, $"{train} が踏切の手前で止まり、復帰のあと確かめてから動き出した", async d =>
+        {
+            if (stoppedAt == null) throw new InvalidOperationException($"{train} が {crossing} の特発で止まりませんでした: {await d.AiStatusAsync(train)}");
+            var seen = d.RecordLines("incidents").FirstOrDefault(l => l.Contains($"にぎやかし: {train} は {crossing} の特発を"));
+            if (seen == null) throw new InvalidOperationException($"記録に「{train} は {crossing} の特発を…」がありません");
+            d.Log($"記録: {seen}");
+            if (!seen.Contains("踏切の手前で停止します")) throw new InvalidOperationException($"{train} が踏切の手前で止まりきれませんでした: {seen}");
+            if (releasedAt == null) throw new InvalidOperationException("特発を復帰させていません");
+            var cleared = d.RecordLines("incidents").FirstOrDefault(l => l.Contains($"にぎやかし: {train} は {crossing} の特発の復帰を確かめて、運転を再開します"));
+            if (cleared == null) throw new InvalidOperationException($"記録に「{train} は {crossing} の特発の復帰を確かめて…」がありません: {await d.AiStatusAsync(train)}");
+            d.Log($"記録: {cleared}");
+            if (!resumed) throw new InvalidOperationException($"復帰させたあと、{train} が動き出していません: {await d.AiStatusAsync(train)}");
+            if (d.RecordLines("incidents").Any(l => l.Contains($"にぎやかし: {train} は") && l.Contains("遅れたので消しました")))
+                throw new InvalidOperationException($"{train} が遅れで消されました（特発で止まっていた分を遅れに数えた）");
+        }));
+
+        return new Scenario("踏切の特発で止まる", "13:20", 22,
+            $"{train} が来る前に {crossing} の特発を作動させる。{train} が踏切の手前で止まり、止まったのを見て復帰させると、確かめてから動き出すことを確かめる", steps);
     }
 
     /// <summary>
