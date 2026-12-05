@@ -67,6 +67,7 @@
     .rb.shunt.set { --edge: #111827; --fill: #e5e8ee; --ink: #111827; }
     .rb.go::after { content: ""; position: absolute; left: 1.5px; right: 1.5px; bottom: 1.5px; height: 2px; background: #2fd05a; }
     .rb.dim { opacity: .45; }
+    .rb.autoleft { opacity: 1; --edge: #2b5cb0; --ink: #1f4fb0; }   /* 切替中に残っている自動の進路（縁は clip-path で切れるので、縁の色で見せる） */
     .rb.lock { --edge: #c3c8d0 !important; --fill: #f1f3f6 !important; --ink: #9aa1ab !important; cursor: not-allowed; }
     .rb.lock::after { display: none; }
     .rb.wait { animation: ctcBlink .8s steps(2, start) infinite; }
@@ -172,13 +173,17 @@
     for (const st of section.stations) {
       const s = state[st], g = (s && s.graduate) || {};
       const [cls, text] = !s ? ["", "接続中…"] : panelLocal(s) ? ["panel", "信号制御盤で扱い中"] : g.active ? ["active", "動作中"]
+        : g.switching ? ["wait", "切替中（自動の進路が通り終わるまで）"]
         : g.on ? ["wait", "申請中（許可待ち）"] : g.allowed ? ["", "許可あり・未申請"] : ["", "未申請"];
       const k = cls + "|" + text;
       if (!groups.has(k)) groups.set(k, { cls, text, names: [] });
-      groups.get(k).names.push((data[st] && data[st].name) || st);
+      const nm = (data[st] && data[st].name) || st;
+      groups.get(k).names.push(nm);
+      // 切替中の駅は、残っている自動の進路を札の説明に出す
+      if (g.switching && g.left && g.left.length) (groups.get(k).left = groups.get(k).left || []).push(`${nm} ${g.left.join("・")}`);
     }
     $("ctcStations").innerHTML = [...groups.values()].map((g) =>
-      `<span class="ctcSt ${g.cls}" title="${esc(g.names.join("・"))}">${groups.size === 1 ? "全駅" : esc(g.names.join("・"))}: ${g.text}</span>`).join(" ");
+      `<span class="ctcSt ${g.cls}" title="${esc(g.names.join("・") + (g.left ? "\n残っている自動の進路: " + g.left.join("／") : ""))}">${groups.size === 1 ? "全駅" : esc(g.names.join("・"))}: ${g.text}</span>`).join(" ");
     showRelease();
   }
 
@@ -405,9 +410,13 @@
       const b = placed[+el.dataset.i];
       const s = statusOf(b.st, b.id);
       // 駅扱いの駅（信号制御盤で扱い中）は押せない見た目（lock）。人間卒業モードがまだ動いていない駅は薄く（dim）
+      const g = (state[b.st] && state[b.st].graduate) || {};
       const lock = panelLocal(state[b.st]), dim = !lock && !usable(b.st);
-      const cls = `rb ${kindOf(b.st, b.id)} ${dirOf(b.st, b.id)}${b.id.includes("+") ? " combo" : ""} ${s.cls}${lock ? " lock" : dim ? " dim" : ""}`;
-      const tip = lock ? `${(data[b.st] && data[b.st].name) || b.st}は信号制御盤で扱っています（駅扱い）` : titleOf(b.id);
+      // 切替中: 自動進路構成が取って残っている進路のボタンは、縁を青く（どれが通り終わるのを待っているか分かるように）
+      const left = !lock && g.switching && (g.left || []).some((n) => b.id.split("+").includes(n));
+      const cls = `rb ${kindOf(b.st, b.id)} ${dirOf(b.st, b.id)}${b.id.includes("+") ? " combo" : ""} ${s.cls}${lock ? " lock" : dim ? " dim" : ""}${left ? " autoleft" : ""}`;
+      const tip = lock ? `${(data[b.st] && data[b.st].name) || b.st}は信号制御盤で扱っています（駅扱い）`
+        : g.switching ? `${(data[b.st] && data[b.st].name) || b.st}は切替中です。自動進路構成が取った進路（${(g.left || []).join("・") || "なし"}）を列車が通り終わると押せます` : titleOf(b.id);
       if (el.title !== tip) el.title = tip;
       if (el.className !== cls) el.className = cls;
       // 接近鎖錠の時素で解ける途中は、名前の代わりに残りの秒を出す（ボタンが小さいので。どの進路かは点滅で分かる）
@@ -422,6 +431,8 @@
     if (!el) return;
     const b = placed[+el.dataset.i];
     if (panelLocal(state[b.st])) { toast(`${(data[b.st] && data[b.st].name) || b.st}は駅扱いで、信号制御盤で扱っています。この画面からは扱えません`); return; }
+    const gs = (state[b.st] && state[b.st].graduate) || {};
+    if (gs.switching && !cancelArmed) { toast(`${(data[b.st] && data[b.st].name) || b.st}は切替中です。自動進路構成が取った進路（${(gs.left || []).join("・")}）を列車が通り終わるまで待ってください`); return; }
     if (cancelArmed) {
       cancelArmed = false; showBar(); paint();
       await send(b.st, "cancel", b.id);
