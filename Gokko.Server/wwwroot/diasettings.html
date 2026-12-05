@@ -626,7 +626,7 @@
       const html = j.groups.length === 0
         ? `<div class="muted">承認された臨時列車はありません</div>`
         : j.groups.map((g) => `<div style="margin-bottom:10px">
-            <div class="row" style="margin-bottom:4px"><b>${esc(g.name)}</b> <span class="muted">${g.trains.length}本・作成 ${esc(g.owner)}・承認 ID:${esc(g.approvedBy)}</span>
+            <div class="row" style="margin-bottom:4px"><b>${esc(g.name)}</b> <span class="muted">${g.trains.length}本${(g.cancels || []).length ? `・運休${g.cancels.length}本` : ""}・作成 ${esc(g.owner)}・承認 ID:${esc(g.approvedBy)}</span>
               ${g.applied ? `<b class="ok">適用中</b> <button data-tt="${esc(g.id)}" data-tt-act="cancel" class="danger">取消</button>`
                           : `<button data-tt="${esc(g.id)}" data-tt-act="apply" class="primary">適用</button>`}</div>
             <table style="font-size:12px">${unyoGroups(g).map(([u, ts]) => {
@@ -635,10 +635,19 @@
                   <label title="外すと、この運行番号の列車は走らせません（適用中なら、走っている自動運転の列車も消します）"><input type="checkbox" data-tu="${esc(g.id)}" data-tu-unyo="${esc(u)}" ${on ? "checked" : ""}> 運行${esc(u)}</label></td>` : ""}
                 <td><b>${esc(t.number)}</b></td><td>${esc(t.type)}</td>
                 <td>${esc(t.from)} ${esc(short(t.dep))}${t.dep ? "発" : ""}</td><td>→ ${esc(t.to)} ${esc(short(t.arr))}着</td><td class="muted">${t.dest ? esc(t.dest) + "行" : ""}</td></tr>`).join("");
-            }).join("")}</table></div>`).join("");
+            }).join("")}</table>${cancelTable(g)}</div>`).join("");
       if (html !== last) { $("tempTrains").innerHTML = html; last = html; }
       $("tempTrains").className = "";
     } catch (e) { $("tempTrains").textContent = e.message; $("tempTrains").className = "muted"; last = ""; }
+  }
+  // 運休（所定の列車の運転休止）: 適用している間、その列車を出さない（全区間・打ち切りは、運行番号でつながる後の列車も）
+  function cancelTable(g) {
+    const cs = g.cancels || [];
+    if (!cs.length) return "";
+    return `<div class="muted" style="margin:4px 0 2px">運休（適用している間は出しません。走っている自動運転の列車は、全区間・途中始発なら消します）</div>
+      <table style="font-size:12px">${cs.map((c) => `<tr><td><b>${esc(c.number)}</b></td><td>${esc(c.type || "")}</td><td>運行${esc(c.unyo || "？")}</td>
+        <td>${esc(c.from)} ${esc(short(c.dep))}発</td><td>→ ${esc(c.to)} ${esc(short(c.arr))}着</td>
+        <td style="color:#c62828"><b>${esc(c.text)}</b>${c.by ? `<span class="muted">（${esc(c.by)} の運休で）</span>` : ""}</td></tr>`).join("")}</table>`;
   }
   // 運行番号ごとにまとめる（運行番号の順）
   function unyoGroups(g) {
@@ -661,7 +670,7 @@
     const b = ev.target.closest("button[data-tt]");
     if (!b) return;
     const apply = b.dataset.ttAct === "apply";
-    if (!confirm(apply ? "このグループの臨時列車を適用しますか？" : "このグループの臨時列車を取り消しますか？（走っている自動運転の列車も消します）")) return;
+    if (!confirm(apply ? "このグループの臨時列車を適用しますか？（運休があれば、その列車を出さなくなります）" : "このグループの臨時列車を取り消しますか？（走っている自動運転の列車も消します。運休は元に戻ります）")) return;
     b.disabled = true;
     try { await api("POST", { id: b.dataset.tt, action: b.dataset.ttAct }); } catch (e) { alert(e.message); }
     await load();
