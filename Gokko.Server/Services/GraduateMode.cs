@@ -18,12 +18,13 @@ public static class GraduateSections
     /// <summary>
     /// 区間の一覧。2人のときは 館浜〜大道寺 と 藤江〜三郷、1人のときは 館浜〜三郷
     /// （区間は重なってよい。駅は、許可した区間のどれかに入っていれば動く）。
+    /// この並びで、司令用管理画面と、信号扱いの出勤（総合指令所サーバー）の区間の選択肢に出す。
     /// </summary>
     public static readonly IReadOnlyList<GraduateSection> All =
     [
+        new("TH76-TH57", "館浜〜三郷", [.. TatehamaDaidoji, .. FujieMisato]),
         new("TH76-TH65", "館浜〜大道寺", TatehamaDaidoji),
         new("TH64-TH57", "藤江〜三郷", FujieMisato),
-        new("TH76-TH57", "館浜〜三郷", [.. TatehamaDaidoji, .. FujieMisato]),
     ];
 
     public static GraduateSection? Get(string id) => All.FirstOrDefault(s => s.Id == id);

@@ -344,6 +344,10 @@ public static class AdminEndpoints
                     people = r.People.Select(Person),
                     stations = r.Role == CrewRoster.RelayKeyRole
                         ? stations.Select(s => new { id = s.Id, name = s.Name, people = r.People.Where(p => p.Station == s.Id).Select(Person) })
+                        : null,
+                    // 総合指令所サーバー: 人間卒業モードの区間（GraduateSections）ごとの出勤者。出勤すると区間の画面（tid.html?ctc=区間ID）を開く
+                    sections = r.Role == CrewRoster.RelayKeyRole
+                        ? GraduateSections.All.Select(s => new { id = s.Id, name = s.Name, people = r.People.Where(p => p.Station == s.Id).Select(Person) })
                         : null
                 }),
                 mine = id == null ? new List<string>() : list.Where(r => r.People.Any(p => p.Id == id)).Select(r => r.Role).ToList(),
@@ -351,11 +355,14 @@ public static class AdminEndpoints
             });
         });
         // 司令員・信号扱いの出勤・退勤（その役職の画面を開く前の「出勤」のポップ、出勤者の欄の［退勤］）。信号扱いは扱う駅（station）を付ける
+        // 信号扱いは、駅の代わりに総合指令所サーバーの区間（人間卒業モードの区間 ID）でも出勤できる。区間の許可・申請はこれとは別（司令用管理画面・区間の画面）
         view.MapPost("/crew/role-attend", (HttpRequest http, CrewRoleAttendRequest req, CrewRoster crew, RelayPanels panels, RailData rail, GameData data) =>
         {
             if (crew.CrewIdOf(http) is not { } id) return CrewAuth.LoginRequired();
             var on = req.On != false;
             var st = on && req.Role == CrewRoster.RelayKeyRole ? RelayStations(panels, rail, data).FirstOrDefault(s => s.Id == req.Station) : default;
+            if (st.Id == null && on && req.Role == CrewRoster.RelayKeyRole && GraduateSections.Get(req.Station ?? "") is { } sec)
+                st = (sec.Id, $"総合指令所サーバー（{sec.Name}）");
             if (on && req.Role == CrewRoster.RelayKeyRole && st.Id == null) return Results.BadRequest(new { message = "扱う駅を選んでください" });
             return crew.SetRoleAttend(id, req.Role, on, st.Id) is { } err ? Results.BadRequest(new { message = err })
                 : Results.Ok(new { ok = true, message = !on ? $"{req.Role}を退勤しました" : st.Id != null ? $"{st.Name}の{req.Role}として出勤しました" : $"{req.Role}として出勤しました" });

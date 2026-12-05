@@ -270,7 +270,7 @@
     const a = ev.target.closest("a[data-role]");
     if (!a || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button !== 0) return;
     ev.preventDefault();
-    GokkoRoleAttend.guard(a.dataset.role, token, (station) => { location.href = a.getAttribute("href") + (station ? "?st=" + encodeURIComponent(station) : ""); }); // 信号扱いは出勤した駅の盤
+    GokkoRoleAttend.guard(a.dataset.role, token, (station) => { location.href = GokkoRoleAttend.href(a.getAttribute("href"), station); }); // 信号扱いは出勤した駅の盤（総合指令所サーバーなら区間の画面）
   });
   async function post(path, body) {
     return Gokko.post("/api/tid" + path, body, token ? { "X-Crew-Token": token } : {});
