@@ -8,9 +8,9 @@
   const SECTION = new URLSearchParams(location.search).get("ctc");
   if (!SECTION) { window.GokkoCtc = { on: false }; return; }
 
-  // ボタンの大きさ（px）。正方形に近い形で、名前は2段（"31L" の下に "A"）。まとめたボタン（総括制御）だけ幅を広く。
+  // ボタンの大きさ（px）。名前（てこの名前は4文字まで）を1行で書ける幅の、正方形に近い形。まとめたボタン（総括制御）だけ幅を広く。
   // 進路の向きへ浅く尖った形で、尖りの頂点がボタンの端（幅に含む）
-  const COLW = 28, COMBOW = 38, ROWH = 28, GAP = 2, TIP = 5;
+  const COLW = 34, COMBOW = 58, ROWH = 24, GAP = 2, TIP = 5;
   let conf = null;          // ctc-layout.json
   let section = null;       // { name, stations }
   const data = {};          // 駅 → 盤の駅データ（進路・てこ）
@@ -35,7 +35,7 @@
     #ctcOverlay.off .rb { opacity: .45; }
     /* ボタンは進路の向きへ尖った矢印の形（dr＝右へ、dl＝左へ）。縁は外の形、塗りは内の形（1.5px 内側）で描く。信号が開いたら、下の端に緑の帯 */
     .rb { position: absolute; width: ${COLW}px; height: ${ROWH}px; pointer-events: auto; cursor: pointer; isolation: isolate;
-          display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; padding: 0; border: none; border-radius: 0;
+          display: flex; align-items: center; justify-content: center; padding: 0; border: none; border-radius: 0;
           font: 700 11px/1 "Yu Gothic UI", "Hiragino Sans", system-ui, sans-serif; letter-spacing: 0;
           transition: transform .06s; white-space: nowrap; background: var(--edge); color: var(--ink); clip-path: var(--outer); }
     .rb::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--fill); clip-path: var(--inner); }
@@ -44,7 +44,7 @@
     .rb.dl { --outer: polygon(${TIP}px 0, 100% 0, 100% 100%, ${TIP}px 100%, 0 50%);
              --inner: polygon(${TIP + 1.2}px 1.5px, calc(100% - 1.5px) 1.5px, calc(100% - 1.5px) calc(100% - 1.5px), ${TIP + 1.2}px calc(100% - 1.5px), 2px 50%); padding: 0 1px 0 ${TIP}px; }
     .rb:active { transform: translateY(1px); }
-    .rb.combo { width: ${COMBOW}px; }
+    .rb.combo { width: ${COMBOW}px; font-size: 10px; }
     .rb.main  { --edge: #d62828; --fill: #fff3f3; --ink: #b3191f; }
     .rb.shunt { --edge: #8b93a1; --fill: #ffffff; --ink: #303846; }
     .rb.main.set  { --fill: #d62828; --ink: #fff; }
@@ -215,11 +215,8 @@
     return at || null;
   }
 
-  // ボタンの名前を2段に: てこ（"31L"）の下に進路の字（"A"）。まとめたボタンは先の進路の下に "+後の進路"
-  function lab(id) {
-    const [a, b] = id.includes("+") ? [id.split("+")[0], "+" + id.split("+")[1]] : (id.match(/^(\d+[LR])(.*)$/) || [, id, ""]).slice(1);
-    return `<span>${esc(a)}</span>` + (b ? `<span>${esc(b)}</span>` : "");
-  }
+  // ボタンの名前は1行（"31LC" を折り返さない）
+  const lab = (id) => `<span>${esc(id)}</span>`;
 
   let placed = [];
   function draw({ X, Y, layout, map }) {
@@ -254,7 +251,7 @@
       const cls = `rb ${kindOf(b.st, b.id)} ${dirOf(b.st, b.id)}${b.id.includes("+") ? " combo" : ""} ${s.cls}`;
       if (el.className !== cls) el.className = cls;
       // 接近鎖錠の時素で解ける途中は、名前の代わりに残りの秒を出す（ボタンが小さいので。どの進路かは点滅で分かる）
-      const html = s.sec != null ? `<span>${s.sec}</span><span>秒</span>` : lab(b.id);
+      const html = s.sec != null ? `<span>${s.sec}秒</span>` : lab(b.id);
       if (el.innerHTML !== html) el.innerHTML = html;
     });
   }

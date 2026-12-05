@@ -1,7 +1,7 @@
 {
   "_": "人間卒業モード（tid.html?ctc=区間ID）のボタンの置き場。sections は区間（サーバーの GraduateSections と同じ ID）、stations は駅ごとのボタンの束。束の at は在線位置の画面の駅の中の座標（tid-layout.json と同じ。左端の列の左の端と、1段目の線の高さ）。cols は左から順の列で、列の中は上から（grow が up なら下から）並べる進路。'1RA+2R' は総括制御で2つの進路をいっしょに取るボタン（幅の広いボタン）。demo は仮の在線（tid.html?ctc=区間ID&demo=1 のときだけ。[列番, 回路, 遅れの分]）",
   "unit": 22,
-  "unitY": 48,
+  "unitY": 44,
   "gapScale": 0.3,
   "boxPad": 1.5,
   "sections": {
@@ -12,15 +12,16 @@
       { "at": [0.3, 0], "grow": "down", "cols": [["1RA", "1RB", "1RC"], ["1RA+2R", "1RB+3R", "1RC+4R"]] },
       { "at": [12.2, 0], "grow": "down", "cols": [["2R"]] },
       { "at": [15.2, 4], "grow": "down", "cols": [["3R"]] },
-      { "at": [12.6, 6], "grow": "down", "cols": [["5L"], ["4R"]] },
-      { "at": [13.6, 8], "grow": "down", "cols": [["6L"]] },
+      { "at": [13.4, 6], "grow": "down", "cols": [["5L"]] },
+      { "at": [15.1, 6], "grow": "down", "cols": [["4R"]] },
+      { "at": [13.4, 8], "grow": "down", "cols": [["6L"]] },
 
-      { "at": [23.2, 0], "grow": "down", "cols": [["7R"], ["21RX", "21RY"]] },
-      { "at": [23.2, 4], "grow": "down", "cols": [["8R"], ["22RX", "22RE", "22RY"]] },
-      { "at": [20.5, 6], "grow": "down", "cols": [["11L"], ["27L"], ["9R"], ["23RX", "23RE", "23RY"]] },
-      { "at": [20.5, 8], "grow": "down", "cols": [["12L"], ["28L"], ["10R"], ["24RX", "24RE", "24RY"]] },
-      { "at": [24.6, 10], "grow": "down", "cols": [["25RX", "25RY", "25RE"]] },
-      { "at": [23.6, 12], "grow": "down", "cols": [["26RX", "26RY", "26RE"]] },
+      { "at": [22.7, 0], "grow": "down", "cols": [["7R"], ["21RX", "21RY"]] },
+      { "at": [22.7, 4], "grow": "down", "cols": [["8R"], ["22RX", "22RE", "22RY"]] },
+      { "at": [19.4, 6], "grow": "down", "cols": [["11L"], ["27L"], ["9R"], ["23RX", "23RE", "23RY"]] },
+      { "at": [19.4, 8], "grow": "down", "cols": [["12L"], ["28L"], ["10R"], ["24RX", "24RE", "24RY"]] },
+      { "at": [24.3, 10], "grow": "down", "cols": [["25RX", "25RY", "25RE"]] },
+      { "at": [23.3, 12], "grow": "down", "cols": [["26RX", "26RY", "26RE"]] },
 
       { "at": [41.2, 2], "grow": "down", "cols": [["29LB", "29LC", "29LD", "29L5", "29L6"], ["30R"]] },
       { "at": [45.7, 0], "grow": "up", "cols": [["31LA", "31LB", "31LC", "31LD", "31L5", "31L6"]] },
