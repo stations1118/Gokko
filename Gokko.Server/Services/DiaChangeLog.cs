@@ -218,7 +218,7 @@ public sealed partial class DiaChangeLog
     }
 
     /// <summary>
-    /// TempTrains.CancelsChanged を受ける（臨時列車のグループの運休を、司令用管理画面で適用・取消した。入れるのは司令員）。列車ごとに明細1つ。
+    /// TempTrains.CancelsChanged を受ける（臨時列車のグループの運休を、司令用管理画面で適用・取消した。入れるのは司令員。出所は InstructionSource.Untenka で、通告にはしない）。列車ごとに明細1つ。
     /// value は運休の中身の文（「全区間運休」など）。運行番号でつながって運休になった列車は、文に元の列車を書く。
     /// </summary>
     public void OnCancel(bool on, string group, string train, string? station, string value, string? by)
@@ -229,7 +229,7 @@ public sealed partial class DiaChangeLog
         var what = value.EndsWith("（差し替え）") ? "差し替え" : "運休";
         var text = on ? $"{train} {what}: 所定 → {value}{why}（臨時列車「{group}」）" : $"{train} {what}: {value} → 所定に戻す（臨時列車「{group}」の取消）";
         Add(new DiaChangeItem("cancel", on ? "set" : "clear", train, station, null, null, on ? null : value, on ? value : null,
-            InstructionSource.Dispatcher, null, LiveOp(key), text), key, on);
+            InstructionSource.Untenka, null, LiveOp(key), text), key, on);
     }
 
     private long? LiveOp((string, string, string) key)
