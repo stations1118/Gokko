@@ -144,6 +144,10 @@
   <section class="wide" style="--h:420px">
     <div id="blockSignals"></div>
   </section>
+  <section class="wide" style="--h:240px">
+    <h2>運転通告券の受領 <span class="muted">（タブレットで乗務員が［受領］を押したもの）</span></h2>
+    <div id="ticketReceipts" class="muted">読み込み中…</div>
+  </section>
   <section style="--h:220px">
     <h2>作動中の特発</h2>
     <div id="incidents"></div>
@@ -737,5 +741,6 @@
   setInterval(load, 5000); // ほかの司令員が変えた設定も出す
 })();
 </script>
+<script src="dia-ticket-receipts.js"></script>
 </body>
 </html>

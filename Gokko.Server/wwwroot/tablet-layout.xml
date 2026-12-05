@@ -17,6 +17,7 @@
     Duty     受け持つ行路（Data/Duties.csv）。行路がなければ何も出さない
     TrainNext    終点のあと（列番変更・折返）
     StatusBar    接続の状態と最終更新
+    Notices      運転通告券の札（券があるときだけ。受領していない券があれば点滅し、押すと券を出す）
   Bind で使える値
     train.number  train.type  train.label  train.dest  train.unyo  duty.id  duty.handle  delay  gameTime  crew.id（ログインした乗務員の社員番号）
 -->
@@ -29,6 +30,7 @@
     <Text Bind="train.unyo" Prefix="運行 " Style="Muted" />
     <Text Bind="crew.id" Prefix="ID:" Style="Muted" />
     <Spacer />
+    <Notices />
     <Delay />
     <Clock />
   </Header>

@@ -744,6 +744,43 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 var dup = notices.GroupBy(n => n.Number).FirstOrDefault(g => g.Count() > 1);
                 if (dup != null) throw new InvalidOperationException($"通告番号 {dup.Key} が2つあります");
             }),
+            // 運転通告券（D4）: その列車の行路を持った乗務員のタブレットに届き、［受領］が司令用管理画面の受領の一覧に出る
+            new(6.5, "運転通告券が、その列車の行路を持つ乗務員のタブレットに届き、受領できる", async d =>
+            {
+                var (train, _) = d.Recall("tempStop").First();
+                var number = d.Recall("notice").First(x => x.Train == train).Station;
+                var token = await d.CrewTokenAsync("試験の運転士（通告券）");
+                // 列番を入れて行路を持つ（埋まっていれば臨変）。行路がなければ、タブレットに出している列車（train）で引く
+                var byDuty = true;
+                try { await d.CrewCallAsync(token, HttpMethod.Post, "/api/tid/crew/take", new { train }); }
+                catch (InvalidOperationException ex) { byDuty = false; d.Log($"{train} の行路を持てないので、タブレットに出した列車で引く（{ex.Message}）"); }
+                d.Remember("tabletToken", token, byDuty ? "" : train);
+                var q = byDuty ? "" : $"?train={Uri.EscapeDataString(train)}";
+                var got = await d.CrewCallAsync(token, HttpMethod.Get, "/api/tid/notices" + q, null);
+                var t = got.GetProperty("tickets").EnumerateArray().FirstOrDefault(x => x.GetProperty("number").GetString() == number);
+                if (t.ValueKind != JsonValueKind.Object)
+                    throw new InvalidOperationException($"{train} の第{number}号がタブレットに届いていません（{string.Join("・", got.GetProperty("tickets").EnumerateArray().Select(x => x.GetProperty("number").GetString()))}）");
+                if (t.GetProperty("to").GetString() != $"第{train}列車 運転士" || t.GetProperty("issuer").GetString() != "館浜司令")
+                    throw new InvalidOperationException($"第{number}号の宛先・発行者が違います（{t.GetProperty("to").GetString()}・{t.GetProperty("issuer").GetString()}）");
+                if (t.GetProperty("receipt").ValueKind != JsonValueKind.Null) throw new InvalidOperationException($"第{number}号が、押す前から受領になっています");
+                await d.CrewCallAsync(token, HttpMethod.Post, $"/api/tid/notices/{number}/receive", new { train = byDuty ? null : train });
+                var after = await d.CrewCallAsync(token, HttpMethod.Get, "/api/tid/notices" + q, null);
+                var t2 = after.GetProperty("tickets").EnumerateArray().First(x => x.GetProperty("number").GetString() == number);
+                if (t2.GetProperty("receipt").ValueKind != JsonValueKind.Object) throw new InvalidOperationException($"第{number}号を受領したのに、タブレットで受領になっていません");
+                var admin = await d.NoticeReceiptsAsync();
+                var row = admin.GetProperty("tickets").EnumerateArray().First(x => x.GetProperty("number").GetString() == number);
+                var who = row.GetProperty("receipts").EnumerateArray().Select(r => r.GetProperty("name").GetString()).ToList();
+                if (!who.Contains("試験の運転士（通告券）")) throw new InvalidOperationException($"受領の一覧の第{number}号に、受領した人が出ていません（{string.Join("・", who)}）");
+                // ほかの列車あての券は受領できない
+                var other = (await d.NoticesAsync()).FirstOrDefault(n => n.Kind == "train" && n.Train != train && !got.GetProperty("trains").EnumerateArray().Any(x => x.GetString() == n.Train));
+                if (other != null)
+                {
+                    var refused = false;
+                    try { await d.CrewCallAsync(token, HttpMethod.Post, $"/api/tid/notices/{other.Number}/receive", new { }); } catch (InvalidOperationException) { refused = true; }
+                    if (!refused) throw new InvalidOperationException($"{other.Train}列車あての第{other.Number}号を、{train} の乗務員が受領できてしまいました");
+                }
+                d.Log($"運転通告券 第{number}号: {(byDuty ? "行路" : "列番")}で届き、受領 {t2.GetProperty("receipt").GetProperty("gameTime").GetString()}（受領の一覧: {string.Join("・", who)}）");
+            }),
             new(7, "乗降扱いの臨時停車を1本、運転停車に変える（訂正）", async d =>
             {
                 var (train, station) = d.Recall("tempStop").First();
@@ -766,6 +803,22 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 var prev = notices.First(n => n.Number == old);
                 if (!prev.Cancelled || prev.CancelledBy != fix.Number) throw new InvalidOperationException($"第{old}号に取消の印（第{fix.Number}号）が付いていません");
                 d.Log($"訂正 第{fix.Number}号: {string.Join(" / ", fix.Ticket)}（第{old}号は取消）");
+            }),
+            new(11.5, "タブレットで、前の券に取消の印が付き、訂正の券がまだ受領していない券として届く", async d =>
+            {
+                var (train, _) = d.Recall("corrected").First();
+                var (token, shown) = d.Recall("tabletToken").First();
+                var got = await d.CrewCallAsync(token, HttpMethod.Get, "/api/tid/notices" + (shown.Length > 0 ? $"?train={Uri.EscapeDataString(shown)}" : ""), null);
+                var list = got.GetProperty("tickets").EnumerateArray().Where(x => x.GetProperty("train").GetString() == train).ToList();
+                var old = d.Recall("notice").First(x => x.Train == train).Station;
+                var prev = list.FirstOrDefault(x => x.GetProperty("number").GetString() == old);
+                if (prev.ValueKind != JsonValueKind.Object || !prev.GetProperty("cancelled").GetBoolean())
+                    throw new InvalidOperationException($"タブレットの第{old}号に取消の印がありません");
+                var fix = list.FirstOrDefault(x => x.GetProperty("cancels").EnumerateArray().Any(c => c.GetString() == old));
+                if (fix.ValueKind != JsonValueKind.Object) throw new InvalidOperationException($"訂正の券がタブレットに届いていません");
+                if (fix.GetProperty("receipt").ValueKind != JsonValueKind.Null) throw new InvalidOperationException("訂正の券が、押す前から受領になっています");
+                if (list.IndexOf(fix) > list.IndexOf(prev)) throw new InvalidOperationException("タブレットの券が新しい順に並んでいません");
+                d.Log($"タブレット: 第{fix.GetProperty("number").GetString()}号（訂正・未受領）・第{old}号（取消）");
             })
         ]),
 
@@ -2200,6 +2253,9 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
     /// <summary>発行した通告の1つ（/api/admin/dia-notices）。Ticket は運転通告券の行、Letters は運転通告書（駅ID → 欄と行）。</summary>
     public sealed record Notice(string Number, string Kind, string? Train, bool Cancelled, string? CancelledBy, List<string> Cancels, List<string> Ticket,
         Dictionary<string, List<(string Field, string Text)>> Letters);
+
+    /// <summary>運転通告券の受領の一覧（/api/admin/dia-notice-receipts。今の運転日）。</summary>
+    public Task<JsonElement> NoticeReceiptsAsync() => http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/dia-notice-receipts");
 
     /// <summary>発行した通告（通告のある運転日を全部。通し番の順）。</summary>
     public async Task<List<Notice>> NoticesAsync()

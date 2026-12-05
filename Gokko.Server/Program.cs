@@ -44,6 +44,7 @@ builder.Services.AddSingleton<DiaNoticeDrafts>(); // 通告の下書き（列車
 builder.Services.AddHostedService(sp => sp.GetRequiredService<DiaNoticeDrafts>());
 builder.Services.AddSingleton<DiaNotices>(); // 運転整理の通告（下書きから文面・通告番号を作って DiaChanges.db に残す。起動時と6時間ごとに3か月より古い記録・通告を消す）
 builder.Services.AddHostedService(sp => sp.GetRequiredService<DiaNotices>());
+builder.Services.AddSingleton<DiaTickets>(); // 運転通告券をタブレットに届ける・受領を残す（D4。DiaTicketEndpoints.cs）
 builder.Services.AddSingleton<TokuhatsuRinji>(); // 特発臨（運転整理のために司令員がその場で立てる臨時列車。メモリだけ）
 builder.Services.AddSingleton<EventStops>(); // 催物用臨停設定（司令用管理画面。再起動で消える）
 builder.Services.AddSingleton(sp => new TempStopRetime(dataDir, rail, sp.GetRequiredService<CentralControl>(), sp.GetRequiredService<EventStops>(), sp.GetService<ILogger<TempStopRetime>>())); // 浜園の特急の臨時停車の時刻（Data/TempStopRetime.json）
@@ -125,6 +126,8 @@ diaChanges.Saved += app.Services.GetRequiredService<DiaNoticeDrafts>().Add;
 var diaNotices = app.Services.GetRequiredService<DiaNotices>();
 app.Services.GetRequiredService<DiaNoticeDrafts>().Readied += diaNotices.OnReady;
 diaChanges.Saved += diaNotices.OnSaved;
+diaNotices.Issued += app.Services.GetRequiredService<DiaTickets>().OnIssued; // 運転通告券: 覚えている通告を読み直す
+diaChanges.PruneReceipts(); // 通告の消えた受領を片づける
 app.Services.GetRequiredService<EventStops>().Changed += message => incidentLog.Note(message);
 // 浜園の特急の臨時停車: 指示・催物用臨停設定が変わったら、特急と関わる列車の時刻を臨停用にする・所定に戻す
 app.Services.GetRequiredService<EventStops>().BaseOf = d => rail.BaseDia.GetValueOrDefault(d.Number);
@@ -205,6 +208,7 @@ app.MapAdminEndpoints(options);
 app.MapDiscordEndpoints(options);
 app.MapExtensionEndpoints(options);
 app.MapOnboardEndpoints(); // 乗務タブレット（スマホ）から放送装置を扱う
+app.MapDiaTicketEndpoints(); // 乗務タブレットの運転通告券（受け取り・受領）
 app.MapRelayPanelEndpoints();
 app.MapRadioLogEndpoints(); // 列車無線の交信の記録（radio-log.html）
 app.Services.GetRequiredService<RelayPanels>(); // 起動時に駅のデータを読む（誤りをすぐ記録に出す）
