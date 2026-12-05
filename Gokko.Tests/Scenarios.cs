@@ -325,9 +325,11 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 {
                     var pass = st.Skip(1).FirstOrDefault(s => s.StopType == "通過" && !s.Locked);
                     if (pass == null) continue;
-                    await d.PostAsync("route/stop", new { train, station = pass.Id, kind = "停車" });
-                    d.Remember("tempStop", train, pass.Id);
-                    d.Log($"{train} を {pass.Name} に臨時停車");
+                    // 2本目は運転停車（停まるだけ）。通告の文面で乗降扱いと分かれることを見る
+                    var kind = n == 1 ? "運転停車" : "停車";
+                    await d.PostAsync("route/stop", new { train, station = pass.Id, kind });
+                    d.Remember(n == 1 ? "opStop" : "tempStop", train, pass.Id);
+                    d.Log($"{train} を {pass.Name} に臨時停車（{(n == 1 ? "運転停車" : "乗降扱い")}）");
                     if (++n >= 3) break;
                 }
                 NoTarget(n, "臨時停車を入れられる列車");
@@ -348,7 +350,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             new(3, "運転整理の記録に、臨時停車（所定は通過）と打ち切りが残る", async d =>
             {
                 var changes = await d.DiaChangesAsync();
-                foreach (var (key, after, scheduled) in new[] { ("tempStop", "停車", "通過"), ("cut", "打ち切り", (string?)null) })
+                foreach (var (key, after, scheduled) in new[] { ("tempStop", "停車", "通過"), ("opStop", "運転停車", "通過"), ("cut", "打ち切り", (string?)null) })
                     foreach (var (train, station) in d.Recall(key))
                     {
                         var c = changes.FirstOrDefault(c => c.Kind == "stop" && c.Train == train && c.Station == station && c.Action == "set" && c.After == after);
@@ -357,6 +359,51 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                         if (c.SourceKind != "dispatcher" || c.Operation != "route/stop") throw new InvalidOperationException($"{train} の{after}の記録の出所・操作が違います（{c.SourceLabel}・{c.Operation}）");
                         d.Log($"運転整理の記録: {c.Op} {c.Text}");
                     }
+            }),
+            // 下書きは最後の変更から実際の時刻で20秒（8倍速なら、ロープレ時刻で3分ほど）。余裕を見て4分後に見る
+            new(6, "通告が列車ごとに出て、運転通告券と、その駅の運転通告書に書式どおりの文面が載る", async d =>
+            {
+                var notices = await d.NoticesAsync();
+                foreach (var (key, body, field) in new[] { ("tempStop", "臨時停車（乗降扱い）", "停車"), ("opStop", "臨時停車（運転停車）", "停車"), ("cut", "打ち切り", "打切") })
+                    foreach (var (train, station) in d.Recall(key))
+                    {
+                        var n = notices.FirstOrDefault(n => n.Kind == "train" && n.Train == train && n.Ticket.Any(t => t.EndsWith(" " + body) || t.Contains(" " + body + "（")));
+                        if (n == null)
+                            throw new InvalidOperationException($"{train} の「{body}」の通告がありません（{string.Join(" / ", notices.Where(x => x.Train == train).SelectMany(x => x.Ticket))}）");
+                        if (!System.Text.RegularExpressions.Regex.IsMatch(n.Number, @"^\d{6}-\d{2,}$"))
+                            throw new InvalidOperationException($"通告番号 {n.Number} が「261205-01」の形ではありません");
+                        if (!n.Letters.TryGetValue(station, out var letter) || !letter.Any(l => l.Field == field && l.Text.StartsWith($"{train}列車 {body}")))
+                            throw new InvalidOperationException($"第{n.Number}号の {station} あての運転通告書に「{train}列車 {body}」（{field}の欄）がありません");
+                        if (n.Cancelled) throw new InvalidOperationException($"第{n.Number}号が取消になっています");
+                        d.Remember("notice", train, n.Number);
+                        d.Log($"通告 第{n.Number}号: 券「{string.Join(" / ", n.Ticket)}」・書 {string.Join("・", n.Letters.Keys)}");
+                    }
+                // 番号はその日の通し番（重ならない）
+                var dup = notices.GroupBy(n => n.Number).FirstOrDefault(g => g.Count() > 1);
+                if (dup != null) throw new InvalidOperationException($"通告番号 {dup.Key} が2つあります");
+            }),
+            new(7, "乗降扱いの臨時停車を1本、運転停車に変える（訂正）", async d =>
+            {
+                var (train, station) = d.Recall("tempStop").First();
+                await d.PostAsync("route/stop", new { train, station, kind = "運転停車" });
+                d.Remember("corrected", train, station);
+                d.Log($"{train} の臨時停車を運転停車に変える");
+            }),
+            new(11, "訂正の通告が新しい番号で出て、前の通告を取り消し（取消の印）、正しい中身を載せ直す", async d =>
+            {
+                var notices = await d.NoticesAsync();
+                var (train, station) = d.Recall("corrected").First();
+                var old = d.Recall("notice").First(x => x.Train == train).Station; // 前の通告の番号
+                var fix = notices.FirstOrDefault(n => n.Train == train && n.Cancels.Contains(old));
+                if (fix == null) throw new InvalidOperationException($"{train} の第{old}号を取り消す通告がありません");
+                if (fix.Number == old) throw new InvalidOperationException("訂正の通告が前と同じ番号です");
+                if (!fix.Ticket.Contains($"第{old}号を取消") || !fix.Ticket.Any(t => t.Contains("臨時停車（運転停車）")))
+                    throw new InvalidOperationException($"第{fix.Number}号の券に、取消と正しい中身がありません（{string.Join(" / ", fix.Ticket)}）");
+                if (!fix.Letters.TryGetValue(station, out var letter) || !letter.Any(l => l.Field == "その他" && l.Text == $"第{old}号を取り消す。"))
+                    throw new InvalidOperationException($"第{fix.Number}号の {station} あての運転通告書に「第{old}号を取り消す。」がありません");
+                var prev = notices.First(n => n.Number == old);
+                if (!prev.Cancelled || prev.CancelledBy != fix.Number) throw new InvalidOperationException($"第{old}号に取消の印（第{fix.Number}号）が付いていません");
+                d.Log($"訂正 第{fix.Number}号: {string.Join(" / ", fix.Ticket)}（第{old}号は取消）");
             })
         ]),
 
@@ -1614,6 +1661,32 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
             r.TryGetProperty("id", out var id) ? id.GetInt64() : 0, S(r, "key") ?? "",
             r.GetProperty("items").EnumerateArray().Select(i => (S(i, "kind") ?? "", S(i, "station"), S(i, "before"), S(i, "after"), S(i, "text") ?? "")).ToList())).ToList();
         return (Read("pending"), Read("ready"));
+    }
+
+    /// <summary>発行した通告の1つ（/api/admin/dia-notices）。Ticket は運転通告券の行、Letters は運転通告書（駅ID → 欄と行）。</summary>
+    public sealed record Notice(string Number, string Kind, string? Train, bool Cancelled, string? CancelledBy, List<string> Cancels, List<string> Ticket,
+        Dictionary<string, List<(string Field, string Text)>> Letters);
+
+    /// <summary>発行した通告（通告のある運転日を全部。通し番の順）。</summary>
+    public async Task<List<Notice>> NoticesAsync()
+    {
+        var first = await http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/dia-notices");
+        var list = new List<Notice>();
+        static string? S(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        foreach (var day in first.GetProperty("days").EnumerateArray().Select(x => x.GetString() ?? "").OrderBy(x => x, StringComparer.Ordinal))
+        {
+            var json = day == S(first, "day") ? first : await http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/dia-notices?day={day}");
+            foreach (var n in json.GetProperty("notices").EnumerateArray())
+            {
+                var ticket = n.GetProperty("ticket") is { ValueKind: JsonValueKind.Object } t
+                    ? t.GetProperty("lines").EnumerateArray().Select(l => S(l, "text") ?? "").ToList() : new List<string>();
+                var letters = n.GetProperty("letters").EnumerateArray().ToDictionary(l => S(l, "station") ?? "",
+                    l => l.GetProperty("lines").EnumerateArray().Select(x => (S(x, "field") ?? "", S(x, "text") ?? "")).ToList());
+                list.Add(new Notice(S(n, "number") ?? "", S(n, "kind") ?? "", S(n, "train"), n.GetProperty("cancelled").GetBoolean(), S(n, "cancelledBy"),
+                    n.GetProperty("cancels").EnumerateArray().Select(x => x.GetString() ?? "").ToList(), ticket, letters));
+            }
+        }
+        return list;
     }
 
     /// <summary>運転整理の記録の明細（記録のある運転日を全部。古い順）。</summary>

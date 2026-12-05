@@ -1115,7 +1115,7 @@ public static class AdminEndpoints
         // 司令用管理画面が1秒ごとに読む（1回 約6ms）ので、0.5 秒は同じ答えを使い回す（操作のあとは捨てる）
         g.MapGet("/trains", (RouteEngine engine, ResponseCache cache) => cache.Get("admin-trains", TimeSpan.FromMilliseconds(500), () => new { trains = engine.AdminView() }));
 
-        // 臨時停車・臨時通過・打ち切り（kind: "停車" / "通過" / "打ち切り"、null で元に戻す）
+        // 臨時停車・臨時通過・打ち切り（kind: "停車"〔乗降扱い〕 / "運転停車" / "通過" / "打ち切り"、null で元に戻す）
         g.MapPost("/route/stop", (TrainStationRequest req, CentralControl central) =>
         {
             central.SetStop(req.Train, req.Station, req.Kind, InstructionSource.Dispatcher);

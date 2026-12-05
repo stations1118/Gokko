@@ -56,7 +56,7 @@ public sealed class DiaNoticeDrafts : BackgroundService
     /// <summary>出せる下書き。Id は下書きの番号（通告番号ではない。通告番号は送信したときに付ける）。Ops は元になった記録の番号。</summary>
     public sealed record Ready(long Id, string Key, string Label, DateTime FirstUtc, DateTime ReadyUtc, IReadOnlyList<long> Ops, IReadOnlyList<ReadyItem> Items);
 
-    /// <summary>下書きを出した（期限が来て、残るものがあった）。のちの段階で、司令員の画面へ配る。</summary>
+    /// <summary>下書きを出した（期限が来て、残るものがあった）。DiaNotices が受けて通告にする（D6 で、司令員がいるときは発行するか選ぶ段を挟む）。</summary>
     public event Action<Ready>? Readied;
 
     /// <summary>DiaChangeLog.Saved を受ける（記録の1件 opId に入った明細）。</summary>

@@ -29,9 +29,9 @@ public sealed record DiaChangeOp(long Id, DateTime Utc, string Day, string GameT
 /// ・片づけ（列車が駅を抜けたので指示を消す・順序から外す）は記録しない（ダイヤの変更ではないため）
 /// 記録するだけで、指示の動きは何も変えない。
 /// Data/DiaChanges.db（SQLite。WAL で DiaChanges.db-wal・-shm も出る）に保存し、サーバーを再起動しても残す。本番への反映で消さない。
-/// 古いものを消す（3か月分を残す）のは、通告書の段階で足す。
+/// 運転日が3か月より古い記録・通告は消す（<see cref="Prune"/>。DiaNotices が起動時と6時間ごとに呼ぶ）。
 /// </summary>
-public sealed class DiaChangeLog
+public sealed partial class DiaChangeLog
 {
     public const string DatabaseFileName = "DiaChanges.db";
 
@@ -103,6 +103,7 @@ public sealed class DiaChangeLog
                 CREATE INDEX IF NOT EXISTS items_station ON items(station);
                 """;
             cmd.ExecuteNonQuery();
+            CreateNoticeTable(c);
             _ready = true;
         }
         catch (Exception ex)

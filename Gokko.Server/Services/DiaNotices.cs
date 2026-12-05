@@ -1,0 +1,420 @@
+using System.Text.RegularExpressions;
+
+namespace Gokko.Server.Services;
+
+/// <summary>
+/// 通告の1行（変更1つ）。Field は運転通告書の欄（着発線・発車時刻・停車・通過・抑止・運休・打切・折返・出発順序・その他）。
+/// Stations は、この行を載せる運転通告書の宛先の駅（駅ID。駅のない変更は空）。
+/// Head は運転通告券の行の頭（「大道寺駅」。なければ null）、Body は変更の中身（「3番線に変更」）、Note は所定との違い（「（所定2番線）」。なければ null）。
+/// 運転通告券の行は「Head Body Note」、運転通告書の行は「○○列車 Body Note」（出発順序・取消は Body だけ）。
+/// </summary>
+public sealed record DiaNoticeLine(string Field, IReadOnlyList<string> Stations, string? Head, string Body, string? Note, string LetterBody)
+{
+    /// <summary>運転通告券（列車あて）の1行。</summary>
+    public string Ticket => (Head != null ? Head + " " : "") + Body + (Note ?? "");
+
+    /// <summary>運転通告書（駅あて）の1行。</summary>
+    public string Letter => LetterBody + (Note ?? "");
+}
+
+/// <summary>
+/// 通告に載せた変更1つ（列車の1つの駅の番線・発車時刻・停車・折返し・運休など。Train は列番、出発順序は向き）。取消・訂正のためにも覚えておく。
+/// 同じ変更をあとで変えたら、前の通告を取り消して、正しい中身を載せ直す。
+/// </summary>
+public sealed record DiaNoticeState(string Kind, string? Train, string? Station, string? Station2, string? Scheduled, string? Before, string? After, string Text);
+
+/// <summary>
+/// 発行した通告（運転整理の通告。D2 でユーザーと決めた書式）。
+/// Number は通告番号（"261205-01"。運転日〔実際の時刻で4時区切り〕の年2桁・月・日＋その日の通し番）。Kind は "train"（列車ごと。
+/// 運転通告券をその列車へ、運転通告書をかかわる駅へ）か "order"（出発順序・走行順。運転通告書だけ）。
+/// Issued は発令（"2026年12月5日 21:03"。日付は運転日、時刻はロープレ時刻）。発行者はいつも「館浜司令」。
+/// Cancels はこの通告で取り消した通告の番号。CancelledBy は、この通告を取り消した通告の番号（「取消」の印。DB の列から入れる）。
+/// DraftId・Ops は元になった下書きの番号と、運転整理の記録の番号。
+/// </summary>
+public sealed record DiaNotice(
+    string Number, string Day, int Seq, DateTime Utc, string GameTime, string Issued, string Kind, string? Train, string Label,
+    long DraftId, IReadOnlyList<long> Ops, IReadOnlyList<DiaNoticeLine> Lines, IReadOnlyList<string> Stations,
+    IReadOnlyDictionary<string, string> StationNames, IReadOnlyList<string> Cancels, IReadOnlyList<DiaNoticeState> State,
+    string? CancelledBy = null)
+{
+    public const string Issuer = "館浜司令";
+
+    /// <summary>表記「第 261205-01 号」。</summary>
+    public string Title => $"第 {Number} 号";
+}
+
+/// <summary>
+/// 運転整理の通告の発行（D3）。通告の下書き（DiaNoticeDrafts。最後の変更から20秒）を受けて、書式どおりの文面を作り、通告番号を振って
+/// DiaChanges.db に残す。タブレットの運転通告券（D4）・信号制御盤の FAX の運転通告書（D5）は、ここが出した通告を読む。
+/// ・下書き → 発行の間に段（<see cref="AutoIssue"/>）を置く。いまは全部すぐ発行する。D6（司令員がいるときは発行するか選ぶ）はここを替え、
+///   待たせた下書きを <see cref="IssueWaiting"/>・<see cref="DiscardWaiting"/> で発行・破棄する
+/// ・1列車1通告・1番号。券（その列車の運転士へ）と書（変更のある駅それぞれへ。その駅の行だけ）は同じ番号。出発順序・走行順は書だけで、番号も別
+/// ・同じ列車の、前に通告した変更（番線・発車時刻・停車・折返し・運休）をまた変えたら、前の通告を「第○号を取消」にして、正しい中身を
+///   載せ直す（訂正）。前の通告には「取消」の印が付く。抑止と解除は、それぞれ1つの通告（解除は取消にしない）
+/// ・駅扱いだけで入った変更（駅が自分で決めたもの）と、催物用臨停設定（列車ごとでない）は通告にしない
+/// ・取消・訂正のための「いま効いている通告」はメモリだけで持つ（指示と同じく、再起動・ロープレ時刻の設定で消える）
+/// また、起動時と6時間ごとに、運転日が3か月より古い記録・通告を消す（DiaChangeLog.Prune）。
+/// </summary>
+public sealed class DiaNotices : BackgroundService
+{
+    private readonly DiaChangeLog _log;
+    private readonly RailData _rail;
+    private readonly GameClock _clock;
+    private readonly ILogger<DiaNotices>? _logger;
+    private readonly object _lock = new();
+
+    // 列番 → いま効いている通告（取り消されていないもの）の、載せた変更
+    private readonly Dictionary<string, List<Live>> _live = new(StringComparer.Ordinal);
+    private readonly List<DiaNoticeDrafts.Ready> _waiting = new();
+    private (string Day, int Seq)? _last;
+
+    private sealed class Live(string number, IReadOnlyList<DiaNoticeState> state, IReadOnlyList<string> stations)
+    {
+        public readonly string Number = number;
+        public readonly IReadOnlyList<DiaNoticeState> State = state;
+        public readonly IReadOnlyList<string> Stations = stations;
+    }
+
+    public DiaNotices(DiaChangeLog log, RailData rail, GameClock clock, ILogger<DiaNotices>? logger = null)
+    {
+        _log = log;
+        _rail = rail;
+        _clock = clock;
+        _logger = logger;
+    }
+
+    /// <summary>
+    /// 下書きをすぐ発行するか（false なら待たせる）。いまはいつも発行する。
+    /// D6 で「司令員がいるときは、司令員が発行するか選ぶ」に替える（待たせた下書きは <see cref="Waiting"/>）。
+    /// </summary>
+    public Func<DiaNoticeDrafts.Ready, bool> AutoIssue { get; set; } = _ => true;
+
+    /// <summary>通告を発行した（D4・D5 が配る）。</summary>
+    public event Action<DiaNotice>? Issued;
+
+    /// <summary>出所が駅扱いだけの変更は通告にしない（駅が自分で決めたもの）。</summary>
+    public const string StationSourceLabel = "駅扱い";
+
+    // 取消・訂正の対象にする種類（所定のある変更・折返し・運休）。抑止は、かけると外すがそれぞれ通告になる
+    private static readonly HashSet<string> Correctable = new(StringComparer.Ordinal) { "track", "openAt", "stop", "turn", "cancel" };
+
+    /// <summary>DiaNoticeDrafts.Readied を受ける（期限の来た下書き）。</summary>
+    public void OnReady(DiaNoticeDrafts.Ready draft)
+    {
+        if (!Issuable(draft)) return;
+        if (AutoIssue(draft)) Issue(draft, DateTime.UtcNow);
+        else lock (_lock) _waiting.Add(draft);
+    }
+
+    /// <summary>DiaChangeLog.Saved を受ける。ロープレ時刻の設定でまとめて取り消したら、効いている通告・待たせた下書きを忘れる（指示が全部消えるため）。</summary>
+    public void OnSaved(long opId, IReadOnlyList<DiaChangeItem> items)
+    {
+        if (!items.Any(i => i.Source.Name == DiaNoticeDrafts.ResetSourceName)) return;
+        lock (_lock)
+        {
+            _live.Clear();
+            _waiting.Clear();
+        }
+    }
+
+    /// <summary>待たせている下書き（D6 で、司令員が発行するか選ぶもの）。</summary>
+    public List<DiaNoticeDrafts.Ready> Waiting()
+    {
+        lock (_lock) return _waiting.ToList();
+    }
+
+    /// <summary>待たせている下書きを発行する。なければ null。</summary>
+    public DiaNotice? IssueWaiting(long draftId)
+    {
+        DiaNoticeDrafts.Ready? d;
+        lock (_lock)
+        {
+            d = _waiting.FirstOrDefault(w => w.Id == draftId);
+            if (d != null) _waiting.Remove(d);
+        }
+        return d == null ? null : Issue(d, DateTime.UtcNow);
+    }
+
+    /// <summary>待たせている下書きを、発行せずに捨てる。なければ false。</summary>
+    public bool DiscardWaiting(long draftId)
+    {
+        lock (_lock) return _waiting.RemoveAll(w => w.Id == draftId) > 0;
+    }
+
+    // 通告にする明細（駅扱いだけの変更・催物用臨停設定は除く）
+    private static IEnumerable<DiaNoticeDrafts.ReadyItem> Included(DiaNoticeDrafts.Ready d) =>
+        d.Items.Where(i => i.Kind != "eventStop" && !(i.Sources.Count > 0 && i.Sources.All(s => s == StationSourceLabel)));
+
+    private static bool Issuable(DiaNoticeDrafts.Ready d) => Included(d).Any();
+
+    /// <summary>下書きから通告を作って発行する（番号を振り、DB に残し、取り消した通告に印を付ける）。通告にするものがなければ null。</summary>
+    public DiaNotice? Issue(DiaNoticeDrafts.Ready draft, DateTime now)
+    {
+        var items = Included(draft).ToList();
+        if (items.Count == 0) return null;
+
+        DiaNotice notice;
+        lock (_lock)
+        {
+            var day = DiaChangeLog.DayOf(now);
+            var seq = (_last is { } l && l.Day == day ? l.Seq : _log.LastNoticeSeq(day)) + 1;
+            var number = NumberOf(day, seq);
+            var game = _clock.TextAt(now);
+            var isOrder = items.All(i => i.Kind is "order" or "section");
+            var train = isOrder ? null : items.First(i => i.Train != null).Train;
+
+            var lines = new List<DiaNoticeLine>();
+            var cancels = new List<string>();
+            List<DiaNoticeState> state;
+            if (isOrder)
+            {
+                foreach (var i in items) lines.Add(LineOf(null, State(i)));
+                state = new List<DiaNoticeState>();
+            }
+            else
+            {
+                (state, cancels) = Correct(train!, items, lines);
+            }
+
+            var stations = lines.SelectMany(x => x.Stations).Distinct().ToList();
+            notice = new DiaNotice(number, day, seq, now, game, IssuedText(day, game), isOrder ? "order" : "train", train,
+                isOrder ? draft.Label : $"{train}列車", draft.Id, draft.Ops, lines, stations,
+                stations.ToDictionary(s => s, StationLabel), cancels, state);
+
+            // 保存できなかったら、番号も効いている通告も進めない（同じ番号を2度使わないよう、次は DB から数え直す）
+            if (!_log.SaveNotice(notice))
+            {
+                _last = null;
+                return null;
+            }
+            _last = (day, seq);
+            if (train != null)
+            {
+                var list = _live.TryGetValue(train, out var ls) ? ls : _live[train] = new List<Live>();
+                list.RemoveAll(x => cancels.Contains(x.Number));
+                if (state.Count > 0) list.Add(new Live(number, state, stations));
+            }
+        }
+
+        _logger?.LogInformation("運転整理の通告 {Number}（{Label}）: {Lines}", notice.Number, notice.Label, string.Join(" / ", notice.Lines.Select(x => x.Ticket)));
+        Issued?.Invoke(notice);
+        return notice;
+    }
+
+    /// <summary>
+    /// 列車の通告の中身を組み立てる（_lock の中で）。前に通告した変更を変えたら、その通告を取り消して、効いている中身を全部載せ直す。
+    /// 返すのは、この通告で効いている変更（次の取消・訂正のため）と、取り消した通告の番号。
+    /// </summary>
+    private (List<DiaNoticeState> State, List<string> Cancels) Correct(string train, List<DiaNoticeDrafts.ReadyItem> items, List<DiaNoticeLine> lines)
+    {
+        var live = _live.GetValueOrDefault(train) ?? new List<Live>();
+        var touched = items.Where(i => Correctable.Contains(i.Kind)).Select(i => KeyOf(i.Kind, i.Station)).ToHashSet();
+        var hit = live.Where(n => n.State.Any(s => touched.Contains(KeyOf(s.Kind, s.Station)))).ToList();
+
+        // 効いている変更（キー → 変更）。並びは前の通告の並び、新しいものはあとに
+        var keys = new List<(string, string?)>();
+        var cur = new Dictionary<(string, string?), DiaNoticeState>();
+        foreach (var n in hit)
+            foreach (var s in n.State)
+            {
+                var k = KeyOf(s.Kind, s.Station);
+                if (!cur.ContainsKey(k)) keys.Add(k);
+                cur[k] = s;
+            }
+
+        foreach (var n in hit)
+            lines.Add(new DiaNoticeLine("その他", n.Stations, null, $"第{n.Number}号を取消", null, $"第{n.Number}号を取り消す。"));
+
+        var others = new List<DiaNoticeLine>();
+        foreach (var i in items)
+        {
+            var s = State(i);
+            if (!Correctable.Contains(i.Kind))
+            {
+                others.Add(LineOf(train, s));
+                continue;
+            }
+            var k = KeyOf(i.Kind, i.Station);
+            if (IsSet(s))
+            {
+                if (!cur.ContainsKey(k)) keys.Add(k);
+                cur[k] = s;
+            }
+            else if (!cur.Remove(k))
+            {
+                // 通告していない変更を所定に戻した（再起動の前に入れたもの など）: 戻したことを1行で書く
+                others.Add(LineOf(train, s));
+            }
+        }
+
+        var state = keys.Where(cur.ContainsKey).Select(k => cur[k]).ToList();
+        lines.AddRange(state.Select(s => LineOf(train, s)));
+        lines.AddRange(others);
+        return (state, hit.Select(n => n.Number).ToList());
+    }
+
+    private static (string, string?) KeyOf(string kind, string? station) => kind is "turn" or "cancel" ? (kind, null) : (kind, station);
+
+    private static DiaNoticeState State(DiaNoticeDrafts.ReadyItem i) => new(i.Kind, i.Train, i.Station, i.Station2, i.Scheduled, i.Before, i.After, i.Text);
+
+    // 入れた（効いている）変更か。折返しは値を持たないので、記録の文に「取消」がなければ入れたもの
+    private static bool IsSet(DiaNoticeState s) => s.Kind == "turn" ? !s.Text.Contains("取消") : s.After != null;
+
+    /// <summary>通告番号（"261205-01"）。day は運転日 "yyyy-MM-dd"。</summary>
+    public static string NumberOf(string day, int seq) => $"{day[2..4]}{day[5..7]}{day[8..10]}-{seq:00}";
+
+    /// <summary>発令の文（"2026年12月5日 21:03"）。日付は運転日、時刻はロープレ時刻。</summary>
+    public static string IssuedText(string day, string gameTime) =>
+        $"{int.Parse(day[..4])}年{int.Parse(day[5..7])}月{int.Parse(day[8..10])}日 {Hm(gameTime)}";
+
+    private static string Hm(string? time) => time is { Length: >= 5 } ? time[..5] : time ?? "";
+
+    /// <summary>駅の呼び名（「大道寺駅」。信号場はそのまま）。</summary>
+    public string StationLabel(string stationId)
+    {
+        var name = _rail.Line.StationName(stationId);
+        return name.EndsWith("信号場") || name.EndsWith("信") || name.EndsWith("駅") ? name : name + "駅";
+    }
+
+    private static readonly Regex MidwayTurn = new(@"^途中折返し: \S+ は .+? で打ち切り、(\d+)番線で (\S+) に折り返す");
+    private static readonly Regex DirectTurn = new(@"^直接折返: \S+ は .+? (\d+)番線に着き、そのまま (\S+) で折り返す");
+    private static readonly Regex NextSwap = new(@"^後運用の差し替え: \S+ の後運用 (\S+) → (\S+?)(?:（|$)");
+
+    /// <summary>変更1つの行（書式の「文面の型」）。train は列番（出発順序・走行順は null）。</summary>
+    public DiaNoticeLine LineOf(string? train, DiaNoticeState s)
+    {
+        var st = s.Station is { } id ? StationLabel(id) : null;
+        var at = s.Station is { } sid ? new[] { sid } : Array.Empty<string>();
+        var who = train != null ? $"{train}列車 " : "";
+        DiaNoticeLine L(string field, string body, string? note = null, IReadOnlyList<string>? stations = null, string? head = null) =>
+            new(field, stations ?? at, head ?? st, body, note, who + body);
+
+        switch (s.Kind)
+        {
+            case "track":
+                if (s.After != null)
+                    return L("着発線", $"{s.After}番線に変更", s.Scheduled != null && s.Scheduled != s.After ? $"（所定{s.Scheduled}番線）" : null);
+                return L("着発線", s.Scheduled != null ? $"所定の{s.Scheduled}番線に戻す" : "番線の変更を取りやめ");
+
+            case "openAt":
+                if (s.After != null)
+                    return L("発車時刻", $"{Hm(s.After)}発に変更", s.Scheduled != null ? $"（所定{Hm(s.Scheduled)}発）" : null);
+                return L("発車時刻", s.Scheduled != null ? $"所定の{Hm(s.Scheduled)}発に戻す" : "発車時刻の変更を取りやめ");
+
+            case "stop":
+                switch (s.After)
+                {
+                    case "停車": return L("停車", "臨時停車（乗降扱い）", s.Scheduled == "運転停車" ? "（所定運転停車）" : null);
+                    case "運転停車": return L("停車", "臨時停車（運転停車）", s.Scheduled == "停車" ? "（所定停車）" : null);
+                    case "通過": return L("通過", "臨時通過");
+                    case "打ち切り": return L("打切", "打ち切り");
+                }
+                var back = s.Scheduled is { } sc ? $"（所定{sc}）" : null;
+                return s.Before switch
+                {
+                    "打ち切り" => L("打切", "打ち切りを取りやめ"),
+                    "通過" => L("通過", "臨時通過を取りやめ", back),
+                    _ => L("停車", "臨時停車を取りやめ", back)
+                };
+
+            case "hold":
+                return L("抑止", s.After != null ? s.After : "抑止解除");
+
+            case "turn":
+                if (s.Text.Contains("取消")) return L("折返", "折返しの変更を取りやめ", "（所定の運用に戻す）");
+                if (MidwayTurn.Match(s.Text) is { Success: true } mw) return L("折返", $"折返し、{mw.Groups[2].Value}列車として運転", $"（{mw.Groups[1].Value}番線）");
+                if (DirectTurn.Match(s.Text) is { Success: true } dt) return L("折返", $"{dt.Groups[1].Value}番線で直接折返し、{dt.Groups[2].Value}列車として運転");
+                if (NextSwap.Match(s.Text) is { Success: true } sw)
+                    return L("折返", $"終着後、{sw.Groups[2].Value}列車として運転", sw.Groups[1].Value != "なし" ? $"（所定{sw.Groups[1].Value}列車）" : null);
+                return L("折返", s.Text);
+
+            case "cancel":
+            {
+                // 運休（区間運休は Station〜Station2）。運休の記録は運休と差し替えの段で入る
+                var both = new[] { s.Station, s.Station2 }.OfType<string>().Distinct().ToList();
+                var range = s.Station != null && s.Station2 != null ? $"{StationLabel(s.Station)}〜{StationLabel(s.Station2)}間" : null;
+                var body = s.After != null ? "運休" : "運休を取りやめ";
+                return new DiaNoticeLine("運休", both, range ?? st, body, null, who + (range != null ? range + " " : "") + body);
+            }
+
+            case "order":
+            {
+                // 出発順序: Train に向き（上り・下り）、値は「895C → 1265」
+                var body = s.After != null ? $"{s.Train} {s.After} の順" : $"{s.Train} ダイヤどおりの順に戻す";
+                return new DiaNoticeLine("出発順序", at, st, body, null, body);
+            }
+
+            case "section":
+            {
+                var both = new[] { s.Station, s.Station2 }.OfType<string>().Distinct().ToList();
+                var range = s.Station != null && s.Station2 != null ? $"{StationLabel(s.Station)}〜{StationLabel(s.Station2)}間 走行順" : "走行順";
+                var body = s.After != null ? $"{range} {s.After} の順" : $"{range} ダイヤどおりの順に戻す";
+                return new DiaNoticeLine("出発順序", both, null, body, null, body);
+            }
+
+            default:
+                return L("その他", s.Text);
+        }
+    }
+
+    // ---- 画面・API に返す形 ----
+
+    /// <summary>運転通告書の欄（刷ってある順）。</summary>
+    public static readonly string[] LetterFields = ["着発線", "発車時刻", "停車", "通過", "抑止", "運休", "打切", "折返", "出発順序", "その他"];
+
+    /// <summary>
+    /// 通告を API に返す形。ticket は運転通告券（列車あて。出発順序の通告は null）、letters は運転通告書（駅ごと。その駅の行だけを欄に分けて）。
+    /// cancelled は「取消」の印（取り消した通告の番号）。
+    /// </summary>
+    public static object View(DiaNotice n) => new
+    {
+        number = n.Number, title = n.Title, day = n.Day, seq = n.Seq, at = n.Utc, gameTime = n.GameTime, issued = n.Issued,
+        issuer = DiaNotice.Issuer, kind = n.Kind, train = n.Train, label = n.Label, draftId = n.DraftId, ops = n.Ops,
+        cancels = n.Cancels, cancelledBy = n.CancelledBy, cancelled = n.CancelledBy != null,
+        lines = n.Lines.Select(l => new { field = l.Field, stations = l.Stations, ticket = l.Ticket, letter = l.Letter, head = l.Head, body = l.Body, note = l.Note }),
+        ticket = n.Kind == "train" ? new
+        {
+            to = $"第{n.Train}列車 運転士",
+            lines = n.Lines.Select(l => new { text = l.Ticket, head = l.Head, body = l.Body, note = l.Note })
+        } : null,
+        letters = n.Stations.Select((st, i) =>
+        {
+            var name = n.StationNames.GetValueOrDefault(st) ?? st;
+            var mine = n.Lines.Where(l => l.Stations.Contains(st)).ToList();
+            return new
+            {
+                station = st, stationName = name, to = $"{name} 殿",
+                fax = $"{n.Utc.ToLocalTime():MM/dd} {Hm(n.GameTime)} {DiaNotice.Issuer} → {name} P.1/1",
+                fields = LetterFields.Select(f => new { field = f, lines = mine.Where(l => l.Field == f).Select(l => l.Letter).ToList() }),
+                lines = mine.Select(l => new { field = l.Field, text = l.Letter })
+            };
+        })
+    };
+
+    /// <summary>待たせている下書きを API に返す形。</summary>
+    public object WaitingView() => Waiting().Select(d => new
+    {
+        id = d.Id, key = d.Key, label = d.Label, readyAt = d.ReadyUtc, ops = d.Ops,
+        lines = Included(d).Select(i => LineOf(i.Kind is "order" or "section" ? null : i.Train, State(i)).Ticket)
+    }).ToList();
+
+    // ---- 古いものを消す（起動時と6時間ごと） ----
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        void Prune()
+        {
+            var (ops, notices) = _log.Prune(DateTime.UtcNow);
+            if (ops + notices > 0)
+                _logger?.LogInformation("運転整理の記録 {Ops}件・通告 {Notices}件を消しました（{Months}か月より古い運転日）", ops, notices, DiaChangeLog.KeepMonths);
+        }
+
+        Prune();
+        using var timer = new PeriodicTimer(TimeSpan.FromHours(6));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(stoppingToken)) Prune();
+        }
+        catch (OperationCanceledException) { }
+    }
+}

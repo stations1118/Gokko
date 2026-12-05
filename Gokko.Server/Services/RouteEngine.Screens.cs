@@ -90,7 +90,7 @@ public sealed partial class RouteEngine
                         holdArrive = (_central.Hold(r.Train, s.St.Id) & HoldKind.Arrive) != 0,
                         holdDepart = (_central.Hold(r.Train, s.St.Id) & HoldKind.Depart) != 0,
                         // 臨時停車・臨時通過・打ち切りの指定（◆の窓で打ち切りを選べる）
-                        stopOverride = _central.StopOverride(r.Train, s.St.Id),
+                        stopOverride = _central.StopKind(r.Train, s.St.Id),
                         terminal = s.Terminal,
                         stopType = s.StopType, // 停車・通過（臨時停車・臨時通過の指定を入れたもの）
                         manual = ManualOptions(r, s).Select(o => new { action = o.Action, label = o.Label }).ToList(),
@@ -211,7 +211,7 @@ public sealed partial class RouteEngine
                     held = mHold != HoldKind.None,
                     holdArrive = (mHold & HoldKind.Arrive) != 0,
                     holdDepart = (mHold & HoldKind.Depart) != 0,
-                    stopOverride = _central.StopOverride(p.Number, s.StationId),
+                    stopOverride = _central.StopKind(p.Number, s.StationId),
                     terminal,
                     stopType = s.Stop == "停" ? "停車" : "通過",
                     manual = new List<object>(),
@@ -743,7 +743,8 @@ public sealed partial class RouteEngine
                     var s = dia.Stops[i];
                     var change = s.StationId is { } sid ? StopChange(train, dia, sid) : null;
                     var end = change == "打ち切り";
-                    var passengerStop = change == "停車" || (change != "通過" && s.Stop is not ("通" or "運停"));
+                    // 臨時停車の運転停車（乗り降りしない）は、案内の行き先・停車駅に入れない
+                    var passengerStop = change == "停車" && !(s.StationId is { } os && _central.StopKind(train, os) == "運転停車") || (change != "通過" && change != "停車" && s.Stop is not ("通" or "運停"));
                     if ((end || passengerStop) && !(s.StationId?.EndsWith("S") == true || s.Name.Contains("信号場") || s.Name is "江原信" or "珠川信"))
                     {
                         dest = s.Name;
@@ -1505,7 +1506,7 @@ public sealed partial class RouteEngine
                     stationId = s.St.Id,
                     name = s.St.Name,
                     stopType = s.StopType,
-                    stopOverride = _central.StopOverride(r.Train, s.St.Id),
+                    stopOverride = _central.StopKind(r.Train, s.St.Id),
                     track = s.Track,
                     options = s.Options,
                     source = s.TrackSource,
