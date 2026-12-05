@@ -843,6 +843,9 @@ public sealed class RelayStation
     private bool KeyLocal() => !CtcOnly && _adminLocal() && _keyIn && _keyPos == "R";
     private bool Graduate() => _gradOn && _graduateAllowed() && !KeyLocal();
 
+    /// <summary>人間卒業モードの申請が出ていれば、申請した人の社員番号（出ていなければ null。申請した人がわからなければ ""）。</summary>
+    public string? GraduateBy { get { lock (_lock) return _gradOn ? _gradBy ?? "" : null; } }
+
     /// <summary>信号制御盤のない駅（三郷）。人間卒業モードの画面だけで扱う（Screen = "ctc"）。</summary>
     public bool CtcOnly => Data.Screen == "ctc";
 

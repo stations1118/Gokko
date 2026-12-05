@@ -1705,6 +1705,14 @@
 
   // ---- 駅の扱い（列車扱い・集中扱い・駅扱いの切り替え） ----
   const STATION_MODES = [["train", "列車扱い"], ["central", "集中扱い"], ["local", "駅扱い"]];
+  // 駅扱いの開放（司令員がいないとき、信号扱いの出勤を申請として、自動の進路が解けたら駅扱いにする）の様子
+  function releaseTag(s) {
+    if (s.release === "auto") return ` <span style="color:#b85c00" title="司令員がいないときに信号扱いが出勤し、自動の進路が全部解けたので、サーバーが駅扱いにしました（開放の運転通告書を出しています）。信号扱いが退勤すると元の扱いに戻ります">（司令員不在で開放）</span>`;
+    if (s.release === "pending") return ` <span style="color:#2b5cb0" title="司令員がいないときの申請です。この駅の自動の進路を止めていて、取ってある進路が全部解けたら自動で駅扱いにします">（開放の許可待ち）</span>`;
+    if (s.applied && s.mode !== "local") return ` <span style="color:#2b5cb0" title="信号扱いがこの駅に出勤しています（駅扱いの開放の申請）。司令員が出勤中なので、駅扱いにするかは司令員が決めます">（信号扱い出勤・申請あり）</span>`;
+    return "";
+  }
+
   function stationModePanel({ el, act, help }) {
     el.addEventListener("change", (ev) => {
       const s = ev.target.closest("select[data-mode-station]");
@@ -1718,12 +1726,14 @@
           + `<div class="row">${((d && d.stationModes) || []).map((s) => {
             const cur = s.mode || (s.central ? "central" : "train");
             return `<label style="white-space:nowrap;margin-right:10px">${esc(s.name)}: <select data-mode-station="${esc(s.id)}"${cur !== "train" ? ` style="background:${cur === "local" ? "#ffe9c2" : "#ffd6d6"}"` : ""}>${STATION_MODES.map(([m, label]) =>
-              `<option value="${m}"${m === cur ? " selected" : ""}>${label}</option>`).join("")}</select>${s.graduate ? ` <span style="color:#b85c00" title="人間卒業モードの申請と許可がそろっています。自動の進路から切り離し、人間卒業モードの画面から進路を取ります">（人間卒業モード）</span>` : s.panel ? ` <span style="color:#b85c00" title="解放の鍵が R。自動の進路から切り離し、手動でないと進路を取りません">（盤で扱い中）</span>` : ""}</label>`;
+              `<option value="${m}"${m === cur ? " selected" : ""}>${label}</option>`).join("")}</select>${releaseTag(s)}${s.graduate ? ` <span style="color:#b85c00" title="人間卒業モードの申請と許可がそろっています。自動の進路から切り離し、人間卒業モードの画面から進路を取ります">（人間卒業モード）</span>` : s.panel && !s.release ? ` <span style="color:#b85c00" title="解放の鍵が R。自動の進路から切り離し、手動でないと進路を取りません">（盤で扱い中）</span>` : ""}</label>`;
           }).join("")}</div>`
           // 人間卒業モード: 区間ごとの許可（2人のときは 館浜〜大道寺・藤江〜三郷、1人のときは 館浜〜三郷）。在線位置の画面（人間卒業モード）からの申請とそろうと動き、その区間は自動の進路から切り離す。駅扱い（解放の鍵が R）の駅は信号制御盤だけで扱う
           + (d && d.graduate && d.graduate.length ? `<div class="row" style="margin-top:6px"><b style="margin-right:8px">人間卒業モード</b>${d.graduate.map((g) =>
             `<label style="white-space:nowrap;margin-right:12px"><input type="checkbox" data-graduate="${esc(g.id)}"${g.allowed ? " checked" : ""}> ${esc(g.name)}を許可</label><a href="tid.html?ctc=${encodeURIComponent(g.id)}" target="_blank" rel="noopener" style="margin-right:6px">画面</a>`
-            + (g.active.length ? `<span style="color:#b85c00;margin-right:12px">（動作中）</span>` : g.applied.length ? `<span style="color:#2b5cb0;margin-right:12px">（申請あり・許可待ち）</span>` : "")).join("")}</div>` : "");
+            + (g.release === "auto" ? `<span style="color:#b85c00;margin-right:12px" title="司令員がいないときに画面から申請があり、自動の進路が全部解けたので、サーバーが許可しました（許可の運転通告書を出しています）。申請を取り下げると自動の進路に戻ります">（司令員不在で許可・動作中）</span>`
+              : g.release === "pending" ? `<span style="color:#2b5cb0;margin-right:12px" title="司令員がいないときの申請です。区間の自動の進路を止めていて、取ってある進路が全部解けたら自動で許可します">（申請あり・自動の進路が解けるのを待っています）</span>`
+              : g.active.length ? `<span style="color:#b85c00;margin-right:12px">（動作中）</span>` : g.applied.length ? `<span style="color:#2b5cb0;margin-right:12px">（申請あり・許可待ち）</span>` : "")).join("")}</div>` : "");
         if (el.dataset.key === html) return;
         el.dataset.key = html;
         el.innerHTML = html;

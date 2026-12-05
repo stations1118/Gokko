@@ -84,6 +84,8 @@ builder.Services.AddSingleton(sp => new ExtensionBook(dataDir, sp.GetService<ILo
 builder.Services.AddSingleton<ExtensionExchange>(); // 内線電話（駅・司令・乗務員。列車無線とは別の回線）
 builder.Services.AddSingleton<ExtensionPublisher>();
 builder.Services.AddHostedService<ExtensionTicker>();
+builder.Services.AddSingleton<StationRelease>(); // 司令員がいないときの駅扱いの開放（申請 → 自動の進路を止める → 進路が解けたら許可して通告）
+builder.Services.AddHostedService(sp => sp.GetRequiredService<StationRelease>());
 builder.Services.AddHostedService<AutoDispatchService>(); // 運転整理の案（決めた間隔で裏で計算する。案を出すだけで、何も動かさない）
 
 builder.Services.AddSignalR(o =>
@@ -215,6 +217,7 @@ app.MapOnboardEndpoints(); // 乗務タブレット（スマホ）から放送�
 app.MapDiaTicketEndpoints(); // 乗務タブレットの運転通告券（受け取り・受領）
 app.MapRelayPanelEndpoints();
 app.MapRelayFax(); // 信号制御盤の FAX に、その駅あての運転通告書を届ける
+app.MapStationRelease(); // 人間卒業モードの画面に、駅扱いの開放の様子と許可の通告を返す
 app.MapRadioLogEndpoints(); // 列車無線の交信の記録（radio-log.html）
 app.Services.GetRequiredService<RelayPanels>(); // 起動時に駅のデータを読む（誤りをすぐ記録に出す）
 

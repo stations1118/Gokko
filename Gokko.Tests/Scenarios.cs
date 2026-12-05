@@ -1741,9 +1741,9 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         // 人間卒業モード（区間）: 画面からの申請と、司令用管理画面の区間の許可の両方がそろったときだけ、その駅を自動の進路から切り離す
         // （申請は信号制御盤の解放の鍵 R と同じ働き）。そのあいだ、ボタン1つ（op=take）で進路が開き、取消（op=cancel）でてこが定位へ戻る。
         // 許可を取り消すと、画面で倒したてこは定位へ戻り、自動の進路に戻る
-        new("人間卒業モードの申請と許可", "12:00", 5, "館浜〜大道寺の区間で、大道寺の申請だけ・許可だけでは自動の進路から切り離さず、両方そろうと切り離す（申請のない館浜は切り離さない）。ボタン1つで進路が開き、取消でてこが戻る。人間卒業モードの間は信号制御盤のてこを断る。許可を取り消すと自動に戻る",
+        new("人間卒業モードの申請と許可", "12:00", 5, "司令員の出勤中に、館浜〜大道寺の区間で、大道寺の申請だけ・許可だけでは自動の進路から切り離さず、両方そろうと切り離す（申請のない館浜は切り離さない）。ボタン1つで進路が開き、取消でてこが戻る。人間卒業モードの間は信号制御盤のてこを断る。許可を取り消すと自動に戻る",
         [
-            new(0.2, "合い札を作る（司令員は出勤させない）", async d => { await d.DispatcherOnAsync(); await d.DispatcherOffAsync(); d.Log("試験の中で作った人でログインした（出勤はしない）"); }),
+            new(0.2, "司令員を出勤させる（司令員が手で許可する）", async d => { await d.DispatcherOnAsync(); d.Log("試験の中で作った司令員が出勤した（いないと、申請だけで自動で許可される）"); }),
             new(0.4, "申請だけでは、自動の進路から切り離さない", async d =>
             {
                 var r = await d.RelayOpAsync("TH65", new { op = "graduate", id = "on" }, adminKey: false);
@@ -1780,9 +1780,9 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
 
         // 人間卒業モードの三郷: 三郷には信号制御盤がないが、藤江〜三郷の区間で申請と許可がそろうと、画面のボタンで4つの進路（12R・13R・14L・12L）を取れる。
         // 信号制御盤のてこの操作は断る（盤がない）
-        new("人間卒業モードの三郷の4進路", "12:00", 5, "藤江〜三郷の区間を許可し、三郷を申請すると、三郷を自動の進路から切り離し、ボタンで 12R・13R・14L・12L を取れる。盤のてこの操作は断る。許可を取り消すと自動に戻る",
+        new("人間卒業モードの三郷の4進路", "12:00", 5, "司令員の出勤中に、藤江〜三郷の区間を許可し、三郷を申請すると、三郷を自動の進路から切り離し、ボタンで 12R・13R・14L・12L を取れる。盤のてこの操作は断る。許可を取り消すと自動に戻る",
         [
-            new(0.2, "合い札を作る（司令員は出勤させない）", async d => { await d.DispatcherOnAsync(); await d.DispatcherOffAsync(); d.Log("試験の中で作った人でログインした（出勤はしない）"); }),
+            new(0.2, "司令員を出勤させる（司令員が手で許可する）", async d => { await d.DispatcherOnAsync(); d.Log("試験の中で作った司令員が出勤した"); }),
             new(0.4, "藤江〜三郷を許可し、三郷を申請する", async d =>
             {
                 await d.PostAsync("route/graduate", new { section = "TH64-TH57", allow = true });
@@ -1816,11 +1816,11 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         // 人間卒業モードの画面のボタン（op=take・cancel）は断る（2026-12-05 ユーザーの指示）
         new("人間卒業モードは駅扱いの駅を扱わない", "12:00", 4, "館浜〜大道寺を許可し、大道寺を申請したあと、大道寺を駅扱いにして解放の鍵を R にすると、画面のボタンは断り、信号制御盤のてこは効く。鍵を戻すと画面から扱える",
         [
-            new(0.2, "合い札を作り、信号扱いの役職を振る（司令員は出勤させない）", async d =>
+            new(0.2, "司令員を出勤させ、信号扱いの役職を振る（信号扱いには出勤しない）", async d =>
             {
-                await d.DispatcherOnAsync(); await d.DispatcherOffAsync();
+                await d.DispatcherOnAsync();
                 await d.GiveRelayKeyRoleAsync();
-                d.Log("試験の中で作った人でログインし、信号扱いの役職を振った（出勤はしない）");
+                d.Log("試験の中で作った司令員が出勤し、信号扱いの役職を振った（司令員が手で許可する）");
             }),
             new(0.4, "許可と申請をそろえ、大道寺を駅扱いにして鍵を R にする", async d =>
             {
@@ -1871,6 +1871,113 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 await Task.Delay(500);
                 if (await d.PanelControlledAsync("TH65")) throw new InvalidOperationException("許可を取り消したのに、大道寺が自動の進路から切り離されたままです");
                 d.Log("許可を取り消し、申請を取り下げた");
+            })
+        ]),
+
+        // 司令員がいないときの駅扱いの開放（信号制御盤。2026-12-05 ユーザーと決めた）: 信号扱いでその駅に出勤したことが申請。
+        // 司令員の出勤中は、申請は司令用管理画面に「申請あり」と出るだけで、駅の扱いは変えない（司令員が手で許可する）。
+        // 司令員がいないと、その駅の自動の進路を止め（盤で扱っているのと同じ）、サーバーが取った進路が全部解けたら駅扱いにして、
+        // その駅あての運転通告書（kind "station"）を FAX に出す。信号扱いが退勤すると、元の扱いに戻し、自動の進路に戻す
+        new("司令員不在の駅扱いの開放（信号制御盤）", "12:00", 14, "司令員の出勤中に信号扱いが大道寺に出勤しても駅の扱いは変わらない。司令員が退勤すると、大道寺の自動の進路を止め、進路が全部解けたら駅扱いにして、FAX に開放の運転通告書を出す。解放の鍵を R にすると盤のてこが効く。信号扱いが退勤すると元の扱いと自動の進路に戻る",
+        [
+            new(0.2, "司令員を出勤させ、信号扱いの役職を振る", async d =>
+            {
+                await d.DispatcherOnAsync();
+                await d.GiveRelayKeyRoleAsync();
+                d.Remember("mode", await d.StationModeAsync("TH65"), "TH65");
+                d.Log($"試験の中で作った司令員が出勤し、信号扱いの役職を振った（大道寺は {d.Recall("mode")[0].Train}）");
+            }),
+            new(0.4, "司令員の出勤中は、信号扱いが出勤しても駅の扱いを変えない", async d =>
+            {
+                await d.RelayAttendAsync("TH65", true);
+                await Task.Delay(3000);
+                var row = await d.StationModeRowAsync("TH65");
+                if (!row.GetProperty("applied").GetBoolean()) throw new InvalidOperationException("信号扱いが大道寺に出勤したのに、司令用管理画面に申請が出ません");
+                if (row.GetProperty("release").ValueKind == JsonValueKind.String) throw new InvalidOperationException($"司令員の出勤中なのに、駅扱いの開放が自動で動きました（{row.GetProperty("release").GetString()}）");
+                if (row.GetProperty("mode").GetString() == "local") throw new InvalidOperationException("司令員の出勤中なのに、大道寺が自動で駅扱いになりました");
+                if (await d.PanelControlledAsync("TH65")) throw new InvalidOperationException("司令員の出勤中なのに、大道寺の自動の進路が止まりました");
+                d.Log("司令員の出勤中: 申請あり と出るだけで、駅の扱い・自動の進路はそのまま");
+            }),
+            new(1.0, "司令員が退勤すると、自動の進路を止めて、解けたら駅扱いにする", async d =>
+            {
+                await d.DispatcherOffAsync();
+                if (!await Driver.WaitUntilAsync(async () => await d.ReleaseStateAsync("TH65") != null, 10))
+                    throw new InvalidOperationException("司令員が退勤したのに、大道寺の駅扱いの開放が始まりません");
+                if (!await d.PanelControlledAsync("TH65")) throw new InvalidOperationException("開放の申請の間に、大道寺の自動の進路が止まっていません");
+                var first = await d.ReleaseStateAsync("TH65");
+                d.Log($"司令員が退勤した: 大道寺の自動の進路を止めた（{(first == "auto" ? "すぐ開放" : "許可待ち")}）");
+                if (!await Driver.WaitUntilAsync(async () => await d.ReleaseStateAsync("TH65") == "auto", 150))
+                    throw new InvalidOperationException("実際の時間で150秒待っても、大道寺の駅扱いが開放されません（自動で取った進路が解けない）");
+                if (await d.StationModeAsync("TH65") != "local") throw new InvalidOperationException("開放したのに、大道寺が駅扱いになっていません");
+                if (!await d.PanelControlledAsync("TH65")) throw new InvalidOperationException("開放したあと、鍵を R にする前に、大道寺の自動の進路が戻りました");
+                var fax = await d.RelayFaxAsync("TH65") ?? throw new InvalidOperationException("大道寺の FAX が読めません");
+                var hit = fax.Where(f => f.Value.Lines.Any(l => l.Text.Contains("駅扱いを開放する"))).ToList();
+                if (hit.Count != 1) throw new InvalidOperationException($"大道寺の FAX に、駅扱いの開放の運転通告書が {hit.Count} 枚あります（1枚のはず）");
+                d.Log($"大道寺を駅扱いにして、FAX に 第 {hit[0].Key} 号（{string.Join(" ", hit[0].Value.Lines.Select(l => l.Text))}）が届いた");
+            }),
+            new(4.0, "解放の鍵を R にすると、信号制御盤のてこが効く", async d =>
+            {
+                foreach (var (id, dir) in new[] { ("insert", "R"), ("turn", "R") })
+                {
+                    var k = await d.RelayOpAsync("TH65", new { op = "key", id, dir }, adminKey: false);
+                    if (!k.Ok) throw new InvalidOperationException($"解放の鍵（{id}）が断られました: {k.Message}");
+                }
+                var lever = await d.RelayOpAsync("TH65", new { op = "signal", id = "7", dir = "R" }, adminKey: false);
+                if (!lever.Ok) throw new InvalidOperationException($"開放した大道寺で、信号制御盤のてこが断られました: {lever.Message}");
+                await d.RelayOpAsync("TH65", new { op = "signal", id = "7", dir = "L" }, adminKey: false);
+                foreach (var (id, dir) in new[] { ("turn", "L"), ("remove", "L") }) await d.RelayOpAsync("TH65", new { op = "key", id, dir }, adminKey: false);
+                d.Log("解放の鍵を R にして、てこ 7 を倒して戻せた。鍵は N に戻して抜いた");
+            }),
+            new(4.5, "信号扱いが退勤すると、元の扱いに戻し、自動の進路に戻す", async d =>
+            {
+                await d.RelayAttendAsync("TH65", false);
+                var mode = d.Recall("mode")[0].Train;
+                if (!await Driver.WaitUntilAsync(async () => await d.StationModeAsync("TH65") == mode && !await d.PanelControlledAsync("TH65"), 10))
+                    throw new InvalidOperationException($"信号扱いが退勤したのに、大道寺が元の扱い（{mode}）と自動の進路に戻りません");
+                if (await d.ReleaseStateAsync("TH65") != null) throw new InvalidOperationException("信号扱いが退勤したのに、駅扱いの開放が残っています");
+                d.Log($"信号扱いが退勤した: 大道寺は {mode} に戻り、自動の進路に戻った");
+            })
+        ]),
+
+        // 司令員がいないときの人間卒業モードの開放: 画面の［申請］（区間の駅を全部申請）だけで、区間の自動の進路を止め、全部解けたら区間を許可して、
+        // 区間の駅あての運転通告書を出す（画面は /api/relay/graduate/区間/release で受け取る）。申請を取り下げると許可を取り消し、自動の進路に戻す
+        new("司令員不在の人間卒業モードの開放", "12:00", 14, "司令員がいないとき、藤江〜三郷の区間の駅を全部申請すると、区間の自動の進路を止め、進路が全部解けたら区間を許可して開放の運転通告書を出し、画面の口に通告が出る。申請を取り下げると許可を取り消し、自動の進路に戻る",
+        [
+            new(0.2, "合い札を作る（司令員は出勤させない）", async d => { await d.DispatcherOnAsync(); await d.DispatcherOffAsync(); d.Log("試験の中で作った人でログインした（出勤はしない）"); }),
+            new(0.4, "藤江〜三郷の区間の駅を全部申請すると、自動の進路を止めて、解けたら許可する", async d =>
+            {
+                string[] stations = ["TH64", "TH63", "TH62", "TH61", "TH59", "TH58", "TH57"];
+                foreach (var st in stations)
+                {
+                    var r = await d.RelayOpAsync(st, new { op = "graduate", id = "on" }, adminKey: false);
+                    if (!r.Ok) throw new InvalidOperationException($"{st} の申請が断られました: {r.Message}");
+                }
+                async Task<string?> State() => (await d.GraduateReleaseAsync("TH64-TH57")).GetProperty("state") is { ValueKind: JsonValueKind.String } s ? s.GetString() : null;
+                if (!await Driver.WaitUntilAsync(async () => await State() != null, 10)) throw new InvalidOperationException("申請したのに、藤江〜三郷の開放が始まりません");
+                foreach (var st in stations)
+                    if (!await d.PanelControlledAsync(st)) throw new InvalidOperationException($"開放の申請の間に、{st} の自動の進路が止まっていません");
+                d.Log("申請した: 藤江〜三郷の区間の自動の進路を止めた");
+                if (!await Driver.WaitUntilAsync(async () => await State() == "auto", 200))
+                    throw new InvalidOperationException("実際の時間で200秒待っても、藤江〜三郷が開放されません（自動で取った進路が解けない）");
+                var rel = await d.GraduateReleaseAsync("TH64-TH57");
+                if (rel.GetProperty("notice").ValueKind != JsonValueKind.Object) throw new InvalidOperationException("開放したのに、画面の口に許可の運転通告書が出ません");
+                var lines = rel.GetProperty("notice").GetProperty("lines").EnumerateArray().Select(l => l.GetString() ?? "").ToList();
+                if (!lines.Any(l => l.Contains("駅扱いを開放する"))) throw new InvalidOperationException($"許可の運転通告書の文が違います: {string.Join(" / ", lines)}");
+                var st57 = await d.RelayStateAsync("TH57");
+                if (!st57.GetProperty("graduate").GetProperty("active").GetBoolean()) throw new InvalidOperationException("開放したのに、三郷の人間卒業モードが動きません");
+                var fax = await d.RelayFaxAsync("TH64");
+                if (fax != null && !fax.Values.Any(f => f.Lines.Any(l => l.Text.Contains("駅扱いを開放する")))) throw new InvalidOperationException("藤江の FAX に、開放の運転通告書がありません");
+                d.Log($"藤江〜三郷を自動で許可した: {rel.GetProperty("notice").GetProperty("title").GetString()}（{string.Join(" ", lines)}）");
+            }),
+            new(6.0, "申請を取り下げると、許可を取り消し、自動の進路に戻す", async d =>
+            {
+                foreach (var st in new[] { "TH64", "TH63", "TH62", "TH61", "TH59", "TH58", "TH57" })
+                    await d.RelayOpAsync(st, new { op = "graduate", id = "off" }, adminKey: false);
+                if (!await Driver.WaitUntilAsync(async () => !await d.PanelControlledAsync("TH57") && !await d.PanelControlledAsync("TH64"), 10))
+                    throw new InvalidOperationException("申請を取り下げたのに、藤江〜三郷が自動の進路に戻りません");
+                var rel = await d.GraduateReleaseAsync("TH64-TH57");
+                if (rel.GetProperty("state").ValueKind == JsonValueKind.String) throw new InvalidOperationException($"申請を取り下げたのに、開放が残っています（{rel.GetProperty("state").GetString()}）");
+                d.Log("申請を取り下げた: 許可を取り消し、自動の進路に戻った");
             })
         ]),
 
@@ -2349,6 +2456,41 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
         var res = await (adminKey ? http : plain).SendAsync(req);
         var json = await res.Content.ReadFromJsonAsync<JsonElement>();
         return (json.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True, json.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() ?? "" : "");
+    }
+
+    /// <summary>
+    /// 試験の中で作った人（DispatcherOnAsync）を、信号扱いでその駅に出勤・退勤させる（出勤の画面と同じ口。先に GiveRelayKeyRoleAsync で役職を振る）。
+    /// 司令員がいなければ、これが駅扱いの開放の申請になる（StationRelease）。
+    /// </summary>
+    public async Task RelayAttendAsync(string station, bool on)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"{url}/api/tid/crew/role-attend") { Content = JsonContent.Create(new { role = "信号扱い", on, station }) };
+        req.Headers.Add("X-Crew-Token", _dispatcherToken ?? "");
+        var res = await http.SendAsync(req);
+        if (!res.IsSuccessStatusCode) throw new InvalidOperationException($"信号扱いの{(on ? "出勤" : "退勤")}が {(int)res.StatusCode} を返しました: {MessageOf(await res.Content.ReadAsStringAsync())}");
+    }
+
+    /// <summary>司令用管理画面の駅の扱いの欄（/api/admin/diagram の stationModes）の、その駅の1行。</summary>
+    public async Task<JsonElement> StationModeRowAsync(string station) =>
+        (await http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/diagram")).GetProperty("stationModes").EnumerateArray()
+            .First(s => s.GetProperty("id").GetString() == station);
+
+    /// <summary>駅扱いの開放の様子（"pending"・"auto"・null）。</summary>
+    public async Task<string?> ReleaseStateAsync(string station) =>
+        (await StationModeRowAsync(station)).GetProperty("release") is { ValueKind: JsonValueKind.String } r ? r.GetString() : null;
+
+    /// <summary>人間卒業モードの画面が読む、区間の開放の様子（/api/relay/graduate/区間/release）。</summary>
+    public Task<JsonElement> GraduateReleaseAsync(string section) => http.GetFromJsonAsync<JsonElement>($"{url}/api/relay/graduate/{section}/release");
+
+    /// <summary>cond が成り立つまで、実際の時間で最大 seconds 秒待つ（1秒ごとに見る）。成り立てば true。</summary>
+    public static async Task<bool> WaitUntilAsync(Func<Task<bool>> cond, int seconds)
+    {
+        for (var i = 0; i < seconds; i++)
+        {
+            if (await cond()) return true;
+            await Task.Delay(1000);
+        }
+        return await cond();
     }
 
     /// <summary>運転整理の記録の明細1つ（/api/admin/dia-changes。Op は記録の1件の番号、Operation は操作の名前 "route/hold" など）。</summary>
