@@ -8,8 +8,8 @@
   const SECTION = new URLSearchParams(location.search).get("ctc");
   if (!SECTION) { window.GokkoCtc = { on: false }; return; }
 
-  // ボタンの形（試作で見比べる）: arrow＝向きへ浅く尖った形（既定）、line＝四角の後ろに向きの矢印の線（?btn=line）
-  const STYLE = new URLSearchParams(location.search).get("btn") === "line" ? "line" : "arrow";
+  // ボタンの形: line＝四角の中に向きの矢印の線（既定）、arrow＝向きへ浅く尖った形（?btn=arrow。見比べ用）
+  const STYLE = new URLSearchParams(location.search).get("btn") === "arrow" ? "arrow" : "line";
   const COLW = STYLE === "line" ? 76 : 62, ROWH = 22, GAP = 3;   // ボタンの大きさ（px）。line は線の分だけ広い（図も同じ割合で横に広げる）
   let conf = null;          // ctc-layout.json
   let section = null;       // { name, stations }
@@ -57,18 +57,16 @@
     .rb .sec { font-size: 10px; margin-left: 3px; opacity: .85; }
     #ctcOverlay.armed .rb.set, #ctcOverlay.armed .rb.wait, #ctcOverlay.armed .rb.rel { --edge: #e07000; }
     .rb .head { display: none; }
-    /* line: 四角のボタンの後ろに、進路の向きの矢印の線（ー 5L ー＞） */
-    #ctcOverlay.line .rb { background: none; clip-path: none; padding: 0; }
-    #ctcOverlay.line .rb::before { top: calc(50% - 1px); bottom: auto; height: 2px; left: 0; right: 0; background: var(--edge); clip-path: none; }
+    /* line: 四角のボタンの中に、進路の向きの矢印の線を引き、その上に信号機名を書く（［ー 6L ー＞］） */
+    #ctcOverlay.line .rb { background: var(--fill); border: 2px solid var(--edge); border-radius: 3px; clip-path: none; padding: 0; }
+    #ctcOverlay.line .rb::before { top: calc(50% - 1px); bottom: auto; height: 2px; left: 4px; right: 4px; background: var(--ink); clip-path: none; }
     #ctcOverlay.line .rb.dr::before { right: 7px; }
     #ctcOverlay.line .rb.dl::before { left: 7px; }
-    #ctcOverlay.line .rb .head { display: block; position: absolute; top: calc(50% - 5px); width: 9px; height: 10px; background: var(--edge); }
-    #ctcOverlay.line .rb.dr .head { right: 0; clip-path: polygon(0 0, 100% 50%, 0 100%); }
-    #ctcOverlay.line .rb.dl .head { left: 0; clip-path: polygon(100% 0, 0 50%, 100% 100%); }
-    #ctcOverlay.line .rb .lab { background: var(--fill); border: 2px solid var(--edge); border-radius: 3px; padding: 2px 5px; line-height: 1.1; }
-    #ctcOverlay.line .rb.dr .lab { margin-right: 6px; }
-    #ctcOverlay.line .rb.dl .lab { margin-left: 6px; }
-    #ctcOverlay.line .rb.go::after { top: 1px; }
+    #ctcOverlay.line .rb .head { display: block; position: absolute; top: calc(50% - 4px); width: 7px; height: 8px; background: var(--ink); }
+    #ctcOverlay.line .rb.dr .head { right: 3px; clip-path: polygon(0 0, 100% 50%, 0 100%); }
+    #ctcOverlay.line .rb.dl .head { left: 3px; clip-path: polygon(100% 0, 0 50%, 100% 100%); }
+    #ctcOverlay.line .rb .lab { background: var(--fill); padding: 0 3px; line-height: 1; }
+    #ctcOverlay.line .rb.go::after { top: 2px; }
     @keyframes ctcBlink { to { filter: brightness(1.35) saturate(.4); opacity: .55; } }
     #ctcToast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #1d2330; color: #fff; padding: 8px 16px; border-radius: 8px; font-size: 14px; z-index: 20; display: none; }
     #ctcLogin { position: fixed; top: 52px; right: 12px; z-index: 30; background: #fff; border: 1px solid #d9dde3; border-radius: 8px; padding: 10px 12px; font-size: 13px; display: none; box-shadow: 0 4px 16px rgba(0,0,0,.18); }
