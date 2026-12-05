@@ -1685,6 +1685,8 @@
     el.addEventListener("change", (ev) => {
       const s = ev.target.closest("select[data-mode-station]");
       if (s) act("POST", "/route/station-mode", { station: s.dataset.modeStation, mode: s.value, central: s.value === "central" });
+      const g = ev.target.closest("input[data-graduate]");
+      if (g) act("POST", "/route/graduate", { section: g.dataset.graduate, allow: g.checked });
     });
     return {
       update(d) {
@@ -1693,7 +1695,11 @@
             const cur = s.mode || (s.central ? "central" : "train");
             return `<label style="white-space:nowrap;margin-right:10px">${esc(s.name)}: <select data-mode-station="${esc(s.id)}"${cur !== "train" ? ` style="background:${cur === "local" ? "#ffe9c2" : "#ffd6d6"}"` : ""}>${STATION_MODES.map(([m, label]) =>
               `<option value="${m}"${m === cur ? " selected" : ""}>${label}</option>`).join("")}</select>${s.panel ? ` <span style="color:#b85c00" title="解放の鍵が R。自動の進路から切り離し、手動でないと進路を取りません">（盤で扱い中）</span>` : ""}</label>`;
-          }).join("")}</div>`;
+          }).join("")}</div>`
+          // 人間卒業モード: 区間ごとの許可。在線位置の画面（人間卒業モード）からの申請とそろうと動き、その区間は自動の進路から切り離す
+          + (d && d.graduate && d.graduate.length ? `<div class="row" style="margin-top:6px"><b style="margin-right:8px">人間卒業モード</b>${d.graduate.map((g) =>
+            `<label style="white-space:nowrap;margin-right:12px"><input type="checkbox" data-graduate="${esc(g.id)}"${g.allowed ? " checked" : ""}> ${esc(g.name)}を許可</label>`
+            + (g.active.length ? `<span style="color:#b85c00;margin-right:12px">（動作中）</span>` : g.applied.length ? `<span style="color:#2b5cb0;margin-right:12px">（申請あり・許可待ち）</span>` : "")).join("")}</div>` : "");
         if (el.dataset.key === html) return;
         el.dataset.key = html;
         el.innerHTML = html;

@@ -3,8 +3,11 @@ using System.Text.Json;
 
 namespace Gokko.Server.Services;
 
-/// <summary>特発の理由1つ。作動してから自動で復帰するまでの秒数（MinSeconds〜MaxSeconds から選ぶ）と、ランダムで選ばれる重み。</summary>
-public sealed record ReasonSpec(string Name, int MinSeconds, int MaxSeconds, double Weight)
+/// <summary>
+/// 特発の理由1つ。作動してから自動で復帰するまでの秒数（MinSeconds〜MaxSeconds から選ぶ）と、ランダムで選ばれる重み。
+/// Protect: 深刻な特発（自動車の立ち往生など）。自動運転列車が見たら、止まるだけでなく防護無線を発報する（AiTrains.Crossing.cs）。
+/// </summary>
+public sealed record ReasonSpec(string Name, int MinSeconds, int MaxSeconds, double Weight, bool Protect = false)
 {
     public string SecondsText => MinSeconds == MaxSeconds ? $"{MinSeconds}" : $"{MinSeconds}~{MaxSeconds}";
 }
@@ -99,7 +102,8 @@ public sealed class GameData
         return data;
     }
 
-    // Reasons.json: [ "理由", ... ] か [ { "reason": "理由", "seconds": "10~30" または 360, "weight": 10 }, ... ]
+    // Reasons.json: [ "理由", ... ] か [ { "reason": "理由", "seconds": "10~30" または 360, "weight": 10, "protect": true }, ... ]
+    // protect: 深刻な特発（自動運転列車が見たら防護無線を発報する）。書かなければ false
     private static List<ReasonSpec> ParseReasons(string json)
     {
         using var doc = JsonDocument.Parse(json, LineMap.JsonOptions);
@@ -133,7 +137,8 @@ public sealed class GameData
 
             var weight = item.TryGetProperty("weight", out var w) && w.ValueKind == JsonValueKind.Number ? w.GetDouble() : 1;
             if (weight < 0) throw new InvalidDataException($"Reasons.json の {name}: weight は 0 以上で書いてください");
-            if (list.All(x => x.Name != name)) list.Add(new ReasonSpec(name, min, max, weight));
+            var protect = item.TryGetProperty("protect", out var pr) && pr.ValueKind == JsonValueKind.True;
+            if (list.All(x => x.Name != name)) list.Add(new ReasonSpec(name, min, max, weight, protect));
         }
 
         return list;

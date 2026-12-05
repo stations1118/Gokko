@@ -46,6 +46,9 @@
 </style>
 <script src="common.js"></script>
 <script src="menulink.js"></script>
+<script src="crewsession.js"></script>
+<script src="crewlogin.js"></script>
+<script src="ctc.js"></script>
 </head>
 <body>
 <header>
@@ -126,8 +129,9 @@
         // 駅が狭くて左右の表がくっつくときは、左の表のすぐ右に並べる
         if (e.orders && e.orders.length) {
           const ys = Object.values(e.circuits).flat(2).map((p) => p[1]);
-          const top = Math.min(...ys, e.nameAt[1] - 0.6) - 0.9;
-          const bottom = Math.max(...ys, ...(e.platforms || []).map((f) => f[1])) + 0.9;
+          // boxPad: 人間卒業モード（?ctc=）は、線路の上下にボタンを積むので、表をさらに離す
+          const top = Math.min(...ys, e.nameAt[1] - 0.6) - 0.9 - (src.boxPad || 0);
+          const bottom = Math.max(...ys, ...(e.platforms || []).map((f) => f[1])) + 0.9 + (src.boxPad || 0);
           const w = BOX.w / L.unit, h = BOX.h / L.unitY, t = BOX.title / L.unitY;
           for (const kind of e.orders) {
             const dir = kind.slice(0, 2), what = kind.slice(2);
@@ -597,6 +601,18 @@
       + `<text x="${px + CHIP.w / 2}" y="${py + 13}" class="chip" fill="${c.fg}">${esc(train)}</text>${ai(c.fg)}</g>`;
   }
 
+  // 人間卒業モード: 列番は TID と同じ種別の色の札に入れ、札の幅は文字に合わせる。遅れは札の右に赤で「+3」。押すと時刻表
+  // 置き場は、線の上で進路のボタンとほかの列番に重ならない所（GokkoCtc.labelAt）。(x, y) は札と遅れを合わせた幅の真ん中
+  const textW = (s) => [...String(s)].reduce((n, ch) => n + (ch.charCodeAt(0) < 128 ? 6.6 : 11), 0);   // 11px の字の幅の見積もり
+  function trainBoxW(train, delay) { return textW(train) + 6 + (delay ? textW(`+${delay}`) + 3 : 0); }
+  function trainText(x, y, train, delay) {
+    const c = typeColor(train), bw = textW(train) + 6, h = 15, left = x - trainBoxW(train, delay) / 2;
+    const ai = aiTrains.has(train) ? `<text x="${left + bw - 1.5}" y="${y - h / 2 + 7.5}" class="aiMark" fill="${c.fg}">*</text>` : "";
+    return `<g class="chipg" data-train="${esc(train)}"><rect x="${left}" y="${y - h / 2}" width="${bw}" height="${h}" fill="${c.bg}" stroke="#30363f" stroke-width="1"/>`
+      + `<text x="${left + bw / 2}" y="${y + 4}" class="chip" style="font-size:11px" fill="${c.fg}">${esc(train)}</text>${ai}`
+      + (delay ? `<rect x="${left + bw + 1}" y="${y - 7}" width="${textW(`+${delay}`) + 4}" height="14" style="fill:var(--bg)"/><text x="${left + bw + 3}" y="${y + 4}" class="delay" style="font-size:11px">+${delay}</text>` : "") + `</g>`;
+  }
+
   // 順序の札の並び（最大5件）。左上が (px, py)。
   // stair = "下り" / "上り"（複線の発車・到着の順序）: 1行ごとにずらす。先の列車ほど、進む向きの側に出る
   //   （下り＝左へ進むので、1本目が左で下へ行くほど右。上り＝右へ進むので、1本目が右で下へ行くほど左）
@@ -701,6 +717,7 @@
   }
 
   function render(s) {
+    if (window.GokkoCtc && GokkoCtc.on) s = GokkoCtc.fake(s); // 人間卒業モードの仮の在線（&demo=1。見た目を確かめるだけ）
     const maxX = Math.max(...Object.values(layout.circuits).flat(2).map((p) => p[0]),
       ...layout.boxes.map((b) => b.x + BOX.w / layout.unit));
     const w = (maxX - minX + PAD.left + PAD.right) * layout.unit, h = (maxY - minY + PAD.top + PAD.bottom) * layout.unitY;
@@ -797,12 +814,19 @@
     if (NAMES) p.push(circuitNames());
 
     // 列車の名札（列車がいる線の真上に重ねる）。軌道回路名の画面では出さない（在線は赤い線、次に着く列車は到着の表で分かる）
-    const outside = [];
+    const outside = [], taken = [];   // taken: 人間卒業モードで置いた列番の場所（重ねないため）
     // 切り離した車両（解2076C など）は、元の列車と同じ番線にいる間は札が重なる。先に描いて、元の列車の札を上にする
     const drawOrder = (NAMES ? [] : s.tid.trains).slice().sort((x, y) => (String(y.train).startsWith("解") ? 1 : 0) - (String(x.train).startsWith("解") ? 1 : 0));
     for (const t of drawOrder) {
       const a = trainAnchor(trainLines.get(t.train) || []);
       if (!a) { outside.push(`${t.train}（${t.circuits.join("・") || "位置不明"}）`); continue; }
+      if (window.GokkoCtc && GokkoCtc.on) {
+        // 札の幅は文字数から見積もる（trainBoxW）。線の上に置けなければ、線の少し上
+        const w = trainBoxW(t.train, t.delay);
+        const at = GokkoCtc.labelAt(X, Y, layout, trainLines.get(t.train) || [], a, w, 15, taken);
+        p.push(at ? trainText(at[0], at[1], t.train, t.delay) : trainText(X(a[0]), Y(a[1]) - 20, t.train, t.delay));
+        continue;
+      }
       p.push(chip(X(a[0]) - CHIP.w / 2, Y(a[1]) - CHIP.h / 2, t.train));
       // 遅れ（1分以上）: 札の右に「+3」
       if (t.delay) p.push(`<text x="${X(a[0]) + CHIP.w / 2 + 3}" y="${Y(a[1]) + 4}" class="delay">+${t.delay}</text>`);
@@ -828,6 +852,7 @@
     p.push(`</svg>`);
     const html = p.join("");
     if ($("map").dataset.html !== html) { $("map").innerHTML = html; $("map").dataset.html = html; }
+    if (window.GokkoCtc && GokkoCtc.on) GokkoCtc.draw({ X, Y, layout, map: $("map") }); // 人間卒業モード: 線路の上に進路のボタンを重ねる
     // 埋め込みのとき: 親の画面に、図の高さ（横スクロールの帯を含む）を知らせる
     if (EMBED && window.parent !== window) window.parent.postMessage({ gokkoTidHeight: document.documentElement.scrollHeight + 2 }, location.origin);
     $("gameTime").textContent = s.gameTime || "--:--:--";
@@ -886,7 +911,9 @@
   async function refresh() {
     try {
       if (!layout) {
-        layout = expand(await (await fetch("tid-layout.json", { cache: "no-store" })).json()); buildGraphs(); buildCuts();
+        let raw = await (await fetch("tid-layout.json", { cache: "no-store" })).json();
+        if (window.GokkoCtc && GokkoCtc.on) raw = await GokkoCtc.prepare(raw); // 人間卒業モード: 区間の駅だけにして大きく描く
+        layout = expand(raw); buildGraphs(); buildCuts();
         try { paths = (await (await fetch("tid-paths.json", { cache: "no-store" })).json()).paths || []; } catch (e) { paths = []; }
         buildNear();
       }
