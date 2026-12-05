@@ -130,6 +130,13 @@ app.Services.GetRequiredService<PlayerRegistry>().Changed += message => incident
 // 催物用の臨時列車: 起動したときに、適用していたものを重ね直す。取り消したら、走っている自動運転の列車も消す
 var aiTrains = app.Services.GetRequiredService<AiTrains>();
 app.Services.GetRequiredService<TempTrains>().Removed += numbers => aiTrains.RemoveNumbers(numbers);
+// 臨時列車のグループの運休を適用・取消したら、運転整理の記録に列車ごとに残す
+app.Services.GetRequiredService<TempTrains>().CancelsChanged += (on, group, cancels) =>
+{
+    var temp = app.Services.GetRequiredService<TempTrains>();
+    foreach (var (n, c) in cancels.OrderBy(x => x.Value.By != null))
+        diaChanges.OnCancel(on, group, n, c.StationId, temp.CancelText(c), c.By);
+};
 var crewRoster = app.Services.GetRequiredService<CrewRoster>();
 crewRoster.DispatcherAutoLeft += id => incidentLog.Note($"司令員 ID:{id} を自動で退勤させました（{(int)CrewRoster.DispatcherIdleLimit.TotalMinutes}分操作なし）");
 // 乗務員の自動退勤: 1分ごとに、タブレットも開かず運転もしないまま30分たった人を退勤させ、行路を外す（ほかの人が選べるように）

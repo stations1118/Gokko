@@ -71,6 +71,9 @@
   .pick button { border: 1px solid var(--line); background: var(--bar); color: var(--fg); border-radius: 6px; padding: 6px 10px; cursor: pointer; text-align: left; }
   .pick .row { display: flex; flex-wrap: wrap; gap: 6px; }
   .err { color: #ffb4b4; }
+  /* 運休（臨時列車のグループの運休）: 行路・スタフの印と、運休の区間の駅 */
+  .cancel-mark { color: #fff; background: #c62828; padding: 0 6px; border-radius: 3px; font-weight: bold; white-space: nowrap; }
+  .staff-tt tr.cancelled td { color: #9e9e9e; text-decoration: line-through; }
   /* 列車を選ぶ画面の行路一覧: 行路ごとに運転士・車掌の枠。だれもいない枠は点線の「空き」 */
   .duty-sum { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; font-size: 12px; color: var(--muted); }
   .duty-sum b { color: var(--fg); font-size: 14px; }
@@ -313,7 +316,7 @@
     shown.forEach(({ s, i }) => {
       const stopping = s.stop !== "通";
       const isNow = i === nowIndex;
-      const cls = (s.passed ? "done " : "") + (isNow ? "now " : "");
+      const cls = (s.passed ? "done " : "") + (isNow ? "now " : "") + (s.cancelled ? "cancelled " : "");
       const name = stopping ? esc(s.name) : `（${esc(s.name)}）`;
       const stCls = `st ${stopping ? "stop" : "pass"} ${s.control ? "" : "off"}`;
       const trk = s.track ? `<b class="trk">${circled(s.track)}</b>` : "";
@@ -355,6 +358,8 @@
   function trainNext() {
     if (!data) return "";
     const out = [];
+    // 運休（全区間は進路を取らない。打ち切り・途中始発は、運休の区間〔線を引いた駅〕で進路を取らない）
+    if (data.cancel) out.push(`<span class="cancel-mark">${esc(data.cancel.text)}</span>`);
     if (data.renumber) out.push(`▼ ${esc(data.renumber.station)}から ${esc(data.renumber.number)} に列番変更`);
     if (data.turn) {
       // 後運用（終点で折り返して次になる列車）。押すと、その列車のタブレットを開く。司令が差し替えたときは「変更」の印と元の列番
@@ -396,7 +401,7 @@
     if (!data || !data.duty) return "";
     const d = data.duty;
     const items = d.items.map((x) => `<div class="duty-item ${x.current ? "cur" : ""}"><span class="k">${esc(x.kind)}</span>
-      <span>${x.kind === "休憩" ? esc((x.from || "") + " " + (x.note || "")) : `<b class="mono">${esc(x.train)}</b>　${esc(x.from || "")} ${esc((x.dep || "").slice(0, 5))} → ${esc(x.to || "")} ${esc((x.arr || "").slice(0, 5))}${x.note ? "　" + esc(x.note) : ""}`}</span></div>`).join("");
+      <span>${x.kind === "休憩" ? esc((x.from || "") + " " + (x.note || "")) : `<b class="mono">${esc(x.train)}</b>　${esc(x.from || "")} ${esc((x.dep || "").slice(0, 5))} → ${esc(x.to || "")} ${esc((x.arr || "").slice(0, 5))}${x.note ? "　" + esc(x.note) : ""}${x.cancel ? `　<span class="cancel-mark">${esc(x.cancel)}</span>` : ""}`}</span></div>`).join("");
     const rinpen = (data.extras || []).includes(d.id) ? ` <span class="err">臨変</span>` : ""; // ほかの人も持っている行路を、あとから持った
     return `<div class="pane"><h5>行路 ${esc(d.id)}${rinpen}　ハンドルタイム ${fmtMin(d.handleMinutes)}</h5><div class="duty-list">${items}</div></div>`;
   }

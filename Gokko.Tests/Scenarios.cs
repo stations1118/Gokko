@@ -36,7 +36,122 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         list.AddRange(Operations());
         list.Add(TokuhatsuCancel());
         list.Add(CrossingStop());
+        list.Add(GroupCancel());
         return list;
+    }
+
+    /// <summary>
+    /// 臨時列車のグループの運休（運転課で作り、司令用管理画面で適用する。ユーザーが決めた。2026-12-05）。
+    /// 12:06〜12:14 に出る所定の列車 A を全区間の運休、12:04〜12:12 に出る別の運行の列車 B を途中の停車駅 X から先の運休（打ち切り）にする。
+    /// 確かめること: 確かめ（/check）の運休の一覧に、A・B と、運行番号でつながる後の列車（元の列車つき）が出る。適用したあと、A と A の後の列車は
+    /// 自動運転で出ない。B は X まで走る（出る）。タブレットに「運休」「X から先 運休」と出て、運休の区間の駅に印が付く。
+    /// 取り消すと運休が外れ、運転整理の記録に、A の運休の入れ・外しが出所「司令員」・操作 temptrains で残り、外しが入れの記録の番号を指す。
+    /// 後の列車の記録には「の運休で」が付く。
+    /// </summary>
+    private static Scenario GroupCancel()
+    {
+        string? token = null, groupId = null, a = null, b = null, bAt = null, bAtName = null;
+        var aGone = new HashSet<string>();   // A と、運行番号でつながって運休になる列車
+        var bFollow = new HashSet<string>(); // B の運休で運休になる列車
+        var bSeen = false;
+        var bDep = 0.0;
+
+        static double Sec(string? t) => Rules.TryParseTime(t ?? "", out var s) ? s : -1;
+        static string? S(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        object Trains() => new[]
+        {
+            new { number = a, cancel = "全", cancelAt = "", unyo = "", type = "", stops = Array.Empty<object>() },
+            new { number = b, cancel = "先", cancelAt = bAt, unyo = "", type = "", stops = Array.Empty<object>() }
+        };
+
+        var steps = new List<Step>
+        {
+            new(0.2, "運転課課長代理・司令員の乗務員を作り、運休にする列車を選ぶ", async d =>
+            {
+                token = await d.CrewTokenAsync("試験の運転課", "運転課課長代理", "司令員");
+                var plan = await d.CrewCallAsync(token, HttpMethod.Get, "/api/untenka/plan", null);
+                var trains = plan.GetProperty("trains").EnumerateArray().Where(t => !t.GetProperty("trial").GetBoolean() && S(t, "unyo") != null).ToList();
+                double First(JsonElement t) => Sec(S(t.GetProperty("stops")[0], "dep"));
+                bool Plain(JsonElement t) => !(S(t, "train") ?? "").StartsWith('解') && !(S(t, "train") ?? "").StartsWith('連') && !(S(t, "train") ?? "").StartsWith('回');
+                var ta = trains.Where(t => Plain(t) && S(t, "turn") != null && First(t) >= Sec("12:06") && First(t) <= Sec("12:14")).OrderBy(First).First();
+                a = S(ta, "train");
+                var tb = trains.Where(t => Plain(t) && S(t, "unyo") != S(ta, "unyo") && First(t) >= Sec("12:04") && First(t) <= Sec("12:12")
+                    && t.GetProperty("stops").EnumerateArray().Skip(1).SkipLast(1).Count(s => S(s, "stop") == "停") >= 2).OrderBy(First).First();
+                b = S(tb, "train");
+                bDep = First(tb);
+                var mids = tb.GetProperty("stops").EnumerateArray().Skip(1).SkipLast(1).Where(s => S(s, "stop") == "停").ToList();
+                bAt = S(mids[mids.Count / 2], "st");
+                d.Log($"全区間の運休: {a}（運行 {S(ta, "unyo")}・後運用 {S(ta, "turn")}）、打ち切り: {b}（運行 {S(tb, "unyo")}）を {bAt} から先");
+            }),
+            new(0.4, "確かめの運休の一覧に、運行番号でつながる後の列車が出る。保存・申請・承認・適用する", async d =>
+            {
+                var chk = await d.CrewCallAsync(token!, HttpMethod.Post, "/api/untenka/check", new { trains = Trains() });
+                if (chk.GetProperty("errors").GetArrayLength() > 0) throw new InvalidOperationException($"確かめで誤り: {chk.GetProperty("errors")}");
+                foreach (var c in chk.GetProperty("cancels").EnumerateArray())
+                {
+                    var n = S(c, "number")!;
+                    d.Log($"運休: {n} {S(c, "text")}{(S(c, "by") is { } by ? $"（{by} の運休で）" : "")}");
+                    if (n == a || S(c, "by") == a) aGone.Add(n);
+                    if (S(c, "by") == b) bFollow.Add(n);
+                    if (n == b) bAtName = S(c, "text");
+                }
+                if (aGone.Count < 2) throw new InvalidOperationException($"{a} の運休で、運行番号でつながる後の列車が運休になっていません（{string.Join("・", aGone)}）");
+                if (bAtName == null || !bAtName.EndsWith("から先を運休")) throw new InvalidOperationException($"{b} の運休が「から先を運休」になっていません: {bAtName}");
+                var saved = await d.CrewCallAsync(token!, HttpMethod.Post, "/api/untenka/groups", new { name = "試験の運休", trains = Trains() });
+                groupId = S(saved, "id");
+                await d.CrewCallAsync(token!, HttpMethod.Post, "/api/untenka/act", new { id = groupId, action = "submit" });
+                await d.CrewCallAsync(token!, HttpMethod.Post, "/api/untenka/act", new { id = groupId, action = "approve" });
+                await d.CrewCallAsync(token!, HttpMethod.Post, "/api/dia/temptrains", new { id = groupId, action = "apply" });
+                d.Log($"グループ {groupId} を適用した（運休 {aGone.Count + bFollow.Count + 1}本）");
+            })
+        };
+        for (var m = 1.0; m <= 18; m += 1)
+            steps.Add(new(m, "運休の列車が自動運転で出ていない", async d =>
+            {
+                var ai = (await d.AiTrainsAsync()).Select(Rules.ShownTrain).ToHashSet();
+                var bad = aGone.Where(ai.Contains).ToList();
+                if (bad.Count > 0) throw new InvalidOperationException($"運休にした列車が自動運転で出ています: {string.Join("・", bad)}");
+                if (ai.Contains(b!)) bSeen = true;
+            }));
+        steps.Add(new(19, "打ち切りの列車は走り、タブレットに運休が出る", async d =>
+        {
+            // B は打ち切りの駅まで走る（運休の区間の前は出す）。12:20 より前に出る列車なので、見ているはず
+            if (!bSeen && bDep < Sec("12:16")) throw new InvalidOperationException($"打ち切りにした {b} が自動運転で出ていません（打ち切りの駅までは走るはず）");
+            var ta = await d.CrewCallAsync(token!, HttpMethod.Get, $"/api/tid/tablet?train={Uri.EscapeDataString(a!)}", null);
+            if (!ta.TryGetProperty("cancel", out var ca) || ca.ValueKind != JsonValueKind.Object || S(ca, "text") != "運休")
+                throw new InvalidOperationException($"{a} のタブレットに「運休」が出ていません");
+            if (ta.GetProperty("stops").EnumerateArray().Any(s => !s.GetProperty("cancelled").GetBoolean())) throw new InvalidOperationException($"{a} のタブレットで、運休の印のない駅があります");
+            var tb = await d.CrewCallAsync(token!, HttpMethod.Get, $"/api/tid/tablet?train={Uri.EscapeDataString(b!)}", null);
+            if (!tb.TryGetProperty("cancel", out var cb) || cb.ValueKind != JsonValueKind.Object || !(S(cb, "text") ?? "").EndsWith("から先 運休"))
+                throw new InvalidOperationException($"{b} のタブレットに「から先 運休」が出ていません");
+            var stops = tb.GetProperty("stops").EnumerateArray().ToList();
+            if (stops[0].GetProperty("cancelled").GetBoolean() || !stops[^1].GetProperty("cancelled").GetBoolean())
+                throw new InvalidOperationException($"{b} のタブレットの運休の印が、打ち切りの駅から先になっていません");
+            d.Log($"タブレット: {a}「{S(ca, "text")}」、{b}「{S(cb, "text")}」（{b} は{(bSeen ? "走った" : "まだ出ていない")}）");
+        }));
+        steps.Add(new(20, "グループを取り消す", async d =>
+        {
+            await d.CrewCallAsync(token!, HttpMethod.Post, "/api/dia/temptrains", new { id = groupId, action = "cancel" });
+            d.Log("グループを取り消した");
+        }));
+        steps.Add(new(21, "運休が外れ、運転整理の記録に入れ・外しが残る", async d =>
+        {
+            var ta = await d.CrewCallAsync(token!, HttpMethod.Get, $"/api/tid/tablet?train={Uri.EscapeDataString(a!)}", null);
+            if (ta.TryGetProperty("cancel", out var ca) && ca.ValueKind == JsonValueKind.Object) throw new InvalidOperationException($"取り消しても {a} のタブレットに運休が出ています");
+            var recs = (await d.DiaChangesAsync()).Where(c => c.Kind == "cancel").ToList();
+            foreach (var c in recs.Where(c => c.Train == a || c.Train == b)) d.Log($"運転整理の記録: {c.Op} {c.Action} {c.SourceLabel} {c.Operation} {c.Text}");
+            var set = recs.FirstOrDefault(c => c.Train == a && c.Action == "set");
+            var clear = recs.FirstOrDefault(c => c.Train == a && c.Action == "clear");
+            if (set == null || clear == null) throw new InvalidOperationException($"{a} の運休の入れ・外しの記録がありません");
+            if (set.SourceKind != "dispatcher" || set.Operation != "temptrains") throw new InvalidOperationException($"{a} の運休の記録の出所・操作が違います: {set.SourceLabel} {set.Operation}");
+            if (clear.BeforeOp != set.Op) throw new InvalidOperationException($"{a} の運休の外しの記録が、入れの記録（{set.Op}）を指していません（{clear.BeforeOp}）");
+            var follow = aGone.First(n => n != a);
+            if (!recs.Any(c => c.Train == follow && c.Action == "set" && c.Text.Contains($"{a} の運休で"))) throw new InvalidOperationException($"後の列車 {follow} の運休の記録に「{a} の運休で」がありません");
+            if (!recs.Any(c => c.Train == b && c.Action == "set" && c.Station == bAt)) throw new InvalidOperationException($"{b} の打ち切りの運休の記録に駅がありません");
+        }));
+
+        return new Scenario("臨時列車のグループで運休", "12:00", 24,
+            "所定の列車を全区間の運休と、途中の駅から先の運休（打ち切り）にしたグループを適用する。運行番号でつながる後の列車も出ず、打ち切りの列車はその駅まで走り、タブレットに運休が出る。取り消すと戻り、運転整理の記録に残る", steps);
     }
 
     /// <summary>
@@ -1724,6 +1839,32 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
             _dispatcherToken = login.GetProperty("token").GetString();
         }
         await RoleAttendAsync(true);
+    }
+
+    /// <summary>
+    /// 乗務員を1人作って役職を振り、ログインの合い札を返す（出勤はしない）。運転課の画面・司令用管理画面の口を、その人の合い札で呼ぶのに使う。
+    /// </summary>
+    public async Task<string> CrewTokenAsync(string name, params string[] roles)
+    {
+        var created = await (await http.PostAsJsonAsync($"{url}/api/admin/crew/users", new { name, joinYear = 2020, depot = "道列" }))
+            .EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>();
+        var id = created.GetProperty("id").GetString();
+        foreach (var role in roles) await PostAsync("crew/roles", new { id, role, on = true });
+        var login = await (await http.PostAsJsonAsync($"{url}/api/tid/login", new { id, password = created.GetProperty("password").GetString() }))
+            .EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>();
+        return login.GetProperty("token").GetString()!;
+    }
+
+    /// <summary>ログインの合い札を付けて口を呼ぶ（path は /api から）。うまくいかなければ例外（返ってきた文つき）。</summary>
+    public async Task<JsonElement> CrewCallAsync(string token, HttpMethod method, string path, object? body)
+    {
+        using var req = new HttpRequestMessage(method, $"{url}{path}");
+        if (body != null) req.Content = JsonContent.Create(body);
+        req.Headers.Add("X-Crew-Token", token);
+        var res = await http.SendAsync(req);
+        var text = await res.Content.ReadAsStringAsync();
+        if (!res.IsSuccessStatusCode) throw new InvalidOperationException($"{path} が {(int)res.StatusCode} を返しました: {MessageOf(text)}");
+        return text.Length == 0 ? default : JsonDocument.Parse(text).RootElement.Clone();
     }
 
     /// <summary>司令員が出勤しているか（出勤者の欄と同じ口。サーバーが自動退勤させていれば false）。</summary>

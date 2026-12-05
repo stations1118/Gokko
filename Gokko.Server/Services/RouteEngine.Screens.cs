@@ -1002,7 +1002,8 @@ public sealed partial class RouteEngine
     /// <summary>行路の項目の、乗る区間とダイヤの時刻（列車の途中から・途中までなら、その駅）。</summary>
     private (string? From, string? Dep, string? To, string? Arr) DutySpan(DutyItem x)
     {
-        if (x.Kind == "休憩" || _data.DiaOf(x.Train) is not { } td) return (x.From, null, x.To, null);
+        // 運休の列車は、所定の時刻で出す（行路には「運休」と付ける。DutyView）
+        if (x.Kind == "休憩" || (CancelledBase(x.Train) ?? _data.DiaOf(x.Train)) is not { } td) return (x.From, null, x.To, null);
         var inLine = td.Stops.Where(s => s.StationId != null && _data.Line.ZoneOfStation(s.StationId) >= 0).ToList();
         if (inLine.Count == 0) inLine = td.Stops;
         var a = x.From != null ? td.Stops.FirstOrDefault(s => s.Name == x.From) ?? inLine[0] : inLine[0];
@@ -1014,6 +1015,25 @@ public sealed partial class RouteEngine
     /// 行路の表示用データ: 項目（区間・時刻）、ハンドルタイム（乗務・入換・便乗の時間の合計）、始まり・終わりの時刻。
     /// current の列車の項目に印を付ける。
     /// </summary>
+    /// <summary>運休の列車なら、所定の列車（運休の区間も含む時刻表）。運休でなければ null。</summary>
+    private DiaTrain? CancelledBase(string train)
+    {
+        var no = RailData.NormalizeTrain(train);
+        return _data.Cancelled.ContainsKey(no) ? _data.BaseDia.GetValueOrDefault(no) : null;
+    }
+
+    /// <summary>運休の文（タブレットの行路・スタフに出す）: 「運休」「浜園から先 運休」「浜園まで 運休」に、運行番号でつながって運休になったなら元の列車を添える。</summary>
+    private string CancelLabel(CancelInfo c)
+    {
+        var head = c.Kind switch
+        {
+            CancelInfo.After => $"{_data.Line.StationName(c.StationId!)}から先 運休",
+            CancelInfo.Until => $"{_data.Line.StationName(c.StationId!)}まで 運休",
+            _ => "運休"
+        };
+        return c.By != null ? $"{head}（{c.By} の運休による）" : head;
+    }
+
     public object DutyView(Duty d, string? current)
     {
         double handle = 0;
@@ -1028,7 +1048,11 @@ public sealed partial class RouteEngine
                 last = sp.Arr ?? last;
             }
 
-            return new { kind = x.Kind, train = x.Train, from = sp.From, dep = sp.Dep, to = sp.To, arr = sp.Arr, note = x.Note, current = current != null && x.Train == current };
+            return new
+            {
+                kind = x.Kind, train = x.Train, from = sp.From, dep = sp.Dep, to = sp.To, arr = sp.Arr, note = x.Note, current = current != null && x.Train == current,
+                cancel = x.Kind != "休憩" && _data.Cancelled.TryGetValue(RailData.NormalizeTrain(x.Train), out var c) ? CancelLabel(c) : null
+            };
         }).ToList();
         return new { id = d.Id, items, handleMinutes = (int)Math.Round(handle / 60), start = first, end = last };
     }
@@ -1104,8 +1128,14 @@ public sealed partial class RouteEngine
         {
             var key = RailData.NormalizeTrain(train);
             var run = _runs.Values.FirstOrDefault(r => r.Train == key) ?? _runs.Values.FirstOrDefault(r => RailData.NormalizeTrain(r.GameTrain) == key);
-            var dia = run?.Dia ?? _data.DiaOf(key);
+            // 運休の列車（臨時列車のグループの運休）は、所定の時刻表を出し、運休の区間の駅に印を付ける。後運用は、運休の区間を除いた列車のもの
+            var runDia = run?.Dia ?? _data.DiaOf(key);
+            var cancelNo = runDia?.Number ?? key;
+            var cancel = _data.Cancelled.GetValueOrDefault(cancelNo);
+            var dia = cancel != null ? _data.BaseDia.GetValueOrDefault(cancelNo) ?? runDia : runDia;
             if (dia == null) return null;
+            var cutAt = cancel?.StationId is { } cs ? dia.Stops.FindIndex(s => s.StationId == cs) : -1;
+            bool StopCancelled(int i) => cancel != null && (cancel.Kind == CancelInfo.All || cancel.Kind == CancelInfo.After && cutAt >= 0 && i > cutAt || cancel.Kind == CancelInfo.Until && i < cutAt);
 
             // どこまで通ったか（実際に出た駅、または列車がもう先にいる駅）
             var stepD = run?.Dir.Step() ?? 0;
@@ -1139,7 +1169,8 @@ public sealed partial class RouteEngine
                     actArr = s.StationId != null && run != null && run.ActualArr.TryGetValue(s.StationId, out var aa) ? DiaTime.Format(aa) : null,
                     actDep = s.StationId != null && run != null && run.ActualDep.TryGetValue(s.StationId, out var ad) ? DiaTime.Format(ad) : null,
                     passed,
-                    route = st != null && control ? ClientStatus(run!, st) : null
+                    route = st != null && control ? ClientStatus(run!, st) : null,
+                    cancelled = StopCancelled(i)
                 };
             }).ToList();
 
@@ -1155,17 +1186,19 @@ public sealed partial class RouteEngine
                 train = dia.Number,
                 type = dia.Type,
                 label = dia.TypeLabel,
-                dest = dia.Stops.Count > 0 ? dia.Stops[^1].Name : "",
+                dest = (runDia ?? dia).Stops is { Count: > 0 } ds2 ? ds2[^1].Name : "", // 打ち切りの運休なら、打ち切りの駅
                 unyo = _data.Turns.UnyoOf(dia),
                 running = run is { HasPosition: true },
                 delay = run?.Delay is { } dl && dl >= 60 ? (int)(dl / 60) : (int?)null,
                 gameTime = DiaTime.Format(NowSec()),
                 next = nextIndex,
-                renumber = dia.Next is { } nx ? new { number = nx.Number, station = _data.Line.StationName(nx.StationId) } : null,
+                renumber = runDia?.Next is { } nx ? new { number = nx.Number, station = _data.Line.StationName(nx.StationId) } : null,
                 // 後運用（差し替えていれば changed、時刻表の後運用が original）
-                turn = _data.Turns.TurnOf(dia) is { } tn
-                    ? new { kind = tn.Kind, number = tn.Number, time = tn.Time, how = tn.How, via = tn.Via, inPlace = TurnsInPlace(dia) || _data.StaysOnTrack(dia) ? dia.Stops[^1].Track : null, changed = _data.Turns.IsChanged(dia.Number), original = dia.Turn?.Number }
+                turn = runDia != null && _data.Turns.TurnOf(runDia) is { } tn
+                    ? new { kind = tn.Kind, number = tn.Number, time = tn.Time, how = tn.How, via = tn.Via, inPlace = TurnsInPlace(runDia) || _data.StaysOnTrack(runDia) ? runDia.Stops[^1].Track : null, changed = _data.Turns.IsChanged(runDia.Number), original = dia.Turn?.Number }
                     : null,
+                // 運休（臨時列車のグループの運休）: 文（「運休」「浜園から先 運休」など）と中身
+                cancel = cancel == null ? null : new { text = CancelLabel(cancel), kind = cancel.Kind, station = cancel.StationId is { } cst ? _data.Line.StationName(cst) : null, by = cancel.By },
                 stops,
                 duty,
                 crew,

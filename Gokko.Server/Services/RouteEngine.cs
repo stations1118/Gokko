@@ -41,6 +41,8 @@ public sealed partial class RouteEngine
     private readonly RunTimeModel _model;
     private readonly CentralControl _central;
     private const string PanelWait = "駅扱い（信号制御盤で扱い中）";
+    /// <summary>運休の区間（臨時列車のグループの運休）。人が運転する列車にも進路を取らない（駅扱いの強制は通す）。</summary>
+    private const string CancelledWait = "運休";
     private readonly PlayerRegistry _players;
     private readonly IncidentManager _log;
     private readonly object _lock = new();
@@ -3539,6 +3541,7 @@ public sealed partial class RouteEngine
             if (st.ForceArrive) arriveWait = conflict = InterlockConflict(run, CoupleArrivePath(st), occupied, st.CouplePartner); // 駅扱い: 連動の確認だけ
             else
                 arriveWait = panel ? PanelWait
+                    : _data.IsCancelledAt(run.Train, st.St.Id, departure: false) ? CancelledWait
                     : arriveHeld ? "場内抑止（集中扱い）"
                     : central ? "集中扱い（開通指示待ち）"
                     : SingleEntryHold(run, st) ?? PrevDepartHold(run, st) ?? (approachWait = ApproachHold(run, st)) ?? (st.Track == null ? DepartTimeHold(run, st, now) : null)
@@ -3564,6 +3567,7 @@ public sealed partial class RouteEngine
             string? wait, conflict = null;
             if (st.ForceDepart) wait = conflict = InterlockConflict(run, st.DepartPath, occupied); // 駅扱い: 連動の確認だけ
             else if (panel) wait = PanelWait;
+            else if (_data.IsCancelledAt(run.Train, st.St.Id, departure: true)) wait = CancelledWait;
             else if (departHeld) wait = "出発抑止（集中扱い）";
             else if (central) wait = "集中扱い（開通指示待ち）";
             else if (st.IsStart && !st.DepartureRequested) wait = "出発要求待ち";

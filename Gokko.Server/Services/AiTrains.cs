@@ -2924,9 +2924,12 @@ public sealed partial class AiTrains : BackgroundService
     private void ApplyCut(Train t)
     {
         var from = t.Dwelling ? t.DwellIndex : t.PlanIndex;
+        // 司令の打ち切りと、臨時列車のグループの運休（駅から先を運休）。運休は、走り出してから適用したときもその駅で終わる
+        bool Cut(string station) => _central.StopOverride(t.Number, station) == "打ち切り"
+            || _rail.Cancelled.TryGetValue(t.Dia.Number, out var c) && c.Kind == CancelInfo.After && c.StationId == station;
         if (t.CutStation is { } cs)
         {
-            if (_central.StopOverride(t.Number, cs) == "打ち切り") return;
+            if (Cut(cs)) return;
             var ci = t.Plan.FindIndex(p => p.StationId == cs);
             if (ci >= 0 && t.CutRest != null)
             {
@@ -2941,7 +2944,7 @@ public sealed partial class AiTrains : BackgroundService
         for (var i = Math.Max(0, from); i < t.Plan.Count - 1; i++)
         {
             var p = t.Plan[i];
-            if (_central.StopOverride(t.Number, p.StationId) != "打ち切り") continue;
+            if (!Cut(p.StationId)) continue;
             if (!p.Stops && !(t.Dwelling && i == t.DwellIndex))
             {
                 var braking = t.Speed * t.Speed / (2 * Decel) + 10;
