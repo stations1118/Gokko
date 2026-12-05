@@ -214,7 +214,7 @@ public static class UntenkaEndpoints
             var stops = d.Stops.Where(s => s.StationId != null && (s.Arr != null || s.Dep != null)).ToList();
             return (object)new
             {
-                number = c.Key, kind = c.Value.Kind, at = c.Value.StationId, by = c.Value.By, text = temp.CancelText(c.Value), unyo = d.Unyo, type = d.Type,
+                number = c.Key, kind = c.Value.Kind, at = c.Value.StationId, by = c.Value.By, swapFrom = c.Value.From, swapTo = c.Value.To, text = temp.CancelText(c.Value, c.Key), unyo = d.Unyo, type = d.Type,
                 from = stops.Count > 0 ? temp.StationName(stops[0].StationId!) : "", dep = stops.FirstOrDefault()?.Dep,
                 to = stops.Count > 0 ? temp.StationName(stops[^1].StationId!) : "", arr = stops.LastOrDefault()?.Arr ?? stops.LastOrDefault()?.Dep
             };
@@ -226,7 +226,7 @@ public static class UntenkaEndpoints
     {
         Unyo = t.Unyo ?? "", Number = t.Number ?? "", Type = t.Type ?? "", Label = t.Label ?? "", Dest = t.Dest ?? "",
         TurnHow = t.TurnHow ?? "", TurnNext = t.TurnNext ?? "", TurnTime = t.TurnTime, TurnVia = t.TurnVia ?? "", Cars = t.Cars, From = t.From ?? "", Base = t.Base,
-        Cancel = t.Cancel ?? "", CancelAt = t.CancelAt ?? "",
+        Cancel = t.Cancel ?? "", CancelAt = t.CancelAt ?? "", SwapFrom = t.SwapFrom ?? "",
         Stops = (t.Stops ?? new()).Take(80).Select(s => new TempTrains.StopSpec { St = s.St ?? "", Stop = s.Stop ?? "通", Arr = s.Arr, Dep = s.Dep, Track = s.Track }).ToList()
     };
 }

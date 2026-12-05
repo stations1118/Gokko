@@ -644,10 +644,10 @@
   function cancelTable(g) {
     const cs = g.cancels || [];
     if (!cs.length) return "";
-    return `<div class="muted" style="margin:4px 0 2px">運休（適用している間は出しません。走っている自動運転の列車は、全区間・途中始発なら消します）</div>
+    return `<div class="muted" style="margin:4px 0 2px">運休・差し替え（運休の列車は、適用している間は出しません。走っている自動運転の列車は、全区間・途中始発なら消します）</div>
       <table style="font-size:12px">${cs.map((c) => `<tr><td><b>${esc(c.number)}</b></td><td>${esc(c.type || "")}</td><td>運行${esc(c.unyo || "？")}</td>
         <td>${esc(c.from)} ${esc(short(c.dep))}発</td><td>→ ${esc(c.to)} ${esc(short(c.arr))}着</td>
-        <td style="color:#c62828"><b>${esc(c.text)}</b>${c.by ? `<span class="muted">（${esc(c.by)} の運休で）</span>` : ""}</td></tr>`).join("")}</table>`;
+        <td style="color:${c.kind === "差替" ? "#1565c0" : "#c62828"}"><b>${esc(c.text)}</b>${c.by && !c.swapTo ? `<span class="muted">（${esc(c.by)} の運休で）</span>` : ""}</td></tr>`).join("")}</table>`;
   }
   // 運行番号ごとにまとめる（運行番号の順）
   function unyoGroups(g) {

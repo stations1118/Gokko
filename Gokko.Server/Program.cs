@@ -135,7 +135,7 @@ app.Services.GetRequiredService<TempTrains>().CancelsChanged += (on, group, canc
 {
     var temp = app.Services.GetRequiredService<TempTrains>();
     foreach (var (n, c) in cancels.OrderBy(x => x.Value.By != null))
-        diaChanges.OnCancel(on, group, n, c.StationId, temp.CancelText(c), c.By);
+        diaChanges.OnCancel(on, group, n, c.StationId, temp.CancelText(c, n), c.By);
 };
 var crewRoster = app.Services.GetRequiredService<CrewRoster>();
 crewRoster.DispatcherAutoLeft += id => incidentLog.Note($"司令員 ID:{id} を自動で退勤させました（{(int)CrewRoster.DispatcherIdleLimit.TotalMinutes}分操作なし）");
