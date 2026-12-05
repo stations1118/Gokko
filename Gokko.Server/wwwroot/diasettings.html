@@ -430,16 +430,26 @@
 
   // 作動中の特発（作動を続ける時間の変更と、解除。作動はできない）
   GokkoChime.mount($("chime"));
-  function renderIncidents(list) {
+  // 自動運転列車からの報告（踏切の特発で停止・防護無線の発報・運転再開）と、自動運転列車の防護無線（司令員が解除する）も、この欄に出す
+  function crossingReportsHtml(protections, reports) {
+    const esc = GokkoDia.esc;
+    const prot = protections.length === 0 ? "" : `<table>${protections.map((p) => `<tr><td><b class="ng">防護無線発報中</b></td>
+        <td><b>${esc(p.train)}列車</b></td><td class="muted">${esc(p.crossing)}・${esc(p.at)}（受信範囲 ${esc(p.range)}）</td>
+        <td><button data-protect-clear="${esc(p.train)}" title="この自動運転列車の防護無線を止める">防護無線解除</button></td></tr>`).join("")}</table>`;
+    const rep = reports.length === 0 ? "" : `<div class="muted" style="margin-top:6px">自動運転列車からの報告（新しい順）</div>
+      <ul style="margin:2px 0 0 1.2em; padding:0">${reports.slice(0, 10).map((r) => `<li>${esc(r.gameTime || "")} <b>${esc(r.train)}列車</b> ${esc(r.crossing)} ${esc(r.text)}</li>`).join("")}</ul>`;
+    return prot + rep;
+  }
+  function renderIncidents(list, protections = [], reports = []) {
     GokkoChime.watch(list.map((i) => i.crossing)); // 新しく作動したらチャイム
-    const html = list.length === 0 ? `<div class="muted">作動中の特発はありません</div>`
+    const html = (list.length === 0 ? `<div class="muted">作動中の特発はありません</div>`
       : `<table>${list.map((i) => { const c = GokkoDia.esc(i.crossing); const timed = i.releaseInSeconds != null; return `<tr><td><b>${c}</b></td><td class="muted">${GokkoDia.esc(i.reason)}</td>
           <td class="muted">${GokkoDia.esc(i.source)}・${GokkoDia.hhmm(Date.parse(i.started), true)}</td>
           <td>${timed ? `あと<b data-left="${c}"></b>秒で自動復帰` : `<b class="ng">解除まで動作</b>`}</td>
           <td><button data-extend="${c}" data-sec="10" title="自動復帰を10秒のばす（解除まで動作のときは、いまから10秒後に自動復帰）">＋10秒</button>
             <button data-extend="${c}" data-sec="-10" title="自動復帰を10秒早める"${timed ? "" : " disabled"}>－10秒</button>
             <button data-extend="${c}" data-until="1" title="自動では復帰させず、解除するまで作動を続ける"${timed ? "" : " disabled"}>解除まで動作</button></td>
-          <td><button data-release="${c}">解除</button></td></tr>`; }).join("")}</table>`;
+          <td><button data-release="${c}">解除</button></td></tr>`; }).join("")}</table>`) + crossingReportsHtml(protections, reports);
     // 表は中身が変わったときだけ作り直し、残り秒数は数字だけ書き換える（毎秒作り直すと、押している途中のボタンが消えるため）
     if ($("incidents").dataset.key !== html) {
       $("incidents").dataset.key = html;
@@ -456,6 +466,11 @@
       await act("POST", "/extend", e.dataset.until ? { crossing: e.dataset.extend, untilRelease: true } : { crossing: e.dataset.extend, seconds: Number(e.dataset.sec) });
       return;
     }
+    const pc = ev.target.closest("button[data-protect-clear]");
+    if (pc) {
+      if (confirm(`${pc.dataset.protectClear}列車の防護無線を解除しますか？`)) await act("POST", "/crossing-protection/clear", { train: pc.dataset.protectClear });
+      return;
+    }
     const b = ev.target.closest("button[data-release]");
     if (!b || !confirm(`${b.dataset.release} の特発を解除しますか？`)) return;
     await act("POST", "/release", { crossing: b.dataset.release });
@@ -470,7 +485,8 @@
       const trains = (await api("GET", "/trains")).trains;
       trainSettings.update(trains);
       manual.update(trains);
-      renderIncidents((await api("GET", "/incidents")).incidents);
+      const inc = await api("GET", "/incidents");
+      renderIncidents(inc.incidents, inc.protections || [], inc.reports || []);
       $("conn").textContent = key || !crewToken ? "接続中" : "司令員のログインで接続中"; $("conn").className = "status ok";
       $("error").textContent = "";
     } catch (e) {

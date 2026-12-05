@@ -58,6 +58,7 @@ public static class AdminEndpoints
     public sealed record CrewQrLoginRequest(string? Code);
 
     public sealed record StationModeRequest(string Station, bool Central, string? Mode = null);
+    public sealed record GraduateRequest(string? Section, bool Allow);
 
     public sealed record PassingRequest(int? MarginSeconds, int? ToleranceSeconds);
     public sealed record ConnectionCutRequest(string? Key, bool Cut);
@@ -131,6 +132,32 @@ public static class AdminEndpoints
 
     private static bool SameKey(string given, string expected) => ServerOptions.SameSecret(given, expected);
 
+    public sealed record TrainRequest(string? Train);
+
+    private static object CrossingReportsView(AiTrains ai) =>
+        ai.CrossingReports().Select(r => new { utc = r.Utc, gameTime = r.GameTime, train = r.Train, crossing = r.Crossing, text = r.Text });
+
+    private static object CrossingProtectionsView(ProtectionRadio radio) =>
+        radio.AutoTransmissions().Select(a => new { train = a.Train, crossing = a.Crossing, at = a.At, range = a.Range, started = a.StartedUtc });
+
+    /// <summary>
+    /// 自動運転列車が踏切の特発で出した防護無線を見る・解除する（司令員の出勤中は、司令員が解除するまで続く。AiTrains.Crossing.cs）。
+    /// by は記録に書く解除した場所。
+    /// </summary>
+    private static void MapCrossingProtection(RouteGroupBuilder g, string by)
+    {
+        g.MapGet("/crossing-reports", (AiTrains ai, ProtectionRadio radio) =>
+            Results.Ok(new { reports = CrossingReportsView(ai), protections = CrossingProtectionsView(radio) }));
+        g.MapPost("/crossing-protection/clear", (TrainRequest req, ProtectionRadio radio, StateBroadcaster broadcaster) =>
+        {
+            var train = (req.Train ?? "").Trim();
+            if (train.Length == 0) return Results.BadRequest(new { ok = false, message = "列番を指定してください" });
+            if (!radio.Clear(ProtectionRadio.AutoPrefix + train, by)) return Results.NotFound(new { ok = false, message = "その発報はもうありません" });
+            broadcaster.Trigger();
+            return Results.Ok(new { ok = true });
+        });
+    }
+
     /// <summary>管理キー（ヘッダー X-Admin-Key）を確かめる。管理画面の呼び出し（/api/admin と、その下の別のまとまり）に付ける。</summary>
     internal static async ValueTask<object?> RequireAdminKey(ServerOptions options, EndpointFilterInvocationContext ctx, EndpointFilterDelegate next)
     {
@@ -199,11 +226,16 @@ public static class AdminEndpoints
         MapDiagramViews(app.MapGroup("/api/diaview"));
 
         // 司令用管理画面（ダイヤグラムの設定画面）からは、特発の解除と作動を続ける時間の変更ができる（作動はできない）
-        dia.MapGet("/incidents", (IncidentManager incidents) => Results.Ok(new
+        // 自動運転列車の踏切の報告（司令への報告・防護無線の発報）も一緒に返す（AiTrains.Crossing.cs）
+        dia.MapGet("/incidents", (IncidentManager incidents, AiTrains ai, ProtectionRadio radio) => Results.Ok(new
         {
             incidents = incidents.Snapshot().OrderBy(i => i.StartedUtc).Select(i => new { crossing = i.Crossing, reason = i.Reason, source = i.Source, started = i.StartedUtc,
-                releaseInSeconds = i.ReleaseAtUtc is { } ra ? Math.Max(0, (int)Math.Ceiling((ra - DateTime.UtcNow).TotalSeconds)) : (int?)null })
+                releaseInSeconds = i.ReleaseAtUtc is { } ra ? Math.Max(0, (int)Math.Ceiling((ra - DateTime.UtcNow).TotalSeconds)) : (int?)null }),
+            reports = CrossingReportsView(ai),
+            protections = CrossingProtectionsView(radio)
         }));
+        MapCrossingProtection(dia, "司令用管理画面");
+        MapCrossingProtection(admin, "管理画面");
         dia.MapPost("/release", (ReleaseRequest req, IncidentManager incidents) =>
         {
             if (string.IsNullOrWhiteSpace(req.Crossing)) return Results.BadRequest(new { ok = false, message = "踏切を指定してください" });
@@ -943,6 +975,16 @@ public static class AdminEndpoints
             return Results.Ok(new { ok = true });
         });
 
+        // 人間卒業モードの区間の許可（司令用管理画面の駅の扱いの欄から）。画面からの申請とそろったら、その区間の駅は自動の進路から切り離す
+        g.MapPost("/route/graduate", (GraduateRequest req, CentralControl central, IncidentManager incidents) =>
+        {
+            if (GraduateSections.Get(req.Section ?? "") is not { } sec) return Results.BadRequest(new { ok = false, message = "その区間はありません" });
+            if (central.GraduateSectionAllowed(sec.Id) == req.Allow) return Results.Ok(new { ok = true });
+            central.SetGraduateAllowed(sec.Id, req.Allow);
+            incidents.Note($"{InstructionSource.Dispatcher.Label}: 人間卒業モード {sec.Name} を" + (req.Allow ? "許可しました" : "許可を取り消しました"));
+            return Results.Ok(new { ok = true });
+        });
+
         // 接続待ちの組を切る・戻す（切った組は待たずに発車する。再起動で戻る）
         g.MapPost("/route/connection", (ConnectionCutRequest req, ConnectionTable connections, IncidentManager incidents) =>
         {
@@ -1239,6 +1281,9 @@ public static class AdminEndpoints
             }),
             // 駅の扱いと自動退避の数値
             stationModes = rail.ControlStations.Select(s => new { id = s.Id, name = s.Name, central = central.IsCentral(s.Id), mode = central.ModeOf(s.Id), panel = central.IsPanelControlled(s.Id) }),
+            // 人間卒業モードの区間（許可・申請の出ている駅・動いている駅）
+            graduate = GraduateSections.All.Select(s => new { id = s.Id, name = s.Name, allowed = central.GraduateSectionAllowed(s.Id),
+                applied = s.Stations.Where(central.GraduateApplied).ToList(), active = s.Stations.Where(st => central.GraduateApplied(st) && central.GraduateAllowed(st)).ToList() }),
             passing = new { marginSeconds = rail.PassingMarginSeconds, toleranceSeconds = rail.PassingToleranceSeconds },
             // 接続待ち（ダイヤの「(接)」の組。遅れ見込みの警告つき）
             connections = engine.View(RouteEngine.ViewConnections)

@@ -244,9 +244,11 @@ public sealed class RelayStation
     private readonly SectionClaims _claims;
 
     public RelayStation(RelayStationData data, string dataJson, Func<bool> adminLocal, Action<bool>? keyChanged = null, Func<(string, string), Dir?>? sectionDir = null, Action<string>? note = null, SectionClaims? claims = null,
-        Func<string, string>? indicatorOf = null)
+        Func<string, string>? indicatorOf = null, Func<bool>? graduateAllowed = null, Action<bool>? graduateChanged = null)
     {
         _indicatorOf = indicatorOf ?? (_ => "");
+        _graduateAllowed = graduateAllowed ?? (() => false);
+        _graduateChanged = graduateChanged ?? (_ => { });
         _claims = claims ?? new SectionClaims();
         _note = note ?? (_ => { });
         _adminLocal = adminLocal;
@@ -594,6 +596,10 @@ public sealed class RelayStation
             if (now >= m.Until) { _point[p] = m.Target; _moving.Remove(p); Event("pointEnd", p); }
 
         _keyChanged(_keyIn && _keyPos == "R");   // 鍵が R の駅は、自動の進路から切り離す（RouteEngine が見る）
+        _graduateChanged(_gradOn);   // 人間卒業モードの申請も、鍵と同じく自動の進路から切り離す（許可と両方そろったとき）
+        var grad = Graduate();
+        if (_wasGraduate && !grad && !KeyLocal()) ReturnLevers();   // 人間卒業モードが止まったら、画面で倒したてこを定位へ戻す（進路は盤と同じく解ける）
+        _wasGraduate = grad;
         var local = Local();
 
         // 方向てこ: てこの向きに変えるのは、駅間に列車がいなくて、その方向の進路（選んで待っているものも）がないときだけ
@@ -831,7 +837,69 @@ public sealed class RelayStation
 
     // 盤で進路を取れるのは、管理画面で駅扱いになっていて、盤の解放の鍵が R のときだけ。
     // それ以外のときも、てこは倒せてボタンは押せるが、効果はない（進路を選ばない・転てつ器を動かさない。戻したてこで進路が解けるのは同じ）
-    private bool Local() => _adminLocal() && _keyIn && _keyPos == "R";
+    // 人間卒業モード（GraduateSections）: 画面からの申請と、司令用管理画面の区間の許可がそろったときも、盤で扱っているのと同じ（鍵が R と同じ働き）
+    private bool Local() => KeyLocal() || Graduate();
+    private bool KeyLocal() => _adminLocal() && _keyIn && _keyPos == "R";
+    private bool Graduate() => _gradOn && _graduateAllowed();
+
+    private readonly Func<bool> _graduateAllowed;
+    private readonly Action<bool> _graduateChanged;
+    private bool _gradOn;          // 人間卒業モードの申請が出ている
+    private string? _gradBy;       // 申請した人
+    private bool _wasGraduate;     // 前の Update で人間卒業モードが動いていた
+
+    /// <summary>倒れている発点てこを全部定位へ戻し、選んで待っている進路を取りやめる（人間卒業モードが止まったとき）。</summary>
+    private void ReturnLevers()
+    {
+        foreach (var l in _sig.Where(kv => kv.Value != "N").Select(kv => kv.Key).ToList()) { _sig[l] = "N"; Event("lever", "s" + l); }
+        foreach (var s in _set.Values) s.Hold = false;
+        _request.Clear();
+        _through.Clear();
+    }
+
+    /// <summary>
+    /// 人間卒業モードの画面のボタン: 進路 name（"1RA+2R" は総括制御で2つ）を1回で取る。
+    /// 盤で発点てこを倒して着点ボタンを押すのと同じ（取ったあとは、てこが倒れたまま。取り消すまで進路が残る）
+    /// </summary>
+    private string? Take(string id)
+    {
+        if (!Local()) return "いまは進路を取れません（人間卒業モードの申請と、司令用管理画面の許可の両方が要ります）";
+        var names = id.Split('+');
+        if (names.Length > 2 || names.Any(n => !_routes.ContainsKey(n))) return "その進路はありません";
+        var r = _routes[names[0]];
+        var second = names.Length == 2 ? _routes[names[1]] : null;
+        if (second != null && !r.Through.ContainsValue(second.Name)) return "その2つの進路は、いっしょには取れません";
+        foreach (var x in second == null ? [r] : new[] { r, second })
+        {
+            var other = _set.Keys.Concat(_request.Values).Concat(_through.Keys).FirstOrDefault(n => n != x.Name && _routes[n].Lever == x.Lever && _routes[n].Side == x.Side);
+            if (other != null) return $"同じ信号機の進路 {other} が取ってあります。先に取り消してください";
+        }
+        if (_sig[r.Lever] != r.Side) { _sig[r.Lever] = r.Side; _revAt[r.Lever] = Now(); Event("lever", "s" + r.Lever); }
+        if (_set.TryGetValue(r.Name, out var s))
+        {
+            // 取り直し: 接近鎖錠の時素の間なら、すぐ進路が戻る
+            if (s.ReleaseUntil != null) { s.ReleaseUntil = null; Event("route", r.Name); }
+        }
+        else _request[r.Lever] = r.Name;
+        if (second != null && !_set.ContainsKey(second.Name)) _through[second.Name] = r.Lever;
+        if (r.Dest != null) Event("button", "d" + r.Dest);
+        return null;
+    }
+
+    /// <summary>人間卒業モードの画面の取消: 進路のてこを定位へ戻す（盤でてこを戻すのと同じ。接近鎖錠の時素も同じ）。</summary>
+    private string? Cancel(string id)
+    {
+        var names = id.Split('+');
+        if (names.Any(n => !_routes.ContainsKey(n))) return "その進路はありません";
+        foreach (var r in names.Select(n => _routes[n]))
+        {
+            if (_sig[r.Lever] == r.Side) { _sig[r.Lever] = "N"; Event("lever", "s" + r.Lever); }
+            if (_request.GetValueOrDefault(r.Lever) == r.Name) _request.Remove(r.Lever);
+            _through.Remove(r.Name);
+            if (_set.TryGetValue(r.Name, out var s)) s.Hold = false;   // 総括制御で保っている進路も、てこを戻したのと同じに
+        }
+        return null;
+    }
 
     private string? AreaOfLever(string n) => Data.SignalLevers.FirstOrDefault(l => l.N == n)?.Area;
 
@@ -839,6 +907,7 @@ public sealed class RelayStation
     {
         sig = _sig,
         req = _request,
+        thr = _through.Keys.OrderBy(n => n).ToList(),   // 総括制御で待っている進路（人間卒業モードの画面の、まとめたボタンの点滅）
         ptLever = _ptLever,
         point = _point,
         moving = _moving.Keys.ToList(),
@@ -858,6 +927,7 @@ public sealed class RelayStation
         local = Local(),
         adminLocal = _adminLocal(),
         key = new { inserted = _keyIn, pos = _keyPos, by = _keyBy },
+        graduate = new { on = _gradOn, by = _gradBy, allowed = _graduateAllowed(), active = Graduate() },   // 人間卒業モード（申請・区間の許可・動いているか）
         allStop = _allStop,
         dir = _dir,
         // 方向の灯: いま取れている区間方向。分からないとき（集中で、まだ向きが決まっていない）は "N"（どちらも点けない）
@@ -986,6 +1056,9 @@ public sealed class RelayStation
         "direction" => $"方向てこ {id} を {_dir.GetValueOrDefault(id)}",
         "area" => $"駅扱いてこ {id} を {(_area.GetValueOrDefault(id) == "R" ? "駅扱" : "集中")}",
         "allStop" => $"一斉停止てこを {(_allStop == "R" ? "反位" : "定位")}",
+        "take" => $"進路 {id} を取る（人間卒業モード）",
+        "cancel" => $"進路 {id} を取り消す（人間卒業モード）",
+        "graduate" => _gradOn ? "人間卒業モードを申請" : "人間卒業モードの申請を取り下げ",
         "key" when id == "turn" => _keyPos == "R" ? "解放の鍵を R（CTC から解放）" : "解放の鍵を N（自動に復位）",
         _ => null
     };
@@ -1146,6 +1219,17 @@ public sealed class RelayStation
                 }
                 return "その操作はありません";
             }
+            case "take": return Take(id);
+            case "cancel": return Cancel(id);
+            case "graduate":
+            {
+                // 人間卒業モードの申請（on）・取り下げ（off）。動くのは、司令用管理画面で区間の許可も出ているとき
+                var on = id == "on";
+                if (_gradOn == on) return null;
+                _gradOn = on; _gradBy = on ? crewId : null;
+                Event("graduate", on ? "on" : "off");
+                return null;
+            }
             case "bell":
             {
                 if (!_bells.TryGetValue(id, out var b)) return "そのボタンはありません";
@@ -1200,7 +1284,8 @@ public sealed class RelayPanels : IDisposable
                         _routePoints[id] = data.Routes.GroupBy(r => r.Name).ToDictionary(g => g.Key, g => g.First().Points);
                     var interlock = data.Interlock;
                     _stations[id] = new RelayStation(data, text, () => central.IsLocal(id), turned => central.SetPanelKey(id, turned), central.SectionDir, incidents.Note, _sectionClaims,
-                        route => rail.Routes.TryGetValue((interlock, route), out var def) ? def.Indicator : "");
+                        route => rail.Routes.TryGetValue((interlock, route), out var def) ? def.Indicator : "",
+                        () => central.GraduateAllowed(id), on => central.SetGraduateApplied(id, on));
                 }
                 catch (Exception e)
                 {

@@ -734,6 +734,8 @@ public sealed partial class AiTrains : BackgroundService
                 activeProtection.Clear();
                 _protectionRadio.CopyActiveRangesTo(activeProtection);
                 _dispatcherProtection.CopyActiveRangesTo(activeProtection);
+                // 自動運転列車が踏切の特発で出した発報（列番 → 範囲。出した列車は、踏切の手前で止まるまで自分の発報では止まらない）
+                var ownProtection = _protectionRadio.AutoTransmissions().ToDictionary(a => a.Train, a => (a.First, a.Last));
                 // 作動中の踏切の特発（自分のロックの外で集める。AiTrains.Crossing.cs）
                 var activeCrossings = _log.Snapshot().GroupBy(i => i.Crossing).ToDictionary(g => g.Key, g => g.First());
 
@@ -779,7 +781,7 @@ public sealed partial class AiTrains : BackgroundService
                         if (!_trains.ContainsKey(t.Id)) continue; // この周期の中で消えた（連結した増結車）
                         // ユーザーがその列番で出てきたら、自動運転の列車は消して、ユーザーに運転してもらう（途中駅からでも）
                         // 上りが三郷の 13RT（新大路方の出口）に入ったら、20秒で消す（その先はゲームの線区の外）
-                        var protectedStop = ShouldStopForProtection(t, activeProtection);
+                        var protectedStop = ShouldStopForProtection(t, activeProtection, ownProtection);
                         if (protectedStop) t.ExitUtc = null;
                         else if (t.Dir == Dir.Up && t.ExitUtc == null && t.Info.TrackCircuits.Any(ExitCircuits.Contains))
                             t.ExitUtc = now + TimeSpan.FromSeconds(ExitSeconds / Math.Max(0.1, _clock.Speed));
@@ -857,6 +859,8 @@ public sealed partial class AiTrains : BackgroundService
 
                 // 赤山町に着いた自動運転の列車を、待っていたユーザーの列車に引き継がせる（参加者のロックは、自分のロックの外で）
                 foreach (var (conn, fromId) in handOvers) _players.HandOver(conn, fromId);
+                // 踏切の深刻な特発で出す・止める防護無線と、司令への報告（ProtectionRadio のロックは、自分のロックの外で。AiTrains.Crossing.cs）
+                SyncCrossingProtection();
                 // 赤山町を通過する列車をユーザーが赤山町で始める: 三郷を出る前なら、赤山町3番線に臨時停車させる（司令員のロックは、自分のロックの外で）
                 StandInStops(expected, standIn, pastMisato);
                 if (statusLines != null) StatusLog(now, statusLines);
@@ -951,12 +955,15 @@ public sealed partial class AiTrains : BackgroundService
             () => $"{local:yyyy-MM-dd HH:mm:ss} {game} この日の状態の記録が {_statusFile.MaxMb}MB を超えたので、ここで書くのをやめます{Environment.NewLine}");
     }
 
-    private static bool ShouldStopForProtection(Train t, HashSet<(int First, int Last)> active)
+    private static bool ShouldStopForProtection(Train t, HashSet<(int First, int Last)> active, IReadOnlyDictionary<string, (int First, int Last)> own)
     {
         // 制動中に範囲を抜けても、その発報が解除されるまで停車を保つ。
         if (t.ReceivedRanges.Count > 0) t.ReceivedRanges.IntersectWith(active);
+        // 踏切の特発で自分が出した発報は、踏切の手前で止まるまで（特発で止まっている・確かめている間）受けない（AiTrains.Crossing.cs）
+        (int First, int Last)? mine = t.CrossingHold != null && own.TryGetValue(t.Number, out var r) ? r : null;
         foreach (var range in active)
         {
+            if (range == mine) continue;
             foreach (var zone in t.Info.Zones)
             {
                 if (zone < range.First || zone > range.Last) continue;
