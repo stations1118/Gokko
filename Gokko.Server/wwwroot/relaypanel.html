@@ -91,6 +91,7 @@
   <button id="popUrl" title="ほかの画面を小窓で開く">ほか…</button>
   <button id="clockBtn" title="時計を出す・しまう">時計</button>
   <button id="phoneBtn" title="内線電話機を出す・しまう">電話</button>
+  <button id="faxBtn" title="FAX（この駅あての運転通告書）を出す・しまう">FAX</button>
   <span class="sep"></span>
   <button id="zoomIn" title="盤を大きく（ホイールでも。何もない所を引っぱると動かせる）">＋</button>
   <button id="zoomOut" title="盤を小さく">－</button>
@@ -147,8 +148,8 @@
   window.relayPick = open;
   document.getElementById('pickBtn').onclick = () => open();
   document.getElementById('pickClose').onclick = () => pick.classList.remove('open');
-  // 盤と内線電話機（電話機は盤の駅の電話。読む順を守る）
-  if (has) for (const src of ['floattools.js', 'relaypanel/engine.js', 'extension/extphone.js', 'extension/panelphone.js']) { const sc = document.createElement('script'); sc.src = src; sc.async = false; document.body.appendChild(sc); }
+  // 盤と内線電話機（電話機は盤の駅の電話）と FAX（この駅あての運転通告書）。読む順を守る
+  if (has) for (const src of ['floattools.js', 'relaypanel/engine.js', 'extension/extphone.js', 'extension/panelphone.js', 'relaypanel/fax.js']) { const sc = document.createElement('script'); sc.src = src; sc.async = false; document.body.appendChild(sc); }
   else { document.getElementById('start').style.display = 'none'; document.getElementById('tools').style.display = 'none'; open(); }
 })();
 </script>

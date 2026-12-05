@@ -765,6 +765,15 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                     throw new InvalidOperationException($"第{fix.Number}号の {station} あての運転通告書に「第{old}号を取り消す。」がありません");
                 var prev = notices.First(n => n.Number == old);
                 if (!prev.Cancelled || prev.CancelledBy != fix.Number) throw new InvalidOperationException($"第{old}号に取消の印（第{fix.Number}号）が付いていません");
+                // 信号制御盤のある駅なら、盤の FAX にも同じ運転通告書が届き、前の通告書に取消の印が付く
+                if (await d.RelayFaxAsync(station) is { } fax)
+                {
+                    if (!fax.TryGetValue(fix.Number, out var fl) || !fl.Lines.Any(l => l.Field == "その他" && l.Text == $"第{old}号を取り消す。"))
+                        throw new InvalidOperationException($"{station} の信号制御盤の FAX に第{fix.Number}号（第{old}号を取り消す。）が届いていません");
+                    if (!fax.TryGetValue(old, out var ol) || !ol.Cancelled)
+                        throw new InvalidOperationException($"{station} の信号制御盤の FAX の第{old}号に取消の印が付いていません");
+                    d.Log($"{station} の信号制御盤の FAX: 第{fix.Number}号が届き、第{old}号は取消");
+                }
                 d.Log($"訂正 第{fix.Number}号: {string.Join(" / ", fix.Ticket)}（第{old}号は取消）");
             })
         ]),
@@ -2304,6 +2313,20 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
     public async Task<string> StationModeAsync(string station) =>
         (await http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/routes")).GetProperty("stations").EnumerateArray()
             .First(s => s.GetProperty("id").GetString() == station).GetProperty("mode").GetString() ?? "train";
+
+    /// <summary>
+    /// 信号制御盤の FAX に届く運転通告書（/api/relay/駅/fax）。番号 → (取消か, 欄と行)。信号制御盤のない駅（盤の画面が relaypanel.html でない駅）は null。
+    /// </summary>
+    public async Task<Dictionary<string, (bool Cancelled, List<(string Field, string Text)> Lines)>?> RelayFaxAsync(string station)
+    {
+        var res = await http.GetAsync($"{url}/api/relay/{station}/fax");
+        if (res.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
+        res.EnsureSuccessStatusCode();
+        var json = await res.Content.ReadFromJsonAsync<JsonElement>();
+        return json.GetProperty("faxes").EnumerateArray().ToDictionary(f => f.GetProperty("number").GetString() ?? "",
+            f => (f.GetProperty("cancelled").GetBoolean(), f.GetProperty("fields").EnumerateArray()
+                .SelectMany(x => x.GetProperty("lines").EnumerateArray().Select(l => (x.GetProperty("field").GetString() ?? "", l.GetString() ?? ""))).ToList()));
+    }
 
     /// <summary>信号制御盤の状態（/api/relay/駅/state の state。画面に配るのと同じ形）。</summary>
     public async Task<JsonElement> RelayStateAsync(string station) =>

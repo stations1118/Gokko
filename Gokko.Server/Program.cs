@@ -206,6 +206,7 @@ app.MapDiscordEndpoints(options);
 app.MapExtensionEndpoints(options);
 app.MapOnboardEndpoints(); // 乗務タブレット（スマホ）から放送装置を扱う
 app.MapRelayPanelEndpoints();
+app.MapRelayFax(); // 信号制御盤の FAX に、その駅あての運転通告書を届ける
 app.MapRadioLogEndpoints(); // 列車無線の交信の記録（radio-log.html）
 app.Services.GetRequiredService<RelayPanels>(); // 起動時に駅のデータを読む（誤りをすぐ記録に出す）
 
