@@ -1157,22 +1157,30 @@ public sealed partial class RouteEngine
                 }
 
             var nextIndex = -1;
-            var stops = dia.Stops.Select((s, i) =>
+            var row = (DiaStop s, int i) =>
             {
                 var control = s.StationId != null && _data.Stations.TryGetValue(s.StationId, out var sd) && sd.RouteControl;
                 var st = run != null && s.StationId != null ? run.Stations.FirstOrDefault(x => x.St.Id == s.StationId && !x.Done) : null;
                 var passed = i <= lastPassed;
                 if (!passed && nextIndex < 0 && run is { HasPosition: true } && s.StationId != null && _data.Line.ZoneOfStation(s.StationId) >= 0) nextIndex = i;
                 // 臨時停車（催物用臨停設定・列車別設定）: 時刻表で通過の駅を「臨停」にし、通過時刻を発車時刻として書く（通過時刻がなければ空）
-                var special = s.Stop == "通" && s.StationId != null && StopChange(run?.Train ?? dia.Number, dia, s.StationId) == "停車";
+                // 司令員などの指示の臨時停車（通告になるもの）は stopChange に分けて渡し、タブレットが、その運転通告券を受領してからスタフに書く
+                var stopOv = s.StationId != null ? _central.StopKind(run?.Train ?? dia.Number, s.StationId) : null;
+                var special = s.Stop == "通" && s.StationId != null && stopOv == null && StopChange(run?.Train ?? dia.Number, dia, s.StationId) == "停車";
                 return new
                 {
                     name = s.Name,
+                    id = s.StationId,
                     control,
                     stop = special ? "臨停" : s.Stop,
                     arr = s.Arr, // 臨時停車用に時刻を変えた列車は、臨時停車の駅にも着が書いてある
                     dep = special ? s.Dep ?? s.Arr : s.Dep,
                     track = s.Track ?? (s.StationId != null && dia.Stations.TryGetValue(s.StationId, out var ds) ? ds.Track : null),
+                    // 番線の指示（司令員の番線変更など）で所定と違う番線。タブレットは、この変更の運転通告券を受領したら、スタフの所定を二重線で消してこの番線を書く
+                    // 指示の臨時停車（「停車」＝乗降扱い・「運転停車」。通過の駅だけ）・臨時通過（「通過」。止まる駅だけ）・「打ち切り」
+                    stopChange = stopOv switch { "停車" or "運転停車" when s.Stop == "通" => stopOv, "通過" when s.Stop != "通" => stopOv, "打ち切り" => stopOv, _ => null },
+                    newTrack = s.StationId != null && _central.TrackOverride(run?.Train ?? dia.Number, s.StationId) is { } nt
+                        && nt != (s.Track ?? (dia.Stations.TryGetValue(s.StationId, out var ds0) ? ds0.Track : null)) ? nt : (int?)null,
                     note = s.Note ?? "",
                     actArr = s.StationId != null && run != null && run.ActualArr.TryGetValue(s.StationId, out var aa) ? DiaTime.Format(aa) : null,
                     actDep = s.StationId != null && run != null && run.ActualDep.TryGetValue(s.StationId, out var ad) ? DiaTime.Format(ad) : null,
@@ -1180,7 +1188,37 @@ public sealed partial class RouteEngine
                     route = st != null && control ? ClientStatus(run!, st) : null,
                     cancelled = StopCancelled(i)
                 };
-            }).ToList();
+            };
+            var stops = dia.Stops.Select(row).ToList();
+            // 指示の臨時停車で、ダイヤの駅の並びにない駅（信号を扱わない駅を通過する列車）: 走る区間の駅の順に、通過の行として差し込む
+            // （タブレットが、その運転通告券を受領してから「臨時停車」として出す）
+            var chain = _data.Line.StationIds;
+            int Ci(string? id)
+            {
+                if (id != null) for (var k = 0; k < chain.Count; k++) if (chain[k] == id) return k;
+                return -1;
+            }
+            var known = dia.Stops.Where(x => x.StationId != null).Select(x => x.StationId!).ToHashSet();
+            var ends = dia.Stops.Select(x => Ci(x.StationId)).Where(x => x >= 0).ToList();
+            if (ends.Count >= 2)
+            {
+                var step = ends[^1] > ends[0] ? 1 : -1;
+                for (var c = ends[0] + step; c != ends[^1]; c += step)
+                {
+                    var sid = chain[c];
+                    if (known.Contains(sid) || _central.StopKind(run?.Train ?? dia.Number, sid) is not ("停車" or "運転停車")) continue;
+                    // 前の駅（走る向きでこの駅より手前の、いちばん後ろのダイヤの駅）の次に入れる
+                    var prev = -1;
+                    for (var k = 0; k < dia.Stops.Count; k++)
+                        if (Ci(dia.Stops[k].StationId) is var ck && ck >= 0 && (c - ck) * step > 0) prev = k;
+                    if (prev < 0) continue;
+                    var at = stops.FindIndex(x => x.id == dia.Stops[prev].StationId) + 1;
+                    while (at < stops.Count && Ci(stops[at].id) is var ca && ca >= 0 && (c - ca) * step > 0) at++;
+                    var keepNext = nextIndex;
+                    stops.Insert(at, row(new DiaStop(_data.Line.StationName(sid), sid, "通", null, null), prev));
+                    nextIndex = keepNext >= at ? keepNext + 1 : keepNext;
+                }
+            }
 
             // 行路: ログインした乗務員の行路（その列車を含むもの）、なければその列車を受け持つ行路（自分の行路にない列車のスタフは「見るだけ」）。
             // どちらもなければ乗務員の最初の行路。項目をダイヤの時刻つきで並べる
@@ -1526,6 +1564,51 @@ public sealed partial class RouteEngine
                && run.Results.TryGetValue(key, out var reply) && (reply == "OK" || reply.Contains("同一進路"));
     }
 
+    /// <summary>
+    /// 列車別設定に出す、進路を扱わない駅（羽衣橋など）。臨時停車・臨時通過を選ぶだけの行（番線・抑止・駅扱いはない）。
+    /// これから通る、進路を扱う駅どうしの間にある駅を、通る順に並ぶ位置（Order。前後の駅の間の小数）で返す。
+    /// 時刻表に載っていない駅も出す（司令の臨時停車で止まる）。
+    /// </summary>
+    private IEnumerable<(double Order, object Row)> StopOnlyStations(TrainRun r)
+    {
+        var chain = _data.Line.StationIds;
+        int Ci(string id) { for (var k = 0; k < chain.Count; k++) if (chain[k] == id) return k; return -1; }
+        for (var i = 1; i < r.Stations.Count; i++)
+        {
+            if (r.Stations[i].Done) continue;
+            var (a, b) = (Ci(r.Stations[i - 1].St.Id), Ci(r.Stations[i].St.Id));
+            if (a < 0 || b < 0 || Math.Abs(a - b) < 2) continue;
+            var step = b > a ? 1 : -1;
+            var n = 0;
+            for (var k = a + step; k != b; k += step)
+            {
+                var id = chain[k];
+                if (_data.Stations.TryGetValue(id, out var sd) && sd.RouteControl) continue;
+                n++;
+                var ds = r.Dia?.Stops.FirstOrDefault(x => x.StationId == id);
+                var kind = _central.StopKind(r.Train, id);
+                var stops = kind is "停車" or "運転停車" || kind == null && ds?.Stop is "停" or "運停";
+                yield return (i - 1 + n / 100.0, new
+                {
+                    stationId = id,
+                    name = _data.Line.StationName(id),
+                    stopOnly = true, // 停車の指定だけ
+                    stopType = ds == null ? (stops ? "臨時停車" : "通過（時刻表になし）") : ds.Stop is "停" or "運停" ? "停車" : "通過",
+                    stopOverride = kind,
+                    track = (int?)null,
+                    options = new List<int>(),
+                    source = "",
+                    locked = false,
+                    held = false, holdArrive = false, holdDepart = false,
+                    manual = new List<object>(),
+                    forced = false,
+                    status = "",
+                    by = new { stop = _central.StopMark(r.Train, id)?.View() }
+                });
+            }
+        }
+    }
+
     public object AdminView()
     {
         lock (_lock)
@@ -1541,7 +1624,7 @@ public sealed partial class RouteEngine
                 position = r.HasPosition ? _data.Line.DescribeZones(r.Player.Zones) : "不明",
                 // ゲームに今ある進路（手動進路の取消用）
                 gameRoutes = r.Player.GameRoutes.Select(g => new { interlock = g.Item1, route = g.Item2 }).ToList(), // lock の中で写しきる（JSON にするのはロックの外）
-                stations = r.Stations.Where(s => !s.Done).Select(s => new
+                stations = r.Stations.Where(s => !s.Done).Select(s => (Order: (double)r.Stations.IndexOf(s), Row: (object)new
                 {
                     stationId = s.St.Id,
                     name = s.St.Name,
@@ -1566,7 +1649,7 @@ public sealed partial class RouteEngine
                         stop = _central.StopMark(r.Train, s.St.Id)?.View(),
                         openAt = _central.OpenAtMark(r.Train, s.St.Id)?.View()
                     }
-                }).ToList()
+                })).Concat(StopOnlyStations(r)).OrderBy(x => x.Order).Select(x => x.Row).ToList()
             }).ToList();
         }
     }

@@ -530,11 +530,19 @@
           const manual = s.manual.length > 0
             ? `<select data-manual-station="${st}"><option value="">駅扱い…</option>${s.manual.map((x) =>
                 `<option value="${esc(x.action)}">${esc(x.label)}</option>`).join("")}</select>` : "";
+          const stopSel = `<select data-stop-station="${st}" title="臨時停車・臨時通過・打ち切り（サーバーの扱いだけ。ゲームの停車駅は変わりません）">${
+              // 進路を扱わない駅（stopOnly）は、臨時停車・臨時通過だけ（打ち切りは進路を扱う駅で）
+              [["", "所定"], ["停車", "臨時停車（乗降扱い）"], ["運転停車", "臨時停車（運転停車）"], ["通過", "臨時通過"], ["打ち切り", "打ち切り"]]
+                .filter(([v]) => !s.stopOnly || v !== "打ち切り").map(([v, l]) =>
+                `<option value="${v}" ${(s.stopOverride || "") === v ? "selected" : ""}>${l}</option>`).join("")}</select>`;
+          // 進路を扱わない駅（羽衣橋など）: 停車の指定だけ（番線・抑止・駅扱いはない）
+          if (s.stopOnly) return `<tr>
+            <td>${esc(s.name)}</td>
+            <td style="white-space:nowrap">${esc(s.stopType)} ${stopSel}</td>
+            <td colspan="4" class="muted">進路を扱わない駅（停車の指定だけ）</td></tr>`;
           return `<tr>
             <td>${esc(s.name)}</td>
-            <td style="white-space:nowrap">${esc(s.stopType)} <select data-stop-station="${st}" title="臨時停車・臨時通過・打ち切り（サーバーの扱いだけ。ゲームの停車駅は変わりません）">${
-              [["", "所定"], ["停車", "臨時停車（乗降扱い）"], ["運転停車", "臨時停車（運転停車）"], ["通過", "臨時通過"], ["打ち切り", "打ち切り"]].map(([v, l]) =>
-                `<option value="${v}" ${(s.stopOverride || "") === v ? "selected" : ""}>${l}</option>`).join("")}</select></td>
+            <td style="white-space:nowrap">${esc(s.stopType)} ${stopSel}</td>
             <td>${s.track ?? "-"} ${s.options.length > 0 ? `<select data-track-station="${st}">${opts}</select>` : ""}</td>
             <td class="muted">${esc(s.source)}${s.locked ? "・確定" : ""}</td>
             <td>${esc(s.status)}</td>
