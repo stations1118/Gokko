@@ -275,11 +275,15 @@ public sealed class DiaChangeLog
     /// <summary>運転日（実際の時刻で 4時区切り）。</summary>
     public static string DayOf(DateTime utc) => utc.ToLocalTime().AddHours(-4).ToString("yyyy-MM-dd");
 
+    /// <summary>記録の1件を保存した（番号と明細）。通告の下書き（DiaNoticeDrafts）が受ける。ロックの外で呼ぶ。</summary>
+    public event Action<long, IReadOnlyList<DiaChangeItem>>? Saved;
+
     private void Save(string? operation, List<DiaChangeItem> items)
     {
         if (!_ready || items.Count == 0) return;
         var now = DateTime.UtcNow;
         var head = items[0].Source;
+        long saved;
         try
         {
             lock (_lock)
@@ -339,6 +343,7 @@ public sealed class DiaChangeLog
                 }
 
                 tx.Commit();
+                saved = id;
 
                 foreach (var it in items)
                 {
@@ -352,7 +357,10 @@ public sealed class DiaChangeLog
         {
             lock (_lock) foreach (var it in items) _pending.Remove(it);
             _log?.LogWarning(ex, "{File} に運転整理の記録を書けませんでした", DatabaseFileName);
+            return;
         }
+
+        Saved?.Invoke(saved, items);
     }
 
     /// <summary>その運転日の記録（古い順）。day は "yyyy-MM-dd"。</summary>

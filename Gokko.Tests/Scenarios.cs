@@ -163,6 +163,33 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 }
                 NoTarget(d.Recall("held").Count, "抑止できる列車");
             }),
+            // 通告の下書き: 最後の変更から実際の時刻で20秒（8倍速でロープレ時刻 約2.7分）で、列車ごとに出る
+            new(6.5, "通告の下書きが、抑止した列車ごとに1つずつ出ている", async d =>
+            {
+                var (_, ready) = await d.NoticeDraftsAsync();
+                foreach (var (train, station) in d.Recall("held"))
+                {
+                    var mine = ready.Where(r => r.Key == $"train {train}").ToList();
+                    if (mine.Count != 1) throw new InvalidOperationException($"{train} の通告の下書きが {mine.Count}つです（1つのはず）");
+                    if (!mine[0].Items.Any(i => i.Kind == "hold" && i.Station == station && i.Before == null && i.After == "抑止"))
+                        throw new InvalidOperationException($"{train} の通告の下書きに抑止がありません（{string.Join(" / ", mine[0].Items.Select(i => i.Text))}）");
+                    d.Log($"通告の下書き {mine[0].Id}: {string.Join(" / ", mine[0].Items.Select(i => i.Text))}");
+                }
+            }),
+            new(6.6, "試し操作: もう1本を抑止してすぐ外す", async d =>
+            {
+                var held = d.Recall("held").Select(h => h.Train).ToHashSet();
+                foreach (var (train, st) in await d.UpcomingAsync(minStations: 4))
+                {
+                    if (held.Contains(train)) continue;
+                    await d.PostAsync("route/hold", new { train, station = st[1].Id, hold = true });
+                    await d.PostAsync("route/hold", new { train, station = st[1].Id, hold = false });
+                    d.Remember("tried", train, st[1].Id);
+                    d.Log($"{train} を {st[1].Name} で抑止してすぐ外した（試し操作）");
+                    break;
+                }
+                NoTarget(d.Recall("tried").Count, "試し操作をする列車");
+            }),
             new(9, "抑止を外す", async d =>
             {
                 foreach (var (train, station) in d.Recall("held"))
@@ -183,6 +210,18 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                     if (clear == null) throw new InvalidOperationException($"{train} の抑止の解除が運転整理の記録にありません（{string.Join(" / ", mine.Select(c => c.Text))}）");
                     if (clear.BeforeOp != set.Op) throw new InvalidOperationException($"{train} の解除の記録が、抑止の記録 {set.Op} を指していません（{clear.BeforeOp?.ToString() ?? "なし"}）");
                     d.Log($"運転整理の記録: {set.Op} {set.Text} → {clear.Op} {clear.Text}");
+                }
+            }),
+            new(10.2, "試し操作は通告の下書きにならない（記録には残る）", async d =>
+            {
+                var (pending, ready) = await d.NoticeDraftsAsync();
+                var changes = await d.DiaChangesAsync();
+                foreach (var (train, _) in d.Recall("tried"))
+                {
+                    if (pending.Concat(ready).Any(r => r.Key == $"train {train}"))
+                        throw new InvalidOperationException($"抑止してすぐ外した {train} が通告の下書きに出ています");
+                    if (changes.Count(c => c.Kind == "hold" && c.Train == train) != 2)
+                        throw new InvalidOperationException($"抑止してすぐ外した {train} の運転整理の記録が2件ではありません");
                 }
             })
         ]),
@@ -1447,6 +1486,20 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
     /// <summary>運転整理の記録の明細1つ（/api/admin/dia-changes。Op は記録の1件の番号、Operation は操作の名前 "route/hold" など）。</summary>
     public sealed record DiaChange(long Op, string? Operation, string Kind, string Action, string? Train, string? Station, string? Scheduled,
         string? Before, string? After, string SourceKind, string SourceLabel, long? BeforeOp, string Text);
+
+    /// <summary>通告の下書き（Key は "train 列番" など）と、その明細。</summary>
+    public sealed record NoticeDraft(long Id, string Key, List<(string Kind, string? Station, string? Before, string? After, string Text)> Items);
+
+    /// <summary>通告の下書き（/api/admin/dia-notice-drafts）。まとめているものと、出せるもの。</summary>
+    public async Task<(List<NoticeDraft> Pending, List<NoticeDraft> Ready)> NoticeDraftsAsync()
+    {
+        var json = await http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/dia-notice-drafts");
+        static string? S(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        List<NoticeDraft> Read(string name) => json.GetProperty(name).EnumerateArray().Select(r => new NoticeDraft(
+            r.TryGetProperty("id", out var id) ? id.GetInt64() : 0, S(r, "key") ?? "",
+            r.GetProperty("items").EnumerateArray().Select(i => (S(i, "kind") ?? "", S(i, "station"), S(i, "before"), S(i, "after"), S(i, "text") ?? "")).ToList())).ToList();
+        return (Read("pending"), Read("ready"));
+    }
 
     /// <summary>運転整理の記録の明細（記録のある運転日を全部。古い順）。</summary>
     public async Task<List<DiaChange>> DiaChangesAsync()

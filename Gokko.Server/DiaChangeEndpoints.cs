@@ -16,5 +16,8 @@ public static class DiaChangeEndpoints
             var d = string.IsNullOrWhiteSpace(day) ? DiaChangeLog.DayOf(DateTime.UtcNow) : day.Trim();
             return Results.Ok(new { day = d, days = log.Days(), ops = log.OfDay(d).Select(DiaChangeLog.View) });
         });
+
+        // 通告の下書き（まとめているものは期限までの秒つき、出せるものは始めの指示 → 最後の指示）。送信・取消の口はのちの段階
+        g.MapGet("/dia-notice-drafts", (DiaNoticeDrafts drafts) => Results.Ok(drafts.View(DateTime.UtcNow)));
     }
 }

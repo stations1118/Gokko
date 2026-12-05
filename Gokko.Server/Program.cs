@@ -40,6 +40,8 @@ builder.Services.AddSingleton<RunTimeModel>();
 builder.Services.AddSingleton<SignalCalculator>();
 builder.Services.AddSingleton<CentralControl>();
 builder.Services.AddSingleton(sp => new DiaChangeLog(dataDir, sp.GetRequiredService<RailData>(), sp.GetRequiredService<GameClock>(), sp.GetService<ILogger<DiaChangeLog>>())); // 運転整理の記録（通常ダイヤからの変更。Data/DiaChanges.db）
+builder.Services.AddSingleton<DiaNoticeDrafts>(); // 通告の下書き（列車ごとに、最後の変更から20秒で出す。1秒ごとの見回り）
+builder.Services.AddHostedService(sp => sp.GetRequiredService<DiaNoticeDrafts>());
 builder.Services.AddSingleton<TokuhatsuRinji>(); // 特発臨（運転整理のために司令員がその場で立てる臨時列車。メモリだけ）
 builder.Services.AddSingleton<EventStops>(); // 催物用臨停設定（司令用管理画面。再起動で消える）
 builder.Services.AddSingleton(sp => new TempStopRetime(dataDir, rail, sp.GetRequiredService<CentralControl>(), sp.GetRequiredService<EventStops>(), sp.GetService<ILogger<TempStopRetime>>())); // 浜園の特急の臨時停車の時刻（Data/TempStopRetime.json）
@@ -116,6 +118,7 @@ var diaChanges = app.Services.GetRequiredService<DiaChangeLog>();
 central.Altered += diaChanges.OnInstruction;
 rail.Turns.Altered += diaChanges.OnTurn;
 app.Services.GetRequiredService<EventStops>().Altered += diaChanges.OnEventStop;
+diaChanges.Saved += app.Services.GetRequiredService<DiaNoticeDrafts>().Add;
 app.Services.GetRequiredService<EventStops>().Changed += message => incidentLog.Note(message);
 // 浜園の特急の臨時停車: 指示・催物用臨停設定が変わったら、特急と関わる列車の時刻を臨停用にする・所定に戻す
 app.Services.GetRequiredService<EventStops>().BaseOf = d => rail.BaseDia.GetValueOrDefault(d.Number);
