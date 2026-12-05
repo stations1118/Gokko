@@ -1,5 +1,5 @@
 {
- "_comment": "にぎやかしの列車（AiTrains）の距離の表。signalRuns: ゲームの自動運転で走ったときの、信号機の位置（走った距離, m）と、止まった駅の番線（tracks）と、制限速度が変わった地点（[走った距離, km/h]。前の信号機が G でない間の値は除く）。stops: 番線ごとの停止位置（信号機の before m 手前、または after m 先）。circuitLengths: 軌道回路の長さの粗い見込み（在線ログと運転記録の突き合わせ）。stops の couple・stopB: 連結する列車の連結位置（6両停目の40m手前）と停B（4両停目の4m手前）。大道寺4番は試験で測った値、3番は4番と同じ間隔での見込み。三郷の停止位置と、赤山町〜三郷の回路（AS1T・AS2T・TH57_*）の長さは、運転時分からの見込み（赤山町〜西赤山と同じくらいの約2.5km）",
+ "_comment": "にぎやかしの列車（AiTrains）の距離の表。signalRuns: ゲームの自動運転で走ったときの、信号機の位置（走った距離, m）と、止まった駅の番線（tracks）と、制限速度が変わった地点（[走った距離, km/h]。前の信号機が G でない間の値は除く）。stops: 番線ごとの停止位置（6両停目が、信号機の before m 手前、または after m 先）。停止位置のキロ程と、上の走った距離を突き合わせて直した値（三郷を除く）。circuitLengths: 軌道回路の長さの粗い見込み（在線ログと運転記録の突き合わせ）。stops の couple・stopB: 連結する列車の連結位置（6両停目の40m手前）と停B（4両停目の4m手前）。三郷の停止位置と、赤山町〜三郷の回路（AS1T・AS2T・TH57_*）の長さは、運転時分からの見込み（赤山町〜西赤山と同じくらいの約2.5km）",
  "signalRuns": [
   {
    "train": "678B",
@@ -1969,184 +1969,184 @@
    "dir": "down",
    "track": 4,
    "signal": "大道寺下り出発6L",
-   "before": 19.2,
-   "couple": 59.2,
-   "stopB": 68.5
+   "before": 15.6,
+   "couple": 55.6,
+   "stopB": 64.9
   },
   {
    "station": "奥峯口",
    "dir": "down",
    "track": 0,
    "signal": "下り閉塞241",
-   "before": 72.2
+   "before": 72.0
   },
   {
    "station": "新井川",
    "dir": "down",
    "track": 0,
    "signal": "下り閉塞117",
-   "before": 8.1
+   "before": 7.9
   },
   {
    "station": "新野崎",
    "dir": "down",
    "track": 3,
    "signal": "新野崎下り出発2L",
-   "before": 10.0
+   "before": 11.3
   },
   {
    "station": "新野崎",
    "dir": "down",
    "track": 4,
    "signal": "新野崎下り出発3L",
-   "before": 11.2
+   "before": 13.3
   },
   {
    "station": "日野森",
    "dir": "down",
    "track": 3,
    "signal": "日野森下り出発4L",
-   "before": 17.1
+   "before": 13.4
   },
   {
    "station": "水越",
    "dir": "down",
    "track": 1,
    "signal": "水越下り出発12L",
-   "before": 19.8
+   "before": 22.7
   },
   {
    "station": "水越",
    "dir": "down",
    "track": 2,
    "signal": "水越下り出発13L",
-   "before": 20.0
+   "before": 18.5
   },
   {
    "station": "江ノ原",
    "dir": "down",
    "track": 0,
    "signal": "下り閉塞143",
-   "before": 74.5
+   "before": 72.3
   },
   {
    "station": "江原検",
    "dir": "down",
    "track": 10,
    "signal": "江ノ原信号場下り場内5LD",
-   "after": 401.3
+   "after": 402.1
   },
   {
    "station": "河原崎",
    "dir": "down",
    "track": 0,
    "signal": "下り閉塞27",
-   "before": 38.3
+   "before": 39.1
   },
   {
    "station": "津崎",
    "dir": "down",
    "track": 3,
    "signal": "津崎下り出発2L",
-   "before": 16.6
+   "before": 17.3
   },
   {
    "station": "津崎",
    "dir": "down",
    "track": 4,
    "signal": "津崎下り出発3L",
-   "before": 15.8
+   "before": 15.1
   },
   {
    "station": "浜園",
    "dir": "down",
    "track": 2,
    "signal": "浜園下り出発2L",
-   "before": 24.1
+   "before": 23.9
   },
   {
    "station": "海岸公園",
    "dir": "down",
    "track": 0,
    "signal": "下り閉塞41",
-   "before": 50.9
+   "before": 52.6
   },
   {
    "station": "羽衣橋",
    "dir": "down",
    "track": 0,
    "signal": "下り閉塞105",
-   "before": 13.5
+   "before": 13.6
   },
   {
    "station": "藤江",
    "dir": "down",
    "track": 1,
    "signal": "藤江下り出発12L",
-   "before": 19.5
+   "before": 13.0
   },
   {
    "station": "藤江",
    "dir": "down",
    "track": 2,
    "signal": "藤江下り出発13L",
-   "before": 21.5
+   "before": 14.9
   },
   {
    "station": "虹ケ浜",
    "dir": "down",
    "track": 0,
    "signal": "下り閉塞59",
-   "before": 12.0
+   "before": 13.0
   },
   {
    "station": "西赤山",
    "dir": "down",
    "track": 2,
    "signal": "西赤山下り出発12L",
-   "before": 59.6
+   "before": 59.7
   },
   {
    "station": "館浜",
    "dir": "down",
    "track": 1,
    "signal": "館浜下り場内5L",
-   "after": 446.3
+   "after": 447.5
   },
   {
    "station": "館浜",
    "dir": "down",
    "track": 2,
    "signal": "館浜下り場内5L",
-   "after": 446.3
+   "after": 447.5
   },
   {
    "station": "館浜",
    "dir": "down",
    "track": 3,
    "signal": "館浜下り場内5L",
-   "after": 455.6
+   "after": 456.4
   },
   {
    "station": "館浜",
    "dir": "down",
    "track": 4,
    "signal": "館浜下り場内5L",
-   "after": 455.6
+   "after": 456.4
   },
   {
    "station": "駒野",
    "dir": "down",
    "track": 1,
    "signal": "駒野下り場内9LB",
-   "after": 478.3
+   "after": 477.1
   },
   {
    "station": "駒野",
    "dir": "down",
    "track": 3,
    "signal": "駒野下り出発6L",
-   "before": 20.9
+   "before": 22.3
   },
   {
    "station": "駒野",
@@ -2167,168 +2167,168 @@
    "dir": "down",
    "track": 1,
    "signal": "高見沢下り出発12L",
-   "before": 37.0
+   "before": 38.8
   },
   {
    "station": "高見沢",
    "dir": "down",
    "track": 2,
    "signal": "高見沢下り出発13L",
-   "before": 37.5
+   "before": 36.8
   },
   {
    "station": "大道寺",
    "dir": "up",
    "track": 1,
    "signal": "大道寺上り出発7R",
-   "before": 12.0
+   "before": 13.1
   },
   {
    "station": "大道寺",
    "dir": "up",
    "track": 2,
    "signal": "大道寺上り出発8R",
-   "before": 9.5
+   "before": 9.4
   },
   {
    "station": "大道寺",
    "dir": "up",
    "track": 3,
    "signal": "大道寺上り出発9R",
-   "before": 8.9
+   "before": 9.8
   },
   {
    "station": "奥峯口",
    "dir": "up",
    "track": 0,
    "signal": "上り閉塞246",
-   "before": 45.2
+   "before": 47.3
   },
   {
    "station": "新井川",
    "dir": "up",
    "track": 0,
    "signal": "上り閉塞120",
-   "before": 18.8
+   "before": 20.9
   },
   {
    "station": "新野崎",
    "dir": "up",
    "track": 1,
    "signal": "新野崎上り出発8R",
-   "before": 12.6
+   "before": 15.5
   },
   {
    "station": "新野崎",
    "dir": "up",
    "track": 2,
    "signal": "新野崎上り出発9R",
-   "before": 12.2
+   "before": 14.8
   },
   {
    "station": "日野森",
    "dir": "up",
    "track": 1,
    "signal": "日野森上り場内2RA",
-   "after": 389.3
+   "after": 368.9
   },
   {
    "station": "日野森",
    "dir": "up",
    "track": 2,
    "signal": "日野森上り出発5R",
-   "before": 50.2
+   "before": 52.1
   },
   {
    "station": "水越",
    "dir": "up",
    "track": 1,
    "signal": "水越上り出発14R",
-   "before": 11.6
+   "before": 7.2
   },
   {
    "station": "水越",
    "dir": "up",
    "track": 2,
    "signal": "水越上り出発15R",
-   "before": 10.3
+   "before": 10.2
   },
   {
    "station": "江ノ原",
    "dir": "up",
    "track": 0,
    "signal": "上り閉塞146",
-   "before": 33.0
+   "before": 31.2
   },
   {
    "station": "江原検",
    "dir": "up",
    "track": 10,
    "signal": "江ノ原信号場入換11R",
-   "before": 12.1
+   "before": 11.9
   },
   {
    "station": "江原検",
    "dir": "up",
    "track": 11,
    "signal": "江ノ原信号場上り場内1RA",
-   "after": 470.8
+   "after": 469.5
   },
   {
    "station": "江原検",
    "dir": "up",
    "track": 12,
    "signal": "江ノ原信号場上り場内1RB",
-   "after": 469.5
+   "after": 469.4
   },
   {
    "station": "江原検",
    "dir": "up",
    "track": 13,
    "signal": "江ノ原信号場上り出発2R",
-   "before": 8.3
+   "before": 10.7
   },
   {
    "station": "河原崎",
    "dir": "up",
    "track": 0,
    "signal": "上り閉塞30",
-   "before": 54.4
+   "before": 52.0
   },
   {
    "station": "津崎",
    "dir": "up",
    "track": 1,
    "signal": "津崎上り出発4R",
-   "before": 15.1
+   "before": 16.7
   },
   {
    "station": "津崎",
    "dir": "up",
    "track": 2,
    "signal": "津崎上り出発5R",
-   "before": 13.9
+   "before": 14.1
   },
   {
    "station": "浜園",
    "dir": "up",
    "track": 1,
    "signal": "浜園上り出発3R",
-   "before": 15.6
+   "before": 16.8
   },
   {
    "station": "海岸公園",
    "dir": "up",
    "track": 0,
    "signal": "上り閉塞42",
-   "before": 9.5
+   "before": 7.8
   },
   {
    "station": "羽衣橋",
    "dir": "up",
    "track": 0,
    "signal": "上り閉塞108",
-   "before": 17.7
+   "before": 19.4
   },
   {
    "station": "藤江",
@@ -2342,35 +2342,35 @@
    "dir": "up",
    "track": 2,
    "signal": "藤江上り出発15R",
-   "before": 38.5
+   "before": 41.8
   },
   {
    "station": "虹ケ浜",
    "dir": "up",
    "track": 0,
    "signal": "上り閉塞62",
-   "before": 15.3
+   "before": 13.1
   },
   {
    "station": "西赤山",
    "dir": "up",
    "track": 1,
    "signal": "西赤山上り出発13R",
-   "before": 15.0
+   "before": 17.8
   },
   {
    "station": "赤山町",
    "dir": "up",
    "track": 1,
    "signal": "赤山町上り出発6R",
-   "before": 17.6
+   "before": 10.6
   },
   {
    "station": "館浜",
    "dir": "up",
    "track": 1,
    "signal": "館浜上り出発1R",
-   "before": 15.0
+   "before": 13.6
   },
   {
    "station": "館浜",
@@ -2384,49 +2384,49 @@
    "dir": "up",
    "track": 3,
    "signal": "館浜上り出発3R",
-   "before": 6.4
+   "before": 3.3
   },
   {
    "station": "館浜",
    "dir": "up",
    "track": 4,
    "signal": "館浜上り出発4R",
-   "before": 15.4
+   "before": 11.6
   },
   {
    "station": "駒野",
    "dir": "up",
    "track": 1,
    "signal": "駒野上り出発7R",
-   "before": 15.6
+   "before": 13.8
   },
   {
    "station": "駒野",
    "dir": "up",
    "track": 2,
    "signal": "駒野上り出発8R",
-   "before": 15.8
+   "before": 16.0
   },
   {
    "station": "駒野",
    "dir": "up",
    "track": 5,
    "signal": "駒野上り場内1RD",
-   "after": 423.8
+   "after": 422.4
   },
   {
    "station": "駒野",
    "dir": "up",
    "track": 6,
    "signal": "駒野上り場内1RD",
-   "after": 421.7
+   "after": 422.4
   },
   {
    "station": "高見沢",
    "dir": "up",
    "track": 1,
    "signal": "高見沢上り出発14R",
-   "before": 34.7
+   "before": 35.3
   },
   {
    "station": "高見沢",
