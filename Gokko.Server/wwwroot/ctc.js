@@ -9,7 +9,7 @@
   if (!SECTION) { window.GokkoCtc = { on: false }; return; }
 
   // ボタンの大きさ（px）。文字（てこの名前は4文字まで）に合わせて小さく。まとめたボタン（総括制御）だけ幅を広く。進路の向きへ浅く尖った形
-  const COLW = 38, COMBOW = 60, ROWH = 17, GAP = 2, TIP = 5;
+  const COLW = 38, COMBOW = 60, ROWH = 17, GAP = 2, TIP = 3;   // TIP: 尖りの深さ（頂点はボタンの端。浅くして四角に近い形）
   let conf = null;          // ctc-layout.json
   let section = null;       // { name, stations }
   const data = {};          // 駅 → 盤の駅データ（進路・てこ）
@@ -39,9 +39,9 @@
           transition: transform .06s; white-space: nowrap; background: var(--edge); color: var(--ink); clip-path: var(--outer); }
     .rb::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--fill); clip-path: var(--inner); }
     .rb.dr { --outer: polygon(0 0, calc(100% - ${TIP}px) 0, 100% 50%, calc(100% - ${TIP}px) 100%, 0 100%);
-             --inner: polygon(1.5px 1.5px, calc(100% - ${TIP + 0.8}px) 1.5px, calc(100% - 2px) 50%, calc(100% - ${TIP + 0.8}px) calc(100% - 1.5px), 1.5px calc(100% - 1.5px)); padding: 0 ${TIP}px 0 3px; }
+             --inner: polygon(1.5px 1.5px, calc(100% - ${TIP + 1.2}px) 1.5px, calc(100% - 2px) 50%, calc(100% - ${TIP + 1.2}px) calc(100% - 1.5px), 1.5px calc(100% - 1.5px)); padding: 0 ${TIP}px 0 3px; }
     .rb.dl { --outer: polygon(${TIP}px 0, 100% 0, 100% 100%, ${TIP}px 100%, 0 50%);
-             --inner: polygon(${TIP + 0.8}px 1.5px, calc(100% - 1.5px) 1.5px, calc(100% - 1.5px) calc(100% - 1.5px), ${TIP + 0.8}px calc(100% - 1.5px), 2px 50%); padding: 0 3px 0 ${TIP}px; }
+             --inner: polygon(${TIP + 1.2}px 1.5px, calc(100% - 1.5px) 1.5px, calc(100% - 1.5px) calc(100% - 1.5px), ${TIP + 1.2}px calc(100% - 1.5px), 2px 50%); padding: 0 3px 0 ${TIP}px; }
     .rb:active { transform: translateY(1px); }
     .rb.combo { width: ${COMBOW}px; font-size: 10px; }
     .rb.main  { --edge: #d62828; --fill: #fff3f3; --ink: #b3191f; }

@@ -601,14 +601,16 @@
       + `<text x="${px + CHIP.w / 2}" y="${py + 13}" class="chip" fill="${c.fg}">${esc(train)}</text>${ai(c.fg)}</g>`;
   }
 
-  // 人間卒業モード: 札の枠は描かず、在線の赤い線の上に列番の文字だけを種別の色で重ねる（文字の後ろは地の色で抜いて、線を切る）。
-  // 置き場は、線の上で進路のボタンとほかの列番に重ならない所（GokkoCtc.labelAt）。(x, y) は文字の真ん中
-  // 遅れは赤で「+3」。押すと時刻表
-  function trainText(x, y, train, delay, w) {
-    y += 4.5;
-    const c = typeColor(train), fill = c.bg === "#ffffff" ? "#1f2937" : c.bg === "#bebebe" ? "#6b7280" : c.bg;
-    return `<g class="chipg" data-train="${esc(train)}"><rect x="${x - w / 2 - 2}" y="${y - 12}" width="${w + 4}" height="15" style="fill:var(--bg)"/><text x="${x}" y="${y}" class="ctcTrain" fill="${fill}">${esc(train)}${aiTrains.has(train) ? "*" : ""}`
-      + `${delay ? `<tspan class="d"> +${delay}</tspan>` : ""}</text></g>`;
+  // 人間卒業モード: 列番は TID と同じ種別の色の札に入れ、札の幅は文字に合わせる。遅れは札の右に赤で「+3」。押すと時刻表
+  // 置き場は、線の上で進路のボタンとほかの列番に重ならない所（GokkoCtc.labelAt）。(x, y) は札と遅れを合わせた幅の真ん中
+  const textW = (s) => [...String(s)].reduce((n, ch) => n + (ch.charCodeAt(0) < 128 ? 7.5 : 12), 0);
+  function trainBoxW(train, delay) { return textW(train) + 8 + (delay ? textW(`+${delay}`) + 3 : 0); }
+  function trainText(x, y, train, delay) {
+    const c = typeColor(train), bw = textW(train) + 8, h = 17, left = x - trainBoxW(train, delay) / 2;
+    const ai = aiTrains.has(train) ? `<text x="${left + bw - 1.5}" y="${y - h / 2 + 7.5}" class="aiMark" fill="${c.fg}">*</text>` : "";
+    return `<g class="chipg" data-train="${esc(train)}"><rect x="${left}" y="${y - h / 2}" width="${bw}" height="${h}" fill="${c.bg}" stroke="#30363f" stroke-width="1"/>`
+      + `<text x="${left + bw / 2}" y="${y + 4.5}" class="chip" fill="${c.fg}">${esc(train)}</text>${ai}`
+      + (delay ? `<rect x="${left + bw + 1}" y="${y - 7}" width="${textW(`+${delay}`) + 4}" height="14" style="fill:var(--bg)"/><text x="${left + bw + 3}" y="${y + 4.5}" class="delay">+${delay}</text>` : "") + `</g>`;
   }
 
   // 順序の札の並び（最大5件）。左上が (px, py)。
@@ -747,8 +749,6 @@
       .delay { font-size: 12px; font-weight: 700; fill: #c62828; paint-order: stroke; stroke: var(--bg); stroke-width: 3px; }
       .chipg { cursor: pointer; }
       .chipDelay { font-size: 11px; font-weight: 700; fill: #ff5b5b; text-anchor: end; }
-      .ctcTrain { font-size: 13px; font-weight: 800; text-anchor: middle; paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-linejoin: round; }
-      .ctcTrain .d { fill: #c62828; font-size: 12px; }
     </style>`);
 
     for (const f of layout.platforms) p.push(`<rect x="${X(f.x)}" y="${Y(f.y) - 6}" width="${f.w * layout.unit}" height="12" rx="2" fill="var(--platform)"/>`);
@@ -821,10 +821,10 @@
       const a = trainAnchor(trainLines.get(t.train) || []);
       if (!a) { outside.push(`${t.train}（${t.circuits.join("・") || "位置不明"}）`); continue; }
       if (window.GokkoCtc && GokkoCtc.on) {
-        // 幅は文字数から見積もる（英数字は 8px、かなと漢字は 13px）。線の上に置けなければ、線の少し上
-        const w = [...String(t.train) + (t.delay ? ` +${t.delay}` : "")].reduce((n, ch) => n + (ch.charCodeAt(0) < 128 ? 8 : 13), 0);
-        const at = GokkoCtc.labelAt(X, Y, layout, trainLines.get(t.train) || [], a, w, 15, taken);
-        p.push(at ? trainText(at[0], at[1], t.train, t.delay, w) : trainText(X(a[0]), Y(a[1]) - 16, t.train, t.delay, w));
+        // 札の幅は文字数から見積もる（trainBoxW）。線の上に置けなければ、線の少し上
+        const w = trainBoxW(t.train, t.delay);
+        const at = GokkoCtc.labelAt(X, Y, layout, trainLines.get(t.train) || [], a, w, 17, taken);
+        p.push(at ? trainText(at[0], at[1], t.train, t.delay) : trainText(X(a[0]), Y(a[1]) - 20, t.train, t.delay));
         continue;
       }
       p.push(chip(X(a[0]) - CHIP.w / 2, Y(a[1]) - CHIP.h / 2, t.train));
