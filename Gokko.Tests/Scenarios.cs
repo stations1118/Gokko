@@ -680,9 +680,12 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 }
                 if (d.Recall("held").Count < 4) NoTarget(0, "抑止できる列車（4本）");
             }),
-            // 下書きは最後の変更から実際の時刻で20秒（8倍速でロープレ時刻 約2.7分）
+            // 下書きは最後の変更から実際の時刻で20秒（8倍速でロープレ時刻 約2.7分）。たくさん同時に走らせると、4本の抑止を送り終えるのが遅れ、
+            // 下書きの見回り（1秒ごと）も遅れるので、時刻だけに頼らず、4本そろうまで実際の時間で待つ（全場面の試験で1回だけ 0つで落ちた）
             new(5.5, "通告は出ず、4本とも発行待ちになっている", async d =>
             {
+                var keys = d.Recall("held").Select(h => $"train {h.Train}").ToList();
+                await WaitNoticeAsync(d, w => keys.All(k => w.Waiting.Any(x => x.Key == k)), TimeSpan.FromSeconds(40));
                 var (onDuty, waiting) = await d.NoticeWaitingAsync();
                 if (!onDuty) throw new InvalidOperationException("司令員が出勤中になっていません（発行待ちの口の onDuty）");
                 var notices = await d.NoticesAsync();
@@ -709,9 +712,11 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 await d.PostAsync("route/hold", new { train = held[3].Train, station = held[3].Station, hold = false });
                 d.Log($"{held[3].Train} の抑止を外した（待っている抑止の下書きと差し引きで消えるはず）");
             }),
-            new(9, "発行した1本だけ通告が出て、外した1本は発行待ちから消え、残る1本はまだ待っている", async d =>
+            // 外した1本の下書きは、外してから20秒で出て、待っている下書きとまとめ直されて消える。これも消えるまで実際の時間で待つ
+            new(9.5, "発行した1本だけ通告が出て、外した1本は発行待ちから消え、残る1本はまだ待っている", async d =>
             {
                 var held = d.Recall("held");
+                await WaitNoticeAsync(d, w => !w.Waiting.Any(x => x.Key == $"train {held[3].Train}"), TimeSpan.FromSeconds(40));
                 var notices = await d.NoticesAsync();
                 var (_, waiting) = await d.NoticeWaitingAsync();
                 var issued = notices.FirstOrDefault(n => n.Train == held[0].Train);
@@ -725,10 +730,12 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 if (!waiting.Any(w => w.Key == $"train {held[2].Train}")) throw new InvalidOperationException($"{held[2].Train} が発行待ちにありません");
                 if (notices.Any(n => n.Train == held[2].Train)) throw new InvalidOperationException($"司令員の出勤中なのに、{held[2].Train} の通告が発行されました");
             }),
-            new(9.2, "司令員が退勤する（1本は発行待ちのまま）", async d => { await d.DispatcherOffAsync(); d.Log("司令員が退勤した"); }),
-            new(10, "退勤で、待っていた1本の通告がすぐ発行され、発行待ちは空になる", async d =>
+            new(9.7, "司令員が退勤する（1本は発行待ちのまま）", async d => { await d.DispatcherOffAsync(); d.Log("司令員が退勤した"); }),
+            // 見直しは2秒ごと。負荷で遅れても落ちないよう、空になるまで実際の時間で待つ
+            new(10.5, "退勤で、待っていた1本の通告がすぐ発行され、発行待ちは空になる", async d =>
             {
                 var held = d.Recall("held");
+                await WaitNoticeAsync(d, w => !w.OnDuty && w.Waiting.Count == 0, TimeSpan.FromSeconds(20));
                 var (onDuty, waiting) = await d.NoticeWaitingAsync();
                 if (onDuty) throw new InvalidOperationException("退勤したのに、発行待ちの口が出勤中のままです");
                 if (waiting.Count > 0) throw new InvalidOperationException($"退勤したのに発行待ちが残っています（{string.Join(" / ", waiting.Select(w => w.Key))}）");
@@ -736,7 +743,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 if (n == null || !n.Ticket.Any(t => t.EndsWith(" 抑止"))) throw new InvalidOperationException($"退勤しても {held[2].Train} の抑止の通告が発行されていません");
                 d.Log($"{held[2].Train}: 第{n.Number}号 {string.Join(" / ", n.Ticket)}（退勤で発行）");
             }),
-            new(10.5, "抑止を外す", async d =>
+            new(11, "抑止を外す", async d =>
             {
                 foreach (var (train, station) in d.Recall("held").Take(3))
                     await d.PostAsync("route/hold", new { train, station, hold = false });
@@ -2143,6 +2150,27 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
     /// 場面の操作が相手の列車を1本も見つけられなかったら、場面の確かめの失敗にする（何も入れずに合格にしない）。
     /// 投げた例外は、結果・operations.txt・violations.txt に残る。
     /// </summary>
+    /// <summary>
+    /// 通告の発行待ち（/api/admin/dia-notice-waiting）が ok になるまで、実際の時間で max まで待つ（0.5秒ごと）。
+    /// 待っても ok にならなければ、そのまま戻る（あとの確かめで、何が違うかを出して落ちる）。
+    /// </summary>
+    private static async Task WaitNoticeAsync(Driver d, Func<(bool OnDuty, List<Driver.NoticeWaiting> Waiting), bool> ok, TimeSpan max)
+    {
+        var until = DateTime.UtcNow + max;
+        var started = DateTime.UtcNow;
+        while (true)
+        {
+            if (ok(await d.NoticeWaitingAsync()))
+            {
+                var waited = (DateTime.UtcNow - started).TotalSeconds;
+                if (waited >= 1) d.Log($"通告の発行待ちがそろうまで、実際の時間で {waited:0.0}秒待った");
+                return;
+            }
+            if (DateTime.UtcNow >= until) return;
+            await Task.Delay(500);
+        }
+    }
+
     private static void NoTarget(int done, string what)
     {
         if (done == 0) throw new InvalidOperationException($"{what}が見つからず、操作を1つも入れられませんでした（場面が確かめたいことを確かめていません）");
