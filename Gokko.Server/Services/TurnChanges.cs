@@ -59,6 +59,18 @@ public sealed class TurnChanges(RailData rail)
 
     public event Action<string>? Changed;
 
+    /// <summary>
+    /// 折り返しの変更（後運用の差し替え・直接折返・途中折返しと、その取消）があった（運転整理の記録 DiaChangeLog が受ける）。
+    /// 出所・列車（差し替えた列車）・駅ID（直接折返・途中折返しの駅。なければ null）・記録の文（出所の頭なし）。
+    /// </summary>
+    public event Action<InstructionSource, string, string?, string>? Altered;
+
+    private void Notify(InstructionSource source, string train, string? station, string message)
+    {
+        Altered?.Invoke(source, train, station, message);
+        Changed?.Invoke($"{source.Label}: {message}");
+    }
+
     /// <summary>その列車の「終点のあと」。差し替えていればそれ、なければ時刻表のもの。</summary>
     public DiaTurn? TurnOf(DiaTrain d)
     {
@@ -245,7 +257,7 @@ public sealed class TurnChanges(RailData rail)
                 + (x != null ? $"（{x.Number} の後運用は {newX?.Number ?? "なし"}）" : "");
         }
 
-        Changed?.Invoke($"{(source ?? InstructionSource.Dispatcher).Label}: {message}");
+        Notify(source ?? InstructionSource.Dispatcher, RailData.NormalizeTrain(train), null, message);
         return null;
     }
 
@@ -273,7 +285,7 @@ public sealed class TurnChanges(RailData rail)
             message = UndoLocked(i, out undone);
         }
 
-        Changed?.Invoke($"{InstructionSource.Dispatcher.Label}: {message}");
+        Notify(InstructionSource.Dispatcher, RailData.NormalizeTrain(train), undone?.Station, message);
         return null;
     }
 
@@ -316,7 +328,7 @@ public sealed class TurnChanges(RailData rail)
     public void CancelAllOf(IReadOnlyCollection<string> trains, string by, out List<DirectTurn> undone)
     {
         undone = new List<DirectTurn>();
-        var messages = new List<string>();
+        var messages = new List<(string Train, string? Station, string Text)>();
         lock (_lock)
         {
             var mine = _changes.Select((c, i) => (c, i)).Where(x => trains.Any(x.c.Involves)).Select(x => x.i).ToHashSet();
@@ -340,13 +352,15 @@ public sealed class TurnChanges(RailData rail)
             {
                 var dispatcher = _changes[i].Source is not { } src || src.ByPerson;
                 var note = (dispatcher ? "（司令員の差し替え）" : "") + (mine.Contains(i) ? "" : "（同じ列車を動かしていたので一緒に戻す）");
-                messages.Add(UndoLocked(i, out var u) + note);
+                var a = _changes[i].A;
+                messages.Add((a, null, UndoLocked(i, out var u) + note));
+                if (u != null) messages[^1] = messages[^1] with { Station = u.Station };
                 if (u != null) undone.Add(u);
             }
         }
 
         foreach (var m in messages)
-            Changed?.Invoke($"{InstructionSource.Tokuhatsu.Label}: 特発臨 {by} の取消で戻す: {m}");
+            Notify(InstructionSource.Tokuhatsu, m.Train, m.Station, $"特発臨 {by} の取消で戻す: {m.Text}");
     }
 
     /// <summary>
@@ -433,7 +447,7 @@ public sealed class TurnChanges(RailData rail)
                 + (moved.Count > 0 ? "。" + string.Join("・", moved.Select(m => $"{m.Train} は {m.Track}番線へ")) : "");
         }
 
-        Changed?.Invoke($"{InstructionSource.Dispatcher.Label}: {message}");
+        Notify(InstructionSource.Dispatcher, result.Train, result.Station, message);
         return result;
     }
 
@@ -589,7 +603,7 @@ public sealed class TurnChanges(RailData rail)
                 + (x != null ? $"（{x.Number} の後運用は {newX?.Number ?? "なし"}）" : "");
         }
 
-        Changed?.Invoke($"{InstructionSource.Dispatcher.Label}: {message}");
+        Notify(InstructionSource.Dispatcher, result.Train, station, message);
         return result;
     }
 
