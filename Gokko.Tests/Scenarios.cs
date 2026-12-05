@@ -1027,6 +1027,43 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             })
         ]),
 
+        // 人間卒業モード（大道寺の試作）: 画面からの申請と、司令用管理画面の区間の許可の両方がそろったときだけ、大道寺を自動の進路から切り離す
+        // （申請は信号制御盤の解放の鍵 R と同じ働き）。そのあいだ、ボタン1つ（op=take）で進路が開き、取消（op=cancel）でてこが定位へ戻る。
+        // 許可を取り消すと、画面で倒したてこは定位へ戻り、自動の進路に戻る
+        new("人間卒業モードの申請と許可", "12:00", 5, "大道寺で、申請だけ・許可だけでは自動の進路から切り離さず、両方そろうと切り離す。ボタン1つで進路が開き、取消でてこが戻る。許可を取り消すと自動に戻る",
+        [
+            new(0.2, "合い札を作る（司令員は出勤させない）", async d => { await d.DispatcherOnAsync(); await d.DispatcherOffAsync(); d.Log("試験の中で作った人でログインした（出勤はしない）"); }),
+            new(0.4, "申請だけでは、自動の進路から切り離さない", async d =>
+            {
+                var r = await d.RelayOpAsync("TH65", new { op = "graduate", id = "on" }, adminKey: false);
+                if (!r.Ok) throw new InvalidOperationException($"申請が断られました: {r.Message}");
+                if (await d.PanelControlledAsync("TH65")) throw new InvalidOperationException("許可がないのに、大道寺が自動の進路から切り離されました");
+                var take = await d.RelayOpAsync("TH65", new { op = "take", id = "7R" }, adminKey: false);
+                if (take.Ok) throw new InvalidOperationException("許可がないのに、ボタンで進路が取れました");
+                d.Log($"申請だけ: 切り離さない。ボタンは断られる（{take.Message}）");
+            }),
+            new(0.6, "許可とそろうと、自動の進路から切り離す", async d =>
+            {
+                await d.PostAsync("route/graduate", new { section = "TH65", allow = true });
+                await Task.Delay(500);
+                if (!await d.PanelControlledAsync("TH65")) throw new InvalidOperationException("申請と許可がそろったのに、大道寺が自動の進路から切り離されていません");
+                d.Log("申請と許可がそろって、大道寺を自動の進路から切り離した");
+            }),
+            new(0.8, "ボタン1つで進路が開き、取消でてこが戻る", GraduateTakeAsync),
+            new(2.5, "許可を取り消すと、てこが戻り、自動の進路に戻る", async d =>
+            {
+                await d.RelayOpAsync("TH65", new { op = "take", id = "7R" }, adminKey: false);   // 倒したまま許可を取り消す
+                await d.PostAsync("route/graduate", new { section = "TH65", allow = false });
+                await Task.Delay(800);
+                if (await d.PanelControlledAsync("TH65")) throw new InvalidOperationException("許可を取り消したのに、大道寺が自動の進路から切り離されたままです");
+                var st = await d.RelayStateAsync("TH65");
+                var reversed = st.GetProperty("sig").EnumerateObject().Where(p => p.Value.GetString() != "N").Select(p => p.Name).ToList();
+                if (reversed.Count > 0) throw new InvalidOperationException($"許可を取り消したのに、てこ {string.Join("・", reversed)} が倒れたままです");
+                d.Log("許可を取り消した: てこは全部定位、自動の進路に戻った");
+            }),
+            new(2.8, "申請を取り下げる", async d => { await d.RelayOpAsync("TH65", new { op = "graduate", id = "off" }, adminKey: false); d.Log("申請を取り下げた"); })
+        ]),
+
         // 試験の仕組みの口の守り（#233・#235 で直した）:
         // ・信号制御盤の試験用の在線置き（op=occ）は、ログインしただけの人には断り、管理キーを付けたときだけ通す（試験のサーバーは Gokko:RelayPanelTestOcc を設定しない）
         // ・全員の出勤を外す（勤怠管理）は、乗務の出勤と行路だけを外し、司令員の出勤は残す（ユーザーが決めた。2026-12-03）
@@ -1173,6 +1210,41 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
     }
 
     /// <summary>大道寺〜藤江の走行順を、今の並び（自動の順）から 1250 と 1206A を入れ替えたものにする（司令用管理画面で並べ替えて送るのと同じ）。</summary>
+    /// <summary>
+    /// 人間卒業モード: 大道寺で、列車のいない進路をボタン1つ（op=take）で取り、進路ができる（盤の set に載る）ことを確かめてから、
+    /// 取消（op=cancel）で発点てこが定位へ戻ることを確かめる。列車がいて取れない進路は取り消して次を試す
+    /// </summary>
+    private static async Task GraduateTakeAsync(Driver d)
+    {
+        var data = await d.RelayStationAsync("TH65");
+        var circuits = data.GetProperty("routes").EnumerateArray().ToDictionary(r => r.GetProperty("name").GetString() ?? "",
+            r => r.GetProperty("circuits").EnumerateArray().Select(c => c.GetString() ?? "").ToList());
+        string[] tries = ["30R", "29LB", "7R", "8R", "21RX", "13LC", "2R", "1RA"];
+        foreach (var name in tries)
+        {
+            var st = await d.RelayStateAsync("TH65");
+            var occ = st.GetProperty("occ").EnumerateArray().Select(c => c.GetString()).ToHashSet();
+            if (circuits[name].Any(occ.Contains)) continue;
+            var take = await d.RelayOpAsync("TH65", new { op = "take", id = name }, adminKey: false);
+            if (!take.Ok) throw new InvalidOperationException($"人間卒業モードの中なのに、{name} のボタンが断られました: {take.Message}");
+            var set = false;
+            for (var i = 0; i < 30 && !set; i++)   // 転てつ器の転換（4秒ずつ）を待つ
+            {
+                await Task.Delay(500);
+                set = (await d.RelayStateAsync("TH65")).GetProperty("set").EnumerateArray().Any(x => x.GetString() == name);
+            }
+            var cancel = await d.RelayOpAsync("TH65", new { op = "cancel", id = name }, adminKey: false);
+            if (!cancel.Ok) throw new InvalidOperationException($"{name} の取消が断られました: {cancel.Message}");
+            if (!set) { d.Log($"{name}: 15秒で進路ができなかった（列車・ほかの進路と競合）。次を試す"); continue; }
+            var after = await d.RelayStateAsync("TH65");
+            var pos = after.GetProperty("sig").EnumerateObject().Where(p => p.Value.GetString() != "N").Select(p => p.Name).ToList();
+            if (pos.Count > 0) throw new InvalidOperationException($"{name} を取り消したのに、てこ {string.Join("・", pos)} が倒れたままです");
+            d.Log($"{name}: ボタン1つで進路ができ、取消でてこが定位へ戻った");
+            return;
+        }
+        throw new InvalidOperationException($"大道寺で、ボタン1つで進路ができませんでした（試した進路: {string.Join("・", tries)}）");
+    }
+
     private static async Task SwapDaidojiAsync(Driver d)
     {
         var order = await d.SectionOrderAsync("TH65", "TH64");
@@ -1436,6 +1508,18 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
         await PostAsync("rinji", create);
         return string.Join(" → ", stops.Where(s => s.stop != "通").Select(s => $"{s.st} {s.dep ?? s.arr}"));
     }
+
+    /// <summary>信号制御盤の状態（/api/relay/駅/state の state。画面に配るのと同じ形）。</summary>
+    public async Task<JsonElement> RelayStateAsync(string station) =>
+        (await http.GetFromJsonAsync<JsonElement>($"{url}/api/relay/{station}/state")).GetProperty("state");
+
+    /// <summary>信号制御盤の駅のデータ（進路・てこ）。</summary>
+    public Task<JsonElement> RelayStationAsync(string station) => http.GetFromJsonAsync<JsonElement>($"{url}/api/relay/{station}/station");
+
+    /// <summary>駅が自動の進路から切り離されているか（盤で扱っている・人間卒業モード。/api/admin/routes の panel）。</summary>
+    public async Task<bool> PanelControlledAsync(string station) =>
+        (await http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/routes")).GetProperty("stations").EnumerateArray()
+            .Any(s => s.GetProperty("id").GetString() == station && s.GetProperty("panel").GetBoolean());
 
     /// <summary>信号制御盤のある駅のうち、盤のデータがある最初の駅と、その駅の最初の進路の回路（試験用の在線置きの相手）。</summary>
     public async Task<(string Station, string Circuit)> RelayCircuitAsync()

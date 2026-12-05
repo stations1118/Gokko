@@ -46,6 +46,9 @@
 </style>
 <script src="common.js"></script>
 <script src="menulink.js"></script>
+<script src="crewsession.js"></script>
+<script src="crewlogin.js"></script>
+<script src="ctc.js"></script>
 </head>
 <body>
 <header>
@@ -126,8 +129,9 @@
         // 駅が狭くて左右の表がくっつくときは、左の表のすぐ右に並べる
         if (e.orders && e.orders.length) {
           const ys = Object.values(e.circuits).flat(2).map((p) => p[1]);
-          const top = Math.min(...ys, e.nameAt[1] - 0.6) - 0.9;
-          const bottom = Math.max(...ys, ...(e.platforms || []).map((f) => f[1])) + 0.9;
+          // boxPad: 人間卒業モード（?ctc=）は、線路の上下にボタンを積むので、表をさらに離す
+          const top = Math.min(...ys, e.nameAt[1] - 0.6) - 0.9 - (src.boxPad || 0);
+          const bottom = Math.max(...ys, ...(e.platforms || []).map((f) => f[1])) + 0.9 + (src.boxPad || 0);
           const w = BOX.w / L.unit, h = BOX.h / L.unitY, t = BOX.title / L.unitY;
           for (const kind of e.orders) {
             const dir = kind.slice(0, 2), what = kind.slice(2);
@@ -828,6 +832,7 @@
     p.push(`</svg>`);
     const html = p.join("");
     if ($("map").dataset.html !== html) { $("map").innerHTML = html; $("map").dataset.html = html; }
+    if (window.GokkoCtc && GokkoCtc.on) GokkoCtc.draw({ X, Y, layout, map: $("map") }); // 人間卒業モード: 線路の上に進路のボタンを重ねる
     // 埋め込みのとき: 親の画面に、図の高さ（横スクロールの帯を含む）を知らせる
     if (EMBED && window.parent !== window) window.parent.postMessage({ gokkoTidHeight: document.documentElement.scrollHeight + 2 }, location.origin);
     $("gameTime").textContent = s.gameTime || "--:--:--";
@@ -886,7 +891,9 @@
   async function refresh() {
     try {
       if (!layout) {
-        layout = expand(await (await fetch("tid-layout.json", { cache: "no-store" })).json()); buildGraphs(); buildCuts();
+        let raw = await (await fetch("tid-layout.json", { cache: "no-store" })).json();
+        if (window.GokkoCtc && GokkoCtc.on) raw = await GokkoCtc.prepare(raw); // 人間卒業モード: 区間の駅だけにして大きく描く
+        layout = expand(raw); buildGraphs(); buildCuts();
         try { paths = (await (await fetch("tid-paths.json", { cache: "no-store" })).json()).paths || []; } catch (e) { paths = []; }
         buildNear();
       }

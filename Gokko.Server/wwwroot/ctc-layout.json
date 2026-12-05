@@ -1,0 +1,31 @@
+{
+  "_": "人間卒業モード（tid.html?ctc=区間ID）のボタンの置き場。sections は区間（サーバーの GraduateSections と同じ ID）、stations は駅ごとのボタンの束。束の at は在線位置の画面の駅の中の座標（tid-layout.json と同じ。左端の列の左の端と、1段目の線の高さ）。cols は左から順の列で、列の中は上から（grow が up なら下から）並べる進路。'1RA+2R' は総括制御で2つの進路をいっしょに取るボタン",
+  "unit": 30,
+  "unitY": 40,
+  "gapScale": 0.45,
+  "boxPad": 2.5,
+  "sections": {
+    "TH65": { "name": "大道寺（試作）", "stations": ["TH65"] }
+  },
+  "stations": {
+    "TH65": [
+      { "at": [0.3, 0], "grow": "down", "cols": [["1RA", "1RB", "1RC"], ["1RA+2R", "1RB+3R", "1RC+4R"]] },
+      { "at": [12.2, 0], "grow": "down", "cols": [["2R"]] },
+      { "at": [15.2, 4], "grow": "down", "cols": [["3R"]] },
+      { "at": [12.6, 6], "grow": "down", "cols": [["5L"], ["4R"]] },
+      { "at": [12.6, 8], "grow": "down", "cols": [["6L"]] },
+
+      { "at": [21.6, 0], "grow": "down", "cols": [["7R"], ["21RX", "21RY"]] },
+      { "at": [21.6, 4], "grow": "down", "cols": [["8R"], ["22RX", "22RE", "22RY"]] },
+      { "at": [17.3, 6], "grow": "down", "cols": [["11L"], ["27L"], ["9R"], ["23RX", "23RE", "23RY"]] },
+      { "at": [17.3, 8], "grow": "down", "cols": [["12L"], ["28L"], ["10R"], ["24RX", "24RE", "24RY"]] },
+      { "at": [23.9, 10], "grow": "down", "cols": [["25RX", "25RY", "25RE"]] },
+      { "at": [20.9, 12], "grow": "down", "cols": [["26RX", "26RY", "26RE"]] },
+
+      { "at": [41.2, 2], "grow": "down", "cols": [["29LB", "29LC", "29LD", "29L5", "29L6"], ["30R"]] },
+      { "at": [45.7, 0], "grow": "up", "cols": [["31LA", "31LB", "31LC", "31LD", "31L5", "31L6"]] },
+      { "at": [45.7, 2], "grow": "down", "cols": [["32LE", "32LA", "32LB", "32LC", "32LD", "32L5", "32L6"]] },
+      { "at": [48.6, 0], "grow": "up", "cols": [["13LC", "13LD"], ["13LC+11L", "13LD+12L"]] }
+    ]
+  }
+}
