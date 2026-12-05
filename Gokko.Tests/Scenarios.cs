@@ -665,6 +665,84 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             })
         ]),
 
+        // D6: 司令員の出勤中は、通告の下書きを待たせる（司令用管理画面の「通告の発行待ち」）。司令員が［発行］［発行しない］を選ぶ。
+        // 待っている間に同じ列車の下書きがまた出たら、1つにまとめ直す（抑止して外したなら、差し引きで消える）。退勤したら、待っていた下書きはすぐ発行する
+        new("司令員の出勤中は通告を待たせる", "17:30", 20, "司令員が出勤してから4本を先の駅で抑止する。通告は出ずに4つとも発行待ちになる。1本は発行・1本は発行しない・1本は抑止を外して消え、残る1本は退勤ですぐ発行される",
+        [
+            new(0.3, "司令員が出勤する", async d => { await d.DispatcherOnAsync(); d.Log("司令員（試験の中で作った人）が出勤した"); }),
+            new(2, "4本を、2つ先の駅で抑止する", async d =>
+            {
+                foreach (var (train, st) in (await d.UpcomingAsync(minStations: 4)).Take(4))
+                {
+                    await d.PostAsync("route/hold", new { train, station = st[1].Id, hold = true });
+                    d.Remember("held", train, st[1].Id);
+                    d.Log($"{train} を {st[1].Name} で抑止");
+                }
+                if (d.Recall("held").Count < 4) NoTarget(0, "抑止できる列車（4本）");
+            }),
+            // 下書きは最後の変更から実際の時刻で20秒（8倍速でロープレ時刻 約2.7分）
+            new(5.5, "通告は出ず、4本とも発行待ちになっている", async d =>
+            {
+                var (onDuty, waiting) = await d.NoticeWaitingAsync();
+                if (!onDuty) throw new InvalidOperationException("司令員が出勤中になっていません（発行待ちの口の onDuty）");
+                var notices = await d.NoticesAsync();
+                foreach (var (train, _) in d.Recall("held"))
+                {
+                    if (notices.Any(n => n.Train == train)) throw new InvalidOperationException($"司令員の出勤中なのに、{train} の通告が発行されました");
+                    var mine = waiting.Where(w => w.Key == $"train {train}").ToList();
+                    if (mine.Count != 1) throw new InvalidOperationException($"{train} の発行待ちが {mine.Count}つです（1つのはず）");
+                    if (!mine[0].Lines.Any(l => l.EndsWith(" 抑止"))) throw new InvalidOperationException($"{train} の発行待ちの見本に抑止がありません（{string.Join(" / ", mine[0].Lines)}）");
+                    d.Log($"発行待ち {mine[0].Id}: {string.Join(" / ", mine[0].Lines)}");
+                }
+            }),
+            new(5.7, "1本目は発行、2本目は発行しない、4本目は抑止を外す", async d =>
+            {
+                var held = d.Recall("held");
+                var (_, waiting) = await d.NoticeWaitingAsync();
+                long IdOf(string train) => waiting.First(w => w.Key == $"train {train}").Id;
+                await d.PostAsync($"dia-notice-waiting/{IdOf(held[0].Train)}/issue", new { });
+                d.Log($"{held[0].Train} の通告を発行した");
+                await d.PostAsync($"dia-notice-waiting/{IdOf(held[1].Train)}/discard", new { });
+                d.Log($"{held[1].Train} の通告を発行しないことにした");
+                var again = await d.TryPostAsync($"dia-notice-waiting/{IdOf(held[1].Train)}/issue", new { });
+                if (again.Ok) throw new InvalidOperationException("発行しないことにした下書きを、あとから発行できました");
+                await d.PostAsync("route/hold", new { train = held[3].Train, station = held[3].Station, hold = false });
+                d.Log($"{held[3].Train} の抑止を外した（待っている抑止の下書きと差し引きで消えるはず）");
+            }),
+            new(9, "発行した1本だけ通告が出て、外した1本は発行待ちから消え、残る1本はまだ待っている", async d =>
+            {
+                var held = d.Recall("held");
+                var notices = await d.NoticesAsync();
+                var (_, waiting) = await d.NoticeWaitingAsync();
+                var issued = notices.FirstOrDefault(n => n.Train == held[0].Train);
+                if (issued == null || !issued.Ticket.Any(t => t.EndsWith(" 抑止"))) throw new InvalidOperationException($"{held[0].Train} の抑止の通告が発行されていません");
+                d.Log($"{held[0].Train}: 第{issued.Number}号 {string.Join(" / ", issued.Ticket)}");
+                if (notices.Any(n => n.Train == held[1].Train)) throw new InvalidOperationException($"発行しないことにした {held[1].Train} の通告が出ています");
+                if (notices.Any(n => n.Train == held[3].Train)) throw new InvalidOperationException($"抑止して外した {held[3].Train} の通告が出ています");
+                if (waiting.Any(w => w.Key == $"train {held[3].Train}"))
+                    throw new InvalidOperationException($"抑止して外した {held[3].Train} が発行待ちに残っています（{string.Join(" / ", waiting.First(w => w.Key == $"train {held[3].Train}").Lines)}）");
+                if (waiting.Any(w => w.Key == $"train {held[1].Train}")) throw new InvalidOperationException($"発行しないことにした {held[1].Train} が発行待ちに残っています");
+                if (!waiting.Any(w => w.Key == $"train {held[2].Train}")) throw new InvalidOperationException($"{held[2].Train} が発行待ちにありません");
+                if (notices.Any(n => n.Train == held[2].Train)) throw new InvalidOperationException($"司令員の出勤中なのに、{held[2].Train} の通告が発行されました");
+            }),
+            new(9.2, "司令員が退勤する（1本は発行待ちのまま）", async d => { await d.DispatcherOffAsync(); d.Log("司令員が退勤した"); }),
+            new(10, "退勤で、待っていた1本の通告がすぐ発行され、発行待ちは空になる", async d =>
+            {
+                var held = d.Recall("held");
+                var (onDuty, waiting) = await d.NoticeWaitingAsync();
+                if (onDuty) throw new InvalidOperationException("退勤したのに、発行待ちの口が出勤中のままです");
+                if (waiting.Count > 0) throw new InvalidOperationException($"退勤したのに発行待ちが残っています（{string.Join(" / ", waiting.Select(w => w.Key))}）");
+                var n = (await d.NoticesAsync()).FirstOrDefault(n => n.Train == held[2].Train);
+                if (n == null || !n.Ticket.Any(t => t.EndsWith(" 抑止"))) throw new InvalidOperationException($"退勤しても {held[2].Train} の抑止の通告が発行されていません");
+                d.Log($"{held[2].Train}: 第{n.Number}号 {string.Join(" / ", n.Ticket)}（退勤で発行）");
+            }),
+            new(10.5, "抑止を外す", async d =>
+            {
+                foreach (var (train, station) in d.Recall("held").Take(3))
+                    await d.PostAsync("route/hold", new { train, station, hold = false });
+            })
+        ]),
+
         // 単線の交換駅では変えない: 対向列車のいる番線に変えると、指示どおりに両方が動けなくなる（司令員が見て決める所なので、試験では触らない）
         new("番線を変える", "12:00", 40, "複線の駅で、これから止まる駅の番線を、選べるほかの番線に変える（3回、2本ずつ。通過の駅・終着の駅は選ばない）",
         [
@@ -2199,6 +2277,18 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
             r.TryGetProperty("id", out var id) ? id.GetInt64() : 0, S(r, "key") ?? "",
             r.GetProperty("items").EnumerateArray().Select(i => (S(i, "kind") ?? "", S(i, "station"), S(i, "before"), S(i, "after"), S(i, "text") ?? "")).ToList())).ToList();
         return (Read("pending"), Read("ready"));
+    }
+
+    /// <summary>通告の発行待ち（/api/admin/dia-notice-waiting。D6）。OnDuty は司令員が出勤中か、Lines は運転通告券の行の見本。</summary>
+    public sealed record NoticeWaiting(long Id, string Key, string? Train, List<string> Lines);
+
+    public async Task<(bool OnDuty, List<NoticeWaiting> Waiting)> NoticeWaitingAsync()
+    {
+        var json = await http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/dia-notice-waiting");
+        static string? S(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        return (json.GetProperty("onDuty").GetBoolean(), json.GetProperty("waiting").EnumerateArray().Select(w => new NoticeWaiting(
+            w.GetProperty("id").GetInt64(), S(w, "key") ?? "", S(w, "train"),
+            w.GetProperty("lines").EnumerateArray().Select(l => S(l, "text") ?? "").ToList())).ToList());
     }
 
     /// <summary>発行した通告の1つ（/api/admin/dia-notices）。Ticket は運転通告券の行、Letters は運転通告書（駅ID → 欄と行）。</summary>

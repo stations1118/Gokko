@@ -46,8 +46,12 @@ public sealed record DiaNotice(
 /// <summary>
 /// 運転整理の通告の発行（D3）。通告の下書き（DiaNoticeDrafts。最後の変更から20秒）を受けて、書式どおりの文面を作り、通告番号を振って
 /// DiaChanges.db に残す。タブレットの運転通告券（D4）・信号制御盤の FAX の運転通告書（D5）は、ここが出した通告を読む。
-/// ・下書き → 発行の間に段（<see cref="AutoIssue"/>）を置く。いまは全部すぐ発行する。D6（司令員がいるときは発行するか選ぶ）はここを替え、
-///   待たせた下書きを <see cref="IssueWaiting"/>・<see cref="DiscardWaiting"/> で発行・破棄する
+/// ・下書き → 発行の間に段（<see cref="AutoIssue"/>）を置く（D6）。司令員の出勤中は下書きを待たせ、司令員が司令用管理画面で
+///   発行（<see cref="IssueWaiting"/>）か発行しない（<see cref="DiscardWaiting"/>）かを選ぶ。司令員がいなければ、すぐ発行する。
+///   待っている間に同じ列車（同じまとまり）の下書きがまた出たら、1つにまとめ直す（1列車1通告）。
+///   司令員が退勤したら（30分操作なしの自動退勤を含む）、待っていた下書きはすぐ発行する（<see cref="ReleaseWaiting"/>。数秒ごとに見る）。
+///   司令員が出勤したまま放っておいた下書きは、期限を切らずに待たせる（司令員が選ぶ。30分操作がなければ自動退勤で発行される）。
+///   待たせた下書きはメモリだけ（再起動・ロープレ時刻の設定で消える。指示そのものもメモリだけなので、合わせる）
 /// ・1列車1通告・1番号。券（その列車の運転士へ）と書（変更のある駅それぞれへ。その駅の行だけ）は同じ番号。出発順序・走行順は書だけで、番号も別
 /// ・同じ列車の、前に通告した変更（番線・発車時刻・停車・折返し・運休）をまた変えたら、前の通告を「第○号を取消」にして、正しい中身を
 ///   載せ直す（訂正）。前の通告には「取消」の印が付く。抑止と解除は、それぞれ1つの通告（解除は取消にしない）
@@ -69,10 +73,13 @@ public sealed class DiaNotices : BackgroundService
     private readonly List<DiaNoticeDrafts.Ready> _waiting = new();
     private (string Day, int Seq)? _last;
 
-    private sealed class Live(string number, IReadOnlyList<DiaNoticeState> state, IReadOnlyList<string> stations)
+    // State は訂正の対象の変更、Kept は訂正の対象でない変更（抑止）のうち、この通告でかけて、まだ外していないもの。
+    // 訂正でこの通告を取り消すときは、Kept も新しい通告に載せ直す（載せ直さないと、効いている抑止が券で取り消し線になる）
+    private sealed class Live(string number, IReadOnlyList<DiaNoticeState> state, List<DiaNoticeState> kept, IReadOnlyList<string> stations)
     {
         public readonly string Number = number;
         public readonly IReadOnlyList<DiaNoticeState> State = state;
+        public readonly List<DiaNoticeState> Kept = kept;
         public readonly IReadOnlyList<string> Stations = stations;
     }
 
@@ -85,10 +92,14 @@ public sealed class DiaNotices : BackgroundService
     }
 
     /// <summary>
-    /// 下書きをすぐ発行するか（false なら待たせる）。いまはいつも発行する。
-    /// D6 で「司令員がいるときは、司令員が発行するか選ぶ」に替える（待たせた下書きは <see cref="Waiting"/>）。
+    /// 下書きをすぐ発行するか（false なら待たせる。待たせた下書きは <see cref="Waiting"/>）。
+    /// Program.cs で「司令員がいなければ発行」（AutoInstructionRule.MayOverridePerson と同じ判定）にする。既定はいつも発行。
+    /// 待っている下書きも数秒ごとにこれで見直し、true になったら発行する（司令員の退勤）。
     /// </summary>
     public Func<DiaNoticeDrafts.Ready, bool> AutoIssue { get; set; } = _ => true;
+
+    /// <summary>待っている下書きを見直す間隔（司令員が退勤したら、これくらいで発行する）。</summary>
+    public static readonly TimeSpan ReleaseInterval = TimeSpan.FromSeconds(2);
 
     /// <summary>通告を発行した（D4・D5 が配る）。</summary>
     public event Action<DiaNotice>? Issued;
@@ -103,11 +114,75 @@ public sealed class DiaNotices : BackgroundService
     private static readonly HashSet<string> Correctable = new(StringComparer.Ordinal) { "track", "openAt", "stop", "turn", "cancel" };
 
     /// <summary>DiaNoticeDrafts.Readied を受ける（期限の来た下書き）。</summary>
+    /// 同じまとまり（列車など）の下書きが待っていれば、まず1つにまとめ直してから、発行するか待たせるかを決める。
     public void OnReady(DiaNoticeDrafts.Ready draft)
     {
-        if (!Issuable(draft)) return;
-        if (AutoIssue(draft)) Issue(draft, DateTime.UtcNow);
-        else lock (_lock) _waiting.Add(draft);
+        DiaNoticeDrafts.Ready? merged;
+        lock (_lock)
+        {
+            var old = _waiting.FirstOrDefault(w => w.Key == draft.Key);
+            if (old != null)
+            {
+                _waiting.Remove(old);
+                merged = Merge(old, draft);
+            }
+            else merged = draft;
+        }
+        if (merged == null || !Issuable(merged)) return; // まとめたら差し引きで変更がなくなった（入れてから取りやめた）
+        if (AutoIssue(merged)) Issue(merged, DateTime.UtcNow);
+        else lock (_lock) _waiting.Add(merged);
+    }
+
+    /// <summary>
+    /// 待っている下書き（older）に、あとから出た同じまとまりの下書き（newer）を重ねる。明細ごとに、始めの値は older、最後の値は newer。
+    /// 差し引きで変わらなくなった明細は落とす（DiaNoticeDrafts.Sweep と同じ考え）。番号は newer のもの（画面の「発行」は中身の変わった下書きを指さない）。
+    /// 何も残らなければ null。
+    /// </summary>
+    public static DiaNoticeDrafts.Ready? Merge(DiaNoticeDrafts.Ready older, DiaNoticeDrafts.Ready newer)
+    {
+        static (string, string?, string?, string?, string?) K(DiaNoticeDrafts.ReadyItem i) =>
+            (i.Kind, i.Train, i.Station, i.Station2, i.Kind == "eventStop" ? i.After ?? i.Before : null);
+        var items = older.Items.ToList();
+        foreach (var n in newer.Items)
+        {
+            var at = items.FindIndex(o => K(o) == K(n));
+            if (at < 0) { items.Add(n); continue; }
+            var o = items[at];
+            items.RemoveAt(at);
+            if (n.Kind is "turn" or "eventStop")
+            {
+                // 値を持たない変更: 入れてあったものを取り消したなら消える（取り消しが「取消」の文になる折返しと、足して消す催物用臨停設定）
+                var cleared = n.Kind == "turn" ? n.Text.Contains("取消") && !o.Text.Contains("取消") : o.Before == null && n.After == null;
+                if (cleared) continue;
+            }
+            else if (o.Before == n.After) continue;
+            items.Insert(at, n with { Before = o.Before, Sources = o.Sources.Union(n.Sources).ToList() });
+        }
+        if (items.Count == 0) return null;
+        return new DiaNoticeDrafts.Ready(newer.Id, newer.Key, newer.Label, older.FirstUtc, newer.ReadyUtc, older.Ops.Union(newer.Ops).ToList(), items);
+    }
+
+    /// <summary>
+    /// 待っている下書きのうち、いま発行してよくなったもの（<see cref="AutoIssue"/> が true。司令員が退勤した）を、出た順に発行する。
+    /// 発行した数を返す。<see cref="ExecuteAsync"/> が <see cref="ReleaseInterval"/> ごとに呼ぶ。
+    /// </summary>
+    public int ReleaseWaiting()
+    {
+        // AutoIssue は名簿の鍵を取るので、こちらの鍵の外で見る
+        var ready = Waiting().Where(d => AutoIssue(d)).ToList();
+        var n = 0;
+        foreach (var d in ready)
+        {
+            bool mine;
+            lock (_lock) mine = _waiting.Remove(d); // その間に司令員が選んだものは除く
+            if (!mine) continue;
+            if (Issue(d, DateTime.UtcNow) is { } notice)
+            {
+                n++;
+                _logger?.LogInformation("司令員がいないので、待っていた通告の下書き {Id}（{Label}）を第 {Number} 号で発行しました", d.Id, d.Label, notice.Number);
+            }
+        }
+        return n;
     }
 
     /// <summary>DiaChangeLog.Saved を受ける。ロープレ時刻の設定でまとめて取り消したら、効いている通告・待たせた下書きを忘れる（指示が全部消えるため）。</summary>
@@ -139,10 +214,18 @@ public sealed class DiaNotices : BackgroundService
         return d == null ? null : Issue(d, DateTime.UtcNow);
     }
 
-    /// <summary>待たせている下書きを、発行せずに捨てる。なければ false。</summary>
+    /// <summary>待たせている下書きを、発行せずに捨てる（司令員が「発行しない」を選んだ）。なければ false。変更の記録はそのまま残る。</summary>
     public bool DiscardWaiting(long draftId)
     {
-        lock (_lock) return _waiting.RemoveAll(w => w.Id == draftId) > 0;
+        DiaNoticeDrafts.Ready? d;
+        lock (_lock)
+        {
+            d = _waiting.FirstOrDefault(w => w.Id == draftId);
+            if (d != null) _waiting.Remove(d);
+        }
+        if (d == null) return false;
+        _logger?.LogInformation("通告の下書き {Id}（{Label}）を、司令員が発行しないことにしました", d.Id, d.Label);
+        return true;
     }
 
     // 通告にする明細（駅扱いだけの変更・運転課の臨時列車のグループの運休と差し替え・催物用臨停設定は除く）
@@ -169,15 +252,17 @@ public sealed class DiaNotices : BackgroundService
 
             var lines = new List<DiaNoticeLine>();
             var cancels = new List<string>();
-            List<DiaNoticeState> state;
+            List<DiaNoticeState> state, kept;
+            var touchedOthers = new HashSet<(string, string?)>();
             if (isOrder)
             {
                 foreach (var i in items) lines.AddRange(LinesOf(null, State(i)));
                 state = new List<DiaNoticeState>();
+                kept = new List<DiaNoticeState>();
             }
             else
             {
-                (state, cancels) = Correct(train!, items, lines);
+                (state, kept, cancels, touchedOthers) = Correct(train!, items, lines);
             }
 
             var stations = lines.SelectMany(x => x.Stations).Distinct().ToList();
@@ -196,7 +281,9 @@ public sealed class DiaNotices : BackgroundService
             {
                 var list = _live.TryGetValue(train, out var ls) ? ls : _live[train] = new List<Live>();
                 list.RemoveAll(x => cancels.Contains(x.Number));
-                if (state.Count > 0) list.Add(new Live(number, state, stations));
+                // 外した・かけ直した抑止は、前の通告の Kept から除く（効いているのは、いちばん新しい通告のもの）
+                foreach (var x in list) x.Kept.RemoveAll(k => touchedOthers.Contains(KeyOf(k.Kind, k.Station)));
+                if (state.Count > 0) list.Add(new Live(number, state, kept, stations));
             }
         }
 
@@ -207,13 +294,24 @@ public sealed class DiaNotices : BackgroundService
 
     /// <summary>
     /// 列車の通告の中身を組み立てる（_lock の中で）。前に通告した変更を変えたら、その通告を取り消して、効いている中身を全部載せ直す。
-    /// 返すのは、この通告で効いている変更（次の取消・訂正のため）と、取り消した通告の番号。
+    /// 取り消す通告にあった、訂正の対象でない変更（抑止）のうち、まだ外していないものも載せ直す。
+    /// 返すのは、この通告で効いている変更（次の取消・訂正のため）・この通告でかけていて効いている抑止（載せ直したものを含む）・
+    /// 取り消した通告の番号・この通告で触った訂正の対象でない変更のキー（かけた・外した。前の通告の Kept から除くため）。
+    /// _live は変えない（保存できたら Issue が変える）。
     /// </summary>
-    private (List<DiaNoticeState> State, List<string> Cancels) Correct(string train, List<DiaNoticeDrafts.ReadyItem> items, List<DiaNoticeLine> lines)
+    private (List<DiaNoticeState> State, List<DiaNoticeState> Kept, List<string> Cancels, HashSet<(string, string?)> TouchedOthers) Correct(
+        string train, List<DiaNoticeDrafts.ReadyItem> items, List<DiaNoticeLine> lines)
     {
         var live = _live.GetValueOrDefault(train) ?? new List<Live>();
         var touched = items.Where(i => Correctable.Contains(i.Kind)).Select(i => KeyOf(i.Kind, i.Station)).ToHashSet();
         var hit = live.Where(n => n.State.Any(s => touched.Contains(KeyOf(s.Kind, s.Station)))).ToList();
+        var touchedOthers = items.Where(i => !Correctable.Contains(i.Kind)).Select(i => KeyOf(i.Kind, i.Station)).ToHashSet();
+        // 取り消す通告の、まだ外していない抑止（この下書きで外す・かけ直すものは除く。それは下書きの行のほうに出る）
+        var carried = new List<DiaNoticeState>();
+        foreach (var k in hit.SelectMany(n => n.Kept))
+            if (!touchedOthers.Contains(KeyOf(k.Kind, k.Station)) && !carried.Any(c => KeyOf(c.Kind, c.Station) == KeyOf(k.Kind, k.Station)))
+                carried.Add(k);
+        var kept = new List<DiaNoticeState>(carried);
 
         // 効いている変更（キー → 変更）。並びは前の通告の並び、新しいものはあとに
         var keys = new List<(string, string?)>();
@@ -236,6 +334,7 @@ public sealed class DiaNotices : BackgroundService
             if (!Correctable.Contains(i.Kind))
             {
                 others.AddRange(LinesOf(train, s));
+                if (IsSet(s)) kept.Add(s);
                 continue;
             }
             var k = KeyOf(i.Kind, i.Station);
@@ -253,8 +352,9 @@ public sealed class DiaNotices : BackgroundService
 
         var state = keys.Where(cur.ContainsKey).Select(k => cur[k]).ToList();
         lines.AddRange(state.SelectMany(s => LinesOf(train, s)));
+        lines.AddRange(carried.SelectMany(s => LinesOf(train, s)));
         lines.AddRange(others);
-        return (state, hit.Select(n => n.Number).ToList());
+        return (state, kept, hit.Select(n => n.Number).ToList(), touchedOthers);
     }
 
     private static (string, string?) KeyOf(string kind, string? station) => kind is "turn" or "cancel" ? (kind, null) : (kind, station);
@@ -442,11 +542,24 @@ public sealed class DiaNotices : BackgroundService
         })
     };
 
-    /// <summary>待たせている下書きを API に返す形。</summary>
-    public object WaitingView() => Waiting().Select(d => new
+    /// <summary>
+    /// 待たせている下書きを API に返す形（司令用管理画面の「通告の発行待ち」）。lines は運転通告券の行の見本（head・body・note に分けたもの）。
+    /// 番号・取消（訂正）は発行したときに決まるので、ここには出さない。to は券の宛先（出発順序・走行順は駅あての書だけなので、駅の名前）。
+    /// </summary>
+    public object WaitingView() => Waiting().Select(d =>
     {
-        id = d.Id, key = d.Key, label = d.Label, readyAt = d.ReadyUtc, ops = d.Ops,
-        lines = Included(d).SelectMany(i => LinesOf(i.Kind is "order" or "section" ? null : i.Train, State(i))).Select(l => l.Ticket)
+        var isOrder = Included(d).All(i => i.Kind is "order" or "section");
+        var lines = Included(d).SelectMany(i => LinesOf(isOrder ? null : i.Train, State(i))).ToList();
+        var stations = lines.SelectMany(l => l.Stations).Distinct().ToList();
+        var train = isOrder ? null : Included(d).FirstOrDefault(i => i.Train != null)?.Train;
+        return new
+        {
+            id = d.Id, key = d.Key, label = isOrder ? d.Label : $"{train}列車", kind = isOrder ? "order" : "train", train,
+            firstAt = d.FirstUtc, readyAt = d.ReadyUtc, ops = d.Ops,
+            to = isOrder ? null : $"第{train}列車 運転士",
+            stations = stations.Select(s => new { station = s, stationName = StationLabel(s) }),
+            lines = lines.Select(l => new { field = l.Field, text = isOrder ? l.Letter : l.Ticket, head = l.Head, body = l.Body, note = l.Note, letter = l.Letter })
+        };
     }).ToList();
 
     // ---- 古いものを消す（起動時と6時間ごと） ----
@@ -460,6 +573,22 @@ public sealed class DiaNotices : BackgroundService
                 _logger?.LogInformation("運転整理の記録 {Ops}件・通告 {Notices}件を消しました（{Months}か月より古い運転日）", ops, notices, DiaChangeLog.KeepMonths);
         }
 
+        // 待っている下書き: 司令員が退勤したら（自動退勤を含む）発行する
+        async Task ReleaseLoop()
+        {
+            using var t = new PeriodicTimer(ReleaseInterval);
+            try
+            {
+                while (await t.WaitForNextTickAsync(stoppingToken))
+                {
+                    try { ReleaseWaiting(); }
+                    catch (Exception ex) { _logger?.LogWarning(ex, "待っていた通告の下書きの発行で失敗しました"); }
+                }
+            }
+            catch (OperationCanceledException) { }
+        }
+        var release = ReleaseLoop();
+
         Prune();
         using var timer = new PeriodicTimer(TimeSpan.FromHours(6));
         try
@@ -467,5 +596,6 @@ public sealed class DiaNotices : BackgroundService
             while (await timer.WaitForNextTickAsync(stoppingToken)) Prune();
         }
         catch (OperationCanceledException) { }
+        await release;
     }
 }
