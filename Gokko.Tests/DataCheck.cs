@@ -10,6 +10,7 @@ namespace Gokko.Tests;
 /// 見るファイル:
 /// ・Gokko.Server/Data: TrackCircuits.json（回路）・Signals.json（信号機）・Interlockings.json（進路。自動進路構成・自動運転列車が使う）
 ///   ・TrackRoutes.json（番線ごとの進路）・Stations.json・AiTrains.json（自動運転列車の距離の表）
+///   ・CrossingStops.csv（自動運転列車が踏切の特発で止まる所）
 /// ・Gokko.Server/wwwroot: relaypanel/stations・denshirendo/stations（信号制御盤・電子連動装置）、tid-layout.json・tid-paths.json（在線位置）
 ///
 /// 種類は2つ:
@@ -252,6 +253,30 @@ public static class DataCheck
                 foreach (var c in map.Values.SelectMany(r => r.Circuits).Distinct().Where(c => circuits.Contains(c) && !lengths.Contains(c)))
                     Diff("回路の長さがない", st, c, "進路が通る回路の長さが、自動運転列車の表（AiTrains.json の circuitLengths）にありません");
         }
+
+        // ---- 自動運転列車が踏切の特発で止まる所（CrossingStops.csv: 踏切, 信号機, 距離） ----
+        var crossings = Load(Path.Combine(data, "Crossings.json")).EnumerateArray().Select(c => c.GetString() ?? "").ToHashSet();
+        var stopsPath = Path.Combine(data, "CrossingStops.csv");
+        var guarded = new HashSet<string>();
+        if (!File.Exists(stopsPath)) Err("ファイルがない", "踏切", "CrossingStops.csv", "自動運転列車が踏切の特発で止まる所の表がありません");
+        else
+        {
+            var rows = File.ReadAllLines(stopsPath).Select((l, i) => (Line: l.Trim().TrimStart('﻿'), No: i + 1))
+                .Where(x => x.Line.Length > 0 && !x.Line.StartsWith('#') && !x.Line.StartsWith("踏切,"));
+            foreach (var (line, no) in rows)
+            {
+                var c = line.Split(',').Select(x => x.Trim()).ToArray();
+                var where = $"{no}行目";
+                if (c.Length < 3) { Err("形", "踏切", where, "「踏切, 信号機, 距離」の形ではありません"); continue; }
+                if (!crossings.Contains(c[0])) Err("踏切の名前", "踏切", where, $"踏切「{c[0]}」が踏切の一覧（Crossings.json）にありません");
+                if (!signals.Contains(c[1])) Err("信号機の名前", "踏切", where, $"信号機「{c[1]}」が信号機の一覧にありません");
+                if (!double.TryParse(c[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var m) || m < 0 || m > 3000)
+                    Err("距離", "踏切", where, $"距離「{c[2]}」が 0〜3000 の m ではありません");
+                guarded.Add(c[0]);
+            }
+        }
+        foreach (var c in crossings.Where(c => !guarded.Contains(c)))
+            Diff("踏切の止まる所がない", "踏切", c, "CrossingStops.csv に行がないので、自動運転列車はこの踏切の特発で止まりません");
 
         return list.Distinct().ToList();
     }
