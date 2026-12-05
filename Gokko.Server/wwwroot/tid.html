@@ -601,6 +601,14 @@
       + `<text x="${px + CHIP.w / 2}" y="${py + 13}" class="chip" fill="${c.fg}">${esc(train)}</text>${ai(c.fg)}</g>`;
   }
 
+  // 人間卒業モード: 札の枠は描かず、在線の線の上に列番の文字だけを種別の色で書く（線の上には進路のボタンを並べるので、ボタンより上に出す）。
+  // 遅れは赤で「+3」。押すと時刻表
+  function trainText(x, y, train, delay) {
+    const c = typeColor(train), fill = c.bg === "#ffffff" ? "#1f2937" : c.bg === "#bebebe" ? "#6b7280" : c.bg;
+    return `<g class="chipg" data-train="${esc(train)}"><text x="${x}" y="${y - 11}" class="ctcTrain" fill="${fill}">${esc(train)}${aiTrains.has(train) ? "*" : ""}`
+      + `${delay ? `<tspan class="d"> +${delay}</tspan>` : ""}</text></g>`;
+  }
+
   // 順序の札の並び（最大5件）。左上が (px, py)。
   // stair = "下り" / "上り"（複線の発車・到着の順序）: 1行ごとにずらす。先の列車ほど、進む向きの側に出る
   //   （下り＝左へ進むので、1本目が左で下へ行くほど右。上り＝右へ進むので、1本目が右で下へ行くほど左）
@@ -705,6 +713,7 @@
   }
 
   function render(s) {
+    if (window.GokkoCtc && GokkoCtc.on) s = GokkoCtc.fake(s); // 人間卒業モードの仮の在線（&demo=1。見た目を確かめるだけ）
     const maxX = Math.max(...Object.values(layout.circuits).flat(2).map((p) => p[0]),
       ...layout.boxes.map((b) => b.x + BOX.w / layout.unit));
     const w = (maxX - minX + PAD.left + PAD.right) * layout.unit, h = (maxY - minY + PAD.top + PAD.bottom) * layout.unitY;
@@ -736,6 +745,8 @@
       .delay { font-size: 12px; font-weight: 700; fill: #c62828; paint-order: stroke; stroke: var(--bg); stroke-width: 3px; }
       .chipg { cursor: pointer; }
       .chipDelay { font-size: 11px; font-weight: 700; fill: #ff5b5b; text-anchor: end; }
+      .ctcTrain { font-size: 13px; font-weight: 800; text-anchor: middle; paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-linejoin: round; }
+      .ctcTrain .d { fill: #c62828; font-size: 12px; }
     </style>`);
 
     for (const f of layout.platforms) p.push(`<rect x="${X(f.x)}" y="${Y(f.y) - 6}" width="${f.w * layout.unit}" height="12" rx="2" fill="var(--platform)"/>`);
@@ -807,6 +818,7 @@
     for (const t of drawOrder) {
       const a = trainAnchor(trainLines.get(t.train) || []);
       if (!a) { outside.push(`${t.train}（${t.circuits.join("・") || "位置不明"}）`); continue; }
+      if (window.GokkoCtc && GokkoCtc.on) { p.push(trainText(X(a[0]), Y(a[1]), t.train, t.delay)); continue; }
       p.push(chip(X(a[0]) - CHIP.w / 2, Y(a[1]) - CHIP.h / 2, t.train));
       // 遅れ（1分以上）: 札の右に「+3」
       if (t.delay) p.push(`<text x="${X(a[0]) + CHIP.w / 2 + 3}" y="${Y(a[1]) + 4}" class="delay">+${t.delay}</text>`);

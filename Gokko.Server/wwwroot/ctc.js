@@ -8,7 +8,8 @@
   const SECTION = new URLSearchParams(location.search).get("ctc");
   if (!SECTION) { window.GokkoCtc = { on: false }; return; }
 
-  const COLW = 62, ROWH = 22, GAP = 3;   // ボタンの大きさ（px）。ボタンは進路の向きへ浅く尖った形
+  // ボタンの大きさ（px）。文字（てこの名前は4文字まで）に合わせて小さく。まとめたボタン（総括制御）だけ幅を広く。進路の向きへ浅く尖った形
+  const COLW = 38, COMBOW = 60, ROWH = 17, GAP = 2, TIP = 5;
   let conf = null;          // ctc-layout.json
   let section = null;       // { name, stations }
   const data = {};          // 駅 → 盤の駅データ（進路・てこ）
@@ -31,28 +32,27 @@
     .ctcSt.wait { background: #e8f0ff; color: #1f4fb0; }
     #ctcOverlay { position: absolute; left: 0; top: 0; pointer-events: none; }
     #ctcOverlay.off .rb { opacity: .45; }
-    /* ボタンは進路の向きへ尖った矢印の形（dr＝右へ、dl＝左へ）。縁は外の形、塗りは内の形（2px 内側）で描く */
+    /* ボタンは進路の向きへ尖った矢印の形（dr＝右へ、dl＝左へ）。縁は外の形、塗りは内の形（1.5px 内側）で描く。信号が開いたら、尖っていない側に緑の帯 */
     .rb { position: absolute; width: ${COLW}px; height: ${ROWH}px; pointer-events: auto; cursor: pointer; isolation: isolate;
           display: flex; align-items: center; justify-content: center; padding: 0; border: none; border-radius: 0;
-          font: 700 12px/1 "Yu Gothic UI", "Hiragino Sans", system-ui, sans-serif; letter-spacing: .02em;
+          font: 700 11px/1 "Yu Gothic UI", "Hiragino Sans", system-ui, sans-serif; letter-spacing: 0;
           transition: transform .06s; white-space: nowrap; background: var(--edge); color: var(--ink); clip-path: var(--outer); }
     .rb::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--fill); clip-path: var(--inner); }
-    .rb.dr { --outer: polygon(0 0, calc(100% - 6px) 0, 100% 50%, calc(100% - 6px) 100%, 0 100%);
-             --inner: polygon(2px 2px, calc(100% - 7px) 2px, calc(100% - 2.6px) 50%, calc(100% - 7px) calc(100% - 2px), 2px calc(100% - 2px)); padding-right: 5px; }
-    .rb.dl { --outer: polygon(6px 0, 100% 0, 100% 100%, 6px 100%, 0 50%);
-             --inner: polygon(7px 2px, calc(100% - 2px) 2px, calc(100% - 2px) calc(100% - 2px), 7px calc(100% - 2px), 2.6px 50%); padding-left: 5px; }
+    .rb.dr { --outer: polygon(0 0, calc(100% - ${TIP}px) 0, 100% 50%, calc(100% - ${TIP}px) 100%, 0 100%);
+             --inner: polygon(1.5px 1.5px, calc(100% - ${TIP + 0.8}px) 1.5px, calc(100% - 2px) 50%, calc(100% - ${TIP + 0.8}px) calc(100% - 1.5px), 1.5px calc(100% - 1.5px)); padding: 0 ${TIP}px 0 3px; }
+    .rb.dl { --outer: polygon(${TIP}px 0, 100% 0, 100% 100%, ${TIP}px 100%, 0 50%);
+             --inner: polygon(${TIP + 0.8}px 1.5px, calc(100% - 1.5px) 1.5px, calc(100% - 1.5px) calc(100% - 1.5px), ${TIP + 0.8}px calc(100% - 1.5px), 2px 50%); padding: 0 3px 0 ${TIP}px; }
     .rb:active { transform: translateY(1px); }
-    .rb.combo { font-size: 11px; }
+    .rb.combo { width: ${COMBOW}px; font-size: 10px; }
     .rb.main  { --edge: #d62828; --fill: #fff3f3; --ink: #b3191f; }
     .rb.shunt { --edge: #8b93a1; --fill: #ffffff; --ink: #303846; }
     .rb.main.set  { --fill: #d62828; --ink: #fff; }
     .rb.shunt.set { --edge: #111827; --fill: #e5e8ee; --ink: #111827; }
-    .rb.go::after { content: ""; position: absolute; top: 4px; width: 6px; height: 6px; border-radius: 50%; background: #2fd05a; box-shadow: 0 0 4px #2fd05a; }
-    .rb.dr.go::after { left: 4px; }
-    .rb.dl.go::after { right: 4px; }
+    .rb.go::after { content: ""; position: absolute; top: 1.5px; bottom: 1.5px; width: 3px; background: #2fd05a; }
+    .rb.dr.go::after { left: 1.5px; }
+    .rb.dl.go::after { right: 1.5px; }
     .rb.wait { animation: ctcBlink .8s steps(2, start) infinite; }
     .rb.rel  { animation: ctcBlink 1.6s steps(2, start) infinite; }
-    .rb .sec { font-size: 10px; margin-left: 3px; opacity: .85; }
     #ctcOverlay.armed .rb.set, #ctcOverlay.armed .rb.wait, #ctcOverlay.armed .rb.rel { --edge: #e07000; }
     @keyframes ctcBlink { to { filter: brightness(1.35) saturate(.4); opacity: .55; } }
     #ctcToast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #1d2330; color: #fff; padding: 8px 16px; border-radius: 8px; font-size: 14px; z-index: 20; display: none; }
@@ -187,7 +187,7 @@
       if (!stn) continue;
       for (const g of conf.stations[st] || []) {
         g.cols.forEach((col, ci) => col.forEach((id, ri) => {
-          const left = X(stn.x0 + g.at[0]) + ci * (COLW + GAP);
+          const left = X(stn.x0 + g.at[0]) + g.cols.slice(0, ci).reduce((a, c) => a + (c.some((x) => x.includes("+")) ? COMBOW : COLW) + GAP, 0);
           const top = Y(g.at[1]) - ROWH / 2 + (g.grow === "up" ? -1 : 1) * ri * (ROWH + GAP);
           out.push({ st, id, left, top });
         }));
@@ -196,47 +196,6 @@
     return out;
   }
 
-
-  // ---- 信号機の記号（信号制御盤の信号表示灯と同じ形を、白地に合わせた色で）----
-  // 1本の柱に、入換信号機（扇形）と主信号機（丸に ✕）を並べる。足は信号機の場所、進む向きへ伸ばす。左へ進む信号は足で 180° 回す。
-  // 埋め込みの灯は、その信号機の進路の信号が開いていれば緑、そうでなければ赤。置き場は ctc-layout.json の signals
-  // （[x, y, 置く側 "a"＝線の上・"b"＝線の下, てこ…]。てこは "9R" のように番号と向き）
-  function signalSvg(X, Y, layout) {
-    const out = [];
-    for (const st of section.stations) {
-      const stn = layout.stations.find((x) => x.id === st);
-      for (const [x, y, side, ...levers] of (conf.signals && conf.signals[st]) || []) {
-        if (!stn) continue;
-        const kinds = levers.map((lv) => ({ lv, kind: (data[st].signalLevers.find((l) => l.n === lv.slice(0, -1)) || {}).kind }));
-        const shunt = kinds.find((k) => k.kind === "shunt"), main = kinds.find((k) => k.kind !== "shunt");
-        const px = X(stn.x0 + x), py = Y(y) + (side === "b" ? 1 : -1) * 22;
-        const left = levers[0].endsWith("L");
-        const p = [`<line x1="0" y1="-6" x2="0" y2="6"/>`, `<line x1="0" y1="0" x2="8" y2="0"/>`];
-        let cx = 8;
-        if (shunt) {
-          p.push(`<path d="M8,8 V-8 H24 A16,16 0 0 1 8,8 Z M8,-8 L19.3,3.3"/>`);
-          p.push(`<circle class="lamp" data-st="${esc(st)}" data-lv="${esc(shunt.lv)}" cx="14.8" cy="-1.3" r="3.2"/>`);
-          cx = 24;
-        }
-        if (main) {
-          const c = cx + 8;
-          if (!shunt) p.push(`<line x1="${cx}" y1="0" x2="${c - 7.5}" y2="0"/>`);
-          p.push(`<circle cx="${c}" cy="0" r="7.5"/><path d="M${c - 5.3},-5.3 L${c + 5.3},5.3 M${c + 5.3},-5.3 L${c - 5.3},5.3"/>`);
-          p.push(`<circle class="lamp" data-st="${esc(st)}" data-lv="${esc(main.lv)}" cx="${c}" cy="0" r="3.4"/>`);
-        }
-        out.push(`<g transform="translate(${px},${py})${left ? " rotate(180)" : ""}">${p.join("")}</g>`);
-      }
-    }
-    return `<svg id="ctcSig" width="1" height="1" style="position:absolute;left:0;top:0;overflow:visible;pointer-events:none">
-      <g fill="none" stroke="#4b5563" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">${out.join("")}</g></svg>`;
-  }
-
-  // てこ（"9R"）の進路のどれかの信号が開いているか
-  function leverGo(st, lv) {
-    const s = state[st];
-    if (!s || !data[st]) return false;
-    return data[st].routes.some((r) => r.lever + r.side === lv && s.go.includes(r.name));
-  }
   let placed = [];
   function draw({ X, Y, layout, map }) {
     const scroll = map.parentElement;
@@ -254,7 +213,7 @@
       last.key = key;
       placed = buttons(X, Y, layout);
       overlay.innerHTML = placed.map((b, i) => `<button class="rb ${kindOf(b.st, b.id)} ${dirOf(b.st, b.id)}${b.id.includes("+") ? " combo" : ""}" data-i="${i}"
-        style="left:${b.left}px;top:${b.top}px" title="${esc(b.id.includes("+") ? b.id.replace("+", " と ") + " をいっしょに取る（総括制御）" : b.id)}"><span class="lab">${esc(b.id)}</span></button>`).join("") + signalSvg(X, Y, layout);
+        style="left:${b.left}px;top:${b.top}px" title="${esc(b.id.includes("+") ? b.id.replace("+", " と ") + " をいっしょに取る（総括制御）" : b.id)}"><span class="lab">${esc(b.id)}</span></button>`).join("");
     }
     paint();
   }
@@ -269,13 +228,9 @@
       const s = statusOf(b.st, b.id);
       const cls = `rb ${kindOf(b.st, b.id)} ${dirOf(b.st, b.id)}${b.id.includes("+") ? " combo" : ""} ${s.cls}`;
       if (el.className !== cls) el.className = cls;
-      const sec = s.sec != null ? `<span class="sec">${s.sec}</span>` : "";
-      const html = `<span class="lab">${esc(b.id)}${sec}</span>`;
+      // 接近鎖錠の時素で解ける途中は、名前の代わりに残りの秒を出す（ボタンが小さいので。どの進路かは点滅で分かる）
+      const html = `<span class="lab">${s.sec != null ? s.sec + "秒" : esc(b.id)}</span>`;
       if (el.innerHTML !== html) el.innerHTML = html;
-    });
-    overlay.querySelectorAll("#ctcSig .lamp").forEach((el) => {
-      const fill = leverGo(el.dataset.st, el.dataset.lv) ? "#22c55e" : "#d62828";
-      if (el.getAttribute("fill") !== fill) { el.setAttribute("fill", fill); el.setAttribute("stroke", "none"); }
     });
   }
   setInterval(paint, 500);   // 時素の秒を進める
@@ -307,5 +262,17 @@
   })();
   ready.catch((e) => { const er = $("error"); if (er) er.textContent = e.message; });
 
-  window.GokkoCtc = { on: true, prepare, draw };
+  // ---- 仮の在線（&demo=1）: 混んだときの見た目を確かめるため、ctc-layout.json の demo の列車がいることにして描く ----
+  // 画面の中だけで、サーバーには何も送らない。本当にいる列車と同じ列番は足さない
+  const DEMO = new URLSearchParams(location.search).get("demo") === "1";
+  function fake(s) {
+    if (!DEMO || !conf || !conf.demo || !s || !s.tid) return s;
+    const have = new Set(s.tid.trains.map((t) => t.train));
+    const add = section.stations.flatMap((st) => conf.demo[st] || [])
+      .filter(([train]) => !have.has(train))
+      .map(([train, circuits, delay]) => ({ train, circuits: [].concat(circuits), recent: [], delay: delay || 0 }));
+    return { ...s, tid: { ...s.tid, trains: s.tid.trains.concat(add) } };
+  }
+
+  window.GokkoCtc = { on: true, prepare, draw, fake };
 })();
