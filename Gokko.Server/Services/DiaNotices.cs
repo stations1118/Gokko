@@ -73,10 +73,13 @@ public sealed class DiaNotices : BackgroundService
     private readonly List<DiaNoticeDrafts.Ready> _waiting = new();
     private (string Day, int Seq)? _last;
 
-    private sealed class Live(string number, IReadOnlyList<DiaNoticeState> state, IReadOnlyList<string> stations)
+    // State は訂正の対象の変更、Kept は訂正の対象でない変更（抑止）のうち、この通告でかけて、まだ外していないもの。
+    // 訂正でこの通告を取り消すときは、Kept も新しい通告に載せ直す（載せ直さないと、効いている抑止が券で取り消し線になる）
+    private sealed class Live(string number, IReadOnlyList<DiaNoticeState> state, List<DiaNoticeState> kept, IReadOnlyList<string> stations)
     {
         public readonly string Number = number;
         public readonly IReadOnlyList<DiaNoticeState> State = state;
+        public readonly List<DiaNoticeState> Kept = kept;
         public readonly IReadOnlyList<string> Stations = stations;
     }
 
@@ -249,15 +252,17 @@ public sealed class DiaNotices : BackgroundService
 
             var lines = new List<DiaNoticeLine>();
             var cancels = new List<string>();
-            List<DiaNoticeState> state;
+            List<DiaNoticeState> state, kept;
+            var touchedOthers = new HashSet<(string, string?)>();
             if (isOrder)
             {
                 foreach (var i in items) lines.AddRange(LinesOf(null, State(i)));
                 state = new List<DiaNoticeState>();
+                kept = new List<DiaNoticeState>();
             }
             else
             {
-                (state, cancels) = Correct(train!, items, lines);
+                (state, kept, cancels, touchedOthers) = Correct(train!, items, lines);
             }
 
             var stations = lines.SelectMany(x => x.Stations).Distinct().ToList();
@@ -276,7 +281,9 @@ public sealed class DiaNotices : BackgroundService
             {
                 var list = _live.TryGetValue(train, out var ls) ? ls : _live[train] = new List<Live>();
                 list.RemoveAll(x => cancels.Contains(x.Number));
-                if (state.Count > 0) list.Add(new Live(number, state, stations));
+                // 外した・かけ直した抑止は、前の通告の Kept から除く（効いているのは、いちばん新しい通告のもの）
+                foreach (var x in list) x.Kept.RemoveAll(k => touchedOthers.Contains(KeyOf(k.Kind, k.Station)));
+                if (state.Count > 0) list.Add(new Live(number, state, kept, stations));
             }
         }
 
@@ -287,13 +294,24 @@ public sealed class DiaNotices : BackgroundService
 
     /// <summary>
     /// 列車の通告の中身を組み立てる（_lock の中で）。前に通告した変更を変えたら、その通告を取り消して、効いている中身を全部載せ直す。
-    /// 返すのは、この通告で効いている変更（次の取消・訂正のため）と、取り消した通告の番号。
+    /// 取り消す通告にあった、訂正の対象でない変更（抑止）のうち、まだ外していないものも載せ直す。
+    /// 返すのは、この通告で効いている変更（次の取消・訂正のため）・この通告でかけていて効いている抑止（載せ直したものを含む）・
+    /// 取り消した通告の番号・この通告で触った訂正の対象でない変更のキー（かけた・外した。前の通告の Kept から除くため）。
+    /// _live は変えない（保存できたら Issue が変える）。
     /// </summary>
-    private (List<DiaNoticeState> State, List<string> Cancels) Correct(string train, List<DiaNoticeDrafts.ReadyItem> items, List<DiaNoticeLine> lines)
+    private (List<DiaNoticeState> State, List<DiaNoticeState> Kept, List<string> Cancels, HashSet<(string, string?)> TouchedOthers) Correct(
+        string train, List<DiaNoticeDrafts.ReadyItem> items, List<DiaNoticeLine> lines)
     {
         var live = _live.GetValueOrDefault(train) ?? new List<Live>();
         var touched = items.Where(i => Correctable.Contains(i.Kind)).Select(i => KeyOf(i.Kind, i.Station)).ToHashSet();
         var hit = live.Where(n => n.State.Any(s => touched.Contains(KeyOf(s.Kind, s.Station)))).ToList();
+        var touchedOthers = items.Where(i => !Correctable.Contains(i.Kind)).Select(i => KeyOf(i.Kind, i.Station)).ToHashSet();
+        // 取り消す通告の、まだ外していない抑止（この下書きで外す・かけ直すものは除く。それは下書きの行のほうに出る）
+        var carried = new List<DiaNoticeState>();
+        foreach (var k in hit.SelectMany(n => n.Kept))
+            if (!touchedOthers.Contains(KeyOf(k.Kind, k.Station)) && !carried.Any(c => KeyOf(c.Kind, c.Station) == KeyOf(k.Kind, k.Station)))
+                carried.Add(k);
+        var kept = new List<DiaNoticeState>(carried);
 
         // 効いている変更（キー → 変更）。並びは前の通告の並び、新しいものはあとに
         var keys = new List<(string, string?)>();
@@ -316,6 +334,7 @@ public sealed class DiaNotices : BackgroundService
             if (!Correctable.Contains(i.Kind))
             {
                 others.AddRange(LinesOf(train, s));
+                if (IsSet(s)) kept.Add(s);
                 continue;
             }
             var k = KeyOf(i.Kind, i.Station);
@@ -333,8 +352,9 @@ public sealed class DiaNotices : BackgroundService
 
         var state = keys.Where(cur.ContainsKey).Select(k => cur[k]).ToList();
         lines.AddRange(state.SelectMany(s => LinesOf(train, s)));
+        lines.AddRange(carried.SelectMany(s => LinesOf(train, s)));
         lines.AddRange(others);
-        return (state, hit.Select(n => n.Number).ToList());
+        return (state, kept, hit.Select(n => n.Number).ToList(), touchedOthers);
     }
 
     private static (string, string?) KeyOf(string kind, string? station) => kind is "turn" or "cancel" ? (kind, null) : (kind, station);
