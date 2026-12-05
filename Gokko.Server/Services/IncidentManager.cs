@@ -172,6 +172,9 @@ public sealed class IncidentManager(GameData data, GameClock clock, RandomOption
         return names.Count == 0 ? new List<Incident>() : Release(names, "自動復帰");
     }
 
+    /// <summary>深刻な特発の理由か（Reasons.json の protect。自動運転列車が見たら防護無線を発報する）。一覧にない理由は深刻でない。</summary>
+    public bool IsSevere(string reason) => data.ReasonSpecOf(reason)?.Protect == true;
+
     public List<Incident> Snapshot()
     {
         lock (_lock) return _active.Values.OrderBy(i => i.StartedUtc).ToList();

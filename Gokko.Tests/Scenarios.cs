@@ -36,7 +36,116 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         list.AddRange(Operations());
         list.Add(TokuhatsuCancel());
         list.Add(CrossingStop());
+        list.Add(CrossingProtect(false));
+        list.Add(CrossingProtect(true));
         return list;
+    }
+
+    /// <summary>
+    /// 深刻な踏切の特発（自動車の立ち往生。Reasons.json の protect）で、自動運転列車が防護無線を発報する（AiTrains.Crossing.cs。ユーザーが決めた。2026-12-05）。
+    /// 駒野3号踏切に「踏切内で自動車が立ち往生している」の特発を出す。最初に見た自動運転列車が踏切の手前で止まって防護無線を発報し、
+    /// 受信範囲にいるほかの自動運転列車が「防護無線により停車中」で止まること、司令への報告（停止・防護無線発報・運転再開）が出ることを確かめる。
+    /// 発報した列車が止まって1分たったら特発を復帰させる。
+    /// ・司令員不在（dispatcher = false）: 復帰を確かめたところで発報が自動で解除され、発報した列車も止まっていた列車も動き出す
+    /// ・司令員の出勤中（dispatcher = true）: 復帰を確かめても発報は続き、発報した列車は止まったまま。司令員が解除すると動き出す
+    /// </summary>
+    private static Scenario CrossingProtect(bool dispatcher)
+    {
+        const string crossing = "駒野3号踏切";
+        const string reason = "踏切内で自動車が立ち往生している";
+        string? issuer = null;
+        double? stoppedAt = null, releasedAt = null, clearedAt = null;
+        var heldAfterRelease = false;
+        var resumed = false;
+        var othersStopped = new HashSet<string>();
+        var othersResumed = new HashSet<string>();
+
+        async Task Watch(Driver d, double at)
+        {
+            var (_, prot) = await d.CrossingReportsAsync();
+            var statuses = await d.AiStatusesAsync();
+            if (issuer == null && prot.Count > 0)
+            {
+                issuer = prot[0];
+                d.Log($"{issuer} が防護無線を発報した（{(statuses.TryGetValue(issuer, out var st0) ? st0 : "?")}）");
+            }
+            foreach (var (train, status) in statuses)
+            {
+                if (train == issuer) continue;
+                if (status.StartsWith("防護無線") && othersStopped.Add(train)) d.Log($"{train} が防護無線で止まる: 「{status}」");
+                if (othersStopped.Contains(train) && !status.StartsWith("防護無線") && prot.Count == 0 && othersResumed.Add(train)) d.Log($"{train} が動き出した: 「{status}」");
+            }
+            if (issuer == null || !statuses.TryGetValue(issuer, out var s)) return;
+            if (stoppedAt == null && s.Contains($"{crossing} の特発により停車中"))
+            {
+                stoppedAt = at;
+                d.Log($"{issuer} が {crossing} の手前で止まった「{s}」");
+                return;
+            }
+            if (stoppedAt is { } st && releasedAt == null && at - st >= 1)
+            {
+                await d.PostAsync("release", new { crossing });
+                releasedAt = at;
+                d.Log($"{crossing} の特発を復帰させた（{issuer}「{s}」）");
+                return;
+            }
+            if (releasedAt is not { } rel) return;
+            if (dispatcher && clearedAt == null)
+            {
+                // 復帰を確かめる20秒（ロープレ時刻）より十分あと: 発報が続き、発報した列車は防護無線で止まっている
+                if (at - rel < 1.5) return;
+                heldAfterRelease = prot.Contains(issuer) && s.StartsWith("防護無線");
+                d.Log($"復帰から{at - rel:0.0}分: {issuer}「{s}」・発報{(prot.Contains(issuer) ? "中" : "なし")}");
+                await d.PostAsync("crossing-protection/clear", new { train = issuer });
+                clearedAt = at;
+                d.Log($"司令員が {issuer} の防護無線を解除した");
+                return;
+            }
+            if (!resumed && !s.Contains("特発") && !s.StartsWith("防護無線"))
+            {
+                resumed = true;
+                d.Log($"{issuer} が動き出した「{s}」");
+            }
+        }
+
+        var steps = new List<Step>();
+        if (dispatcher) steps.Add(new(0.3, "司令員が出勤する", async d => { await d.DispatcherOnAsync(); d.Log("司令員（試験の中で作った人）が出勤した"); }));
+        steps.Add(new(0.5, $"{crossing} に「{reason}」の特発を作動させる", async d =>
+        {
+            await d.PostAsync("trigger", new { crossing, reason });
+            d.Log($"{crossing} の特発を作動させた（{reason}）");
+        }));
+        for (var m = 1.0; m <= 20; m += 0.5)
+        {
+            var at = m;
+            steps.Add(new(at, "自動運転列車と防護無線を見る", d => Watch(d, at)));
+        }
+        steps.Add(new(21, "防護無線を発報し、ほかの列車が止まり、解除のあと動き出した", async d =>
+        {
+            if (issuer == null) throw new InvalidOperationException($"{crossing} の深刻な特発で、どの自動運転列車も防護無線を発報しませんでした");
+            if (stoppedAt == null) throw new InvalidOperationException($"{issuer} が {crossing} の手前で止まりませんでした: {await d.AiStatusAsync(issuer)}");
+            if (othersStopped.Count == 0) throw new InvalidOperationException($"{issuer} の防護無線で止まった自動運転列車がありません");
+            if (!d.RecordLines("incidents").Any(l => l.Contains($"防護無線: {issuer}（自動運転）が") && l.Contains($"{crossing} の特発")))
+                throw new InvalidOperationException($"記録に「防護無線: {issuer}（自動運転）が … で発報」がありません");
+            if (releasedAt == null) throw new InvalidOperationException("特発を復帰させていません");
+            if (dispatcher && !heldAfterRelease) throw new InvalidOperationException($"司令員の出勤中なのに、特発の復帰のあと {issuer} の防護無線が続いていない（または {issuer} が止まっていない）");
+            if (dispatcher && clearedAt == null) throw new InvalidOperationException("司令員が防護無線を解除していません");
+            if (!resumed) throw new InvalidOperationException($"{issuer} が動き出していません: {await d.AiStatusAsync(issuer)}");
+            if (othersResumed.Count == 0) throw new InvalidOperationException($"防護無線で止まっていた列車（{string.Join("・", othersStopped)}）が、解除のあと動き出していません");
+            var (reports, prot) = await d.CrossingReportsAsync();
+            if (prot.Contains(issuer)) throw new InvalidOperationException($"{issuer} の防護無線が残っています");
+            var mine = reports.Where(r => r.Train == issuer).Select(r => r.Text).ToList();
+            d.Log($"{issuer} の報告（新しい順）: {string.Join(" ／ ", mine)}");
+            var resume = dispatcher ? "防護無線の解除を確認、運転再開" : "防護無線を解除（司令員不在のため自動）、運転再開";
+            foreach (var want in new[] { "特発で停止", "防護無線発報", resume })
+                if (!mine.Any(t => t.StartsWith(want))) throw new InvalidOperationException($"{issuer} の報告に「{want}」がありません");
+            if (d.RecordLines("incidents").Any(l => l.Contains("遅れたので消しました") && (l.Contains($"にぎやかし: {issuer} は") || othersStopped.Any(o => l.Contains($"にぎやかし: {o} は")))))
+                throw new InvalidOperationException("特発・防護無線で止まっていた列車が、遅れで消されました");
+        }));
+
+        return new Scenario(dispatcher ? "踏切の深刻な特発で防護発報（司令員が解除）" : "踏切の深刻な特発で防護発報（司令員不在）", "13:20", 23,
+            $"{crossing} に「{reason}」の特発を出す。最初に見た自動運転列車が止まって防護無線を発報し、範囲のほかの列車も止まる。止まって1分後に特発を復帰させ、"
+            + (dispatcher ? "司令員の出勤中は発報が続くのを見てから司令員が解除し、動き出すことを確かめる" : "司令員不在なので発報が自動で解除され、動き出すことを確かめる"), steps);
     }
 
     /// <summary>
@@ -1854,6 +1963,25 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
         return dia.GetProperty("queue").EnumerateArray()
             .Where(x => x.TryGetProperty("jam", out var j) && j.ValueKind == JsonValueKind.String)
             .Select(x => (x.GetProperty("train").GetString() ?? "", x.GetProperty("jam").GetString() ?? "", x.GetProperty("wait").GetString() ?? "")).ToList();
+    }
+
+    /// <summary>走っている自動運転の列車の列番（一覧に出る形）と状態。</summary>
+    public async Task<Dictionary<string, string>> AiStatusesAsync()
+    {
+        var ai = await http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/ai-trains");
+        var map = new Dictionary<string, string>();
+        foreach (var t in ai.GetProperty("trains").EnumerateArray())
+            map[Rules.ShownTrain(t.GetProperty("train").GetString() ?? "")] = t.GetProperty("status").GetString() ?? "";
+        return map;
+    }
+
+    /// <summary>自動運転列車からの踏切の報告（新しい順。列番・文）と、自動運転列車が出している防護無線の列番（/api/admin/crossing-reports）。</summary>
+    public async Task<(List<(string Train, string Text)> Reports, List<string> Protections)> CrossingReportsAsync()
+    {
+        var json = await http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/crossing-reports");
+        var reports = json.GetProperty("reports").EnumerateArray().Select(r => (r.GetProperty("train").GetString() ?? "", r.GetProperty("text").GetString() ?? "")).ToList();
+        var prot = json.GetProperty("protections").EnumerateArray().Select(p => p.GetProperty("train").GetString() ?? "").ToList();
+        return (reports, prot);
     }
 
     /// <summary>走っている自動運転の列車の列番。</summary>

@@ -12,7 +12,13 @@ namespace Gokko.Server.Services;
 /// ・駅に止まっている・入換中の列車は見ない。踏切より手前に止まる駅があれば、その駅を出てから見る（踏切が番線のすぐ先なら、番線を出たところで止まる）。
 /// ・止まっている・確かめている間は、防護無線と同じく遅れに数えない（司令員不在で10分遅れたら消す決まりで消さない）。
 ///
-/// 深刻な特発で防護無線を出す・司令へ知らせるのは、あとで <see cref="OnCrossingSeen"/> と <see cref="OnCrossingCleared"/> に足す。
+/// 深刻な特発（Reasons.json の protect。いまは自動車の立ち往生）を見たら、防護無線も発報する（ユーザーが決めた。2026-12-05）。
+/// ・発報するのは特発を見た時点。範囲は運転士の発報と同じ（<see cref="ProtectionRadio.StartAuto"/>）。1つの特発で発報するのは、最初に見た1本だけ
+/// ・発報した列車は、踏切の手前で止まるまでは自分の発報では止まらない（踏切の止まる所で止まる）。止まったあとは、ほかの列車と同じく発報が続く間は動かない
+/// ・止めるのは、司令員の出勤中は司令員（司令用管理画面の「作動中の特発」の欄）。司令員不在なら、特発の復帰を確かめたところで自動で解除する。
+///   列車がいなくなったら解除する
+/// 司令への報告（文だけ）: 止まった・防護無線を発報した・運転を再開した、を <see cref="CrossingReports"/> に残し、司令用管理画面の「作動中の特発」の欄に出す。
+/// 司令員の有無にかかわらず残す（記録 logs/incidents にも、止まった・発報・解除・再開の行が出る）。
 /// </summary>
 public sealed partial class AiTrains
 {
@@ -24,6 +30,31 @@ public sealed partial class AiTrains
 
     private readonly CrossingStops _crossingStops;
     private Dictionary<string, Incident> _activeCrossings = new(); // 作動中の特発（踏切名 → 特発）。周期ごとに写す
+    private const int CrossingReportKeep = 30; // 司令への報告を、新しいほうから何件残すか
+
+    private readonly List<(string Train, int Center, string Crossing)> _crossingRadioStarts = new(); // 発報する（自分のロックの外で ProtectionRadio へ）
+    private readonly HashSet<(string Crossing, DateTime Started)> _crossingProtected = new();        // 防護無線を出した特発（1つの特発で1本だけ）
+    private Dictionary<string, string> _autoProtection = new();                                      // 自動運転列車の発報（列番 → 踏切）。周期ごとに写す
+    private readonly List<CrossingReport> _crossingReports = new();
+    private readonly object _reportLock = new();
+
+    /// <summary>司令への報告1つ（自動運転列車から。踏切の特発で止まった・防護無線を発報した・運転を再開した など）。</summary>
+    public sealed record CrossingReport(DateTime Utc, string? GameTime, string Train, string Crossing, string Text);
+
+    /// <summary>司令への報告（新しい順）。司令用管理画面の「作動中の特発」の欄に出す。</summary>
+    public List<CrossingReport> CrossingReports()
+    {
+        lock (_reportLock) return _crossingReports.AsEnumerable().Reverse().ToList();
+    }
+
+    private void Report(string train, string crossing, string text)
+    {
+        lock (_reportLock)
+        {
+            _crossingReports.Add(new CrossingReport(DateTime.UtcNow, _clock.NowText, train, crossing, text));
+            if (_crossingReports.Count > CrossingReportKeep) _crossingReports.RemoveRange(0, _crossingReports.Count - CrossingReportKeep);
+        }
+    }
 
     /// <summary>
     /// 踏切の特発で止まる所を決め、止まっている列車は復帰を確かめる（周期ごとに Step から。dt はロープレ時刻の秒）。
@@ -111,17 +142,95 @@ public sealed partial class AiTrains
     }
 
     /// <summary>
-    /// 特発を見て止まり始めたとき。いまは記録に出すだけ。
-    /// 深刻な特発で防護無線を出す・司令へ知らせるときは、ここに足す（incident に理由がある）。
+    /// 特発を見て止まり始めたとき（自分のロックの中）。記録に出し、司令へ報告する。
+    /// 深刻な特発なら、防護無線の発報を頼む（発報は自分のロックの外で。<see cref="SyncCrossingProtection"/>）。
     /// </summary>
     private void OnCrossingSeen(Train t, Incident incident, double distance, bool overrun)
     {
         _log.Note(overrun
             ? $"にぎやかし: {t.Number} は {incident.Crossing} の特発を {distance:0}m 手前で見て、非常停止します（踏切の手前では止まりきれません）"
             : $"にぎやかし: {t.Number} は {incident.Crossing} の特発を {distance:0}m 手前で見て、踏切の手前で停止します");
+        Report(t.Number, incident.Crossing, (overrun ? "特発で非常停止（踏切の手前で止まりきれず）" : "特発で停止") + $"（{incident.Reason}）");
+
+        if (!_log.IsSevere(incident.Reason) || t.Info.Zones.Count == 0) return;
+        if (!_crossingProtected.Add((incident.Crossing, incident.StartedUtc))) return; // この特発では、もうほかの列車が発報した
+        var front = t.Dir == Dir.Down ? t.Info.Zones.Max() : t.Info.Zones.Min();
+        _crossingRadioStarts.Add((t.Number, front, incident.Crossing));
     }
 
-    /// <summary>特発の復帰を確かめて動き出すとき。いまは記録に出すだけ（司令へ知らせるときは、ここに足す）。</summary>
-    private void OnCrossingCleared(Train t, string crossing) =>
-        _log.Note($"にぎやかし: {t.Number} は {crossing} の特発の復帰を確かめて、運転を再開します");
+    /// <summary>特発の復帰を確かめて動き出すとき（自分のロックの中）。自分の防護無線が続いていれば、その解除を待つ。</summary>
+    private void OnCrossingCleared(Train t, string crossing)
+    {
+        if (!_autoProtection.ContainsKey(t.Number))
+        {
+            _log.Note($"にぎやかし: {t.Number} は {crossing} の特発の復帰を確かめて、運転を再開します");
+            Report(t.Number, crossing, "特発の復帰を確認、運転再開");
+            return;
+        }
+        if (!AutoInstructionRule.MayOverridePerson(_crew))
+        {
+            _log.Note($"にぎやかし: {t.Number} は {crossing} の特発の復帰を確かめました。防護無線の解除（司令員）を待ちます");
+            Report(t.Number, crossing, "特発の復帰を確認。防護無線の解除を待つ");
+        }
+        else
+        {
+            // 司令員不在: 自分の発報は SyncCrossingProtection が解除し、そこで「運転再開」を報告する
+            _log.Note($"にぎやかし: {t.Number} は {crossing} の特発の復帰を確かめて、運転を再開します（防護無線は司令員不在のため自動で解除）");
+            Report(t.Number, crossing, "特発の復帰を確認");
+        }
+    }
+
+    /// <summary>
+    /// 自動運転列車の防護無線を、発報・解除する（周期ごと。ProtectionRadio のロックは、自分のロックの外で取る）。
+    /// ・頼まれた発報を出す
+    /// ・列車がいなくなった発報は解除する。司令員不在なら、特発の復帰を確かめた（踏切で止まっていない・特発が出ていない）列車の発報も解除する
+    /// ・発報がなくなった列車（司令員が解除した など）は、運転再開を報告する（踏切で止まったままなら、解除の確認だけ）
+    /// </summary>
+    private void SyncCrossingProtection()
+    {
+        List<(string Train, int Center, string Crossing)> starts;
+        lock (_lock)
+        {
+            starts = _crossingRadioStarts.ToList();
+            _crossingRadioStarts.Clear();
+        }
+        foreach (var (train, center, crossing) in starts)
+            if (_protectionRadio.StartAuto(train, center, crossing))
+            {
+                var range = _protectionRadio.AutoTransmissions().FirstOrDefault(a => a.Train == train)?.Range;
+                Report(train, crossing, $"防護無線発報（受信範囲 {range}）");
+            }
+
+        var autos = _protectionRadio.AutoTransmissions();
+        var onDuty = !AutoInstructionRule.MayOverridePerson(_crew);
+        List<(string Train, string Why)> stops = new();
+        lock (_lock)
+        {
+            foreach (var a in autos)
+            {
+                var tr = _trains.Values.FirstOrDefault(x => x.Number == a.Train);
+                if (tr == null) stops.Add((a.Train, "列車がいなくなった"));
+                else if (!onDuty && tr.CrossingHold == null && !_activeCrossings.ContainsKey(a.Crossing))
+                    stops.Add((a.Train, "司令員不在。特発の復帰を確かめた"));
+            }
+            // 防護無線を出した特発の覚えは、特発が復帰したら要らない
+            _crossingProtected.RemoveWhere(k => !_activeCrossings.TryGetValue(k.Crossing, out var i) || i.StartedUtc != k.Started);
+        }
+        foreach (var (train, why) in stops) _protectionRadio.StopAuto(train, why);
+
+        var now = (stops.Count > 0 ? _protectionRadio.AutoTransmissions() : autos).ToDictionary(a => a.Train, a => a.Crossing);
+        lock (_lock)
+        {
+            foreach (var (train, crossing) in _autoProtection)
+            {
+                if (now.ContainsKey(train)) continue;
+                var tr = _trains.Values.FirstOrDefault(x => x.Number == train);
+                if (tr == null) continue;
+                var auto = stops.Any(s => s.Train == train);
+                Report(train, crossing, tr.CrossingHold != null ? "防護無線の解除を確認（特発の復帰を待つ）"
+                    : auto ? "防護無線を解除（司令員不在のため自動）、運転再開" : "防護無線の解除を確認、運転再開");
+            }
+            _autoProtection = now;
+        }
+    }
 }

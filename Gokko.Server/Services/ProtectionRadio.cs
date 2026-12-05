@@ -5,10 +5,59 @@ namespace Gokko.Server.Services;
 /// 範囲: 駅間で発報したら前後2駅まで（B〜C駅間なら A〜D駅の構内と、その間の駅間）。駅構内で発報したら、その駅から前後それぞれ2駅まで。路線の端より先には広げない。
 /// 発報者の切断・運転画面の外・TRAIN CREW の切断・列番の変更・報告が5秒以上止まったら、その発報は解除する。管理画面からも解除できる。
 /// （他の開発者の提案「防護無線追加版」を、今のサーバーに移したもの）
+/// 自動運転列車も、深刻な踏切の特発を見たら発報する（<see cref="StartAuto"/>。ID は <see cref="AutoPrefix"/>＋列番）。範囲は運転士の発報と同じ。
+/// 自動運転列車の発報は、参加者の報告では解除しない。司令用管理画面・管理画面から解除するか、司令員不在なら特発の復帰を確かめたところで AiTrains が解除する。
 /// </summary>
 public sealed class ProtectionRadio(GameData data, PlayerRegistry players, IncidentManager log)
 {
-    private sealed record Transmission(string Id, int First, int Last, string Train, int Center, DateTime StartedUtc);
+    /// <summary>自動運転列車の発報の ID の頭（あとに列番）。</summary>
+    public const string AutoPrefix = "自動運転:";
+
+    private sealed record Transmission(string Id, int First, int Last, string Train, int Center, DateTime StartedUtc, string? Crossing = null);
+
+    /// <summary>自動運転列車の発報1つ（列番・どの踏切の特発で出したか・受信範囲）。</summary>
+    public sealed record AutoTransmission(string Train, string Crossing, int First, int Last, string At, string Range, DateTime StartedUtc);
+
+    private static bool IsAuto(string id) => id.StartsWith(AutoPrefix, StringComparison.Ordinal);
+
+    /// <summary>
+    /// 自動運転列車が、踏切の特発を見て発報する。center は列車の先頭のゾーン（駅は偶数・駅間は奇数）。
+    /// その列車の発報がもうあれば何もしない（false）。範囲の決め方は運転士の発報（<see cref="Toggle"/>）と同じ。
+    /// </summary>
+    public bool StartAuto(string train, int center, string crossing)
+    {
+        lock (_lock)
+        {
+            var id = AutoPrefix + train;
+            if (_active.ContainsKey(id)) return false;
+            var max = (data.Line.StationIds.Count - 1) * 2;
+            center = Math.Clamp(center, 0, max);
+            var radius = center % 2 == 1 ? 3 : 4;
+            var tx = new Transmission(id, Math.Max(0, center - radius), Math.Min(max, center + radius), train, center, DateTime.UtcNow, crossing);
+            _active[id] = tx;
+            log.Note($"防護無線: {train}（自動運転）が {data.Line.ZoneLabel(center)} で発報（{crossing} の特発。受信範囲 {RangeLabel(tx)}）");
+            return true;
+        }
+    }
+
+    /// <summary>自動運転列車の発報を解除する。why は記録に添える訳。なければ false。</summary>
+    public bool StopAuto(string train, string why)
+    {
+        lock (_lock)
+        {
+            if (!_active.Remove(AutoPrefix + train, out var tx)) return false;
+            log.Note($"防護無線: {tx.Train}（自動運転）の発報を解除（{why}）");
+            return true;
+        }
+    }
+
+    /// <summary>自動運転列車の発報の一覧（古い順）。</summary>
+    public List<AutoTransmission> AutoTransmissions()
+    {
+        lock (_lock)
+            return _active.Values.Where(t => IsAuto(t.Id)).OrderBy(t => t.StartedUtc)
+                .Select(t => new AutoTransmission(t.Train, t.Crossing ?? "", t.First, t.Last, data.Line.ZoneLabel(t.Center), RangeLabel(t), t.StartedUtc)).ToList();
+    }
 
     private readonly Dictionary<string, Transmission> _active = new();
     private readonly object _lock = new();
@@ -59,13 +108,13 @@ public sealed class ProtectionRadio(GameData data, PlayerRegistry players, Incid
             foreach (var range in _active.Values) destination.Add((range.First, range.Last));
     }
 
-    /// <summary>管理画面からの解除。</summary>
-    public bool Clear(string connectionId)
+    /// <summary>管理画面・司令用管理画面（by）からの解除。</summary>
+    public bool Clear(string connectionId, string by = "管理画面")
     {
         lock (_lock)
         {
             if (!_active.Remove(connectionId, out var tx)) return false;
-            log.Note($"防護無線: {tx.Train} の発報を管理画面から解除");
+            log.Note($"防護無線: {tx.Train}{(IsAuto(tx.Id) ? "（自動運転）" : "")} の発報を{by}から解除");
             return true;
         }
     }
@@ -81,7 +130,8 @@ public sealed class ProtectionRadio(GameData data, PlayerRegistry players, Incid
         {
             var byId = snapshot.GroupBy(p => p.ConnectionId).ToDictionary(g => g.Key, g => g.First());
             foreach (var (id, tx) in _active.ToArray())
-                if (!byId.TryGetValue(id, out var p) || !p.InGame || !p.TrainCrewConnected || now - p.LastReportUtc > Freshness || p.TrainNumber != tx.Train)
+                if (IsAuto(id)) continue; // 自動運転列車の発報は、参加者の報告では解除しない
+                else if (!byId.TryGetValue(id, out var p) || !p.InGame || !p.TrainCrewConnected || now - p.LastReportUtc > Freshness || p.TrainNumber != tx.Train)
                 {
                     _active.Remove(id);
                     log.Note($"防護無線: {tx.Train} の発報を解除（切断・運転画面の外・列番の変更・報告の停止）");
