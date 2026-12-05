@@ -603,14 +603,14 @@
 
   // 人間卒業モード: 列番は TID と同じ種別の色の札に入れ、札の幅は文字に合わせる。遅れは札の右に赤で「+3」。押すと時刻表
   // 置き場は、線の上で進路のボタンとほかの列番に重ならない所（GokkoCtc.labelAt）。(x, y) は札と遅れを合わせた幅の真ん中
-  const textW = (s) => [...String(s)].reduce((n, ch) => n + (ch.charCodeAt(0) < 128 ? 7.5 : 12), 0);
-  function trainBoxW(train, delay) { return textW(train) + 8 + (delay ? textW(`+${delay}`) + 3 : 0); }
+  const textW = (s) => [...String(s)].reduce((n, ch) => n + (ch.charCodeAt(0) < 128 ? 6.6 : 11), 0);   // 11px の字の幅の見積もり
+  function trainBoxW(train, delay) { return textW(train) + 6 + (delay ? textW(`+${delay}`) + 3 : 0); }
   function trainText(x, y, train, delay) {
-    const c = typeColor(train), bw = textW(train) + 8, h = 17, left = x - trainBoxW(train, delay) / 2;
+    const c = typeColor(train), bw = textW(train) + 6, h = 15, left = x - trainBoxW(train, delay) / 2;
     const ai = aiTrains.has(train) ? `<text x="${left + bw - 1.5}" y="${y - h / 2 + 7.5}" class="aiMark" fill="${c.fg}">*</text>` : "";
     return `<g class="chipg" data-train="${esc(train)}"><rect x="${left}" y="${y - h / 2}" width="${bw}" height="${h}" fill="${c.bg}" stroke="#30363f" stroke-width="1"/>`
-      + `<text x="${left + bw / 2}" y="${y + 4.5}" class="chip" fill="${c.fg}">${esc(train)}</text>${ai}`
-      + (delay ? `<rect x="${left + bw + 1}" y="${y - 7}" width="${textW(`+${delay}`) + 4}" height="14" style="fill:var(--bg)"/><text x="${left + bw + 3}" y="${y + 4.5}" class="delay">+${delay}</text>` : "") + `</g>`;
+      + `<text x="${left + bw / 2}" y="${y + 4}" class="chip" style="font-size:11px" fill="${c.fg}">${esc(train)}</text>${ai}`
+      + (delay ? `<rect x="${left + bw + 1}" y="${y - 7}" width="${textW(`+${delay}`) + 4}" height="14" style="fill:var(--bg)"/><text x="${left + bw + 3}" y="${y + 4}" class="delay" style="font-size:11px">+${delay}</text>` : "") + `</g>`;
   }
 
   // 順序の札の並び（最大5件）。左上が (px, py)。
@@ -823,7 +823,7 @@
       if (window.GokkoCtc && GokkoCtc.on) {
         // 札の幅は文字数から見積もる（trainBoxW）。線の上に置けなければ、線の少し上
         const w = trainBoxW(t.train, t.delay);
-        const at = GokkoCtc.labelAt(X, Y, layout, trainLines.get(t.train) || [], a, w, 17, taken);
+        const at = GokkoCtc.labelAt(X, Y, layout, trainLines.get(t.train) || [], a, w, 15, taken);
         p.push(at ? trainText(at[0], at[1], t.train, t.delay) : trainText(X(a[0]), Y(a[1]) - 20, t.train, t.delay));
         continue;
       }
