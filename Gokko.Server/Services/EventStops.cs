@@ -32,6 +32,9 @@ public sealed class EventStops
 
     public event Action<string>? Changed;
 
+    /// <summary>設定を足した（true）・消した（false）。運転整理の記録 DiaChangeLog が受ける。入れるのは司令員（司令用管理画面）。</summary>
+    public event Action<bool, EventStopRule>? Altered;
+
     public IReadOnlyList<EventStopRule> List()
     {
         lock (_lock) return _rules.ToList();
@@ -46,6 +49,7 @@ public sealed class EventStops
             _rules.Add(rule);
         }
         Interlocked.Increment(ref _version);
+        Altered?.Invoke(true, rule);
         Changed?.Invoke($"{InstructionSource.Dispatcher.Label}: 催物用臨停設定: 追加 {Describe(rule)}");
         return rule;
     }
@@ -60,6 +64,7 @@ public sealed class EventStops
             _rules.Remove(rule);
         }
         Interlocked.Increment(ref _version);
+        Altered?.Invoke(false, rule);
         Changed?.Invoke($"{InstructionSource.Dispatcher.Label}: 催物用臨停設定: 削除 {Describe(rule)}");
         return true;
     }

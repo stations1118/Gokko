@@ -67,6 +67,8 @@
   .st-承認 { color: #006000; border-color: #006000; background: #e4f4e4; }
   .st-差戻し { color: #a00000; border-color: #a00000; background: #fbe6e6; }
   .applied { color: #fff; background: #c00000; padding: 0 4px; font-size: 11px; }
+  .draftbar { background: #ffffe1; border: 1px solid #808080; padding: 6px 8px; margin-bottom: 8px; }
+  .draftbar #draftWhat { margin: 3px 0; }
   .split { display: grid; grid-template-columns: minmax(260px, 340px) minmax(0, 1fr); gap: 10px; align-items: start; }
   .split > div { min-width: 0; } /* ダイヤグラムが広くても、列の中で横に流す */
   @media (max-width: 860px) { .split { grid-template-columns: 1fr; } }
@@ -111,6 +113,11 @@
 <div class="content">
   <div class="split">
     <div>
+      <div class="draftbar" id="draftBar" hidden>
+        <b>保存していない下書きがあります。戻しますか？</b>
+        <div id="draftWhat"></div>
+        <div class="row"><button id="draftRestore">戻す</button><button id="draftDiscard">捨てる</button></div>
+      </div>
       <fieldset><legend>グループ</legend>
         <div class="note">催し物ごとに臨時列車をまとめます（例「野球臨」）。承認されたグループは、司令用管理画面でまとめて走らせられます。</div>
         <div class="list" id="groups">－</div>
@@ -300,6 +307,7 @@
   $("groups").onclick = (ev) => {
     const tr = ev.target.closest("tr[data-g]");
     if (!tr) return;
+    if (draftPending()) return;
     if (dirty && !confirm("保存していない変更があります。捨てて開きますか？")) return;
     openGroup(groups.find((g) => g.id === tr.dataset.g));
   };
@@ -311,9 +319,11 @@
     $("msgs").innerHTML = "";
     drawGroups();
     drawEditor();
+    syncDraft();
   }
 
   $("newGroup").onclick = () => {
+    if (draftPending()) return;
     if (dirty && !confirm("保存していない変更があります。捨てて新しく作りますか？")) return;
     openGroup(null);
     $("gName").focus();
@@ -1801,6 +1811,7 @@
       fillAllPassTimes(); // 時刻を入れていない通過駅は、線が通る時刻を入れてから保存する
       const j = await api("POST", "/groups", { id: cur.id, name: cur.name, trains: cur.trains, overnight: !!cur.overnight });
       dirty = false;
+      syncDraft(); // サーバーに保存できたので、ブラウザの下書きは消す
       await loadGroups(j.id);
       showMsgs([], j.warnings, "保存しました");
       return true;
@@ -1835,6 +1846,96 @@
   };
 
   // =========================================================================================
+  // 下書きの一時保存（保存していない変更をブラウザに置く。編集の途中でサーバーが再起動しても、開き直して戻せる）
+  // =========================================================================================
+  // 乗務員ごとに1つ。サーバーには送らない。localStorage が使えないブラウザでは何もしない
+  let draftReady = false;   // 開いたときの「戻しますか？」が済むまでは、置いたり消したりしない
+  let draftLast = null;     // 最後に置いた中身（同じなら書き直さない）
+  let draftFor = null;      // いまの乗務員の置き場所（乗務員が変わったら聞き直す）
+  const draftKey = () => (base && base.me ? "gokkoUntenkaDraft:" + base.me.id : null);
+  function readDraft() {
+    try { const k = draftKey(); return k ? JSON.parse(localStorage.getItem(k) || "null") : null; } catch (e) { return null; }
+  }
+  function clearDraft() {
+    draftLast = null;
+    try { const k = draftKey(); if (k) localStorage.removeItem(k); } catch (e) {}
+  }
+  // 保存していない変更があれば置き、なければ消す
+  function syncDraft() {
+    if (!draftReady || !draftKey()) return;
+    if (!dirty || !cur) { if (draftLast !== "") { clearDraft(); draftLast = ""; } return; }
+    const body = JSON.stringify({ cur, curTrain, manual: cur.trains.map((t, i) => (manual.has(t) ? i : -1)).filter((i) => i >= 0) });
+    if (body === draftLast) return;
+    try {
+      localStorage.setItem(draftKey(), JSON.stringify({ savedAt: Date.now(), baseUpdated: cur.updatedUtc || null, body }));
+      draftLast = body;
+    } catch (e) {} // 容量いっぱい・使えないときは置かない（画面はそのまま使える）
+  }
+  setInterval(syncDraft, 1500);
+  window.addEventListener("pagehide", syncDraft);
+
+  // 開いたとき: 下書きがあれば、戻すか聞く
+  function offerDraft() {
+    const d = readDraft();
+    let saved = null;
+    try { saved = d && d.body ? JSON.parse(d.body) : null; } catch (e) {}
+    if (!saved || !saved.cur || !Array.isArray(saved.cur.trains)) { clearDraft(); draftReady = true; return; }
+    const g = saved.cur.id ? groups.find((x) => x.id === saved.cur.id) : null;
+    const when = new Date(d.savedAt).toLocaleString([], { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+    const what = `グループ「${saved.cur.name || "（名前なし）"}」${saved.cur.id ? "" : "（まだ一度も保存していない新しいグループ）"}・${saved.cur.trains.length}本・${when} まで`;
+    const note = saved.cur.id && !g ? "このグループは、下書きのあとにサーバーで削除されています。"
+      : g && String(g.updatedUtc || "") !== String(d.baseUpdated || "") ? `このグループは、下書きのあとにサーバーで変わっています（いま「${g.status}」）。` : "";
+    $("draftWhat").innerHTML = esc(what) + (note ? `<div class="warn">⚠ ${esc(note)}</div>` : "");
+    $("draftBar").hidden = false;
+    pendingDraft = d;
+  }
+  let pendingDraft = null; // 戻すか聞いている下書き
+  function discardDraft() { pendingDraft = null; $("draftBar").hidden = true; clearDraft(); draftReady = true; }
+  // 戻すか聞いている間にほかのグループを開くときは、下書きを捨ててよいか確かめる（true ならやめる）
+  function draftPending() {
+    if (!pendingDraft) return false;
+    if (!confirm("戻していない下書きがあります。捨てて開きますか？")) return true;
+    discardDraft();
+    return false;
+  }
+  $("draftDiscard").onclick = () => { if (confirm("下書きを捨てますか？（元に戻せません）")) discardDraft(); };
+  $("draftRestore").onclick = () => {
+    const d = pendingDraft;
+    if (!d) return;
+    if (dirty && !confirm("いま編集している変更を捨てて、下書きを戻しますか？")) return;
+    pendingDraft = null;
+    $("draftBar").hidden = true;
+    const saved = JSON.parse(d.body);
+    const g = saved.cur.id ? groups.find((x) => x.id === saved.cur.id) : null;
+    const warn = [];
+    const asNew = () => Object.assign(saved.cur, { id: null, status: "下書き", applied: false, comment: "", approvedBy: "", owner: base.me.id, ownerName: base.me.name, updatedUtc: null });
+    if (saved.cur.id && !g) {
+      warn.push("このグループは、下書きを作ったあとにサーバーで削除されています。保存すると新しいグループとして作ります");
+      asNew();
+    } else if (g && !((g.status === "下書き" || g.status === "差戻し") && g.owner === base.me.id)) {
+      // 申請中・承認などになっていて直せない。サーバーのグループには手を付けず、別の新しいグループとして戻す
+      warn.push(`このグループは、下書きを作ったあとにサーバーで「${g.status}」になっていて直せません。保存すると別の新しいグループとして作ります（名前を変えておくと見分けやすくなります）`);
+      asNew();
+    } else if (g) {
+      if (String(g.updatedUtc || "") !== String(d.baseUpdated || "")) {
+        warn.push(`このグループは、下書きを作ったあとにサーバーで変わっています。保存すると、サーバーの内容をこの下書きで上書きします`);
+      }
+      // 状態・ひとことなどはサーバーのいまのものにする
+      Object.assign(saved.cur, { status: g.status, applied: g.applied, comment: g.comment, approvedBy: g.approvedBy, owner: g.owner, ownerName: g.ownerName, updatedUtc: g.updatedUtc });
+    }
+    cur = saved.cur;
+    curTrain = Math.min(Math.max(saved.curTrain ?? 0, cur.trains.length ? 0 : -1), cur.trains.length - 1);
+    for (const i of saved.manual || []) if (cur.trains[i]) manual.add(cur.trains[i]);
+    dirty = true;
+    draftReady = true;
+    drawGroups();
+    drawEditor();
+    scheduleDia();
+    showMsgs([], warn, "下書きを戻しました。まだサーバーには保存していません。［保存］を押してください");
+    syncDraft();
+  };
+
+  // =========================================================================================
   // 読み込み
   // =========================================================================================
   async function loadGroups(openId) {
@@ -1849,18 +1950,25 @@
   async function start() {
     if (!login.token()) { status("ログインしてください（乗務タブレットと同じ社員番号・パスワード）"); $("groups").textContent = "－"; cur = null; drawEditor(); login.show(""); return; }
     try {
+      syncDraft(); // 前の乗務員の下書きは、前の乗務員のところに置いておく
       base = await api("GET", "/base");
+      if (draftKey() !== draftFor) {
+        // 乗務員が変わった（または初めて開いた）: 画面の編集は持ち越さず、この乗務員の下書きを聞き直す
+        if (draftFor) { cur = null; dirty = false; pendingDraft = null; $("draftBar").hidden = true; }
+        draftFor = draftKey(); draftReady = false; draftLast = null;
+      }
       for (const s of base.stations) stById[s.id] = s;
       const used = new Set(base.unyoUsed.map(String));
       base.freeUnyo = String([...Array(49).keys()].map((i) => 98 - 2 * i).find((n) => !used.has(String(n))) || ""); // 所定で使っていない運行番号（偶数。大きい方から。列番の付け方は偶数の運行番号）
       $("meRole").textContent = base.me.approver ? "（運転課課長代理）" : "";
       await loadGroups();
+      if (!draftReady) offerDraft();
       loadPlan();
     } catch (e) { status(e.message); }
   }
 
-  $("reload").onclick = () => { if (dirty && !confirm("保存していない変更があります。捨てて読み直しますか？")) return; dirty = false; start(); };
-  window.addEventListener("beforeunload", (ev) => { if (dirty) { ev.preventDefault(); ev.returnValue = ""; } });
+  $("reload").onclick = () => { if (dirty && !confirm("保存していない変更があります。捨てて読み直しますか？")) return; dirty = false; syncDraft(); start(); };
+  window.addEventListener("beforeunload", (ev) => { syncDraft(); if (dirty) { ev.preventDefault(); ev.returnValue = ""; } });
   start();
 })();
 </script>
