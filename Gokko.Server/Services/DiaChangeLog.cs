@@ -224,6 +224,8 @@ public sealed class DiaChangeLog
     // 明細を足し、保存のあとで、いま入っている指示の記録の番号を付け直す（入れた・変えたなら付け、外したなら消す）
     private void Add(DiaChangeItem item, (string, string, string) key, bool live)
     {
+        // DB を開けなかったときは保存しない（Save が始めに戻る）ので、待ちに入れない（入れると消えずに増え続ける）
+        if (!_ready) return;
         lock (_lock) _pending[item] = (key, live);
         Add(item);
     }
