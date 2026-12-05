@@ -1566,10 +1566,10 @@ public sealed partial class RouteEngine
 
     /// <summary>
     /// 列車別設定に出す、進路を扱わない駅（羽衣橋など）。臨時停車・臨時通過を選ぶだけの行（番線・抑止・駅扱いはない）。
-    /// これから通る、進路を扱う駅どうしの間にある駅を、通る順に並ぶ位置（Order。前後の駅の間の小数）で返す。
+    /// これから通る、進路を扱う駅どうしの間にある駅を、通る順に返す。afterStation は、その手前の進路を扱う駅（もう通った駅のこともある）。
     /// 時刻表に載っていない駅も出す（司令の臨時停車で止まる）。
     /// </summary>
-    private IEnumerable<(double Order, object Row)> StopOnlyStations(TrainRun r)
+    private IEnumerable<object> StopOnlyStations(TrainRun r)
     {
         var chain = _data.Line.StationIds;
         int Ci(string id) { for (var k = 0; k < chain.Count; k++) if (chain[k] == id) return k; return -1; }
@@ -1579,18 +1579,17 @@ public sealed partial class RouteEngine
             var (a, b) = (Ci(r.Stations[i - 1].St.Id), Ci(r.Stations[i].St.Id));
             if (a < 0 || b < 0 || Math.Abs(a - b) < 2) continue;
             var step = b > a ? 1 : -1;
-            var n = 0;
             for (var k = a + step; k != b; k += step)
             {
                 var id = chain[k];
                 if (_data.Stations.TryGetValue(id, out var sd) && sd.RouteControl) continue;
-                n++;
                 var ds = r.Dia?.Stops.FirstOrDefault(x => x.StationId == id);
                 var kind = _central.StopKind(r.Train, id);
                 var stops = kind is "停車" or "運転停車" || kind == null && ds?.Stop is "停" or "運停";
-                yield return (i - 1 + n / 100.0, new
+                yield return new
                 {
                     stationId = id,
+                    afterStation = r.Stations[i - 1].St.Id,
                     name = _data.Line.StationName(id),
                     stopOnly = true, // 停車の指定だけ
                     stopType = ds == null ? (stops ? "臨時停車" : "通過（時刻表になし）") : ds.Stop is "停" or "運停" ? "停車" : "通過",
@@ -1604,7 +1603,7 @@ public sealed partial class RouteEngine
                     forced = false,
                     status = "",
                     by = new { stop = _central.StopMark(r.Train, id)?.View() }
-                });
+                };
             }
         }
     }
@@ -1624,7 +1623,7 @@ public sealed partial class RouteEngine
                 position = r.HasPosition ? _data.Line.DescribeZones(r.Player.Zones) : "不明",
                 // ゲームに今ある進路（手動進路の取消用）
                 gameRoutes = r.Player.GameRoutes.Select(g => new { interlock = g.Item1, route = g.Item2 }).ToList(), // lock の中で写しきる（JSON にするのはロックの外）
-                stations = r.Stations.Where(s => !s.Done).Select(s => (Order: (double)r.Stations.IndexOf(s), Row: (object)new
+                stations = r.Stations.Where(s => !s.Done).Select(s => new
                 {
                     stationId = s.St.Id,
                     name = s.St.Name,
@@ -1649,7 +1648,10 @@ public sealed partial class RouteEngine
                         stop = _central.StopMark(r.Train, s.St.Id)?.View(),
                         openAt = _central.OpenAtMark(r.Train, s.St.Id)?.View()
                     }
-                })).Concat(StopOnlyStations(r)).OrderBy(x => x.Order).Select(x => x.Row).ToList()
+                }).ToList(),
+                // 進路を扱わない駅（羽衣橋など）。列車別設定で臨時停車・臨時通過を選ぶだけの行。afterStation の駅（stations の駅）のすぐ後に並べる。
+                // stations には入れない（stations は進路を扱う駅だけ、として読む所がある: 管理画面・試験など）
+                stopStations = StopOnlyStations(r).ToList()
             }).ToList();
         }
     }
