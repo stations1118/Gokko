@@ -44,6 +44,12 @@ public readonly record struct InstructionSource(InstructionSourceKind Kind, stri
     /// </summary>
     public static readonly InstructionSource TurnChange = new(InstructionSourceKind.Dispatcher, "折り返しの変更");
 
+    /// <summary>
+    /// 運転課（untenka.html）で組んだ臨時列車のグループを、司令用管理画面で適用・取消したときの運休・差し替え（運転整理の記録 DiaChangeLog.OnCancel）。
+    /// 種類は司令員（記録は「集中扱い（運転課の臨時列車）」）。あらかじめ決めたダイヤなので、運転整理の通告にはしない（DiaNotices）。
+    /// </summary>
+    public static readonly InstructionSource Untenka = new(InstructionSourceKind.Dispatcher, "運転課の臨時列車");
+
     /// <summary>人（司令員か駅扱い）が入れたか。</summary>
     public bool ByPerson => Kind is InstructionSourceKind.Dispatcher or InstructionSourceKind.Station;
 

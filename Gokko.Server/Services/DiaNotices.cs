@@ -51,7 +51,8 @@ public sealed record DiaNotice(
 /// ・1列車1通告・1番号。券（その列車の運転士へ）と書（変更のある駅それぞれへ。その駅の行だけ）は同じ番号。出発順序・走行順は書だけで、番号も別
 /// ・同じ列車の、前に通告した変更（番線・発車時刻・停車・折返し・運休）をまた変えたら、前の通告を「第○号を取消」にして、正しい中身を
 ///   載せ直す（訂正）。前の通告には「取消」の印が付く。抑止と解除は、それぞれ1つの通告（解除は取消にしない）
-/// ・駅扱いだけで入った変更（駅が自分で決めたもの）と、催物用臨停設定（列車ごとでない）は通告にしない
+/// ・駅扱いだけで入った変更（駅が自分で決めたもの）、運転課で組んだ臨時列車のグループの運休・差し替え（あらかじめ決めたダイヤ。ユーザーの指示）、
+///   催物用臨停設定（列車ごとでない）は通告にしない。特発臨（司令がその場で出す臨時列車）と後運用の差し替えは通告にする
 /// ・取消・訂正のための「いま効いている通告」はメモリだけで持つ（指示と同じく、再起動・ロープレ時刻の設定で消える）
 /// また、起動時と6時間ごとに、運転日が3か月より古い記録・通告を消す（DiaChangeLog.Prune）。
 /// </summary>
@@ -94,6 +95,9 @@ public sealed class DiaNotices : BackgroundService
 
     /// <summary>出所が駅扱いだけの変更は通告にしない（駅が自分で決めたもの）。</summary>
     public const string StationSourceLabel = "駅扱い";
+
+    /// <summary>出所がこれらだけの変更は通告にしない: 駅扱い（駅が自分で決めたもの）・運転課の臨時列車（あらかじめ決めたダイヤ。運休・差し替え）。</summary>
+    public static readonly HashSet<string> SilentSources = new(StringComparer.Ordinal) { StationSourceLabel, InstructionSource.Untenka.Label };
 
     // 取消・訂正の対象にする種類（所定のある変更・折返し・運休）。抑止は、かけると外すがそれぞれ通告になる
     private static readonly HashSet<string> Correctable = new(StringComparer.Ordinal) { "track", "openAt", "stop", "turn", "cancel" };
@@ -141,9 +145,9 @@ public sealed class DiaNotices : BackgroundService
         lock (_lock) return _waiting.RemoveAll(w => w.Id == draftId) > 0;
     }
 
-    // 通告にする明細（駅扱いだけの変更・催物用臨停設定は除く）
+    // 通告にする明細（駅扱いだけの変更・運転課の臨時列車のグループの運休と差し替え・催物用臨停設定は除く）
     private static IEnumerable<DiaNoticeDrafts.ReadyItem> Included(DiaNoticeDrafts.Ready d) =>
-        d.Items.Where(i => i.Kind != "eventStop" && !(i.Sources.Count > 0 && i.Sources.All(s => s == StationSourceLabel)));
+        d.Items.Where(i => i.Kind != "eventStop" && !(i.Sources.Count > 0 && i.Sources.All(SilentSources.Contains)));
 
     private static bool Issuable(DiaNoticeDrafts.Ready d) => Included(d).Any();
 
@@ -294,7 +298,8 @@ public sealed class DiaNotices : BackgroundService
     private static readonly Regex CancelBy = new(@"（(\S+) の運休で、運行番号でつながる後の列車）");
 
     /// <summary>
-    /// 運休・差し替え（臨時列車のグループの運休。記録の種類 cancel、駅は1つ、値は「全区間運休」「浜園から先を運休」などの文）の行。
+    /// 運休・差し替え（記録の種類 cancel、駅は1つ、値は「全区間運休」「浜園から先を運休」などの文）の行。
+    /// 運転課の臨時列車のグループの運休・差し替えは通告にしない（SilentSources）。運転課のほかに運休を入れる口ができたときのために残す。
     /// 運休は「運休」の欄、差し替えは「折返」の欄。運休の途中から差し替えは、運休と差し替えの2行。
     /// </summary>
     private IEnumerable<DiaNoticeLine> CancelLines(string? train, DiaNoticeState s)
