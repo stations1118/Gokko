@@ -121,8 +121,12 @@ central.Altered += diaChanges.OnInstruction;
 rail.Turns.Altered += diaChanges.OnTurn;
 app.Services.GetRequiredService<EventStops>().Altered += diaChanges.OnEventStop;
 diaChanges.Saved += app.Services.GetRequiredService<DiaNoticeDrafts>().Add;
-// 通告: 下書きが出たら発行する（いまは全部すぐ。D6 で司令員がいるときは選ぶ段を DiaNotices.AutoIssue に入れる）
+// 通告: 下書きが出たら発行する。司令員の出勤中は待たせて、司令員が司令用管理画面で発行するか選ぶ（D6）。
+// 司令員がいなければすぐ発行し、待っている間に退勤したら（30分操作なしの自動退勤を含む）待っていた下書きを発行する。
+// 判定は「司令員の出勤中はサーバーが自動で指示を変えない」と同じもの（AutoInstructionRule.MayOverridePerson）
 var diaNotices = app.Services.GetRequiredService<DiaNotices>();
+var noticeCrew = app.Services.GetRequiredService<CrewRoster>();
+diaNotices.AutoIssue = _ => AutoInstructionRule.MayOverridePerson(noticeCrew);
 app.Services.GetRequiredService<DiaNoticeDrafts>().Readied += diaNotices.OnReady;
 diaChanges.Saved += diaNotices.OnSaved;
 app.Services.GetRequiredService<EventStops>().Changed += message => incidentLog.Note(message);

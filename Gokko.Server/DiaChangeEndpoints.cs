@@ -34,8 +34,10 @@ public static class DiaChangeEndpoints
         g.MapGet("/dia-notices/{number}", (string number, DiaChangeLog log) =>
             log.Notice(number.Trim()) is { } n ? Results.Ok(DiaNotices.View(n)) : Results.NotFound(new { message = $"通告 {number} はありません" }));
 
-        // 発行を待たせている下書き（D6 で司令員が発行するか選ぶ段。いまは全部すぐ発行するので、ふつうは空）
-        g.MapGet("/dia-notice-waiting", (DiaNotices notices) => Results.Ok(new { waiting = notices.WaitingView() }));
+        // 発行を待たせている下書き（D6。司令員の出勤中に出た下書きを、司令員が「発行」「発行しない」から選ぶ）。
+        // onDuty: 司令員が出勤中か（退勤すると、待っている下書きは数秒で発行される）
+        g.MapGet("/dia-notice-waiting", (DiaNotices notices, CrewRoster crew) =>
+            Results.Ok(new { onDuty = !AutoInstructionRule.MayOverridePerson(crew), waiting = notices.WaitingView() }));
         g.MapPost("/dia-notice-waiting/{id:long}/issue", (long id, DiaNotices notices) =>
             notices.IssueWaiting(id) is { } n ? Results.Ok(new { ok = true, notice = DiaNotices.View(n) }) : Results.NotFound(new { message = "その下書きはありません" }));
         g.MapPost("/dia-notice-waiting/{id:long}/discard", (long id, DiaNotices notices) =>
