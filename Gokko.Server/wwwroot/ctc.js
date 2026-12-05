@@ -8,9 +8,7 @@
   const SECTION = new URLSearchParams(location.search).get("ctc");
   if (!SECTION) { window.GokkoCtc = { on: false }; return; }
 
-  // ボタンの形: line＝四角の中に向きの矢印の線（既定）、arrow＝向きへ浅く尖った形（?btn=arrow。見比べ用）
-  const STYLE = new URLSearchParams(location.search).get("btn") === "arrow" ? "arrow" : "line";
-  const COLW = STYLE === "line" ? 76 : 62, ROWH = 22, GAP = 3;   // ボタンの大きさ（px）。line は線の分だけ広い（図も同じ割合で横に広げる）
+  const COLW = 62, ROWH = 22, GAP = 3;   // ボタンの大きさ（px）。ボタンは進路の向きへ浅く尖った形
   let conf = null;          // ctc-layout.json
   let section = null;       // { name, stations }
   const data = {};          // 駅 → 盤の駅データ（進路・てこ）
@@ -56,17 +54,6 @@
     .rb.rel  { animation: ctcBlink 1.6s steps(2, start) infinite; }
     .rb .sec { font-size: 10px; margin-left: 3px; opacity: .85; }
     #ctcOverlay.armed .rb.set, #ctcOverlay.armed .rb.wait, #ctcOverlay.armed .rb.rel { --edge: #e07000; }
-    .rb .head { display: none; }
-    /* line: 四角のボタンの中に、進路の向きの矢印の線を引き、その上に信号機名を書く（［ー 6L ー＞］） */
-    #ctcOverlay.line .rb { background: var(--fill); border: 2px solid var(--edge); border-radius: 3px; clip-path: none; padding: 0; }
-    #ctcOverlay.line .rb::before { top: calc(50% - 1px); bottom: auto; height: 2px; left: 4px; right: 4px; background: var(--ink); clip-path: none; }
-    #ctcOverlay.line .rb.dr::before { right: 7px; }
-    #ctcOverlay.line .rb.dl::before { left: 7px; }
-    #ctcOverlay.line .rb .head { display: block; position: absolute; top: calc(50% - 4px); width: 7px; height: 8px; background: var(--ink); }
-    #ctcOverlay.line .rb.dr .head { right: 3px; clip-path: polygon(0 0, 100% 50%, 0 100%); }
-    #ctcOverlay.line .rb.dl .head { left: 3px; clip-path: polygon(100% 0, 0 50%, 100% 100%); }
-    #ctcOverlay.line .rb .lab { background: var(--fill); padding: 0 3px; line-height: 1; }
-    #ctcOverlay.line .rb.go::after { top: 2px; }
     @keyframes ctcBlink { to { filter: brightness(1.35) saturate(.4); opacity: .55; } }
     #ctcToast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #1d2330; color: #fff; padding: 8px 16px; border-radius: 8px; font-size: 14px; z-index: 20; display: none; }
     #ctcLogin { position: fixed; top: 52px; right: 12px; z-index: 30; background: #fff; border: 1px solid #d9dde3; border-radius: 8px; padding: 10px 12px; font-size: 13px; display: none; box-shadow: 0 4px 16px rgba(0,0,0,.18); }
@@ -159,7 +146,7 @@
       if (i + 1 < seq.length && !seq[i + 1].yard) keep.add(i + 1);
     });
     return {
-      ...raw, unit: (conf.unit || raw.unit) * COLW / 62, unitY: conf.unitY || raw.unitY, boxPad: conf.boxPad || 0,
+      ...raw, unit: conf.unit || raw.unit, unitY: conf.unitY || raw.unitY, boxPad: conf.boxPad || 0,
       sequence: seq.filter((_, i) => keep.has(i)).map((e) => e.yard ? e : { ...e, gap: Math.max(6, Math.round(e.gap * (conf.gapScale || 1))) })
     };
   }
@@ -216,7 +203,6 @@
       scroll.style.position = "relative";
       overlay = document.createElement("div");
       overlay.id = "ctcOverlay";
-      overlay.classList.add(STYLE);
       scroll.appendChild(overlay);
       overlay.addEventListener("click", onClick);
     }
@@ -227,7 +213,7 @@
       last.key = key;
       placed = buttons(X, Y, layout);
       overlay.innerHTML = placed.map((b, i) => `<button class="rb ${kindOf(b.st, b.id)} ${dirOf(b.st, b.id)}${b.id.includes("+") ? " combo" : ""}" data-i="${i}"
-        style="left:${b.left}px;top:${b.top}px" title="${esc(b.id.includes("+") ? b.id.replace("+", " と ") + " をいっしょに取る（総括制御）" : b.id)}"><span class="lab">${esc(b.id)}</span><i class="head"></i></button>`).join("");
+        style="left:${b.left}px;top:${b.top}px" title="${esc(b.id.includes("+") ? b.id.replace("+", " と ") + " をいっしょに取る（総括制御）" : b.id)}"><span class="lab">${esc(b.id)}</span></button>`).join("");
     }
     paint();
   }
@@ -243,7 +229,7 @@
       const cls = `rb ${kindOf(b.st, b.id)} ${dirOf(b.st, b.id)}${b.id.includes("+") ? " combo" : ""} ${s.cls}`;
       if (el.className !== cls) el.className = cls;
       const sec = s.sec != null ? `<span class="sec">${s.sec}</span>` : "";
-      const html = `<span class="lab">${esc(b.id)}${sec}</span><i class="head"></i>`;
+      const html = `<span class="lab">${esc(b.id)}${sec}</span>`;
       if (el.innerHTML !== html) el.innerHTML = html;
     });
   }
