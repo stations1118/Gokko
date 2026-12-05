@@ -132,6 +132,32 @@ public static class AdminEndpoints
 
     private static bool SameKey(string given, string expected) => ServerOptions.SameSecret(given, expected);
 
+    public sealed record TrainRequest(string? Train);
+
+    private static object CrossingReportsView(AiTrains ai) =>
+        ai.CrossingReports().Select(r => new { utc = r.Utc, gameTime = r.GameTime, train = r.Train, crossing = r.Crossing, text = r.Text });
+
+    private static object CrossingProtectionsView(ProtectionRadio radio) =>
+        radio.AutoTransmissions().Select(a => new { train = a.Train, crossing = a.Crossing, at = a.At, range = a.Range, started = a.StartedUtc });
+
+    /// <summary>
+    /// 自動運転列車が踏切の特発で出した防護無線を見る・解除する（司令員の出勤中は、司令員が解除するまで続く。AiTrains.Crossing.cs）。
+    /// by は記録に書く解除した場所。
+    /// </summary>
+    private static void MapCrossingProtection(RouteGroupBuilder g, string by)
+    {
+        g.MapGet("/crossing-reports", (AiTrains ai, ProtectionRadio radio) =>
+            Results.Ok(new { reports = CrossingReportsView(ai), protections = CrossingProtectionsView(radio) }));
+        g.MapPost("/crossing-protection/clear", (TrainRequest req, ProtectionRadio radio, StateBroadcaster broadcaster) =>
+        {
+            var train = (req.Train ?? "").Trim();
+            if (train.Length == 0) return Results.BadRequest(new { ok = false, message = "列番を指定してください" });
+            if (!radio.Clear(ProtectionRadio.AutoPrefix + train, by)) return Results.NotFound(new { ok = false, message = "その発報はもうありません" });
+            broadcaster.Trigger();
+            return Results.Ok(new { ok = true });
+        });
+    }
+
     /// <summary>管理キー（ヘッダー X-Admin-Key）を確かめる。管理画面の呼び出し（/api/admin と、その下の別のまとまり）に付ける。</summary>
     internal static async ValueTask<object?> RequireAdminKey(ServerOptions options, EndpointFilterInvocationContext ctx, EndpointFilterDelegate next)
     {
@@ -200,11 +226,16 @@ public static class AdminEndpoints
         MapDiagramViews(app.MapGroup("/api/diaview"));
 
         // 司令用管理画面（ダイヤグラムの設定画面）からは、特発の解除と作動を続ける時間の変更ができる（作動はできない）
-        dia.MapGet("/incidents", (IncidentManager incidents) => Results.Ok(new
+        // 自動運転列車の踏切の報告（司令への報告・防護無線の発報）も一緒に返す（AiTrains.Crossing.cs）
+        dia.MapGet("/incidents", (IncidentManager incidents, AiTrains ai, ProtectionRadio radio) => Results.Ok(new
         {
             incidents = incidents.Snapshot().OrderBy(i => i.StartedUtc).Select(i => new { crossing = i.Crossing, reason = i.Reason, source = i.Source, started = i.StartedUtc,
-                releaseInSeconds = i.ReleaseAtUtc is { } ra ? Math.Max(0, (int)Math.Ceiling((ra - DateTime.UtcNow).TotalSeconds)) : (int?)null })
+                releaseInSeconds = i.ReleaseAtUtc is { } ra ? Math.Max(0, (int)Math.Ceiling((ra - DateTime.UtcNow).TotalSeconds)) : (int?)null }),
+            reports = CrossingReportsView(ai),
+            protections = CrossingProtectionsView(radio)
         }));
+        MapCrossingProtection(dia, "司令用管理画面");
+        MapCrossingProtection(admin, "管理画面");
         dia.MapPost("/release", (ReleaseRequest req, IncidentManager incidents) =>
         {
             if (string.IsNullOrWhiteSpace(req.Crossing)) return Results.BadRequest(new { ok = false, message = "踏切を指定してください" });
