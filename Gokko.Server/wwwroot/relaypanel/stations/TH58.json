@@ -61,8 +61,9 @@
     {"name": "5L", "lever": "5", "side": "L", "dest": "T", "points": {"22": "R", "21": "N"}, "circuits": ["TH58_22ロT", "TH58_22イT", "TH58_21T", "TH58_2RT"], "departure": true, "approach": ["AS2T", "AS1T", "TH58_9LT", "TH58_25T", "TH58_9LCT"], "approachTime": 60, "stops": ["2RA", "2RB", "2RC", "8R", "3L", "4L"]}
   ],
   "signalHeads": [
-    {"routes": ["2RA", "2RB", "2RC"], "type": "5", "at": [460, 556], "dir": 1},
-    {"routes": ["2RA", "2RB", "2RC"], "type": "route3", "at": [460, 556], "dir": 1},
+    {"routes": ["2RA"], "type": "3", "at": [450, 497.2], "dir": 1},
+    {"routes": ["2RB"], "type": "5", "at": [470, 526.6], "dir": 1},
+    {"routes": ["2RC"], "type": "4yy", "at": [450, 556], "dir": 1},
     {"routes": ["3L"], "type": "3", "at": [860, 416], "dir": -1},
     {"routes": ["4L"], "type": "3", "at": [1000, 624], "dir": -1},
     {"routes": ["5L"], "type": "3", "at": [1040, 764], "dir": -1},
