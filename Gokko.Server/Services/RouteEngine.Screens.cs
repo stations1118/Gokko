@@ -1168,12 +1168,13 @@ public sealed partial class RouteEngine
                 return new
                 {
                     name = s.Name,
+                    id = s.StationId,
                     control,
                     stop = special ? "臨停" : s.Stop,
                     arr = s.Arr, // 臨時停車用に時刻を変えた列車は、臨時停車の駅にも着が書いてある
                     dep = special ? s.Dep ?? s.Arr : s.Dep,
                     track = s.Track ?? (s.StationId != null && dia.Stations.TryGetValue(s.StationId, out var ds) ? ds.Track : null),
-                    // 番線の指示（司令員の番線変更など）で所定と違う番線。スタフは所定を二重線で消して、この番線を書く
+                    // 番線の指示（司令員の番線変更など）で所定と違う番線。タブレットは、この変更の運転通告券を受領したら、スタフの所定を二重線で消してこの番線を書く
                     newTrack = s.StationId != null && _central.TrackOverride(run?.Train ?? dia.Number, s.StationId) is { } nt
                         && nt != (s.Track ?? (dia.Stations.TryGetValue(s.StationId, out var ds0) ? ds0.Track : null)) ? nt : (int?)null,
                     note = s.Note ?? "",

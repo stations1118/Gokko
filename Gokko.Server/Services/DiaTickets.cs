@@ -113,6 +113,9 @@ public sealed class DiaTickets
         to = $"第{n.Train}列車 運転士",
         lines = n.Lines.Select(l => new { text = l.Ticket, head = l.Head, body = l.Body, note = l.Note }),
         cancels = n.Cancels, cancelled = n.CancelledBy != null, cancelledBy = n.CancelledBy,
+        // この券で変えた番線（駅ID → 番線）。受領したら、タブレットのスタフの番線をこれに書き換える（所定に戻す行は番線なし）
+        tracks = n.State.Where(s => s.Kind == "track" && s.Station != null && int.TryParse(s.After, out _))
+            .Select(s => new { station = s.Station, track = int.Parse(s.After!) }),
         receipt = mine == null ? null : new { gameTime = Hm(mine.GameTime), at = mine.Utc }
     };
 

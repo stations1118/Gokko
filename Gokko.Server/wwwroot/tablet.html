@@ -351,6 +351,8 @@
   const children = (el) => [...el.children].map(render).join("");
   const render = (el) => (parts[el.tagName] || (() => ""))(el);
 
+  // 番線の変更（受領した運転通告券にあるものだけ）。なければ null
+  const changedTrack = (s) => s && s.newTrack && window.GokkoTickets && GokkoTickets.receivedTrack(data.train, s.id, s.newTrack) ? s.newTrack : null;
   // スタフ: 停車駅は着（上の行・小さく）と発（下の行・太く）。通過は1行。時は変わる所だけ。右端に番線と記事、実績
   function staff(actual) {
     if (!data) return "";
@@ -366,8 +368,8 @@
       const cls = (s.passed ? "done " : "") + (isNow ? "now " : "") + (s.cancelled ? "cancelled " : "");
       const name = stopping ? esc(s.name) : `（${esc(s.name)}）`;
       const stCls = `st ${stopping ? "stop" : "pass"} ${s.control ? "" : "off"}`;
-      // 番線を変えたとき（司令員の番線変更など）: 所定の番線を二重線で消し、変えた番線を赤で書く
-      const trk = s.newTrack ? `${s.track ? `<s class="trk-old">${circled(s.track)}</s>` : ""}<b class="trk trk-new">${circled(s.newTrack)}</b>`
+      // 番線を変えたとき（司令員の番線変更など）: その運転通告券を受領していたら、所定の番線を二重線で消し、変えた番線を赤で書く
+      const trk = changedTrack(s) ? `${s.track ? `<s class="trk-old">${circled(s.track)}</s>` : ""}<b class="trk trk-new">${circled(changedTrack(s))}</b>`
         : s.track ? `<b class="trk">${circled(s.track)}</b>` : "";
       // 記事は「;」区切り。1つずつは折り返さず、記事と記事の間で折り返す（実績の欄の幅を残すため）
       // 臨停: 時刻表では通過の駅の臨時停車（催物用臨停設定・列車別設定）。発時刻は通過時刻。記事の頭に「臨時停車」と書く
@@ -439,7 +441,7 @@
     if (!s) body = "この先に駅はありません";
     else {
       const stopping = s.stop !== "通";
-      body = `<div class="big">${esc(s.name)}${s.newTrack ? ` ${s.newTrack}番線<span class="t-muted">（所定${s.track ?? "-"}番線）</span>` : s.track ? ` ${s.track}番線` : ""}${stopping ? "" : "（通過）"}</div>
+      body = `<div class="big">${esc(s.name)}${changedTrack(s) ? ` ${changedTrack(s)}番線<span class="t-muted">（所定${s.track ?? "-"}番線）</span>` : s.track ? ` ${s.track}番線` : ""}${stopping ? "" : "（通過）"}</div>
       <div class="times">${s.arr && stopping ? `着 ${esc(s.arr)}　` : ""}${s.dep ? `${stopping ? "発" : "通過"} ${esc(s.dep)}` : ""}</div>
       ${s.route ? `<div style="margin-top:6px">進路 ${routeChip(s.route)}</div>` : ""}`;
     }

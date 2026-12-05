@@ -152,7 +152,13 @@
   // 外側（暗い所）を押したら閉じる
   box.addEventListener("click", (ev) => { if (ev.target === box) { view = null; draw(); } });
 
-  window.GokkoTickets = { badge, load };
+  // 受領した（取り消されていない）券で変えた番線。スタフの番線を書き換えるのは、これと同じ番線のときだけ（紙のスタフに書き込むのと同じ）
+  function receivedTrack(trainNo, stationId, track) {
+    return tickets.some((t) => t.train === trainNo && t.receipt && !t.cancelled
+      && (t.tracks || []).some((x) => x.station === stationId && x.track === track));
+  }
+
+  window.GokkoTickets = { badge, load, receivedTrack };
   load();
   setInterval(load, 3000);
 })();
