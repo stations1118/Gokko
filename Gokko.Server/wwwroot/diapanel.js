@@ -520,10 +520,26 @@
     let turnPick = ""; // 後運用の差し替えで選んだ列車
     let pressing = false; // ボタンを押している間は描き直さない（押している途中のボタンが消えないように）
 
+    // 進路を扱う駅（stations）に、進路を扱わない駅（stopStations。羽衣橋など）を、通る順に差し込む（afterStation の駅のすぐ後。その駅をもう通っていれば先頭）
+    function withStopStations(t) {
+      const extra = t.stopStations || [];
+      const rows = t.stations.slice();
+      const ids = new Set(rows.map((s) => s.stationId));
+      let head = 0;
+      extra.forEach((x) => {
+        if (!ids.has(x.afterStation)) { rows.splice(head++, 0, x); return; }
+        // afterStation の駅と、その後にもう差し込んだ駅の後へ
+        let i = rows.findIndex((s) => s.stationId === x.afterStation) + 1;
+        while (i < rows.length && rows[i].stopOnly && rows[i].afterStation === x.afterStation) i++;
+        rows.splice(i, 0, x);
+      });
+      return rows;
+    }
+
     function table(t) {
       return `<div class="scroll" style="overflow-x:auto"><table>
         <thead style="white-space:nowrap"><tr><td class="muted">駅</td><td class="muted">停車</td><td class="muted">番線</td><td class="muted">決め方</td><td class="muted">状態</td><td></td></tr></thead>
-        <tbody>${t.stations.map((s) => {
+        <tbody>${withStopStations(t).map((s) => {
           const st = esc(s.stationId);
           const opts = [`<option value="">（指定なし）</option>`].concat(s.options.map((o) =>
             `<option value="${o}" ${s.track === o && s.source === "集中" ? "selected" : ""}>${o}番線</option>`)).join("");
