@@ -66,6 +66,44 @@ public static class RelayPanelEndpoints
             finally { s.RemoveViewer(); }
         });
 
+        // 何駅かの盤の状態を、1本でまとめて送る（人間卒業モードの画面。区間の駅が多いので、駅ごとにつなぐとブラウザの同時接続の数を超える）。
+        // ?st=TH76,TH75,… 。1件ずつ {"st":"駅ID","d":/events と同じ中身} で送る
+        g.MapGet("/events", async (string? st, HttpContext ctx, RelayPanels panels) =>
+        {
+            var list = (st ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(id => panels.Get(id)).OfType<RelayStation>().DistinctBy(s => s.Data.Id).ToList();
+            if (list.Count == 0) { ctx.Response.StatusCode = 404; return; }
+            ctx.Response.Headers.ContentType = "text/event-stream; charset=utf-8";
+            ctx.Response.Headers.CacheControl = "no-cache";
+            ctx.Response.Headers["X-Accel-Buffering"] = "no";
+            var ct = ctx.RequestAborted;
+            var seq = list.Select(s => s.CurrentSeq).ToArray();
+            var sent = list.Select(_ => -1L).ToArray();
+            foreach (var s in list) s.AddViewer();
+            try
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    var changed = list.Select(s => s.Changed).ToList();
+                    var any = false;
+                    for (var i = 0; i < list.Count; i++)
+                    {
+                        var (version, lastSeq, json) = list[i].Read(seq[i]);
+                        if (version == sent[i]) continue;
+                        await ctx.Response.WriteAsync("data: {\"st\":" + System.Text.Json.JsonSerializer.Serialize(list[i].Data.Id) + ",\"d\":" + json + "}\n\n", ct);
+                        sent[i] = version;
+                        seq[i] = lastSeq;
+                        any = true;
+                    }
+                    if (!any) await ctx.Response.WriteAsync(": ping\n\n", ct);
+                    await ctx.Response.Body.FlushAsync(ct);
+                    await Task.WhenAny(Task.WhenAny(changed), Task.Delay(15000, ct));
+                }
+            }
+            catch (OperationCanceledException) { }
+            finally { foreach (var s in list) s.RemoveViewer(); }
+        });
+
         // 操作。鍵は、ヘッダー X-Crew-Token（社員番号でログインした合い札）の人に役職があるときだけ
         g.MapPost("/{st}/op", (string st, RelayOp req, HttpRequest http, RelayPanels panels, CrewRoster crew, IConfiguration config) =>
         {

@@ -107,6 +107,22 @@ public sealed class TempTrains
         /// 適用している間だけ、その所定の列車の時刻・番線・停車を差し替える。種別・運行番号・終点のあと（後運用）は所定のまま
         /// </summary>
         public bool Base { get; set; }
+
+        /// <summary>
+        /// 所定の列車の運休（空なら運休ではない）。列番は所定の列車の列番。全（全区間）・先（CancelAt の駅から先を運休＝そこで打ち切り）・
+        /// まで（CancelAt の駅まで運休＝そこから走る）。全区間と打ち切りは、運行番号でつながる後の列車も全部運休にする（<see cref="CancelPlan"/>）
+        /// </summary>
+        public string Cancel { get; set; } = "";
+        /// <summary>打ち切り・途中始発の駅（駅 ID）。差し替え（差替）なら、差し替える駅（運休の列車の発駅なら、全区間を差し替える）。</summary>
+        public string CancelAt { get; set; } = "";
+        /// <summary>
+        /// 差し替え（Cancel が「差替」）: 運休の列車に車両を回す列車（所定の列車か、このグループの臨時列車）。
+        /// その列車は差し替える駅で終わる（途中の駅なら、そこで自動で打ち切る）。もとの後運用は運休になる
+        /// </summary>
+        public string SwapFrom { get; set; } = "";
+
+        [System.Text.Json.Serialization.JsonIgnore]
+        public bool IsCancel => Cancel.Length > 0;
     }
 
     /// <summary>1駅。Stop は「停」か「通」。時刻は "HH:mm:ss"（"HH:mm" でもよい）。Track は番線。</summary>
@@ -118,6 +134,9 @@ public sealed class TempTrains
         public string? Dep { get; set; }
         public int? Track { get; set; }
     }
+
+    /// <summary>ダイヤ（窓口が運休の一覧を作るのに使う）。</summary>
+    public RailData Rail => _rail;
 
     public TempTrains(string dataDir, RailData rail, ILogger<TempTrains>? log = null)
     {
@@ -151,6 +170,11 @@ public sealed class TempTrains
 
     /// <summary>適用・取消で、ダイヤから外した列番（走っている自動運転の列車を消すため）。</summary>
     public event Action<IReadOnlyCollection<string>>? Removed;
+
+    /// <summary>
+    /// 運休を入れた・外した（適用・取消）。on・グループの名前・列番 → 運休の中身（運行番号でつながって運休になった列車も）。運転整理の記録が受ける。
+    /// </summary>
+    public event Action<bool, string, IReadOnlyDictionary<string, CancelInfo>>? CancelsChanged;
 
     /// <summary>保存する（_lock の中で）。書けなければ理由を返す（呼ぶ側は変更を戻して、その理由を画面へ返す）。</summary>
     private string? Save()
@@ -300,6 +324,8 @@ public sealed class TempTrains
     public string? Apply(string? id, bool on)
     {
         List<string> removed;
+        Dictionary<string, CancelInfo> cancels;
+        string name;
         lock (_lock)
         {
             var g = _groups.FirstOrDefault(x => x.Id == id);
@@ -309,18 +335,24 @@ public sealed class TempTrains
             if (on)
             {
                 // ほかの適用中のグループ・所定のダイヤと列番がかぶらないか
-                var used = _groups.Where(x => x.Applied).SelectMany(x => x.Running()).Select(t => t.Number).ToHashSet();
-                var dup = g.Running().Where(t => !t.Base).Select(t => t.Number).Where(n => used.Contains(n) || _rail.BaseDia.ContainsKey(n)).ToList();
+                var used = _groups.Where(x => x.Applied).SelectMany(x => x.Running()).Where(t => !t.IsCancel).Select(t => t.Number).ToHashSet();
+                var dup = g.Running().Where(t => !t.Base && !t.IsCancel).Select(t => t.Number).Where(n => used.Contains(n) || _rail.BaseDia.ContainsKey(n)).ToList();
                 if (dup.Count > 0) return $"列番がほかの列車とかぶっています: {string.Join("、", dup)}";
             }
             g.Applied = on;
-            removed = on ? new() : g.Trains.Where(t => !t.Base).Select(t => t.Number).ToList(); // 所定の列車の変更は、元に戻るだけ（走っている列車は消さない）
+            cancels = CancelPlan(g.Trains, g.Name);
+            // 適用: 全区間の運休・途中始発の列車は、走っていれば消す（途中始発の列車は、また出せるように出した印も外れる）。
+            // 取消: 臨時列車を消す。所定の列車の変更・運休は、元に戻るだけ（走っている列車は消さない）
+            removed = on ? cancels.Where(c => c.Value.Kind != CancelInfo.After).Select(c => c.Key).ToList()
+                : g.Trains.Where(t => !t.Base && !t.IsCancel).Select(t => t.Number).ToList();
             var msg = ApplyLayer();
             if (msg != null) { g.Applied = !on; ApplyLayer(); return msg; }
             // 保存できなければ適用・取消を戻す（再起動すると保存の中身に戻るので、画面と食い違わないように）
             if (Save() is { } saveErr) { g.Applied = !on; ApplyLayer(); return saveErr; }
+            name = g.Name;
         }
         if (removed.Count > 0) Removed?.Invoke(removed);
+        if (cancels.Count > 0) CancelsChanged?.Invoke(on, name, cancels);
         return null;
     }
 
@@ -368,18 +400,36 @@ public sealed class TempTrains
     {
         var extra = new List<DiaTrain>();
         var replace = new List<DiaTrain>();
+        var swapped = new List<DiaTrain>();
+        var cancels = new Dictionary<string, CancelInfo>();
         foreach (var g in _groups.Where(g => g.Applied))
         {
             var (e, r) = Build(g.Running().ToList(), g.Overnight);
+            var errs = new List<string>();
+            var plan = CancelPlan(g.Trains, g.Name, errs);
+            if (errs.Count > 0) return $"グループ「{g.Name}」の差し替え: {errs[0]}";
+            var own = r.Count;
+            AddSwapLinks(g.Trains, plan, e, r);
             extra.AddRange(e);
-            replace.AddRange(r);
+            replace.AddRange(r.Take(own));
+            swapped.AddRange(r.Skip(own));
+            foreach (var (n, c) in plan) PutCancel(cancels, n, c);
         }
+        // 運休にした列車を、ほかの適用中のグループで変えていないか・臨時列車でつないでいないか（差し替えのつなぎは除く）
+        bool Gone(string n) => cancels.TryGetValue(n, out var c) && c.Kind != CancelInfo.Swap;
+        var clash = replace.Select(d => d.Number).Where(Gone)
+            .Concat(extra.Where(d => d.Turn is { Kind: "折返" or "併結", Number: { } tn } && Gone(tn) && cancels[tn].From != d.Number).Select(d => d.Turn!.Number!))
+            .Concat(swapped.Select(d => d.Number).Where(n => replace.Any(d => d.Number == n)))
+            .Distinct().ToList();
+        replace.AddRange(swapped);
+        if (clash.Count > 0)
+            return $"運休にした所定の列車 {string.Join("、", clash)} を、ほかの適用中のグループで変えているか、臨時列車でつないでいます";
         // 終夜運転: 同じ所定の列車を、2つの臨時列車の前運用・後運用にしない
         var twice = replace.GroupBy(d => d.Number).Where(x => x.Count() > 1).Select(x => x.Key)
             .Concat(extra.Where(d => d.Turn is { Kind: "折返", Number: { } tn } && _rail.BaseDia.ContainsKey(tn)).GroupBy(d => d.Turn!.Number!).Where(x => x.Count() > 1).Select(x => x.Key)).ToList();
         if (twice.Count > 0)
             return $"所定の列車 {string.Join("、", twice)} を、2つのグループで変えているか、2本の臨時列車でつないでいます（ほかの適用中のグループと重なっています）";
-        var skipped = _rail.SetExtraTrains("催物", extra, replace);
+        var skipped = _rail.SetExtraTrains("催物", extra, replace, cancels);
         return skipped.Count > 0 ? $"所定のダイヤにある列番は足せませんでした: {string.Join("、", skipped)}" : null;
     }
 
@@ -511,6 +561,21 @@ public sealed class TempTrains
         foreach (var t in trains)
         {
             t.Number = RailData.NormalizeTrain(t.Number);
+            // 運休: 列番と運休の区間だけ（種別は所定のもの。駅の並び・後運用は持たない。運行番号は空にして「走らせない」の対象にしない）
+            t.Cancel = t.Cancel is CancelInfo.All or CancelInfo.After or CancelInfo.Until or CancelInfo.Swap ? t.Cancel : "";
+            t.SwapFrom = t.Cancel == CancelInfo.Swap ? RailData.NormalizeTrain(t.SwapFrom) : "";
+            if (t.IsCancel)
+            {
+                t.CancelAt = t.Cancel == CancelInfo.All ? "" : (t.CancelAt ?? "").Trim();
+                t.Base = false;
+                t.Unyo = "";
+                t.Type = _rail.BaseDia.TryGetValue(t.Number, out var cd) ? cd.Type : "";
+                t.Label = ""; t.Dest = ""; t.Cars = 0; t.From = "";
+                t.TurnHow = ""; t.TurnNext = ""; t.TurnTime = null; t.TurnVia = "";
+                t.Stops = new();
+                continue;
+            }
+            t.CancelAt = "";
             t.Unyo = Gokko.Common.Unyo.Normalize(t.Unyo) ?? "";
             t.Type = (t.Type ?? "").Trim();
             t.Label = (t.Label ?? "").Trim();
@@ -537,7 +602,223 @@ public sealed class TempTrains
                 s.Dep = NormTime(s.Dep) ?? (string.IsNullOrWhiteSpace(s.Dep) ? null : s.Dep);
             }
         }
-        return trains.OrderBy(t => t.Unyo, Gokko.Common.Unyo.Comparer).ThenBy(t => t.Stops.Select(s => DaySec(s.Dep ?? s.Arr)).FirstOrDefault(x => x != null) ?? 0).ToList();
+        // 運休は、所定の時刻（発駅の発車）の順に、臨時列車のあとに並べる
+        return trains.OrderBy(t => t.IsCancel).ThenBy(t => t.Unyo, Gokko.Common.Unyo.Comparer)
+            .ThenBy(t => t.IsCancel ? BaseStart(t.Number) ?? 0 : t.Stops.Select(s => DaySec(s.Dep ?? s.Arr)).FirstOrDefault(x => x != null) ?? 0).ToList();
+    }
+
+    // =========================================================================================
+    // 運休（所定の列車の運転休止）
+    // =========================================================================================
+
+    /// <summary>所定の列車の、最初に時刻の書かれた駅の時刻（運転日の秒）。なければ null。</summary>
+    private double? BaseStart(string number) =>
+        _rail.BaseDia.TryGetValue(number, out var d) ? d.Stops.Select(s => DaySec(s.Dep ?? s.Arr)).FirstOrDefault(x => x != null) : null;
+
+    /// <summary>所定の列車の発車の時刻（運転日の秒。並べる用。なければ 0）。</summary>
+    public double BaseStartOf(string number) => BaseStart(number) ?? 0;
+
+    /// <summary>運休を足す（全区間の運休がいちばん強い。打ち切り・途中始発どうしは、自分で入れたもの〔By なし〕を残す）。</summary>
+    private static void PutCancel(Dictionary<string, CancelInfo> map, string number, CancelInfo c)
+    {
+        if (!map.TryGetValue(number, out var have) || c.Kind == CancelInfo.All && have.Kind != CancelInfo.All || have.By != null && c.By == null && have.Kind != CancelInfo.All)
+            map[number] = c;
+    }
+
+    /// <summary>
+    /// 運休にした列車から、運行番号でつながる後の列車（折返・途中で列番が変わる・切り離した車両〔解＋列番〕と、同じ運行番号でもっと後に出る所定の列車）。
+    /// after は打ち切りの駅（その駅より前で切り離した車両は、運休の外なので入れない）。
+    /// </summary>
+    private List<string> Followers(DiaTrain root, string? after)
+    {
+        var seen = new HashSet<string> { root.Number };
+        var queue = new Queue<DiaTrain>();
+        queue.Enqueue(root);
+        var result = new List<string>();
+        void Push(string? n)
+        {
+            if (n == null || !_rail.BaseDia.TryGetValue(RailData.NormalizeTrain(n), out var d) || !seen.Add(d.Number)) return;
+            result.Add(d.Number);
+            queue.Enqueue(d);
+        }
+        while (queue.Count > 0)
+        {
+            var d = queue.Dequeue();
+            Push(d.Next?.Number);
+            if (d.Turn is { Kind: "折返", Number: { } tn }) Push(tn);
+            if (_rail.BaseDia.TryGetValue("解" + d.Number, out var child))
+            {
+                // 打ち切りの列車は、打ち切りの駅より先で切り離す車両だけ
+                var at = child.Stops.FirstOrDefault(s => s.StationId != null)?.StationId;
+                var ids = d.Stops.Select(s => s.StationId).ToList();
+                if (d != root || after == null || at == null || ids.IndexOf(at) > ids.IndexOf(after)) Push(child.Number);
+            }
+            if (d.Unyo is { } u && BaseStart(d.Number) is { } t0)
+                foreach (var o in _rail.BaseDia.Values)
+                    if (o.Unyo == u && BaseStart(o.Number) is { } t1 && t1 > t0) Push(o.Number);
+        }
+        return result.OrderBy(n => BaseStart(n) ?? 0).ToList();
+    }
+
+    /// <summary>
+    /// グループの運休で、運休になる列車（列番 → 運休の中身）。全区間・打ち切りは、運行番号でつながる後の列車も全区間の運休にする。
+    /// 途中始発は、その列車だけ（後の運行は走る）。
+    /// </summary>
+    public Dictionary<string, CancelInfo> CancelPlan(IEnumerable<TrainSpec> trains, string groupName) => CancelPlan(trains, groupName, null);
+
+    /// <summary>
+    /// 運休の一覧を作る（errors があれば、差し替えの誤りを入れる）。差し替えは、運休の一覧を作ったあとで入れる:
+    /// 差し替えた列車は「差替」にし、その後の運行（運行番号でつながって運休になっていた列車）は運休から外す。
+    /// 車両を回す列車は、途中の駅なら「先」（To に差し替えた列車）にし、もとの後運用を運休にする（By にその列車、To に差し替えた列車）。
+    /// 差し替えで運休になった列車にも差し替えられるので、運休になった順に入れる。
+    /// </summary>
+    private Dictionary<string, CancelInfo> CancelPlan(IEnumerable<TrainSpec> trainsIn, string groupName, List<string>? errors)
+    {
+        var trains = trainsIn.ToList();
+        var map = new Dictionary<string, CancelInfo>();
+        foreach (var t in trains.Where(t => t.IsCancel && t.Cancel != CancelInfo.Swap))
+        {
+            if (!_rail.BaseDia.TryGetValue(RailData.NormalizeTrain(t.Number), out var b)) continue;
+            var at = t.Cancel == CancelInfo.All || t.CancelAt.Length == 0 ? null : t.CancelAt;
+            if (t.Cancel != CancelInfo.All && at == null) continue;
+            PutCancel(map, b.Number, new CancelInfo(t.Cancel, at, null, groupName));
+            if (t.Cancel == CancelInfo.Until) continue;
+            foreach (var f in Followers(b, at)) PutCancel(map, f, new CancelInfo(CancelInfo.All, null, b.Number, groupName));
+        }
+        var pending = trains.Where(t => t.Cancel == CancelInfo.Swap).ToList();
+        var used = new HashSet<string>();
+        for (var progress = true; pending.Count > 0 && progress;)
+        {
+            progress = false;
+            foreach (var s in pending.ToList())
+            {
+                if (!map.TryGetValue(s.Number, out var cn) || cn.Kind != CancelInfo.All) continue; // まだ運休になっていない（あとの差し替えで運休になるかもしれない）
+                pending.Remove(s);
+                progress = true;
+                if (Swap(map, s, trains, groupName, used) is { } err) errors?.Add(err);
+            }
+        }
+        foreach (var s in pending) errors?.Add($"{s.Number}: 全区間の運休になる列車ではありません（差し替えられるのは、全区間の運休になる列車だけです）");
+        return map;
+    }
+
+    /// <summary>差し替えを1つ入れる。うまくいかなければ理由を返す（運休の一覧はそのまま）。</summary>
+    private string? Swap(Dictionary<string, CancelInfo> map, TrainSpec s, List<TrainSpec> trains, string groupName, HashSet<string> used)
+    {
+        var n = s.Number;
+        if (!_rail.BaseDia.TryGetValue(n, out var nd)) return $"{n}: 所定の時刻表にない列番です（差し替え）";
+        var ns = nd.Stops.Where(x => x.StationId != null && (x.Arr != null || x.Dep != null)).ToList();
+        if (ns.Count < 2) return $"{n}: 時刻の入った駅が足りません（差し替え）";
+        var at = s.CancelAt.Length == 0 ? ns[0].StationId! : s.CancelAt;
+        var k = ns.FindIndex(x => x.StationId == at);
+        if (k < 0 || k == ns.Count - 1 || (k > 0 && ns[k].Stop != "停")) return $"{n}: 差し替える駅は、この列車の発駅か途中の停車駅にしてください";
+        var sName = StationName(at);
+        var depS = DaySec(ns[k].Dep ?? ns[k].Arr);
+        var m = s.SwapFrom;
+        if (m.Length == 0) return $"{n}: 車両を回す列車を選んでください";
+        if (m == n) return $"{n}: 自分の車両は回せません";
+        if (!used.Add(m)) return $"{n}: {m} の車両は、ほかの差し替えにも回しています";
+        double? arr;
+        var temp = trains.FirstOrDefault(x => !x.IsCancel && !x.Base && x.Number == m);
+        if (temp != null)
+        {
+            // このグループの臨時列車: 差し替える駅で終わり、終点のあとが空いていること
+            if (temp.Stops.Count == 0 || temp.Stops[^1].St != at) return $"{n}: 臨時列車 {m} は{sName}で終わる列車ではありません（{sName}を終点にしてください）";
+            if (temp.TurnHow is not ("" or "なし")) return $"{n}: 臨時列車 {m} は終点のあとが決まっています（「自動」か「なし」にしてください）";
+            if (temp.TurnHow == "" && trains.Any(x => x != temp && !x.IsCancel && !x.Base && x.Unyo == temp.Unyo && x.Stops.Count > 0 && x.Stops[0].St == at
+                    && (DaySec(x.Stops[0].Dep) ?? 0) >= (DaySec(temp.Stops[^1].Arr ?? temp.Stops[^1].Dep) ?? 0)))
+                return $"{n}: 臨時列車 {m} は、同じ運行番号の次の臨時列車へ折り返します（終点のあとを「なし」にしてください）";
+            arr = DaySec(temp.Stops[^1].Arr ?? temp.Stops[^1].Dep);
+        }
+        else if (_rail.BaseDia.TryGetValue(m, out var md))
+        {
+            if (map.TryGetValue(m, out var mc)) return $"{n}: {m} は運休になる列車です（{CancelText(mc)}）";
+            var ms = md.Stops.Where(x => x.StationId != null && (x.Arr != null || x.Dep != null)).ToList();
+            var j = ms.FindIndex(x => x.StationId == at);
+            if (j <= 0) return $"{n}: {m} は{sName}に着く列車ではありません";
+            var end = j == ms.Count - 1;
+            if (!end && ms[j].Stop != "停") return $"{n}: {m} は{sName}を通過します（停車する駅でしかつなげません）";
+            arr = DaySec(ms[j].Arr ?? ms[j].Dep);
+            // 途中の駅なら、そこで打ち切る。もとの後運用（打ち切りなら、その先で切り離す車両も）は運休
+            if (!end) map[m] = new CancelInfo(CancelInfo.After, at, null, groupName, To: n);
+            foreach (var f in Followers(md, end ? null : at).Where(f => f != n))
+                PutCancel(map, f, new CancelInfo(CancelInfo.All, null, m, groupName, To: n));
+        }
+        else return $"{n}: 車両を回す {m} が、所定の時刻表にもこのグループにもありません";
+        if (arr != null && depS != null && arr > depS) return $"{n}: {m} が{sName}に着くのは、{n} の発車より後です";
+        // 差し替えた列車と、その後の運行（運行番号でつながって運休になっていた列車）は走る
+        map[n] = new CancelInfo(CancelInfo.Swap, at, null, groupName, From: m);
+        foreach (var f in Followers(nd, null))
+            if (map.TryGetValue(f, out var fc) && fc.By != null && fc.To == null) map.Remove(f);
+        return null;
+    }
+
+    /// <summary>
+    /// 差し替えのつなぎを、ダイヤに重ねる列車に入れる（ApplyLayer の中）: 車両を回す列車が差し替える駅で終わるなら、その列車の「終点のあと」を
+    /// 差し替えた列車にする（途中の駅なら、打ち切りの運休〔先・To〕でつなぐ）。差し替えた列車とその後の運行は、車両を回す列車の運行番号を受け継ぐ。
+    /// </summary>
+    private void AddSwapLinks(IEnumerable<TrainSpec> trains, Dictionary<string, CancelInfo> plan, List<DiaTrain> extra, List<DiaTrain> replace)
+    {
+        foreach (var (n, c) in plan.Where(x => x.Value.Kind == CancelInfo.Swap && x.Value.From != null))
+        {
+            if (!_rail.BaseDia.TryGetValue(n, out var nd)) continue;
+            var m = c.From!;
+            string? unyo;
+            int? cars;
+            if (extra.FindIndex(d => d.Number == m) is var ei and >= 0)
+            {
+                extra[ei] = RailData.LinkTo(extra[ei], nd, c.StationId!);
+                (unyo, cars) = (extra[ei].Unyo, extra[ei].Cars);
+            }
+            else if (_rail.BaseDia.TryGetValue(m, out var md))
+            {
+                (unyo, cars) = (md.Unyo, md.Cars);
+                if (!plan.ContainsKey(m))
+                {
+                    var ri = replace.FindIndex(d => d.Number == m);
+                    var cur = ri >= 0 ? replace[ri] : md;
+                    var linked = RailData.LinkTo(cur, nd, c.StationId!);
+                    if (ri >= 0) replace[ri] = linked; else replace.Add(linked);
+                }
+            }
+            else continue;
+            foreach (var f in Followers(nd, null).Where(f => !plan.ContainsKey(f)).Prepend(n))
+            {
+                if (replace.Any(d => d.Number == f) || !_rail.BaseDia.TryGetValue(f, out var fd)) continue;
+                var copy = fd.WithTurn(fd.Turn);
+                copy.Unyo = unyo;
+                if (cars != null) copy.Cars = cars;
+                replace.Add(copy);
+            }
+        }
+    }
+
+    /// <summary>運休の文（「全区間運休」「浜園から先を運休」「浜園まで運休」）。</summary>
+    public string CancelText(CancelInfo c, string? number = null) => c.Kind switch
+    {
+        CancelInfo.After when c.To != null => $"{StationName(c.StationId!)}から先を運休（車両を {c.To} に回す）",
+        CancelInfo.After => $"{StationName(c.StationId!)}から先を運休",
+        CancelInfo.Until => $"{StationName(c.StationId!)}まで運休",
+        CancelInfo.Swap when number != null && _rail.BaseDia.TryGetValue(number, out var d) && d.Stops.FirstOrDefault(s => s.StationId != null)?.StationId == c.StationId
+            => $"{c.From} の車両で運転（差し替え）",
+        CancelInfo.Swap => $"{StationName(c.StationId!)}まで運休・{StationName(c.StationId!)}から {c.From} の車両で運転（差し替え）",
+        _ when c.To != null => $"全区間運休（{c.By} の車両を {c.To} に回したため）",
+        _ => "全区間運休"
+    };
+
+    /// <summary>運休の行を確かめる: 所定の列車があり、打ち切り・途中始発の駅が、発駅・終点でない停車駅であること。</summary>
+    private void CheckCancel(TrainSpec t, List<string> errors)
+    {
+        var n = t.Number;
+        if (!_rail.BaseDia.TryGetValue(n, out var b)) { errors.Add($"{n}: 所定の時刻表にない列番です（運休）"); return; }
+        if (t.Cancel is CancelInfo.All or CancelInfo.Swap) return; // 差し替えは運休の一覧を作るときに確かめる
+        var what = t.Cancel == CancelInfo.After ? "打ち切り" : "途中始発";
+        var stops = b.Stops.Where(s => s.StationId != null && (s.Arr != null || s.Dep != null)).ToList();
+        var k = stops.FindIndex(s => s.StationId == t.CancelAt);
+        if (t.CancelAt.Length == 0) errors.Add($"{n}: {what}の駅を選んでください");
+        else if (k < 0) errors.Add($"{n}: {StationName(t.CancelAt)}は、この列車の止まる・通る駅ではありません");
+        else if (k == 0 || k == stops.Count - 1) errors.Add($"{n}: {what}の駅に、発駅・終点は選べません（全区間の運休にしてください）");
+        else if (stops[k].Stop != "停") errors.Add($"{n}: {StationName(t.CancelAt)}は通過する駅です（{what}の駅は、停車する駅にしてください）");
     }
 
     /// <summary>列番の列車: このグループの列車、なければ所定の時刻表の列車（駅の時刻・番線だけ。連結・切り離しの相手を確かめるのに使う）。</summary>
@@ -657,6 +938,7 @@ public sealed class TempTrains
             var n = t.Number;
             if (n.Length == 0) { errors.Add("列番が空の列車があります"); continue; }
             if (!seen.Add(n)) errors.Add($"{n}: 同じ列番が2本あります");
+            if (t.IsCancel) { CheckCancel(t, errors); continue; }
             if (t.Base) { CheckBase(t, errors, warnings, DaySec); continue; }
             if (_rail.BaseDia.ContainsKey(n)) errors.Add($"{n}: 所定の時刻表にある列番です");
             if (t.Unyo.Length == 0) errors.Add($"{n}: 運行番号を入れてください（24・24S など）");
@@ -862,10 +1144,35 @@ public sealed class TempTrains
             }
         }
 
+        // 運休: 運行番号でつながって運休になる列車を知らせる。運休になる列車を、所定の列車の変更・臨時列車の前運用・後運用・連結・切り離しに使っていないか
+        var plan = CancelPlan(trains, "", errors);
+        foreach (var t in trains.Where(t => t.IsCancel && t.Cancel is not (CancelInfo.Until or CancelInfo.Swap)))
+        {
+            var follow = plan.Where(c => c.Value.By == t.Number && c.Value.To == null).Select(c => c.Key).ToList();
+            if (follow.Count > 0) warnings.Add($"{t.Number} を運休にすると、運行番号でつながる後の列車 {string.Join("・", follow)} も運休になります");
+        }
+        foreach (var (n, c) in plan.Where(x => x.Value.Kind == CancelInfo.Swap))
+        {
+            var back = Followers(_rail.BaseDia[n], null).Where(f => !plan.ContainsKey(f)).ToList();
+            if (back.Count > 0) warnings.Add($"{n} を {c.From} の車両で差し替えると、後の列車 {string.Join("・", back)} も {c.From} の車両で走ります");
+            var lost = plan.Where(x => x.Value.By == c.From && x.Value.To == n).Select(x => x.Key).ToList();
+            if (lost.Count > 0) warnings.Add($"{c.From} の車両を {n} に回すと、{c.From} のもとの後運用 {string.Join("・", lost)} は運休になります");
+        }
+        bool Gone(string n) => plan.TryGetValue(n, out var c) && c.Kind != CancelInfo.Swap;
+        foreach (var t in trains.Where(t => !t.IsCancel))
+        {
+            var n = t.Number;
+            if (t.Base && plan.ContainsKey(n)) errors.Add($"{n}: 運休・差し替えになる列車です（所定の列車の変更と運休・差し替えは一緒にできません）");
+            if (t.Base) continue;
+            if (t.From.Length > 0 && Gone(t.From)) errors.Add($"{n}: 前運用の {t.From} は運休になる列車です");
+            if (t.TurnNext.Length > 0 && Gone(t.TurnNext)) errors.Add($"{n}: {(t.TurnHow == "連結" ? "連結する列車" : "後運用")}の {t.TurnNext} は運休になる列車です");
+            if (n.StartsWith("解") && Gone(n[1..])) errors.Add($"{n}: 切り離す元の {n[1..]} は運休になる列車です");
+        }
+
         // ほかのグループの列番とかぶっていないか（知らせるだけ。適用するときに、適用中のものとかぶれば断る）
         lock (_lock)
             foreach (var g in _groups.Where(g => g.Id != groupId))
-            foreach (var n in g.Trains.Select(x => x.Number).Where(seen.Contains))
+            foreach (var n in g.Trains.Where(x => !x.IsCancel).Select(x => x.Number).Where(seen.Contains))
                 warnings.Add($"{n}: グループ「{g.Name}」にも同じ列番があります（同時には適用できません）");
 
         // 所定の運行番号とかぶっていないか（知らせるだけ）

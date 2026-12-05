@@ -266,6 +266,20 @@ public static class TrackAdjacency
 /// </summary>
 public sealed record DiaTurn(string Kind, string? Number, string? Time, string? How, string? Via = null, string? Out = null, string? After = null);
 
+/// <summary>
+/// 運休の中身。Kind は 全（全区間）・先（StationId から先を運休＝そこで打ち切り）・まで（StationId まで運休＝そこから走る）・
+/// 差替（運休の列車を、StationId から From の列車の車両で走らせる。StationId が発駅でなければ、その前は運休）。
+/// By は、運行番号でつながる前の列車の運休で運休になったときの、その前の列車の列番（自分で運休にしたなら null）。Group は運休を入れたグループの名前。
+/// To は、差し替えで車両を回した先の列車（From の列車の打ち切り〔先〕と、車両を取られて運休になった後の列車〔全〕に付く）。
+/// </summary>
+public sealed record CancelInfo(string Kind, string? StationId, string? By, string Group, string? From = null, string? To = null)
+{
+    public const string All = "全";
+    public const string After = "先";
+    public const string Until = "まで";
+    public const string Swap = "差替";
+}
+
 /// <summary>時刻表の1駅（StationId は路線の外の駅なら null。Stop は 停・通・運停）。</summary>
 public sealed record DiaStop(string Name, string? StationId, string Stop, string? Arr, string? Dep, int? Track = null, string? Note = null);
 
@@ -371,7 +385,8 @@ public sealed class RailData
     /// 表は、ほかの出どころを先に足し、この出どころを最後に足す。所定のダイヤ・ほかの出どころにある列番は足さない（この出どころの足せなかった列番を返す）。
     /// replace は、所定の列車を差し替えるもの（同じ列番の所定の列車があるものだけ。中身は呼ぶ側が所定の列車を写して作る）。
     /// </summary>
-    public List<string> SetExtraTrains(string source, IReadOnlyCollection<DiaTrain> extra, IReadOnlyCollection<DiaTrain>? replace = null)
+    public List<string> SetExtraTrains(string source, IReadOnlyCollection<DiaTrain> extra, IReadOnlyCollection<DiaTrain>? replace = null,
+        IReadOnlyDictionary<string, CancelInfo>? cancels = null)
     {
         List<string> skipped;
         lock (_extraLock)
@@ -380,10 +395,79 @@ public sealed class RailData
             else _extra[source] = extra.ToList();
             if (replace is not { Count: > 0 }) _replace.Remove(source);
             else _replace[source] = replace.ToList();
+            if (cancels is not { Count: > 0 }) _cancel.Remove(source);
+            else _cancel[source] = cancels.ToDictionary(kv => kv.Key, kv => kv.Value);
             skipped = Rebuild(source);
         }
         Turns.DiaChanged();
         return skipped;
+    }
+
+    // 運休にした所定の列車（出どころ → 列番 → 運休の中身。運転課の臨時列車のグループの「所定の列車を運休」）
+    private readonly Dictionary<string, Dictionary<string, CancelInfo>> _cancel = new();
+    private volatile Dictionary<string, CancelInfo> _cancelled = new();
+
+    /// <summary>
+    /// 運休にしている列車（列番 → 運休の中身）。全区間の運休はダイヤ（<see cref="Dia"/>）から外し、打ち切り・途中始発は、残る区間だけの列車に差し替えている。
+    /// </summary>
+    public IReadOnlyDictionary<string, CancelInfo> Cancelled => _cancelled;
+
+    /// <summary>
+    /// その列車が、その駅で運休の区間に入るか（departure: その駅を出る・通るほうか、着くほうか）。人が運転する列車に進路を取らないのに使う。
+    /// 全区間はどの駅も。打ち切り（X から先）は X を出る所から先。途中始発（X まで）は X に着く所まで。
+    /// </summary>
+    public bool IsCancelledAt(string train, string stationId, bool departure)
+    {
+        var no = NormalizeTrain(train);
+        if (!_cancelled.TryGetValue(no, out var c)) return false;
+        if (c.Kind == CancelInfo.All) return true;
+        if (!_baseDia.TryGetValue(no, out var b)) return false;
+        var ids = b.Stops.Select(s => s.StationId).ToList();
+        int i = ids.IndexOf(stationId), k = ids.IndexOf(c.StationId);
+        if (i < 0 || k < 0) return false;
+        // 差し替えは、差し替える駅より前が運休（途中始発と同じ）
+        return c.Kind == CancelInfo.After ? i > k || i == k && departure : i < k || i == k && !departure;
+    }
+
+    /// <summary>
+    /// 差し替えのつなぎ: 列車 m が駅 stationId で、列車 n として続けて走るようにした m の写し。
+    /// 向きが同じなら途中で列番が変わる列車（Next）、向きが変わるなら折返（n の発車の時刻・「発」）にする。
+    /// </summary>
+    public static DiaTrain LinkTo(DiaTrain m, DiaTrain n, string stationId)
+    {
+        var dep = n.Stops.FirstOrDefault(s => s.StationId == stationId) is { } s ? s.Dep ?? s.Arr : null;
+        var same = RouteEngine.TrainInfo(m.Number)?.Dir is { } dm && RouteEngine.TrainInfo(n.Number)?.Dir is { } dn && dm == dn;
+        var c = m.Copy(m.Stops, same ? null : new DiaTurn("折返", n.Number, dep, "発"));
+        c.Next = same ? (n.Number, stationId) : null;
+        return c;
+    }
+
+    /// <summary>運休の区間を除いた列車（打ち切り: X で終わる。途中始発: X から出る）。</summary>
+    private DiaTrain CutFor(DiaTrain t, CancelInfo c)
+    {
+        var k = t.Stops.FindIndex(s => s.StationId == c.StationId);
+        if (k < 0) return t;
+        DiaTrain r;
+        if (c.Kind == CancelInfo.After)
+        {
+            var stops = t.Stops.Take(k + 1).ToList();
+            stops[^1] = stops[^1] with { Dep = null, Stop = "停", Arr = stops[^1].Arr ?? stops[^1].Dep };
+            r = t.Copy(stops, null);
+            r.Next = null;
+            r.Dest = stops[^1].Name;
+            r.TerminalId = Stations.TryGetValue(c.StationId!, out var sd) && sd.RouteControl ? c.StationId : null;
+            // 差し替えで車両を回すために打ち切った列車は、打ち切りの駅から差し替えた列車として続ける
+            if (c.To != null && _baseDia.TryGetValue(c.To, out var to)) r = LinkTo(r, to, c.StationId!);
+        }
+        else
+        {
+            var stops = t.Stops.Skip(k).ToList();
+            stops[0] = stops[0] with { Arr = null, Stop = "停", Dep = stops[0].Dep ?? stops[0].Arr };
+            r = t.Copy(stops, t.Turn);
+        }
+        var keep = r.Stops.Select(s => s.StationId).OfType<string>().ToHashSet();
+        foreach (var id in r.Stations.Keys.Where(id => !keep.Contains(id)).ToList()) r.Stations.Remove(id);
+        return r;
     }
 
     // 所定のダイヤの列車を、時刻を変えたものに差し替える（列番 → 列車。浜園の特急の臨時停車の時刻など）
@@ -419,7 +503,12 @@ public sealed class RailData
     private List<string> Rebuild(string? source)
     {
         var skipped = new List<string>();
-        if (_extra.Count == 0 && _retimed.Count == 0 && _replace.Count == 0)
+        var cancels = new Dictionary<string, CancelInfo>();
+        foreach (var m in _cancel.Values)
+            foreach (var (n, c) in m)
+                if (!cancels.TryGetValue(n, out var have) || have.Kind != CancelInfo.All) cancels[n] = c; // 全区間の運休がいちばん強い
+        _cancelled = cancels;
+        if (_extra.Count == 0 && _retimed.Count == 0 && _replace.Count == 0 && cancels.Count == 0)
         {
             _dia = null;
             return skipped;
@@ -438,6 +527,29 @@ public sealed class RailData
         if (source != null && _extra.TryGetValue(source, out var mine))
             foreach (var t in mine)
                 if (!d.TryAdd(t.Number, t)) skipped.Add(t.Number);
+
+        // 運休: 全区間は外す、打ち切り・途中始発は残る区間だけにする。運休で出なくなった列車へ折り返す・続く列車は、そこで終わりにする
+        if (cancels.Count > 0)
+        {
+            foreach (var (n, c) in cancels)
+            {
+                if (!d.TryGetValue(n, out var t)) continue;
+                if (c.Kind == CancelInfo.All) d.Remove(n);
+                else if (c.Kind == CancelInfo.Swap && t.Stops.FirstOrDefault(s => s.StationId != null)?.StationId == c.StationId) continue; // 発駅から差し替え
+                else d[n] = CutFor(t, c with { Kind = c.Kind == CancelInfo.Swap ? CancelInfo.Until : c.Kind });
+            }
+            // 全区間の運休・途中始発・差し替えの列車へは、前の列車から続けて走らない（差し替えた列車〔From〕からはつなぐ）
+            bool Gone(string from, string? n) => n != null && cancels.TryGetValue(n, out var c) && c.Kind != CancelInfo.After && c.From != from;
+            foreach (var (n, t) in d.ToList())
+            {
+                var turnGone = t.Turn is { Kind: "折返" or "併結", Number: { } tn } && Gone(n, tn);
+                var nextGone = t.Next is { } nx && Gone(n, nx.Number);
+                if (!turnGone && !nextGone) continue;
+                var c = t.Copy(t.Stops, turnGone ? null : t.Turn);
+                if (nextGone) c.Next = null;
+                d[n] = c;
+            }
+        }
 
         // 待避・連絡・交換の記事を、時刻を変えた列車・臨時列車と、その相手の列車だけ作り直す（DiaNotes）
         var overlay = new Dictionary<string, DiaTrain>();

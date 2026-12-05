@@ -36,9 +36,240 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         list.AddRange(Operations());
         list.Add(TokuhatsuCancel());
         list.Add(CrossingStop());
+        list.Add(GroupCancel());
+        list.Add(GroupSwap());
         list.Add(CrossingProtect(false));
         list.Add(CrossingProtect(true));
         return list;
+    }
+
+    /// <summary>
+    /// 臨時列車のグループの運休（運転課で作り、司令用管理画面で適用する。ユーザーが決めた。2026-12-05）。
+    /// 12:06〜12:14 に出る所定の列車 A を全区間の運休、12:04〜12:12 に出る別の運行の列車 B を途中の停車駅 X から先の運休（打ち切り）にする。
+    /// 確かめること: 確かめ（/check）の運休の一覧に、A・B と、運行番号でつながる後の列車（元の列車つき）が出る。適用したあと、A と A の後の列車は
+    /// 自動運転で出ない。B は X まで走る（出る）。タブレットに「運休」「X から先 運休」と出て、運休の区間の駅に印が付く。
+    /// 取り消すと運休が外れ、運転整理の記録に、A の運休の入れ・外しが出所「司令員」・操作 temptrains で残り、外しが入れの記録の番号を指す。
+    /// 後の列車の記録には「の運休で」が付く。
+    /// </summary>
+    private static Scenario GroupCancel()
+    {
+        string? token = null, groupId = null, a = null, b = null, bAt = null, bAtName = null;
+        var aGone = new HashSet<string>();   // A と、運行番号でつながって運休になる列車
+        var bFollow = new HashSet<string>(); // B の運休で運休になる列車
+        var bSeen = false;
+        var bDep = 0.0;
+
+        static double Sec(string? t) => Rules.TryParseTime(t ?? "", out var s) ? s : -1;
+        static string? S(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        object Trains() => new[]
+        {
+            new { number = a, cancel = "全", cancelAt = "", unyo = "", type = "", stops = Array.Empty<object>() },
+            new { number = b, cancel = "先", cancelAt = bAt ?? "", unyo = "", type = "", stops = Array.Empty<object>() }
+        };
+
+        var steps = new List<Step>
+        {
+            new(0.2, "運転課課長代理・司令員の乗務員を作り、運休にする列車を選ぶ", async d =>
+            {
+                token = await d.CrewTokenAsync("試験の運転課", "運転課課長代理", "司令員");
+                var plan = await d.CrewCallAsync(token, HttpMethod.Get, "/api/untenka/plan", null);
+                var trains = plan.GetProperty("trains").EnumerateArray().Where(t => !t.GetProperty("trial").GetBoolean() && S(t, "unyo") != null).ToList();
+                double First(JsonElement t) => Sec(S(t.GetProperty("stops")[0], "dep"));
+                bool Plain(JsonElement t) => !(S(t, "train") ?? "").StartsWith('解') && !(S(t, "train") ?? "").StartsWith('連') && !(S(t, "train") ?? "").StartsWith('回');
+                var ta = trains.Where(t => Plain(t) && S(t, "turn") != null && First(t) >= Sec("12:06") && First(t) <= Sec("12:14")).OrderBy(First).First();
+                a = S(ta, "train");
+                var tb = trains.Where(t => Plain(t) && S(t, "unyo") != S(ta, "unyo") && First(t) >= Sec("12:04") && First(t) <= Sec("12:12")
+                    && t.GetProperty("stops").EnumerateArray().Skip(1).SkipLast(1).Count(s => S(s, "stop") == "停") >= 2).OrderBy(First).First();
+                b = S(tb, "train");
+                bDep = First(tb);
+                var mids = tb.GetProperty("stops").EnumerateArray().Skip(1).SkipLast(1).Where(s => S(s, "stop") == "停").ToList();
+                bAt = S(mids[mids.Count / 2], "st");
+                d.Log($"全区間の運休: {a}（運行 {S(ta, "unyo")}・後運用 {S(ta, "turn")}）、打ち切り: {b}（運行 {S(tb, "unyo")}）を {bAt} から先");
+            }),
+            new(0.4, "確かめの運休の一覧に、運行番号でつながる後の列車が出る。保存・申請・承認・適用する", async d =>
+            {
+                var chk = await d.CrewCallAsync(token!, HttpMethod.Post, "/api/untenka/check", new { trains = Trains() });
+                if (chk.GetProperty("errors").GetArrayLength() > 0) throw new InvalidOperationException($"確かめで誤り: {chk.GetProperty("errors")}");
+                foreach (var c in chk.GetProperty("cancels").EnumerateArray())
+                {
+                    var n = S(c, "number")!;
+                    d.Log($"運休: {n} {S(c, "text")}{(S(c, "by") is { } by ? $"（{by} の運休で）" : "")}");
+                    if (n == a || S(c, "by") == a) aGone.Add(n);
+                    if (S(c, "by") == b) bFollow.Add(n);
+                    if (n == b) bAtName = S(c, "text");
+                }
+                if (aGone.Count < 2) throw new InvalidOperationException($"{a} の運休で、運行番号でつながる後の列車が運休になっていません（{string.Join("・", aGone)}）");
+                if (bAtName == null || !bAtName.EndsWith("から先を運休")) throw new InvalidOperationException($"{b} の運休が「から先を運休」になっていません: {bAtName}");
+                var saved = await d.CrewCallAsync(token!, HttpMethod.Post, "/api/untenka/groups", new { name = "試験の運休", trains = Trains() });
+                groupId = S(saved, "id");
+                await d.CrewCallAsync(token!, HttpMethod.Post, "/api/untenka/act", new { id = groupId, action = "submit" });
+                await d.CrewCallAsync(token!, HttpMethod.Post, "/api/untenka/act", new { id = groupId, action = "approve" });
+                await d.CrewCallAsync(token!, HttpMethod.Post, "/api/dia/temptrains", new { id = groupId, action = "apply" });
+                d.Log($"グループ {groupId} を適用した（運休 {aGone.Count + bFollow.Count + 1}本）");
+            })
+        };
+        for (var m = 1.0; m <= 18; m += 1)
+            steps.Add(new(m, "運休の列車が自動運転で出ていない", async d =>
+            {
+                var ai = (await d.AiTrainsAsync()).Select(Rules.ShownTrain).ToHashSet();
+                var bad = aGone.Where(ai.Contains).ToList();
+                if (bad.Count > 0) throw new InvalidOperationException($"運休にした列車が自動運転で出ています: {string.Join("・", bad)}");
+                if (ai.Contains(b!)) bSeen = true;
+            }));
+        steps.Add(new(19, "打ち切りの列車は走り、タブレットに運休が出る", async d =>
+        {
+            // B は打ち切りの駅まで走る（運休の区間の前は出す）。12:20 より前に出る列車なので、見ているはず
+            if (!bSeen && bDep < Sec("12:16")) throw new InvalidOperationException($"打ち切りにした {b} が自動運転で出ていません（打ち切りの駅までは走るはず）");
+            var ta = await d.CrewCallAsync(token!, HttpMethod.Get, $"/api/tid/tablet?train={Uri.EscapeDataString(a!)}", null);
+            if (!ta.TryGetProperty("cancel", out var ca) || ca.ValueKind != JsonValueKind.Object || S(ca, "text") != "運休")
+                throw new InvalidOperationException($"{a} のタブレットに「運休」が出ていません");
+            if (ta.GetProperty("stops").EnumerateArray().Any(s => !s.GetProperty("cancelled").GetBoolean())) throw new InvalidOperationException($"{a} のタブレットで、運休の印のない駅があります");
+            var tb = await d.CrewCallAsync(token!, HttpMethod.Get, $"/api/tid/tablet?train={Uri.EscapeDataString(b!)}", null);
+            if (!tb.TryGetProperty("cancel", out var cb) || cb.ValueKind != JsonValueKind.Object || !(S(cb, "text") ?? "").EndsWith("から先 運休"))
+                throw new InvalidOperationException($"{b} のタブレットに「から先 運休」が出ていません");
+            var stops = tb.GetProperty("stops").EnumerateArray().ToList();
+            if (stops[0].GetProperty("cancelled").GetBoolean() || !stops[^1].GetProperty("cancelled").GetBoolean())
+                throw new InvalidOperationException($"{b} のタブレットの運休の印が、打ち切りの駅から先になっていません");
+            d.Log($"タブレット: {a}「{S(ca, "text")}」、{b}「{S(cb, "text")}」（{b} は{(bSeen ? "走った" : "まだ出ていない")}）");
+        }));
+        steps.Add(new(20, "グループを取り消す", async d =>
+        {
+            await d.CrewCallAsync(token!, HttpMethod.Post, "/api/dia/temptrains", new { id = groupId, action = "cancel" });
+            d.Log("グループを取り消した");
+        }));
+        steps.Add(new(21, "運休が外れ、運転整理の記録に入れ・外しが残る", async d =>
+        {
+            var ta = await d.CrewCallAsync(token!, HttpMethod.Get, $"/api/tid/tablet?train={Uri.EscapeDataString(a!)}", null);
+            if (ta.TryGetProperty("cancel", out var ca) && ca.ValueKind == JsonValueKind.Object) throw new InvalidOperationException($"取り消しても {a} のタブレットに運休が出ています");
+            var recs = (await d.DiaChangesAsync()).Where(c => c.Kind == "cancel").ToList();
+            foreach (var c in recs.Where(c => c.Train == a || c.Train == b)) d.Log($"運転整理の記録: {c.Op} {c.Action} {c.SourceLabel} {c.Operation} {c.Text}");
+            var set = recs.FirstOrDefault(c => c.Train == a && c.Action == "set");
+            var clear = recs.FirstOrDefault(c => c.Train == a && c.Action == "clear");
+            if (set == null || clear == null) throw new InvalidOperationException($"{a} の運休の入れ・外しの記録がありません");
+            if (set.SourceKind != "dispatcher" || set.Operation != "temptrains") throw new InvalidOperationException($"{a} の運休の記録の出所・操作が違います: {set.SourceLabel} {set.Operation}");
+            if (clear.BeforeOp != set.Op) throw new InvalidOperationException($"{a} の運休の外しの記録が、入れの記録（{set.Op}）を指していません（{clear.BeforeOp}）");
+            var follow = aGone.First(n => n != a);
+            if (!recs.Any(c => c.Train == follow && c.Action == "set" && c.Text.Contains($"{a} の運休で"))) throw new InvalidOperationException($"後の列車 {follow} の運休の記録に「{a} の運休で」がありません");
+            if (!recs.Any(c => c.Train == b && c.Action == "set" && c.Station == bAt)) throw new InvalidOperationException($"{b} の打ち切りの運休の記録に駅がありません");
+        }));
+
+        return new Scenario("臨時列車のグループで運休", "12:00", 24,
+            "所定の列車を全区間の運休と、途中の駅から先の運休（打ち切り）にしたグループを適用する。運行番号でつながる後の列車も出ず、打ち切りの列車はその駅まで走り、タブレットに運休が出る。取り消すと戻り、運転整理の記録に残る", steps);
+    }
+
+    /// <summary>
+    /// 運休の列車に差し替える（運転課の臨時列車のグループ。ユーザーが決めた。2026-12-05）。
+    /// 所定の列車 A を全区間の運休にし、運行番号でつながって運休になる A の後運用 F に、F の発駅で終わる別の運行の所定の列車 M の車両を回す。
+    /// F とその後の運行は M の車両で走り（運行番号は M のもの）、M のもとの後運用 G は運休になる。取り消すと戻り、運転整理の記録に残る。
+    /// </summary>
+    private static Scenario GroupSwap()
+    {
+        string? token = null, groupId = null, a = null, f = null, m = null, g = null;
+        var gone = new HashSet<string>(); // 運休のままの列車（A と、M のもとの後運用）
+        bool fSeen = false, mSeen = false;
+        var fDep = 0.0;
+
+        static double Sec(string? t) => Rules.TryParseTime(t ?? "", out var s) ? s : -1;
+        static string? S(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        object Trains() => new object[]
+        {
+            new { number = a, cancel = "全", cancelAt = "", unyo = "", type = "", stops = Array.Empty<object>() },
+            new { number = f, cancel = "差替", cancelAt = "", swapFrom = m, unyo = "", type = "", stops = Array.Empty<object>() }
+        };
+
+        var steps = new List<Step>
+        {
+            new(0.2, "運休にする列車・差し替える列車・車両を回す列車を選ぶ", async d =>
+            {
+                token = await d.CrewTokenAsync("試験の運転課", "運転課課長代理", "司令員");
+                var plan = await d.CrewCallAsync(token, HttpMethod.Get, "/api/untenka/plan", null);
+                var trains = plan.GetProperty("trains").EnumerateArray().Where(t => !t.GetProperty("trial").GetBoolean() && S(t, "unyo") != null).ToList();
+                var byNo = trains.GroupBy(t => S(t, "train")!).ToDictionary(x => x.Key, x => x.First());
+                JsonElement First(JsonElement t) => t.GetProperty("stops")[0];
+                JsonElement Last(JsonElement t) => t.GetProperty("stops").EnumerateArray().Last();
+                bool Plain(JsonElement t) => !(S(t, "train") ?? "").StartsWith('解') && !(S(t, "train") ?? "").StartsWith('連');
+                // A: 11:52〜12:15 に出て、後運用 F が 12:10〜12:30 に A の終点から出る。M: 11:51 より後に出て、F の発駅で F の発車の5分より前に終わる、別の運行の列車（後運用 G あり）
+                foreach (var ta in trains.Where(t => Plain(t) && Sec(S(First(t), "dep")) is var x && x >= Sec("11:52") && x <= Sec("12:15")).OrderBy(t => Sec(S(First(t), "dep"))))
+                {
+                    if (S(ta, "turn") is not { } tf || !byNo.TryGetValue(tf, out var ff) || !Plain(ff)) continue;
+                    var st = S(First(ff), "st");
+                    var dep = Sec(S(First(ff), "dep"));
+                    if (dep < Sec("12:10") || dep > Sec("12:30")) continue;
+                    var tm = trains.Where(t => Plain(t) && S(t, "unyo") != S(ta, "unyo") && S(Last(t), "st") == st && S(t, "turn") is { } tg && tg != tf
+                            && Sec(S(First(t), "dep")) >= Sec("11:51") && Sec(S(Last(t), "arr") ?? S(Last(t), "dep")) is var ar && ar > 0 && ar <= dep - 300)
+                        .OrderByDescending(t => Last(t).GetProperty("track").ToString() == First(ff).GetProperty("track").ToString()).ThenByDescending(t => Sec(S(Last(t), "arr") ?? S(Last(t), "dep"))).FirstOrDefault();
+                    if (tm.ValueKind == JsonValueKind.Undefined) continue;
+                    (a, f, m, g, fDep) = (S(ta, "train"), tf, S(tm, "train"), S(tm, "turn"), dep);
+                    d.Log($"全区間の運休: {a}（運行 {S(ta, "unyo")}）、差し替え: {f}（{st} {S(First(ff), "dep")} 発・{First(ff).GetProperty("track")}番線）に {m}（運行 {S(tm, "unyo")}・{S(Last(tm), "arr")} 着・{Last(tm).GetProperty("track")}番線・もとの後運用 {g}）の車両");
+                    return;
+                }
+                throw new InvalidOperationException("差し替えに使える列車の組が見つかりません");
+            }),
+            new(0.4, "確かめの一覧に差し替えと、M のもとの後運用の運休が出る。保存・申請・承認・適用する", async d =>
+            {
+                var chk = await d.CrewCallAsync(token!, HttpMethod.Post, "/api/untenka/check", new { trains = Trains() });
+                if (chk.GetProperty("errors").GetArrayLength() > 0) throw new InvalidOperationException($"確かめで誤り: {chk.GetProperty("errors")}");
+                foreach (var w in chk.GetProperty("warnings").EnumerateArray().Select(x => x.GetString()).Where(x => x!.Contains("差し替え") || x.Contains("回すと"))) d.Log($"知らせ: {w}");
+                var kinds = new Dictionary<string, string>();
+                foreach (var c in chk.GetProperty("cancels").EnumerateArray())
+                {
+                    var n = S(c, "number")!;
+                    kinds[n] = S(c, "kind")!;
+                    d.Log($"運休・差し替え: {n} {S(c, "text")}");
+                    if (S(c, "kind") != "差替") gone.Add(n);
+                }
+                if (kinds.GetValueOrDefault(f!) != "差替") throw new InvalidOperationException($"{f} が差し替えになっていません");
+                if (kinds.GetValueOrDefault(g!) != "全") throw new InvalidOperationException($"{m} のもとの後運用 {g} が運休になっていません");
+                if (kinds.GetValueOrDefault(a!) != "全") throw new InvalidOperationException($"{a} が運休になっていません");
+                if (kinds.ContainsKey(m!)) throw new InvalidOperationException($"終点で車両を回す {m} が運休・打ち切りになっています");
+                var saved = await d.CrewCallAsync(token!, HttpMethod.Post, "/api/untenka/groups", new { name = "試験の差し替え", trains = Trains() });
+                groupId = S(saved, "id");
+                await d.CrewCallAsync(token!, HttpMethod.Post, "/api/untenka/act", new { id = groupId, action = "submit" });
+                await d.CrewCallAsync(token!, HttpMethod.Post, "/api/untenka/act", new { id = groupId, action = "approve" });
+                await d.CrewCallAsync(token!, HttpMethod.Post, "/api/dia/temptrains", new { id = groupId, action = "apply" });
+                d.Log($"グループ {groupId} を適用した（運休 {gone.Count}本・差し替え 1本）");
+            })
+        };
+        for (var t = 1.0; t <= 36; t += 1)
+            steps.Add(new(t, "運休の列車が出ず、車両を回す列車・差し替えた列車は走る", async d =>
+            {
+                var ai = (await d.AiTrainsAsync()).Select(Rules.ShownTrain).ToHashSet();
+                var bad = gone.Where(ai.Contains).ToList();
+                if (bad.Count > 0) throw new InvalidOperationException($"運休にした列車が自動運転で出ています: {string.Join("・", bad)}");
+                if (ai.Contains(m!)) mSeen = true;
+                if (ai.Contains(f!) && !fSeen) { fSeen = true; d.Log($"{f} が出た（{m} の車両）"); }
+            }));
+        steps.Add(new(37, "差し替えた列車が走り、タブレットに差し替え・運休が出る", async d =>
+        {
+            if (!mSeen) throw new InvalidOperationException($"車両を回す {m} が自動運転で出ていません");
+            if (!fSeen && fDep < Sec("12:25")) throw new InvalidOperationException($"差し替えた {f} が自動運転で出ていません: {await d.AiStatusAsync(m!)}");
+            var tf = await d.CrewCallAsync(token!, HttpMethod.Get, $"/api/tid/tablet?train={Uri.EscapeDataString(f!)}", null);
+            if (!tf.TryGetProperty("cancel", out var cf) || cf.ValueKind != JsonValueKind.Object || !(S(cf, "text") ?? "").Contains("差し替え"))
+                throw new InvalidOperationException($"{f} のタブレットに差し替えが出ていません");
+            if (tf.GetProperty("stops").EnumerateArray().Any(s => s.GetProperty("cancelled").GetBoolean())) throw new InvalidOperationException($"{f} のタブレットに運休の印の駅があります（全区間を差し替えたので走る）");
+            var tg = await d.CrewCallAsync(token!, HttpMethod.Get, $"/api/tid/tablet?train={Uri.EscapeDataString(g!)}", null);
+            if (!tg.TryGetProperty("cancel", out var cg) || cg.ValueKind != JsonValueKind.Object || !(S(cg, "text") ?? "").Contains("回したため"))
+                throw new InvalidOperationException($"{g} のタブレットに「…に回したため」の運休が出ていません");
+            d.Log($"タブレット: {f}「{S(cf, "text")}」、{g}「{S(cg, "text")}」");
+        }));
+        steps.Add(new(38, "グループを取り消す", async d =>
+        {
+            await d.CrewCallAsync(token!, HttpMethod.Post, "/api/dia/temptrains", new { id = groupId, action = "cancel" });
+            d.Log("グループを取り消した");
+        }));
+        steps.Add(new(39, "差し替え・運休が外れ、運転整理の記録に残る", async d =>
+        {
+            var tg = await d.CrewCallAsync(token!, HttpMethod.Get, $"/api/tid/tablet?train={Uri.EscapeDataString(g!)}", null);
+            if (tg.TryGetProperty("cancel", out var cg) && cg.ValueKind == JsonValueKind.Object) throw new InvalidOperationException($"取り消しても {g} のタブレットに運休が出ています");
+            var recs = (await d.DiaChangesAsync()).Where(c => c.Kind == "cancel").ToList();
+            foreach (var c in recs.Where(c => c.Train == f || c.Train == g)) d.Log($"運転整理の記録: {c.Op} {c.Action} {c.Text}");
+            if (!recs.Any(c => c.Train == f && c.Action == "set" && c.Text.Contains("差し替え"))) throw new InvalidOperationException($"{f} の差し替えの記録がありません");
+            if (!recs.Any(c => c.Train == f && c.Action == "clear")) throw new InvalidOperationException($"{f} の差し替えを外した記録がありません");
+            if (!recs.Any(c => c.Train == g && c.Action == "set" && c.Text.Contains("回したため"))) throw new InvalidOperationException($"{g} の運休の記録に「…に回したため」がありません");
+        }));
+
+        return new Scenario("運休の列車に差し替え", "11:50", 40,
+            "所定の列車を全区間の運休にし、運行番号でつながって運休になる後運用に、その発駅で終わる別の運行の列車の車両を回す。差し替えた列車は走り、車両を回した列車のもとの後運用は運休になる。取り消すと戻り、運転整理の記録に残る", steps);
     }
 
     /// <summary>
@@ -1334,10 +1565,10 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             })
         ]),
 
-        // 人間卒業モード（大道寺の試作）: 画面からの申請と、司令用管理画面の区間の許可の両方がそろったときだけ、大道寺を自動の進路から切り離す
+        // 人間卒業モード（区間）: 画面からの申請と、司令用管理画面の区間の許可の両方がそろったときだけ、その駅を自動の進路から切り離す
         // （申請は信号制御盤の解放の鍵 R と同じ働き）。そのあいだ、ボタン1つ（op=take）で進路が開き、取消（op=cancel）でてこが定位へ戻る。
         // 許可を取り消すと、画面で倒したてこは定位へ戻り、自動の進路に戻る
-        new("人間卒業モードの申請と許可", "12:00", 5, "大道寺で、申請だけ・許可だけでは自動の進路から切り離さず、両方そろうと切り離す。ボタン1つで進路が開き、取消でてこが戻る。許可を取り消すと自動に戻る",
+        new("人間卒業モードの申請と許可", "12:00", 5, "館浜〜大道寺の区間で、大道寺の申請だけ・許可だけでは自動の進路から切り離さず、両方そろうと切り離す（申請のない館浜は切り離さない）。ボタン1つで進路が開き、取消でてこが戻る。人間卒業モードの間は信号制御盤のてこを断る。許可を取り消すと自動に戻る",
         [
             new(0.2, "合い札を作る（司令員は出勤させない）", async d => { await d.DispatcherOnAsync(); await d.DispatcherOffAsync(); d.Log("試験の中で作った人でログインした（出勤はしない）"); }),
             new(0.4, "申請だけでは、自動の進路から切り離さない", async d =>
@@ -1351,16 +1582,19 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             }),
             new(0.6, "許可とそろうと、自動の進路から切り離す", async d =>
             {
-                await d.PostAsync("route/graduate", new { section = "TH65", allow = true });
+                await d.PostAsync("route/graduate", new { section = "TH76-TH65", allow = true });
                 await Task.Delay(500);
                 if (!await d.PanelControlledAsync("TH65")) throw new InvalidOperationException("申請と許可がそろったのに、大道寺が自動の進路から切り離されていません");
-                d.Log("申請と許可がそろって、大道寺を自動の進路から切り離した");
+                if (await d.PanelControlledAsync("TH76")) throw new InvalidOperationException("申請のない館浜まで、自動の進路から切り離されました");
+                var lever = await d.RelayOpAsync("TH65", new { op = "signal", id = "7", dir = "R" }, adminKey: false);
+                if (lever.Ok) throw new InvalidOperationException("人間卒業モードの間に、信号制御盤のてこが倒せました（両方から扱えてしまう）");
+                d.Log($"申請と許可がそろって、大道寺だけを自動の進路から切り離した。信号制御盤のてこは断る（{lever.Message}）");
             }),
-            new(0.8, "ボタン1つで進路が開き、取消でてこが戻る", GraduateTakeAsync),
+            new(0.8, "ボタン1つで進路が開き、取消でてこが戻る", d => GraduateTakeAsync(d, "TH65", ["30R", "29LB", "7R", "8R", "21RX", "13LC", "2R", "1RA"])),
             new(2.5, "許可を取り消すと、てこが戻り、自動の進路に戻る", async d =>
             {
                 await d.RelayOpAsync("TH65", new { op = "take", id = "7R" }, adminKey: false);   // 倒したまま許可を取り消す
-                await d.PostAsync("route/graduate", new { section = "TH65", allow = false });
+                await d.PostAsync("route/graduate", new { section = "TH76-TH65", allow = false });
                 await Task.Delay(800);
                 if (await d.PanelControlledAsync("TH65")) throw new InvalidOperationException("許可を取り消したのに、大道寺が自動の進路から切り離されたままです");
                 var st = await d.RelayStateAsync("TH65");
@@ -1369,6 +1603,102 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 d.Log("許可を取り消した: てこは全部定位、自動の進路に戻った");
             }),
             new(2.8, "申請を取り下げる", async d => { await d.RelayOpAsync("TH65", new { op = "graduate", id = "off" }, adminKey: false); d.Log("申請を取り下げた"); })
+        ]),
+
+        // 人間卒業モードの三郷: 三郷には信号制御盤がないが、藤江〜三郷の区間で申請と許可がそろうと、画面のボタンで4つの進路（12R・13R・14L・12L）を取れる。
+        // 信号制御盤のてこの操作は断る（盤がない）
+        new("人間卒業モードの三郷の4進路", "12:00", 5, "藤江〜三郷の区間を許可し、三郷を申請すると、三郷を自動の進路から切り離し、ボタンで 12R・13R・14L・12L を取れる。盤のてこの操作は断る。許可を取り消すと自動に戻る",
+        [
+            new(0.2, "合い札を作る（司令員は出勤させない）", async d => { await d.DispatcherOnAsync(); await d.DispatcherOffAsync(); d.Log("試験の中で作った人でログインした（出勤はしない）"); }),
+            new(0.4, "藤江〜三郷を許可し、三郷を申請する", async d =>
+            {
+                await d.PostAsync("route/graduate", new { section = "TH64-TH57", allow = true });
+                var r = await d.RelayOpAsync("TH57", new { op = "graduate", id = "on" }, adminKey: false);
+                if (!r.Ok) throw new InvalidOperationException($"三郷の申請が断られました: {r.Message}");
+                await Task.Delay(500);
+                if (!await d.PanelControlledAsync("TH57")) throw new InvalidOperationException("申請と許可がそろったのに、三郷が自動の進路から切り離されていません");
+                var lever = await d.RelayOpAsync("TH57", new { op = "signal", id = "13", dir = "R" }, adminKey: false);
+                if (lever.Ok) throw new InvalidOperationException("信号制御盤のない三郷で、てこの操作が通りました");
+                d.Log($"三郷を自動の進路から切り離した。盤のてこの操作は断る（{lever.Message}）");
+            }),
+            new(0.6, "三郷の4進路をボタンで取る", async d =>
+            {
+                var done = new List<string>();
+                foreach (var name in new[] { "12R", "13R", "14L", "12L" })
+                    if (await GraduateTakeAsync(d, "TH57", [name], must: false)) done.Add(name);
+                if (done.Count < 2) throw new InvalidOperationException($"三郷で、ボタンで進路ができたのが {done.Count} つだけでした（{string.Join("・", done)}）");
+                d.Log($"三郷: {string.Join("・", done)} をボタンで取って取り消せた" + (done.Count < 4 ? "（ほかは列車がいて試せなかった）" : ""));
+            }),
+            new(3.5, "許可を取り消すと、自動の進路に戻る", async d =>
+            {
+                await d.PostAsync("route/graduate", new { section = "TH64-TH57", allow = false });
+                await d.RelayOpAsync("TH57", new { op = "graduate", id = "off" }, adminKey: false);
+                await Task.Delay(800);
+                if (await d.PanelControlledAsync("TH57")) throw new InvalidOperationException("許可を取り消したのに、三郷が自動の進路から切り離されたままです");
+                d.Log("許可を取り消し、申請を取り下げた: 三郷は自動の進路に戻った");
+            })
+        ]),
+
+        // 人間卒業モードと駅扱いの駅: 駅扱い（司令用管理画面で駅扱い、かつ信号制御盤の解放の鍵が R）の駅は、信号制御盤の操作だけが効き、
+        // 人間卒業モードの画面のボタン（op=take・cancel）は断る（2026-12-05 ユーザーの指示）
+        new("人間卒業モードは駅扱いの駅を扱わない", "12:00", 4, "館浜〜大道寺を許可し、大道寺を申請したあと、大道寺を駅扱いにして解放の鍵を R にすると、画面のボタンは断り、信号制御盤のてこは効く。鍵を戻すと画面から扱える",
+        [
+            new(0.2, "合い札を作り、信号扱いの役職を振る（司令員は出勤させない）", async d =>
+            {
+                await d.DispatcherOnAsync(); await d.DispatcherOffAsync();
+                await d.GiveRelayKeyRoleAsync();
+                d.Log("試験の中で作った人でログインし、信号扱いの役職を振った（出勤はしない）");
+            }),
+            new(0.4, "許可と申請をそろえ、大道寺を駅扱いにして鍵を R にする", async d =>
+            {
+                await d.PostAsync("route/graduate", new { section = "TH76-TH65", allow = true });
+                await d.RelayOpAsync("TH65", new { op = "graduate", id = "on" }, adminKey: false);
+                d.Remember("mode", "TH65", await d.StationModeAsync("TH65"));
+                await d.PostAsync("route/station-mode", new { station = "TH65", mode = "local", central = false });
+                foreach (var (id, dir) in new[] { ("insert", "R"), ("turn", "R") })
+                {
+                    var k = await d.RelayOpAsync("TH65", new { op = "key", id, dir }, adminKey: false);
+                    if (!k.Ok) throw new InvalidOperationException($"解放の鍵（{id}）が断られました: {k.Message}");
+                }
+                await Task.Delay(500);
+                var st = await d.RelayStateAsync("TH65");
+                if (st.GetProperty("graduate").GetProperty("active").GetBoolean()) throw new InvalidOperationException("駅扱いで鍵が R なのに、大道寺の人間卒業モードが動いたままです");
+                d.Log("大道寺を駅扱いにして、解放の鍵を R にした（人間卒業モードは止まる）");
+            }),
+            new(0.6, "画面のボタンは断り、信号制御盤のてこは効く", async d =>
+            {
+                var take = await d.RelayOpAsync("TH65", new { op = "take", id = "7R" }, adminKey: false);
+                if (take.Ok) throw new InvalidOperationException("駅扱いの大道寺で、人間卒業モードのボタンが通りました");
+                var cancel = await d.RelayOpAsync("TH65", new { op = "cancel", id = "7R" }, adminKey: false);
+                if (cancel.Ok) throw new InvalidOperationException("駅扱いの大道寺で、人間卒業モードの取消が通りました");
+                var lever = await d.RelayOpAsync("TH65", new { op = "signal", id = "7", dir = "R" }, adminKey: false);
+                if (!lever.Ok) throw new InvalidOperationException($"駅扱いの大道寺で、信号制御盤のてこが断られました: {lever.Message}");
+                await d.RelayOpAsync("TH65", new { op = "signal", id = "7", dir = "L" }, adminKey: false);   // 倒したてこを定位へ戻す（倒した向きと逆に扱う）
+                var st = await d.RelayStateAsync("TH65");
+                if (st.GetProperty("sig").GetProperty("7").GetString() != "N") throw new InvalidOperationException("信号制御盤のてこ 7 が定位へ戻りません");
+                d.Log($"画面のボタンは断った（{take.Message}）。信号制御盤のてこは倒して戻せた");
+            }),
+            new(1.0, "鍵を N に戻すと、画面から扱える", async d =>
+            {
+                foreach (var (id, dir) in new[] { ("turn", "L"), ("remove", "L") })
+                {
+                    var k = await d.RelayOpAsync("TH65", new { op = "key", id, dir }, adminKey: false);
+                    if (!k.Ok) throw new InvalidOperationException($"解放の鍵（{id}）が断られました: {k.Message}");
+                }
+                await d.PostAsync("route/station-mode", new { station = "TH65", mode = d.Recall("mode").FirstOrDefault().Station ?? "train" });
+                await Task.Delay(500);
+                var st = await d.RelayStateAsync("TH65");
+                if (!st.GetProperty("graduate").GetProperty("active").GetBoolean()) throw new InvalidOperationException("鍵を戻したのに、大道寺の人間卒業モードが動きません");
+                d.Log("鍵を N に戻して抜き、駅の扱いを元に戻した: 人間卒業モードがまた動く");
+            }),
+            new(1.2, "許可を取り消し、申請を取り下げる", async d =>
+            {
+                await d.PostAsync("route/graduate", new { section = "TH76-TH65", allow = false });
+                await d.RelayOpAsync("TH65", new { op = "graduate", id = "off" }, adminKey: false);
+                await Task.Delay(500);
+                if (await d.PanelControlledAsync("TH65")) throw new InvalidOperationException("許可を取り消したのに、大道寺が自動の進路から切り離されたままです");
+                d.Log("許可を取り消し、申請を取り下げた");
+            })
         ]),
 
         // 試験の仕組みの口の守り（#233・#235 で直した）:
@@ -1557,42 +1887,43 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         d.Log($"{train}: {station} {where}");
     }
 
-    /// <summary>大道寺〜藤江の走行順を、今の並び（自動の順）から 1250 と 1206A を入れ替えたものにする（司令用管理画面で並べ替えて送るのと同じ）。</summary>
     /// <summary>
-    /// 人間卒業モード: 大道寺で、列車のいない進路をボタン1つ（op=take）で取り、進路ができる（盤の set に載る）ことを確かめてから、
-    /// 取消（op=cancel）で発点てこが定位へ戻ることを確かめる。列車がいて取れない進路は取り消して次を試す
+    /// 人間卒業モード: 駅 station で、列車のいない進路をボタン1つ（op=take）で取り、進路ができる（盤の set に載る）ことを確かめてから、
+    /// 取消（op=cancel）で発点てこが定位へ戻ることを確かめる。列車がいて取れない進路は取り消して次を試す。
+    /// 1つでもできたら true。must のときは、どれもできなければ失敗にする
     /// </summary>
-    private static async Task GraduateTakeAsync(Driver d)
+    private static async Task<bool> GraduateTakeAsync(Driver d, string station, string[] tries, bool must = true)
     {
-        var data = await d.RelayStationAsync("TH65");
+        var data = await d.RelayStationAsync(station);
         var circuits = data.GetProperty("routes").EnumerateArray().ToDictionary(r => r.GetProperty("name").GetString() ?? "",
             r => r.GetProperty("circuits").EnumerateArray().Select(c => c.GetString() ?? "").ToList());
-        string[] tries = ["30R", "29LB", "7R", "8R", "21RX", "13LC", "2R", "1RA"];
         foreach (var name in tries)
         {
-            var st = await d.RelayStateAsync("TH65");
+            var st = await d.RelayStateAsync(station);
             var occ = st.GetProperty("occ").EnumerateArray().Select(c => c.GetString()).ToHashSet();
-            if (circuits[name].Any(occ.Contains)) continue;
-            var take = await d.RelayOpAsync("TH65", new { op = "take", id = name }, adminKey: false);
-            if (!take.Ok) throw new InvalidOperationException($"人間卒業モードの中なのに、{name} のボタンが断られました: {take.Message}");
+            if (circuits[name].Any(occ.Contains)) { d.Log($"{name}: 列車がいるので試さない"); continue; }
+            var take = await d.RelayOpAsync(station, new { op = "take", id = name }, adminKey: false);
+            if (!take.Ok) throw new InvalidOperationException($"人間卒業モードの中なのに、{station} の {name} のボタンが断られました: {take.Message}");
             var set = false;
             for (var i = 0; i < 30 && !set; i++)   // 転てつ器の転換（4秒ずつ）を待つ
             {
                 await Task.Delay(500);
-                set = (await d.RelayStateAsync("TH65")).GetProperty("set").EnumerateArray().Any(x => x.GetString() == name);
+                set = (await d.RelayStateAsync(station)).GetProperty("set").EnumerateArray().Any(x => x.GetString() == name);
             }
-            var cancel = await d.RelayOpAsync("TH65", new { op = "cancel", id = name }, adminKey: false);
+            var cancel = await d.RelayOpAsync(station, new { op = "cancel", id = name }, adminKey: false);
             if (!cancel.Ok) throw new InvalidOperationException($"{name} の取消が断られました: {cancel.Message}");
             if (!set) { d.Log($"{name}: 15秒で進路ができなかった（列車・ほかの進路と競合）。次を試す"); continue; }
-            var after = await d.RelayStateAsync("TH65");
+            var after = await d.RelayStateAsync(station);
             var pos = after.GetProperty("sig").EnumerateObject().Where(p => p.Value.GetString() != "N").Select(p => p.Name).ToList();
             if (pos.Count > 0) throw new InvalidOperationException($"{name} を取り消したのに、てこ {string.Join("・", pos)} が倒れたままです");
-            d.Log($"{name}: ボタン1つで進路ができ、取消でてこが定位へ戻った");
-            return;
+            d.Log($"{station} {name}: ボタン1つで進路ができ、取消でてこが定位へ戻った");
+            return true;
         }
-        throw new InvalidOperationException($"大道寺で、ボタン1つで進路ができませんでした（試した進路: {string.Join("・", tries)}）");
+        if (must) throw new InvalidOperationException($"{station} で、ボタン1つで進路ができませんでした（試した進路: {string.Join("・", tries)}）");
+        return false;
     }
 
+    /// <summary>大道寺〜藤江の走行順を、今の並び（自動の順）から 1250 と 1206A を入れ替えたものにする（司令用管理画面で並べ替えて送るのと同じ）。</summary>
     private static async Task SwapDaidojiAsync(Driver d)
     {
         var order = await d.SectionOrderAsync("TH65", "TH64");
@@ -1944,6 +2275,14 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
         return string.Join(" → ", stops.Where(s => s.stop != "通").Select(s => $"{s.st} {s.dep ?? s.arr}"));
     }
 
+    /// <summary>試験の中で作った人（DispatcherOnAsync）に、役職「信号扱い」を振る（信号制御盤の解放の鍵を扱える）。</summary>
+    public Task GiveRelayKeyRoleAsync() => PostAsync("crew/roles", new { id = _dispatcherId ?? throw new InvalidOperationException("先に DispatcherOnAsync で人を作ってください"), role = "信号扱い", on = true });
+
+    /// <summary>駅の扱い（司令用管理画面の駅の扱いの欄。train・central・local）。</summary>
+    public async Task<string> StationModeAsync(string station) =>
+        (await http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/routes")).GetProperty("stations").EnumerateArray()
+            .First(s => s.GetProperty("id").GetString() == station).GetProperty("mode").GetString() ?? "train";
+
     /// <summary>信号制御盤の状態（/api/relay/駅/state の state。画面に配るのと同じ形）。</summary>
     public async Task<JsonElement> RelayStateAsync(string station) =>
         (await http.GetFromJsonAsync<JsonElement>($"{url}/api/relay/{station}/state")).GetProperty("state");
@@ -1982,6 +2321,7 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
             var created = await (await http.PostAsJsonAsync($"{url}/api/admin/crew/users", new { name = "試験の司令員", joinYear = 2020, depot = "道列" }))
                 .EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>();
             var id = created.GetProperty("id").GetString();
+            _dispatcherId = id;
             await PostAsync("crew/roles", new { id, role = "司令員", on = true });
             _dispatcherId = id;
             // 試験のサーバーは合言葉なし（appsettings の Password が空）なので、画面からのログインと同じ本物の合い札になる
@@ -1990,6 +2330,32 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
             _dispatcherToken = login.GetProperty("token").GetString();
         }
         await RoleAttendAsync(true);
+    }
+
+    /// <summary>
+    /// 乗務員を1人作って役職を振り、ログインの合い札を返す（出勤はしない）。運転課の画面・司令用管理画面の口を、その人の合い札で呼ぶのに使う。
+    /// </summary>
+    public async Task<string> CrewTokenAsync(string name, params string[] roles)
+    {
+        var created = await (await http.PostAsJsonAsync($"{url}/api/admin/crew/users", new { name, joinYear = 2020, depot = "道列" }))
+            .EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>();
+        var id = created.GetProperty("id").GetString();
+        foreach (var role in roles) await PostAsync("crew/roles", new { id, role, on = true });
+        var login = await (await http.PostAsJsonAsync($"{url}/api/tid/login", new { id, password = created.GetProperty("password").GetString() }))
+            .EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>();
+        return login.GetProperty("token").GetString()!;
+    }
+
+    /// <summary>ログインの合い札を付けて口を呼ぶ（path は /api から）。うまくいかなければ例外（返ってきた文つき）。</summary>
+    public async Task<JsonElement> CrewCallAsync(string token, HttpMethod method, string path, object? body)
+    {
+        using var req = new HttpRequestMessage(method, $"{url}{path}");
+        if (body != null) req.Content = JsonContent.Create(body);
+        req.Headers.Add("X-Crew-Token", token);
+        var res = await http.SendAsync(req);
+        var text = await res.Content.ReadAsStringAsync();
+        if (!res.IsSuccessStatusCode) throw new InvalidOperationException($"{path} が {(int)res.StatusCode} を返しました: {MessageOf(text)}");
+        return text.Length == 0 ? default : JsonDocument.Parse(text).RootElement.Clone();
     }
 
     /// <summary>司令員が出勤しているか（出勤者の欄と同じ口。サーバーが自動退勤させていれば false）。</summary>

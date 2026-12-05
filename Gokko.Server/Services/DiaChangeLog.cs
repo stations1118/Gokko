@@ -6,7 +6,7 @@ namespace Gokko.Server.Services;
 /// <summary>
 /// 運転整理の記録の1件の中の明細（通常ダイヤからの変更1つ）。
 /// Kind は種類: track 番線・hold 抑止・stop 臨時停車・臨時通過・打ち切り・openAt 発車時刻・order 出発順序・section 走行順・
-/// eventStop 催物用臨停設定・turn 折り返しの変更（後運用の差し替え・直接折返・途中折返し）。運休（第2波）は cancel で足す。
+/// eventStop 催物用臨停設定・turn 折り返しの変更（後運用の差し替え・直接折返・途中折返し）。cancel 運休（臨時列車のグループの所定の列車の運休。運行番号でつながって運休になった列車も1つずつ）。
 /// Action は set（入れる）・change（変える）・clear（外す。所定に戻す）。
 /// Train・Station は列番・駅ID（出発順序は Station と、向きを Train の代わりに "上り"・"下り"、走行順は Station〜Station2）。
 /// Scheduled は通常ダイヤ（時刻表）での値（番線 "3"・停車 "停車"／"通過"・発車時刻 "21:03:15"。分からない・ないものは null）。
@@ -215,6 +215,21 @@ public sealed partial class DiaChangeLog
         var value = EventStops.Describe(rule);
         Add(new DiaChangeItem("eventStop", added ? "set" : "clear", null, rule.Station, null, null, added ? null : value, added ? value : null,
             InstructionSource.Dispatcher, null, LiveOp(key), $"催物用臨停設定: {(added ? "追加" : "削除")} {value}"), key, added);
+    }
+
+    /// <summary>
+    /// TempTrains.CancelsChanged を受ける（臨時列車のグループの運休を、司令用管理画面で適用・取消した。入れるのは司令員）。列車ごとに明細1つ。
+    /// value は運休の中身の文（「全区間運休」など）。運行番号でつながって運休になった列車は、文に元の列車を書く。
+    /// </summary>
+    public void OnCancel(bool on, string group, string train, string? station, string value, string? by)
+    {
+        var key = ("cancel", train, "");
+        // 差し替えで運休になった列車は、文に訳（…に回したため）が入っている
+        var why = by != null && !value.Contains("回したため") ? $"（{by} の運休で、運行番号でつながる後の列車）" : "";
+        var what = value.EndsWith("（差し替え）") ? "差し替え" : "運休";
+        var text = on ? $"{train} {what}: 所定 → {value}{why}（臨時列車「{group}」）" : $"{train} {what}: {value} → 所定に戻す（臨時列車「{group}」の取消）";
+        Add(new DiaChangeItem("cancel", on ? "set" : "clear", train, station, null, null, on ? null : value, on ? value : null,
+            InstructionSource.Dispatcher, null, LiveOp(key), text), key, on);
     }
 
     private long? LiveOp((string, string, string) key)

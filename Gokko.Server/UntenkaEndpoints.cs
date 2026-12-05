@@ -131,10 +131,14 @@ public static class UntenkaEndpoints
 
         g.MapGet("/groups", (TempTrains temp) => Results.Ok(new { groups = temp.Groups().OrderBy(x => x.Id.Length).ThenBy(x => x.Id) }));
 
+        // 運休になる列車の一覧（運行番号でつながって運休になる列車も）。画面の運休の欄・ダイヤグラムに出す
+        g.MapPost("/cancels", (CheckRequest req, TempTrains temp) => Results.Ok(new { cancels = CancelsView(temp, req.Trains?.Select(Copy).ToList() ?? new()) }));
+
         g.MapPost("/check", (CheckRequest req, TempTrains temp) =>
         {
-            var (errors, warnings) = temp.Check(req.Trains?.Select(Copy).ToList() ?? new(), req.Id, req.Overnight);
-            return Results.Ok(new { errors, warnings });
+            var trains = req.Trains?.Select(Copy).ToList() ?? new();
+            var (errors, warnings) = temp.Check(trains, req.Id, req.Overnight);
+            return Results.Ok(new { errors, warnings, cancels = CancelsView(temp, trains) });
         });
 
         g.MapPost("/groups", (SaveRequest req, HttpContext ctx, CrewRoster crew, TempTrains temp) =>
@@ -161,12 +165,14 @@ public static class UntenkaEndpoints
             groups = temp.Groups().Where(x => x.Status == TempTrains.Approved || x.Applied).Select(x => new
             {
                 id = x.Id, name = x.Name, applied = x.Applied, owner = x.OwnerName, approvedBy = x.ApprovedBy, off = x.OffUnyo,
-                trains = x.Trains.Select(t => new
+                trains = x.Trains.Where(t => !t.IsCancel).Select(t => new
                 {
                     unyo = t.Unyo, number = t.Number, type = t.Type, dest = t.Dest,
                     from = t.Stops.FirstOrDefault()?.St is { } f ? temp.StationName(f) : "", dep = t.Stops.FirstOrDefault()?.Dep,
                     to = t.Stops.LastOrDefault()?.St is { } l ? temp.StationName(l) : "", arr = t.Stops.LastOrDefault()?.Arr ?? t.Stops.LastOrDefault()?.Dep
-                })
+                }),
+                // 運休（運行番号でつながって運休になる列車も。by はその元の列車）
+                cancels = CancelsView(temp, x.Trains)
             })
         }));
         dia.MapPost("/temptrains", (ActRequest req, TempTrains temp, IncidentManager log) =>
@@ -198,11 +204,29 @@ public static class UntenkaEndpoints
         return sd.Routes[info.Dir].ShuntOuts.FirstOrDefault(o => o.From == tr)?.Label;
     }
 
+    // 運休になる列車: 列番・運休の中身（kind 全・先・まで、at 駅 ID、by 運行番号でつながる元の列車）・文・所定の運行番号・発駅と発車・終点と着
+    private static List<object> CancelsView(TempTrains temp, List<TempTrains.TrainSpec> trains)
+    {
+        var rail = temp.Rail;
+        return temp.CancelPlan(trains, "").OrderBy(c => temp.BaseStartOf(c.Key)).Select(c =>
+        {
+            var d = rail.BaseDia[c.Key];
+            var stops = d.Stops.Where(s => s.StationId != null && (s.Arr != null || s.Dep != null)).ToList();
+            return (object)new
+            {
+                number = c.Key, kind = c.Value.Kind, at = c.Value.StationId, by = c.Value.By, swapFrom = c.Value.From, swapTo = c.Value.To, text = temp.CancelText(c.Value, c.Key), unyo = d.Unyo, type = d.Type,
+                from = stops.Count > 0 ? temp.StationName(stops[0].StationId!) : "", dep = stops.FirstOrDefault()?.Dep,
+                to = stops.Count > 0 ? temp.StationName(stops[^1].StationId!) : "", arr = stops.LastOrDefault()?.Arr ?? stops.LastOrDefault()?.Dep
+            };
+        }).ToList();
+    }
+
     // 受け取った列車をそのまま持たない（保存するのは自分で作った物だけ）
     private static TempTrains.TrainSpec Copy(TempTrains.TrainSpec t) => new()
     {
         Unyo = t.Unyo ?? "", Number = t.Number ?? "", Type = t.Type ?? "", Label = t.Label ?? "", Dest = t.Dest ?? "",
         TurnHow = t.TurnHow ?? "", TurnNext = t.TurnNext ?? "", TurnTime = t.TurnTime, TurnVia = t.TurnVia ?? "", Cars = t.Cars, From = t.From ?? "", Base = t.Base,
+        Cancel = t.Cancel ?? "", CancelAt = t.CancelAt ?? "", SwapFrom = t.SwapFrom ?? "",
         Stops = (t.Stops ?? new()).Take(80).Select(s => new TempTrains.StopSpec { St = s.St ?? "", Stop = s.Stop ?? "通", Arr = s.Arr, Dep = s.Dep, Track = s.Track }).ToList()
     };
 }

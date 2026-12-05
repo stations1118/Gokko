@@ -433,6 +433,13 @@ public sealed class CentralControl(GameClock clock)
         lock (_lock) return _graduateApplied.Contains(station);
     }
 
+    /// <summary>人間卒業モードが動いている駅か（申請と許可がそろい、駅扱いでない。駅扱いの駅は信号制御盤だけで扱う）。</summary>
+    public bool GraduateActive(string station)
+    {
+        lock (_lock) return _graduateApplied.Contains(station) && GraduateAllowedLocked(station)
+                            && !(_localStations.Contains(station) && _panelKeys.Contains(station));
+    }
+
     /// <summary>区間の許可を出す・取り消す（司令用管理画面から）。</summary>
     public void SetGraduateAllowed(string section, bool allow)
     {

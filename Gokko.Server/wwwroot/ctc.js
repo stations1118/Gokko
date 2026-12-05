@@ -4,6 +4,9 @@
 // ・取り消すときは、「取消」を押してから進路のボタンを押す（盤でてこを定位へ戻すのと同じ。接近鎖錠の時素も同じ）
 // ・動くのは、この画面からの申請と、司令用管理画面の区間の許可の両方がそろったとき（申請は盤の解放の鍵 R と同じ働き。その駅は自動の進路から切り離す）
 // ・ボタンの色は信号制御盤のてこの色: 赤＝出発・場内、白＝入換
+// ・区間（館浜〜大道寺・藤江〜三郷・館浜〜三郷）の駅のうち、駅扱い（信号制御盤の解放の鍵が R）の駅は信号制御盤だけで扱う。その駅のボタンは押せない見た目にする（サーバーも断る）
+// ・ボタンの置き場は ctc-layout.json の stations。書いていない駅は、進路の始まり（信号機の場所）の手前に自動で置く（autoGroups）
+// ・三郷は信号制御盤がなく、この画面だけで扱う（サーバーの wwwroot/ctc/stations/TH57.json）
 (() => {
   const SECTION = new URLSearchParams(location.search).get("ctc");
   if (!SECTION) { window.GokkoCtc = { on: false }; return; }
@@ -31,8 +34,8 @@
     .ctcSt { font-size: 13px; padding: 2px 10px; border-radius: 999px; background: #eef1f5; color: #4b5563; }
     .ctcSt.active { background: #fff1e0; color: #b85c00; font-weight: 700; }
     .ctcSt.wait { background: #e8f0ff; color: #1f4fb0; }
+    .ctcSt.panel { background: #ececec; color: #555; }
     #ctcOverlay { position: absolute; left: 0; top: 0; pointer-events: none; }
-    #ctcOverlay.off .rb { opacity: .45; }
     /* ボタンは進路の向きへ尖った矢印の形（dr＝右へ、dl＝左へ）。縁は外の形、塗りは内の形（1.5px 内側）で描く。信号が開いたら、下の端に緑の帯 */
     .rb { position: absolute; width: ${COLW}px; height: ${ROWH}px; pointer-events: auto; cursor: pointer; isolation: isolate;
           display: flex; align-items: center; justify-content: center; padding: 0; border: none; border-radius: 0;
@@ -50,6 +53,9 @@
     .rb.main.set  { --fill: #d62828; --ink: #fff; }
     .rb.shunt.set { --edge: #111827; --fill: #e5e8ee; --ink: #111827; }
     .rb.go::after { content: ""; position: absolute; left: 1.5px; right: 1.5px; bottom: 1.5px; height: 2px; background: #2fd05a; }
+    .rb.dim { opacity: .45; }
+    .rb.lock { --edge: #c3c8d0 !important; --fill: #f1f3f6 !important; --ink: #9aa1ab !important; cursor: not-allowed; }
+    .rb.lock::after { display: none; }
     .rb.wait { animation: ctcBlink .8s steps(2, start) infinite; }
     .rb.rel  { animation: ctcBlink 1.6s steps(2, start) infinite; }
     #ctcOverlay.armed .rb.set, #ctcOverlay.armed .rb.wait, #ctcOverlay.armed .rb.rel { --edge: #e07000; }
@@ -100,13 +106,18 @@
     $("ctcApply").textContent = on ? "申請を取り下げる" : "申請";
     $("ctcApply").classList.toggle("on", on);
     $("ctcCancel").classList.toggle("armed", cancelArmed);
-    $("ctcStations").innerHTML = section.stations.map((st) => {
+    // 駅ごとの様子を、同じ様子の駅でまとめて出す（区間の駅が多いので。全駅が同じなら「全駅」）
+    const groups = new Map();
+    for (const st of section.stations) {
       const s = state[st], g = (s && s.graduate) || {};
-      const name = (data[st] && data[st].name) || st;
-      const [cls, text] = !s ? ["", "接続中…"] : g.active ? ["active", "動作中"] : s.local ? ["active", "信号制御盤で扱い中"]
+      const [cls, text] = !s ? ["", "接続中…"] : panelLocal(s) ? ["panel", "信号制御盤で扱い中"] : g.active ? ["active", "動作中"]
         : g.on ? ["wait", "申請中（許可待ち）"] : g.allowed ? ["", "許可あり・未申請"] : ["", "未申請"];
-      return `<span class="ctcSt ${cls}">${esc(name)}: ${text}</span>`;
-    }).join(" ");
+      const k = cls + "|" + text;
+      if (!groups.has(k)) groups.set(k, { cls, text, names: [] });
+      groups.get(k).names.push((data[st] && data[st].name) || st);
+    }
+    $("ctcStations").innerHTML = [...groups.values()].map((g) =>
+      `<span class="ctcSt ${g.cls}" title="${esc(g.names.join("・"))}">${groups.size === 1 ? "全駅" : esc(g.names.join("・"))}: ${g.text}</span>`).join(" ");
   }
 
   async function send(st, op, id) {
@@ -125,14 +136,19 @@
     } catch (e) { toast("サーバーにつながりません"); return { ok: false }; }
   }
 
-  // ---- 盤の状態を受け取る（信号制御盤と同じ口） ----
-  function listen(st) {
-    const es = new EventSource(`/api/relay/${encodeURIComponent(st)}/events`);
+  // ---- 盤の状態を受け取る（信号制御盤と同じ中身を、区間の駅をまとめて1本で。駅ごとにつなぐとブラウザの同時接続の数を超える） ----
+  function listen(stations) {
+    const es = new EventSource(`/api/relay/events?st=${stations.map(encodeURIComponent).join(",")}`);
     es.onmessage = (ev) => {
-      try { state[st] = JSON.parse(ev.data).state; } catch (e) { return; }
+      try { const m = JSON.parse(ev.data); state[m.st] = m.d.state; } catch (e) { return; }
       showBar(); paint();
     };
   }
+
+  // 駅扱い（司令用管理画面で駅扱い、かつ信号制御盤の解放の鍵が R）: 信号制御盤だけで扱う駅
+  const panelLocal = (s) => !!(s && s.adminLocal && s.key && s.key.inserted && s.key.pos === "R");
+  // この画面から進路を取れる駅（人間卒業モードが動いている）
+  const usable = (st) => !!(state[st] && state[st].graduate && state[st].graduate.active);
 
   // ---- 区間の駅だけにして大きく描く（tid.html が配線のデータを読んだときに呼ぶ） ----
   async function prepare(raw) {
@@ -179,14 +195,92 @@
     return { cls: "" };
   }
 
+  // ---- ボタンの置き場を自動で決める（ctc-layout.json に書いていない駅） ----
+  // 進路の始まり（信号機の場所）を、在線位置の画面の線から探す: 進路の最初の回路の端のうち、接近区間の回路に接する端。
+  // 見つからなければ、次の回路に接しない端のうち、R の進路は左端・L の進路は右端。
+  // ボタンは信号機の手前（R は左・L は右）に置き、尖った先を信号機に向ける。同じてこの同じ向きの進路は縦に積み（1列）、
+  // 同じ場所のほかのてこは手前へ列を足す。総括制御で2つ取れる進路は、まとめたボタンの列を足す。
+  // 置き場は束（tid と同じ形 { at, grow, cols, side }）で返す。at は駅の左端からの座標
+  const near = (a, b) => Math.abs(a[0] - b[0]) < 0.05 && Math.abs(a[1] - b[1]) < 0.05;
+  function signalPoint(r, layout) {
+    const lines = (c) => layout.circuits[c] || [];
+    const first = r.circuits.find((c) => lines(c).length);
+    if (!first) return null;
+    const ends = lines(first).flatMap((l) => [l[0], l[l.length - 1]]);
+    const touch = (p, cs) => cs.some((c) => lines(c).some((l) => l.some((q) => near(p, q))));
+    const pick = (ps) => ps.length ? ps.reduce((a, b) => (r.side === "L" ? b[0] > a[0] : b[0] < a[0]) ? b : a) : null;
+    const others = r.circuits.filter((c) => c !== first);
+    const p = pick(ends.filter((q) => touch(q, r.approach || []) && !touch(q, others)));
+    if (p) return flat(p, r.approach, lines) || p;
+    return pick(ends.filter((q) => !touch(q, others))) || pick(ends);
+  }
+  // 信号機が線の折れ目（斜めの線の端。日野森の 3L）にあるときは、手前の回路をたどって、最初の水平な線の始まりにボタンを置く
+  function flat(p, approach, lines) {
+    for (const c of approach || []) for (const l0 of lines(c)) {
+      const l = near(l0[0], p) ? l0 : near(l0[l0.length - 1], p) ? l0.slice().reverse() : null;
+      if (!l) continue;
+      for (let i = 0; i + 1 < l.length; i++) {
+        if (Math.abs(l[i][0] - p[0]) > 8) break;
+        if (Math.abs(l[i + 1][1] - l[i][1]) < 0.01) return l[i];
+      }
+    }
+    return null;
+  }
+  const autoCache = {};
+  function autoGroups(st, layout, stn) {
+    if (autoCache[st]) return autoCache[st];
+    const d = data[st];
+    if (!d) return [];
+    // てこと向きごとに、進路の並び（データの順）と、信号機の場所
+    const spots = new Map();
+    for (const r of d.routes) {
+      const p = signalPoint(r, layout);
+      if (!p) continue;
+      const k = r.lever + r.side;
+      if (!spots.has(k)) spots.set(k, { side: r.side, p, kind: kindOf(st, r.name), names: [], combos: [] });
+      const sp = spots.get(k);
+      if (!sp.names.includes(r.name)) sp.names.push(r.name);
+      for (const second of Object.values(r.through || {})) if (!sp.combos.includes(`${r.name}+${second}`)) sp.combos.push(`${r.name}+${second}`);
+    }
+    // 同じ場所（同じ高さで近い）の束: 同じ種類（主信号機・入換）なら同じ列に積み（藤江の 12R・13R のように、1つの場内信号機を番線ごとのてこで取る駅）、
+    // 種類が違えば手前へ列を足す
+    const groups = [];
+    for (const sp of spots.values()) {
+      const same = groups.find((g) => g.side === sp.side && Math.abs(g.p[1] - sp.p[1]) < 0.05 && Math.abs(g.p[0] - sp.p[0]) < 0.6);
+      const g = same || (groups.push({ side: sp.side, p: sp.p, cols: [], kinds: [] }), groups[groups.length - 1]);
+      const ci = g.kinds.indexOf(sp.kind);
+      if (ci >= 0) g.cols[ci].push(...sp.names);
+      else { g.cols.push(sp.names.slice()); g.kinds.push(sp.kind); }
+      if (sp.combos.length) { g.cols.push(sp.combos); g.kinds.push("combo:" + sp.names[0]); }
+    }
+    autoCache[st] = groups.map((g) => {
+      const w = colsW(g.cols) / conf.unit;
+      // R: 右の端（尖り）を信号機の少し左に。L: 左の端を信号機の少し右に。L の列は信号機に近い順に右へ並ぶので、並びを逆に持つ
+      return g.side === "L"
+        ? { at: [g.p[0] - stn.x0 + 0.1, g.p[1]], grow: "down", cols: g.cols, side: "L", auto: true }
+        : { at: [g.p[0] - stn.x0 - 0.1 - w, g.p[1]], grow: "down", cols: g.cols.slice().reverse(), side: "R", auto: true };
+    });
+    return autoCache[st];
+  }
+  const colW = (c) => (c.some((x) => x.includes("+")) ? COMBOW : COLW);
+  const colsW = (cols) => cols.reduce((a, c) => a + colW(c) + GAP, 0) - GAP;
+
   function buttons(X, Y, layout) {
     const out = [];
     for (const st of section.stations) {
       const stn = layout.stations.find((x) => x.id === st);
       if (!stn) continue;
-      for (const g of conf.stations[st] || []) {
+      const placed = [];   // 自動で置いた束の場所（重なったら、信号機から離れる向きへずらす）
+      for (const g of conf.stations[st] || autoGroups(st, layout, stn)) {
+        let base = X(stn.x0 + g.at[0]);
+        if (g.auto) {
+          const w = colsW(g.cols), top = Y(g.at[1]) - ROWH / 2, bottom = top + Math.max(...g.cols.map((c) => c.length)) * (ROWH + GAP);
+          const away = g.side === "L" ? 1 : -1;
+          for (let i = 0; i < 60 && placed.some((r) => base < r[2] && base + w > r[0] && top < r[3] && bottom > r[1]); i++) base += away * 4;
+          placed.push([base - 2, top - 2, base + w + 2, bottom + 2]);
+        }
         g.cols.forEach((col, ci) => col.forEach((id, ri) => {
-          const left = X(stn.x0 + g.at[0]) + g.cols.slice(0, ci).reduce((a, c) => a + (c.some((x) => x.includes("+")) ? COMBOW : COLW) + GAP, 0);
+          const left = base + g.cols.slice(0, ci).reduce((a, c) => a + colW(c) + GAP, 0);
           const top = Y(g.at[1]) - ROWH / 2 + (g.grow === "up" ? -1 : 1) * ri * (ROWH + GAP);
           out.push({ st, id, left, top });
         }));
@@ -215,6 +309,8 @@
     return at || null;
   }
 
+  const titleOf = (id) => id.includes("+") ? id.replace("+", " と ") + " をいっしょに取る（総括制御）" : id;
+
   // ボタンの名前は1行（"31LC" を折り返さない）
   const lab = (id) => `<span>${esc(id)}</span>`;
 
@@ -235,20 +331,22 @@
       last.key = key;
       placed = buttons(X, Y, layout);
       overlay.innerHTML = placed.map((b, i) => `<button class="rb ${kindOf(b.st, b.id)} ${dirOf(b.st, b.id)}${b.id.includes("+") ? " combo" : ""}" data-i="${i}"
-        style="left:${b.left}px;top:${b.top}px" title="${esc(b.id.includes("+") ? b.id.replace("+", " と ") + " をいっしょに取る（総括制御）" : b.id)}">${lab(b.id)}</button>`).join("");
+        style="left:${b.left}px;top:${b.top}px" title="${esc(titleOf(b.id))}">${lab(b.id)}</button>`).join("");
     }
     paint();
   }
 
   function paint() {
     if (!overlay) return;
-    const active = section.stations.some((st) => state[st] && state[st].local);
-    overlay.classList.toggle("off", !active);
     overlay.classList.toggle("armed", cancelArmed);
     overlay.querySelectorAll(".rb").forEach((el) => {
       const b = placed[+el.dataset.i];
       const s = statusOf(b.st, b.id);
-      const cls = `rb ${kindOf(b.st, b.id)} ${dirOf(b.st, b.id)}${b.id.includes("+") ? " combo" : ""} ${s.cls}`;
+      // 駅扱いの駅（信号制御盤で扱い中）は押せない見た目（lock）。人間卒業モードがまだ動いていない駅は薄く（dim）
+      const lock = panelLocal(state[b.st]), dim = !lock && !usable(b.st);
+      const cls = `rb ${kindOf(b.st, b.id)} ${dirOf(b.st, b.id)}${b.id.includes("+") ? " combo" : ""} ${s.cls}${lock ? " lock" : dim ? " dim" : ""}`;
+      const tip = lock ? `${(data[b.st] && data[b.st].name) || b.st}は信号制御盤で扱っています（駅扱い）` : titleOf(b.id);
+      if (el.title !== tip) el.title = tip;
       if (el.className !== cls) el.className = cls;
       // 接近鎖錠の時素で解ける途中は、名前の代わりに残りの秒を出す（ボタンが小さいので。どの進路かは点滅で分かる）
       const html = s.sec != null ? `<span>${s.sec}秒</span>` : lab(b.id);
@@ -261,6 +359,7 @@
     const el = ev.target.closest(".rb");
     if (!el) return;
     const b = placed[+el.dataset.i];
+    if (panelLocal(state[b.st])) { toast(`${(data[b.st] && data[b.st].name) || b.st}は駅扱いで、信号制御盤で扱っています。この画面からは扱えません`); return; }
     if (cancelArmed) {
       cancelArmed = false; showBar(); paint();
       await send(b.st, "cancel", b.id);
@@ -276,10 +375,10 @@
     conf = await (await fetch("ctc-layout.json", { cache: "no-store" })).json();
     section = conf.sections[SECTION];
     if (!section) throw new Error(`人間卒業モードの区間 ${SECTION} はありません`);
-    for (const st of section.stations) data[st] = await (await fetch(`/api/relay/${encodeURIComponent(st)}/station`, { cache: "no-store" })).json();
+    await Promise.all(section.stations.map(async (st) => { data[st] = await (await fetch(`/api/relay/${encodeURIComponent(st)}/station`, { cache: "no-store" })).json(); }));
     if (document.readyState === "loading") await new Promise((r) => document.addEventListener("DOMContentLoaded", r));
     buildHeader();
-    section.stations.forEach(listen);
+    listen(section.stations);
     showBar();
   })();
   ready.catch((e) => { const er = $("error"); if (er) er.textContent = e.message; });
