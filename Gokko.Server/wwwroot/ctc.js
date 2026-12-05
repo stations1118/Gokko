@@ -3,6 +3,7 @@
 // ・ボタン1つで進路が取れる（信号制御盤で発点てこを倒して着点ボタンを押すのと同じ。サーバーは同じ盤 RelayStation を扱うので、盤の画面と食い違わない）
 // ・取り消すときは、「取消」を押してから進路のボタンを押す（盤でてこを定位へ戻すのと同じ。接近鎖錠の時素も同じ）
 // ・動くのは、この画面からの申請と、司令用管理画面の区間の許可の両方がそろったとき（申請は盤の解放の鍵 R と同じ働き。その駅は自動の進路から切り離す）
+//   司令員がいないときは申請だけで、区間の自動の進路が全部解けたらサーバーが許可し、許可の運転通告書を出す（見出しの帯から開く）
 // ・ボタンの色は信号制御盤のてこの色: 赤＝出発・場内、白＝入換
 // ・区間（館浜〜大道寺・藤江〜三郷・館浜〜三郷）の駅のうち、駅扱い（信号制御盤の解放の鍵が R）の駅は信号制御盤だけで扱う。その駅のボタンは押せない見た目にする（サーバーも断る）
 // ・ボタンの置き場は ctc-layout.json の stations。書いていない駅は、進路の始まり（信号機の場所）の手前に自動で置く（autoGroups）
@@ -35,6 +36,18 @@
     .ctcSt.active { background: #fff1e0; color: #b85c00; font-weight: 700; }
     .ctcSt.wait { background: #e8f0ff; color: #1f4fb0; }
     .ctcSt.panel { background: #ececec; color: #555; }
+    /* 駅扱いの開放（司令員がいないときは申請だけで、自動の進路が解けたらサーバーが許可し、許可の運転通告書を出す）の帯 */
+    #ctcRelease { display: none; font-size: 13px; padding: 4px 12px; border-radius: 8px; border: 1px solid transparent; }
+    #ctcRelease.wait { display: inline-block; background: #e8f0ff; color: #1f4fb0; border-color: #c9d8fb; }
+    #ctcRelease.ok { display: inline-block; background: #fff1e0; color: #8a4500; border-color: #f2c48d; cursor: pointer; font-weight: 700; }
+    #ctcRelease.ok:hover { background: #ffe6c7; }
+    #ctcNotice { position: fixed; inset: 0; z-index: 40; background: rgba(15, 23, 42, .45); display: none; align-items: center; justify-content: center; }
+    #ctcNotice.open { display: flex; }
+    #ctcNotice .paper { background: #fff; color: #111827; width: min(440px, calc(100vw - 32px)); border-radius: 12px; padding: 18px 20px; box-shadow: 0 12px 40px rgba(0,0,0,.25); }
+    #ctcNotice h2 { margin: 0 0 4px; font-size: 18px; }
+    #ctcNotice .meta { color: #6b7280; font-size: 12px; margin-bottom: 12px; }
+    #ctcNotice ul { margin: 0 0 14px; padding-left: 18px; line-height: 1.7; }
+    #ctcNotice .close { float: right; border-radius: 8px; padding: 4px 14px; }
     #ctcOverlay { position: absolute; left: 0; top: 0; pointer-events: none; }
     /* ボタンは進路の向きへ尖った矢印の形（dr＝右へ、dl＝左へ）。縁は外の形、塗りは内の形（1.5px 内側）で描く。信号が開いたら、下の端に緑の帯 */
     .rb { position: absolute; width: ${COLW}px; height: ${ROWH}px; pointer-events: auto; cursor: pointer; isolation: isolate;
@@ -83,9 +96,9 @@
     h1.textContent = "人間卒業モード " + section.name;
     const bar = document.createElement("span");
     bar.id = "ctcBar";
-    bar.innerHTML = `<button id="ctcApply" title="区間の駅を自動の進路から切り離して、この画面で進路を取ります（司令用管理画面の許可も要ります）">申請</button>
+    bar.innerHTML = `<button id="ctcApply" title="区間の駅を自動の進路から切り離して、この画面で進路を取ります（司令員がいれば司令用管理画面の許可が要ります。いなければ、自動の進路が解けたら自動で許可します）">申請</button>
       <button id="ctcCancel" title="押してから進路のボタンを押すと、その進路を取り消します">取消</button>
-      <span id="ctcStations"></span><button id="ctcWho">ログイン</button>`;
+      <span id="ctcStations"></span><span id="ctcRelease"></span><button id="ctcWho">ログイン</button>`;
     h1.after(bar);
     const box = document.createElement("div");
     box.id = "ctcLogin";
@@ -98,6 +111,54 @@
       for (const st of section.stations) await send(st, "graduate", on ? "on" : "off");
     };
     $("ctcCancel").onclick = () => { cancelArmed = !cancelArmed; showBar(); paint(); };
+    const paper = document.createElement("div");
+    paper.id = "ctcNotice";
+    paper.innerHTML = `<div class="paper" role="dialog" aria-modal="true"></div>`;
+    paper.onclick = (ev) => { if (ev.target === paper || ev.target.closest(".close")) paper.classList.remove("open"); };
+    document.body.appendChild(paper);
+    $("ctcRelease").onclick = () => { if (release && release.notice) showNotice(release.notice); };
+    pollRelease();
+  }
+
+  // ---- 駅扱いの開放の様子（司令員がいないとき）。FAX がないので、許可の運転通告書はこの帯から開く ----
+  let release = null;
+  async function pollRelease() {
+    try {
+      const res = await fetch(`/api/relay/graduate/${encodeURIComponent(SECTION)}/release`, { cache: "no-store" });
+      if (res.ok) { release = await res.json(); showRelease(); }
+    } catch (e) { /* つながらなければ次に */ }
+    setTimeout(pollRelease, 3000);
+  }
+
+  function showRelease() {
+    const el = $("ctcRelease");
+    if (!el) return;
+    const applied = section.stations.every((st) => state[st] && state[st].graduate && state[st].graduate.on);
+    let cls = "", text = "", title = "";
+    if (release && release.state === "auto" && release.notice) {
+      cls = "ok"; text = `${release.notice.title} 駅扱い開放の許可`; title = "押すと運転通告書を開きます";
+    } else if (release && release.state === "pending") {
+      cls = "wait"; text = "許可待ち（自動で取った進路が解けるのを待っています）";
+      title = "司令員がいないので、区間の自動の進路を止めています。取ってある進路が全部解けたら自動で許可し、運転通告書を出します";
+    } else if (applied && release && !release.state && release.onDuty) {
+      cls = "wait"; text = "司令員の許可待ち"; title = "司令員が出勤中なので、司令員が司令用管理画面で許可します";
+    }
+    el.className = cls; el.textContent = text; el.title = title;
+    // 画面を開いたあとに新しく届いた許可は、一度だけ開いて見せる（開く前からあったものは帯だけ）
+    if (release) {
+      const no = release.notice ? release.notice.number : null;
+      if (seenNotice === undefined) seenNotice = no;
+      else if (no && no !== seenNotice) { seenNotice = no; showNotice(release.notice); }
+    }
+  }
+  let seenNotice;
+
+  function showNotice(n) {
+    const paper = $("ctcNotice");
+    paper.querySelector(".paper").innerHTML = `<button class="close">閉じる</button><h2>運転通告書 ${esc(n.title)}</h2>
+      <div class="meta">${esc(n.issued)} 発令 ・ ${esc(n.issuer)} ・ 人間卒業モード ${esc(section.name)} 殿</div>
+      <ul>${(n.lines || []).map((l) => `<li>${esc(l)}</li>`).join("")}</ul>`;
+    paper.classList.add("open");
   }
 
   function showBar() {
@@ -118,6 +179,7 @@
     }
     $("ctcStations").innerHTML = [...groups.values()].map((g) =>
       `<span class="ctcSt ${g.cls}" title="${esc(g.names.join("・"))}">${groups.size === 1 ? "全駅" : esc(g.names.join("・"))}: ${g.text}</span>`).join(" ");
+    showRelease();
   }
 
   async function send(st, op, id) {

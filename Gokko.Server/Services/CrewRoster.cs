@@ -71,6 +71,8 @@ public sealed class CrewRoster
 
     /// <summary>司令員が何も操作しないまま、この時間がたったら自動で退勤させる（退勤忘れ）。</summary>
     public static readonly TimeSpan DispatcherIdleLimit = TimeSpan.FromMinutes(30);
+    /// <summary>司令員がいないときに開放した駅の信号扱いが、これだけ操作しなければ自動で退勤させる（StationRelease。司令員と同じ30分）。</summary>
+    public static readonly TimeSpan RelayIdleLimit = TimeSpan.FromMinutes(30);
     /// <summary>出勤した乗務員が、タブレットも開かず運転もしないまま、この時間がたったら自動で退勤させる（行路を外す。退勤忘れ）。</summary>
     public static readonly TimeSpan CrewIdleLimit = TimeSpan.FromMinutes(30);
     private readonly Dictionary<string, DateTime> _crewActive = new(); // 社員番号 → 乗務員が最後にタブレットを開いた・運転していた時刻（UTC。保存しない）
@@ -1701,6 +1703,23 @@ public sealed class CrewRoster
     {
         if (string.IsNullOrEmpty(id)) return;
         lock (_lock) _lastAction[id] = DateTime.UtcNow;
+    }
+
+    /// <summary>
+    /// 役職の出勤者が最後に操作した時刻（出勤・最後の操作・サーバーの起動のうち遅いほう）。出勤していなければ null。
+    /// 駅扱いの開放（StationRelease）で、信号扱いの放置（RelayIdleLimit）を見る。
+    /// </summary>
+    public DateTime? RoleLastAction(string role, string id)
+    {
+        lock (_lock)
+            return _roleAttend.TryGetValue(role, out var att) && att.TryGetValue(id, out var a)
+                ? new[] { a.Utc, _startUtc, _lastAction.GetValueOrDefault(id) }.Max() : null;
+    }
+
+    /// <summary>その人が最後に操作した時刻（最後の操作とサーバーの起動のうち遅いほう）。人間卒業モードの申請の放置を見る（StationRelease）。</summary>
+    public DateTime LastActionOf(string id)
+    {
+        lock (_lock) return _lastAction.TryGetValue(id, out var t) && t > _startUtc ? t : _startUtc;
     }
 
     /// <summary>

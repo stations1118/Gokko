@@ -3359,6 +3359,16 @@ public sealed partial class RouteEngine
         return false;
     }
 
+    /// <summary>
+    /// その駅でサーバーが取った進路（手動進路を含む）のうち、まだ残っているもの（要求中・開通中。取り消しても列車のゲームに残っている間は残り）の数。
+    /// 駅扱いの開放（StationRelease）は、これが 0 になってから駅へ渡す（進路の中を走っている列車もいない）。
+    /// </summary>
+    public int AutoRoutesAt(string station)
+    {
+        lock (_lock)
+            return _runs.Values.Sum(r => r.Requests.Count(q => q.Station.St.Id == station && StillHeld(r, q)));
+    }
+
     /// <summary>盤で扱っている駅（管理画面で駅扱い、かつ信号制御盤の解放の鍵が R）か。自動では進路（入換を含む）を取らない。手動（駅扱いの強制進路）だけ通す</summary>
     private bool PanelControlled(TrainRun run, StationRun st) => _central.IsPanelControlled(st.St.Id) && !_central.IsForced(run.Train, st.St.Id);
 

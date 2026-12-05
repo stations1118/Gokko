@@ -1236,7 +1236,7 @@ public static class AdminEndpoints
     {
         // 開いている画面の数だけ（/api/admin・/api/dia・/api/diaview とも同じ答え）1秒に1回読まれ、作るのに約20ms かかる（11/22 のデバッグ運転）。
         // 画面は1秒ごとに読むので、1秒は同じ答えを使い回す（操作した直後は ResponseCache.Clear で作り直す）
-        g.MapGet("/diagram", (RouteEngine engine, RailData rail, PlayerRegistry players, CentralControl central, ResponseCache cache, EventStops events) => cache.Get("diagram", TimeSpan.FromSeconds(1), () => new
+        g.MapGet("/diagram", (RouteEngine engine, RailData rail, PlayerRegistry players, CentralControl central, ResponseCache cache, EventStops events, StationRelease release, CrewRoster crew) => cache.Get("diagram", TimeSpan.FromSeconds(1), () => new
         {
             now = DateTimeOffset.UtcNow,
             stations = rail.Line.StationIds.Select(id => new
@@ -1281,10 +1281,12 @@ public static class AdminEndpoints
                 numberCheck = engine.GetOutput(p.ConnectionId)?.NumberCheck != null
             }),
             // 駅の扱いと自動退避の数値
-            stationModes = rail.ControlStations.Select(s => new { id = s.Id, name = s.Name, central = central.IsCentral(s.Id), mode = central.ModeOf(s.Id), panel = central.IsPanelControlled(s.Id), graduate = central.GraduateActive(s.Id) }),
+            // release: 駅扱いの開放（StationRelease）の様子（pending = 司令員不在で許可待ち・auto = 司令員不在で開放した）。applied: 信号扱いがその駅に出勤している（開放の申請）
+            stationModes = rail.ControlStations.Select(s => new { id = s.Id, name = s.Name, central = central.IsCentral(s.Id), mode = central.ModeOf(s.Id), panel = central.IsPanelControlled(s.Id), graduate = central.GraduateActive(s.Id),
+                release = release.StateOf(s.Id), applied = crew.RoleAttendees().First(r => r.Role == CrewRoster.RelayKeyRole).People.Any(p => p.Station == s.Id) }),
             // 人間卒業モードの区間（許可・申請の出ている駅・動いている駅）
             graduate = GraduateSections.All.Select(s => new { id = s.Id, name = s.Name, allowed = central.GraduateSectionAllowed(s.Id),
-                applied = s.Stations.Where(central.GraduateApplied).ToList(), active = s.Stations.Where(central.GraduateActive).ToList() }),
+                applied = s.Stations.Where(central.GraduateApplied).ToList(), active = s.Stations.Where(central.GraduateActive).ToList(), release = release.SectionStateOf(s.Id) }),
             passing = new { marginSeconds = rail.PassingMarginSeconds, toleranceSeconds = rail.PassingToleranceSeconds },
             // 接続待ち（ダイヤの「(接)」の組。遅れ見込みの警告つき）
             connections = engine.View(RouteEngine.ViewConnections)

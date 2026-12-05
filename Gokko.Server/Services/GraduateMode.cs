@@ -6,6 +6,7 @@ public sealed record GraduateSection(string Id, string Name, string[] Stations);
 /// <summary>
 /// 人間卒業モード: 自動進路で取っている進路を、人が在線位置の画面のボタンから全部取る。
 /// 動くのは、司令用管理画面でその駅を含む区間を許可していて、かつ画面から申請が出ているとき。
+/// 司令員がいないときは、申請だけで、区間の自動の進路が全部解けたらサーバーが区間を許可する（StationRelease）。
 /// 申請は信号制御盤の解放の鍵（R）と同じ働きで、その駅を自動の進路から切り離す（<see cref="CentralControl.IsPanelControlled"/>）。
 /// 進路の取り方は信号制御盤と同じ（同じ <see cref="RelayStation"/> を扱う）。三郷は信号制御盤がなく、この画面だけで扱う（wwwroot/ctc/stations）。
 /// 駅扱い（信号制御盤の解放の鍵が R）の駅は、信号制御盤の操作だけが効き、この画面からは扱えない。

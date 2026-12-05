@@ -407,7 +407,25 @@ public sealed class CentralControl(GameClock clock)
     public bool IsPanelControlled(string station)
     {
         lock (_lock) return _localStations.Contains(station) && _panelKeys.Contains(station)
-                            || _graduateApplied.Contains(station) && GraduateAllowedLocked(station);
+                            || _graduateApplied.Contains(station) && GraduateAllowedLocked(station)
+                            || _releaseHolds.Contains(station);
+    }
+
+    // ---- 司令員がいないときの駅扱いの開放（StationRelease）: 申請の出た駅は、自動の進路を新しく取らない ----
+    private readonly HashSet<string> _releaseHolds = new();
+
+    /// <summary>
+    /// 駅扱いの開放の申請で、自動の進路を止めている駅か（StationRelease が入れる）。止めている間は盤で扱っているのと同じく、
+    /// 自動では進路を取らない（取ってある進路は、列車が通れば解ける）。
+    /// </summary>
+    public bool IsReleaseHeld(string station)
+    {
+        lock (_lock) return _releaseHolds.Contains(station);
+    }
+
+    public void SetReleaseHold(string station, bool on)
+    {
+        lock (_lock) { if (on) _releaseHolds.Add(station); else _releaseHolds.Remove(station); }
     }
 
     // ---- 人間卒業モード（GraduateSections）: 区間の許可（司令用管理画面）と、駅ごとの申請（画面から。盤の解放の鍵と同じ働き） ----
@@ -539,7 +557,7 @@ public sealed class CentralControl(GameClock clock)
     public void SetCentral(string station, bool central) => SetMode(station, central ? "central" : "train");
 
     /// <summary>駅の扱いを切り替える（train / central / local）。</summary>
-    public void SetMode(string station, string mode)
+    public void SetMode(string station, string mode, string head = "集中扱い")
     {
         lock (_lock)
         {
@@ -550,7 +568,7 @@ public sealed class CentralControl(GameClock clock)
         }
 
         var label = mode == "central" ? "集中扱い" : mode == "local" ? "駅扱い" : "列車扱い";
-        Changed?.Invoke($"集中扱い: {station} を{label}に切り替え");
+        Changed?.Invoke($"{head}: {station} を{label}に切り替え");
     }
 
     /// <summary>

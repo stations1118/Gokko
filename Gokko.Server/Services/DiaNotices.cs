@@ -293,6 +293,34 @@ public sealed class DiaNotices : BackgroundService
     }
 
     /// <summary>
+    /// 駅あての通告（kind "station"。運転通告書だけで、券はない）を発行する。司令員がいないときの駅扱いの開放の許可（StationRelease）に使う。
+    /// 番号は運転整理の通告と通し。発行の段（AutoIssue）は通さない（司令員がいないときにだけ出すもの）。保存できなければ null。
+    /// </summary>
+    public DiaNotice? IssueStation(IReadOnlyList<string> stations, string label, string letter, DateTime now)
+    {
+        if (stations.Count == 0) return null;
+        DiaNotice notice;
+        lock (_lock)
+        {
+            var day = DiaChangeLog.DayOf(now);
+            var seq = (_last is { } l && l.Day == day ? l.Seq : _log.LastNoticeSeq(day)) + 1;
+            var game = _clock.TextAt(now);
+            var line = new DiaNoticeLine("その他", stations, null, letter, null, letter);
+            notice = new DiaNotice(NumberOf(day, seq), day, seq, now, game, IssuedText(day, game), "station", null, label,
+                0, Array.Empty<long>(), [line], stations, stations.ToDictionary(s => s, StationLabel), Array.Empty<string>(), Array.Empty<DiaNoticeState>());
+            if (!_log.SaveNotice(notice))
+            {
+                _last = null;
+                return null;
+            }
+            _last = (day, seq);
+        }
+        _logger?.LogInformation("駅あての通告 {Number}（{Label}）: {Letter}", notice.Number, notice.Label, letter);
+        Issued?.Invoke(notice);
+        return notice;
+    }
+
+    /// <summary>
     /// 列車の通告の中身を組み立てる（_lock の中で）。前に通告した変更を変えたら、その通告を取り消して、効いている中身を全部載せ直す。
     /// 取り消す通告にあった、訂正の対象でない変更（抑止）のうち、まだ外していないものも載せ直す。
     /// 返すのは、この通告で効いている変更（次の取消・訂正のため）・この通告でかけていて効いている抑止（載せ直したものを含む）・
