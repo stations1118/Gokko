@@ -3362,11 +3362,21 @@ public sealed partial class RouteEngine
     /// <summary>
     /// その駅でサーバーが取った進路（手動進路を含む）のうち、まだ残っているもの（要求中・開通中。取り消しても列車のゲームに残っている間は残り）の数。
     /// 駅扱いの開放（StationRelease）は、これが 0 になってから駅へ渡す（進路の中を走っている列車もいない）。
+    /// 着いて番線（入換なら行き先の線）に入りきって止まった列車の場内・入換の進路は数えない。その列車は駅側が扱う
+    /// （数えると、番線で出発を待つ列車の場内進路がいつまでも残り、出発に要る対向列車の場内を止めているので、詰まって開放できない）。
     /// </summary>
     public int AutoRoutesAt(string station)
     {
         lock (_lock)
-            return _runs.Values.Sum(r => r.Requests.Count(q => q.Station.St.Id == station && StillHeld(r, q)));
+            return _runs.Values.Sum(r => r.Requests.Count(q => q.Station.St.Id == station && StillHeld(r, q) && !ArrivedAndStopped(r, q)));
+    }
+
+    /// <summary>場内・入換の進路で、列車が行き先の番線（線）に入りきって止まっている。</summary>
+    private static bool ArrivedAndStopped(TrainRun run, RouteReq q)
+    {
+        if (q.Departure || !q.Entered || run.Player.Speed >= StopSpeedKmh || run.Player.TrackCircuits.Count == 0) return false;
+        if (q.Station.ArrivePath.Contains(q.Def) && FullyInTrack(run, q.Station)) return true;
+        return q.Def.Circuits.Count > 0 && run.Player.TrackCircuits.All(c => c == q.Def.Circuits[^1]);
     }
 
     /// <summary>盤で扱っている駅（管理画面で駅扱い、かつ信号制御盤の解放の鍵が R）か。自動では進路（入換を含む）を取らない。手動（駅扱いの強制進路）だけ通す</summary>

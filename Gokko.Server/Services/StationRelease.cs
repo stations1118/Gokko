@@ -174,13 +174,16 @@ public sealed class StationRelease : BackgroundService
     /// <summary>駅の開放の様子: "pending"（許可待ち）・"auto"（自動で開放した）・null（どちらでもない）。司令用管理画面に出す。</summary>
     public string? StateOf(string station)
     {
-        lock (_lock) return _granted.ContainsKey(station) ? "auto" : _pending.Contains(station) ? "pending" : null;
+        var applied = RelayAttendees().ContainsKey(station);
+        lock (_lock) return !applied ? null : _granted.ContainsKey(station) ? "auto" : _pending.Contains(station) ? "pending" : null;
     }
 
     /// <summary>人間卒業モードの区間の開放の様子: "pending"・"auto"・null。</summary>
+    /// 見回り（1秒ごと）の合間に申請が取り下げられたら、もう開放していないものとして返す（取り下げのあと、許可を取り消すまでの間も "auto" と見せない）。
     public string? SectionStateOf(string section)
     {
-        lock (_lock) return _grantedSections.Contains(section) ? "auto" : _pendingSections.Contains(section) ? "pending" : null;
+        var applied = GraduateSections.Get(section) is { } sec && sec.Stations.All(_central.GraduateApplied);
+        lock (_lock) return !applied ? null : _grantedSections.Contains(section) ? "auto" : _pendingSections.Contains(section) ? "pending" : null;
     }
 
     /// <summary>開放の通告の番号（駅 ID か区間 ID。出していなければ null）。</summary>
