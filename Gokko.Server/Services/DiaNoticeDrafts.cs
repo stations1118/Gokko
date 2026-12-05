@@ -56,7 +56,7 @@ public sealed class DiaNoticeDrafts : BackgroundService
     /// <summary>出せる下書き。Id は下書きの番号（通告番号ではない。通告番号は送信したときに付ける）。Ops は元になった記録の番号。</summary>
     public sealed record Ready(long Id, string Key, string Label, DateTime FirstUtc, DateTime ReadyUtc, IReadOnlyList<long> Ops, IReadOnlyList<ReadyItem> Items);
 
-    /// <summary>下書きを出した（期限が来て、残るものがあった）。のちの段階で、司令員の画面へ配る。</summary>
+    /// <summary>下書きを出した（期限が来て、残るものがあった）。DiaNotices が受けて通告にする（D6 で、司令員がいるときは発行するか選ぶ段を挟む）。</summary>
     public event Action<Ready>? Readied;
 
     /// <summary>DiaChangeLog.Saved を受ける（記録の1件 opId に入った明細）。</summary>
@@ -135,7 +135,7 @@ public sealed class DiaNoticeDrafts : BackgroundService
                     }
                     else if (e.Start == e.End) continue;
                     items.Add(new ReadyItem(it.Kind, it.Train, it.Station, it.Station2, it.Scheduled, e.Start, e.End, e.Sources.ToList(),
-                        it.Kind is "turn" or "eventStop" ? it.Text : NetText(it, e.Start, e.End)));
+                        it.Kind is "turn" or "eventStop" or "cancel" ? it.Text : NetText(it, e.Start, e.End))); // 運休は記録の文に訳（つながる元の列車）が入る
                 }
                 if (items.Count == 0) continue;
                 var r = new Ready(++_seq, d.Key, d.Label, d.FirstUtc, now, d.Ops.ToList(), items);

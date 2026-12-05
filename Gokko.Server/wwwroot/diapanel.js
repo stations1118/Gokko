@@ -294,7 +294,7 @@
     const color = TYPE_COLORS[tr.type] || "inherit";
     const btn = (data, on, text, title, cls) => `<button ${data} class="${on ? cls || "primary" : ""}"${title ? ` title="${esc(title)}"` : ""}>${text}</button>`;
     const stopNow = m.stopOverride || "";
-    const stopBtns = [["", "所定"], ["停車", "臨時停車"], ["通過", "臨時通過"], ["打ち切り", "打ち切り"]]
+    const stopBtns = [["", "所定"], ["停車", "臨時停車（乗降扱い）"], ["運転停車", "臨時停車（運転停車）"], ["通過", "臨時通過"], ["打ち切り", "打ち切り"]]
       .filter(([v]) => v !== "打ち切り" || !m.terminal || stopNow === "打ち切り")
       .map(([v, l]) => btn(`data-stop="${v}"`, stopNow === v, l,
         v === "打ち切り" ? "この駅で運転を打ち切る（サーバーの扱いだけ。この先の駅の進路は取らない）" : v ? "サーバーの扱いだけ。ゲームの停車駅は変わりません" : "臨時の指定を外す")).join("");
@@ -533,7 +533,7 @@
           return `<tr>
             <td>${esc(s.name)}</td>
             <td style="white-space:nowrap">${esc(s.stopType)} <select data-stop-station="${st}" title="臨時停車・臨時通過・打ち切り（サーバーの扱いだけ。ゲームの停車駅は変わりません）">${
-              [["", "所定"], ["停車", "臨時停車"], ["通過", "臨時通過"], ["打ち切り", "打ち切り"]].map(([v, l]) =>
+              [["", "所定"], ["停車", "臨時停車（乗降扱い）"], ["運転停車", "臨時停車（運転停車）"], ["通過", "臨時通過"], ["打ち切り", "打ち切り"]].map(([v, l]) =>
                 `<option value="${v}" ${(s.stopOverride || "") === v ? "selected" : ""}>${l}</option>`).join("")}</select></td>
             <td>${s.track ?? "-"} ${s.options.length > 0 ? `<select data-track-station="${st}">${opts}</select>` : ""}</td>
             <td class="muted">${esc(s.source)}${s.locked ? "・確定" : ""}</td>

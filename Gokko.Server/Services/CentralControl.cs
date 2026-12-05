@@ -271,8 +271,17 @@ public sealed class CentralControl(GameClock clock)
 
     private readonly Dictionary<(string Train, string Station), string> _stops = new();
 
-    /// <summary>"停車"（臨時停車）・"通過"（臨時通過）・"打ち切り"。指定がなければ null。</summary>
+    /// <summary>
+    /// "停車"（臨時停車）・"通過"（臨時通過）・"打ち切り"。指定がなければ null。
+    /// 臨時停車の「運転停車」（停まるだけで乗り降りしない）も "停車" を返す（列車の動きは乗降扱いの臨時停車と同じ）。区別は <see cref="StopKind"/>。
+    /// </summary>
     public string? StopOverride(string train, string station)
+    {
+        lock (_lock) return _stops.GetValueOrDefault((train, station)) is var k && k == "運転停車" ? "停車" : k;
+    }
+
+    /// <summary>指示の種類そのもの（"停車"＝乗降扱いの臨時停車・"運転停車"・"通過"・"打ち切り"）。画面の選択肢・通告の文面に使う。</summary>
+    public string? StopKind(string train, string station)
     {
         lock (_lock) return _stops.GetValueOrDefault((train, station));
     }
@@ -303,9 +312,9 @@ public sealed class CentralControl(GameClock clock)
         {
             var prev = _marks.GetValueOrDefault((MStop, train, station));
             var before = _stops.GetValueOrDefault((train, station));
-            if (kind is "停車" or "通過" or "打ち切り") _stops[(train, station)] = kind;
+            if (kind is "停車" or "運転停車" or "通過" or "打ち切り") _stops[(train, station)] = kind;
             else _stops.Remove((train, station));
-            Mark(MStop, train, station, source, kind is "停車" or "通過" or "打ち切り");
+            Mark(MStop, train, station, source, kind is "停車" or "運転停車" or "通過" or "打ち切り");
             if (kind == "打ち切り") { _cuts[train] = station; CutVersion++; }
             else if (_cuts.GetValueOrDefault(train) == station) { _cuts.Remove(train); CutVersion++; }
             _stopVersion++;
@@ -629,7 +638,7 @@ public sealed class CentralControl(GameClock clock)
         return list;
     }
 
-    private static string StopLabel(string? kind) => kind switch { "停車" => "臨時停車", "通過" => "臨時通過", "打ち切り" => "打ち切り", _ => "停車・通過を元に戻す" };
+    private static string StopLabel(string? kind) => kind switch { "停車" => "臨時停車", "運転停車" => "臨時停車（運転停車）", "通過" => "臨時通過", "打ち切り" => "打ち切り", _ => "停車・通過を元に戻す" };
 
     /// <summary>
     /// 列車がその駅を抜けた・その駅で走り終えたので、その駅の指示（番線・抑止・開通指示・駅扱いの強制進路・発車時刻）を消す。

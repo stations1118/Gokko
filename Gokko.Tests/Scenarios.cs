@@ -151,6 +151,8 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             var follow = aGone.First(n => n != a);
             if (!recs.Any(c => c.Train == follow && c.Action == "set" && c.Text.Contains($"{a} の運休で"))) throw new InvalidOperationException($"後の列車 {follow} の運休の記録に「{a} の運休で」がありません");
             if (!recs.Any(c => c.Train == b && c.Action == "set" && c.Station == bAt)) throw new InvalidOperationException($"{b} の打ち切りの運休の記録に駅がありません");
+
+            await NoUntenkaNoticesAsync(d, recs, new[] { a!, follow, b! });
         }));
 
         return new Scenario("臨時列車のグループで運休", "12:00", 24,
@@ -162,6 +164,28 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
     /// 所定の列車 A を全区間の運休にし、運行番号でつながって運休になる A の後運用 F に、F の発駅で終わる別の運行の所定の列車 M の車両を回す。
     /// F とその後の運行は M の車両で走り（運行番号は M のもの）、M のもとの後運用 G は運休になる。取り消すと戻り、運転整理の記録に残る。
     /// </summary>
+    /// <summary>
+    /// 運転課で組んだ臨時列車のグループの運休・差し替えは、通告にしない（あらかじめ決めたダイヤ。ユーザーの指示）。
+    /// 記録には出所「集中扱い（運転課の臨時列車）」で残り、下書きまでは出る（適用から20秒）が、通告（/api/admin/dia-notices）は出ないこと。
+    /// </summary>
+    private static async Task NoUntenkaNoticesAsync(Driver d, List<Driver.DiaChange> recs, IReadOnlyList<string> trains)
+    {
+        foreach (var t in trains)
+        {
+            var c = recs.FirstOrDefault(c => c.Train == t && c.Action == "set")
+                ?? throw new InvalidOperationException($"{t} の運休・差し替えの記録がありません");
+            if (c.SourceLabel != "集中扱い（運転課の臨時列車）") throw new InvalidOperationException($"{t} の運休・差し替えの記録の出所が「{c.SourceLabel}」です（集中扱い（運転課の臨時列車）のはず）");
+        }
+        var (pending, ready) = await d.NoticeDraftsAsync();
+        if (!trains.Any(t => ready.Any(r => r.Key == $"train {t}")))
+            throw new InvalidOperationException($"{string.Join("・", trains)} の通告の下書きが出ていません（下書きが出たうえで、通告にしないことを見る）");
+        var notices = await d.NoticesAsync();
+        var bad = notices.Where(n => n.Train != null && trains.Contains(n.Train) && n.Ticket.Any(x => x.Contains("運休") || x.Contains("差し替え"))).ToList();
+        if (bad.Count > 0)
+            throw new InvalidOperationException($"運転課のグループの運休・差し替えが通告になっています: {string.Join(" / ", bad.Select(n => $"第{n.Number}号 {n.Train} {string.Join("・", n.Ticket)}"))}");
+        d.Log($"運転課のグループの運休・差し替え（{string.Join("・", trains)}）は下書きまでで、通告は出ていない（通告は全部で {notices.Count}件）");
+    }
+
     private static Scenario GroupSwap()
     {
         string? token = null, groupId = null, a = null, f = null, m = null, g = null;
@@ -266,6 +290,8 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             if (!recs.Any(c => c.Train == f && c.Action == "set" && c.Text.Contains("差し替え"))) throw new InvalidOperationException($"{f} の差し替えの記録がありません");
             if (!recs.Any(c => c.Train == f && c.Action == "clear")) throw new InvalidOperationException($"{f} の差し替えを外した記録がありません");
             if (!recs.Any(c => c.Train == g && c.Action == "set" && c.Text.Contains("回したため"))) throw new InvalidOperationException($"{g} の運休の記録に「…に回したため」がありません");
+
+            await NoUntenkaNoticesAsync(d, recs, new[] { f!, g! });
         }));
 
         return new Scenario("運休の列車に差し替え", "11:50", 40,
@@ -665,9 +691,11 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 {
                     var pass = st.Skip(1).FirstOrDefault(s => s.StopType == "通過" && !s.Locked);
                     if (pass == null) continue;
-                    await d.PostAsync("route/stop", new { train, station = pass.Id, kind = "停車" });
-                    d.Remember("tempStop", train, pass.Id);
-                    d.Log($"{train} を {pass.Name} に臨時停車");
+                    // 2本目は運転停車（停まるだけ）。通告の文面で乗降扱いと分かれることを見る
+                    var kind = n == 1 ? "運転停車" : "停車";
+                    await d.PostAsync("route/stop", new { train, station = pass.Id, kind });
+                    d.Remember(n == 1 ? "opStop" : "tempStop", train, pass.Id);
+                    d.Log($"{train} を {pass.Name} に臨時停車（{(n == 1 ? "運転停車" : "乗降扱い")}）");
                     if (++n >= 3) break;
                 }
                 NoTarget(n, "臨時停車を入れられる列車");
@@ -688,7 +716,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             new(3, "運転整理の記録に、臨時停車（所定は通過）と打ち切りが残る", async d =>
             {
                 var changes = await d.DiaChangesAsync();
-                foreach (var (key, after, scheduled) in new[] { ("tempStop", "停車", "通過"), ("cut", "打ち切り", (string?)null) })
+                foreach (var (key, after, scheduled) in new[] { ("tempStop", "停車", "通過"), ("opStop", "運転停車", "通過"), ("cut", "打ち切り", (string?)null) })
                     foreach (var (train, station) in d.Recall(key))
                     {
                         var c = changes.FirstOrDefault(c => c.Kind == "stop" && c.Train == train && c.Station == station && c.Action == "set" && c.After == after);
@@ -697,6 +725,51 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                         if (c.SourceKind != "dispatcher" || c.Operation != "route/stop") throw new InvalidOperationException($"{train} の{after}の記録の出所・操作が違います（{c.SourceLabel}・{c.Operation}）");
                         d.Log($"運転整理の記録: {c.Op} {c.Text}");
                     }
+            }),
+            // 下書きは最後の変更から実際の時刻で20秒（8倍速なら、ロープレ時刻で3分ほど）。余裕を見て4分後に見る
+            new(6, "通告が列車ごとに出て、運転通告券と、その駅の運転通告書に書式どおりの文面が載る", async d =>
+            {
+                var notices = await d.NoticesAsync();
+                foreach (var (key, body, field) in new[] { ("tempStop", "臨時停車（乗降扱い）", "停車"), ("opStop", "臨時停車（運転停車）", "停車"), ("cut", "打ち切り", "打切") })
+                    foreach (var (train, station) in d.Recall(key))
+                    {
+                        var n = notices.FirstOrDefault(n => n.Kind == "train" && n.Train == train && n.Ticket.Any(t => t.EndsWith(" " + body) || t.Contains(" " + body + "（")));
+                        if (n == null)
+                            throw new InvalidOperationException($"{train} の「{body}」の通告がありません（{string.Join(" / ", notices.Where(x => x.Train == train).SelectMany(x => x.Ticket))}）");
+                        if (!System.Text.RegularExpressions.Regex.IsMatch(n.Number, @"^\d{6}-\d{2,}$"))
+                            throw new InvalidOperationException($"通告番号 {n.Number} が「261205-01」の形ではありません");
+                        if (!n.Letters.TryGetValue(station, out var letter) || !letter.Any(l => l.Field == field && l.Text.StartsWith($"{train}列車 {body}")))
+                            throw new InvalidOperationException($"第{n.Number}号の {station} あての運転通告書に「{train}列車 {body}」（{field}の欄）がありません");
+                        if (n.Cancelled) throw new InvalidOperationException($"第{n.Number}号が取消になっています");
+                        d.Remember("notice", train, n.Number);
+                        d.Log($"通告 第{n.Number}号: 券「{string.Join(" / ", n.Ticket)}」・書 {string.Join("・", n.Letters.Keys)}");
+                    }
+                // 番号はその日の通し番（重ならない）
+                var dup = notices.GroupBy(n => n.Number).FirstOrDefault(g => g.Count() > 1);
+                if (dup != null) throw new InvalidOperationException($"通告番号 {dup.Key} が2つあります");
+            }),
+            new(7, "乗降扱いの臨時停車を1本、運転停車に変える（訂正）", async d =>
+            {
+                var (train, station) = d.Recall("tempStop").First();
+                await d.PostAsync("route/stop", new { train, station, kind = "運転停車" });
+                d.Remember("corrected", train, station);
+                d.Log($"{train} の臨時停車を運転停車に変える");
+            }),
+            new(11, "訂正の通告が新しい番号で出て、前の通告を取り消し（取消の印）、正しい中身を載せ直す", async d =>
+            {
+                var notices = await d.NoticesAsync();
+                var (train, station) = d.Recall("corrected").First();
+                var old = d.Recall("notice").First(x => x.Train == train).Station; // 前の通告の番号
+                var fix = notices.FirstOrDefault(n => n.Train == train && n.Cancels.Contains(old));
+                if (fix == null) throw new InvalidOperationException($"{train} の第{old}号を取り消す通告がありません");
+                if (fix.Number == old) throw new InvalidOperationException("訂正の通告が前と同じ番号です");
+                if (!fix.Ticket.Contains($"第{old}号を取消") || !fix.Ticket.Any(t => t.Contains("臨時停車（運転停車）")))
+                    throw new InvalidOperationException($"第{fix.Number}号の券に、取消と正しい中身がありません（{string.Join(" / ", fix.Ticket)}）");
+                if (!fix.Letters.TryGetValue(station, out var letter) || !letter.Any(l => l.Field == "その他" && l.Text == $"第{old}号を取り消す。"))
+                    throw new InvalidOperationException($"第{fix.Number}号の {station} あての運転通告書に「第{old}号を取り消す。」がありません");
+                var prev = notices.First(n => n.Number == old);
+                if (!prev.Cancelled || prev.CancelledBy != fix.Number) throw new InvalidOperationException($"第{old}号に取消の印（第{fix.Number}号）が付いていません");
+                d.Log($"訂正 第{fix.Number}号: {string.Join(" / ", fix.Ticket)}（第{old}号は取消）");
             })
         ]),
 
@@ -2126,6 +2199,32 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
             r.TryGetProperty("id", out var id) ? id.GetInt64() : 0, S(r, "key") ?? "",
             r.GetProperty("items").EnumerateArray().Select(i => (S(i, "kind") ?? "", S(i, "station"), S(i, "before"), S(i, "after"), S(i, "text") ?? "")).ToList())).ToList();
         return (Read("pending"), Read("ready"));
+    }
+
+    /// <summary>発行した通告の1つ（/api/admin/dia-notices）。Ticket は運転通告券の行、Letters は運転通告書（駅ID → 欄と行）。</summary>
+    public sealed record Notice(string Number, string Kind, string? Train, bool Cancelled, string? CancelledBy, List<string> Cancels, List<string> Ticket,
+        Dictionary<string, List<(string Field, string Text)>> Letters);
+
+    /// <summary>発行した通告（通告のある運転日を全部。通し番の順）。</summary>
+    public async Task<List<Notice>> NoticesAsync()
+    {
+        var first = await http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/dia-notices");
+        var list = new List<Notice>();
+        static string? S(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        foreach (var day in first.GetProperty("days").EnumerateArray().Select(x => x.GetString() ?? "").OrderBy(x => x, StringComparer.Ordinal))
+        {
+            var json = day == S(first, "day") ? first : await http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/dia-notices?day={day}");
+            foreach (var n in json.GetProperty("notices").EnumerateArray())
+            {
+                var ticket = n.GetProperty("ticket") is { ValueKind: JsonValueKind.Object } t
+                    ? t.GetProperty("lines").EnumerateArray().Select(l => S(l, "text") ?? "").ToList() : new List<string>();
+                var letters = n.GetProperty("letters").EnumerateArray().ToDictionary(l => S(l, "station") ?? "",
+                    l => l.GetProperty("lines").EnumerateArray().Select(x => (S(x, "field") ?? "", S(x, "text") ?? "")).ToList());
+                list.Add(new Notice(S(n, "number") ?? "", S(n, "kind") ?? "", S(n, "train"), n.GetProperty("cancelled").GetBoolean(), S(n, "cancelledBy"),
+                    n.GetProperty("cancels").EnumerateArray().Select(x => x.GetString() ?? "").ToList(), ticket, letters));
+            }
+        }
+        return list;
     }
 
     /// <summary>運転整理の記録の明細（記録のある運転日を全部。古い順）。</summary>
