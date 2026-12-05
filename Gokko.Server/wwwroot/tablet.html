@@ -351,6 +351,9 @@
   const children = (el) => [...el.children].map(render).join("");
   const render = (el) => (parts[el.tagName] || (() => ""))(el);
 
+  // 指示の臨時停車（司令員の臨時停車・運転停車）: その運転通告券を受領していたら、通過の駅を臨停（記事に「臨時停車」）にする。発時刻は通過時刻
+  const withTempStop = (s) => s && s.tempStop && window.GokkoTickets && GokkoTickets.receivedStop(data.train, s.id, s.tempStop)
+    ? { ...s, stop: "臨停", dep: s.dep || s.arr, tempStopKind: s.tempStop } : s;
   // 番線の変更（受領した運転通告券にあるものだけ）。なければ null
   const changedTrack = (s) => s && s.newTrack && window.GokkoTickets && GokkoTickets.receivedTrack(data.train, s.id, s.newTrack) ? s.newTrack : null;
   // スタフ: 停車駅は着（上の行・小さく）と発（下の行・太く）。通過は1行。時は変わる所だけ。右端に番線と記事、実績
@@ -362,7 +365,8 @@
     const shown = data.stops.map((s, i) => ({ s, i })).filter(({ s }) => s.stop !== "通" || s.control);
     // 次の駅を省いたときは、その先でいちばん近い、出している駅に印を付ける
     const nowIndex = data.next >= 0 ? (shown.find(({ i }) => i >= data.next) || { i: -1 }).i : -1;
-    shown.forEach(({ s, i }) => {
+    shown.forEach(({ s: s0, i }) => {
+      const s = withTempStop(s0);
       const stopping = s.stop !== "通";
       const isNow = i === nowIndex;
       const cls = (s.passed ? "done " : "") + (isNow ? "now " : "") + (s.cancelled ? "cancelled " : "");
@@ -374,7 +378,7 @@
       // 記事は「;」区切り。1つずつは折り返さず、記事と記事の間で折り返す（実績の欄の幅を残すため）
       // 臨停: 時刻表では通過の駅の臨時停車（催物用臨停設定・列車別設定）。発時刻は通過時刻。記事の頭に「臨時停車」と書く
       const special = s.stop === "臨停";
-      const notes = [...(special && (s.dep || s.arr) ? ["臨時停車"] : []), ...(s.note ? s.note.split(";") : [])];
+      const notes = [...(special && (s.dep || s.arr) ? [s.tempStopKind === "運転停車" ? "臨時停車（運転停車）" : "臨時停車"] : []), ...(s.note ? s.note.split(";") : [])];
       const memo = notes.length ? `<small>${notes.map((x) => `<span style="white-space:nowrap">${esc(x)}</span>`).join("　")}</small>` : "";
       const lines = [];
       if (stopping && s.arr && s.dep && s.arr !== s.dep) {
@@ -434,7 +438,7 @@
   // 次の駅（駅・番線・着発・進路）。Kind="true" なら右に大きな種別の札も出す
   function nextStation(el) {
     if (!data) return "";
-    const s = nextStop();
+    const s = withTempStop(nextStop());
     const kind = el && el.getAttribute("Kind") === "true"
       ? `<span class="kind-badge" style="background:${kindBack(data.type)}">${esc(data.type)}</span>` : "";
     let body;

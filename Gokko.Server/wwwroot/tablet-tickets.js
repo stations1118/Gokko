@@ -158,7 +158,13 @@
       && (t.tracks || []).some((x) => x.station === stationId && x.track === track));
   }
 
-  window.GokkoTickets = { badge, load, receivedTrack };
+  // 受領した（取り消されていない）券の臨時停車（kind は「停車」か「運転停車」）
+  function receivedStop(trainNo, stationId, kind) {
+    return tickets.some((t) => t.train === trainNo && t.receipt && !t.cancelled
+      && (t.stops || []).some((x) => x.station === stationId && x.kind === kind));
+  }
+
+  window.GokkoTickets = { badge, load, receivedTrack, receivedStop };
   load();
   setInterval(load, 3000);
 })();

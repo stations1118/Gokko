@@ -116,6 +116,9 @@ public sealed class DiaTickets
         // この券で変えた番線（駅ID → 番線）。受領したら、タブレットのスタフの番線をこれに書き換える（所定に戻す行は番線なし）
         tracks = n.State.Where(s => s.Kind == "track" && s.Station != null && int.TryParse(s.After, out _))
             .Select(s => new { station = s.Station, track = int.Parse(s.After!) }),
+        // この券の臨時停車（駅ID → 「停車」〔乗降扱い〕か「運転停車」）。受領したら、タブレットのスタフをその駅で臨停にする
+        stops = n.State.Where(s => s.Kind == "stop" && s.Station != null && s.After is "停車" or "運転停車")
+            .Select(s => new { station = s.Station, kind = s.After }),
         receipt = mine == null ? null : new { gameTime = Hm(mine.GameTime), at = mine.Utc }
     };
 

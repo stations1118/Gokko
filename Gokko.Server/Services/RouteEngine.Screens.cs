@@ -1164,7 +1164,9 @@ public sealed partial class RouteEngine
                 var passed = i <= lastPassed;
                 if (!passed && nextIndex < 0 && run is { HasPosition: true } && s.StationId != null && _data.Line.ZoneOfStation(s.StationId) >= 0) nextIndex = i;
                 // 臨時停車（催物用臨停設定・列車別設定）: 時刻表で通過の駅を「臨停」にし、通過時刻を発車時刻として書く（通過時刻がなければ空）
-                var special = s.Stop == "通" && s.StationId != null && StopChange(run?.Train ?? dia.Number, dia, s.StationId) == "停車";
+                // 司令員などの指示の臨時停車（通告になるもの）は tempStop に分けて渡し、タブレットが、その運転通告券を受領してから臨停にする
+                var stopOv = s.StationId != null ? _central.StopOverride(run?.Train ?? dia.Number, s.StationId) : null;
+                var special = s.Stop == "通" && s.StationId != null && stopOv == null && StopChange(run?.Train ?? dia.Number, dia, s.StationId) == "停車";
                 return new
                 {
                     name = s.Name,
@@ -1175,6 +1177,7 @@ public sealed partial class RouteEngine
                     dep = special ? s.Dep ?? s.Arr : s.Dep,
                     track = s.Track ?? (s.StationId != null && dia.Stations.TryGetValue(s.StationId, out var ds) ? ds.Track : null),
                     // 番線の指示（司令員の番線変更など）で所定と違う番線。タブレットは、この変更の運転通告券を受領したら、スタフの所定を二重線で消してこの番線を書く
+                    tempStop = s.Stop == "通" && stopOv is "停車" or "運転停車" ? stopOv : null, // 指示の臨時停車（乗降扱いは「停車」）
                     newTrack = s.StationId != null && _central.TrackOverride(run?.Train ?? dia.Number, s.StationId) is { } nt
                         && nt != (s.Track ?? (dia.Stations.TryGetValue(s.StationId, out var ds0) ? ds0.Track : null)) ? nt : (int?)null,
                     note = s.Note ?? "",
