@@ -58,6 +58,7 @@ public static class AdminEndpoints
     public sealed record CrewQrLoginRequest(string? Code);
 
     public sealed record StationModeRequest(string Station, bool Central, string? Mode = null);
+    public sealed record GraduateRequest(string? Section, bool Allow);
 
     public sealed record PassingRequest(int? MarginSeconds, int? ToleranceSeconds);
     public sealed record ConnectionCutRequest(string? Key, bool Cut);
@@ -943,6 +944,16 @@ public static class AdminEndpoints
             return Results.Ok(new { ok = true });
         });
 
+        // 人間卒業モードの区間の許可（司令用管理画面の駅の扱いの欄から）。画面からの申請とそろったら、その区間の駅は自動の進路から切り離す
+        g.MapPost("/route/graduate", (GraduateRequest req, CentralControl central, IncidentManager incidents) =>
+        {
+            if (GraduateSections.Get(req.Section ?? "") is not { } sec) return Results.BadRequest(new { ok = false, message = "その区間はありません" });
+            if (central.GraduateSectionAllowed(sec.Id) == req.Allow) return Results.Ok(new { ok = true });
+            central.SetGraduateAllowed(sec.Id, req.Allow);
+            incidents.Note($"{InstructionSource.Dispatcher.Label}: 人間卒業モード {sec.Name} を" + (req.Allow ? "許可しました" : "許可を取り消しました"));
+            return Results.Ok(new { ok = true });
+        });
+
         // 接続待ちの組を切る・戻す（切った組は待たずに発車する。再起動で戻る）
         g.MapPost("/route/connection", (ConnectionCutRequest req, ConnectionTable connections, IncidentManager incidents) =>
         {
@@ -1239,6 +1250,9 @@ public static class AdminEndpoints
             }),
             // 駅の扱いと自動退避の数値
             stationModes = rail.ControlStations.Select(s => new { id = s.Id, name = s.Name, central = central.IsCentral(s.Id), mode = central.ModeOf(s.Id), panel = central.IsPanelControlled(s.Id) }),
+            // 人間卒業モードの区間（許可・申請の出ている駅・動いている駅）
+            graduate = GraduateSections.All.Select(s => new { id = s.Id, name = s.Name, allowed = central.GraduateSectionAllowed(s.Id),
+                applied = s.Stations.Where(central.GraduateApplied).ToList(), active = s.Stations.Where(st => central.GraduateApplied(st) && central.GraduateAllowed(st)).ToList() }),
             passing = new { marginSeconds = rail.PassingMarginSeconds, toleranceSeconds = rail.PassingToleranceSeconds },
             // 接続待ち（ダイヤの「(接)」の組。遅れ見込みの警告つき）
             connections = engine.View(RouteEngine.ViewConnections)
