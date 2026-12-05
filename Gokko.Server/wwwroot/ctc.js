@@ -31,21 +31,29 @@
     .ctcSt.wait { background: #e8f0ff; color: #1f4fb0; }
     #ctcOverlay { position: absolute; left: 0; top: 0; pointer-events: none; }
     #ctcOverlay.off .rb { opacity: .45; }
-    .rb { position: absolute; width: ${COLW}px; height: ${ROWH}px; pointer-events: auto; cursor: pointer;
-          display: flex; align-items: center; justify-content: center; padding: 0; border-radius: 4px;
+    /* ボタンは進路の向きへ尖った矢印の形（dr＝右へ、dl＝左へ）。縁は外の形、塗りは内の形（2px 内側）で描く */
+    .rb { position: absolute; width: ${COLW}px; height: ${ROWH}px; pointer-events: auto; cursor: pointer; isolation: isolate;
+          display: flex; align-items: center; justify-content: center; padding: 0; border: none; border-radius: 0;
           font: 700 12px/1 "Yu Gothic UI", "Hiragino Sans", system-ui, sans-serif; letter-spacing: .02em;
-          box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: transform .06s; white-space: nowrap; }
+          transition: transform .06s; white-space: nowrap; background: var(--edge); color: var(--ink); clip-path: var(--outer); }
+    .rb::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--fill); clip-path: var(--inner); }
+    .rb.dr { --outer: polygon(0 0, calc(100% - 10px) 0, 100% 50%, calc(100% - 10px) 100%, 0 100%);
+             --inner: polygon(2px 2px, calc(100% - 11px) 2px, calc(100% - 2.8px) 50%, calc(100% - 11px) calc(100% - 2px), 2px calc(100% - 2px)); padding-right: 8px; }
+    .rb.dl { --outer: polygon(10px 0, 100% 0, 100% 100%, 10px 100%, 0 50%);
+             --inner: polygon(11px 2px, calc(100% - 2px) 2px, calc(100% - 2px) calc(100% - 2px), 11px calc(100% - 2px), 2.8px 50%); padding-left: 8px; }
     .rb:active { transform: translateY(1px); }
     .rb.combo { font-size: 11px; }
-    .rb.main  { background: #fff3f3; color: #b3191f; border: 2px solid #d62828; }
-    .rb.shunt { background: #ffffff; color: #303846; border: 2px solid #8b93a1; }
-    .rb.main.set  { background: #d62828; color: #fff; }
-    .rb.shunt.set { background: #eef1f5; color: #111827; border-color: #111827; }
-    .rb.go::after { content: ""; position: absolute; right: 3px; top: 3px; width: 6px; height: 6px; border-radius: 50%; background: #2fd05a; box-shadow: 0 0 4px #2fd05a; }
+    .rb.main  { --edge: #d62828; --fill: #fff3f3; --ink: #b3191f; }
+    .rb.shunt { --edge: #8b93a1; --fill: #ffffff; --ink: #303846; }
+    .rb.main.set  { --fill: #d62828; --ink: #fff; }
+    .rb.shunt.set { --edge: #111827; --fill: #e5e8ee; --ink: #111827; }
+    .rb.go::after { content: ""; position: absolute; top: 4px; width: 6px; height: 6px; border-radius: 50%; background: #2fd05a; box-shadow: 0 0 4px #2fd05a; }
+    .rb.dr.go::after { left: 4px; }
+    .rb.dl.go::after { right: 4px; }
     .rb.wait { animation: ctcBlink .8s steps(2, start) infinite; }
-    .rb.rel  { animation: ctcBlink 1.6s steps(2, start) infinite; border-style: dashed; }
-    .rb .sec { position: absolute; right: -4px; bottom: -9px; font-size: 10px; background: #111827; color: #fff; border-radius: 6px; padding: 1px 4px; }
-    #ctcOverlay.armed .rb.set, #ctcOverlay.armed .rb.wait, #ctcOverlay.armed .rb.rel { outline: 3px solid #e07000; outline-offset: 1px; }
+    .rb.rel  { animation: ctcBlink 1.6s steps(2, start) infinite; }
+    .rb .sec { font-size: 10px; margin-left: 3px; opacity: .85; }
+    #ctcOverlay.armed .rb.set, #ctcOverlay.armed .rb.wait, #ctcOverlay.armed .rb.rel { --edge: #e07000; }
     @keyframes ctcBlink { to { filter: brightness(1.35) saturate(.4); opacity: .55; } }
     #ctcToast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #1d2330; color: #fff; padding: 8px 16px; border-radius: 8px; font-size: 14px; z-index: 20; display: none; }
     #ctcLogin { position: fixed; top: 52px; right: 12px; z-index: 30; background: #fff; border: 1px solid #d9dde3; border-radius: 8px; padding: 10px 12px; font-size: 13px; display: none; box-shadow: 0 4px 16px rgba(0,0,0,.18); }
@@ -151,6 +159,12 @@
     return l && l.kind === "shunt" ? "shunt" : "main";
   }
 
+  // 進路の向き（ボタンを尖らせる側）。R のてこは右（三郷方）へ、L のてこは左（館浜方）へ。まとめたボタンは先の進路の向き
+  function dirOf(st, id) {
+    const r = routeOf(st, id.split("+")[0]);
+    return r && r.side === "L" ? "dl" : "dr";
+  }
+
   // ボタンの状態: go（信号が開いている）・set（進路ができている）・wait（選んで待っている）・rel（接近鎖錠の時素で解ける途中）
   function statusOf(st, id) {
     const s = state[st];
@@ -198,7 +212,7 @@
     if (key !== last.key) {
       last.key = key;
       placed = buttons(X, Y, layout);
-      overlay.innerHTML = placed.map((b, i) => `<button class="rb ${kindOf(b.st, b.id)}${b.id.includes("+") ? " combo" : ""}" data-i="${i}"
+      overlay.innerHTML = placed.map((b, i) => `<button class="rb ${kindOf(b.st, b.id)} ${dirOf(b.st, b.id)}${b.id.includes("+") ? " combo" : ""}" data-i="${i}"
         style="left:${b.left}px;top:${b.top}px" title="${esc(b.id.includes("+") ? b.id.replace("+", " と ") + " をいっしょに取る（総括制御）" : b.id)}">${esc(b.id)}</button>`).join("");
     }
     paint();
@@ -212,7 +226,7 @@
     overlay.querySelectorAll(".rb").forEach((el) => {
       const b = placed[+el.dataset.i];
       const s = statusOf(b.st, b.id);
-      const cls = `rb ${kindOf(b.st, b.id)}${b.id.includes("+") ? " combo" : ""} ${s.cls}`;
+      const cls = `rb ${kindOf(b.st, b.id)} ${dirOf(b.st, b.id)}${b.id.includes("+") ? " combo" : ""} ${s.cls}`;
       if (el.className !== cls) el.className = cls;
       const sec = s.sec != null ? `<span class="sec">${s.sec}</span>` : "";
       const html = esc(b.id) + sec;
