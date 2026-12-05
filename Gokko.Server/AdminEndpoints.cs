@@ -177,7 +177,7 @@ public static class AdminEndpoints
         var ids = rail.Routes.Values.Select(r => r.StationId).Where(s => s != "").ToHashSet();
         var order = data.Line.StationIds.Where(ids.Contains).ToList();
         order.AddRange(ids.Except(order).Order());
-        return order.Where(id => panels.Get(id) != null)
+        return order.Where(id => panels.Get(id) is { CtcOnly: false })
             .Select(id => (id, panels.Get(id)!.Data.Name is { Length: > 0 } n ? n : data.Line.StationName(id))).ToList();
     }
 
@@ -1280,10 +1280,10 @@ public static class AdminEndpoints
                 numberCheck = engine.GetOutput(p.ConnectionId)?.NumberCheck != null
             }),
             // 駅の扱いと自動退避の数値
-            stationModes = rail.ControlStations.Select(s => new { id = s.Id, name = s.Name, central = central.IsCentral(s.Id), mode = central.ModeOf(s.Id), panel = central.IsPanelControlled(s.Id) }),
+            stationModes = rail.ControlStations.Select(s => new { id = s.Id, name = s.Name, central = central.IsCentral(s.Id), mode = central.ModeOf(s.Id), panel = central.IsPanelControlled(s.Id), graduate = central.GraduateActive(s.Id) }),
             // 人間卒業モードの区間（許可・申請の出ている駅・動いている駅）
             graduate = GraduateSections.All.Select(s => new { id = s.Id, name = s.Name, allowed = central.GraduateSectionAllowed(s.Id),
-                applied = s.Stations.Where(central.GraduateApplied).ToList(), active = s.Stations.Where(st => central.GraduateApplied(st) && central.GraduateAllowed(st)).ToList() }),
+                applied = s.Stations.Where(central.GraduateApplied).ToList(), active = s.Stations.Where(central.GraduateActive).ToList() }),
             passing = new { marginSeconds = rail.PassingMarginSeconds, toleranceSeconds = rail.PassingToleranceSeconds },
             // 接続待ち（ダイヤの「(接)」の組。遅れ見込みの警告つき）
             connections = engine.View(RouteEngine.ViewConnections)

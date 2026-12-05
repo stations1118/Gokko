@@ -1,11 +1,13 @@
 {
-  "_": "人間卒業モード（tid.html?ctc=区間ID）のボタンの置き場。sections は区間（サーバーの GraduateSections と同じ ID）、stations は駅ごとのボタンの束。束の at は在線位置の画面の駅の中の座標（tid-layout.json と同じ。左端の列の左の端と、1段目の線の高さ）。cols は左から順の列で、列の中は上から（grow が up なら下から）並べる進路。'1RA+2R' は総括制御で2つの進路をいっしょに取るボタン（幅の広いボタン）。demo は仮の在線（tid.html?ctc=区間ID&demo=1 のときだけ。[列番, 回路, 遅れの分]）",
+  "_": "人間卒業モード（tid.html?ctc=区間ID）のボタンの置き場。sections は区間（サーバーの GraduateSections と同じ ID・駅）、stations は駅ごとのボタンの束（書いていない駅は ctc.js が信号機の場所の手前に自動で置く）。束の at は在線位置の画面の駅の中の座標（tid-layout.json と同じ。左端の列の左の端と、1段目の線の高さ）。cols は左から順の列で、列の中は上から（grow が up なら下から）並べる進路。'1RA+2R' は総括制御で2つの進路をいっしょに取るボタン（幅の広いボタン）。demo は仮の在線（tid.html?ctc=区間ID&demo=1 のときだけ。[列番, 回路, 遅れの分]）",
   "unit": 22,
   "unitY": 44,
   "gapScale": 0.3,
   "boxPad": 1.5,
   "sections": {
-    "TH65": { "name": "大道寺（試作）", "stations": ["TH65"] }
+    "TH76-TH65": { "name": "館浜〜大道寺", "stations": ["TH76", "TH75", "TH71", "TH70", "TH67", "TH66S", "TH65"] },
+    "TH64-TH57": { "name": "藤江〜三郷", "stations": ["TH64", "TH63", "TH62", "TH61", "TH59", "TH58", "TH57"] },
+    "TH76-TH57": { "name": "館浜〜三郷", "stations": ["TH76", "TH75", "TH71", "TH70", "TH67", "TH66S", "TH65", "TH64", "TH63", "TH62", "TH61", "TH59", "TH58", "TH57"] }
   },
   "stations": {
     "TH65": [

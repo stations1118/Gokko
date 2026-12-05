@@ -837,10 +837,14 @@ public sealed class RelayStation
 
     // 盤で進路を取れるのは、管理画面で駅扱いになっていて、盤の解放の鍵が R のときだけ。
     // それ以外のときも、てこは倒せてボタンは押せるが、効果はない（進路を選ばない・転てつ器を動かさない。戻したてこで進路が解けるのは同じ）
-    // 人間卒業モード（GraduateSections）: 画面からの申請と、司令用管理画面の区間の許可がそろったときも、盤で扱っているのと同じ（鍵が R と同じ働き）
+    // 人間卒業モード（GraduateSections）: 画面からの申請と、司令用管理画面の区間の許可がそろったときも、盤で扱っているのと同じ（鍵が R と同じ働き）。
+    // 駅扱い（KeyLocal）の駅は信号制御盤だけで扱い、人間卒業モードは動かない（2026-12-05 ユーザーの指示）。人間卒業モードの間は、盤のてこ・ボタンは断る
     private bool Local() => KeyLocal() || Graduate();
-    private bool KeyLocal() => _adminLocal() && _keyIn && _keyPos == "R";
-    private bool Graduate() => _gradOn && _graduateAllowed();
+    private bool KeyLocal() => !CtcOnly && _adminLocal() && _keyIn && _keyPos == "R";
+    private bool Graduate() => _gradOn && _graduateAllowed() && !KeyLocal();
+
+    /// <summary>信号制御盤のない駅（三郷）。人間卒業モードの画面だけで扱う（Screen = "ctc"）。</summary>
+    public bool CtcOnly => Data.Screen == "ctc";
 
     private readonly Func<bool> _graduateAllowed;
     private readonly Action<bool> _graduateChanged;
@@ -863,6 +867,7 @@ public sealed class RelayStation
     /// </summary>
     private string? Take(string id)
     {
+        if (KeyLocal()) return $"{Data.Name}は駅扱いで、信号制御盤で扱っています。人間卒業モードの画面からは扱えません";
         if (!Local()) return "いまは進路を取れません（人間卒業モードの申請と、司令用管理画面の許可の両方が要ります）";
         var names = id.Split('+');
         if (names.Length > 2 || names.Any(n => !_routes.ContainsKey(n))) return "その進路はありません";
@@ -873,6 +878,9 @@ public sealed class RelayStation
         {
             var other = _set.Keys.Concat(_request.Values).Concat(_through.Keys).FirstOrDefault(n => n != x.Name && _routes[n].Lever == x.Lever && _routes[n].Side == x.Side);
             if (other != null) return $"同じ信号機の進路 {other} が取ってあります。先に取り消してください";
+            // てこが反対に倒れている（三郷の 12R と 12L のように、1本のてこの左右で別の信号機）: 倒し直すと、取ってある進路が解けてしまう
+            var opposite = _set.Keys.Concat(_request.Values).Concat(_through.Keys).FirstOrDefault(n => _routes[n].Lever == x.Lever && _routes[n].Side != x.Side);
+            if (opposite != null) return $"進路 {opposite} が取ってあります。先に取り消してください";
         }
         if (_sig[r.Lever] != r.Side) { _sig[r.Lever] = r.Side; _revAt[r.Lever] = Now(); Event("lever", "s" + r.Lever); }
         if (_set.TryGetValue(r.Name, out var s))
@@ -889,6 +897,7 @@ public sealed class RelayStation
     /// <summary>人間卒業モードの画面の取消: 進路のてこを定位へ戻す（盤でてこを戻すのと同じ。接近鎖錠の時素も同じ）。</summary>
     private string? Cancel(string id)
     {
+        if (KeyLocal()) return $"{Data.Name}は駅扱いで、信号制御盤で扱っています。人間卒業モードの画面からは扱えません";
         var names = id.Split('+');
         if (names.Any(n => !_routes.ContainsKey(n))) return "その進路はありません";
         foreach (var r in names.Select(n => _routes[n]))
@@ -1094,6 +1103,11 @@ public sealed class RelayStation
         // キャップをかぶせたてこ・ボタンは、扱っても何も起きない
         var capOf = op switch { "signal" => "s:" + id, "point" => "p:" + id, "dest" => "d:" + id, "allStop" => "allStop", "direction" => "dir:" + id, "area" => "a:" + id, _ => null };
         if (capOf != null && _caps.Contains(capOf)) return "";   // 文は出さない（記録にも残さない）
+        // 信号制御盤のない駅（三郷）は、人間卒業モードの画面の操作だけ
+        if (CtcOnly && op is not ("take" or "cancel" or "graduate" or "occ")) return $"{Data.Name}には信号制御盤がありません（人間卒業モードの画面から扱います）";
+        // 人間卒業モードで扱っている間は、盤のてこ・ボタンで進路や転てつ器を動かさない（両方から扱って食い違わないように。鍵・一斉停止・接近ボタンは扱える）
+        if (Graduate() && op is ("signal" or "point" or "dest" or "direction" or "area"))
+            return "人間卒業モードで扱っています。信号制御盤から扱うには、司令用管理画面で駅扱いにして、解放の鍵を R にしてください";
         switch (op)
         {
             case "cap":
@@ -1266,8 +1280,9 @@ public sealed class RelayPanels : IDisposable
         _logger = logger;
         var root = env.WebRootPath ?? Path.Combine(AppContext.BaseDirectory, "wwwroot");
         var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true, ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
-        // 信号制御盤と電子連動装置（denshirendo.html）の駅。どちらも同じ仕組みで動かす（駅ID は1駅に1つ）
-        foreach (var dir in new[] { Path.Combine(root, "relaypanel", "stations"), Path.Combine(root, "denshirendo", "stations") })
+        // 信号制御盤と電子連動装置（denshirendo.html）の駅。どちらも同じ仕組みで動かす（駅ID は1駅に1つ）。
+        // ctc/stations は信号制御盤のない駅（三郷）。人間卒業モードの画面（tid.html?ctc=）だけで扱う（Screen = "ctc"）
+        foreach (var dir in new[] { Path.Combine(root, "relaypanel", "stations"), Path.Combine(root, "denshirendo", "stations"), Path.Combine(root, "ctc", "stations") })
         {
             if (!Directory.Exists(dir)) continue;
             foreach (var file in Directory.GetFiles(dir, "*.json"))
@@ -1371,7 +1386,7 @@ public sealed class RelayPanels : IDisposable
 
     /// <summary>盤のある駅（駅ID と駅名）。内線電話の駅の一覧に使う。</summary>
     public List<(string Id, string Name)> StationList() =>
-        _stations.Values.Select(s => (s.Data.Id, s.Data.Name.Length > 0 ? s.Data.Name : s.Data.Id)).OrderBy(s => s.Id, StringComparer.Ordinal).ToList();
+        _stations.Values.Where(s => !s.CtcOnly).Select(s => (s.Data.Id, s.Data.Name.Length > 0 ? s.Data.Name : s.Data.Id)).OrderBy(s => s.Id, StringComparer.Ordinal).ToList();
 
     public void Dispose() => _timer.Dispose();
 }
