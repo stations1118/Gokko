@@ -8,7 +8,9 @@
   const SECTION = new URLSearchParams(location.search).get("ctc");
   if (!SECTION) { window.GokkoCtc = { on: false }; return; }
 
-  const COLW = 62, ROWH = 22, GAP = 3;   // ボタンの大きさ（px）
+  // ボタンの形（試作で見比べる）: arrow＝向きへ浅く尖った形（既定）、line＝四角の後ろに向きの矢印の線（?btn=line）
+  const STYLE = new URLSearchParams(location.search).get("btn") === "line" ? "line" : "arrow";
+  const COLW = STYLE === "line" ? 76 : 62, ROWH = 22, GAP = 3;   // ボタンの大きさ（px）。line は線の分だけ広い（図も同じ割合で横に広げる）
   let conf = null;          // ctc-layout.json
   let section = null;       // { name, stations }
   const data = {};          // 駅 → 盤の駅データ（進路・てこ）
@@ -37,10 +39,10 @@
           font: 700 12px/1 "Yu Gothic UI", "Hiragino Sans", system-ui, sans-serif; letter-spacing: .02em;
           transition: transform .06s; white-space: nowrap; background: var(--edge); color: var(--ink); clip-path: var(--outer); }
     .rb::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--fill); clip-path: var(--inner); }
-    .rb.dr { --outer: polygon(0 0, calc(100% - 10px) 0, 100% 50%, calc(100% - 10px) 100%, 0 100%);
-             --inner: polygon(2px 2px, calc(100% - 11px) 2px, calc(100% - 2.8px) 50%, calc(100% - 11px) calc(100% - 2px), 2px calc(100% - 2px)); padding-right: 8px; }
-    .rb.dl { --outer: polygon(10px 0, 100% 0, 100% 100%, 10px 100%, 0 50%);
-             --inner: polygon(11px 2px, calc(100% - 2px) 2px, calc(100% - 2px) calc(100% - 2px), 11px calc(100% - 2px), 2.8px 50%); padding-left: 8px; }
+    .rb.dr { --outer: polygon(0 0, calc(100% - 6px) 0, 100% 50%, calc(100% - 6px) 100%, 0 100%);
+             --inner: polygon(2px 2px, calc(100% - 7px) 2px, calc(100% - 2.6px) 50%, calc(100% - 7px) calc(100% - 2px), 2px calc(100% - 2px)); padding-right: 5px; }
+    .rb.dl { --outer: polygon(6px 0, 100% 0, 100% 100%, 6px 100%, 0 50%);
+             --inner: polygon(7px 2px, calc(100% - 2px) 2px, calc(100% - 2px) calc(100% - 2px), 7px calc(100% - 2px), 2.6px 50%); padding-left: 5px; }
     .rb:active { transform: translateY(1px); }
     .rb.combo { font-size: 11px; }
     .rb.main  { --edge: #d62828; --fill: #fff3f3; --ink: #b3191f; }
@@ -54,6 +56,19 @@
     .rb.rel  { animation: ctcBlink 1.6s steps(2, start) infinite; }
     .rb .sec { font-size: 10px; margin-left: 3px; opacity: .85; }
     #ctcOverlay.armed .rb.set, #ctcOverlay.armed .rb.wait, #ctcOverlay.armed .rb.rel { --edge: #e07000; }
+    .rb .head { display: none; }
+    /* line: 四角のボタンの後ろに、進路の向きの矢印の線（ー 5L ー＞） */
+    #ctcOverlay.line .rb { background: none; clip-path: none; padding: 0; }
+    #ctcOverlay.line .rb::before { top: calc(50% - 1px); bottom: auto; height: 2px; left: 0; right: 0; background: var(--edge); clip-path: none; }
+    #ctcOverlay.line .rb.dr::before { right: 7px; }
+    #ctcOverlay.line .rb.dl::before { left: 7px; }
+    #ctcOverlay.line .rb .head { display: block; position: absolute; top: calc(50% - 5px); width: 9px; height: 10px; background: var(--edge); }
+    #ctcOverlay.line .rb.dr .head { right: 0; clip-path: polygon(0 0, 100% 50%, 0 100%); }
+    #ctcOverlay.line .rb.dl .head { left: 0; clip-path: polygon(100% 0, 0 50%, 100% 100%); }
+    #ctcOverlay.line .rb .lab { background: var(--fill); border: 2px solid var(--edge); border-radius: 3px; padding: 2px 5px; line-height: 1.1; }
+    #ctcOverlay.line .rb.dr .lab { margin-right: 6px; }
+    #ctcOverlay.line .rb.dl .lab { margin-left: 6px; }
+    #ctcOverlay.line .rb.go::after { top: 1px; }
     @keyframes ctcBlink { to { filter: brightness(1.35) saturate(.4); opacity: .55; } }
     #ctcToast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #1d2330; color: #fff; padding: 8px 16px; border-radius: 8px; font-size: 14px; z-index: 20; display: none; }
     #ctcLogin { position: fixed; top: 52px; right: 12px; z-index: 30; background: #fff; border: 1px solid #d9dde3; border-radius: 8px; padding: 10px 12px; font-size: 13px; display: none; box-shadow: 0 4px 16px rgba(0,0,0,.18); }
@@ -146,7 +161,7 @@
       if (i + 1 < seq.length && !seq[i + 1].yard) keep.add(i + 1);
     });
     return {
-      ...raw, unit: conf.unit || raw.unit, unitY: conf.unitY || raw.unitY, boxPad: conf.boxPad || 0,
+      ...raw, unit: (conf.unit || raw.unit) * COLW / 62, unitY: conf.unitY || raw.unitY, boxPad: conf.boxPad || 0,
       sequence: seq.filter((_, i) => keep.has(i)).map((e) => e.yard ? e : { ...e, gap: Math.max(6, Math.round(e.gap * (conf.gapScale || 1))) })
     };
   }
@@ -203,6 +218,7 @@
       scroll.style.position = "relative";
       overlay = document.createElement("div");
       overlay.id = "ctcOverlay";
+      overlay.classList.add(STYLE);
       scroll.appendChild(overlay);
       overlay.addEventListener("click", onClick);
     }
@@ -213,7 +229,7 @@
       last.key = key;
       placed = buttons(X, Y, layout);
       overlay.innerHTML = placed.map((b, i) => `<button class="rb ${kindOf(b.st, b.id)} ${dirOf(b.st, b.id)}${b.id.includes("+") ? " combo" : ""}" data-i="${i}"
-        style="left:${b.left}px;top:${b.top}px" title="${esc(b.id.includes("+") ? b.id.replace("+", " と ") + " をいっしょに取る（総括制御）" : b.id)}">${esc(b.id)}</button>`).join("");
+        style="left:${b.left}px;top:${b.top}px" title="${esc(b.id.includes("+") ? b.id.replace("+", " と ") + " をいっしょに取る（総括制御）" : b.id)}"><span class="lab">${esc(b.id)}</span><i class="head"></i></button>`).join("");
     }
     paint();
   }
@@ -229,7 +245,7 @@
       const cls = `rb ${kindOf(b.st, b.id)} ${dirOf(b.st, b.id)}${b.id.includes("+") ? " combo" : ""} ${s.cls}`;
       if (el.className !== cls) el.className = cls;
       const sec = s.sec != null ? `<span class="sec">${s.sec}</span>` : "";
-      const html = esc(b.id) + sec;
+      const html = `<span class="lab">${esc(b.id)}${sec}</span><i class="head"></i>`;
       if (el.innerHTML !== html) el.innerHTML = html;
     });
   }
