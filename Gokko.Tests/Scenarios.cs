@@ -37,6 +37,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         list.Add(TokuhatsuCancel());
         list.Add(CrossingStop());
         list.Add(GroupCancel());
+        list.Add(GroupSwap());
         return list;
     }
 
@@ -61,7 +62,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         object Trains() => new[]
         {
             new { number = a, cancel = "全", cancelAt = "", unyo = "", type = "", stops = Array.Empty<object>() },
-            new { number = b, cancel = "先", cancelAt = bAt, unyo = "", type = "", stops = Array.Empty<object>() }
+            new { number = b, cancel = "先", cancelAt = bAt ?? "", unyo = "", type = "", stops = Array.Empty<object>() }
         };
 
         var steps = new List<Step>
@@ -152,6 +153,121 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
 
         return new Scenario("臨時列車のグループで運休", "12:00", 24,
             "所定の列車を全区間の運休と、途中の駅から先の運休（打ち切り）にしたグループを適用する。運行番号でつながる後の列車も出ず、打ち切りの列車はその駅まで走り、タブレットに運休が出る。取り消すと戻り、運転整理の記録に残る", steps);
+    }
+
+    /// <summary>
+    /// 運休の列車に差し替える（運転課の臨時列車のグループ。ユーザーが決めた。2026-12-05）。
+    /// 所定の列車 A を全区間の運休にし、運行番号でつながって運休になる A の後運用 F に、F の発駅で終わる別の運行の所定の列車 M の車両を回す。
+    /// F とその後の運行は M の車両で走り（運行番号は M のもの）、M のもとの後運用 G は運休になる。取り消すと戻り、運転整理の記録に残る。
+    /// </summary>
+    private static Scenario GroupSwap()
+    {
+        string? token = null, groupId = null, a = null, f = null, m = null, g = null;
+        var gone = new HashSet<string>(); // 運休のままの列車（A と、M のもとの後運用）
+        bool fSeen = false, mSeen = false;
+        var fDep = 0.0;
+
+        static double Sec(string? t) => Rules.TryParseTime(t ?? "", out var s) ? s : -1;
+        static string? S(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        object Trains() => new object[]
+        {
+            new { number = a, cancel = "全", cancelAt = "", unyo = "", type = "", stops = Array.Empty<object>() },
+            new { number = f, cancel = "差替", cancelAt = "", swapFrom = m, unyo = "", type = "", stops = Array.Empty<object>() }
+        };
+
+        var steps = new List<Step>
+        {
+            new(0.2, "運休にする列車・差し替える列車・車両を回す列車を選ぶ", async d =>
+            {
+                token = await d.CrewTokenAsync("試験の運転課", "運転課課長代理", "司令員");
+                var plan = await d.CrewCallAsync(token, HttpMethod.Get, "/api/untenka/plan", null);
+                var trains = plan.GetProperty("trains").EnumerateArray().Where(t => !t.GetProperty("trial").GetBoolean() && S(t, "unyo") != null).ToList();
+                var byNo = trains.GroupBy(t => S(t, "train")!).ToDictionary(x => x.Key, x => x.First());
+                JsonElement First(JsonElement t) => t.GetProperty("stops")[0];
+                JsonElement Last(JsonElement t) => t.GetProperty("stops").EnumerateArray().Last();
+                bool Plain(JsonElement t) => !(S(t, "train") ?? "").StartsWith('解') && !(S(t, "train") ?? "").StartsWith('連');
+                // A: 11:52〜12:15 に出て、後運用 F が 12:10〜12:30 に A の終点から出る。M: 11:51 より後に出て、F の発駅で F の発車の5分より前に終わる、別の運行の列車（後運用 G あり）
+                foreach (var ta in trains.Where(t => Plain(t) && Sec(S(First(t), "dep")) is var x && x >= Sec("11:52") && x <= Sec("12:15")).OrderBy(t => Sec(S(First(t), "dep"))))
+                {
+                    if (S(ta, "turn") is not { } tf || !byNo.TryGetValue(tf, out var ff) || !Plain(ff)) continue;
+                    var st = S(First(ff), "st");
+                    var dep = Sec(S(First(ff), "dep"));
+                    if (dep < Sec("12:10") || dep > Sec("12:30")) continue;
+                    var tm = trains.Where(t => Plain(t) && S(t, "unyo") != S(ta, "unyo") && S(Last(t), "st") == st && S(t, "turn") is { } tg && tg != tf
+                            && Sec(S(First(t), "dep")) >= Sec("11:51") && Sec(S(Last(t), "arr") ?? S(Last(t), "dep")) is var ar && ar > 0 && ar <= dep - 300)
+                        .OrderByDescending(t => Last(t).GetProperty("track").ToString() == First(ff).GetProperty("track").ToString()).ThenByDescending(t => Sec(S(Last(t), "arr") ?? S(Last(t), "dep"))).FirstOrDefault();
+                    if (tm.ValueKind == JsonValueKind.Undefined) continue;
+                    (a, f, m, g, fDep) = (S(ta, "train"), tf, S(tm, "train"), S(tm, "turn"), dep);
+                    d.Log($"全区間の運休: {a}（運行 {S(ta, "unyo")}）、差し替え: {f}（{st} {S(First(ff), "dep")} 発・{First(ff).GetProperty("track")}番線）に {m}（運行 {S(tm, "unyo")}・{S(Last(tm), "arr")} 着・{Last(tm).GetProperty("track")}番線・もとの後運用 {g}）の車両");
+                    return;
+                }
+                throw new InvalidOperationException("差し替えに使える列車の組が見つかりません");
+            }),
+            new(0.4, "確かめの一覧に差し替えと、M のもとの後運用の運休が出る。保存・申請・承認・適用する", async d =>
+            {
+                var chk = await d.CrewCallAsync(token!, HttpMethod.Post, "/api/untenka/check", new { trains = Trains() });
+                if (chk.GetProperty("errors").GetArrayLength() > 0) throw new InvalidOperationException($"確かめで誤り: {chk.GetProperty("errors")}");
+                foreach (var w in chk.GetProperty("warnings").EnumerateArray().Select(x => x.GetString()).Where(x => x!.Contains("差し替え") || x.Contains("回すと"))) d.Log($"知らせ: {w}");
+                var kinds = new Dictionary<string, string>();
+                foreach (var c in chk.GetProperty("cancels").EnumerateArray())
+                {
+                    var n = S(c, "number")!;
+                    kinds[n] = S(c, "kind")!;
+                    d.Log($"運休・差し替え: {n} {S(c, "text")}");
+                    if (S(c, "kind") != "差替") gone.Add(n);
+                }
+                if (kinds.GetValueOrDefault(f!) != "差替") throw new InvalidOperationException($"{f} が差し替えになっていません");
+                if (kinds.GetValueOrDefault(g!) != "全") throw new InvalidOperationException($"{m} のもとの後運用 {g} が運休になっていません");
+                if (kinds.GetValueOrDefault(a!) != "全") throw new InvalidOperationException($"{a} が運休になっていません");
+                if (kinds.ContainsKey(m!)) throw new InvalidOperationException($"終点で車両を回す {m} が運休・打ち切りになっています");
+                var saved = await d.CrewCallAsync(token!, HttpMethod.Post, "/api/untenka/groups", new { name = "試験の差し替え", trains = Trains() });
+                groupId = S(saved, "id");
+                await d.CrewCallAsync(token!, HttpMethod.Post, "/api/untenka/act", new { id = groupId, action = "submit" });
+                await d.CrewCallAsync(token!, HttpMethod.Post, "/api/untenka/act", new { id = groupId, action = "approve" });
+                await d.CrewCallAsync(token!, HttpMethod.Post, "/api/dia/temptrains", new { id = groupId, action = "apply" });
+                d.Log($"グループ {groupId} を適用した（運休 {gone.Count}本・差し替え 1本）");
+            })
+        };
+        for (var t = 1.0; t <= 36; t += 1)
+            steps.Add(new(t, "運休の列車が出ず、車両を回す列車・差し替えた列車は走る", async d =>
+            {
+                var ai = (await d.AiTrainsAsync()).Select(Rules.ShownTrain).ToHashSet();
+                var bad = gone.Where(ai.Contains).ToList();
+                if (bad.Count > 0) throw new InvalidOperationException($"運休にした列車が自動運転で出ています: {string.Join("・", bad)}");
+                if (ai.Contains(m!)) mSeen = true;
+                if (ai.Contains(f!) && !fSeen) { fSeen = true; d.Log($"{f} が出た（{m} の車両）"); }
+            }));
+        steps.Add(new(37, "差し替えた列車が走り、タブレットに差し替え・運休が出る", async d =>
+        {
+            if (!mSeen) throw new InvalidOperationException($"車両を回す {m} が自動運転で出ていません");
+            if (!fSeen && fDep < Sec("12:25")) throw new InvalidOperationException($"差し替えた {f} が自動運転で出ていません: {await d.AiStatusAsync(m!)}");
+            var tf = await d.CrewCallAsync(token!, HttpMethod.Get, $"/api/tid/tablet?train={Uri.EscapeDataString(f!)}", null);
+            if (!tf.TryGetProperty("cancel", out var cf) || cf.ValueKind != JsonValueKind.Object || !(S(cf, "text") ?? "").Contains("差し替え"))
+                throw new InvalidOperationException($"{f} のタブレットに差し替えが出ていません");
+            if (tf.GetProperty("stops").EnumerateArray().Any(s => s.GetProperty("cancelled").GetBoolean())) throw new InvalidOperationException($"{f} のタブレットに運休の印の駅があります（全区間を差し替えたので走る）");
+            var tg = await d.CrewCallAsync(token!, HttpMethod.Get, $"/api/tid/tablet?train={Uri.EscapeDataString(g!)}", null);
+            if (!tg.TryGetProperty("cancel", out var cg) || cg.ValueKind != JsonValueKind.Object || !(S(cg, "text") ?? "").Contains("回したため"))
+                throw new InvalidOperationException($"{g} のタブレットに「…に回したため」の運休が出ていません");
+            d.Log($"タブレット: {f}「{S(cf, "text")}」、{g}「{S(cg, "text")}」");
+        }));
+        steps.Add(new(38, "グループを取り消す", async d =>
+        {
+            await d.CrewCallAsync(token!, HttpMethod.Post, "/api/dia/temptrains", new { id = groupId, action = "cancel" });
+            d.Log("グループを取り消した");
+        }));
+        steps.Add(new(39, "差し替え・運休が外れ、運転整理の記録に残る", async d =>
+        {
+            var tg = await d.CrewCallAsync(token!, HttpMethod.Get, $"/api/tid/tablet?train={Uri.EscapeDataString(g!)}", null);
+            if (tg.TryGetProperty("cancel", out var cg) && cg.ValueKind == JsonValueKind.Object) throw new InvalidOperationException($"取り消しても {g} のタブレットに運休が出ています");
+            var recs = (await d.DiaChangesAsync()).Where(c => c.Kind == "cancel").ToList();
+            foreach (var c in recs.Where(c => c.Train == f || c.Train == g)) d.Log($"運転整理の記録: {c.Op} {c.Action} {c.Text}");
+            if (!recs.Any(c => c.Train == f && c.Action == "set" && c.Text.Contains("差し替え"))) throw new InvalidOperationException($"{f} の差し替えの記録がありません");
+            if (!recs.Any(c => c.Train == f && c.Action == "clear")) throw new InvalidOperationException($"{f} の差し替えを外した記録がありません");
+            if (!recs.Any(c => c.Train == g && c.Action == "set" && c.Text.Contains("回したため"))) throw new InvalidOperationException($"{g} の運休の記録に「…に回したため」がありません");
+        }));
+
+        return new Scenario("運休の列車に差し替え", "11:50", 40,
+            "所定の列車を全区間の運休にし、運行番号でつながって運休になる後運用に、その発駅で終わる別の運行の列車の車両を回す。差し替えた列車は走り、車両を回した列車のもとの後運用は運休になる。取り消すと戻り、運転整理の記録に残る", steps);
     }
 
     /// <summary>

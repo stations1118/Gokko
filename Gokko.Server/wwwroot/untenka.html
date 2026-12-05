@@ -387,7 +387,7 @@
     const seq = ++cancelSeq;
     if (!cur || !(cur.cancels || []).length) { cancelView = []; drawCancels(); scheduleDia(); return; }
     try {
-      const j = await api("POST", "/cancels", { trains: cur.cancels });
+      const j = await api("POST", "/cancels", { trains: allTrains() }); // 差し替えで車両を回す臨時列車も見るので、全部送る
       if (seq !== cancelSeq) return;
       cancelView = j.cancels || [];
     } catch (e) { if (seq === cancelSeq) cancelView = []; }
@@ -396,6 +396,28 @@
   }
   // 打ち切り・途中始発に選べる駅: 所定の列車の停車駅で、発駅・終点でないもの
   const cancelStations = (p) => (p ? p.stops.filter((s, i) => i > 0 && i < p.stops.length - 1 && s.stop === "停") : []);
+  // 差し替える駅: 発駅（全区間を差し替え）と、途中の停車駅
+  const swapStations = (p) => (p ? p.stops.filter((s, i) => i < p.stops.length - 1 && (i === 0 || s.stop === "停")) : []);
+  // 車両を回せる列車の候補: 差し替える駅に、運休の列車の発車より前に着く（停車する・終わる）所定の列車と、その駅で終わるこのグループの臨時列車
+  function swapCandidates(n, at) {
+    const p = plan && plan.find((x) => x.name === n);
+    if (!p || !p.stops.length) return [];
+    const st = at || p.stops[0].st, s0 = p.stops.find((s) => s.st === st), dep = sec(s0 && (s0.dep || s0.arr));
+    const gone = new Set(cancelView.filter((v) => v.kind !== "差替").map((v) => v.number));
+    const out = [];
+    for (const q of plan) {
+      if (q.name === n || gone.has(q.name)) continue;
+      const k = q.stops.findIndex((s, i) => i > 0 && s.st === st && (i === q.stops.length - 1 || s.stop === "停"));
+      if (k < 0) continue;
+      const t = sec(q.stops[k].arr || q.stops[k].dep);
+      if (dep != null && t != null && t <= dep && dep - t < 3 * 3600) out.push({ n: q.name, t, gap: dep - t, end: k === q.stops.length - 1 });
+    }
+    for (const t of cur.trains) {
+      const l = !t.base && t.number && t.stops.length ? t.stops[t.stops.length - 1] : null;
+      if (l && l.st === st) { const tt = sec(l.arr || l.dep) ?? 0; out.push({ n: t.number, t: tt, gap: dep != null ? dep - tt : 0, end: true, temp: true }); }
+    }
+    return out.sort((a, b) => b.t - a.t);
+  }
   function drawCancels() {
     $("cancelBox").hidden = !cur || !(cur.cancels || []).length;
     if (!cur || $("cancelBox").hidden) { $("cancels").innerHTML = ""; return; }
@@ -405,31 +427,50 @@
       const p = pv(n), f = p && p.stops[0], l = p && p.stops[p.stops.length - 1];
       return p ? `${esc(stById[f.st]?.name || "")} <span class="mono">${shortH(f.dep)}</span> → ${esc(stById[l.st]?.name || "")} <span class="mono">${shortH(l.arr || l.dep)}</span>` : "";
     };
+    const swapped = new Set(cur.cancels.filter((x) => x.cancel === "差替").map((x) => x.number));
+    const swapBtn = (n) => ed && !swapped.has(n) ? ` <button class="small" data-cswap="${esc(n)}" title="この列車に、ほかの列車の車両を回して走らせます（途中の駅からでもよい）">差し替え</button>` : "";
     const rows = cur.cancels.map((c, i) => {
       const p = pv(c.number), sts = cancelStations(p);
+      if (c.cancel === "差替") {
+        const v = cancelView.find((x) => x.number === c.number && x.kind === "差替");
+        const cands = swapCandidates(c.number, c.cancelAt);
+        const at = `<select data-ca="${i}" ${ed ? "" : "disabled"}>${swapStations(p).map((s, k) => `<option value="${k === 0 ? "" : esc(s.st)}" ${(c.cancelAt || "") === (k === 0 ? "" : s.st) ? "selected" : ""}>${esc(stById[s.st]?.name || s.st)}${k === 0 ? "（発駅から全区間）" : ""}</option>`).join("")}</select>`;
+        const from = `<input data-sf="${i}" size="9" list="swapList${i}" value="${esc(c.swapFrom || "")}" placeholder="列番" ${ed ? "" : "disabled"}><datalist id="swapList${i}">${cands.map((x) => `<option value="${esc(x.n)}">${String(Math.floor(x.t / 3600) % 24).padStart(2, "0")}:${String(Math.floor(x.t / 60) % 60).padStart(2, "0")} 着${x.end ? "・終点" : "（ここで打ち切り）"}${x.temp ? "・臨時列車" : ""}</option>`).join("")}</datalist>`;
+        const mRow = cancelView.find((x) => x.swapTo === c.number && x.number === c.swapFrom);
+        const lost = cancelView.filter((x) => x.swapTo === c.number && x.by === c.swapFrom);
+        return `<tr><td class="mono"><b>${esc(c.number)}</b></td><td>${esc(p ? p.type : "")}</td><td>${p ? `運行 ${esc(p.unyo || "？")}` : ""}</td><td>${span(c.number)}</td>
+          <td>差し替え: ${at} から ${from} の車両で運転${v ? "" : ` <span class="muted">（まだ決まっていません。全区間の運休になる列車・車両を回す列車を確かめてください）</span>`}</td><td>${ed ? `<button class="small" data-cdel="${i}">外す</button>` : ""}</td></tr>`
+          + (mRow ? `<tr class="muted"><td class="mono">↳ ${esc(mRow.number)}</td><td>${esc(mRow.type || "")}</td><td>運行 ${esc(mRow.unyo || "？")}</td><td>${span(mRow.number)}</td><td colspan="2">${esc(mRow.text)}</td></tr>` : "")
+          + lost.map((x) => `<tr class="muted"><td class="mono">↳ ${esc(x.number)}</td><td>${esc(x.type || "")}</td><td>運行 ${esc(x.unyo || "？")}</td><td>${span(x.number)}</td><td>${esc(x.text)}</td><td>${swapBtn(x.number)}</td></tr>`).join("");
+      }
       const kind = `<select data-ck="${i}" ${ed ? "" : "disabled"}>${[["全", "全区間"], ["先", "駅から先を運休（打ち切り）"], ["まで", "駅まで運休（途中始発）"]]
         .map(([v, l]) => `<option value="${v}" ${c.cancel === v ? "selected" : ""}>${l}</option>`).join("")}</select>`;
       const at = c.cancel === "全" ? "" : `<select data-ca="${i}" ${ed ? "" : "disabled"}><option value="">駅を選ぶ</option>${sts.map((s) => `<option value="${esc(s.st)}" ${c.cancelAt === s.st ? "selected" : ""}>${esc(stById[s.st]?.name || s.st)}</option>`).join("")}</select>`;
-      const follow = cancelView.filter((v) => v.by === c.number);
+      const follow = cancelView.filter((v) => v.by === c.number && !v.swapTo);
       return `<tr><td class="mono"><b>${esc(c.number)}</b></td><td>${esc(p ? p.type : "")}</td><td>${p ? `運行 ${esc(p.unyo || "？")}` : ""}</td><td>${span(c.number)}</td>
-        <td>${kind} ${at}</td><td>${ed ? `<button class="small" data-cdel="${i}">外す</button>` : ""}</td></tr>`
-        + follow.map((v) => `<tr class="muted"><td class="mono">↳ ${esc(v.number)}</td><td>${esc(v.type || "")}</td><td>運行 ${esc(v.unyo || "？")}</td><td>${span(v.number)}</td><td colspan="2">全区間運休（${esc(c.number)} の運休で、運行番号でつながる後の列車）</td></tr>`).join("");
+        <td>${kind} ${at}</td><td>${ed ? `<button class="small" data-cdel="${i}">外す</button>` : ""}${c.cancel === "全" ? swapBtn(c.number) : ""}</td></tr>`
+        + follow.map((v) => `<tr class="muted"><td class="mono">↳ ${esc(v.number)}</td><td>${esc(v.type || "")}</td><td>運行 ${esc(v.unyo || "？")}</td><td>${span(v.number)}</td><td>全区間運休（${esc(c.number)} の運休で、運行番号でつながる後の列車）</td><td>${swapBtn(v.number)}</td></tr>`).join("");
     }).join("");
     $("cancels").innerHTML = `<table><thead><tr><th>列番</th><th>種別</th><th>運行</th><th>所定</th><th>運休の区間</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
   }
   $("cancels").onchange = (ev) => {
-    const k = ev.target.dataset.ck, a = ev.target.dataset.ca;
+    const k = ev.target.dataset.ck, a = ev.target.dataset.ca, f = ev.target.dataset.sf;
     if (k != null) { const c = cur.cancels[+k]; c.cancel = ev.target.value; if (c.cancel === "全") c.cancelAt = ""; }
     else if (a != null) cur.cancels[+a].cancelAt = ev.target.value;
+    else if (f != null) cur.cancels[+f].swapFrom = ev.target.value.trim().toUpperCase();
     else return;
     dirty = true;
     drawCancels();
     refreshCancels();
   };
   $("cancels").onclick = (ev) => {
-    const d = ev.target.dataset.cdel;
-    if (d == null) return;
-    cur.cancels.splice(+d, 1);
+    const d = ev.target.dataset.cdel, sw = ev.target.dataset.cswap;
+    if (sw != null) {
+      // 差し替えの行を足す（駅は発駅、車両を回す列車は、発車の5分より前に着く候補のいちばん近いもの。あとで選び直せる）
+      const cs = swapCandidates(sw, ""), c0 = cs.find((x) => x.gap >= 300) || cs[0]; // 折り返しの時間がとれる列車を先に
+      cur.cancels.push({ cancel: "差替", cancelAt: "", swapFrom: c0 ? c0.n : "", number: sw, unyo: "", type: "", label: "", dest: "", cars: 0, turnHow: "", turnNext: "", turnVia: "", turnTime: null, from: "", base: false, stops: [] });
+    } else if (d != null) cur.cancels.splice(+d, 1);
+    else return;
     dirty = true;
     drawCancels();
     refreshCancels();
@@ -439,7 +480,7 @@
     if (!n) return;
     const p = plan && plan.find((x) => x.name === n);
     if (!p) { alert(`${n}: 所定の時刻表にない列番です（運転課の図に出ている列車だけ運休にできます）`); return; }
-    if ((cur.cancels || []).some((x) => x.number === n)) { alert(`${n} はもうこのグループで運休にしています`); return; }
+    if ((cur.cancels || []).some((x) => x.number === n)) { alert(`${n} はもうこのグループで運休・差し替えにしています`); return; }
     if (cancelView.some((x) => x.number === n && x.by)) { alert(`${n} は、${cancelView.find((x) => x.number === n).by} の運休で、もう運休になります`); return; }
     if (cur.trains.some((x) => x.base && x.number === n)) { alert(`${n} は、このグループで時刻・番線を変えています（変更を消してから運休にしてください）`); return; }
     cur.cancels = cur.cancels || [];
@@ -1369,9 +1410,19 @@
         const pts = p.sh.pts, z = zoneOf(cx.at);
         const i1 = cx.kind === "全" ? 0 : pts.findIndex((q) => q.z === z), i2 = pts.map((q) => q.z).lastIndexOf(z);
         const [keep, gone] = cx.kind === "全" || i1 < 0 ? [[], pts] : cx.kind === "先" ? [pts.slice(0, i1 + 1), pts.slice(i1)] : [pts.slice(i2), pts.slice(0, i2 + 1)];
-        if (keep.length >= 2) strong.push(`<polyline points="${ptsStr(L, keep)}" fill="none" stroke="${color}" stroke-width="1.3"/>`);
-        strong.push(`<polyline points="${ptsStr(L, gone)}" fill="none" stroke="#ff6b6b" stroke-width="1.6" stroke-dasharray="5 3"><title>${esc(p.name)} ${esc(cx.text)}</title></polyline>`);
-        strong.push(`<text ${labelAt(L, gone, 3)} font-size="9" fill="#ff6b6b">${esc(p.name)} 運休</text>`);
+        if (keep.length >= 2) strong.push(`<polyline points="${ptsStr(L, keep)}" fill="none" stroke="${color}" stroke-width="1.3"><title>${esc(p.name)} ${esc(cx.text)}</title></polyline>`);
+        if (gone.length >= 2) {
+          strong.push(`<polyline points="${ptsStr(L, gone)}" fill="none" stroke="#ff6b6b" stroke-width="1.6" stroke-dasharray="5 3"><title>${esc(p.name)} ${esc(cx.text)}</title></polyline>`);
+          strong.push(`<text ${labelAt(L, gone, 3)} font-size="9" fill="#ff6b6b">${esc(p.name)} 運休</text>`);
+        }
+        if (cx.kind === "差替" && keep.length) {
+          // 差し替え: 車両を回す列車から、差し替える駅でこの列車へつなぐ（水色）
+          strong.push(`<text ${labelAt(L, keep, 3)} font-size="9" fill="#4fc3f7">${esc(p.name)}（${esc(cx.swapFrom || "")} の車両）</text>`);
+          const mp = byNo.get(cx.swapFrom), mm = !mp && mine.find((m) => m.t.number === cx.swapFrom);
+          const mpts = mp ? mp.sh.pts : mm ? mm.sh.pts : null;
+          const j = mpts ? (mm ? mpts.length - 1 : mpts.map((q) => q.z).lastIndexOf(z >= 0 && cx.at ? z : keep[0].z)) : -1;
+          if (j >= 0) strong.push(link(L, mpts[j], keep[0], "#4fc3f7", 1.4, null));
+        }
         const nx = cx.kind !== "先" && p.turn && byNo.get(p.turn);
         if (nx && nx.sh.pts.length && !turnGone(p.turn)) strong.push(link(L, p.sh.pts[p.sh.pts.length - 1], nx.sh.pts[0], color, 1.1, null));
         continue;

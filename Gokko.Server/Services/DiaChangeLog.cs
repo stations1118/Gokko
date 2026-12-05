@@ -223,8 +223,10 @@ public sealed class DiaChangeLog
     public void OnCancel(bool on, string group, string train, string? station, string value, string? by)
     {
         var key = ("cancel", train, "");
-        var why = by != null ? $"（{by} の運休で、運行番号でつながる後の列車）" : "";
-        var text = on ? $"{train} 運休: 所定 → {value}{why}（臨時列車「{group}」）" : $"{train} 運休: {value} → 所定に戻す（臨時列車「{group}」の取消）";
+        // 差し替えで運休になった列車は、文に訳（…に回したため）が入っている
+        var why = by != null && !value.Contains("回したため") ? $"（{by} の運休で、運行番号でつながる後の列車）" : "";
+        var what = value.EndsWith("（差し替え）") ? "差し替え" : "運休";
+        var text = on ? $"{train} {what}: 所定 → {value}{why}（臨時列車「{group}」）" : $"{train} {what}: {value} → 所定に戻す（臨時列車「{group}」の取消）";
         Add(new DiaChangeItem("cancel", on ? "set" : "clear", train, station, null, null, on ? null : value, on ? value : null,
             InstructionSource.Dispatcher, null, LiveOp(key), text), key, on);
     }
