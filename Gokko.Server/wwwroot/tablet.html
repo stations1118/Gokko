@@ -113,6 +113,10 @@
   .staff-tt td.note { font-size: 13px; line-height: 1.2; }
   .staff-tt td.note small { font-size: 11px; }
   .staff-tt b.trk { font-size: 20px; margin-right: 4px; }
+  /* 番線の変更: 所定は二重線で消し（灰）、変えた番線は赤 */
+  .staff-tt s.trk-old { position: relative; display: inline-block; font-size: 20px; font-weight: 700; color: #777; text-decoration: none; margin-right: 4px; }
+  .staff-tt s.trk-old::after { content: ""; position: absolute; left: -3px; right: -3px; top: 50%; height: 7px; transform: translateY(-50%); border-top: 2px solid #c62828; border-bottom: 2px solid #c62828; }
+  .staff-tt b.trk-new { color: #c62828; }
   .staff-tt td.act { font-family: var(--num); font-weight: 800; font-size: 14px; color: var(--done); text-align: center; border-left: 2px solid var(--rule); width: 15%; min-width: 5.2em; white-space: nowrap; }
   .staff-tt th.act { border-left: 2px solid var(--rule); min-width: 5.2em; }
   .staff-tt td.act.late { color: var(--late); font-weight: 700; }
@@ -362,7 +366,9 @@
       const cls = (s.passed ? "done " : "") + (isNow ? "now " : "") + (s.cancelled ? "cancelled " : "");
       const name = stopping ? esc(s.name) : `（${esc(s.name)}）`;
       const stCls = `st ${stopping ? "stop" : "pass"} ${s.control ? "" : "off"}`;
-      const trk = s.track ? `<b class="trk">${circled(s.track)}</b>` : "";
+      // 番線を変えたとき（司令員の番線変更など）: 所定の番線を二重線で消し、変えた番線を赤で書く
+      const trk = s.newTrack ? `${s.track ? `<s class="trk-old">${circled(s.track)}</s>` : ""}<b class="trk trk-new">${circled(s.newTrack)}</b>`
+        : s.track ? `<b class="trk">${circled(s.track)}</b>` : "";
       // 記事は「;」区切り。1つずつは折り返さず、記事と記事の間で折り返す（実績の欄の幅を残すため）
       // 臨停: 時刻表では通過の駅の臨時停車（催物用臨停設定・列車別設定）。発時刻は通過時刻。記事の頭に「臨時停車」と書く
       const special = s.stop === "臨停";
@@ -433,7 +439,7 @@
     if (!s) body = "この先に駅はありません";
     else {
       const stopping = s.stop !== "通";
-      body = `<div class="big">${esc(s.name)}${s.track ? ` ${s.track}番線` : ""}${stopping ? "" : "（通過）"}</div>
+      body = `<div class="big">${esc(s.name)}${s.newTrack ? ` ${s.newTrack}番線<span class="t-muted">（所定${s.track ?? "-"}番線）</span>` : s.track ? ` ${s.track}番線` : ""}${stopping ? "" : "（通過）"}</div>
       <div class="times">${s.arr && stopping ? `着 ${esc(s.arr)}　` : ""}${s.dep ? `${stopping ? "発" : "通過"} ${esc(s.dep)}` : ""}</div>
       ${s.route ? `<div style="margin-top:6px">進路 ${routeChip(s.route)}</div>` : ""}`;
     }
