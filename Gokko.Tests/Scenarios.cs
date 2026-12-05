@@ -1202,6 +1202,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 var lever = await d.RelayOpAsync("TH65", new { op = "signal", id = "7", dir = "R" }, adminKey: false);
                 if (lever.Ok) throw new InvalidOperationException("人間卒業モードの間に、信号制御盤のてこが倒せました（両方から扱えてしまう）");
                 d.Log($"申請と許可がそろって、大道寺だけを自動の進路から切り離した。信号制御盤のてこは断る（{lever.Message}）");
+                await GraduateSwitchAsync(d, "TH65", "7R");
             }),
             new(0.8, "ボタン1つで進路が開き、取消でてこが戻る", d => GraduateTakeAsync(d, "TH65", ["30R", "29LB", "7R", "8R", "21RX", "13LC", "2R", "1RA"])),
             new(2.5, "許可を取り消すと、てこが戻り、自動の進路に戻る", async d =>
@@ -1218,6 +1219,41 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             new(2.8, "申請を取り下げる", async d => { await d.RelayOpAsync("TH65", new { op = "graduate", id = "off" }, adminKey: false); d.Log("申請を取り下げた"); })
         ]),
 
+        // 人間卒業モードの切替中: 自動進路構成が大道寺で進路を取っている（ラインライトが白い）ときに申請と許可をそろえると、すぐには動かず切替中になる。
+        // 切替中はボタン（op=take）を断り、自動の進路を列車が通り終わったら動作中になる（2026-12-06 ユーザーの指示）
+        new("人間卒業モードの切替中", "12:00", 8, "大道寺で自動の進路が出ているときに館浜〜大道寺を許可すると、切替中になってボタンを断り、自動の進路を列車が通り終わってから動作中になる",
+        [
+            new(0.2, "合い札を作る（司令員は出勤させない）", async d => { await d.DispatcherOnAsync(); await d.DispatcherOffAsync(); d.Log("試験の中で作った人でログインした（出勤はしない）"); }),
+            new(0.4, "大道寺に自動の進路が出たら、申請と許可をそろえる", async d =>
+            {
+                List<string> auto = [];
+                for (var i = 0; i < 80 && auto.Count == 0; i++)   // 実際の時間で40秒まで（8倍速ならロープレ時刻で5分あまり）
+                {
+                    var st = await d.RelayStateAsync("TH65");
+                    var own = st.GetProperty("set").EnumerateArray().Select(x => x.GetString()).ToHashSet();
+                    auto = st.GetProperty("lit").EnumerateArray().Select(x => x.GetProperty("r").GetString() ?? "").Where(r => !own.Contains(r)).ToList();
+                    if (auto.Count == 0) await Task.Delay(500);
+                }
+                if (auto.Count == 0) throw new InvalidOperationException("大道寺に自動の進路が出ませんでした（切替中を試せません）");
+                await d.RelayOpAsync("TH65", new { op = "graduate", id = "on" }, adminKey: false);
+                await d.PostAsync("route/graduate", new { section = "TH76-TH65", allow = true });
+                await Task.Delay(300);
+                var g = (await d.RelayStateAsync("TH65")).GetProperty("graduate");
+                if (!g.GetProperty("switching").GetBoolean())
+                    throw new InvalidOperationException($"自動の進路（{string.Join("・", auto)}）が出ているのに、切替中になりませんでした");
+                if (!await d.PanelControlledAsync("TH65")) throw new InvalidOperationException("切替中なのに、大道寺が自動の進路から切り離されていません（新しい自動の進路を取ってしまう）");
+                d.Log($"自動の進路（{string.Join("・", auto)}）が出ているときに許可した: 切替中になり、自動の進路から切り離した");
+                await GraduateSwitchAsync(d, "TH65", "7R");
+            }),
+            new(0.6, "動作中になったら、ボタン1つで進路が開く", d => GraduateTakeAsync(d, "TH65", ["30R", "29LB", "7R", "8R", "21RX", "13LC", "2R", "1RA"])),
+            new(0.8, "許可を取り消し、申請を取り下げる", async d =>
+            {
+                await d.PostAsync("route/graduate", new { section = "TH76-TH65", allow = false });
+                await d.RelayOpAsync("TH65", new { op = "graduate", id = "off" }, adminKey: false);
+                d.Log("許可を取り消し、申請を取り下げた");
+            })
+        ]),
+
         // 人間卒業モードの三郷: 三郷には信号制御盤がないが、藤江〜三郷の区間で申請と許可がそろうと、画面のボタンで4つの進路（12R・13R・14L・12L）を取れる。
         // 信号制御盤のてこの操作は断る（盤がない）
         new("人間卒業モードの三郷の4進路", "12:00", 5, "藤江〜三郷の区間を許可し、三郷を申請すると、三郷を自動の進路から切り離し、ボタンで 12R・13R・14L・12L を取れる。盤のてこの操作は断る。許可を取り消すと自動に戻る",
@@ -1230,6 +1266,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 if (!r.Ok) throw new InvalidOperationException($"三郷の申請が断られました: {r.Message}");
                 await Task.Delay(500);
                 if (!await d.PanelControlledAsync("TH57")) throw new InvalidOperationException("申請と許可がそろったのに、三郷が自動の進路から切り離されていません");
+                await GraduateSwitchAsync(d, "TH57", "13R");
                 var lever = await d.RelayOpAsync("TH57", new { op = "signal", id = "13", dir = "R" }, adminKey: false);
                 if (lever.Ok) throw new InvalidOperationException("信号制御盤のない三郷で、てこの操作が通りました");
                 d.Log($"三郷を自動の進路から切り離した。盤のてこの操作は断る（{lever.Message}）");
@@ -1299,9 +1336,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                     if (!k.Ok) throw new InvalidOperationException($"解放の鍵（{id}）が断られました: {k.Message}");
                 }
                 await d.PostAsync("route/station-mode", new { station = "TH65", mode = d.Recall("mode").FirstOrDefault().Station ?? "train" });
-                await Task.Delay(500);
-                var st = await d.RelayStateAsync("TH65");
-                if (!st.GetProperty("graduate").GetProperty("active").GetBoolean()) throw new InvalidOperationException("鍵を戻したのに、大道寺の人間卒業モードが動きません");
+                await GraduateSwitchAsync(d, "TH65", "7R");
                 d.Log("鍵を N に戻して抜き、駅の扱いを元に戻した: 人間卒業モードがまた動く");
             }),
             new(1.2, "許可を取り消し、申請を取り下げる", async d =>
@@ -1534,6 +1569,30 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         }
         if (must) throw new InvalidOperationException($"{station} で、ボタン1つで進路ができませんでした（試した進路: {string.Join("・", tries)}）");
         return false;
+    }
+
+    /// <summary>
+    /// 人間卒業モードの切替中: 申請と許可がそろっても、自動進路構成が取った進路が残っている間は切替中で、ボタン（op=take）を断る。
+    /// 切替中なら断ることを確かめ、自動の進路がなくなって動作中になるまで待つ（実際の時間で1分まで。8倍速ならロープレ時刻で8分）
+    /// </summary>
+    private static async Task GraduateSwitchAsync(Driver d, string station, string tryRoute)
+    {
+        var g = (await d.RelayStateAsync(station)).GetProperty("graduate");
+        if (g.GetProperty("switching").GetBoolean())
+        {
+            var left = string.Join("・", g.GetProperty("left").EnumerateArray().Select(x => x.GetString()));
+            var take = await d.RelayOpAsync(station, new { op = "take", id = tryRoute }, adminKey: false);
+            if (take.Ok) throw new InvalidOperationException($"{station} は切替中（自動の進路 {left} が残っている）なのに、ボタンで進路が取れました");
+            d.Log($"{station}: 切替中（自動の進路 {left} が残っている）。ボタンは断る（{take.Message}）");
+        }
+        else d.Log($"{station}: 自動の進路が残っていなかったので、すぐ動作中になった");
+        for (var i = 0; i < 120; i++)
+        {
+            g = (await d.RelayStateAsync(station)).GetProperty("graduate");
+            if (g.GetProperty("active").GetBoolean()) { if (i > 0) d.Log($"{station}: 自動の進路がなくなり、動作中になった（{i * 0.5:0.#}秒）"); return; }
+            await Task.Delay(500);
+        }
+        throw new InvalidOperationException($"{station} が1分（実際の時間）たっても切替中のままです（残っている自動の進路: {string.Join("・", g.GetProperty("left").EnumerateArray().Select(x => x.GetString()))}）");
     }
 
     /// <summary>大道寺〜藤江の走行順を、今の並び（自動の順）から 1250 と 1206A を入れ替えたものにする（司令用管理画面で並べ替えて送るのと同じ）。</summary>

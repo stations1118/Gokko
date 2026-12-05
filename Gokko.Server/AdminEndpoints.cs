@@ -1204,7 +1204,7 @@ public static class AdminEndpoints
     {
         // 開いている画面の数だけ（/api/admin・/api/dia・/api/diaview とも同じ答え）1秒に1回読まれ、作るのに約20ms かかる（11/22 のデバッグ運転）。
         // 画面は1秒ごとに読むので、1秒は同じ答えを使い回す（操作した直後は ResponseCache.Clear で作り直す）
-        g.MapGet("/diagram", (RouteEngine engine, RailData rail, PlayerRegistry players, CentralControl central, ResponseCache cache, EventStops events) => cache.Get("diagram", TimeSpan.FromSeconds(1), () => new
+        g.MapGet("/diagram", (RouteEngine engine, RailData rail, PlayerRegistry players, CentralControl central, ResponseCache cache, EventStops events, RelayPanels panels) => cache.Get("diagram", TimeSpan.FromSeconds(1), () => new
         {
             now = DateTimeOffset.UtcNow,
             stations = rail.Line.StationIds.Select(id => new
@@ -1249,10 +1249,11 @@ public static class AdminEndpoints
                 numberCheck = engine.GetOutput(p.ConnectionId)?.NumberCheck != null
             }),
             // 駅の扱いと自動退避の数値
-            stationModes = rail.ControlStations.Select(s => new { id = s.Id, name = s.Name, central = central.IsCentral(s.Id), mode = central.ModeOf(s.Id), panel = central.IsPanelControlled(s.Id), graduate = central.GraduateActive(s.Id) }),
+            stationModes = rail.ControlStations.Select(s => new { id = s.Id, name = s.Name, central = central.IsCentral(s.Id), mode = central.ModeOf(s.Id), panel = central.IsPanelControlled(s.Id), graduate = central.GraduateActive(s.Id), switching = panels.Get(s.Id)?.GraduateSwitching == true }),
             // 人間卒業モードの区間（許可・申請の出ている駅・動いている駅）
             graduate = GraduateSections.All.Select(s => new { id = s.Id, name = s.Name, allowed = central.GraduateSectionAllowed(s.Id),
-                applied = s.Stations.Where(central.GraduateApplied).ToList(), active = s.Stations.Where(central.GraduateActive).ToList() }),
+                applied = s.Stations.Where(central.GraduateApplied).ToList(), active = s.Stations.Where(central.GraduateActive).ToList(),
+                switching = s.Stations.Where(st => panels.Get(st)?.GraduateSwitching == true).ToList() }),
             passing = new { marginSeconds = rail.PassingMarginSeconds, toleranceSeconds = rail.PassingToleranceSeconds },
             // 接続待ち（ダイヤの「(接)」の組。遅れ見込みの警告つき）
             connections = engine.View(RouteEngine.ViewConnections)

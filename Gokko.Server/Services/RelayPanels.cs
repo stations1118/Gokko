@@ -597,6 +597,15 @@ public sealed class RelayStation
 
         _keyChanged(_keyIn && _keyPos == "R");   // 鍵が R の駅は、自動の進路から切り離す（RouteEngine が見る）
         _graduateChanged(_gradOn);   // 人間卒業モードの申請も、鍵と同じく自動の進路から切り離す（許可と両方そろったとき）
+        // 切替中: 申請と許可がそろったら、自動進路構成は新しい進路を取らない（CentralControl.IsPanelControlled）。すでに取った自動の進路が
+        // 全部なくなる（列車が通り終わる）まで、画面からは扱わせない。なくなったら動作中にする（2026-12-06 ユーザーの指示。司令員がいないときにぶつからないように）
+        if (!GraduateWanted()) _gradReady = false;
+        else if (!_gradReady && AutoLeft().Count == 0)
+        {
+            _gradReady = true;
+            Event("graduate", "ready");
+            _note($"信号制御盤 {Data.Name}: 自動進路構成の進路がなくなったので、人間卒業モードを動かします");
+        }
         var grad = Graduate();
         if (_wasGraduate && !grad && !KeyLocal()) ReturnLevers();   // 人間卒業モードが止まったら、画面で倒したてこを定位へ戻す（進路は盤と同じく解ける）
         _wasGraduate = grad;
@@ -841,7 +850,28 @@ public sealed class RelayStation
     // 駅扱い（KeyLocal）の駅は信号制御盤だけで扱い、人間卒業モードは動かない（2026-12-05 ユーザーの指示）。人間卒業モードの間は、盤のてこ・ボタンは断る
     private bool Local() => KeyLocal() || Graduate();
     private bool KeyLocal() => !CtcOnly && _adminLocal() && _keyIn && _keyPos == "R";
-    private bool Graduate() => _gradOn && _graduateAllowed() && !KeyLocal();
+    private bool GraduateWanted() => _gradOn && _graduateAllowed() && !KeyLocal();
+    private bool Graduate() => GraduateWanted() && _gradReady;
+    private bool _gradReady;       // 切替中が終わった（自動進路構成が取った進路が、全部なくなった）
+
+    /// <summary>人間卒業モードの切替中（申請と許可がそろい、自動進路構成が取った進路がなくなるのを待っている）。司令用管理画面に出す。</summary>
+    public bool GraduateSwitching { get { lock (_lock) return GraduateWanted() && !_gradReady; } }
+
+    /// <summary>
+    /// 自動進路構成が取って、まだ残っているこの駅の進路: 要求してゲームの一覧にまだ出ていないものと、ゲームで開通していて、列車がまだ最後の区分まで入っていないもの。
+    /// 最後の区分まで入った列車（番線に止まっている列車など）は在線で守られるので数えない。数えると、番線に止まった列車の進路がいつまでも残り、
+    /// その列車の出発の進路を誰も取れずに詰まる（大道寺の 2R）。列車が通り抜けたあと一覧に残っているだけのものも数えない。盤（画面）で取った進路は数えない
+    /// </summary>
+    private List<string> AutoLeft() => Data.Routes
+        .Where(r => !_set.ContainsKey(r.Name) && (_autoRequests.Contains(r.Name) || InGame(r) && AutoNotIn(r)))
+        .Select(r => r.Name).Distinct().ToList();
+
+    /// <summary>ゲームで開通している自動の進路に、列車がまだ最後の区分まで入っていない（入る前か、途中の区分にいる）。</summary>
+    private bool AutoNotIn(RelayRoute r)
+    {
+        var from = _autoFrom.GetValueOrDefault(r.Name, -1);
+        return from < 0 || from != int.MaxValue && from < r.Groups.Count - 1;
+    }
 
     /// <summary>信号制御盤のない駅（三郷）。人間卒業モードの画面だけで扱う（Screen = "ctc"）。</summary>
     public bool CtcOnly => Data.Screen == "ctc";
@@ -868,6 +898,7 @@ public sealed class RelayStation
     private string? Take(string id)
     {
         if (KeyLocal()) return $"{Data.Name}は駅扱いで、信号制御盤で扱っています。人間卒業モードの画面からは扱えません";
+        if (GraduateWanted() && !_gradReady) return $"{Data.Name}は切替中です。自動進路構成が取った進路（{string.Join("・", AutoLeft())}）がなくなるまで待ってください";
         if (!Local()) return "いまは進路を取れません（人間卒業モードの申請と、司令用管理画面の許可の両方が要ります）";
         var names = id.Split('+');
         if (names.Length > 2 || names.Any(n => !_routes.ContainsKey(n))) return "その進路はありません";
@@ -936,7 +967,8 @@ public sealed class RelayStation
         local = Local(),
         adminLocal = _adminLocal(),
         key = new { inserted = _keyIn, pos = _keyPos, by = _keyBy },
-        graduate = new { on = _gradOn, by = _gradBy, allowed = _graduateAllowed(), active = Graduate() },   // 人間卒業モード（申請・区間の許可・動いているか）
+        graduate = new { on = _gradOn, by = _gradBy, allowed = _graduateAllowed(), active = Graduate(), switching = GraduateWanted() && !_gradReady,
+            left = GraduateWanted() && !_gradReady ? AutoLeft() : new List<string>() },   // 人間卒業モード（申請・区間の許可・動いているか・切替中と残っている自動の進路）
         allStop = _allStop,
         dir = _dir,
         // 方向の灯: いま取れている区間方向。分からないとき（集中で、まだ向きが決まっていない）は "N"（どちらも点けない）
@@ -1106,7 +1138,7 @@ public sealed class RelayStation
         // 信号制御盤のない駅（三郷）は、人間卒業モードの画面の操作だけ
         if (CtcOnly && op is not ("take" or "cancel" or "graduate" or "occ")) return $"{Data.Name}には信号制御盤がありません（人間卒業モードの画面から扱います）";
         // 人間卒業モードで扱っている間は、盤のてこ・ボタンで進路や転てつ器を動かさない（両方から扱って食い違わないように。鍵・一斉停止・接近ボタンは扱える）
-        if (Graduate() && op is ("signal" or "point" or "dest" or "direction" or "area"))
+        if (GraduateWanted() && op is ("signal" or "point" or "dest" or "direction" or "area"))
             return "人間卒業モードで扱っています。信号制御盤から扱うには、司令用管理画面で駅扱いにして、解放の鍵を R にしてください";
         switch (op)
         {
