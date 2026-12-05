@@ -1975,6 +1975,8 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                     await d.RelayOpAsync(st, new { op = "graduate", id = "off" }, adminKey: false);
                 if (!await Driver.WaitUntilAsync(async () => !await d.PanelControlledAsync("TH57") && !await d.PanelControlledAsync("TH64"), 10))
                     throw new InvalidOperationException("申請を取り下げたのに、藤江〜三郷が自動の進路に戻りません");
+                await Task.Delay(2000);   // 開放の見回り（1秒ごと）が許可を取り消すまで
+                if (await d.PanelControlledAsync("TH57")) throw new InvalidOperationException("申請を取り下げたあと、三郷が自動の進路から切り離されました");
                 var rel = await d.GraduateReleaseAsync("TH64-TH57");
                 if (rel.GetProperty("state").ValueKind == JsonValueKind.String) throw new InvalidOperationException($"申請を取り下げたのに、開放が残っています（{rel.GetProperty("state").GetString()}）");
                 d.Log("申請を取り下げた: 許可を取り消し、自動の進路に戻った");
