@@ -117,6 +117,7 @@
   .staff-tt s.trk-old { position: relative; display: inline-block; font-size: 20px; font-weight: 700; color: #777; text-decoration: none; margin-right: 4px; }
   .staff-tt s.trk-old::after { content: ""; position: absolute; left: -3px; right: -3px; top: 50%; height: 7px; transform: translateY(-50%); border-top: 2px solid #c62828; border-bottom: 2px solid #c62828; }
   .staff-tt b.trk-new { color: #c62828; }
+  .staff-tt b.told { color: #c62828; font-size: 14px; white-space: nowrap; }
   .staff-tt td.act { font-family: var(--num); font-weight: 800; font-size: 14px; color: var(--done); text-align: center; border-left: 2px solid var(--rule); width: 15%; min-width: 5.2em; white-space: nowrap; }
   .staff-tt th.act { border-left: 2px solid var(--rule); min-width: 5.2em; }
   .staff-tt td.act.late { color: var(--late); font-weight: 700; }
@@ -351,9 +352,18 @@
   const children = (el) => [...el.children].map(render).join("");
   const render = (el) => (parts[el.tagName] || (() => ""))(el);
 
-  // 指示の臨時停車（司令員の臨時停車・運転停車）: その運転通告券を受領していたら、通過の駅を臨停（記事に「臨時停車」）にする。発時刻は通過時刻
-  const withTempStop = (s) => s && s.tempStop && window.GokkoTickets && GokkoTickets.receivedStop(data.train, s.id, s.tempStop)
-    ? { ...s, stop: "臨停", dep: s.dep || s.arr, tempStopKind: s.tempStop } : s;
+  // 指示の臨時停車・臨時通過・打ち切り（司令員の指示）: その運転通告券を受領していたら、スタフに書く
+  // ・臨時停車: 通過の駅を臨停にする（信号を扱わない駅で、ふだんスタフに出していない駅も、駅間に行を足す）。発時刻は通過時刻。記事に「臨時停車」
+  // ・臨時通過: 止まる駅を通過の行にする（時刻は1つ）。記事に「臨時通過」
+  // ・打ち切り: 記事に「打ち切り」。この先の駅は運休と同じく取り消し線（staff で）
+  const stopChangeOf = (s) => s && s.stopChange && window.GokkoTickets && GokkoTickets.receivedStop(data.train, s.id, s.stopChange) ? s.stopChange : null;
+  function withTempStop(s) {
+    const k = stopChangeOf(s);
+    if (k === "停車" || k === "運転停車") return { ...s, stop: "臨停", dep: s.dep || s.arr, tempStopKind: k };
+    if (k === "通過") return { ...s, stop: "通", arr: null, dep: s.dep || s.arr, tempPass: true };
+    if (k === "打ち切り") return { ...s, tempCut: true };
+    return s;
+  }
   // 番線の変更（受領した運転通告券にあるものだけ）。なければ null
   const changedTrack = (s) => s && s.newTrack && window.GokkoTickets && GokkoTickets.receivedTrack(data.train, s.id, s.newTrack) ? s.newTrack : null;
   // スタフ: 停車駅は着（上の行・小さく）と発（下の行・太く）。通過は1行。時は変わる所だけ。右端に番線と記事、実績
@@ -362,14 +372,17 @@
     let lastHour = null;
     const rows = [];
     // 通過する駅のうち、連動のない駅（進路を扱わない駅）は省く。停車する駅（臨時停車も）は、連動がなくても残す
-    const shown = data.stops.map((s, i) => ({ s, i })).filter(({ s }) => s.stop !== "通" || s.control);
+    // 通過の駅は、信号を扱う駅だけ出す（臨時停車・臨時通過・打ち切りをスタフに書いた駅は出す）
+    const shown = data.stops.map((s, i) => ({ s, i })).filter(({ s }) => s.stop !== "通" || s.control || stopChangeOf(s));
+    // 打ち切りの駅（受領したもの）。この先の駅は取り消し線
+    const cutAt = data.stops.findIndex((s) => stopChangeOf(s) === "打ち切り");
     // 次の駅を省いたときは、その先でいちばん近い、出している駅に印を付ける
     const nowIndex = data.next >= 0 ? (shown.find(({ i }) => i >= data.next) || { i: -1 }).i : -1;
     shown.forEach(({ s: s0, i }) => {
       const s = withTempStop(s0);
       const stopping = s.stop !== "通";
       const isNow = i === nowIndex;
-      const cls = (s.passed ? "done " : "") + (isNow ? "now " : "") + (s.cancelled ? "cancelled " : "");
+      const cls = (s.passed ? "done " : "") + (isNow ? "now " : "") + (s.cancelled || cutAt >= 0 && i > cutAt ? "cancelled " : "");
       const name = stopping ? esc(s.name) : `（${esc(s.name)}）`;
       const stCls = `st ${stopping ? "stop" : "pass"} ${s.control ? "" : "off"}`;
       // 番線を変えたとき（司令員の番線変更など）: その運転通告券を受領していたら、所定の番線を二重線で消し、変えた番線を赤で書く
@@ -379,7 +392,10 @@
       // 臨停: 時刻表では通過の駅の臨時停車（催物用臨停設定・列車別設定）。発時刻は通過時刻。記事の頭に「臨時停車」と書く
       const special = s.stop === "臨停";
       const notes = [...(special && (s.dep || s.arr) ? [s.tempStopKind === "運転停車" ? "臨時停車（運転停車）" : "臨時停車"] : []), ...(s.note ? s.note.split(";") : [])];
-      const memo = notes.length ? `<small>${notes.map((x) => `<span style="white-space:nowrap">${esc(x)}</span>`).join("　")}</small>` : "";
+      // 通告で変えたこと（受領したもの）は赤で頭に書く
+      const told = s.tempStopKind ? (s.tempStopKind === "運転停車" ? "臨時停車（運転停車）" : "臨時停車") : s.tempPass ? "臨時通過" : s.tempCut ? "打ち切り" : null;
+      const memo = (told ? `<b class="told">${told}</b> ` : "")
+        + (notes.filter((x) => !told || x !== told).length ? `<small>${notes.filter((x) => !told || x !== told).map((x) => `<span style="white-space:nowrap">${esc(x)}</span>`).join("　")}</small>` : "");
       const lines = [];
       if (stopping && s.arr && s.dep && s.arr !== s.dep) {
         lines.push({ kind: "arr", t: s.arr, act: s.actArr }, { kind: "dep", t: s.dep, act: s.actDep });

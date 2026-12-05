@@ -158,7 +158,7 @@
       && (t.tracks || []).some((x) => x.station === stationId && x.track === track));
   }
 
-  // 受領した（取り消されていない）券の臨時停車（kind は「停車」か「運転停車」）
+  // 受領した（取り消されていない）券の臨時停車・臨時通過・打ち切り（kind は「停車」・「運転停車」・「通過」・「打ち切り」）
   function receivedStop(trainNo, stationId, kind) {
     return tickets.some((t) => t.train === trainNo && t.receipt && !t.cancelled
       && (t.stops || []).some((x) => x.station === stationId && x.kind === kind));

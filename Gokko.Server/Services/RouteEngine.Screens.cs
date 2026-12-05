@@ -1157,15 +1157,15 @@ public sealed partial class RouteEngine
                 }
 
             var nextIndex = -1;
-            var stops = dia.Stops.Select((s, i) =>
+            var row = (DiaStop s, int i) =>
             {
                 var control = s.StationId != null && _data.Stations.TryGetValue(s.StationId, out var sd) && sd.RouteControl;
                 var st = run != null && s.StationId != null ? run.Stations.FirstOrDefault(x => x.St.Id == s.StationId && !x.Done) : null;
                 var passed = i <= lastPassed;
                 if (!passed && nextIndex < 0 && run is { HasPosition: true } && s.StationId != null && _data.Line.ZoneOfStation(s.StationId) >= 0) nextIndex = i;
                 // 臨時停車（催物用臨停設定・列車別設定）: 時刻表で通過の駅を「臨停」にし、通過時刻を発車時刻として書く（通過時刻がなければ空）
-                // 司令員などの指示の臨時停車（通告になるもの）は tempStop に分けて渡し、タブレットが、その運転通告券を受領してから臨停にする
-                var stopOv = s.StationId != null ? _central.StopOverride(run?.Train ?? dia.Number, s.StationId) : null;
+                // 司令員などの指示の臨時停車（通告になるもの）は stopChange に分けて渡し、タブレットが、その運転通告券を受領してからスタフに書く
+                var stopOv = s.StationId != null ? _central.StopKind(run?.Train ?? dia.Number, s.StationId) : null;
                 var special = s.Stop == "通" && s.StationId != null && stopOv == null && StopChange(run?.Train ?? dia.Number, dia, s.StationId) == "停車";
                 return new
                 {
@@ -1177,7 +1177,8 @@ public sealed partial class RouteEngine
                     dep = special ? s.Dep ?? s.Arr : s.Dep,
                     track = s.Track ?? (s.StationId != null && dia.Stations.TryGetValue(s.StationId, out var ds) ? ds.Track : null),
                     // 番線の指示（司令員の番線変更など）で所定と違う番線。タブレットは、この変更の運転通告券を受領したら、スタフの所定を二重線で消してこの番線を書く
-                    tempStop = s.Stop == "通" && stopOv is "停車" or "運転停車" ? stopOv : null, // 指示の臨時停車（乗降扱いは「停車」）
+                    // 指示の臨時停車（「停車」＝乗降扱い・「運転停車」。通過の駅だけ）・臨時通過（「通過」。止まる駅だけ）・「打ち切り」
+                    stopChange = stopOv switch { "停車" or "運転停車" when s.Stop == "通" => stopOv, "通過" when s.Stop != "通" => stopOv, "打ち切り" => stopOv, _ => null },
                     newTrack = s.StationId != null && _central.TrackOverride(run?.Train ?? dia.Number, s.StationId) is { } nt
                         && nt != (s.Track ?? (dia.Stations.TryGetValue(s.StationId, out var ds0) ? ds0.Track : null)) ? nt : (int?)null,
                     note = s.Note ?? "",
@@ -1187,7 +1188,37 @@ public sealed partial class RouteEngine
                     route = st != null && control ? ClientStatus(run!, st) : null,
                     cancelled = StopCancelled(i)
                 };
-            }).ToList();
+            };
+            var stops = dia.Stops.Select(row).ToList();
+            // 指示の臨時停車で、ダイヤの駅の並びにない駅（信号を扱わない駅を通過する列車）: 走る区間の駅の順に、通過の行として差し込む
+            // （タブレットが、その運転通告券を受領してから「臨時停車」として出す）
+            var chain = _data.Line.StationIds;
+            int Ci(string? id)
+            {
+                if (id != null) for (var k = 0; k < chain.Count; k++) if (chain[k] == id) return k;
+                return -1;
+            }
+            var known = dia.Stops.Where(x => x.StationId != null).Select(x => x.StationId!).ToHashSet();
+            var ends = dia.Stops.Select(x => Ci(x.StationId)).Where(x => x >= 0).ToList();
+            if (ends.Count >= 2)
+            {
+                var step = ends[^1] > ends[0] ? 1 : -1;
+                for (var c = ends[0] + step; c != ends[^1]; c += step)
+                {
+                    var sid = chain[c];
+                    if (known.Contains(sid) || _central.StopKind(run?.Train ?? dia.Number, sid) is not ("停車" or "運転停車")) continue;
+                    // 前の駅（走る向きでこの駅より手前の、いちばん後ろのダイヤの駅）の次に入れる
+                    var prev = -1;
+                    for (var k = 0; k < dia.Stops.Count; k++)
+                        if (Ci(dia.Stops[k].StationId) is var ck && ck >= 0 && (c - ck) * step > 0) prev = k;
+                    if (prev < 0) continue;
+                    var at = stops.FindIndex(x => x.id == dia.Stops[prev].StationId) + 1;
+                    while (at < stops.Count && Ci(stops[at].id) is var ca && ca >= 0 && (c - ca) * step > 0) at++;
+                    var keepNext = nextIndex;
+                    stops.Insert(at, row(new DiaStop(_data.Line.StationName(sid), sid, "通", null, null), prev));
+                    nextIndex = keepNext >= at ? keepNext + 1 : keepNext;
+                }
+            }
 
             // 行路: ログインした乗務員の行路（その列車を含むもの）、なければその列車を受け持つ行路（自分の行路にない列車のスタフは「見るだけ」）。
             // どちらもなければ乗務員の最初の行路。項目をダイヤの時刻つきで並べる
