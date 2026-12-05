@@ -196,6 +196,26 @@
     return out;
   }
 
+  // 列番の置き場（tid.html が呼ぶ）: 列車がいる線（lines。配線の座標）の上で、ボタンにも先に置いた列番（taken）にも重ならない所。
+  // 列車の中ほど（anchor）に近い所から順に、線に沿って 4px ずつ探す。見つからなければ null（tid.html は線の少し上に出す）
+  let btnRects = { key: null, rects: [] };
+  function labelAt(X, Y, layout, lines, anchor, w, h, taken) {
+    const key = `${X(0)},${Y(0)},${X(10)},${Y(10)}`;
+    if (btnRects.key !== key) btnRects = { key, rects: buttons(X, Y, layout).map((b) => [b.left - 2, b.top - 2, b.left + (b.id.includes("+") ? COMBOW : COLW) + 2, b.top + ROWH + 2]) };
+    const cands = [];
+    for (const l of lines) for (let i = 0; i + 1 < l.length; i++) {
+      const x1 = X(l[i][0]), y1 = Y(l[i][1]), x2 = X(l[i + 1][0]), y2 = Y(l[i + 1][1]);
+      const n = Math.max(1, Math.ceil(Math.hypot(x2 - x1, y2 - y1) / 4));
+      for (let k = 0; k <= n; k++) cands.push([x1 + (x2 - x1) * k / n, y1 + (y2 - y1) * k / n]);
+    }
+    const ax = X(anchor[0]), ay = Y(anchor[1]);
+    cands.sort((a, b) => Math.hypot(a[0] - ax, a[1] - ay) - Math.hypot(b[0] - ax, b[1] - ay));
+    const hit = (x, y) => (r) => x - w / 2 < r[2] && x + w / 2 > r[0] && y - h / 2 < r[3] && y + h / 2 > r[1];
+    const at = cands.find(([x, y]) => !btnRects.rects.some(hit(x, y)) && !taken.some(hit(x, y)));
+    if (at) taken.push([at[0] - w / 2 - 2, at[1] - h / 2, at[0] + w / 2 + 2, at[1] + h / 2]);
+    return at || null;
+  }
+
   let placed = [];
   function draw({ X, Y, layout, map }) {
     const scroll = map.parentElement;
@@ -274,5 +294,5 @@
     return { ...s, tid: { ...s.tid, trains: s.tid.trains.concat(add) } };
   }
 
-  window.GokkoCtc = { on: true, prepare, draw, fake };
+  window.GokkoCtc = { on: true, prepare, draw, fake, labelAt };
 })();

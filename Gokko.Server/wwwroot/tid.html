@@ -601,11 +601,13 @@
       + `<text x="${px + CHIP.w / 2}" y="${py + 13}" class="chip" fill="${c.fg}">${esc(train)}</text>${ai(c.fg)}</g>`;
   }
 
-  // 人間卒業モード: 札の枠は描かず、在線の線の上に列番の文字だけを種別の色で書く（線の上には進路のボタンを並べるので、ボタンより上に出す）。
+  // 人間卒業モード: 札の枠は描かず、在線の赤い線の上に列番の文字だけを種別の色で重ねる（文字の後ろは地の色で抜いて、線を切る）。
+  // 置き場は、線の上で進路のボタンとほかの列番に重ならない所（GokkoCtc.labelAt）。(x, y) は文字の真ん中
   // 遅れは赤で「+3」。押すと時刻表
-  function trainText(x, y, train, delay) {
+  function trainText(x, y, train, delay, w) {
+    y += 4.5;
     const c = typeColor(train), fill = c.bg === "#ffffff" ? "#1f2937" : c.bg === "#bebebe" ? "#6b7280" : c.bg;
-    return `<g class="chipg" data-train="${esc(train)}"><text x="${x}" y="${y - 11}" class="ctcTrain" fill="${fill}">${esc(train)}${aiTrains.has(train) ? "*" : ""}`
+    return `<g class="chipg" data-train="${esc(train)}"><rect x="${x - w / 2 - 2}" y="${y - 12}" width="${w + 4}" height="15" style="fill:var(--bg)"/><text x="${x}" y="${y}" class="ctcTrain" fill="${fill}">${esc(train)}${aiTrains.has(train) ? "*" : ""}`
       + `${delay ? `<tspan class="d"> +${delay}</tspan>` : ""}</text></g>`;
   }
 
@@ -812,13 +814,19 @@
     if (NAMES) p.push(circuitNames());
 
     // 列車の名札（列車がいる線の真上に重ねる）。軌道回路名の画面では出さない（在線は赤い線、次に着く列車は到着の表で分かる）
-    const outside = [];
+    const outside = [], taken = [];   // taken: 人間卒業モードで置いた列番の場所（重ねないため）
     // 切り離した車両（解2076C など）は、元の列車と同じ番線にいる間は札が重なる。先に描いて、元の列車の札を上にする
     const drawOrder = (NAMES ? [] : s.tid.trains).slice().sort((x, y) => (String(y.train).startsWith("解") ? 1 : 0) - (String(x.train).startsWith("解") ? 1 : 0));
     for (const t of drawOrder) {
       const a = trainAnchor(trainLines.get(t.train) || []);
       if (!a) { outside.push(`${t.train}（${t.circuits.join("・") || "位置不明"}）`); continue; }
-      if (window.GokkoCtc && GokkoCtc.on) { p.push(trainText(X(a[0]), Y(a[1]), t.train, t.delay)); continue; }
+      if (window.GokkoCtc && GokkoCtc.on) {
+        // 幅は文字数から見積もる（英数字は 8px、かなと漢字は 13px）。線の上に置けなければ、線の少し上
+        const w = [...String(t.train) + (t.delay ? ` +${t.delay}` : "")].reduce((n, ch) => n + (ch.charCodeAt(0) < 128 ? 8 : 13), 0);
+        const at = GokkoCtc.labelAt(X, Y, layout, trainLines.get(t.train) || [], a, w, 15, taken);
+        p.push(at ? trainText(at[0], at[1], t.train, t.delay, w) : trainText(X(a[0]), Y(a[1]) - 16, t.train, t.delay, w));
+        continue;
+      }
       p.push(chip(X(a[0]) - CHIP.w / 2, Y(a[1]) - CHIP.h / 2, t.train));
       // 遅れ（1分以上）: 札の右に「+3」
       if (t.delay) p.push(`<text x="${X(a[0]) + CHIP.w / 2 + 3}" y="${Y(a[1]) + 4}" class="delay">+${t.delay}</text>`);
