@@ -151,6 +151,18 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             var follow = aGone.First(n => n != a);
             if (!recs.Any(c => c.Train == follow && c.Action == "set" && c.Text.Contains($"{a} の運休で"))) throw new InvalidOperationException($"後の列車 {follow} の運休の記録に「{a} の運休で」がありません");
             if (!recs.Any(c => c.Train == b && c.Action == "set" && c.Station == bAt)) throw new InvalidOperationException($"{b} の打ち切りの運休の記録に駅がありません");
+
+            // 通告（適用から20秒で出る）: 全区間は「運休」、後の列車は訳つき、打ち切りは「○○駅から先 運休」をその駅の運転通告書の運休の欄に
+            var notices = await d.NoticesAsync();
+            Driver.Notice Of(string train, Func<string, bool> line, string what) =>
+                notices.FirstOrDefault(n => n.Train == train && n.Ticket.Any(line))
+                ?? throw new InvalidOperationException($"{train} の通告に「{what}」がありません（{string.Join(" / ", notices.Where(n => n.Train == train).SelectMany(n => n.Ticket))}）");
+            var na = Of(a!, t => t == "運休", "運休");
+            var nf = Of(follow, t => t.StartsWith("運休（") && t.Contains($"{a}列車の運休で"), $"運休（{a}列車の運休で…）");
+            var nb = Of(b!, t => t.EndsWith("から先 運休"), "○○駅から先 運休");
+            if (!nb.Letters.TryGetValue(bAt!, out var lb) || !lb.Any(l => l.Field == "運休" && l.Text.StartsWith($"{b}列車 ") && l.Text.EndsWith("から先 運休")))
+                throw new InvalidOperationException($"{b} の通告 第{nb.Number}号の {bAt} あての運転通告書の運休の欄に「{b}列車 …から先 運休」がありません");
+            foreach (var n in new[] { na, nf, nb }) d.Log($"通告 第{n.Number}号（{n.Train}）: {string.Join(" / ", n.Ticket)}");
         }));
 
         return new Scenario("臨時列車のグループで運休", "12:00", 24,
@@ -266,6 +278,16 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             if (!recs.Any(c => c.Train == f && c.Action == "set" && c.Text.Contains("差し替え"))) throw new InvalidOperationException($"{f} の差し替えの記録がありません");
             if (!recs.Any(c => c.Train == f && c.Action == "clear")) throw new InvalidOperationException($"{f} の差し替えを外した記録がありません");
             if (!recs.Any(c => c.Train == g && c.Action == "set" && c.Text.Contains("回したため"))) throw new InvalidOperationException($"{g} の運休の記録に「…に回したため」がありません");
+
+            // 通告（適用から20秒で出る）: 差し替えは折返の欄に「M列車の車両で運転（差し替え）」、M のもとの後運用は「運休（…回したため）」
+            var notices = await d.NoticesAsync();
+            var nf = notices.FirstOrDefault(n => n.Train == f && n.Ticket.Contains($"{m}列車の車両で運転（差し替え）"))
+                ?? throw new InvalidOperationException($"{f} の通告に「{m}列車の車両で運転（差し替え）」がありません（{string.Join(" / ", notices.Where(n => n.Train == f).SelectMany(n => n.Ticket))}）");
+            if (nf.Letters.Count > 0 && !nf.Letters.Values.SelectMany(x => x).Any(l => l.Field == "折返" && l.Text == $"{f}列車 {m}列車の車両で運転（差し替え）"))
+                throw new InvalidOperationException($"{f} の通告 第{nf.Number}号の運転通告書の折返の欄に差し替えがありません");
+            var ng = notices.FirstOrDefault(n => n.Train == g && n.Ticket.Any(t => t.StartsWith("運休（") && t.Contains("回したため")))
+                ?? throw new InvalidOperationException($"{g} の通告に「運休（…回したため）」がありません（{string.Join(" / ", notices.Where(n => n.Train == g).SelectMany(n => n.Ticket))}）");
+            foreach (var n in new[] { nf, ng }) d.Log($"通告 第{n.Number}号（{n.Train}）: {string.Join(" / ", n.Ticket)}");
         }));
 
         return new Scenario("運休の列車に差し替え", "11:50", 40,

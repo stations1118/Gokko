@@ -135,7 +135,7 @@ public sealed class DiaNoticeDrafts : BackgroundService
                     }
                     else if (e.Start == e.End) continue;
                     items.Add(new ReadyItem(it.Kind, it.Train, it.Station, it.Station2, it.Scheduled, e.Start, e.End, e.Sources.ToList(),
-                        it.Kind is "turn" or "eventStop" ? it.Text : NetText(it, e.Start, e.End)));
+                        it.Kind is "turn" or "eventStop" or "cancel" ? it.Text : NetText(it, e.Start, e.End))); // 運休は記録の文に訳（つながる元の列車）が入る
                 }
                 if (items.Count == 0) continue;
                 var r = new Ready(++_seq, d.Key, d.Label, d.FirstUtc, now, d.Ops.ToList(), items);

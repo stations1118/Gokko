@@ -168,7 +168,7 @@ public sealed class DiaNotices : BackgroundService
             List<DiaNoticeState> state;
             if (isOrder)
             {
-                foreach (var i in items) lines.Add(LineOf(null, State(i)));
+                foreach (var i in items) lines.AddRange(LinesOf(null, State(i)));
                 state = new List<DiaNoticeState>();
             }
             else
@@ -231,7 +231,7 @@ public sealed class DiaNotices : BackgroundService
             var s = State(i);
             if (!Correctable.Contains(i.Kind))
             {
-                others.Add(LineOf(train, s));
+                others.AddRange(LinesOf(train, s));
                 continue;
             }
             var k = KeyOf(i.Kind, i.Station);
@@ -243,12 +243,12 @@ public sealed class DiaNotices : BackgroundService
             else if (!cur.Remove(k))
             {
                 // 通告していない変更を所定に戻した（再起動の前に入れたもの など）: 戻したことを1行で書く
-                others.Add(LineOf(train, s));
+                others.AddRange(LinesOf(train, s));
             }
         }
 
         var state = keys.Where(cur.ContainsKey).Select(k => cur[k]).ToList();
-        lines.AddRange(state.Select(s => LineOf(train, s)));
+        lines.AddRange(state.SelectMany(s => LinesOf(train, s)));
         lines.AddRange(others);
         return (state, hit.Select(n => n.Number).ToList());
     }
@@ -273,15 +273,70 @@ public sealed class DiaNotices : BackgroundService
     public string StationLabel(string stationId)
     {
         var name = _rail.Line.StationName(stationId);
-        return name.EndsWith("信号場") || name.EndsWith("信") || name.EndsWith("駅") ? name : name + "駅";
+        return NameLabel(name);
     }
 
     private static readonly Regex MidwayTurn = new(@"^途中折返し: \S+ は .+? で打ち切り、(\d+)番線で (\S+) に折り返す");
     private static readonly Regex DirectTurn = new(@"^直接折返: \S+ は .+? (\d+)番線に着き、そのまま (\S+) で折り返す");
     private static readonly Regex NextSwap = new(@"^後運用の差し替え: \S+ の後運用 (\S+) → (\S+?)(?:（|$)");
 
-    /// <summary>変更1つの行（書式の「文面の型」）。train は列番（出発順序・走行順は null）。</summary>
-    public DiaNoticeLine LineOf(string? train, DiaNoticeState s)
+    /// <summary>変更1つの行（書式の「文面の型」）。ふつうは1行、運休の途中から差し替えは2行（運休・折返）。train は列番（出発順序・走行順は null）。</summary>
+    public IEnumerable<DiaNoticeLine> LinesOf(string? train, DiaNoticeState s) =>
+        s.Kind == "cancel" ? CancelLines(train, s) : [LineOf(train, s)];
+
+    // 運休・差し替えの値（TempTrains.CancelText の文）
+    private static readonly Regex CancelAll = new(@"^全区間運休(?:（(\S+) の車両を (\S+) に回したため）)?$");
+    private static readonly Regex CancelAfter = new(@"^(.+?)から先を運休(?:（車両を (\S+) に回す）)?$");
+    private static readonly Regex CancelUntil = new(@"^(.+?)まで運休$");
+    private static readonly Regex SwapAll = new(@"^(\S+) の車両で運転（差し替え）$");
+    private static readonly Regex SwapPart = new(@"^(.+?)まで運休・(.+?)から (\S+) の車両で運転（差し替え）$");
+    // 運行番号でつながって運休になった後の列車（記録の文の終わりに付く）
+    private static readonly Regex CancelBy = new(@"（(\S+) の運休で、運行番号でつながる後の列車）");
+
+    /// <summary>
+    /// 運休・差し替え（臨時列車のグループの運休。記録の種類 cancel、駅は1つ、値は「全区間運休」「浜園から先を運休」などの文）の行。
+    /// 運休は「運休」の欄、差し替えは「折返」の欄。運休の途中から差し替えは、運休と差し替えの2行。
+    /// </summary>
+    private IEnumerable<DiaNoticeLine> CancelLines(string? train, DiaNoticeState s)
+    {
+        var who = train != null ? $"{train}列車 " : "";
+        var at = s.Station is { } sid ? new[] { sid } : Array.Empty<string>();
+        DiaNoticeLine L(string field, string body, string? note = null) => new(field, at, null, body, note, who + body);
+
+        var value = s.After ?? s.Before ?? "";
+        var swap = value.EndsWith("（差し替え）");
+        if (s.After == null)
+        {
+            yield return L(swap ? "折返" : "運休", swap ? "差し替えを取りやめ" : "運休を取りやめ", "（所定どおり運転）");
+            yield break;
+        }
+
+        if (SwapPart.Match(value) is { Success: true } sp)
+        {
+            yield return L("運休", $"{NameLabel(sp.Groups[1].Value)}まで 運休");
+            yield return L("折返", $"{NameLabel(sp.Groups[2].Value)}から {sp.Groups[3].Value}列車の車両で運転（差し替え）");
+        }
+        else if (SwapAll.Match(value) is { Success: true } sa)
+            yield return L("折返", $"{sa.Groups[1].Value}列車の車両で運転（差し替え）");
+        else if (CancelAfter.Match(value) is { Success: true } ca)
+            yield return L("運休", $"{NameLabel(ca.Groups[1].Value)}から先 運休", ca.Groups[2].Success ? $"（車両は{ca.Groups[2].Value}列車に回す）" : null);
+        else if (CancelUntil.Match(value) is { Success: true } cu)
+            yield return L("運休", $"{NameLabel(cu.Groups[1].Value)}まで 運休");
+        else if (CancelAll.Match(value) is { Success: true } al)
+        {
+            var note = al.Groups[1].Success ? $"（{al.Groups[1].Value}列車の車両を{al.Groups[2].Value}列車に回したため）"
+                : CancelBy.Match(s.Text) is { Success: true } by ? $"（{by.Groups[1].Value}列車の運休で、運行番号でつながる後の列車）" : null;
+            yield return L("運休", "運休", note);
+        }
+        else
+            yield return L(swap ? "折返" : "運休", value);
+    }
+
+    /// <summary>駅名（文の中の名前）に「駅」を付ける（信号場・「駅」で終わるものはそのまま）。</summary>
+    private static string NameLabel(string name) =>
+        name.EndsWith("信号場") || name.EndsWith("信") || name.EndsWith("駅") ? name : name + "駅";
+
+    private DiaNoticeLine LineOf(string? train, DiaNoticeState s)
     {
         var st = s.Station is { } id ? StationLabel(id) : null;
         var at = s.Station is { } sid ? new[] { sid } : Array.Empty<string>();
@@ -327,15 +382,6 @@ public sealed class DiaNotices : BackgroundService
                 if (NextSwap.Match(s.Text) is { Success: true } sw)
                     return L("折返", $"終着後、{sw.Groups[2].Value}列車として運転", sw.Groups[1].Value != "なし" ? $"（所定{sw.Groups[1].Value}列車）" : null);
                 return L("折返", s.Text);
-
-            case "cancel":
-            {
-                // 運休（区間運休は Station〜Station2）。運休の記録は運休と差し替えの段で入る
-                var both = new[] { s.Station, s.Station2 }.OfType<string>().Distinct().ToList();
-                var range = s.Station != null && s.Station2 != null ? $"{StationLabel(s.Station)}〜{StationLabel(s.Station2)}間" : null;
-                var body = s.After != null ? "運休" : "運休を取りやめ";
-                return new DiaNoticeLine("運休", both, range ?? st, body, null, who + (range != null ? range + " " : "") + body);
-            }
 
             case "order":
             {
@@ -395,7 +441,7 @@ public sealed class DiaNotices : BackgroundService
     public object WaitingView() => Waiting().Select(d => new
     {
         id = d.Id, key = d.Key, label = d.Label, readyAt = d.ReadyUtc, ops = d.Ops,
-        lines = Included(d).Select(i => LineOf(i.Kind is "order" or "section" ? null : i.Train, State(i)).Ticket)
+        lines = Included(d).SelectMany(i => LinesOf(i.Kind is "order" or "section" ? null : i.Train, State(i))).Select(l => l.Ticket)
     }).ToList();
 
     // ---- 古いものを消す（起動時と6時間ごと） ----
