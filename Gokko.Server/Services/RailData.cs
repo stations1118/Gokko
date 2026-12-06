@@ -443,7 +443,7 @@ public sealed class RailData
     }
 
     /// <summary>運休の区間を除いた列車（打ち切り: X で終わる。途中始発: X から出る）。</summary>
-    private DiaTrain CutFor(DiaTrain t, CancelInfo c)
+    private DiaTrain CutFor(DiaTrain t, CancelInfo c, IReadOnlyDictionary<string, DiaTrain> dia)
     {
         var k = t.Stops.FindIndex(s => s.StationId == c.StationId);
         if (k < 0) return t;
@@ -456,8 +456,9 @@ public sealed class RailData
             r.Next = null;
             r.Dest = stops[^1].Name;
             r.TerminalId = Stations.TryGetValue(c.StationId!, out var sd) && sd.RouteControl ? c.StationId : null;
-            // 差し替えで車両を回すために打ち切った列車は、打ち切りの駅から差し替えた列車として続ける
-            if (c.To != null && _baseDia.TryGetValue(c.To, out var to)) r = LinkTo(r, to, c.StationId!);
+            // 差し替えで車両を回すために打ち切った列車は、打ち切りの駅から差し替えた列車として続ける。
+            // 臨時列車の前運用にした打ち切りの列車も、打ち切りの駅からその臨時列車として続ける（臨時列車は重ねた表にある）
+            if (c.To != null && (_baseDia.TryGetValue(c.To, out var to) || dia.TryGetValue(c.To, out to))) r = LinkTo(r, to, c.StationId!);
         }
         else
         {
@@ -536,7 +537,7 @@ public sealed class RailData
                 if (!d.TryGetValue(n, out var t)) continue;
                 if (c.Kind == CancelInfo.All) d.Remove(n);
                 else if (c.Kind == CancelInfo.Swap && t.Stops.FirstOrDefault(s => s.StationId != null)?.StationId == c.StationId) continue; // 発駅から差し替え
-                else d[n] = CutFor(t, c with { Kind = c.Kind == CancelInfo.Swap ? CancelInfo.Until : c.Kind });
+                else d[n] = CutFor(t, c with { Kind = c.Kind == CancelInfo.Swap ? CancelInfo.Until : c.Kind }, d);
             }
             // 全区間の運休・途中始発・差し替えの列車へは、前の列車から続けて走らない（差し替えた列車〔From〕からはつなぐ）
             bool Gone(string from, string? n) => n != null && cancels.TryGetValue(n, out var c) && c.Kind != CancelInfo.After && c.From != from;

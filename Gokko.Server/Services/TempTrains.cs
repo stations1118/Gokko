@@ -144,16 +144,24 @@ public sealed class TempTrains
     public Func<string, string, int?>? TrackOverride { get; set; }
 
     /// <summary>
-    /// 前運用にした所定の列車が、終点（駅 stationId）に着く番線: 司令用管理画面で変えた番線 → このグループで変えた番線（所定の列車の変更）
+    /// 前運用にした所定の列車が、駅 stationId（終点か打ち切りの駅）に着く番線: 司令用管理画面で変えた番線 → このグループで変えた番線（所定の列車の変更）
     /// → ほかの適用中のグループで変えた番線（重ねたダイヤ）→ 所定の番線。
     /// </summary>
-    private int? FromArrivalTrack(string from, string stationId, List<TrainSpec> trains, DiaStop baseLast)
+    private int? FromArrivalTrack(string from, string stationId, List<TrainSpec> trains, DiaStop baseStop)
     {
         if (TrackOverride?.Invoke(from, stationId) is { } tk) return tk;
-        if (trains.FirstOrDefault(x => x.Base && x.Number == from) is { Stops.Count: > 0 } bc && bc.Stops[^1].St == stationId && bc.Stops[^1].Track is { } bt) return bt;
-        if (_rail.Dia.TryGetValue(from, out var cd) && cd.Stops.LastOrDefault(s => s.StationId != null) is { } cl && cl.StationId == stationId && cl.Track is { } dt) return dt;
-        return baseLast.Track;
+        if (trains.FirstOrDefault(x => x.Base && x.Number == from) is { Stops.Count: > 0 } bc && bc.Stops.LastOrDefault(s => s.St == stationId)?.Track is { } bt) return bt;
+        if (_rail.Dia.TryGetValue(from, out var cd) && cd.Stops.LastOrDefault(s => s.StationId == stationId)?.Track is { } dt) return dt;
+        return baseStop.Track;
     }
+
+    /// <summary>
+    /// 前運用が「打ち切りにした列車」か: このグループで、列車 t の発駅から先を運休（打ち切り）にした所定の列車を、t の前運用にしているなら、その運休の行。
+    /// 打ち切った列車は、打ち切りの駅に着いたあと、そのまま t として出る。
+    /// </summary>
+    private static TrainSpec? CutFromOf(TrainSpec t, IEnumerable<TrainSpec> trains) =>
+        t.From.Length == 0 || t.Base || t.IsCancel || t.Stops.Count == 0 ? null
+            : trains.FirstOrDefault(x => x.Cancel == CancelInfo.After && x.Number == t.From && x.CancelAt == t.Stops[0].St);
 
     public TempTrains(string dataDir, RailData rail, ILogger<TempTrains>? log = null)
     {
@@ -702,6 +710,10 @@ public sealed class TempTrains
             if (t.Cancel == CancelInfo.Until) continue;
             foreach (var f in Followers(b, at)) PutCancel(map, f, new CancelInfo(CancelInfo.All, null, b.Number, groupName));
         }
+        // 打ち切りにした列車を臨時列車の前運用にしたなら、打ち切りの駅からその臨時列車として続ける（To に臨時列車）
+        foreach (var t in trains.Where(t => CutFromOf(t, trains) != null))
+            if (map.TryGetValue(t.From, out var c) && c is { Kind: CancelInfo.After, By: null, To: null } && c.StationId == t.Stops[0].St)
+                map[t.From] = c with { To = t.Number };
         var pending = trains.Where(t => t.Cancel == CancelInfo.Swap).ToList();
         var used = new HashSet<string>();
         for (var progress = true; pending.Count > 0 && progress;)
@@ -1082,14 +1094,19 @@ public sealed class TempTrains
                 }
             }
 
-            // 前運用（終夜運転など）: 留置になる所定の列車が、発駅の同じ番線に着いたあと、そのままこの列車として出る
+            // 前運用（終夜運転など）: 留置になる所定の列車が、発駅の同じ番線に着いたあと、そのままこの列車として出る。
+            // このグループで発駅から先を運休（打ち切り）にした所定の列車なら、打ち切りの駅に着いたあと、そのままこの列車として出る
             if (t.From.Length > 0)
             {
                 var first = t.Stops[0];
                 var fname = StationName(first.St);
+                var cut = CutFromOf(t, trains) != null;
                 if (!_rail.BaseDia.TryGetValue(t.From, out var fd)) errors.Add($"{n}: 前運用の {t.From} は所定の時刻表にありません");
-                else if (fd.Turn is { Kind: not "滞泊" } || fd.Next != null) errors.Add($"{n}: 所定の {t.From} は終点のあとも走る列車です（前運用にできるのは、留置になる列車だけです）");
-                else if (fd.Stops.LastOrDefault() is not { } fl || fl.StationId != first.St) errors.Add($"{n}: 所定の {t.From} は{fname}で終わる列車ではありません");
+                else if (!cut && (fd.Turn is { Kind: not "滞泊" } || fd.Next != null))
+                    errors.Add($"{n}: 所定の {t.From} は終点のあとも走る列車です（前運用にできるのは、留置になる列車か、このグループで{fname}から先を運休〔打ち切り〕にした列車だけです）");
+                else if ((cut ? fd.Stops.FirstOrDefault(s => s.StationId == first.St) : fd.Stops.LastOrDefault()) is not { } fl || fl.StationId != first.St)
+                    errors.Add($"{n}: 所定の {t.From} は{fname}で終わる列車ではありません");
+                else if (cut && fl.Stop != "停") errors.Add($"{n}: 所定の {t.From} は{fname}を通過します");
                 else
                 {
                     // 番線を変えた（このグループ・司令用管理画面・ほかの適用中のグループ）なら、変えたあとの番線から出す
@@ -1098,7 +1115,9 @@ public sealed class TempTrains
                         errors.Add($"{n}: {t.From} は{fname} {arrTrack}番線に着きます{(arrTrack != fl.Track ? "（番線を変えたあと）" : "")}。この列車も {arrTrack}番線から出してください");
                     if (DaySec(fl.Arr ?? fl.Dep) is { } fa && DaySec(first.Dep) is { } fdp && fdp < fa)
                         errors.Add($"{n}: 所定の {t.From} が{fname}に着くより前に出ることになっています");
-                    if (trains.Any(x => x != t && x.From == t.From)) errors.Add($"{n}: 所定の {t.From} は、ほかの列車の前運用にもなっています");
+                    if (trains.Any(x => x != t && !x.IsCancel && x.From == t.From)) errors.Add($"{n}: 所定の {t.From} は、ほかの列車の前運用にもなっています");
+                    if (cut && trains.Any(x => x.Cancel == CancelInfo.Swap && x.SwapFrom == t.From))
+                        errors.Add($"{n}: 所定の {t.From} の車両は、差し替えにも回しています");
                     if (trains.Any(x => x != t && x.TurnHow is "発" or "入換" or "種別変更" && x.TurnNext == n))
                         errors.Add($"{n}: このグループの列車の後運用になっている列車には、前運用を決められません");
                 }
@@ -1225,7 +1244,8 @@ public sealed class TempTrains
             var n = t.Number;
             if (t.Base && plan.ContainsKey(n)) errors.Add($"{n}: 運休・差し替えになる列車です（所定の列車の変更と運休・差し替えは一緒にできません）");
             if (t.Base) continue;
-            if (t.From.Length > 0 && Gone(t.From)) errors.Add($"{n}: 前運用の {t.From} は運休になる列車です");
+            if (t.From.Length > 0 && Gone(t.From) && !(CutFromOf(t, trains) != null && plan[t.From] is { Kind: CancelInfo.After } pc && pc.StationId == t.Stops[0].St))
+                errors.Add($"{n}: 前運用の {t.From} は運休になる列車です");
             if (t.TurnNext.Length > 0 && Gone(t.TurnNext)) errors.Add($"{n}: {(t.TurnHow == "連結" ? "連結する列車" : "後運用")}の {t.TurnNext} は運休になる列車です");
             if (n.StartsWith("解") && Gone(n[1..])) errors.Add($"{n}: 切り離す元の {n[1..]} は運休になる列車です");
         }
@@ -1325,7 +1345,8 @@ public sealed class TempTrains
                 else d.Turn = TurnOf(t, trains, overnight) ?? (t.TurnHow.Length == 0 && i + 1 < ordered.Count && ordered[i + 1].Stops.FirstOrDefault() is { } nf && nf.St == last
                     ? new DiaTurn("折返", ordered[i + 1].Number, NormTime(nf.Dep), "発") : null);
                 list.Add(d);
-                if (t.From.Length > 0 && t.Stops.Count > 0 && _rail.BaseDia.TryGetValue(t.From, out var fd))
+                // 打ち切りにした列車からなら、つなぎは運休の側（打ち切りの駅で、この列車として続ける）で入れる
+                if (t.From.Length > 0 && t.Stops.Count > 0 && CutFromOf(t, trains) == null && _rail.BaseDia.TryGetValue(t.From, out var fd))
                 {
                     // 前運用の所定の列車を変更していれば、変えたものの「終点のあと」を差し替える
                     var turn = new DiaTurn("折返", t.Number, NormTime(t.Stops[0].Dep), "発");
