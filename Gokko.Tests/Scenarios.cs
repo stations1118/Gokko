@@ -161,7 +161,10 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
     }
 
     /// <summary>
-    /// 前運用の列車の番線を変えたら、変えたあとの番線から臨時列車を出せる（運転課。参加者から上がった不具合。2026-12-06）。
+    /// 運転課の確かめ（参加者から上がった不具合2つ。2026-12-06）。
+    /// ・前運用の列車の番線を変えたら、変えたあとの番線から臨時列車を出せる。
+    /// ・通過する特急の臨時列車で、通過駅ごとに各駅停車の時分と比べて「所定の最速より短い」と出ない（止まる駅どうしの区間で比べる）。
+    /// 前運用:
     /// 赤山町 1番線に着いて留置になる 2351 を3番線に変え、その車両で 臨2351（赤山町 3番線 → 大道寺）を出す。
     /// 番線の変え方は2つ: このグループで所定の列車の変更として変える、司令用管理画面（route/track）で変える。どちらも確かめで誤りが出ないこと。
     /// 変えなければ、今までどおり「1番線から出してください」の誤りになること。
@@ -218,8 +221,62 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 if (Track(byPanel)) throw new InvalidOperationException($"司令用管理画面で 2351 を3番線に変えたのに、誤りになります: {string.Join(" / ", byPanel)}");
             })
         };
-        return new Scenario("前運用の番線を変えて臨時列車を出す", "23:00", 2,
-            "赤山町1番線で留置になる 2351 を3番線に変え（グループの中の変更・司令用管理画面の番線変更）、その車両で 臨2351 を3番線から出す。どちらでも確かめで誤りが出ないこと", steps);
+        steps.Add(new(0.4, "通過する特急の臨時列車は、通過駅の時刻を割り振っても「所定の最速より短い」と出ない。本当に速すぎれば出る", async d =>
+        {
+            var token = await d.CrewTokenAsync("試験の運転課2", "運転課課長代理");
+            var plan = await d.CrewCallAsync(token, HttpMethod.Get, "/api/untenka/plan", null);
+            var bas = await d.CrewCallAsync(token, HttpMethod.Get, "/api/untenka/base", null);
+            var zone = bas.GetProperty("stations").EnumerateArray().ToDictionary(x => S(x, "id")!, x => x.GetProperty("zone").GetInt32());
+            // 所定の特急で、止まる駅が4つ以上・通過駅が多いもの（いちばん長いもの）
+            var src = plan.GetProperty("trains").EnumerateArray().Where(t => S(t, "type") == "特急")
+                .OrderByDescending(t => t.GetProperty("stops").GetArrayLength()).First();
+            var ss = src.GetProperty("stops").EnumerateArray().ToList();
+            int z0 = zone[S(ss[0], "st")!], z1 = zone[S(ss[^1], "st")!];
+            var line = zone.Where(x => z0 < z1 ? x.Value >= z0 && x.Value <= z1 : x.Value <= z0 && x.Value >= z1).OrderBy(x => z0 < z1 ? x.Value : -x.Value).Select(x => x.Key).ToList();
+            var known = ss.ToDictionary(x => S(x, "st")!, x => x);
+            object Train(double scale)
+            {
+                var t0 = Sec(S(ss[0], "dep"));
+                double At(double t) => t0 + (t - t0) * scale;
+                // 所定に載っている駅は所定の時刻（scale で縮める）、載っていない駅は通過にして、線が通る時刻を駅の位置で割り振る（画面の確かめと同じ。15秒単位）
+                var pts = line.Select(id => (id, s: known.GetValueOrDefault(id))).ToList();
+                var stops = new List<object>();
+                for (var i = 0; i < pts.Count; i++)
+                {
+                    var (id, k) = pts[i];
+                    var first = i == 0; var last = i == pts.Count - 1;
+                    if (k.ValueKind == JsonValueKind.Object)
+                    {
+                        var stop = first || last ? "停" : S(k, "stop");
+                        stops.Add(new { st = id, stop, arr = first ? null : S(k, "arr") is { } a ? Hms(At(Sec(a))) : null,
+                            dep = last ? null : S(k, "dep") is { } dp ? Hms(At(Sec(dp))) : S(k, "arr") is { } a2 ? Hms(At(Sec(a2))) : null,
+                            track = k.GetProperty("track").ValueKind == JsonValueKind.Number ? k.GetProperty("track").GetInt32() : (int?)null });
+                        continue;
+                    }
+                    int p = i - 1, q = i + 1;
+                    while (pts[p].s.ValueKind != JsonValueKind.Object) p--;
+                    while (pts[q].s.ValueKind != JsonValueKind.Object) q++;
+                    var ta = At(Sec(S(pts[p].s, "dep") ?? S(pts[p].s, "arr"))); var tb = At(Sec(S(pts[q].s, "arr") ?? S(pts[q].s, "dep")));
+                    var tt = ta + (tb - ta) * (zone[id] - zone[pts[p].id]) / (double)(zone[pts[q].id] - zone[pts[p].id]);
+                    stops.Add(new { st = id, stop = "通", arr = (string?)null, dep = Hms(Math.Round(tt / 15) * 15), track = (int?)null });
+                }
+                return new { number = "臨" + S(src, "train"), type = "特急", unyo = "96", label = "", dest = "", cars = 6, turnHow = "なし", turnNext = "", turnVia = "", from = "", @base = false, stops };
+            }
+            async Task<List<string>> Fast(double scale)
+            {
+                var chk = await d.CrewCallAsync(token, HttpMethod.Post, "/api/untenka/check", new { trains = new[] { Train(scale) } });
+                return chk.GetProperty("warnings").EnumerateArray().Select(x => x.GetString()!).Where(x => x.Contains("所定の最速")).ToList();
+            }
+            var same = await Fast(1);
+            d.Log($"所定の {S(src, "train")} と同じ時分・通過駅は割り振り: 速すぎの知らせ {same.Count}件{(same.Count > 0 ? "（" + string.Join(" / ", same.Take(3)) + "）" : "")}");
+            if (same.Count > 0) throw new InvalidOperationException($"所定の特急と同じ時分なのに「所定の最速より短い」と出ます: {string.Join(" / ", same.Take(5))}");
+            var fast = await Fast(0.6);
+            d.Log($"時分を6割に縮めたとき: 速すぎの知らせ {fast.Count}件（{string.Join(" / ", fast.Take(2))}）");
+            if (fast.Count == 0) throw new InvalidOperationException("時分を6割に縮めても「所定の最速より短い」と出ません");
+        }));
+        return new Scenario("運転課の確かめ（前運用の番線・通過する列車の時分）", "23:00", 2,
+            "赤山町1番線で留置になる 2351 を3番線に変え（グループの中の変更・司令用管理画面の番線変更）、その車両で 臨2351 を3番線から出せる。"
+            + "通過する特急の臨時列車は、所定の特急と同じ時分なら「所定の最速より短い」と出ず、6割に縮めれば出る", steps);
     }
 
     /// <summary>
