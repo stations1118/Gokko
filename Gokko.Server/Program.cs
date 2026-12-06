@@ -145,6 +145,8 @@ app.Services.GetRequiredService<PlayerRegistry>().Changed += message => incident
 // 催物用の臨時列車: 起動したときに、適用していたものを重ね直す。取り消したら、走っている自動運転の列車も消す
 var aiTrains = app.Services.GetRequiredService<AiTrains>();
 app.Services.GetRequiredService<TempTrains>().Removed += numbers => aiTrains.RemoveNumbers(numbers);
+// 前運用の列車の着く番線は、司令用管理画面で変えた番線も見る
+app.Services.GetRequiredService<TempTrains>().TrackOverride = (train, station) => app.Services.GetRequiredService<CentralControl>().TrackOverride(train, station);
 // 臨時列車のグループの運休を適用・取消したら、運転整理の記録に列車ごとに残す
 app.Services.GetRequiredService<TempTrains>().CancelsChanged += (on, group, cancels) =>
 {

@@ -1729,8 +1729,9 @@
   function shiftRange(t, si, k, only) {
     const st = t.stops, s = st[si], last = si === st.length - 1;
     const p = st[si - 1], n = st[si + 1];
-    // 駅と駅の間は、所定の最速タイム（なければ SNAP 秒）より短くしない（走る時間が0の縦の線や、ありえない速さにならないように）
-    const runMin = (a, b) => Math.max(SNAP, (a && b && minRuns.get(`${a.st}>${b.st}`)) || 0);
+    // 駅と駅の間は、所定の最速タイム（なければ SNAP 秒）より短くしない（走る時間が0の縦の線や、ありえない速さにならないように）。
+    // 隣り合う駅の最速は、止まる列車（各駅停車）のものしかないことが多いので、どちらかを通過するなら SNAP 秒だけにする（どの種別でも。速すぎは確かめで止まる駅どうしの区間で知らせる）
+    const runMin = (a, b) => Math.max(SNAP, (a && b && a.stop === "停" && b.stop === "停" && minRuns.get(`${a.st}>${b.st}`)) || 0);
     const prevT = p ? Math.max(sec(p.arr) ?? -Infinity, sec(p.dep) ?? -Infinity) + runMin(p, s) : null;
     // 次の駅に時刻がまだないときは、次の駅で止めない（前は null から引いて、ずらせる幅が負の数になっていた）
     const nextAt = n ? sec(n.arr) ?? sec(n.dep) : null;

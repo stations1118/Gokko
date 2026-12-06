@@ -138,6 +138,23 @@ public sealed class TempTrains
     /// <summary>ダイヤ（窓口が運休の一覧を作るのに使う）。</summary>
     public RailData Rail => _rail;
 
+    /// <summary>
+    /// 司令用管理画面で変えた番線（列番, 駅 ID → 番線。変えていなければ null）。前運用の列車が着く番線を確かめるのに使う（Program.cs でつなぐ）
+    /// </summary>
+    public Func<string, string, int?>? TrackOverride { get; set; }
+
+    /// <summary>
+    /// 前運用にした所定の列車が、終点（駅 stationId）に着く番線: 司令用管理画面で変えた番線 → このグループで変えた番線（所定の列車の変更）
+    /// → ほかの適用中のグループで変えた番線（重ねたダイヤ）→ 所定の番線。
+    /// </summary>
+    private int? FromArrivalTrack(string from, string stationId, List<TrainSpec> trains, DiaStop baseLast)
+    {
+        if (TrackOverride?.Invoke(from, stationId) is { } tk) return tk;
+        if (trains.FirstOrDefault(x => x.Base && x.Number == from) is { Stops.Count: > 0 } bc && bc.Stops[^1].St == stationId && bc.Stops[^1].Track is { } bt) return bt;
+        if (_rail.Dia.TryGetValue(from, out var cd) && cd.Stops.LastOrDefault(s => s.StationId != null) is { } cl && cl.StationId == stationId && cl.Track is { } dt) return dt;
+        return baseLast.Track;
+    }
+
     public TempTrains(string dataDir, RailData rail, ILogger<TempTrains>? log = null)
     {
         _path = Path.Combine(dataDir, FileName);
@@ -885,11 +902,58 @@ public sealed class TempTrains
                     errors.Add($"{n} {name}: {(d == Dir.Down ? "下り" : "上り")}は{tk}番線に入れません");
             }
         }
-        for (var i = 1; i < t.Stops.Count; i++)
+        TooFast(t, DaySec, warnings);
+    }
+
+    private Dictionary<(string From, string To, bool Stops), double>? _minSpans;
+
+    /// <summary>
+    /// 区間の最速タイム（秒）: 所定の時刻表で、駅 From を出て〔通過して〕から駅 To に着く〔通過する〕までのいちばん短い時間。隣り合う駅でなくてもよい。
+    /// Stops = true は、From と To の両方に止まる列車だけで見たもの（途中は止まっても通過してもよい）。標準運転時分（止まる駅どうし）も入れる。
+    /// 所定の特急の時刻表は小さな駅を載せていないので、隣り合う駅の最速は各駅停車のもの（止まる分だけ遅い）になる。通過する列車は、止まる駅どうしの区間で比べる
+    /// </summary>
+    private IReadOnlyDictionary<(string From, string To, bool Stops), double> MinSpans
+    {
+        get
         {
-            var a = t.Stops[i - 1]; var c = t.Stops[i];
-            if (DaySec(a.Dep ?? a.Arr) is not { } ta || DaySec(c.Arr ?? c.Dep) is not { } tb || !MinRuns.TryGetValue((a.St, c.St), out var min)) continue;
-            if (tb - ta < min) warnings.Add($"{n} {StationName(a.St)}→{StationName(c.St)}: {tb - ta:0}秒は、所定の最速（{min:0}秒）より短いです");
+            if (_minSpans != null) return _minSpans;
+            var m = new Dictionary<(string, string, bool), double>();
+            void Put(string f, string to, bool stops, double sec)
+            {
+                foreach (var k in stops ? new[] { true, false } : new[] { false })
+                    if (!m.TryGetValue((f, to, k), out var cur) || sec < cur) m[(f, to, k)] = sec;
+            }
+            foreach (var d in _rail.BaseDia.Values)
+            {
+                var pts = d.Stops.Where(s => s.StationId != null && ZoneOf(s.StationId) != null && (s.Arr != null || s.Dep != null)).ToList();
+                for (var i = 0; i < pts.Count; i++)
+                {
+                    if (DaySec(pts[i].Dep ?? pts[i].Arr) is not { } ta) continue;
+                    var aStop = pts[i].Stop == "停" || i == 0;
+                    for (var j = i + 1; j < pts.Count; j++)
+                        if (DaySec(pts[j].Arr ?? pts[j].Dep) is { } tb && tb > ta)
+                            Put(pts[i].StationId!, pts[j].StationId!, aStop && (pts[j].Stop == "停" || j == pts.Count - 1), tb - ta);
+                }
+            }
+            foreach (var r in _rail.RunTimes)
+                if (StationIdByName(r.From) is { } f && StationIdByName(r.To) is { } to && r.Seconds > 0) Put(f, to, r.FromStops && r.ToStops, r.Seconds);
+            return _minSpans = m;
+        }
+    }
+
+    /// <summary>
+    /// 速すぎる区間を知らせる: 止まる駅（発駅・終点も）から次の止まる駅までの時間を、所定の同じ区間の最速（両方に止まる列車。なければどの列車でも）と比べる。
+    /// 通過駅の時刻（線が通る時刻を割り振ったものなど）は比べない。種別は見ない（通過する列車は、途中を通過する所定の列車と比べることになる）
+    /// </summary>
+    private void TooFast(TrainSpec t, Func<string?, double?> daySec, List<string> warnings)
+    {
+        var idx = Enumerable.Range(0, t.Stops.Count).Where(i => i == 0 || i == t.Stops.Count - 1 || t.Stops[i].Stop == "停").ToList();
+        for (var k = 1; k < idx.Count; k++)
+        {
+            var a = t.Stops[idx[k - 1]]; var b = t.Stops[idx[k]];
+            if (daySec(a.Dep ?? a.Arr) is not { } ta || daySec(b.Arr ?? b.Dep) is not { } tb) continue;
+            if (!MinSpans.TryGetValue((a.St, b.St, true), out var min) && !MinSpans.TryGetValue((a.St, b.St, false), out min)) continue;
+            if (tb - ta < min) warnings.Add($"{t.Number} {StationName(a.St)}→{StationName(b.St)}: {tb - ta:0}秒は、所定の最速（{min:0}秒）より短いです");
         }
     }
 
@@ -994,13 +1058,8 @@ public sealed class TempTrains
                     errors.Add($"{n} {name}: {(td == Dir.Down ? "下り" : "上り")}は{tk}番線に入れません");
             }
 
-            // 駅間の最速タイム（所定の時刻表でいちばん短い運転時間）より短い駅間は知らせる
-            for (var i = 1; i < t.Stops.Count; i++)
-            {
-                var a = t.Stops[i - 1]; var b = t.Stops[i];
-                if (DaySec(a.Dep ?? a.Arr) is not { } ta || DaySec(b.Arr ?? b.Dep) is not { } tb || !MinRuns.TryGetValue((a.St, b.St), out var min)) continue;
-                if (tb - ta < min) warnings.Add($"{n} {StationName(a.St)}→{StationName(b.St)}: {tb - ta:0}秒は、所定の最速（{min:0}秒）より短いです");
-            }
+            // 止まる駅どうしの区間が、所定の同じ区間の最速より短ければ知らせる（通過駅ごとには比べない）
+            TooFast(t, DaySec, warnings);
 
             // 解放（列番が「解」＋元の列車の列番。時刻表の 解2076C と同じ）: 発駅で元の列車から切り離して出る。
             // 元の列車がこのグループにあれば、その駅に停車し、同じ番線で、元の列車が着いたあとに出るか
@@ -1033,8 +1092,10 @@ public sealed class TempTrains
                 else if (fd.Stops.LastOrDefault() is not { } fl || fl.StationId != first.St) errors.Add($"{n}: 所定の {t.From} は{fname}で終わる列車ではありません");
                 else
                 {
-                    if (fl.Track != null && first.Track != null && fl.Track != first.Track)
-                        errors.Add($"{n}: 所定の {t.From} は{fname} {fl.Track}番線に着きます。この列車も {fl.Track}番線から出してください");
+                    // 番線を変えた（このグループ・司令用管理画面・ほかの適用中のグループ）なら、変えたあとの番線から出す
+                    var arrTrack = FromArrivalTrack(t.From, first.St, trains, fl);
+                    if (arrTrack != null && first.Track != null && arrTrack != first.Track)
+                        errors.Add($"{n}: {t.From} は{fname} {arrTrack}番線に着きます{(arrTrack != fl.Track ? "（番線を変えたあと）" : "")}。この列車も {arrTrack}番線から出してください");
                     if (DaySec(fl.Arr ?? fl.Dep) is { } fa && DaySec(first.Dep) is { } fdp && fdp < fa)
                         errors.Add($"{n}: 所定の {t.From} が{fname}に着くより前に出ることになっています");
                     if (trains.Any(x => x != t && x.From == t.From)) errors.Add($"{n}: 所定の {t.From} は、ほかの列車の前運用にもなっています");
