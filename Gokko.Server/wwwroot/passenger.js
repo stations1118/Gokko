@@ -19,7 +19,8 @@ const serviceClasses = new Map([
   ["快急", "service-rapid-express"], ["快速急行", "service-rapid-express"],
   ["急行", "service-express"],
   ["区急", "service-section-express"], ["区間急行", "service-section-express"],
-  ["準急", "service-semi-express"]
+  ["準急", "service-semi-express"],
+  ["回送", "service-non-passenger"], ["試運転", "service-non-passenger"]
 ]);
 // 種別の色（CSS の service-○○）。種別の札と列車の絵に使う
 function serviceClass(kind, label) {
@@ -80,6 +81,12 @@ async function readBoard(station) {
       const body = table.createTBody();
       for (const t of board.trains) {
         const row = body.insertRow();
+        if (t.kind === "回送" || t.kind === "試運転") {
+          row.insertCell();
+          row.insertCell().append(kindBadge("回送", "回送"));
+          row.insertCell();
+          continue;
+        }
         row.insertCell().append(node("b","",minuteTime(t.time)));
         const service = row.insertCell();
         if (t.advisory) service.append(advisoryIcon(), " ");
@@ -90,7 +97,7 @@ async function readBoard(station) {
       }
       area.append(table);
     }
-    if (data.boards.some(board => board.trains.some(t => t.advisory)))
+    if (data.boards.some(board => board.trains.some(t => t.advisory && t.kind !== "回送" && t.kind !== "試運転")))
       area.prepend(node("span","advisory-note","⚠ の列車は運転整理中です。今後の運転状況にご注意ください。"));
     schedule.replaceChildren(area);
   } catch { if (selection === station) { schedule.replaceChildren(); show(station.name, "発車案内を取得できませんでした。"); } }
@@ -141,15 +148,15 @@ async function readTrain(t, position) {
     const formation = cars.length ? cars.length + "両編成　" + cars.map(c => c || "形式不明").join("・") : "編成情報未取得";
     const table = node("table","");
     const head = table.createTHead().insertRow();
-    for (const title of ["停車駅","定刻着","到着見込み"]) head.append(node("th","",title));
+    for (const title of (data.nonPassenger ? ["駅","定刻","見込み"] : ["停車駅","定刻着","到着見込み"])) head.append(node("th","",title));
     const body = table.createTBody();
     for (const stop of data.stops) {
       const row = body.insertRow();
       // 到着見込みが定刻より遅れていれば赤く出す
-      row.append(node("td","",stop.name), node("td","",minuteTime(stop.scheduled)),
+      row.append(node("td","",stop.name), node("td","",minuteTime(stop.scheduled) + (stop.action ? " " + stop.action : "")),
         node("td",stop.isLate ? "late-estimate" : "",minuteTime(stop.expected)));
     }
-    schedule.replaceChildren(node("strong","",formation), crowdCard(data.averageOccupancy), data.stops.length ? table : node("p","","この列車のスタフは未登録です。"));
+    schedule.replaceChildren(node("strong","",formation), data.nonPassenger ? node("p","","この列車には乗車できません。") : crowdCard(data.averageOccupancy), data.stops.length ? table : node("p","","この列車のスタフは未登録です。"));
   } catch {
     if (current()) schedule.textContent = "列車の詳細を取得できませんでした。";
   }
@@ -196,7 +203,7 @@ function draw({stations, trains, updated, gameTime}) {
     const number = node("span","number",trainLabel(t.train));
     const service = node("span","train-service");
     service.append(tag);
-    if (t.delay) service.append(node("span","delay","+" + t.delay + "分"));
+    if (t.delay) service.append(node("span","delay","+" + t.delay));
     if (t.advisory) number.append(" ", advisoryIcon());
     btn.append(service,face,number);
     btn.setAttribute("aria-label", [kind,trainLabel(t.train),t.direction,at.label,t.advisory ? advisoryText : ""].filter(Boolean).join(" "));

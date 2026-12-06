@@ -43,7 +43,11 @@ button:focus-visible {outline:2px solid #226ed2;outline-offset:-2px}
 .train-service {min-width:0;max-width:100%;display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:2px}
 .train-service .kind {max-width:100%;overflow-wrap:anywhere;text-align:center}
 .train .number {font-size:10px;font-weight:700;color:#253e60;overflow-wrap:anywhere}
-.delay {color:#ae4c09;font-size:10px;font-weight:700;white-space:nowrap}
+.delay {
+  color:#b42318;font-size:14px;font-weight:800;white-space:nowrap;
+  text-shadow:-1px 0 #fff,1px 0 #fff,0 -1px #fff,0 1px #fff,
+              -.7px -.7px #fff,.7px -.7px #fff,-.7px .7px #fff,.7px .7px #fff;
+}
 footer {position:sticky;bottom:0;z-index:1;padding:10px 14px;border-top:1px solid var(--rule);color:var(--muted);font-size:12px}
 dialog {width:min(390px,92%);max-height:85vh;overflow:auto;border:0;border-radius:16px;padding:20px;color:var(--ink)}
 dialog::backdrop {background:#112c4d70}
@@ -64,6 +68,7 @@ dialog button {padding:6px 18px;border:1px solid #9eb4cc;border-radius:8px;backg
 .service-express        { --badge-color: #b74d00; --train-color: #d76a0b; }
 .service-section-express{ --badge-color: #147444; --train-color: #16864f; }
 .service-semi-express   { --badge-color: #205eb1; --train-color: #38a8dc; }
+.service-non-passenger  { --badge-color: #636363; --train-color: #757575; }
 .service-other          { --badge-color: #586472; --train-color: #586472; }
 .kind{padding:2px 5px;font-size:10px;font-weight:bold;color:white;background:var(--badge-color);border-radius:4px}
 /* 列車の絵は種別の色で塗った記号（普通は黒のまま） */
