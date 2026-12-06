@@ -1762,6 +1762,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 var lever = await d.RelayOpAsync("TH65", new { op = "signal", id = "7", dir = "R" }, adminKey: false);
                 if (lever.Ok) throw new InvalidOperationException("人間卒業モードの間に、信号制御盤のてこが倒せました（両方から扱えてしまう）");
                 d.Log($"申請と許可がそろって、大道寺だけを自動の進路から切り離した。信号制御盤のてこは断る（{lever.Message}）");
+                await GraduateSwitchAsync(d, "TH65", "7R");
             }),
             new(0.8, "ボタン1つで進路が開き、取消でてこが戻る", d => GraduateTakeAsync(d, "TH65", ["30R", "29LB", "7R", "8R", "21RX", "13LC", "2R", "1RA"])),
             new(2.5, "許可を取り消すと、てこが戻り、自動の進路に戻る", async d =>
@@ -1778,6 +1779,105 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             new(2.8, "申請を取り下げる", async d => { await d.RelayOpAsync("TH65", new { op = "graduate", id = "off" }, adminKey: false); d.Log("申請を取り下げた"); })
         ]),
 
+        // 人間卒業モードの切替中: 自動進路構成が大道寺で進路を取っている（ラインライトが白い）ときに申請と許可をそろえると、すぐには動かず切替中になる。
+        // 切替中はボタン（op=take）を断り、自動の進路を列車が通り終わったら動作中になる（2026-12-06 ユーザーの指示）
+        new("人間卒業モードの切替中", "12:00", 8, "司令員の出勤中に、大道寺で自動の進路が出ているときに館浜〜大道寺を許可すると、切替中になってボタンを断り、自動の進路を列車が通り終わってから動作中になる",
+        [
+            new(0.2, "司令員を出勤させる（司令員が手で許可する）", async d => { await d.DispatcherOnAsync(); d.Log("試験の中で作った司令員が出勤した"); }),
+            new(0.4, "大道寺に自動の進路が出たら、申請と許可をそろえる", async d =>
+            {
+                List<string> auto = [];
+                for (var i = 0; i < 80 && auto.Count == 0; i++)   // 実際の時間で40秒まで（8倍速ならロープレ時刻で5分あまり）
+                {
+                    var st = await d.RelayStateAsync("TH65");
+                    var own = st.GetProperty("set").EnumerateArray().Select(x => x.GetString()).ToHashSet();
+                    auto = st.GetProperty("lit").EnumerateArray().Select(x => x.GetProperty("r").GetString() ?? "").Where(r => !own.Contains(r)).ToList();
+                    if (auto.Count == 0) await Task.Delay(500);
+                }
+                if (auto.Count == 0) throw new InvalidOperationException("大道寺に自動の進路が出ませんでした（切替中を試せません）");
+                await d.RelayOpAsync("TH65", new { op = "graduate", id = "on" }, adminKey: false);
+                await d.PostAsync("route/graduate", new { section = "TH76-TH65", allow = true });
+                await Task.Delay(300);
+                var g = (await d.RelayStateAsync("TH65")).GetProperty("graduate");
+                if (!g.GetProperty("switching").GetBoolean())
+                    throw new InvalidOperationException($"自動の進路（{string.Join("・", auto)}）が出ているのに、切替中になりませんでした");
+                if (!await d.PanelControlledAsync("TH65")) throw new InvalidOperationException("切替中なのに、大道寺が自動の進路から切り離されていません（新しい自動の進路を取ってしまう）");
+                d.Log($"自動の進路（{string.Join("・", auto)}）が出ているときに許可した: 切替中になり、自動の進路から切り離した");
+                await GraduateSwitchAsync(d, "TH65", "7R");
+            }),
+            new(0.6, "動作中になったら、ボタン1つで進路が開く", d => GraduateTakeAsync(d, "TH65", ["30R", "29LB", "7R", "8R", "21RX", "13LC", "2R", "1RA"])),
+            new(0.8, "許可を取り消し、申請を取り下げる", async d =>
+            {
+                await d.PostAsync("route/graduate", new { section = "TH76-TH65", allow = false });
+                await d.RelayOpAsync("TH65", new { op = "graduate", id = "off" }, adminKey: false);
+                d.Log("許可を取り消し、申請を取り下げた");
+            })
+        ]),
+
+        // 来ない列車の自動の進路を解く（2026-12-06 ユーザーの決定）: 自動進路構成が進路を取ったあと、その列車が来なくなる（遅れて消された・手前で止まったまま）と、
+        // 進路が開いたまま残り、人間卒業モードの切替中・司令員不在の駅扱いの開放の許可待ちが終わらなかった。駅を人に渡す途中は、
+        // 列車がまだ接近していない自動の進路をサーバーが解く（RouteEngine.ReleaseForHandOver）。
+        // 時刻表の形: 回1750 は新野崎4番線 17:00 発 → 江ノ原信号場 → 大道寺 17:04 着。江ノ原信号場の場内 1RC は新野崎を出たところで取り、その接近鎖錠の区間はもっと先（大道寺の場内は江ノ原信号場に来てから取るので、取ったときにはもう接近している）。ユーザーの代わりが新野崎4番線に出て、出発の進路（6R）の先まで出たところで止まったままにする
+        // （江ノ原信号場の進路は取るが、列車は来ない）。止まったままの 回1750 のうしろに列車が詰まるのは、この場面の見込みどおり
+        new("来ない列車の自動の進路を解く", "16:50", 16, "回1750（ユーザーの代わり）が新野崎を出たところで止まったままになり、江ノ原信号場の進路が開いたまま残る。人間卒業モードを申請・許可すると、その進路を解いて動作中になる。取り下げたあと、司令員不在で信号扱いが江ノ原信号場に出勤すると、その進路を解いて駅扱いを開放する",
+        [
+            new(0.2, "司令員を出勤させ、回1750 で新野崎4番線に出る", async d =>
+            {
+                await d.DispatcherOnAsync();
+                await d.GiveRelayKeyRoleAsync();
+                d.Remember("mode", await d.StationModeAsync("TH66S"), "TH66S");
+                await d.JoinPlayerAsync("回1750", ["TH67_4LT"]);
+                d.Log("試験の中で作った司令員が出勤し、回1750（ユーザーの代わり）が新野崎4番線で運転画面に入った（動かない）");
+            }),
+            new(9.6, "新野崎の出発の進路が出たら、その先まで出て止まる。江ノ原信号場の進路が出たら、人間卒業モードを申請・許可する（列車は来ない）", async d =>
+            {
+                var il67 = await d.InterlockOfAsync("TH67");
+                if (!await Driver.WaitUntilAsync(() => Task.FromResult(d.PlayerRoutes().Any(x => x.Interlocking == il67 && x.RouteName == "6R")), 90))
+                    throw new InvalidOperationException($"回1750 に新野崎の出発の進路 6R が出ません（{await d.StatusAtAsync("回1750", "TH67") ?? "-"}）");
+                d.EnterPlayer(["TH67_SST"]);
+                d.Log("回1750 が新野崎の出発の進路 6R の先（TH67_SST）まで出て、止まった");
+                var routes = await StuckRoutesAsync(d);
+                await d.RelayOpAsync("TH66S", new { op = "graduate", id = "on" }, adminKey: false);
+                await d.PostAsync("route/graduate", new { section = "TH76-TH65", allow = true });
+                d.Log($"回1750 の江ノ原信号場の進路（{string.Join("・", routes)}）が出ている。江ノ原信号場を申請し、館浜〜大道寺を許可した");
+                await WaitStuckReleasedAsync(d, "人間卒業モード");
+                for (var i = 0; ; i++)
+                {
+                    var g = (await d.RelayStateAsync("TH66S")).GetProperty("graduate");
+                    if (g.GetProperty("active").GetBoolean()) { d.Log($"江ノ原信号場が動作中になった（{i * 0.5:0.#}秒）"); break; }
+                    var left = g.GetProperty("left").EnumerateArray().Select(x => x.GetString() ?? "").ToList();
+                    if (left.Intersect(routes).Any() && i > 20) throw new InvalidOperationException($"解いたはずの 回1750 の進路（{string.Join("・", left.Intersect(routes))}）が、切替中の残りに出ています");
+                    if (i >= 240) throw new InvalidOperationException($"実際の時間で2分待っても、江ノ原信号場が切替中のままです（残り: {string.Join("・", left)}）");
+                    await Task.Delay(500);
+                }
+            }),
+            new(12.0, "許可を取り消し、申請を取り下げる（回1750 の江ノ原信号場の進路を取り直す）", async d =>
+            {
+                await d.PostAsync("route/graduate", new { section = "TH76-TH65", allow = false });
+                await d.RelayOpAsync("TH66S", new { op = "graduate", id = "off" }, adminKey: false);
+                var routes = await StuckRoutesAsync(d);
+                d.Log($"許可を取り消し、申請を取り下げた: 回1750 の江ノ原信号場の進路（{string.Join("・", routes)}）をまた取った");
+            }),
+            new(12.5, "司令員が退勤し、信号扱いが江ノ原信号場に出勤すると、来ない列車の進路を解いて駅扱いを開放する。信号扱いが退勤すると元に戻す", async d =>
+            {
+                await d.DispatcherOffAsync();
+                await d.RelayAttendAsync("TH66S", true);
+                await WaitStuckReleasedAsync(d, "駅扱いの開放");
+                if (!await Driver.WaitUntilAsync(async () => await d.ReleaseStateAsync("TH66S") == "auto", 150))
+                    throw new InvalidOperationException("実際の時間で150秒待っても、江ノ原信号場の駅扱いが開放されません");
+                d.Log("江ノ原信号場の駅扱いを開放した（司令員不在）");
+                await d.RelayAttendAsync("TH66S", false);
+                var mode = d.Recall("mode")[0].Train;
+                if (!await Driver.WaitUntilAsync(async () => await d.StationModeAsync("TH66S") == mode && !await d.PanelControlledAsync("TH66S"), 10))
+                    throw new InvalidOperationException($"信号扱いが退勤したのに、江ノ原信号場が元の扱い（{mode}）と自動の進路に戻りません");
+                d.Log($"信号扱いが退勤した: 江ノ原信号場は元の扱い（{mode}）と自動の進路に戻った");
+                d.LeavePlayer();
+                await Task.Delay(1000);
+                foreach (var id in await d.GhostIdsAsync("回1750")) await d.PostAsync("continue/delete", new { id });
+                d.Log("回1750 の運転画面を出て、残した在線を消した");
+            })
+        ], Expected: [("詰まり", "*")]),
+
         // 人間卒業モードの三郷: 三郷には信号制御盤がないが、藤江〜三郷の区間で申請と許可がそろうと、画面のボタンで4つの進路（12R・13R・14L・12L）を取れる。
         // 信号制御盤のてこの操作は断る（盤がない）
         new("人間卒業モードの三郷の4進路", "12:00", 5, "司令員の出勤中に、藤江〜三郷の区間を許可し、三郷を申請すると、三郷を自動の進路から切り離し、ボタンで 12R・13R・14L・12L を取れる。盤のてこの操作は断る。許可を取り消すと自動に戻る",
@@ -1790,6 +1890,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 if (!r.Ok) throw new InvalidOperationException($"三郷の申請が断られました: {r.Message}");
                 await Task.Delay(500);
                 if (!await d.PanelControlledAsync("TH57")) throw new InvalidOperationException("申請と許可がそろったのに、三郷が自動の進路から切り離されていません");
+                await GraduateSwitchAsync(d, "TH57", "13R");
                 var lever = await d.RelayOpAsync("TH57", new { op = "signal", id = "13", dir = "R" }, adminKey: false);
                 if (lever.Ok) throw new InvalidOperationException("信号制御盤のない三郷で、てこの操作が通りました");
                 d.Log($"三郷を自動の進路から切り離した。盤のてこの操作は断る（{lever.Message}）");
@@ -1859,9 +1960,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                     if (!k.Ok) throw new InvalidOperationException($"解放の鍵（{id}）が断られました: {k.Message}");
                 }
                 await d.PostAsync("route/station-mode", new { station = "TH65", mode = d.Recall("mode").FirstOrDefault().Station ?? "train" });
-                await Task.Delay(500);
-                var st = await d.RelayStateAsync("TH65");
-                if (!st.GetProperty("graduate").GetProperty("active").GetBoolean()) throw new InvalidOperationException("鍵を戻したのに、大道寺の人間卒業モードが動きません");
+                await GraduateSwitchAsync(d, "TH65", "7R");
                 d.Log("鍵を N に戻して抜き、駅の扱いを元に戻した: 人間卒業モードがまた動く");
             }),
             new(1.2, "許可を取り消し、申請を取り下げる", async d =>
@@ -1963,8 +2062,12 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 if (rel.GetProperty("notice").ValueKind != JsonValueKind.Object) throw new InvalidOperationException("開放したのに、画面の口に許可の運転通告書が出ません");
                 var lines = rel.GetProperty("notice").GetProperty("lines").EnumerateArray().Select(l => l.GetString() ?? "").ToList();
                 if (!lines.Any(l => l.Contains("駅扱いを開放する"))) throw new InvalidOperationException($"許可の運転通告書の文が違います: {string.Join(" / ", lines)}");
-                var st57 = await d.RelayStateAsync("TH57");
-                if (!st57.GetProperty("graduate").GetProperty("active").GetBoolean()) throw new InvalidOperationException("開放したのに、三郷の人間卒業モードが動きません");
+                // 許可したあと、盤の側の切替中（自動の進路が残っていないかの確かめ）を抜けるまで少し待つ
+                if (!await Driver.WaitUntilAsync(async () => (await d.RelayStateAsync("TH57")).GetProperty("graduate").GetProperty("active").GetBoolean(), 30))
+                {
+                    var g57 = (await d.RelayStateAsync("TH57")).GetProperty("graduate");
+                    throw new InvalidOperationException($"開放したのに、三郷の人間卒業モードが動きません（切替中: {g57.GetProperty("switching").GetBoolean()}、残り: {string.Join("・", g57.GetProperty("left").EnumerateArray().Select(x => x.GetString()))}）");
+                }
                 var fax = await d.RelayFaxAsync("TH64");
                 if (fax != null && !fax.Values.Any(f => f.Lines.Any(l => l.Text.Contains("駅扱いを開放する")))) throw new InvalidOperationException("藤江の FAX に、開放の運転通告書がありません");
                 d.Log($"藤江〜三郷を自動で許可した: {rel.GetProperty("notice").GetProperty("title").GetString()}（{string.Join(" ", lines)}）");
@@ -2203,6 +2306,58 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         }
         if (must) throw new InvalidOperationException($"{station} で、ボタン1つで進路ができませんでした（試した進路: {string.Join("・", tries)}）");
         return false;
+    }
+
+    /// <summary>
+    /// 人間卒業モードの切替中: 申請と許可がそろっても、自動進路構成が取った進路が残っている間は切替中で、ボタン（op=take）を断る。
+    /// 切替中なら断ることを確かめ、自動の進路がなくなって動作中になるまで待つ（実際の時間で1分まで。8倍速ならロープレ時刻で8分）
+    /// </summary>
+    private static async Task GraduateSwitchAsync(Driver d, string station, string tryRoute)
+    {
+        var g = (await d.RelayStateAsync(station)).GetProperty("graduate");
+        if (g.GetProperty("switching").GetBoolean())
+        {
+            var left = string.Join("・", g.GetProperty("left").EnumerateArray().Select(x => x.GetString()));
+            var take = await d.RelayOpAsync(station, new { op = "take", id = tryRoute }, adminKey: false);
+            if (take.Ok) throw new InvalidOperationException($"{station} は切替中（自動の進路 {left} が残っている）なのに、ボタンで進路が取れました");
+            d.Log($"{station}: 切替中（自動の進路 {left} が残っている）。ボタンは断る（{take.Message}）");
+        }
+        else d.Log($"{station}: 自動の進路が残っていなかったので、すぐ動作中になった");
+        for (var i = 0; i < 120; i++)
+        {
+            g = (await d.RelayStateAsync(station)).GetProperty("graduate");
+            if (g.GetProperty("active").GetBoolean()) { if (i > 0) d.Log($"{station}: 自動の進路がなくなり、動作中になった（{i * 0.5:0.#}秒）"); return; }
+            await Task.Delay(500);
+        }
+        throw new InvalidOperationException($"{station} が1分（実際の時間）たっても切替中のままです（残っている自動の進路: {string.Join("・", g.GetProperty("left").EnumerateArray().Select(x => x.GetString()))}）");
+    }
+
+    /// <summary>「来ない列車の自動の進路を解く」: 回1750（ユーザーの代わり）に送っている江ノ原信号場の進路が出るまで待つ（実際の時間で1分まで）。</summary>
+    private static async Task<List<string>> StuckRoutesAsync(Driver d)
+    {
+        var il = await d.InterlockOfAsync("TH66S") ?? throw new InvalidOperationException("江ノ原信号場の連動装置がわかりません");
+        for (var i = 0; i < 120; i++)
+        {
+            var routes = d.PlayerRoutes().Where(r => r.Interlocking == il).Select(r => r.RouteName).ToList();
+            if (routes.Count > 0) return routes;
+            await Task.Delay(500);
+        }
+        throw new InvalidOperationException($"回1750 に江ノ原信号場の進路が出ません（{await d.StatusAtAsync("回1750", "TH66S") ?? "江ノ原信号場を扱っていない"}）");
+    }
+
+    /// <summary>「来ない列車の自動の進路を解く」: 回1750 に送っている江ノ原信号場の進路がなくなり、記録に「自動の進路を解く」が出るまで待つ（実際の時間で30秒まで）。</summary>
+    private static async Task WaitStuckReleasedAsync(Driver d, string what)
+    {
+        var il = await d.InterlockOfAsync("TH66S");
+        for (var i = 0; i < 60; i++)
+        {
+            if (!d.PlayerRoutes().Any(r => r.Interlocking == il)) break;
+            if (i == 59) throw new InvalidOperationException($"{what}: 回1750 は来ないのに、江ノ原信号場の進路（{string.Join("・", d.PlayerRoutes().Where(r => r.Interlocking == il).Select(r => r.RouteName))}）が解けません");
+            await Task.Delay(500);
+        }
+        if (!d.RecordLines("incidents").Any(l => l.Contains("自動の進路を解く: 回1750 江ノ原信号場")))
+            throw new InvalidOperationException($"{what}: 回1750 の江ノ原信号場の進路は消えたが、記録に「自動の進路を解く」が出ていません");
+        d.Log($"{what}: 来ない 回1750 の江ノ原信号場の進路を解いた（{await d.StatusAtAsync("回1750", "TH66S") ?? "-"}）");
     }
 
     /// <summary>大道寺〜藤江の走行順を、今の並び（自動の順）から 1250 と 1206A を入れ替えたものにする（司令用管理画面で並べ替えて送るのと同じ）。</summary>

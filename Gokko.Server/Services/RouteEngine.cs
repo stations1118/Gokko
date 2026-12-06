@@ -76,6 +76,12 @@ public sealed partial class RouteEngine
                     .Where(q => !q.Released && q.CancelledUtc == null && !q.Seen)
                     .Select(q => (q.Def.Interlock, q.Def.Name)).Distinct().ToList();
         };
+        central.AutoOwnedRoutes = () =>
+        {
+            lock (_lock)
+                return _runs.Values.SelectMany(r => r.Requests.Where(q => StillHeld(r, q)))
+                    .Select(q => (q.Def.Interlock, q.Def.Name)).Distinct().ToList();
+        };
         central.AutoHeldRoutes = () =>
         {
             var now = DateTime.UtcNow;
@@ -1182,6 +1188,7 @@ public sealed partial class RouteEngine
             foreach (var id in _mirroredTo.Keys.Where(id => !_runs.ContainsKey(id)).ToList()) _mirroredTo.Remove(id);
             _mirrorLeftoverLogged.RemoveWhere(x => !_runs.ContainsKey(x.Conn));
             _holdLogged.RemoveWhere(x => !_runs.ContainsKey(x.Conn));
+            _handOverLogged.RemoveWhere(x => !_runs.ContainsKey(x.Conn));
             // 手動進路の取消の抑止で、待ち始めを覚えた列車がいなくなったら忘れる
             foreach (var k in _cancelHoldWaitSince.Keys.Where(k => _runs.Values.All(r => r.Train != k.Train)).ToList()) _cancelHoldWaitSince.Remove(k);
             // 「残っていた進路を取消」の記録は、その進路がゲームから消えたら忘れる（同じ進路がまた残ったら、また記録する）
@@ -1468,6 +1475,7 @@ public sealed partial class RouteEngine
             if (_splitsAfterLeave[i].Conn == from) _splitsAfterLeave[i] = _splitsAfterLeave[i] with { Conn = to };
         if (_mirroredTo.Remove(from, out var sent)) _mirroredTo[to] = sent;
         Rekey(_holdLogged, x => x.Conn == from, x => x with { Conn = to });
+        Rekey(_handOverLogged, x => x.Conn == from, x => x with { Conn = to });
         Rekey(_orphanLogged, x => x.Conn == from, x => x with { Conn = to });
         Rekey(_mirrorLeftoverLogged, x => x.Conn == from, x => x with { Conn = to });
     }
@@ -2342,6 +2350,7 @@ public sealed partial class RouteEngine
                     (st.ShuntOutChoice, st.ShuntOut, st.ShuntOutWait) = (null, GroupState.None, "");
             }
             ApplyHold(run, st, now);
+            ReleaseForHandOver(run, st, now);
 
             // 駅に着いた時刻（先頭が構内に入った。始発は認識した時刻）
             if (st.HereUtc == null && (st.IsStart || (run.Front - st.Zone) * step >= 0))
@@ -2807,6 +2816,33 @@ public sealed partial class RouteEngine
             _log.Note($"{label}抑止: {run.Train} {st.St.Name} の {names} を取消（列車はまだ接近していない）");
         }
     }
+
+    /// <summary>
+    /// 駅を自動の進路から切り離して人に渡す途中（人間卒業モードの申請と許可がそろった・司令員不在の駅扱いの開放の申請で自動の進路を止めた）なら、
+    /// サーバーが取ったその駅の進路のうち、列車がまだ接近していないものを解く（2026-12-06 ユーザーの決定）。
+    /// 解かないと、進路を取ったあとでその列車が来なくなったとき（遅れて消された・ほかの道筋へ行った・手前で止まったまま）、進路が開いたまま残り、
+    /// 切替中・開放の許可待ちが終わらない（画面の取消では自動の進路を消せない）。
+    /// 列車が進路か接近鎖錠の区間にいる進路が1つでもあれば、その駅の進路は解かない（その列車が通り抜ければ解ける）。
+    /// 手動進路・駅扱いの強制進路で取った駅は解かない。解いた駅は、切り離しが終わればまた始めから進路を取る。
+    /// </summary>
+    private void ReleaseForHandOver(TrainRun run, StationRun st, DateTime now)
+    {
+        var id = st.St.Id;
+        if (!(_central.GraduateActive(id) || _central.IsReleaseHeld(id))) { _handOverLogged.Remove((run.ConnId, id)); return; }
+        if (st.ManualUsed || _central.IsForced(run.Train, id)) return;
+        var open = OpenRequests(run, st);
+        if (open.Count == 0 || open.Any(r => r.Manual || r.Entered || !CanCancelQuietly(run, st, r.Def))) return;
+        foreach (var r in open) r.CancelledUtc = now;
+        Untrigger(st);
+        if (st.Shunt == GroupState.Requested) st.Shunt = GroupState.None;
+        if (st.ShuntOut == GroupState.Requested) st.ShuntOut = GroupState.None;
+        if (st.ShuntThen == GroupState.Requested) st.ShuntThen = GroupState.None;
+        if (_handOverLogged.Add((run.ConnId, id)))
+            _log.Note($"自動の進路を解く: {run.Train} {st.St.Name} の {string.Join("・", open.Select(r => r.Def.Name))}（駅を人に渡すため。列車はまだ接近していない）");
+    }
+
+    /// <summary>「自動の進路を解く」を記録に出した列車・駅（同じ駅で何度も記録しないため。切り離しが終わったら忘れる）。</summary>
+    private readonly HashSet<(string Conn, string Station)> _handOverLogged = new();
 
     /// <summary>
     /// その進路を、運転士に急な信号の変化を見せずに取り消せるか。

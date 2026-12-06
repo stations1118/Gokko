@@ -597,6 +597,15 @@ public sealed class RelayStation
 
         _keyChanged(_keyIn && _keyPos == "R");   // 鍵が R の駅は、自動の進路から切り離す（RouteEngine が見る）
         _graduateChanged(_gradOn);   // 人間卒業モードの申請も、鍵と同じく自動の進路から切り離す（許可と両方そろったとき）
+        // 切替中: 申請と許可がそろったら、自動進路構成は新しい進路を取らない（CentralControl.IsPanelControlled）。すでに取った自動の進路が
+        // 全部なくなる（列車が通り終わる）まで、画面からは扱わせない。なくなったら動作中にする（2026-12-06 ユーザーの指示。司令員がいないときにぶつからないように）
+        if (!GraduateWanted()) _gradReady = false;
+        else if (!_gradReady && AutoLeft().Count == 0)
+        {
+            _gradReady = true;
+            Event("graduate", "ready");
+            _note($"信号制御盤 {Data.Name}: 自動進路構成の進路がなくなったので、人間卒業モードを動かします");
+        }
         var grad = Graduate();
         if (_wasGraduate && !grad && !KeyLocal()) ReturnLevers();   // 人間卒業モードが止まったら、画面で倒したてこを定位へ戻す（進路は盤と同じく解ける）
         _wasGraduate = grad;
@@ -841,7 +850,30 @@ public sealed class RelayStation
     // 駅扱い（KeyLocal）の駅は信号制御盤だけで扱い、人間卒業モードは動かない（2026-12-05 ユーザーの指示）。人間卒業モードの間は、盤のてこ・ボタンは断る
     private bool Local() => KeyLocal() || Graduate();
     private bool KeyLocal() => !CtcOnly && _adminLocal() && _keyIn && _keyPos == "R";
-    private bool Graduate() => _gradOn && _graduateAllowed() && !KeyLocal();
+    private bool GraduateWanted() => _gradOn && _graduateAllowed() && !KeyLocal();
+    private bool Graduate() => GraduateWanted() && _gradReady;
+    private bool _gradReady;       // 切替中が終わった（自動進路構成が取った進路が、全部なくなった）
+
+    /// <summary>人間卒業モードの切替中（申請と許可がそろい、自動進路構成が取った進路がなくなるのを待っている）。司令用管理画面に出す。</summary>
+    public bool GraduateSwitching { get { lock (_lock) return GraduateWanted() && !_gradReady; } }
+
+    /// <summary>
+    /// 自動進路構成が取って、まだ残っているこの駅の進路: 要求してゲームの一覧にまだ出ていないものと、ゲームで開通していて、列車がまだ最後の区分まで入っていないもの。
+    /// 最後の区分まで入った列車（番線に止まっている列車など）は在線で守られるので数えない。数えると、番線に止まった列車の進路がいつまでも残り、
+    /// その列車の出発の進路を誰も取れずに詰まる（大道寺の 2R）。列車が通り抜けたあと一覧に残っているだけのものも数えない。盤（画面）で取った進路は数えない。
+    /// ゲームに残っていても、サーバーの列車がもう持っていない進路（持ち主の列車が消えた）は数えない（待っても解けないので、切替中が終わらない）。
+    /// 持ち主の列車がまだ接近していない進路は、サーバーが解く（RouteEngine.ReleaseForHandOver）
+    /// </summary>
+    private List<string> AutoLeft() => Data.Routes
+        .Where(r => !_set.ContainsKey(r.Name) && (_autoRequests.Contains(r.Name) || InGame(r) && AutoNotIn(r) && _autoOwned.Contains(r.Name)))
+        .Select(r => r.Name).Distinct().ToList();
+
+    /// <summary>ゲームで開通している自動の進路に、列車がまだ最後の区分まで入っていない（入る前か、途中の区分にいる）。</summary>
+    private bool AutoNotIn(RelayRoute r)
+    {
+        var from = _autoFrom.GetValueOrDefault(r.Name, -1);
+        return from < 0 || from != int.MaxValue && from < r.Groups.Count - 1;
+    }
 
     /// <summary>人間卒業モードの申請が出ていれば、申請した人の社員番号（出ていなければ null。申請した人がわからなければ ""）。</summary>
     public string? GraduateBy { get { lock (_lock) return _gradOn ? _gradBy ?? "" : null; } }
@@ -871,6 +903,7 @@ public sealed class RelayStation
     private string? Take(string id)
     {
         if (KeyLocal()) return $"{Data.Name}は駅扱いで、信号制御盤で扱っています。人間卒業モードの画面からは扱えません";
+        if (GraduateWanted() && !_gradReady) return $"{Data.Name}は切替中です。自動進路構成が取った進路（{string.Join("・", AutoLeft())}）がなくなるまで待ってください";
         if (!Local()) return "いまは進路を取れません（人間卒業モードの申請と、司令用管理画面の許可の両方が要ります）";
         var names = id.Split('+');
         if (names.Length > 2 || names.Any(n => !_routes.ContainsKey(n))) return "その進路はありません";
@@ -939,7 +972,8 @@ public sealed class RelayStation
         local = Local(),
         adminLocal = _adminLocal(),
         key = new { inserted = _keyIn, pos = _keyPos, by = _keyBy },
-        graduate = new { on = _gradOn, by = _gradBy, allowed = _graduateAllowed(), active = Graduate() },   // 人間卒業モード（申請・区間の許可・動いているか）
+        graduate = new { on = _gradOn, by = _gradBy, allowed = _graduateAllowed(), active = Graduate(), switching = GraduateWanted() && !_gradReady,
+            left = GraduateWanted() && !_gradReady ? AutoLeft() : new List<string>() },   // 人間卒業モード（申請・区間の許可・動いているか・切替中と残っている自動の進路）
         allStop = _allStop,
         dir = _dir,
         // 方向の灯: いま取れている区間方向。分からないとき（集中で、まだ向きが決まっていない）は "N"（どちらも点けない）
@@ -1039,16 +1073,19 @@ public sealed class RelayStation
     }
 
     private HashSet<string> _autoRequests = new(); // サーバーが自動で要求していて、まだゲームの一覧に出ていない、この駅の進路
-    private HashSet<string> _autoHeld = new();     // サーバーが自動で取った進路のうち、現示時素（踏切防護）の間で信号を停止に押さえている、この駅の進路
+    private HashSet<string> _autoHeld = new();
+    private HashSet<string> _autoOwned = new();    // サーバーの列車が持っている、この駅の進路（切替中に待つのはこれだけ）     // サーバーが自動で取った進路のうち、現示時素（踏切防護）の間で信号を停止に押さえている、この駅の進路
 
     public void Tick(HashSet<string> gameOcc, HashSet<string>? gameRoutes = null, IReadOnlyList<RelayTrain>? trains = null,
-        IEnumerable<(string Interlock, string Route)>? autoRequests = null, IEnumerable<(string Interlock, string Route)>? autoHeld = null)
+        IEnumerable<(string Interlock, string Route)>? autoRequests = null, IEnumerable<(string Interlock, string Route)>? autoHeld = null,
+        IEnumerable<(string Interlock, string Route)>? autoOwned = null)
     {
         lock (_lock)
         {
             _otherRoutes = gameRoutes ?? new();
             _autoRequests = (autoRequests ?? Array.Empty<(string, string)>()).Where(a => a.Interlock == Data.Interlock).Select(a => a.Route).ToHashSet();
             _autoHeld = (autoHeld ?? Array.Empty<(string, string)>()).Where(a => a.Interlock == Data.Interlock).Select(a => a.Route).ToHashSet();
+            _autoOwned = (autoOwned ?? Array.Empty<(string, string)>()).Where(a => a.Interlock == Data.Interlock).Select(a => a.Route).ToHashSet();
             _trains = trains ?? Array.Empty<RelayTrain>();
             var mine = gameOcc.Where(_known.Contains).ToHashSet();
             if (!mine.SetEquals(_gameOcc)) _gameOcc = mine;
@@ -1109,7 +1146,7 @@ public sealed class RelayStation
         // 信号制御盤のない駅（三郷）は、人間卒業モードの画面の操作だけ
         if (CtcOnly && op is not ("take" or "cancel" or "graduate" or "occ")) return $"{Data.Name}には信号制御盤がありません（人間卒業モードの画面から扱います）";
         // 人間卒業モードで扱っている間は、盤のてこ・ボタンで進路や転てつ器を動かさない（両方から扱って食い違わないように。鍵・一斉停止・接近ボタンは扱える）
-        if (Graduate() && op is ("signal" or "point" or "dest" or "direction" or "area"))
+        if (GraduateWanted() && op is ("signal" or "point" or "dest" or "direction" or "area"))
             return "人間卒業モードで扱っています。信号制御盤から扱うには、司令用管理画面で駅扱いにして、解放の鍵を R にしてください";
         switch (op)
         {
@@ -1360,10 +1397,11 @@ public sealed class RelayPanels : IDisposable
             foreach (var id in _seen.Keys.Where(id => players.All(p => p.ConnectionId != id)).ToList()) _seen.Remove(id);
             var auto = _central.AutoRouteRequests(); // ロックの外で（RouteEngine のロックの中から盤を読むので、盤のロックの中では呼ばない）
             var held = _central.AutoHeldRoutes();
+            var owned = _central.AutoOwnedRoutes();
             // 1駅が例外を出しても、ほかの駅は続ける（後ろに並ぶ駅が毎回飛ばされないように）
             foreach (var (id, s) in _stations)
             {
-                try { s.Tick(occ, routes, trains, auto, held); }
+                try { s.Tick(occ, routes, trains, auto, held, owned); }
                 catch (Exception e) { LogError(id, e); }
             }
         }
