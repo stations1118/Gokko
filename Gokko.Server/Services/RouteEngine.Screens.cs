@@ -715,7 +715,25 @@ public sealed partial class RouteEngine
 
     /// <summary>列車走行位置に出す列車: 本線・旅客ホーム側の回路に少しでもいる。編成全体が側線・留置線に入ったら出さない。</summary>
     private bool VisibleOnPassengerMap(TrainRun run) =>
-        run.HasPosition && _data.Line.HasPassengerCircuit(run.Player.TrackCircuits);
+        run.HasPosition && _data.Line.HasPassengerCircuit(run.Player.TrackCircuits)
+        && !run.Train.StartsWith("連") && !run.Train.StartsWith("解"); // 増結・解放用の入換列番は旅客案内の対象外
+
+    private static bool NonPassengerService(TrainRun run) => run.NumberKind == "回送" || run.Type == "回送";
+
+    private static string PassengerMapLabel(TrainRun run)
+    {
+        if (NonPassengerService(run))
+            return run.Train.StartsWith("試") || run.Dia?.TypeLabel == "試運転" ? "試運転" : "回送";
+        return run.Dia is { } dia && dia.Type == run.NumberKind ? dia.TypeLabel : run.NumberKind;
+    }
+
+    // 非営業列車がその駅で行う扱いと所定時刻。停車・着止まりを通過として案内しない。
+    private static (string Action, string? Time) NonPassengerCall(DiaStop stop, string? change)
+    {
+        if (change == "打ち切り") return ("着", stop.Arr ?? stop.Dep);
+        if (change == "通過" || change != "停車" && stop.Stop == "通") return ("通過", stop.Dep ?? stop.Arr);
+        return stop.Dep != null ? ("発", stop.Dep) : ("着", stop.Arr);
+    }
 
     /// <summary>
     /// 列車走行位置（passenger.html）で列車を押したとき: 行き先・編成（車両ごとの形式）と、お客様が乗り降りする駅の定刻着・到着見込み。
@@ -725,8 +743,9 @@ public sealed partial class RouteEngine
     {
         lock (_lock)
         {
-            var run = _runs.Values.FirstOrDefault(r => VisibleOnPassengerMap(r) && r.Train == train && r.Type != "回送" && r.NumberKind != "回送"); // 回送・試運転はお客様に出さない
+            var run = _runs.Values.FirstOrDefault(r => VisibleOnPassengerMap(r) && r.Train == train);
             if (run == null) return null;
+            var nonPassenger = NonPassengerService(run);
             var rows = new List<object>();
             var dest = "";
             if (run.Dia is { } dia)
@@ -745,10 +764,11 @@ public sealed partial class RouteEngine
                     var end = change == "打ち切り";
                     // 臨時停車の運転停車（乗り降りしない）は、案内の行き先・停車駅に入れない
                     var passengerStop = change == "停車" && !(s.StationId is { } os && _central.StopKind(train, os) == "運転停車") || (change != "通過" && change != "停車" && s.Stop is not ("通" or "運停"));
-                    if ((end || passengerStop) && !(s.StationId?.EndsWith("S") == true || s.Name.Contains("信号場") || s.Name is "江原信" or "珠川信"))
+                    if ((nonPassenger ? s.StationId is { } lineId && _data.Line.ZoneOfStation(lineId) >= 0 : end || passengerStop) && !(s.StationId?.EndsWith("S") == true || s.Name.Contains("信号場") || s.Name is "江原信" or "珠川信"))
                     {
                         dest = s.Name;
-                        var scheduled = StopArr(dia, s) ?? s.Dep; // 着時刻のない駅（始発・発時刻だけの駅）は発時刻。催物用臨停設定の臨時停車は、通過時刻 − 停車時間
+                        var call = NonPassengerCall(s, change);
+                        var scheduled = nonPassenger ? call.Time : StopArr(dia, s) ?? s.Dep; // 着時刻のない駅（始発・発時刻だけの駅）は発時刻。催物用臨停設定の臨時停車は、通過時刻 − 停車時間
                         var arrived = s.StationId != null && run.ActualArr.ContainsKey(s.StationId);
                         var passed = i <= lastPassed;
                         // 到着見込み: 遅れがあれば定刻に足す。なければ、次の駅だけ走行時間から見込む
@@ -769,14 +789,14 @@ public sealed partial class RouteEngine
                         // 到着見込みが定刻より後の分（画面で赤く出す）
                         var isLate = expectedSeconds is { } estimate && scheduledSeconds is { } plan
                             && Math.Floor(Math.Round(estimate) / 60) > Math.Floor(plan / 60);
-                        rows.Add(new { name = s.Name, scheduled, expected, isLate });
+                        rows.Add(new { name = s.Name, scheduled, expected, isLate, action = nonPassenger ? call.Action : null });
                     }
                     if (end) break;
                 }
                 // 行き先は時刻表の行き先。司令が途中で打ち切りにしたときだけ、打ち切りの駅
                 if (!dia.Stops.Any(s => s.StationId is { } sid && _central.StopOverride(train, sid) == "打ち切り") && dia.Dest.Length > 0) dest = dia.Dest;
             }
-            return new { train, dest, cars = run.Player.CarModels, averageOccupancy = run.Player.AverageOccupancy, stops = rows };
+            return new { train, dest, nonPassenger, cars = run.Player.CarModels, averageOccupancy = run.Player.AverageOccupancy, stops = rows };
         }
     }
 
@@ -825,6 +845,52 @@ public sealed partial class RouteEngine
         return entries.OrderBy(e => e.Train.Seconds).ToLookup(e => e.Station, e => e.Train);
     }
 
+    // 本線に在線する非営業列車について、その駅の次の扱いを返す。
+    private PassengerDeparture? NonPassengerBoardRow(TrainRun run, string id, int zone, double now)
+    {
+        var step = run.Dir.Step();
+        if (run.ActualDep.ContainsKey(id) || (run.Rear - zone) * step > 0) return null;
+        var end = PlanEnd(run);
+        if (end is { } endZone && (zone - endZone) * step > 0) return null;
+        var station = run.Stations.FirstOrDefault(s => s.St.Id == id);
+        if (station?.Done == true) return null;
+
+        var dia = run.Dia;
+        var stop = dia?.Stops.FirstOrDefault(s => s.StationId == id);
+        var change = StopChange(run.Train, dia, id);
+        var plan = _orderPlan?.Times.GetValueOrDefault((run.Train, id));
+        if (stop != null)
+        {
+            var call = NonPassengerCall(stop, change);
+            if (call.Action == "着" && run.ActualArr.ContainsKey(id)) return null;
+            if (call.Time is { } time && DiaTime.DaySec(time) is { } seconds)
+            {
+                var orderAt = (call.Action == "着" ? plan?.Arr : plan?.Dep) ?? seconds + Math.Max(0, run.Delay ?? 0);
+                return new PassengerDeparture(run.Train, "回送", "", time, station?.Track ?? stop.Track, run.Dir, orderAt);
+            }
+            if (call.Action != "通過") return null;
+        }
+
+        // スタフに通過時刻を載せていない途中駅。列車がこの先の駅まで走ることを確認してから見込む。
+        if ((zone - run.Front) * step <= 0 || change is "停車" or "打ち切り" || station?.Terminal == true) return null;
+        var line = _data.Line;
+        var gameStop = run.Player.Stops.FirstOrDefault(s => line.StationIdByName(s.Name) == id);
+        if (change != "通過" && (station?.StopType is "停車" or "運転停車" || StopTypeLabel(gameStop?.StopType) != "通過")) return null;
+        bool Beyond(string? sid)
+        {
+            var z = sid != null ? line.ZoneOfStation(sid) : -1;
+            return z >= 0 && (z - zone) * step > 0;
+        }
+        var continues = dia != null ? dia.Stops.Any(s => Beyond(s.StationId))
+            : run.Player.Stops.Any(s => Beyond(line.StationIdByName(s.Name)));
+        if (!continues && !(end is { } terminal && (terminal - zone) * step > 0)) return null;
+        var estimate = plan?.Arr;
+        if (estimate == null && _model.SecondsTo(RunType(run), run.Dir, run.Front, run.Fraction, id) is { } left)
+            estimate = now + left;
+        return estimate is { } eta ? new PassengerDeparture(run.Train, "回送", "", DiaTime.Format(eta), station?.Track,
+            run.Dir, eta) : null;
+    }
+
     /// <summary>
     /// 列車走行位置で駅を押したときの発車案内: 方面ごとに、これから発車する4本（定刻発・種別・行き先・のりば・運転整理中か）。
     /// まだ出ていない列車は時刻表の時刻から、走っている列車はまだその駅を出ていなければ入れる（通過・打ち切りの指示がある列車は除く）。
@@ -859,9 +925,16 @@ public sealed partial class RouteEngine
                     if (station != null && (station.Done || IsCutOff(run, station))) continue;
                     if (_central.StopOverride(run.Train, id) is "通過" or "打ち切り") continue;
                     var adjusted = _orderPlan?.Times.GetValueOrDefault((run.Train, id))?.Dep ?? dep.Seconds;
-                    if (run.NumberKind != "回送") // 今の列番が回送の列車は出さない
+                    if (!NonPassengerService(run)) // 本線の非営業列車は下で通過駅も含めて扱う
                         candidates.Add(dep with { Train = run.Train, Kind = run.NumberKind, Seconds = adjusted });
                 }
+            }
+
+            foreach (var run in _runs.Values)
+            {
+                if (NonPassengerService(run) && VisibleOnPassengerMap(run)
+                    && NonPassengerBoardRow(run, id, zone, now) is { } row)
+                    candidates.Add(row);
             }
 
             PassengerDeparture[] Next(Dir dir)
@@ -913,11 +986,11 @@ public sealed partial class RouteEngine
                     kinds = PassengerKindOrder.Where(kind => kinds[id].Contains(kind)).ToArray()
                 }).ToArray();
             var advisories = _central.PassengerAdvisoryTrains();
-            var trains = _runs.Values.Where(r => VisibleOnPassengerMap(r) && r.Type != "回送" && r.NumberKind != "回送").Select(r => new // 回送・試運転はお客様に出さない
+            var trains = _runs.Values.Where(VisibleOnPassengerMap).Select(r => new
             {
                 // 種別は今の列番の記号から。時刻表と同じ種別なら時刻表の書き方（通勤特急 など）
-                train = r.Train, advisory = advisories.Contains(r.Train), kind = r.NumberKind,
-                type = r.Dia is { } dia && dia.Type == r.NumberKind ? dia.TypeLabel : r.NumberKind, direction = r.Dir.Label(), zone = r.Front,
+                train = r.Train, advisory = advisories.Contains(r.Train), kind = NonPassengerService(r) ? "回送" : r.NumberKind,
+                type = PassengerMapLabel(r), direction = r.Dir.Label(), zone = r.Front,
                 destination = r.Dia is { } d ? (d.Dest.Length > 0 ? d.Dest : d.Stops.LastOrDefault()?.Name) : null, // 時刻表の行き先
                 delay = r.Delay is { } seconds && seconds >= 60 ? (int)(seconds / 60) : 0
             }).ToArray();
