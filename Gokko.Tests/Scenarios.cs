@@ -38,6 +38,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         list.Add(CrossingStop());
         list.Add(GroupCancel());
         list.Add(GroupSwap());
+        list.Add(FromTrackChanged());
         list.Add(CrossingProtect(false));
         list.Add(CrossingProtect(true));
         return list;
@@ -157,6 +158,68 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
 
         return new Scenario("臨時列車のグループで運休", "12:00", 24,
             "所定の列車を全区間の運休と、途中の駅から先の運休（打ち切り）にしたグループを適用する。運行番号でつながる後の列車も出ず、打ち切りの列車はその駅まで走り、タブレットに運休が出る。取り消すと戻り、運転整理の記録に残る", steps);
+    }
+
+    /// <summary>
+    /// 前運用の列車の番線を変えたら、変えたあとの番線から臨時列車を出せる（運転課。参加者から上がった不具合。2026-12-06）。
+    /// 赤山町 1番線に着いて留置になる 2351 を3番線に変え、その車両で 臨2351（赤山町 3番線 → 大道寺）を出す。
+    /// 番線の変え方は2つ: このグループで所定の列車の変更として変える、司令用管理画面（route/track）で変える。どちらも確かめで誤りが出ないこと。
+    /// 変えなければ、今までどおり「1番線から出してください」の誤りになること。
+    /// </summary>
+    private static Scenario FromTrackChanged()
+    {
+        static string? S(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        static double Sec(string? t) => Rules.TryParseTime(t ?? "", out var s) ? s : -1;
+        static string Hms(double s) => $"{(int)(s / 3600) % 24:00}:{(int)(s / 60) % 60:00}:{(int)s % 60:00}";
+        var steps = new List<Step>
+        {
+            new(0.2, "2351 の番線を3番線に変えて、臨2351 を3番線から出す（グループの中の変更・司令用管理画面の番線変更）", async d =>
+            {
+                var token = await d.CrewTokenAsync("試験の運転課", "運転課課長代理");
+                var plan = await d.CrewCallAsync(token, HttpMethod.Get, "/api/untenka/plan", null);
+                var trains = plan.GetProperty("trains").EnumerateArray().ToList();
+                var b = trains.First(t => S(t, "train") == "2351");
+                var bStops = b.GetProperty("stops").EnumerateArray().ToList();
+                if (S(bStops[^1], "st") != "TH58" || bStops[^1].GetProperty("track").ToString() != "1")
+                    throw new InvalidOperationException("2351 が赤山町1番線で終わる列車ではありません（場面の前提が変わった）");
+                // 赤山町 → 大道寺の時刻は、同じ区間を走る所定の普通の時刻を写して、2351 が着いてからにずらす
+                var src = trains.First(t => S(t, "type") == "普通" && t.GetProperty("stops").EnumerateArray().Select(s => S(s, "st")).ToList() is var ids
+                    && ids.IndexOf("TH58") >= 0 && ids.IndexOf("TH65") > ids.IndexOf("TH58"));
+                var ss = src.GetProperty("stops").EnumerateArray().ToList();
+                int i0 = ss.FindIndex(s => S(s, "st") == "TH58"), i1 = ss.FindIndex(s => S(s, "st") == "TH65");
+                var shift = Sec(S(bStops[^1], "arr")) + 600 - Sec(S(ss[i0], "dep"));
+                string? T(string? t) => t == null ? null : Hms(Sec(t) + shift);
+                var rinji = ss.Skip(i0).Take(i1 - i0 + 1).Select((s, k) => (object)new
+                {
+                    st = S(s, "st"), stop = k == 0 || k == i1 - i0 ? "停" : S(s, "stop"),
+                    arr = k == 0 ? null : T(S(s, "arr")), dep = k == i1 - i0 ? null : T(S(s, "dep") ?? S(s, "arr")),
+                    track = k == 0 ? 3 : s.GetProperty("track").ValueKind == JsonValueKind.Number ? s.GetProperty("track").GetInt32() : (int?)null
+                }).ToList();
+                object Rinji() => new { number = "臨2351", type = "普通", unyo = "90", label = "", dest = "大道寺", cars = b.TryGetProperty("cars", out var c) && c.ValueKind == JsonValueKind.Number ? c.GetInt32() : 3,
+                    turnHow = "なし", turnNext = "", turnVia = "", from = "2351", @base = false, stops = rinji };
+                object BaseChange() => new { number = "2351", type = "普通", unyo = "", label = "", dest = "", cars = 0, turnHow = "", turnNext = "", turnVia = "", from = "", @base = true,
+                    stops = bStops.Select((s, k) => (object)new { st = S(s, "st"), stop = S(s, "stop"), arr = S(s, "arr"), dep = S(s, "dep"),
+                        track = k == bStops.Count - 1 ? 3 : s.GetProperty("track").ValueKind == JsonValueKind.Number ? s.GetProperty("track").GetInt32() : (int?)null }).ToList() };
+                async Task<List<string>> Errors(params object[] ts)
+                {
+                    var chk = await d.CrewCallAsync(token, HttpMethod.Post, "/api/untenka/check", new { trains = ts });
+                    return chk.GetProperty("errors").EnumerateArray().Select(x => x.GetString()!).ToList();
+                }
+                bool Track(List<string> es) => es.Any(e => e.Contains("番線から出してください"));
+                var none = await Errors(Rinji());
+                d.Log($"番線を変えないとき: {string.Join(" / ", none.Where(e => e.Contains("番線")))}");
+                if (!Track(none)) throw new InvalidOperationException("番線を変えていないのに、3番線から出す 臨2351 が誤りになりません");
+                var inGroup = await Errors(BaseChange(), Rinji());
+                d.Log($"グループの中で 2351 を3番線に変えたとき: {(inGroup.Count == 0 ? "誤りなし" : string.Join(" / ", inGroup))}");
+                if (Track(inGroup)) throw new InvalidOperationException($"グループの中で 2351 を3番線に変えたのに、誤りになります: {string.Join(" / ", inGroup)}");
+                await d.PostAsync("route/track", new { train = "2351", station = "TH58", track = 3 });
+                var byPanel = await Errors(Rinji());
+                d.Log($"司令用管理画面で 2351 を3番線に変えたとき: {(byPanel.Count == 0 ? "誤りなし" : string.Join(" / ", byPanel))}");
+                if (Track(byPanel)) throw new InvalidOperationException($"司令用管理画面で 2351 を3番線に変えたのに、誤りになります: {string.Join(" / ", byPanel)}");
+            })
+        };
+        return new Scenario("前運用の番線を変えて臨時列車を出す", "23:00", 2,
+            "赤山町1番線で留置になる 2351 を3番線に変え（グループの中の変更・司令用管理画面の番線変更）、その車両で 臨2351 を3番線から出す。どちらでも確かめで誤りが出ないこと", steps);
     }
 
     /// <summary>

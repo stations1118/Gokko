@@ -138,6 +138,23 @@ public sealed class TempTrains
     /// <summary>ダイヤ（窓口が運休の一覧を作るのに使う）。</summary>
     public RailData Rail => _rail;
 
+    /// <summary>
+    /// 司令用管理画面で変えた番線（列番, 駅 ID → 番線。変えていなければ null）。前運用の列車が着く番線を確かめるのに使う（Program.cs でつなぐ）
+    /// </summary>
+    public Func<string, string, int?>? TrackOverride { get; set; }
+
+    /// <summary>
+    /// 前運用にした所定の列車が、終点（駅 stationId）に着く番線: 司令用管理画面で変えた番線 → このグループで変えた番線（所定の列車の変更）
+    /// → ほかの適用中のグループで変えた番線（重ねたダイヤ）→ 所定の番線。
+    /// </summary>
+    private int? FromArrivalTrack(string from, string stationId, List<TrainSpec> trains, DiaStop baseLast)
+    {
+        if (TrackOverride?.Invoke(from, stationId) is { } tk) return tk;
+        if (trains.FirstOrDefault(x => x.Base && x.Number == from) is { Stops.Count: > 0 } bc && bc.Stops[^1].St == stationId && bc.Stops[^1].Track is { } bt) return bt;
+        if (_rail.Dia.TryGetValue(from, out var cd) && cd.Stops.LastOrDefault(s => s.StationId != null) is { } cl && cl.StationId == stationId && cl.Track is { } dt) return dt;
+        return baseLast.Track;
+    }
+
     public TempTrains(string dataDir, RailData rail, ILogger<TempTrains>? log = null)
     {
         _path = Path.Combine(dataDir, FileName);
@@ -1033,8 +1050,10 @@ public sealed class TempTrains
                 else if (fd.Stops.LastOrDefault() is not { } fl || fl.StationId != first.St) errors.Add($"{n}: 所定の {t.From} は{fname}で終わる列車ではありません");
                 else
                 {
-                    if (fl.Track != null && first.Track != null && fl.Track != first.Track)
-                        errors.Add($"{n}: 所定の {t.From} は{fname} {fl.Track}番線に着きます。この列車も {fl.Track}番線から出してください");
+                    // 番線を変えた（このグループ・司令用管理画面・ほかの適用中のグループ）なら、変えたあとの番線から出す
+                    var arrTrack = FromArrivalTrack(t.From, first.St, trains, fl);
+                    if (arrTrack != null && first.Track != null && arrTrack != first.Track)
+                        errors.Add($"{n}: {t.From} は{fname} {arrTrack}番線に着きます{(arrTrack != fl.Track ? "（番線を変えたあと）" : "")}。この列車も {arrTrack}番線から出してください");
                     if (DaySec(fl.Arr ?? fl.Dep) is { } fa && DaySec(first.Dep) is { } fdp && fdp < fa)
                         errors.Add($"{n}: 所定の {t.From} が{fname}に着くより前に出ることになっています");
                     if (trains.Any(x => x != t && x.From == t.From)) errors.Add($"{n}: 所定の {t.From} は、ほかの列車の前運用にもなっています");
