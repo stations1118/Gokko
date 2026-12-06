@@ -39,6 +39,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         list.Add(GroupCancel());
         list.Add(GroupSwap());
         list.Add(FromTrackChanged());
+        list.Add(GroupCutContinue());
         list.Add(CrossingProtect(false));
         list.Add(CrossingProtect(true));
         return list;
@@ -311,6 +312,97 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         if (bad.Count > 0)
             throw new InvalidOperationException($"運転課のグループの運休・差し替えが通告になっています: {string.Join(" / ", bad.Select(n => $"第{n.Number}号 {n.Train} {string.Join("・", n.Ticket)}"))}");
         d.Log($"運転課のグループの運休・差し替え（{string.Join("・", trains)}）は下書きまでで、通告は出ていない（通告は全部で {notices.Count}件）");
+    }
+
+    /// <summary>
+    /// 打ち切りにした列車から、別の列番で続けて走る（運転課の臨時列車のグループ。ユーザーが決めた。2026-12-06）。
+    /// 所定の準急 2386C（館浜 23:40 発 → 江原検）を新野崎から先を運休（打ち切り）にし、臨時列車の急行 2386B の前運用にする。
+    /// 2386C は新野崎に着いたあと、そのまま 2386B として新野崎から出る（2386B が別に出庫しない）。番線が違えば誤り、打ち切りにしていなければ誤り。
+    /// </summary>
+    private static Scenario GroupCutContinue()
+    {
+        const string cutNo = "2386C", newNo = "2386B";
+        string? token = null, groupId = null, at = null;
+        object[] trains = Array.Empty<object>();
+        bool cutSeen = false, newSeen = false;
+        static double Sec(string? t) => Rules.TryParseTime(t ?? "", out var s) ? s : -1;
+        static string Hms(double s) => $"{(int)(s / 3600) % 24:00}:{(int)(s / 60) % 60:00}:{(int)s % 60:00}";
+        static string? S(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        static int? Tk(JsonElement s) => s.TryGetProperty("track", out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt32() : null;
+
+        var steps = new List<Step>
+        {
+            new(0.2, "2386C を新野崎で打ち切り、2386B の前運用にする。確かめ・保存・申請・承認・適用する", async d =>
+            {
+                token = await d.CrewTokenAsync("試験の運転課", "運転課課長代理", "司令員");
+                var plan = await d.CrewCallAsync(token, HttpMethod.Get, "/api/untenka/plan", null);
+                var src = plan.GetProperty("trains").EnumerateArray().First(t => S(t, "train") == cutNo);
+                var ss = src.GetProperty("stops").EnumerateArray().ToList();
+                var bas = await d.CrewCallAsync(token, HttpMethod.Get, "/api/untenka/base", null);
+                var nid = S(bas.GetProperty("stations").EnumerateArray().First(x => S(x, "name") == "新野崎"), "id");
+                var k = ss.FindIndex(s => S(s, "st") == nid);
+                if (k <= 0 || k >= ss.Count - 1 || S(ss[k], "stop") != "停") throw new InvalidOperationException($"{cutNo} が新野崎に途中で停車する列車ではありません（場面の前提が変わった）");
+                at = S(ss[k], "st");
+                var shift = Sec(S(ss[k], "arr")) + 120 - Sec(S(ss[k], "dep"));
+                string? T(string? t) => t == null ? null : Hms(Sec(t) + shift);
+                // 新野崎から先は 2386C と同じ駅・番線を、新野崎の発車を着いてから2分にずらして、急行（列番の末尾 B）として走る
+                List<object> Stops(int? firstTrack) => ss.Skip(k).Select((s, i) => (object)new
+                {
+                    st = S(s, "st"), stop = i == 0 || i == ss.Count - 1 - k ? "停" : S(s, "stop"),
+                    arr = i == 0 ? null : T(S(s, "arr")), dep = i == ss.Count - 1 - k ? null : T(S(s, "dep") ?? S(s, "arr")),
+                    track = i == 0 ? firstTrack : Tk(s)
+                }).ToList();
+                object Cont(int? firstTrack) => new { number = newNo, type = "急行", unyo = S(src, "unyo") ?? "86", label = "", dest = "", cars = 0,
+                    turnHow = "なし", turnNext = "", turnVia = "", from = cutNo, @base = false, stops = Stops(firstTrack) };
+                object Cut() => new { number = cutNo, cancel = "先", cancelAt = at, unyo = "", type = "", stops = Array.Empty<object>() };
+                async Task<JsonElement> Check(params object[] ts) => await d.CrewCallAsync(token, HttpMethod.Post, "/api/untenka/check", new { trains = ts });
+                List<string> Errs(JsonElement c) => c.GetProperty("errors").EnumerateArray().Select(x => x.GetString()!).ToList();
+
+                var noCut = Errs(await Check(Cont(Tk(ss[k]))));
+                d.Log($"打ち切りにしないとき: {string.Join(" / ", noCut)}");
+                if (!noCut.Any(e => e.Contains("終点のあとも走る"))) throw new InvalidOperationException($"打ち切りにしていない {cutNo} を前運用にしても誤りになりません");
+                var other = Tk(ss[k]) == 1 ? 2 : 1;
+                var wrong = Errs(await Check(Cut(), Cont(other)));
+                d.Log($"番線が違うとき: {string.Join(" / ", wrong)}");
+                if (!wrong.Any(e => e.Contains("番線から出してください"))) throw new InvalidOperationException("打ち切りの駅に着く番線と違う番線から出しても誤りになりません");
+
+                trains = new[] { Cut(), Cont(Tk(ss[k])) };
+                var chk = await Check(trains);
+                if (Errs(chk).Count > 0) throw new InvalidOperationException($"確かめで誤り: {string.Join(" / ", Errs(chk))}");
+                var texts = chk.GetProperty("cancels").EnumerateArray().ToDictionary(c => S(c, "number")!, c => S(c, "text") ?? "");
+                foreach (var (n, t) in texts) d.Log($"運休: {n} {t}");
+                if (!texts.TryGetValue(cutNo, out var ct) || !ct.Contains($"{newNo} に回す")) throw new InvalidOperationException($"{cutNo} の運休が「…{newNo} に回す」になっていません: {ct}");
+
+                var saved = await d.CrewCallAsync(token, HttpMethod.Post, "/api/untenka/groups", new { name = "試験の打ち切りから続けて", trains });
+                groupId = S(saved, "id");
+                await d.CrewCallAsync(token, HttpMethod.Post, "/api/untenka/act", new { id = groupId, action = "submit" });
+                await d.CrewCallAsync(token, HttpMethod.Post, "/api/untenka/act", new { id = groupId, action = "approve" });
+                await d.CrewCallAsync(token, HttpMethod.Post, "/api/dia/temptrains", new { id = groupId, action = "apply" });
+                d.Log($"グループ {groupId} を適用した（{cutNo} を新野崎 {Tk(ss[k])}番線で打ち切り、{newNo} として {T(S(ss[k], "dep"))} 発）");
+            })
+        };
+        for (var t = 1.0; t <= 26; t += 0.5)
+            steps.Add(new(t, "2386C が新野崎まで走り、そのまま 2386B として出る（2386B が別に出ない）", async d =>
+            {
+                var ai = (await d.AiTrainsAsync()).Select(Rules.ShownTrain).ToHashSet();
+                if (ai.Contains(cutNo) && !cutSeen) { cutSeen = true; d.Log($"{cutNo} が出た"); }
+                if (ai.Contains(newNo) && !newSeen)
+                {
+                    newSeen = true;
+                    d.Log($"{newNo} が出た（{cutNo} は{(ai.Contains(cutNo) ? "まだいる" : "もういない")}）");
+                    if (!cutSeen) throw new InvalidOperationException($"{cutNo} が出る前に {newNo} が出ました（別の車両で出庫している）");
+                    if (ai.Contains(cutNo)) throw new InvalidOperationException($"{cutNo} と {newNo} が同時に走っています（{cutNo} の車両が {newNo} にならず、別の車両で出ている）");
+                }
+            }));
+        steps.Add(new(27, "2386B が走った", async d =>
+        {
+            if (!cutSeen) throw new InvalidOperationException($"{cutNo} が自動運転で出ていません");
+            if (!newSeen) throw new InvalidOperationException($"{newNo} が自動運転で出ていません: {await d.AiStatusAsync(cutNo)}");
+            await d.CrewCallAsync(token!, HttpMethod.Post, "/api/dia/temptrains", new { id = groupId, action = "cancel" });
+            d.Log("グループを取り消した");
+        }));
+        return new Scenario("打ち切りにした列車から続けて", "23:35", 28,
+            "所定の 2386C を新野崎から先を運休（打ち切り）にし、臨時列車 2386B の前運用にする。打ち切りにしていない・番線が違うと誤り。適用すると 2386C は新野崎に着いたあと、そのまま 2386B として出る", steps);
     }
 
     private static Scenario GroupSwap()

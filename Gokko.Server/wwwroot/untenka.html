@@ -211,7 +211,7 @@
         </div>
         <div class="row">
           発駅: <select id="tFrom"></select>
-          <span id="tPrevBox" hidden>前運用: <select id="tPrev" title="発駅でほかの列車（このグループの列車か所定の列車）から切り離した車両で出るとき（「解＋元の列番」の切り離しの列車を作ってつなぎます）。終夜なら、留置になる所定の列車（滞泊など）から続けて走るときも"></select></span>
+          <span id="tPrevBox" hidden>前運用: <select id="tPrev" title="発駅でほかの列車（このグループの列車か所定の列車）から切り離した車両で出るとき（「解＋元の列番」の切り離しの列車を作ってつなぎます）。このグループで発駅から先を運休（打ち切り）にした所定の列車から、そのまま続けて走るときも。終夜なら、留置になる所定の列車（滞泊など）から続けて走るときも"></select></span>
           発車: <input id="tDep" class="t-in" placeholder="10:00">
           終点: <select id="tTo"></select>
           <button id="lay">駅を並べる</button>
@@ -741,6 +741,20 @@
     const arrOf = (p) => { const l = p.stops[p.stops.length - 1]; return sec(l.arr || l.dep) ?? 0; };
     return plan.filter((p) => p.stay && !p.trial && p.stops.length && p.stops[p.stops.length - 1].st === first.st).sort((a, b) => arrOf(a) - arrOf(b));
   }
+  // ---- 前運用（打ち切り）: このグループで発駅から先を運休（打ち切り）にした所定の列車から、そのまま続けて走る ----
+  function cutCandidates(t) {
+    const first = t.stops[0];
+    if (!first || !plan || /^[解連]/.test(t.number || "")) return [];
+    const stopAt = (p) => p.stops.find((s) => s.st === first.st);
+    return (cur.cancels || []).filter((c) => c.cancel === "先" && c.cancelAt === first.st)
+      .map((c) => plan.find((p) => p.name === c.number)).filter((p) => p && stopAt(p))
+      .sort((a, b) => (sec(stopAt(a).arr || stopAt(a).dep) ?? 0) - (sec(stopAt(b).arr || stopAt(b).dep) ?? 0));
+  }
+  // 前運用の所定の列車が、発駅に着く駅（打ち切りなら打ち切りの駅、留置なら終点）
+  const prevStopOf = (t, p) => {
+    const cut = (cur.cancels || []).some((c) => c.cancel === "先" && c.number === p.name && c.cancelAt === t.stops[0]?.st);
+    return cut ? p.stops.find((s) => s.st === t.stops[0].st) : p.stops[p.stops.length - 1];
+  };
   // ---- 前運用（切り離し）: 発駅に停車する列車（このグループの列車か所定の列車）から切り離した車両で、そのまま出る ----
   // 切り離した車両は「解＋元の列番」の1駅だけの列車にし、その後運用をこの列車にする（時刻表の 解2076C と同じ切り離し）
   const splitOf = (t) => t.number && t.stops[0] && cur.trains.find((x) => x !== t && /^解/.test(x.number || "") && x.turnHow === "発" && x.turnNext === t.number
@@ -757,12 +771,16 @@
     return [...mine, ...basePartners().filter((x) => !names.has(x.number) && ok(x))].sort((a, b) => when(b) - when(a)).slice(0, 20);
   }
   function drawPrev(t) {
-    const splits = splitCandidates(t), sp = splitOf(t), spParent = sp ? sp.number.slice(1) : "";
-    const show = !!(cur.overnight || t.from || splits.length || sp);
+    const splits = splitCandidates(t), sp = splitOf(t), spParent = sp ? sp.number.slice(1) : "", cuts = cutCandidates(t);
+    const show = !!(cur.overnight || t.from || splits.length || sp || cuts.length);
     $("tPrevBox").hidden = !show;
     if (!show) return;
     const cands = cur.overnight || t.from ? prevCandidates(t) : [];
-    const keep = t.from && !cands.some((p) => p.name === t.from);
+    const keep = t.from && !cands.some((p) => p.name === t.from) && !cuts.some((p) => p.name === t.from);
+    const cutOpt = (p) => {
+      const s = p.stops.find((y) => y.st === t.stops[0].st);
+      return `<option value="${esc(p.name)}" ${p.name === t.from ? "selected" : ""}>${esc(p.name)} ${shortH(s.arr || s.dep)}着 ${s.track != null ? s.track + "番線" : ""}${p.unyo ? `（運行${esc(p.unyo)}）` : ""}</option>`;
+    };
     const keepSplit = spParent && !splits.some((x) => x.number === spParent);
     const splitOpt = (x) => {
       const s = x.stops.find((y) => y.st === t.stops[0].st), last = s === x.stops[x.stops.length - 1];
@@ -772,6 +790,7 @@
       const l = p.stops[p.stops.length - 1];
       return `<option value="${esc(p.name)}" ${p.name === t.from ? "selected" : ""}>${esc(p.name)} ${shortH(l.arr || l.dep)}着 ${l.track != null ? l.track + "番線" : ""}${p.unyo ? `（運行${esc(p.unyo)}）` : ""}</option>`;
     }).join("") + (keep ? `<option value="${esc(t.from)}" selected>${esc(t.from)}（発駅で終わらない列車）</option>` : "") + `</optgroup>` : "")
+      + (cuts.length ? `<optgroup label="打ち切りにした列車から続けて">` + cuts.map(cutOpt).join("") + `</optgroup>` : "")
       + (splits.length || keepSplit ? `<optgroup label="切り離した車両で出る">` + splits.map(splitOpt).join("")
         + (keepSplit ? `<option value="解:${esc(spParent)}" selected>${esc(spParent)} から切り離し（今は発駅に停車しない・時刻が合わない）</option>` : "") + `</optgroup>` : "");
   }
@@ -803,14 +822,17 @@
     } else {
       if (old) cur.trains.splice(cur.trains.indexOf(old), 1);
       t.from = v;
-      const p = t.from && plan && plan.find((x) => x.name === t.from), l = p && p.stops[p.stops.length - 1];
-      if (l && l.track != null && t.stops[0]) t.stops[0].track = l.track;
+      const p = t.from && plan && plan.find((x) => x.name === t.from), l = p && t.stops[0] && prevStopOf(t, p);
+      if (l && l.track != null) t.stops[0].track = l.track;
+      // 打ち切りにした列車から続けるなら、運行番号が空ならその列車のものにする
+      if (p && !t.unyo && p.unyo && cutCandidates(t).includes(p)) t.unyo = String(p.unyo);
     }
     curTrain = cur.trains.indexOf(t);
     dirty = true;
     drawTrains();
     drawTrain();
     scheduleDia();
+    refreshCancels(); // 運休の文（車両を回す先）を聞き直す
   };
 
   // ---- 終点のあと（後運用・入換） ----
@@ -1352,10 +1374,23 @@
     const over = new Map(mine.filter((m) => m.t.base && m.sh.pts.length >= 2).map((m) => [m.name, m]));
     const shownPlan = plan.filter((p) => dv.trial || !p.trial).map((p) => over.has(p.name) ? { ...p, sh: over.get(p.name).sh, orig: p.sh, over: true } : p);
     // 関係する列車（このグループのほかの列車も相手にする）
+    // 運休になる所定の列車は、走る区間だけを相手にする（全区間の運休は相手にしない。打ち切りの列車の先を、その車両で続ける臨時列車の「続行」にしない）
+    const cancelOf = new Map(cancelView.map((c) => [c.number, c]));
+    const running = (p) => {
+      const c = cancelOf.get(p.name);
+      if (!c) return p;
+      if (c.kind === "全") return null;
+      const z = zoneOf(c.at), pts = p.sh.pts, i1 = pts.findIndex((q) => q.z === z), i2 = pts.map((q) => q.z).lastIndexOf(z);
+      if (i1 < 0) return p;
+      const keep = c.kind === "先" ? pts.slice(0, i1 + 1) : pts.slice(i2);
+      return keep.length < 2 ? null : { ...p, sh: { pts: keep, st: new Map([...p.sh.st].filter(([y]) => keep.some((q) => q.z === y))) } };
+    };
+    const relPlan = shownPlan.filter((p) => !p.over).map(running).filter((p) => p);
     const rel = new Set(); const lines = [];
     for (const m of mine) {
       if (m.sh.pts.length < 2) continue;
-      for (const r of relations(m, [...shownPlan.filter((p) => !p.over), ...mine.filter((x) => x !== m && x.sh.pts.length >= 2)])) {
+      // 前運用の列車（その車両でこの列車になる）は相手にしない
+      for (const r of relations(m, [...relPlan.filter((p) => p.name !== m.t.from), ...mine.filter((x) => x !== m && x.sh.pts.length >= 2)])) {
         rel.add(r.o.name);
         for (const w of r.why) lines.push({ me: m.name, o: r.o, w });
       }
@@ -1422,6 +1457,11 @@
           const mpts = mp ? mp.sh.pts : mm ? mm.sh.pts : null;
           const j = mpts ? (mm ? mpts.length - 1 : mpts.map((q) => q.z).lastIndexOf(z >= 0 && cx.at ? z : keep[0].z)) : -1;
           if (j >= 0) strong.push(link(L, mpts[j], keep[0], "#4fc3f7", 1.4, null));
+        }
+        if (cx.kind === "先" && keep.length) {
+          // 打ち切りにした列車を前運用にした臨時列車へ、打ち切りの駅でつなぐ
+          const mm = mine.find((m) => !m.t.base && m.t.from === p.name && m.t.stops[0]?.st === cx.at && m.sh.pts.length);
+          if (mm) strong.push(link(L, keep[keep.length - 1], mm.sh.pts[0], color, 1.1, null));
         }
         const nx = cx.kind !== "先" && p.turn && byNo.get(p.turn);
         if (nx && nx.sh.pts.length && !turnGone(p.turn)) strong.push(link(L, p.sh.pts[p.sh.pts.length - 1], nx.sh.pts[0], color, 1.1, null));
