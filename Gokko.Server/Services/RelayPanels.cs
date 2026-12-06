@@ -860,10 +860,12 @@ public sealed class RelayStation
     /// <summary>
     /// 自動進路構成が取って、まだ残っているこの駅の進路: 要求してゲームの一覧にまだ出ていないものと、ゲームで開通していて、列車がまだ最後の区分まで入っていないもの。
     /// 最後の区分まで入った列車（番線に止まっている列車など）は在線で守られるので数えない。数えると、番線に止まった列車の進路がいつまでも残り、
-    /// その列車の出発の進路を誰も取れずに詰まる（大道寺の 2R）。列車が通り抜けたあと一覧に残っているだけのものも数えない。盤（画面）で取った進路は数えない
+    /// その列車の出発の進路を誰も取れずに詰まる（大道寺の 2R）。列車が通り抜けたあと一覧に残っているだけのものも数えない。盤（画面）で取った進路は数えない。
+    /// ゲームに残っていても、サーバーの列車がもう持っていない進路（持ち主の列車が消えた）は数えない（待っても解けないので、切替中が終わらない）。
+    /// 持ち主の列車がまだ接近していない進路は、サーバーが解く（RouteEngine.ReleaseForHandOver）
     /// </summary>
     private List<string> AutoLeft() => Data.Routes
-        .Where(r => !_set.ContainsKey(r.Name) && (_autoRequests.Contains(r.Name) || InGame(r) && AutoNotIn(r)))
+        .Where(r => !_set.ContainsKey(r.Name) && (_autoRequests.Contains(r.Name) || InGame(r) && AutoNotIn(r) && _autoOwned.Contains(r.Name)))
         .Select(r => r.Name).Distinct().ToList();
 
     /// <summary>ゲームで開通している自動の進路に、列車がまだ最後の区分まで入っていない（入る前か、途中の区分にいる）。</summary>
@@ -1071,16 +1073,19 @@ public sealed class RelayStation
     }
 
     private HashSet<string> _autoRequests = new(); // サーバーが自動で要求していて、まだゲームの一覧に出ていない、この駅の進路
-    private HashSet<string> _autoHeld = new();     // サーバーが自動で取った進路のうち、現示時素（踏切防護）の間で信号を停止に押さえている、この駅の進路
+    private HashSet<string> _autoHeld = new();
+    private HashSet<string> _autoOwned = new();    // サーバーの列車が持っている、この駅の進路（切替中に待つのはこれだけ）     // サーバーが自動で取った進路のうち、現示時素（踏切防護）の間で信号を停止に押さえている、この駅の進路
 
     public void Tick(HashSet<string> gameOcc, HashSet<string>? gameRoutes = null, IReadOnlyList<RelayTrain>? trains = null,
-        IEnumerable<(string Interlock, string Route)>? autoRequests = null, IEnumerable<(string Interlock, string Route)>? autoHeld = null)
+        IEnumerable<(string Interlock, string Route)>? autoRequests = null, IEnumerable<(string Interlock, string Route)>? autoHeld = null,
+        IEnumerable<(string Interlock, string Route)>? autoOwned = null)
     {
         lock (_lock)
         {
             _otherRoutes = gameRoutes ?? new();
             _autoRequests = (autoRequests ?? Array.Empty<(string, string)>()).Where(a => a.Interlock == Data.Interlock).Select(a => a.Route).ToHashSet();
             _autoHeld = (autoHeld ?? Array.Empty<(string, string)>()).Where(a => a.Interlock == Data.Interlock).Select(a => a.Route).ToHashSet();
+            _autoOwned = (autoOwned ?? Array.Empty<(string, string)>()).Where(a => a.Interlock == Data.Interlock).Select(a => a.Route).ToHashSet();
             _trains = trains ?? Array.Empty<RelayTrain>();
             var mine = gameOcc.Where(_known.Contains).ToHashSet();
             if (!mine.SetEquals(_gameOcc)) _gameOcc = mine;
@@ -1392,10 +1397,11 @@ public sealed class RelayPanels : IDisposable
             foreach (var id in _seen.Keys.Where(id => players.All(p => p.ConnectionId != id)).ToList()) _seen.Remove(id);
             var auto = _central.AutoRouteRequests(); // ロックの外で（RouteEngine のロックの中から盤を読むので、盤のロックの中では呼ばない）
             var held = _central.AutoHeldRoutes();
+            var owned = _central.AutoOwnedRoutes();
             // 1駅が例外を出しても、ほかの駅は続ける（後ろに並ぶ駅が毎回飛ばされないように）
             foreach (var (id, s) in _stations)
             {
-                try { s.Tick(occ, routes, trains, auto, held); }
+                try { s.Tick(occ, routes, trains, auto, held, owned); }
                 catch (Exception e) { LogError(id, e); }
             }
         }

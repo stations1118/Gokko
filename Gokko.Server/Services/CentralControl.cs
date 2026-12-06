@@ -367,6 +367,10 @@ public sealed class CentralControl(GameClock clock)
     /// </summary>
     public Func<IReadOnlyList<(string Interlock, string Route)>> AutoRouteRequests { get; set; } = () => Array.Empty<(string, string)>();
 
+    /// <summary>サーバーの列車が持っている進路（要求中・開通中。取り消してもゲームに残っている間を含む）。RouteEngine が入れる。
+    /// 人間卒業モードの切替中は、ゲームに残っていても、これにない進路（持ち主の列車がもういない）は待たない。</summary>
+    public Func<IReadOnlyList<(string Interlock, string Route)>> AutoOwnedRoutes { get; set; } = () => Array.Empty<(string, string)>();
+
     /// <summary>
     /// サーバーが自動で取った進路のうち、ゲームで開通したが現示時素（踏切防護）の間なので信号を停止に押さえているもの（連動装置, 進路名）。RouteEngine が入れる。
     /// 信号制御盤は、これがなくなってから信号表示灯を点ける（ラインライトは進路ができた時点、信号灯は信号が開いた時点）
