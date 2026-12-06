@@ -278,6 +278,23 @@ public static class DataCheck
         foreach (var c in crossings.Where(c => !guarded.Contains(c)))
             Diff("踏切の止まる所がない", "踏切", c, "CrossingStops.csv に行がないので、自動運転列車はこの踏切の特発で止まりません");
 
+        // ---- 自動運転列車を途中の駅から出すのは、アリにした・時刻を飛ばしたときから6時間だけ（AiTrains.CatchUpWindow） ----
+        // その時刻に走っているはずだった列車が線区を走り終える（進路を扱う駅の最初から最後まで＋始発駅で待つ10分）より長くなければならない
+        var window = TimeSpan.FromHours(6);
+        foreach (var t in Items(Load(Path.Combine(data, "Timetable.json")), "trains"))
+        {
+            var times = Items(t, "stops")
+                .Where(s => stations.TryGetValue(Str(s, "st"), out var sd) && sd.Control)
+                .Select(s => Str(s, "dep") is { Length: > 0 } d ? d : Str(s, "arr"))
+                .Select(x => x.Split(':') is [var h, var m, ..] && int.TryParse(h, out var hh) && int.TryParse(m, out var mm) ? new TimeSpan(hh, mm, x.Split(':') is [_, _, var sec] && int.TryParse(sec, out var ss) ? ss : 0) : (TimeSpan?)null) // 24時を過ぎた時刻（24:10:00）もある
+                .OfType<TimeSpan>().ToList();
+            if (times.Count < 2) continue;
+            var span = times[^1] - times[0];
+            if (span < TimeSpan.Zero) span += TimeSpan.FromDays(1);
+            if (span + TimeSpan.FromMinutes(10) >= window)
+                Err("途中から出す長さ", "自動運転", Str(t, "number"), $"線区の中を {span.TotalMinutes:0}分走るので、途中の駅から出す長さ（6時間）に収まりません（AiTrains.CatchUpWindow を見直す）");
+        }
+
         return list.Distinct().ToList();
     }
 

@@ -116,6 +116,13 @@ public sealed partial class AiTrains : BackgroundService
     /// </summary>
     private TimeSpan? _catchUpAt;
     private bool _catchUpNext = true; // 次に AutoSpawn をまわすときに _catchUpAt を決める
+    /// <summary>
+    /// _catchUpAt を使う長さ（ロープレ時刻）。過ぎたら消す。その時刻に走っているはずだった列車は、これより前に線区を走り終えている
+    /// （所定の列車で線区の中を走る時間はいちばん長くて約70分。始発駅で待つ 10分を足しても足りる。Gokko.Tests の --data で確かめる）。
+    /// 消さないと、時刻の差は ±12時間で比べるので、12時間たつと、これから出る列車がみな「もう始発駅を出ている」ことになって1本も出なくなる
+    /// （22:29 にアリにして、翌 10:29 から自動で出なくなった）。出す予定は 60分先まで見るので、11時間より短くする
+    /// </summary>
+    public static readonly TimeSpan CatchUpWindow = TimeSpan.FromHours(6);
     // 始発駅で出せないまま、発車時刻を WaitLimits.GiveUp（10分）過ぎたら出すのをやめる（走っている列車を遅れで消すのと同じ時間）
     /// <summary>出現前の列車として、ダイヤグラムに出す先の長さ（始発駅の発車時刻まで）。</summary>
     private static readonly TimeSpan PendingHorizon = TimeSpan.FromMinutes(60);
@@ -2480,6 +2487,7 @@ public sealed partial class AiTrains : BackgroundService
                 _catchUpAt = n;
                 _catchUpNext = false;
             }
+            else if (_catchUpAt is { } cuOld && DiaTime.Wrap(n - cuOld) >= CatchUpWindow) _catchUpAt = null;
             _lastGame = n;
 
             // 走っている列車が、このあと続けて・折り返して走る列番
