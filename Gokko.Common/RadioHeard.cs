@@ -115,8 +115,29 @@ public static class RadioPhrases
         var t = Normalize(text);
         if (t.Length == 0) return null;
         return For(to).SelectMany(p => p.Sayings.Select(s => (Phrase: p, Saying: Normalize(s))))
-            .Where(x => x.Saying.Length > 0 && t.Contains(x.Saying, StringComparison.Ordinal))
-            .OrderByDescending(x => x.Saying.Length).Select(x => x.Phrase).FirstOrDefault();
+                   .Where(x => x.Saying.Length > 0 && t.Contains(x.Saying, StringComparison.Ordinal))
+                   .OrderByDescending(x => x.Saying.Length).Select(x => x.Phrase).FirstOrDefault()
+               ?? Misheard(t, to);
+    }
+
+    /// <summary>
+    /// 一覧の言い方が入っていなかったときの、聞き違いを拾う決まり（聞き取りの部品の語彙にない言葉があるため）。
+    /// ・「発報」は PC の聞き取り（Vosk の日本語の小さいモデル）の語彙になく、「二十白」「初島」「知らせ」などになる。
+    ///   「防護（無線）」があって「解除」がなければ、発報（司令員の指示）・発報しました（運転士の報告）として読む
+    /// ・「支障なし」も聞き違えることがある。運転士の報告で「確認しました」があれば、支障なしとして読む
+    /// 手元の試し（2026-12-08）で、読めなかったものはこれで拾えた。
+    /// </summary>
+    private static RadioPhrase? Misheard(string t, RadioPhraseTo to)
+    {
+        var protect = t.Contains("防護", StringComparison.Ordinal) && !t.Contains("解除", StringComparison.Ordinal);
+        var id = to switch
+        {
+            RadioPhraseTo.Train when protect => ProtectOn,
+            RadioPhraseTo.Dispatcher when protect => ReportProtect,
+            RadioPhraseTo.Dispatcher when t.Contains("確認しました", StringComparison.Ordinal) => ReportClear,
+            _ => null
+        };
+        return id == null ? null : For(to).FirstOrDefault(p => p.Id == id);
     }
 
     /// <summary>空白を除き、全角英数を半角にする。</summary>
