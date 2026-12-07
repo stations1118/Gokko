@@ -60,6 +60,9 @@
   main > section.dl-off { display: none; }
   /* 欄ごとの拡大・縮小（--z は dialayout.js が入れる）。欄の枠と余白はそのまま、中身だけを拡大・縮小する */
   main > section > *:not(h2):not(.pin) { zoom: var(--z, 1); } /* 見出しは縮めない（縮めると、張り付いた見出しの上に中身がはみ出る） */
+  /* 手動進路構成は、配線図（.mrMap。diapanel.js の manualRoutePanel）だけを拡大・縮小する。ボタン類は縮めない */
+  #manualSec > * { zoom: 1; }
+  #manualSec .mrMap { zoom: var(--z, 1); }
   /* 枠の右上の帯（見出しの横）: 固定と拡大・縮小 */
   .dl-bar { display: flex; align-items: center; gap: 4px; font-size: 12px; }
   .dl-bar button { border: 0; background: none; padding: 0 6px; line-height: 22px; border-radius: 6px; }
