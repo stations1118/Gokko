@@ -114,6 +114,12 @@ public sealed class TrainRadioState
 
     /// <summary>司令員へ: 個別に呼び出せる相手。</summary>
     public List<TrainRadioTarget> Targets { get; set; } = new();
+
+    /// <summary>自分の通話の相手が声（自動運転列車・自動の司令）か。true のあいだだけ、端末は自分が話した声を聞き取って <see cref="Protocol.SendRadioHeard"/> で送る。</summary>
+    public bool ListenForVoice { get; set; }
+
+    /// <summary>報告ボタンに出すもの（聞き取りが使えない端末・聞き取れずに「業務用携帯電話で連絡します」となったあと）。空なら出さない。</summary>
+    public List<RadioPhraseButton> ReportButtons { get; set; } = new();
 }
 
 /// <summary>列車無線の操作の結果。</summary>

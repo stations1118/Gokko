@@ -66,6 +66,7 @@ var voiceDir = options.VoiceDirectory.Length == 0 ? Path.Combine(dataDir, "Voice
 builder.Services.AddSingleton(sp => new Gokko.Server.Services.RadioVoice.VoiceLibrary(voiceDir, sp.GetService<ILogger<Gokko.Server.Services.RadioVoice.VoiceLibrary>>()));
 builder.Services.AddSingleton<Gokko.Server.Services.RadioVoice.VoiceComposer>();
 builder.Services.AddSingleton<Gokko.Server.Services.RadioVoice.RadioVoice>();
+builder.Services.AddSingleton<Gokko.Server.Services.RadioVoice.RadioHeardInbox>(); // 聞き取りの結果の受け口
 builder.Services.AddSingleton<Gokko.Server.Services.RadioVoice.AiRadioReports>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<Gokko.Server.Services.RadioVoice.AiRadioReports>()); // 自動運転列車が特発を声で司令に報告する
 builder.Services.AddSingleton<CrewRelay>();

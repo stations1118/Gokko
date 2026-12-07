@@ -1,0 +1,125 @@
+namespace Gokko.Common;
+
+/// <summary>
+/// 列車無線の聞き取りの結果（端末 → サーバー）。相手が声（自動運転列車・自動の司令）の通話で、自分が話したひとこと分。
+/// PC のクライアントは Vosk、スマホのブラウザは Web Speech API で聞き取り、聞き取った文字だけを送る（声は送らない）。
+/// 報告ボタンを押したときも同じ形で、Source を button、Phrase をボタンの ID にして送る。
+/// </summary>
+public sealed class RadioHeard
+{
+    /// <summary>その声を話した通話の番号。いまの自分の通話でなければ、サーバーは捨てる。</summary>
+    public long CallId { get; set; }
+
+    /// <summary>聞き取った文のいちばん確からしいもの（<see cref="MaxText"/> 字まで）。報告ボタンのときは空。</summary>
+    public string Text { get; set; } = "";
+
+    /// <summary>ほかの候補（あれば。<see cref="MaxAlternatives"/> 個まで）。</summary>
+    public List<string> Alternatives { get; set; } = new();
+
+    /// <summary>端末が言い回しの一覧（<see cref="RadioPhrases"/>）から選べたときの ID。選べないとき（Web Speech API）は null で、サーバーが Text から読む。</summary>
+    public string? Phrase { get; set; }
+
+    /// <summary>確からしさ 0〜1。分からなければ -1。</summary>
+    public double Confidence { get; set; } = -1;
+
+    /// <summary>聞き取った道具: <see cref="SourceVosk"/>・<see cref="SourceWebSpeech"/>・<see cref="SourceButton"/>。</summary>
+    public string Source { get; set; } = "";
+
+    public const string SourceVosk = "vosk";
+    public const string SourceWebSpeech = "webspeech";
+    public const string SourceButton = "button";
+
+    public const int MaxText = 200;
+    public const int MaxAlternatives = 5;
+}
+
+/// <summary>報告ボタン1つ（端末に出す）。</summary>
+public sealed class RadioPhraseButton
+{
+    /// <summary>言い回しの ID（<see cref="RadioPhrases"/>）。押したら <see cref="RadioHeard.Phrase"/> に入れて送る。</summary>
+    public string Id { get; set; } = "";
+
+    /// <summary>ボタンの字。</summary>
+    public string Label { get; set; } = "";
+}
+
+/// <summary>言い回しを言う向き。</summary>
+public enum RadioPhraseTo
+{
+    /// <summary>司令員（人）→ 自動運転列車。</summary>
+    Train,
+
+    /// <summary>運転士・車掌（人）→ 自動の司令。</summary>
+    Dispatcher
+}
+
+/// <summary>言い回し1つ。Sayings のどれかが聞き取った文に入っていれば、その言い回しとして読む。</summary>
+/// <param name="Id">ID（端末とサーバーで同じ）。</param>
+/// <param name="Label">表示名（報告ボタン・記録）。</param>
+/// <param name="To">言う向き。</param>
+/// <param name="Sayings">当たりとする言い方（Vosk に渡す言葉の一覧にもする）。ひらがな・漢字のまま。</param>
+public sealed record RadioPhrase(string Id, string Label, RadioPhraseTo To, string[] Sayings);
+
+/// <summary>
+/// 聞き取る言い回しの一覧（ユーザーが決めた。2026-12-07）。PC のクライアント（Vosk に渡す）とサーバー（文字を読む）で同じ表を使う。
+/// 言い方はあとから足せる。駅名・踏切名・列番は、この表とは別に聞き取りの一覧へ入れる（抑止の駅・呼ばれた列番を読むため）。
+/// </summary>
+public static class RadioPhrases
+{
+    // 司令員（人）→ 自動運転列車
+    public const string Wait = "wait";
+    public const string Resume = "resume";
+    public const string Hold = "hold";
+    public const string ProtectOff = "protect-off";
+    public const string ProtectOn = "protect-on";
+    public const string Confirm = "confirm";
+    public const string End = "end";
+
+    // 運転士・車掌（人）→ 自動の司令
+    public const string ReportStop = "report-stop";
+    public const string ReportProtect = "report-protect";
+    public const string ReportClear = "report-clear";
+
+    // どちらの向きにもある
+    public const string Again = "again";
+    public const string Ack = "ack";
+
+    public static readonly IReadOnlyList<RadioPhrase> All =
+    [
+        new(Wait, "待機", RadioPhraseTo.Train, ["待機", "待って", "そのまま", "その場で"]),
+        new(Resume, "運転再開", RadioPhraseTo.Train, ["運転再開", "再開してください", "運転を再開"]),
+        new(Hold, "抑止", RadioPhraseTo.Train, ["抑止", "で停車", "で止まって"]),
+        new(ProtectOff, "防護無線の解除", RadioPhraseTo.Train, ["防護無線を解除", "防護解除", "発報を止め"]),
+        new(ProtectOn, "防護無線の発報", RadioPhraseTo.Train, ["防護無線を発報", "防護発報"]),
+        new(Confirm, "その通り", RadioPhraseTo.Train, ["その通り", "そのとおり", "はいそうです"]),
+        new(Again, "もう一度", RadioPhraseTo.Train, ["もう一度", "もう一回"]),
+        new(Ack, "了解", RadioPhraseTo.Train, ["了解"]),
+        new(End, "おわり", RadioPhraseTo.Train, ["おわり", "以上"]),
+
+        new(ReportStop, "停止しました", RadioPhraseTo.Dispatcher, ["停止しました", "止まりました", "特発"]),
+        new(ReportProtect, "防護無線を発報しました", RadioPhraseTo.Dispatcher, ["防護無線を発報"]),
+        new(ReportClear, "支障なし", RadioPhraseTo.Dispatcher, ["支障なし", "異常なし", "復帰しました"]),
+        new(Ack, "了解", RadioPhraseTo.Dispatcher, ["了解"]),
+        new(Again, "もう一度", RadioPhraseTo.Dispatcher, ["もう一度"])
+    ];
+
+    /// <summary>その向きの言い回し。</summary>
+    public static IEnumerable<RadioPhrase> For(RadioPhraseTo to) => All.Where(p => p.To == to);
+
+    /// <summary>
+    /// 聞き取った文から言い回しを読む（入っている言い方のうち、いちばん長いものの言い回し）。読めなければ null。
+    /// 空白は無視する（Vosk は言葉の間に空白を入れる）。
+    /// </summary>
+    public static RadioPhrase? Match(string? text, RadioPhraseTo to)
+    {
+        var t = Normalize(text);
+        if (t.Length == 0) return null;
+        return For(to).SelectMany(p => p.Sayings.Select(s => (Phrase: p, Saying: Normalize(s))))
+            .Where(x => x.Saying.Length > 0 && t.Contains(x.Saying, StringComparison.Ordinal))
+            .OrderByDescending(x => x.Saying.Length).Select(x => x.Phrase).FirstOrDefault();
+    }
+
+    /// <summary>空白を除き、全角英数を半角にする。</summary>
+    public static string Normalize(string? text) =>
+        new((text ?? "").Normalize(System.Text.NormalizationForm.FormKC).Where(c => !char.IsWhiteSpace(c)).ToArray());
+}

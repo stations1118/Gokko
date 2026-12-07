@@ -66,6 +66,7 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
     private readonly Dictionary<long, Call> _calls = new();
     private readonly Dictionary<long, Offer> _offers = new();
     private readonly Dictionary<string, string> _voiceTrains = new(); // 声で話す自動運転列車の参加者ID → 列番（RadioVoice が使う）
+    private readonly Dictionary<string, List<RadioPhraseButton>> _reportButtons = new(); // 参加者ID → 報告ボタン（聞き取りの返事の側が出す・消す）
     private long _revision = 1;
     private long _serial;
 
@@ -150,6 +151,36 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
     public bool IsAutoCall(string id)
     {
         lock (_gate) return CallOf(id) is { Dispatcher: AutoDispatcherId };
+    }
+
+    // ---- 聞き取り（RadioHeard） ----
+
+    /// <summary>
+    /// その参加者がその通話の当事者で、相手が声（自動運転列車・自動の司令）なら、相手の参加者 ID。そうでなければ null。
+    /// 司令員が自動運転列車と話しているときは列車、運転士が自動の司令と話しているときは自動の司令。
+    /// </summary>
+    public string? VoicePartnerOf(string id, long callId)
+    {
+        lock (_gate) return _calls.TryGetValue(callId, out var call) ? VoicePartner(call, id) : null;
+    }
+
+    private static string? VoicePartner(Call call, string id)
+    {
+        if (!call.Has(id) || IsVoice(id)) return null;
+        if (call.Dispatcher == AutoDispatcherId) return AutoDispatcherId;
+        return call.Dispatcher == id && call.Caller is { } caller && IsVoice(caller) ? caller : null;
+    }
+
+    /// <summary>報告ボタンを出す（空の並びで消す）。列車無線の状態に載せて配る。</summary>
+    public void SetReportButtons(string id, IReadOnlyList<RadioPhraseButton> buttons)
+    {
+        lock (_gate)
+        {
+            var had = _reportButtons.ContainsKey(id);
+            if (buttons.Count == 0) _reportButtons.Remove(id);
+            else _reportButtons[id] = buttons.ToList();
+            if (had || buttons.Count > 0) _revision++;
+        }
     }
 
     /// <summary>司令員（人）が無線に参加しているか。</summary>
@@ -519,6 +550,7 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
         lock (_gate)
         {
             if (_pending.Remove(id)) _revision++;
+            if (_reportButtons.Remove(id)) _revision++;
             if (_dispatchers.Remove(id)) _revision++;
             foreach (var offer in _offers.Values.Where(o => o.Dispatcher == id || o.Target == id).ToList())
             {
@@ -648,6 +680,8 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
                 Incoming = OfferTo(m.Id) is { } inc ? OfferView(inc.Id, inc.Dispatcher) : null,
                 Outgoing = OfferFrom(m.Id) is { } outg ? OfferView(outg.Id, outg.Target) : null,
                 Targets = m.IsDispatcher ? targets : new(),
+                ListenForVoice = calls.FirstOrDefault(c => c.Call.Has(m.Id)).Call is { } mine && VoicePartner(mine, m.Id) != null,
+                ReportButtons = _reportButtons.GetValueOrDefault(m.Id) ?? new(),
                 PhoneLinked = links.ContainsKey(m.Id),
                 Requests = m.IsDispatcher ? requests : new()
             });

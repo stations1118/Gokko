@@ -322,6 +322,11 @@ public sealed partial class GameHub(
     [HubMethodName(Protocol.EndRadioCall)]
     public Task<TrainRadioResult> EndRadioCall(long callId) => RadioAsync(trainRadio.End(Context.ConnectionId, callId));
 
+    /// <summary>聞き取りの結果（相手が声の通話で話したひとこと分・報告ボタン）。スマホを受話器にしているあいだは、スマホから届いたものを使う。</summary>
+    [HubMethodName(Protocol.SendRadioHeard)]
+    public TrainRadioResult SendRadioHeard(RadioHeard heard, [Microsoft.AspNetCore.Mvc.FromServices] Services.RadioVoice.RadioHeardInbox inbox) =>
+        radioPhones.HasPhone(Context.ConnectionId) ? new TrainRadioResult { Message = "スマホを受話器にしています" } : inbox.Accept(Context.ConnectionId, heard);
+
     [HubMethodName(Protocol.SendRadioAudio)]
     public async Task SendRadioAudio(TrainRadioPacket packet)
     {

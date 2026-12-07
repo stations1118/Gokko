@@ -44,6 +44,11 @@ public sealed class PhoneHub(RadioPhones phones, TrainRadio trainRadio, RadioPub
     [HubMethodName(Protocol.PhoneRespondBroadcast)]
     public Task<TrainRadioResult> RespondBroadcast(long callId) => AsPcAsync(pc => trainRadio.RespondBroadcast(pc, callId));
 
+    /// <summary>聞き取りの結果（スマホのブラウザの Web Speech API・報告ボタン）。話した人は PC の接続。</summary>
+    [HubMethodName(Protocol.PhoneSendHeard)]
+    public TrainRadioResult SendHeard(RadioHeard heard, [Microsoft.AspNetCore.Mvc.FromServices] Services.RadioVoice.RadioHeardInbox inbox) =>
+        phones.PcOf(Context.ConnectionId) is { } pc ? inbox.Accept(pc, heard) : NotLinked;
+
     [HubMethodName(Protocol.PhoneSendAudio)]
     public async Task SendAudio(TrainRadioPacket packet)
     {
