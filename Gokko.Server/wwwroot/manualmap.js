@@ -13,8 +13,6 @@
   // 人間卒業モードより小さく描く（司令用管理画面の欄に収めるため）: ボタンの大きさと、配線の目の大きさ（ctc-layout.json の unit・unitY に掛ける）
   const SIZE = { COLW: 28, COMBOW: 48, ROWH: 18, GAP: 2, TIP: 4 }, SCALE = { x: 0.58, y: 0.48 };
   const { COLW, ROWH, TIP } = SIZE;
-  // near: 描く駅（選んだ列車がこれから通る駅。司令用管理画面が決める）。なければ区間の全駅
-  const NEAR = (new URLSearchParams(location.search).get("near") || "").split(",").filter(Boolean);
   let stations = [];
   let conf = null, section = null, place = null;
   const data = {};     // 駅 → 盤の駅データ（進路・てこ）
@@ -24,6 +22,7 @@
   let view = { train: "", routes: [], tracks: {}, armed: false, interlocks: {}, trackOpts: {}, trackCircuits: {} };   // 親から受け取る（trackOpts: 駅 → 選べる番線、trackCircuits: 駅 → 番線 → 軌道回路）
   let info = {};       // 駅 → 進路の名前 → 「1番線→藤江方」（親から、配線図を読んだときに1回）
   let overlay = null, placed = [], lastKey = null;
+  let occ = new Map();   // 在線のある回路 → 列番（在線位置の画面が描くたびに入れ直す）
   const esc = (s) => Gokko.esc(s);
 
   const css = document.createElement("style");
@@ -159,6 +158,9 @@
   }
   const dirOf = (st, sig) => { const r = firstOf(st, sig); return r && r.side === "L" ? "dl" : "dr"; };
   const inGame = (st, id) => view.routes.some((g) => g.route === id && g.interlock === view.interlocks[st]);
+  // 自動進路構成が取っている進路（手動介入で［取消］を押している間は、これも取り消せる進路として出す）
+  const autoOf = (st, id) => (view.autoRoutes || []).find((g) => g.route === id && g.interlock === view.interlocks[st]);
+  const taken = (st, id) => inGame(st, id) || !!(view.armed && autoOf(st, id));
   // 列車の番線に行く進路（行き先 dest が、その駅で列車が使う番線）
   const toPlan = (st, id) => { const r = routeOf(st, id), t = view.tracks[st]; return !!(r && t != null && String(r.dest) === String(t)); };
   const routesOf = (st, sig) => (members[st] || {})[sig] || [];
@@ -213,11 +215,11 @@
     overlay.classList.toggle("armed", !!view.armed);
     overlay.querySelectorAll(".mrb").forEach((el) => {
       const b = placed[+el.dataset.i], rs = routesOf(b.st, b.id);
-      const lock = lockOf(b.st), mine = !lock && rs.some((id) => inGame(b.st, id));
+      const lock = lockOf(b.st), mine = !lock && rs.some((id) => taken(b.st, id));
       // 手動介入は列車を選ばなくても押せる（薄くしない）
       const cls = `mrb ${kindOf(b.st, b.id)} ${dirOf(b.st, b.id)}${rs.length > 1 ? " multi" : ""}${lock ? " lock" : mine ? " mine" : !view.train && !view.all ? " idle" : ""}`;
       const tip = lock ? lockText(b.st, lock)
-        : `${nameOf(b.st)} ${b.id}\n` + rs.map((id) => `${id}${(info[b.st] || {})[id] ? ` ${info[b.st][id]}` : ""}${inGame(b.st, id) ? (view.all ? "（全員に送っています）" : `（${view.train} のゲームに入っています）`) : ""}`).join("\n");
+        : `${nameOf(b.st)} ${b.id}\n` + rs.map((id) => `${id}${(info[b.st] || {})[id] ? ` ${info[b.st][id]}` : ""}${inGame(b.st, id) ? (view.all ? "（全員に送っています）" : `（${view.train} のゲームに入っています）`) : view.all && autoOf(b.st, id) ? `（${autoOf(b.st, id).train} の自動の進路）` : ""}`).join("\n");
       if (el.className !== cls) el.className = cls;
       if (el.title !== tip) el.title = tip;
     });
@@ -242,13 +244,20 @@
     let box = overlay.querySelector("#mrTracks");
     if (!box) { box = document.createElement("div"); box.id = "mrTracks"; overlay.appendChild(box); }
     const items = [], W = 30, H = 15;
+    // 列番の札（在線位置の画面が先に置いた）の場所。札にもかからない所に置く
+    const ob = overlay.getBoundingClientRect();
+    const labels = [...document.querySelectorAll(".chipg")].map((g) => g.getBoundingClientRect())
+      .map((r) => ({ left: r.left - ob.left - 2, top: r.top - ob.top - 2, w: r.width + 4, h: r.height + 4 }));
     const hit = (l, t) => placed.some((b) => l < b.left + COLW && l + W > b.left && t < b.top + ROWH && t + H > b.top)
+      || labels.some((b) => l < b.left + b.w && l + W > b.left && t < b.top + b.h && t + H > b.top)
       || items.some((x) => l < x.left + W && l + W > x.left && t < x.top + H && t + H > x.top);
     for (const [st, o] of Object.entries(view.train ? view.trackOpts || {} : {})) {
       if (lockOf(st) || !o.options || o.options.length < 2) continue;
       for (const n of o.options) {
         const c = ((view.trackCircuits || {})[st] || {})[n], s = c && trackSpot(c);
         if (!s) continue;
+        // ほかの列車がいる番線には入れない（進路が取れない）ので出さない。選んだ列車がいる番線（いまの番線）は出す
+        if (occ.has(c) && occ.get(c) !== view.train) continue;
         const x0 = geo.X(s.x0), x1 = geo.X(s.x1), mid = (x0 + x1) / 2 - W / 2, y = geo.Y(s.y) - H / 2;
         // 線の上の中ほどから左右へ 4px ずつ探す（線の外へは出さない）。線の上に空きがなければ、線のすぐ上・すぐ下で同じように探す
         let spot = null;
@@ -272,7 +281,7 @@
   // 親へ、押した進路を知らせる
   function pick(st, id) {
     const lock = lockOf(st);
-    send({ gokkoManualRoute: { st, route: id, lock: lock ? lockText(st, lock) : null, inGame: inGame(st, id) } });
+    send({ gokkoManualRoute: { st, route: id, lock: lock ? lockText(st, lock) : null, inGame: taken(st, id) } });
   }
   const lockText = (st, lock) => `${nameOf(st)}は${lock}。${view.all ? "進路は取れません" : "手動進路は送れません"}`;
 
@@ -308,9 +317,9 @@
     el.classList.toggle("armed", !!view.armed);
     const html = `<div class="hd ${view.armed ? "armed" : ""}">${esc(nameOf(b.st))} ${esc(b.id)}　${view.armed ? "取り消す進路を選ぶ" : view.all ? "全員に開通させる進路を選ぶ" : view.train ? `${esc(view.train)} に開通させる進路を選ぶ` : "行き先"}<button data-close title="閉じる">×</button></div>`
       + rs.map((id) => {
-        const g = inGame(b.st, id), p = toPlan(b.st, id);
+        const g = taken(b.st, id), p = toPlan(b.st, id);
         return `<button class="it${g ? " game" : ""}${p ? " plan" : ""}" data-route="${esc(id)}"><b>${esc(id)}</b><span class="to">${esc((info[b.st] || {})[id] || "")}</span>`
-          + (g ? `<span class="tag game">${view.armed ? "取消" : view.all ? "取ってある" : "ゲームにある"}</span>` : p ? `<span class="tag plan">${esc(view.tracks[b.st])}番線へ</span>` : "") + `</button>`;
+          + (g ? `<span class="tag game">${view.armed ? (!inGame(b.st, id) && autoOf(b.st, id) ? `取消（${esc(autoOf(b.st, id).train)}）` : "取消") : view.all ? "取ってある" : "ゲームにある"}</span>` : p ? `<span class="tag plan">${esc(view.tracks[b.st])}番線へ</span>` : "") + `</button>`;
       }).join("");
     if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
   }
@@ -348,8 +357,7 @@
     const raw = await (await fetch("ctc-layout.json", { cache: "no-store" })).json();
     conf = { ...raw, unit: raw.unit * SCALE.x, unitY: raw.unitY * SCALE.y };
     section = conf.sections[SECTION];
-    stations = NEAR.length ? section.stations.filter((st) => NEAR.includes(st)) : section.stations;
-    if (stations.length === 0) stations = section.stations;
+    stations = section.stations;
     await Promise.all(stations.map(async (st) => { data[st] = await (await fetch(`/api/relay/${encodeURIComponent(st)}/station`, { cache: "no-store" })).json(); groupSignals(st); }));
     place = GokkoRouteButtons.create({ conf, data: sigData, stations, kindOf, size: SIZE, row: true });
     listen(stations);
@@ -357,5 +365,6 @@
   })();
   ready.catch((e) => { const er = document.getElementById("error"); if (er) er.textContent = e.message; });
 
-  window.GokkoCtc = { on: true, prepare, draw, fake: (s) => s, labelAt };
+  // fake: 在線位置の画面が、描くたびに状態を渡してくる（そのまま返す）。在線の回路を覚えて、在線のある番線には番線のボタンを出さない
+  window.GokkoCtc = { on: true, prepare, draw, fake: (s) => { occ = new Map(((s.tid && s.tid.trains) || []).flatMap((t) => (t.circuits || []).map((c) => [c, t.train]))); return s; }, labelAt };
 })();
