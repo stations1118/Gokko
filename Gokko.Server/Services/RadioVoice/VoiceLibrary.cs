@@ -44,6 +44,9 @@ public sealed class VoiceLibrary
     public string Directory => _dir;
 
     public IReadOnlyList<VoiceInfo> Voices { get; }
+
+    /// <summary>画面に出すクレジット（声ごとの「VOICEVOX:名前」を「、」でつなぐ）。部品がなければ空。</summary>
+    public string CreditText => string.Join("、", Voices.Select(v => v.Credit).Where(c => c.Length > 0).Distinct());
     public IReadOnlyList<VoiceInfo> Drivers { get; }
     public VoiceInfo? Dispatcher { get; }
 

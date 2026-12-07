@@ -216,6 +216,36 @@ public static class AdminEndpoints
         });
     }
 
+    public sealed record RadioReplyRequest(string? Train, string? Kind);
+
+    /// <summary>
+    /// 司令員の返事（自動運転列車との列車無線。声の聞き取りが入るまで、画面のボタンで返す）。
+    /// kind: wait（待機）・resume（運転再開）・hold（抑止）・protect-off（防護無線の解除）・protect-on（防護無線の発報）。
+    /// 通話中なら、列車が声で復唱する。
+    /// </summary>
+    private static void MapRadioVoiceReplies(RouteGroupBuilder g)
+    {
+        g.MapGet("/radio-voice/pending", (Services.RadioVoice.AiRadioReports reports) => Results.Ok(new { trains = reports.PendingView() }));
+        g.MapPost("/radio-voice/reply", async (RadioReplyRequest req, Services.RadioVoice.AiRadioReports reports, StateBroadcaster broadcaster) =>
+        {
+            var train = (req.Train ?? "").Trim();
+            if (train.Length == 0) return Results.BadRequest(new { ok = false, message = "列番を指定してください" });
+            Services.RadioVoice.RadioReply? kind = (req.Kind ?? "").Trim() switch
+            {
+                "wait" => Services.RadioVoice.RadioReply.Wait,
+                "resume" => Services.RadioVoice.RadioReply.Resume,
+                "hold" => Services.RadioVoice.RadioReply.Hold,
+                "protect-off" => Services.RadioVoice.RadioReply.ProtectOff,
+                "protect-on" => Services.RadioVoice.RadioReply.ProtectOn,
+                _ => null
+            };
+            if (kind == null) return Results.BadRequest(new { ok = false, message = "返事の種類が違います" });
+            var (ok, message) = await reports.ReplyAsync(train, kind.Value);
+            if (ok) broadcaster.Trigger();
+            return Results.Ok(new { ok, message });
+        });
+    }
+
     /// <summary>管理キー（ヘッダー X-Admin-Key）を確かめる。管理画面の呼び出し（/api/admin と、その下の別のまとまり）に付ける。</summary>
     internal static async ValueTask<object?> RequireAdminKey(ServerOptions options, EndpointFilterInvocationContext ctx, EndpointFilterDelegate next)
     {
@@ -286,15 +316,18 @@ public static class AdminEndpoints
 
         // 司令用管理画面（ダイヤグラムの設定画面）からは、特発の解除と作動を続ける時間の変更ができる（作動はできない）
         // 自動運転列車の踏切の報告（司令への報告・防護無線の発報）も一緒に返す（AiTrains.Crossing.cs）
-        dia.MapGet("/incidents", (IncidentManager incidents, AiTrains ai, ProtectionRadio radio) => Results.Ok(new
+        dia.MapGet("/incidents", (IncidentManager incidents, AiTrains ai, ProtectionRadio radio, Services.RadioVoice.AiRadioReports voiceReports) => Results.Ok(new
         {
             incidents = incidents.Snapshot().OrderBy(i => i.StartedUtc).Select(i => new { crossing = i.Crossing, reason = i.Reason, source = i.Source, started = i.StartedUtc,
                 releaseInSeconds = i.ReleaseAtUtc is { } ra ? Math.Max(0, (int)Math.Ceiling((ra - DateTime.UtcNow).TotalSeconds)) : (int?)null }),
             reports = CrossingReportsView(ai),
-            protections = CrossingProtectionsView(radio)
+            protections = CrossingProtectionsView(radio),
+            radioVoice = voiceReports.PendingView() // 司令員の返事を待っている自動運転列車（列車無線の声）
         }));
         MapCrossingProtection(dia, "司令用管理画面");
         MapCrossingProtection(admin, "管理画面");
+        MapRadioVoiceReplies(dia);
+        MapRadioVoiceReplies(admin);
         dia.MapPost("/release", (ReleaseRequest req, IncidentManager incidents) =>
         {
             if (string.IsNullOrWhiteSpace(req.Crossing)) return Results.BadRequest(new { ok = false, message = "踏切を指定してください" });
@@ -558,6 +591,9 @@ public static class AdminEndpoints
         // 停目までの距離の表（クライアントの自動運転が乗務の初めに1回だけ読む。距離の計算はクライアント）。中身は起動時のデータで決まるので1回だけ作る
         Gokko.Common.StopTargetTable? stopTargets = null;
         // 自動運転の見込みの値（クライアントが乗務を始めたときに1回だけ読む。ファイルがなければ空の表）
+        // 列車無線の声（VOICEVOX）のクレジット。列車無線の画面（radio.html・radio-monitor.html・radio-log.html）が出す。声がなければ空
+        app.MapGet("/api/radio-voice/credits", (Services.RadioVoice.RadioVoice voice) =>
+            Results.Ok(new { credit = voice.Available ? voice.Library.CreditText : "" }));
         app.MapGet("/api/brake-profiles", (BrakeProfiles profiles) => Results.Ok(profiles.Current));
 
         app.MapGet("/api/stop-targets", (AiTrains ai, StopMarkers markers, RailData rail) =>

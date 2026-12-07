@@ -507,11 +507,19 @@ public sealed class TrainRadioConsole : Form
 
     // ---- 表示 ----
 
+    /// <summary>窓の題に、声（VOICEVOX）のクレジットを添える（サーバーに声の部品があるときだけ）。</summary>
+    private void UpdateTitle(string credit)
+    {
+        var title = (_dispatcher ? "列車無線 — 司令機" : "列車無線") + (credit.Length > 0 ? "　｜　声：" + credit : "");
+        if (Text != title) Text = title;
+    }
+
     private void RefreshRadio()
     {
         if (_shuttingDown) return;
         _online = _server.IsJoined && _server.HasFreshState;
         _state = _online ? _server.TrainRadio : null;
+        if (_state is { VoiceCredit: var credit }) UpdateTitle(credit); // 自動運転列車・自動の司令の声（VOICEVOX）のクレジット
         UpdateProtectionMonitor();
         // 無線機を閉じて（隠して）いても、聞こえる通話・一斉通告・呼出音は流す（×で閉じたときは自分の通話だけ終える）
         _audio.Synchronize(_state, _online, _alarm() || _monitorUnconfirmed);

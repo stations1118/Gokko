@@ -85,6 +85,9 @@ public sealed class TrainRadioState
     /// <summary>参加している司令員の人数。0 なら呼び出せない。</summary>
     public int DispatcherCount { get; set; }
 
+    /// <summary>自動運転列車の声（VOICEVOX）のクレジット。声がなければ空。列車無線の画面に出す。</summary>
+    public string VoiceCredit { get; set; } = "";
+
     /// <summary>自分が当事者の通話（マイクを開いてよい）。なければ null。</summary>
     public TrainRadioCall? MyCall { get; set; }
 

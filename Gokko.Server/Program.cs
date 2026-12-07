@@ -66,6 +66,8 @@ var voiceDir = options.VoiceDirectory.Length == 0 ? Path.Combine(dataDir, "Voice
 builder.Services.AddSingleton(sp => new Gokko.Server.Services.RadioVoice.VoiceLibrary(voiceDir, sp.GetService<ILogger<Gokko.Server.Services.RadioVoice.VoiceLibrary>>()));
 builder.Services.AddSingleton<Gokko.Server.Services.RadioVoice.VoiceComposer>();
 builder.Services.AddSingleton<Gokko.Server.Services.RadioVoice.RadioVoice>();
+builder.Services.AddSingleton<Gokko.Server.Services.RadioVoice.AiRadioReports>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<Gokko.Server.Services.RadioVoice.AiRadioReports>()); // 自動運転列車が特発を声で司令に報告する
 builder.Services.AddSingleton<CrewRelay>();
 builder.Services.AddSingleton<OnboardAudio>(); // 列車ごとの放送装置（車内放送・車外放送・インターホン）
 builder.Services.AddSingleton<BlockSignals>(); // 信号機の定期解除と、閉塞信号機の強制進行

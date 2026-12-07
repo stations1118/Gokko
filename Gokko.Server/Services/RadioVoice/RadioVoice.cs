@@ -34,7 +34,8 @@ public sealed class RadioVoice(VoiceLibrary library, VoiceComposer composer, Tra
     /// 参加者に文を話させる（今入っている通話に流す）。話し終わったら true。
     /// 声にできない文・部品がない・通話に入っていない・途中で通話が終わったときは false（その時点で止める）。
     /// </summary>
-    public async Task<bool> SpeakAsync(string memberId, VoiceInfo voice, VoiceSentence sentence, CancellationToken ct = default)
+    /// <param name="callOf">通話を決める参加者（自動の司令は同時にいくつもの通話にいるので、相手の仮の列車を渡す）。省くと memberId。</param>
+    public async Task<bool> SpeakAsync(string memberId, VoiceInfo voice, VoiceSentence sentence, CancellationToken ct = default, string? callOf = null)
     {
         var pcm = composer.Compose(voice, sentence);
         if (pcm == null)
@@ -44,7 +45,7 @@ public sealed class RadioVoice(VoiceLibrary library, VoiceComposer composer, Tra
         }
 
         var packets = VoiceComposer.Encode(pcm);
-        var gate = _speaking.GetOrAdd(memberId, _ => new SemaphoreSlim(1, 1));
+        var gate = _speaking.GetOrAdd(memberId + "|" + (callOf ?? ""), _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(ct);
         try
         {
@@ -53,7 +54,7 @@ public sealed class RadioVoice(VoiceLibrary library, VoiceComposer composer, Tra
             {
                 var due = Frame * i - watch.Elapsed;
                 if (due > TimeSpan.Zero) await Task.Delay(due, ct);
-                if (radio.CallIdOf(memberId) is not { } callId) return false; // 通話が終わった・切り替わって入っていない
+                if (radio.CallIdOf(callOf ?? memberId) is not { } callId) return false; // 通話が終わった・切り替わって入っていない
                 var packet = new TrainRadioPacket { SessionId = callId, Opus = packets[i] };
                 var recipients = radio.Route(memberId, packet, out var toMonitors);
                 recorder.Add(toMonitors, packet.SessionId, packet.SenderId, packet.Opus); // 共通通話・一斉通告だけ録る
