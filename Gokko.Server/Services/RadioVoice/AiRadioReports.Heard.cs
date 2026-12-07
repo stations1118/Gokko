@@ -10,7 +10,7 @@ namespace Gokko.Server.Services.RadioVoice;
 /// 司令員（人）→ 自動運転列車
 /// ・待機・運転再開・抑止・防護無線の解除・防護無線の発報: 列車が復唱する（「［列番］列車運転士、その場で待機、了解しました。どうぞ」）。
 ///   司令員の「その通り」か、司令用管理画面のボタンで動く（復唱だけでは動かない）
-/// ・抑止の駅は、聞き取った文に駅名があればその駅、なければ次に止まる駅
+/// ・抑止の駅は、聞き取った駅（PC の駅名だけに絞った聞き取り・文の駅名か聞き違いの言い方。RadioStations）があればその駅、なければ次に止まる駅
 /// ・もう一度: 列車が直前の文を言い直す。了解: 何も言わない。おわり: 通話を閉じる
 ///
 /// 運転士・車掌（人）→ 自動の司令（司令員がいないとき。呼出に自動の司令が 2 秒で応答する）
@@ -145,6 +145,9 @@ public sealed partial class AiRadioReports
     /// <summary>聞き取った文にある駅名（いちばん長く当たるもの）。声の部品がある駅だけ。なければ null。</summary>
     private string? StationIn(RadioHeard heard)
     {
+        // 1. PC のクライアントが駅名だけに絞った聞き取りで拾った駅 2. 文に駅名か聞き違いの言い方（RadioStations） 3. 文に路線データの駅名
+        var name = heard.Station ?? new[] { heard.Text }.Concat(heard.Alternatives).Select(RadioStations.FromText).FirstOrDefault(n => n != null);
+        if (name != null && data.Line.StationIds.FirstOrDefault(id => data.Line.StationName(id) == name) is { } byTable && Has(byTable)) return byTable;
         var texts = new[] { heard.Text }.Concat(heard.Alternatives).Select(RadioPhrases.Normalize).Where(t => t.Length > 0).ToList();
         return data.Line.StationIds
             .Select(id => (Id: id, Name: RadioPhrases.Normalize(data.Line.StationName(id))))
