@@ -68,6 +68,16 @@ public sealed class DispatcherForm : Form
         phone.FlatAppearance.BorderColor = Accent;
         phone.Click += (_, _) => _phone.OpenPhone();
         page.Controls.Add(phone);
+        // 声（VOICEVOX）のクレジット: サーバーに声の部品があるときだけ、内線電話のボタンと同じ形で出す
+        var credit = new Button { Text = VoiceCredits.KeyText, AutoSize = true, FlatStyle = FlatStyle.Flat, ForeColor = Accent, Padding = new Padding(16, 4, 16, 4), Margin = new Padding(0, 8, 0, 0), Visible = false };
+        credit.FlatAppearance.BorderColor = Accent;
+        credit.Click += (_, _) => VoiceCredits.Show(this, _server.TrainRadio?.VoiceCredit);
+        _timer.Tick += (_, _) =>
+        {
+            var has = VoiceCredits.Parse(_server.TrainRadio?.VoiceCredit).Length > 0;
+            if (credit.Visible != has) credit.Visible = has;
+        };
+        page.Controls.Add(credit);
         // モードを選ぶ画面に戻る（クライアントを起動し直さずに、運転士・車掌などを選び直す）
         var back = new Button { Text = "モード選択へ", AutoSize = true, FlatStyle = FlatStyle.Flat, ForeColor = Muted, Padding = new Padding(16, 4, 16, 4), Margin = new Padding(0, 8, 0, 0) };
         back.FlatAppearance.BorderColor = Muted;
