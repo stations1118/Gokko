@@ -36,6 +36,8 @@ public sealed class TrainRadioConsole : Form
     private readonly VolumeKnob _volume = new();
     private readonly ConsoleButton _settingsButton = new() { Text = "音の設定", Small = true };
     private readonly ConsoleButton _pinButton = new() { Small = true };
+    // 声（VOICEVOX）のクレジット。サーバーに声の部品があるときだけ出す。名前で VOICEVOX を使っていることがいつも見える
+    private readonly ConsoleButton _voiceCredit = new() { Text = "自動音声（VOICEVOX）", Small = true, Visible = false };
 
     // 大きさの変更: 絵と部品を、もとの大きさ（_base）の座標で置き、倍率をかけて描く。縦横の比は変えない
     private readonly Size _base;
@@ -117,7 +119,8 @@ public sealed class TrainRadioConsole : Form
         _volume.Value = settings.Volume;
         Place(_settingsButton, 40, 650, 140, 26);
         Place(_pinButton, 186, 650, 134, 26);
-        Controls.AddRange([_call, _mode, _cancel, _volume, _settingsButton, _pinButton]);
+        Place(_voiceCredit, 38, 614, 160, 28); // 受話器のコードの左（絵の「TRAIN RADIO」の字の上）
+        Controls.AddRange([_call, _mode, _cancel, _volume, _settingsButton, _pinButton, _voiceCredit]);
 
         if (dispatcher)
         {
@@ -166,6 +169,7 @@ public sealed class TrainRadioConsole : Form
             _saveSettings();
         };
         _settingsButton.Click += (_, _) => OpenSettings();
+        _voiceCredit.Click += (_, _) => ShowCredits();
         _pinButton.Click += (_, _) =>
         {
             TopMost = !TopMost;
@@ -562,31 +566,24 @@ public sealed class TrainRadioConsole : Form
     // ---- 表示 ----
 
     /// <summary>
-    /// 声（VOICEVOX）のクレジット。サーバーに声の部品があるときだけ、受話器の下の小窓に1つずつ順に出す
-    /// （全部を並べると窓の幅に入らないため。窓の題には入れない）。
+    /// 声（VOICEVOX）のクレジット（全員分。サーバーの声の部品の並び）。部品がないサーバーでは空で、
+    /// 「自動音声（VOICEVOX）」のボタンも出さない。
     /// </summary>
     private string[] _credits = [];
-
-    private const int CreditSeconds = 4;
 
     private void UpdateCredits(string credit)
     {
         var list = credit.Split('、', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (!list.SequenceEqual(_credits)) _credits = list;
+        if (_voiceCredit.Visible != _credits.Length > 0) _voiceCredit.Visible = _credits.Length > 0;
     }
 
-    /// <summary>受話器の下の小窓に、声のクレジットを出す（1つずつ順に）。</summary>
-    private void PaintCredit(Graphics g, Font font)
+    /// <summary>「自動音声（VOICEVOX）」のボタン: 全員分の「VOICEVOX:名前」を出す。</summary>
+    private void ShowCredits()
     {
         if (_credits.Length == 0) return;
-        var box = new Rectangle(30, 634, 300, 30);
-        using (var fill = new SolidBrush(Color.FromArgb(32, 40, 35)))
-            g.FillRectangle(fill, box);
-        using (var edge = new Pen(Color.FromArgb(117, 135, 109)))
-            g.DrawRectangle(edge, box);
-        var i = (int)(Environment.TickCount64 / 1000 / CreditSeconds % _credits.Length);
-        DrawText(g, "声", font, Lcd, new(38, 640, 18, 18));
-        DrawText(g, _credits[i], font, LcdText, new(58, 640, 266, 18));
+        MessageBox.Show(this, "自動運転列車・自動の司令の声は、VOICEVOX で作りました。\n\n" + string.Join("\n", _credits),
+            "自動音声（VOICEVOX）");
     }
 
     private void RefreshRadio()
@@ -890,7 +887,6 @@ public sealed class TrainRadioConsole : Form
         var ringing = _online && (_state?.OwnRequestPending == true || _state?.Requests.Count > 0 || _state?.Incoming != null || _state?.Outgoing != null);
         Lamp(g, new(250, 352, 8, 8), ringing && Environment.TickCount64 % 1000 < 500, Color.Orange);
         DrawText(g, DetailText(), small, Color.FromArgb(32, 52, 37), new(18, 680, 324, 18));
-        PaintCredit(g, small);
 
         if (_dispatcher) PaintDispatcherPanel(g, small, mid, big);
     }
