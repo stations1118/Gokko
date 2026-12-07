@@ -11,6 +11,7 @@ namespace Gokko.Client;
 /// ・モデルは初めて聞き取るときに読む（約 100MB のメモリ。使わない人には読まない）
 /// ・声はノイズゲートが開いているあいだのひとこと分。ゲートが閉じたら1回分として結果を出す（<see cref="Heard"/>）
 /// ・文は自由に聞き取り（位置・列番など決まっていない部分を含むので、言葉を一覧に絞らない）、言い回しの一覧（<see cref="RadioPhrases"/>）と照らして ID を付ける
+/// ・司令機は、駅名だけに絞った聞き取り（StationListener）も並べてかけ、抑止の駅を Station に入れる（館浜電鉄の駅名はモデルの語彙にないため）
 /// ・音の処理は音の流れとは別のスレッドで行う（マイクの 40ms ごとの処理を止めない）
 /// </summary>
 public sealed class RadioListener : IDisposable
@@ -22,6 +23,7 @@ public sealed class RadioListener : IDisposable
     private readonly CancellationTokenSource _stop = new();
     private Model? _model;
     private VoskRecognizer? _recognizer;
+    private StationListener? _stations; // 司令機だけ: 駅名だけに絞った聞き取り（抑止の駅）
     private long _activeCall; // 聞いているひとことの通話（0 なら聞いていない）
     private volatile bool _failed;
 
@@ -68,15 +70,17 @@ public sealed class RadioListener : IDisposable
                 if (samples != null)
                 {
                     _recognizer!.AcceptWaveform(samples, samples.Length);
+                    _stations?.Feed(samples);
                     samplesInUtterance += samples.Length;
                     continue;
                 }
 
                 var json = _recognizer!.FinalResult();
                 _recognizer.Reset();
+                var station = _stations?.End();
                 var enough = samplesInUtterance >= TrainRadioFormat.SampleRate / 4; // 0.25 秒より短い音（咳・物音）は送らない
                 samplesInUtterance = 0;
-                if (enough && Parse(json, callId) is { } heard) Heard?.Invoke(heard);
+                if (enough && Parse(json, callId, station) is { } heard) Heard?.Invoke(heard);
             }
         }
         catch (OperationCanceledException)
@@ -98,6 +102,7 @@ public sealed class RadioListener : IDisposable
             _model = new Model(ModelDirectory);
             _recognizer = new VoskRecognizer(_model, TrainRadioFormat.SampleRate);
             _recognizer.SetMaxAlternatives(RadioHeard.MaxAlternatives);
+            if (_to == RadioPhraseTo.Train) _stations = StationListener.TryCreate(_model);
             return true;
         }
         catch (Exception ex)
@@ -114,7 +119,7 @@ public sealed class RadioListener : IDisposable
     }
 
     /// <summary>Vosk の結果（{"alternatives":[{"text":…,"confidence":…}]} か {"text":…}）を、送る形にする。文が空なら null。</summary>
-    private RadioHeard? Parse(string json, long callId)
+    private RadioHeard? Parse(string json, long callId, string? station)
     {
         var list = new List<(string Text, double Confidence)>();
         using (var doc = JsonDocument.Parse(json))
@@ -136,6 +141,7 @@ public sealed class RadioListener : IDisposable
             Text = Cut(texts[0]),
             Alternatives = texts.Skip(1).Select(Cut).Distinct().Take(RadioHeard.MaxAlternatives).ToList(),
             Phrase = phrase?.Id,
+            Station = station,
             Confidence = -1, // Vosk の候補の値は確からしさ（0〜1）ではないので送らない
             Source = RadioHeard.SourceVosk
         };
@@ -151,6 +157,7 @@ public sealed class RadioListener : IDisposable
         _disposed = true;
         _stop.Cancel();
         _frames.Writer.TryComplete();
+        _stations?.Dispose();
         _recognizer?.Dispose();
         _model?.Dispose();
     }
