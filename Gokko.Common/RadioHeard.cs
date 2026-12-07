@@ -19,6 +19,12 @@ public sealed class RadioHeard
     /// <summary>端末が言い回しの一覧（<see cref="RadioPhrases"/>）から選べたときの ID。選べないとき（Web Speech API）は null で、サーバーが Text から読む。</summary>
     public string? Phrase { get; set; }
 
+    /// <summary>
+    /// 端末が駅名だけに絞った聞き取りで拾った駅名（<see cref="RadioStations"/> の表記。拾えなければ null）。
+    /// PC のクライアントだけが送る。サーバーは抑止の駅に、これを文より先に使う。
+    /// </summary>
+    public string? Station { get; set; }
+
     /// <summary>確からしさ 0〜1。分からなければ -1。</summary>
     public double Confidence { get; set; } = -1;
 

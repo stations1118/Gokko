@@ -50,6 +50,7 @@ public sealed class RadioHeardInbox(TrainRadio radio, ILogger<RadioHeardInbox> l
             Text = Cut(heard.Text),
             Alternatives = (heard.Alternatives ?? new()).Select(Cut).Where(a => a.Length > 0).Take(RadioHeard.MaxAlternatives).ToList(),
             Phrase = heard.Phrase is { Length: > 0 and <= 40 } p ? p : null,
+            Station = RadioStations.All.FirstOrDefault(s => s.Name == heard.Station)?.Name, // 表にある駅名だけ受け取る
             Confidence = double.IsFinite(heard.Confidence) ? Math.Clamp(heard.Confidence, -1, 1) : -1,
             Source = heard.Source is RadioHeard.SourceVosk or RadioHeard.SourceWebSpeech or RadioHeard.SourceButton ? heard.Source : ""
         };
@@ -58,7 +59,8 @@ public sealed class RadioHeardInbox(TrainRadio radio, ILogger<RadioHeardInbox> l
         phrase ??= new[] { clean.Text }.Concat(clean.Alternatives).Select(t => RadioPhrases.Match(t, to)).FirstOrDefault(x => x != null);
 
         _queue.Enqueue(new HeardItem(memberId, clean.CallId, partner, to, clean, phrase, now));
-        logger.LogInformation("列車無線の聞き取り: {Member} → {Partner}「{Text}」（{Source}）→ {Phrase}", memberId, partner, clean.Text, clean.Source, phrase?.Label ?? "読めず");
+        logger.LogInformation("列車無線の聞き取り: {Member} → {Partner}「{Text}」（{Source}）→ {Phrase}{Station}", memberId, partner, clean.Text, clean.Source, phrase?.Label ?? "読めず",
+            clean.Station is { } st ? "（駅: " + st + "）" : "");
         return new TrainRadioResult { Ok = true };
     }
 
