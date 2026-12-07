@@ -102,19 +102,21 @@
         if (!p) continue;
         seen.add(r.name);
         const entrance = !r.departure && kindOf(st, r.name) === "main" && (r.approach || []).some((c) => !String(c).startsWith(st + "_"));
-        // track: 番線の回路（場内は進路の最後の回路、出発は接近区間の最後の回路＝列車が止まっている番線）
+        // track: 出発は列車が止まっている番線の回路（接近区間の最後の回路）。circuits: 場内の進路の回路（データの並びは順不同）
         const cs = r.circuits || [], ap = r.approach || [];
         sigs.push({ id: r.name, lever: r.lever, side: r.side, departure: !!r.departure, entrance, y: p[1],
-          track: r.departure ? ap[ap.length - 1] : cs[cs.length - 1],
+          track: r.departure ? ap[ap.length - 1] : null, circuits: cs,
           left: r.side === "L" ? p[0] - stn.x0 + 0.1 : p[0] - stn.x0 - 0.1 - w });
       }
       for (const s of sigs) {
         if (!s.entrance) continue;
         const partner = sigs.find((o) => o !== s && o.departure && o.lever === s.lever && o.side !== s.side);
         if (!partner) continue;
-        // 段: 場内の進路の行き先が相方の出発の信号機の番線なら、その段（高見沢の 12R と 12L）。
-        // 違えば、行き先の番線の段（三郷の 12R は 1番線で、相方の 12L は 2番線。西赤山の 13L は 2番線で、相方の 13R は 1番線）。横は相方の隣（番線の端）
-        s.y = s.track === partner.track ? partner.y : (trackY(layout, s.track) ?? s.y);
+        // 段は、場内の進路が入る番線（進路の回路に、出発の信号機の番線の回路が入っている）。相方の番線を先に見る。
+        // 高見沢・水越の 12R は相方の 12L と同じ1番線。三郷の 12R は1番線（相方の 12L は2番線、1番線の出発は 13R）。
+        // 西赤山の 13L は2番線（相方の 13R は1番線、2番線の出発は 12L）。分からなければ、信号機の建っている線の段のまま。横は相方の隣（番線の端）
+        const into = [partner, ...sigs.filter((o) => o.departure && o !== partner)].find((o) => o.track && s.circuits.includes(o.track));
+        if (into) s.y = into.y;
         s.left = s.side === "R" ? partner.left + w + gap : partner.left - gap - w;
       }
       const clamp = (x) => Math.max(0.05, Math.min(width - w - 0.05, x));
@@ -125,16 +127,6 @@
       }));
       if (cache) autoCache[st] = out;
       return out;
-    }
-    // 回路のいちばん長い水平な線の高さ（なければ null）
-    function trackY(layout, c) {
-      let best = null;
-      for (const l of layout.circuits[c] || []) for (let i = 0; i + 1 < l.length; i++) {
-        if (Math.abs(l[i][1] - l[i + 1][1]) > 0.01) continue;
-        const len = Math.abs(l[i + 1][0] - l[i][0]);
-        if (!best || len > best.len) best = { len, y: l[i][1] };
-      }
-      return best ? best.y : null;
     }
 
     // 置いたボタンの一覧 [{ st, id, left, top }]（px）
