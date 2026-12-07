@@ -507,11 +507,32 @@ public sealed class TrainRadioConsole : Form
 
     // ---- 表示 ----
 
-    /// <summary>窓の題に、声（VOICEVOX）のクレジットを添える（サーバーに声の部品があるときだけ）。</summary>
-    private void UpdateTitle(string credit)
+    /// <summary>
+    /// 声（VOICEVOX）のクレジット。サーバーに声の部品があるときだけ、受話器の下の小窓に1つずつ順に出す
+    /// （全部を並べると窓の幅に入らないため。窓の題には入れない）。
+    /// </summary>
+    private string[] _credits = [];
+
+    private const int CreditSeconds = 4;
+
+    private void UpdateCredits(string credit)
     {
-        var title = (_dispatcher ? "列車無線 — 司令機" : "列車無線") + (credit.Length > 0 ? "　｜　声：" + credit : "");
-        if (Text != title) Text = title;
+        var list = credit.Split('、', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (!list.SequenceEqual(_credits)) _credits = list;
+    }
+
+    /// <summary>受話器の下の小窓に、声のクレジットを出す（1つずつ順に）。</summary>
+    private void PaintCredit(Graphics g, Font font)
+    {
+        if (_credits.Length == 0) return;
+        var box = new Rectangle(30, 634, 300, 30);
+        using (var fill = new SolidBrush(Color.FromArgb(32, 40, 35)))
+            g.FillRectangle(fill, box);
+        using (var edge = new Pen(Color.FromArgb(117, 135, 109)))
+            g.DrawRectangle(edge, box);
+        var i = (int)(Environment.TickCount64 / 1000 / CreditSeconds % _credits.Length);
+        DrawText(g, "声", font, Lcd, new(38, 640, 18, 18));
+        DrawText(g, _credits[i], font, LcdText, new(58, 640, 266, 18));
     }
 
     private void RefreshRadio()
@@ -519,7 +540,7 @@ public sealed class TrainRadioConsole : Form
         if (_shuttingDown) return;
         _online = _server.IsJoined && _server.HasFreshState;
         _state = _online ? _server.TrainRadio : null;
-        if (_state is { VoiceCredit: var credit }) UpdateTitle(credit); // 自動運転列車・自動の司令の声（VOICEVOX）のクレジット
+        UpdateCredits(_state?.VoiceCredit ?? ""); // 自動運転列車・自動の司令の声（VOICEVOX）のクレジット
         UpdateProtectionMonitor();
         // 無線機を閉じて（隠して）いても、聞こえる通話・一斉通告・呼出音は流す（×で閉じたときは自分の通話だけ終える）
         _audio.Synchronize(_state, _online, _alarm() || _monitorUnconfirmed);
@@ -814,6 +835,7 @@ public sealed class TrainRadioConsole : Form
         var ringing = _online && (_state?.OwnRequestPending == true || _state?.Requests.Count > 0 || _state?.Incoming != null || _state?.Outgoing != null);
         Lamp(g, new(250, 352, 8, 8), ringing && Environment.TickCount64 % 1000 < 500, Color.Orange);
         DrawText(g, DetailText(), small, Color.FromArgb(32, 52, 37), new(18, 680, 324, 18));
+        PaintCredit(g, small);
 
         if (_dispatcher) PaintDispatcherPanel(g, small, mid, big);
     }
