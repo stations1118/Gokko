@@ -145,6 +145,10 @@
     <h2>手動進路構成</h2>
     <div id="manual"></div>
   </section>
+  <section class="wide" style="--h:320px">
+    <h2>進路の取り直し</h2>
+    <div id="retake"></div>
+  </section>
   <section class="wide" style="--h:260px">
     <div id="queue"></div>
   </section>
@@ -220,6 +224,7 @@
   })();
 </script>
 <script src="diapanel.js"></script>
+<script src="routeretake.js"></script>
 <script src="tokuhatsu-chime.js"></script>
 <script src="tokuhatsu-rinji.js"></script>
 <script>
@@ -307,6 +312,8 @@
   const passing = GokkoDia.passingPanel({ el: $("passing"), act });
   // 手動進路構成: 不用意に取り消さないよう、取消のたびに「通告は完了したか？」を確かめる（開通は確かめない）
   const manual = GokkoDia.manualRoutePanel({ el: $("manual"), api, after: () => refresh(), confirm: true, map: true });
+  // 進路の取り直し: 自動進路構成が取った進路を取り消し、今の指示で取り直させる。列車が接近していれば「通告は完了したか？」を確かめる（routeretake.js）
+  const retake = GokkoRetake.panel({ el: $("retake"), api, ask: GokkoDia.ask });
   // 接続待ち（ダイヤの「(接)」の組）。接続で待つ列車が遅れる見込みなら赤くして、ヘッダーにも出す
   function renderConnections(c) {
     const rows = (c && c.rows) || [];
@@ -506,6 +513,7 @@
       const trains = (await api("GET", "/trains")).trains;
       trainSettings.update(trains);
       manual.update(trains);
+      retake.update();
       const inc = await api("GET", "/incidents");
       renderIncidents(inc.incidents, inc.protections || [], inc.reports || []);
       $("conn").textContent = key || !crewToken ? "接続中" : "司令員のログインで接続中"; $("conn").className = "status ok";

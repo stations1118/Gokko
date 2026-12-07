@@ -1,0 +1,167 @@
+namespace Gokko.Server.Services;
+
+// 進路の取り直し: 自動進路構成がもう取った場内・出発の進路を取り消し、自動進路構成に今の指示（番線・出発順序・走行順）で取り直させる。
+// ・司令員が出発順序・走行順を変えて、取った出発のある列車があとになったら、まだ入っていない出発をサーバーが取り消す（RevokeDepartOnOrderChange）
+// ・司令用管理画面の「進路の取り直し」の欄から、列車・駅ごとに取り消して自動に任せ直す（Retake）。抑止にはしない
+// 番線の変更（自分の列車の進路）は、もとから ApplyTrackChange が取り直す。
+// 人が扱う駅（人間卒業モード・信号制御盤で扱う駅）、駅扱いの強制進路・手動進路構成で取った進路は扱わない。
+public sealed partial class RouteEngine
+{
+    /// <summary>走行順で待つか（SingleTrackHold の走行順の部分）。走行順に入っていなければ null、入っていれば待つ理由（待たなければ Wait が null）。</summary>
+    private sealed record SectionOrderResult(string? Wait);
+
+    /// <summary>単線区間 st〜next の走行順で、この列車が先の列車を待つか。走行順が決まっていない・この列車が入っていなければ null。</summary>
+    /// order: 呼ぶ側で読んだ走行順（省くとここで読む）。
+    private SectionOrderResult? SectionOrderWait(TrainRun run, StationRun st, string next, IReadOnlyList<string>? order = null)
+    {
+        order ??= EffectiveSectionOrder(st.St.Id, next); // ダイヤ運転中は、手で決めていなければダイヤの時刻順
+        if (order == null || !order.Contains(run.Train)) return null;
+        // 待たない例外（区間を通り終えた・抑止中・同じ番線の後ろ・後ろを走る列車など）は RouteEngine.OrderWaits.cs
+        var before = order.TakeWhile(t => t != run.Train)
+            .Where(t => RunByTrain(t) is { } p && SectionOrderWaitsFor(run, st, next, p))
+            .ToList();
+        // 出現前の自動運転列車（まだ走っていない対向列車）で、走行順が先のもの。出す前から待つ
+        // （先に区間へ出ると、出てきた列車が対向列車を待つことになる。抑止中・時刻を過ぎても出せていない列車は走行順に入らない）
+        var pendingNames = PendingTrains().Where(p => !p.Held && !p.Late).Select(p => p.Number).ToHashSet();
+        before.AddRange(order.TakeWhile(t => t != run.Train)
+            .Where(t => RunByTrain(t) == null && pendingNames.Contains(t) && TrainInfo(t) is { } ti && ti.Dir != run.Dir)
+            .Select(t => $"{t}（出現前）"));
+        var nextName = _data.Line.StationName(next);
+        return new SectionOrderResult(before.Count > 0 ? $"走行順待ち（{st.St.Name}〜{nextName}: {string.Join("・", before)} が先）" : null);
+    }
+
+    /// <summary>駅 st の出発順序と、その先の単線区間の走行順を、司令員が最後に変えた印（変えるたびに大きくなる）。</summary>
+    private long OrderStampOf(TrainRun run, StationRun st)
+    {
+        var stamp = _central.OrderStamp(st.St.Id, run.Dir);
+        if (NextControlStation(run, st) is { } next && _data.IsSingleTrack(st.St.Id, next))
+            stamp = Math.Max(stamp, _central.SectionStamp(st.St.Id, next));
+        return stamp;
+    }
+
+    /// <summary>
+    /// 出発の進路を取ったあとで、司令員が出発順序・走行順を変え、この列車があとになった（順序待ち・走行順待ちになる）なら、
+    /// まだ入っていない出発の進路を取り消して「まだ」に戻す。順番が来たら、自動進路構成がふつうに取り直す（2026-12-07 ユーザーの決定）。
+    /// 列車が接近していて取り消せない（CanCancelQuietly）ときは取り消さず、記録に残す（抑止と同じ）。確かめるのは順序が変わったときだけ。
+    /// 人が扱う駅・駅扱い・手動進路構成で取った出発は取り消さない。
+    /// </summary>
+    private void RevokeDepartOnOrderChange(TrainRun run, StationRun st, DateTime now)
+    {
+        if (st.Depart != GroupState.Requested || st.DepartPath.Count == 0) return;
+        var stamp = OrderStampOf(run, st);
+        if (stamp == st.DepartOrderStamp) return;
+        st.DepartOrderStamp = stamp;
+        if (st.ManualUsed || PanelControlled(run, st) || _central.IsForced(run.Train, st.St.Id) || HandledByPerson(st.St.Id)) return;
+
+        var open = OpenRequests(run, st).Where(r => r.Departure && !r.Manual).ToList();
+        if (open.Count == 0 || open.Any(r => r.Entered || r.Def.Circuits.Any(run.Player.TrackCircuits.Contains))) return;
+        var wait = OrderHold(run, st, st.DepartPath)
+                   ?? (NextControlStation(run, st) is { } next && _data.IsSingleTrack(st.St.Id, next) ? SectionOrderWait(run, st, next)?.Wait : null);
+        if (wait == null) return;
+
+        var names = string.Join("・", open.Select(r => r.Def.Name));
+        if (open.Any(r => !CanCancelQuietly(run, st, r.Def)))
+        {
+            _log.Note($"順序の変更: {run.Train} {st.St.Name} の出発 {names} は、列車が接近しているため取り消しません（{wait}）");
+            return;
+        }
+
+        foreach (var r in open) r.CancelledUtc = now;
+        (st.Depart, st.DepartWait) = (GroupState.None, "");
+        _log.Note($"順序の変更: {run.Train} {st.St.Name} の出発 {names} を取消（{wait}。順番が来たら取り直します）");
+    }
+
+    /// <summary>人が扱う駅（人間卒業モードが動いている・司令員不在の駅扱いの開放で自動の進路を止めている）。</summary>
+    private bool HandledByPerson(string stationId) => _central.GraduateActive(stationId) || _central.IsReleaseHeld(stationId);
+
+    /// <summary>取り直しの結果。NeedConfirm: 列車が接近しているので、司令員の確かめ（通告は完了したか）が要る。</summary>
+    public sealed record RetakeResult(bool Ok, bool NeedConfirm, string Message);
+
+    /// <summary>
+    /// 司令用管理画面の「進路の取り直し」: 自動進路構成が取った、列車 train の駅 stationId の場内・出発（kind = arrive・depart・both）の進路を取り消し、
+    /// 場内・出発を「まだ」に戻す。抑止にはしないので、自動進路構成が今の指示（番線・出発順序・走行順）でまた取る。
+    /// 列車がもう進路に入っていれば断る。接近鎖錠の区間にいる（CanCancelQuietly でない）ときは、confirmed（司令員が通告を済ませた）でなければ確かめを求める。
+    /// 人が扱う駅・駅扱いの強制進路・手動進路構成で取った進路は扱わない。
+    /// </summary>
+    public RetakeResult Retake(string train, string stationId, string kind, bool confirmed)
+    {
+        lock (_lock)
+        {
+            var run = _runs.Values.FirstOrDefault(r => r.Train == train);
+            if (run == null) return new(false, false, $"{train} は走っていません");
+            var st = run.Stations.FirstOrDefault(s => s.St.Id == stationId && !s.Done);
+            if (st == null) return new(false, false, $"{train}: この駅はもう通り過ぎたか、通らない駅です");
+            var name = st.St.Name;
+            if (HandledByPerson(st.St.Id) || PanelControlled(run, st)) return new(false, false, $"{train}: {name}は人が扱う駅なので、取り直しません");
+            if (st.ManualUsed || _central.IsForced(run.Train, st.St.Id))
+                return new(false, false, $"{train}: {name}は駅扱い・手動進路構成で取った駅なので、取り直しません（手動進路構成で取り消してください）");
+
+            var (arrive, depart) = kind switch { "arrive" => (true, false), "depart" => (false, true), _ => (true, true) };
+            var open = OpenRequests(run, st).Where(r => !r.Manual && (r.Departure ? depart : arrive)).ToList();
+            if (open.Count == 0) return new(false, false, $"{train}: {name}で自動進路構成が取った{KindLabel(arrive, depart)}の進路はありません");
+            var names = string.Join("・", open.Select(r => r.Def.Name));
+            if (open.Any(r => r.Entered || r.Def.Circuits.Any(run.Player.TrackCircuits.Contains)))
+                return new(false, false, $"{train}: 列車がもう {names} の進路に入っているため、取り消せません");
+            if (!confirmed && open.Any(r => !CanCancelQuietly(run, st, r.Def)))
+                return new(false, true, $"{train} が {name}の {names} に接近しています。取り消すと、運転士の目の前で信号が変わります");
+
+            var now = DateTime.UtcNow;
+            foreach (var r in open) r.CancelledUtc = now;
+            if (open.Any(r => !r.Departure))
+            {
+                (st.Arrive, st.ArriveWait) = (GroupState.None, "");
+                if (st.IsStart && st.ShuntFrom != null && st.Shunt == GroupState.Requested) st.Shunt = GroupState.None;
+            }
+            if (open.Any(r => r.Departure)) (st.Depart, st.DepartWait) = (GroupState.None, "");
+            st.HoldKept = "";
+
+            _log.Note($"進路の取り直し: {train} {name} の {names} を取消（司令員。自動進路構成が今の指示で取り直します）");
+            var held = _central.Hold(run.Train, st.St.Id) != HoldKind.None ? "抑止中なので、抑止を外すまで取りません" : "自動進路構成が今の指示で取り直します";
+            return new(true, false, $"{train}: {name}の {names} を取り消しました。{held}");
+        }
+    }
+
+    private static string KindLabel(bool arrive, bool depart) => arrive && depart ? "場内・出発" : arrive ? "場内" : "出発";
+
+    /// <summary>「進路の取り直し」の欄に出す、自動進路構成が取っている進路（列車・駅ごと。手動進路構成・駅扱いで取ったものは除く）。</summary>
+    public object RetakeView()
+    {
+        lock (_lock)
+        {
+            var rows = new List<object>();
+            foreach (var run in _runs.Values.OrderBy(r => r.Train, StringComparer.Ordinal))
+            foreach (var st in run.Stations.Where(s => !s.Done))
+            {
+                var open = OpenRequests(run, st).Where(r => !r.Manual).ToList();
+                if (open.Count == 0) continue;
+                var person = HandledByPerson(st.St.Id) || PanelControlled(run, st);
+                var manual = st.ManualUsed || _central.IsForced(run.Train, st.St.Id);
+                object Group(bool departure)
+                {
+                    var g = open.Where(r => r.Departure == departure).ToList();
+                    return new
+                    {
+                        routes = g.Select(r => r.Def.Name).ToList(),
+                        entered = g.Any(r => r.Entered || r.Def.Circuits.Any(run.Player.TrackCircuits.Contains)),
+                        near = g.Any(r => !CanCancelQuietly(run, st, r.Def))
+                    };
+                }
+
+                rows.Add(new
+                {
+                    train = run.Train,
+                    direction = run.Dir.Label(),
+                    stationId = st.St.Id,
+                    station = st.St.Name,
+                    track = st.Track,
+                    arrive = Group(false),
+                    depart = Group(true),
+                    held = _central.Hold(run.Train, st.St.Id) != HoldKind.None,
+                    blocked = person ? "人が扱う駅" : manual ? "駅扱い・手動進路構成" : null
+                });
+            }
+
+            return new { rows };
+        }
+    }
+}
