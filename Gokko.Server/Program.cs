@@ -218,6 +218,7 @@ app.MapDiscordEndpoints(options);
 app.MapExtensionEndpoints(options);
 app.MapOnboardEndpoints(); // 乗務タブレット（スマホ）から放送装置を扱う
 app.MapDiaTicketEndpoints(); // 乗務タブレットの運転通告券（受け取り・受領）
+app.MapNoticeHistory(); // 通告の履歴（notice-history.html。誰でも見られる）
 app.MapRelayPanelEndpoints();
 app.MapRelayFax(); // 信号制御盤の FAX に、その駅あての運転通告書を届ける
 app.MapStationRelease(); // 人間卒業モードの画面に、駅扱いの開放の様子と許可の通告を返す
