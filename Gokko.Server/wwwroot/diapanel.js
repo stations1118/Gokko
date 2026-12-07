@@ -1822,8 +1822,8 @@
           @media (prefers-color-scheme: dark) { .mrBadge { background: #2a1f45; color: #d8c8ff; border-color: #5b3fa8; } .mrBadge.all { background: #1b2a4a; color: #c8d8ff; border-color: #3b5ea8; } }
         </style>
         <div class="mrBar">
-          <span class="mrMode" title="全員に送る: 信号制御盤で進路を取るのと同じく、全員のゲームに送ります（連動を確かめます）。詰み用: 選んだ列車のゲームにだけ送ります（連動を確かめません）">
-            <button data-mr-mode="all">全員に送る</button><button data-mr-mode="train">詰み用</button></span>
+          <span class="mrMode" title="手動介入: 信号制御盤で進路を取るのと同じく、全員のゲームに送ります（連動を確かめます）。手動強制: 選んだ列車のゲームにだけ送ります（連動を確かめません）">
+            <button data-mr-mode="all">手動介入</button><button data-mr-mode="train">手動強制</button></span>
           <span class="mrBadge" data-mr="badge"></span>
           <label data-mr="trainLabel">列車 <select data-mr="train"></select></label>
           <button data-mr-act="arm">取消</button>
@@ -1840,7 +1840,7 @@
       : pulldown + `<div data-mr="game" class="muted"></div>`);
     const q = (k) => el.querySelector(`[data-mr="${k}"]`);
     let catalog = null, trains = [], armed = false;
-    // 配線図の形の送り先: "all"＝全員に送る（信号制御盤で進路を取るのと同じ。連動を確かめる。標準）、"train"＝詰み用（選んだ列車のゲームにだけ。連動を確かめない）
+    // 配線図の形の送り先: "all"＝手動介入（全員に送る。信号制御盤で進路を取るのと同じく連動を確かめる。標準）、"train"＝手動強制（選んだ列車のゲームにだけ。連動を確かめない）
     let mode = map ? "all" : "train", dispatch = [], trainOk = false;
     const NEAR_COUNT = 3;   // 列車を選んだとき、配線図に出す駅の数（これから通る駅）
     const hint = () => mode === "all" ? "進路のボタンを押すと、全員のゲームに開通させます（列番の札を押すと、その列車の周りだけ出します）"
@@ -1852,7 +1852,7 @@
       el.querySelectorAll("[data-mr-mode]").forEach((b) => b.classList.toggle("on", b.dataset.mrMode === mode));
       const badge = q("badge");
       badge.className = "mrBadge" + (mode === "all" ? " all" : "");
-      badge.textContent = mode === "all" ? "全員に送る（連動の確認あり）" : "詰み用・この列車だけ（連動の確認なし）";
+      badge.textContent = mode === "all" ? "手動介入（全員に送る・連動の確認あり）" : "手動強制（この列車だけ・連動の確認なし）";
       badge.title = mode === "all" ? "信号制御盤で進路を取るのと同じく、全員のゲームに送ります。在線・ほかの進路と重なる進路は取れません。自動進路構成は、取った進路と重なる進路を取らずに待ちます"
         : "選んだ列車のゲームにだけ送ります。連動の確認も、列車が接近しているかの確認もしません（運営中に詰んだとき用の強制の操作）";
       q("trainLabel").classList.toggle("off", mode === "all" && !q("train").value);
@@ -1862,9 +1862,9 @@
 
     async function setMode(next) {
       if (next === mode) return;
-      // 詰み用へは、1回だけ確かめる（連動を確かめないので）
+      // 手動強制へは、1回だけ確かめる（連動を確かめないので）
       if (next === "train" && !trainOk) {
-        if (!(await ask("連動の確認をしません", "詰み用は、選んだ列車のゲームにだけ進路を送ります。在線・ほかの進路との重なりも、列車が接近しているかも確かめません。運営中に詰んだときだけ使ってください。"))) return;
+        if (!(await ask("連動の確認をしません", "手動強制は、選んだ列車のゲームにだけ進路を送ります。在線・ほかの進路との重なりも、列車が接近しているかも確かめません。運営中に詰んだときだけ使ってください。"))) return;
         trainOk = true;
       }
       mode = next;
@@ -1926,7 +1926,7 @@
       if (!f || !catalog) return;
       const t = trains.find((x) => x.train === q("train").value);
       // tracks: 列車がその駅で使う番線（小窓で、その番線へ行く進路に印を付ける）
-      // all: 全員に送る形（配線図のボタンを青にし、routes は全員に送っている進路）
+      // all: 手動介入の形（配線図のボタンを青にし、routes は全員に送っている進路）
       f.postMessage({ gokkoManual: { train: t ? t.train : "", all: mode === "all", routes: sentRoutes() || (t ? t.gameRoutes : []), armed, tracks: t ? Object.fromEntries((t.stations || []).filter((s) => s.track != null).map((s) => [s.stationId, s.track])) : {},
         interlocks: Object.fromEntries(catalog.map((s) => [s.id, s.interlock])) } }, location.origin);
     }
