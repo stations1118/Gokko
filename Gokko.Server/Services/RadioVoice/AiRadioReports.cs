@@ -37,9 +37,9 @@ public enum RadioReply
 /// ・司令員から自動運転列車を呼び出したら（すぐ共通通話になる）、「［位置］［列番］列車運転士ですどうぞ」と応える
 /// ・声の部品がなければ、何もしない（列車は今までどおり、復帰を確かめたら動き出す）
 /// </summary>
-public sealed class AiRadioReports(
+public sealed partial class AiRadioReports(
     RadioVoice voice, TrainRadio radio, AiTrains ai, RadioPublisher publisher, CrewRoster crew, GameData data, CentralControl central,
-    IncidentManager log, ILogger<AiRadioReports> logger) : BackgroundService
+    IncidentManager log, RadioHeardInbox inbox, PlayerRegistry players, ILogger<AiRadioReports> logger) : BackgroundService
 {
     private static readonly TimeSpan Between = TimeSpan.FromSeconds(0.7);     // 話す人が代わるときの間
     private static readonly TimeSpan AutoAnswer = TimeSpan.FromSeconds(2);    // 自動の司令が応答するまで
@@ -75,7 +75,13 @@ public sealed class AiRadioReports(
                     lastSync = DateTime.UtcNow;
                     SyncMembers();
                     AnswerDispatcherCalls();
+                    UpdateAutoAnswer();
                 }
+                AnswerHumans();
+
+                // 聞き取りの結果（人が話したひとこと）に応える。列車への指示は列車ごと、自動の司令への報告は人ごとに1つずつ
+                while (inbox.TryTake(out var h))
+                    _ = Task.Run(() => RunFlowAsync(HeardKey(h), () => OnHeardAsync(h)), stoppingToken);
 
                 while (ai.TryTakeVoiceEvent(out var e))
                     _ = Task.Run(() => RunFlowAsync(e.Train, () => e.Kind == CrossingVoiceKind.Seen ? ReportStopAsync(e) : ReportClearAsync(e)), stoppingToken);
@@ -330,14 +336,21 @@ public sealed class AiRadioReports(
         _ = publisher.PublishAsync();
     }
 
-    private async Task<bool> DriverSaysAsync(string train, VoiceSentence s) =>
-        voice.DriverVoice(train) is { } v && await voice.SpeakAsync(IdOf(train), v, s, _stopping);
+    private async Task<bool> DriverSaysAsync(string train, VoiceSentence s)
+    {
+        _lastSaid[IdOf(train)] = (false, s); // 「もう一度」で言い直す
+        return voice.DriverVoice(train) is { } v && await voice.SpeakAsync(IdOf(train), v, s, _stopping);
+    }
 
     /// <summary>自動の司令が話す（その列車との通話で）。</summary>
-    private async Task<bool> DispatcherSaysAsync(string train, VoiceSentence s)
+    private Task<bool> DispatcherSaysAsync(string train, VoiceSentence s) => DispatcherSaysToAsync(IdOf(train), s);
+
+    /// <summary>自動の司令が話す（その参加者との通話で。相手は仮の列車か、人の運転士・車掌）。</summary>
+    private async Task<bool> DispatcherSaysToAsync(string memberId, VoiceSentence s)
     {
-        if (voice.DispatcherVoice is not { } v || !radio.IsAutoCall(IdOf(train))) return false;
-        return await voice.SpeakAsync(TrainRadio.AutoDispatcherId, v, s, _stopping, IdOf(train));
+        if (voice.DispatcherVoice is not { } v || !radio.IsAutoCall(memberId)) return false;
+        _lastSaid[memberId] = (true, s); // 「もう一度」で言い直す
+        return await voice.SpeakAsync(TrainRadio.AutoDispatcherId, v, s, _stopping, memberId);
     }
 
     // ---- 位置 ----
@@ -383,39 +396,34 @@ public sealed class AiRadioReports(
 
     // ---- 司令員の返事（司令用管理画面のボタン） ----
 
-    /// <summary>司令員が返事のボタンを押した。動かす・止めるを行い、通話中なら列車が復唱する。</summary>
-    public async Task<(bool Ok, string Message)> ReplyAsync(string train, RadioReply reply)
+    /// <summary>司令員が返事のボタンを押した（声の指示を「その通り」で確かめたときも）。動かす・止めるを行い、speak なら通話中の列車が復唱する。</summary>
+    /// <param name="station">抑止する駅（声の指示で駅名を聞き取れたとき）。省くと次に止まる駅。</param>
+    public async Task<(bool Ok, string Message)> ReplyAsync(string train, RadioReply reply, string? station = null, bool speak = true)
     {
+        await Task.CompletedTask;
         if (!ai.RunningNumbers().Contains(train)) return (false, $"{train} は自動運転で走っていません");
-        var where = ai.WhereForVoice(train);
-        var ack = new VoiceSentence().TrainNumber(train).Add("RESSHA", VoiceSentence.Gap.AfterRessha).Add("D_UNTEN_ACK");
+        if (reply == RadioReply.Hold && (station ?? ai.WhereForVoice(train)?.NextStop) is null) return (false, $"{train} の次に止まる駅が分かりません");
         string message;
         switch (reply)
         {
             case RadioReply.Wait:
-                ack.Add("D_ACK_WAIT");
                 message = "その場で待機";
                 break;
             case RadioReply.Resume:
-                ack.Add("D_ACK_RESUME");
                 if (ai.WaitingResume(train)) ai.GrantResume(train);
                 message = "運転再開";
                 break;
             case RadioReply.Hold:
-                if (where?.NextStop is not { } station) return (false, $"{train} の次に止まる駅が分かりません");
-                central.SetHold(train, station, true, InstructionSource.Dispatcher);
-                if (Has(station)) ack.Add(station, 0.02);
-                ack.Add("D_ACK_HOLD");
-                message = $"{data.Line.StationName(station)}で抑止";
+                var at = station ?? ai.WhereForVoice(train)!.NextStop!;
+                central.SetHold(train, at, true, InstructionSource.Dispatcher);
+                message = $"{data.Line.StationName(at)}で抑止";
                 break;
             case RadioReply.ProtectOff:
                 if (!ai.StopProtectionByRadio(train)) return (false, $"{train} は防護無線を出していません");
-                ack.Add("D_ACK_PROTECT_OFF");
                 message = "防護無線の解除";
                 break;
             case RadioReply.ProtectOn:
                 if (!ai.StartProtectionByRadio(train)) return (false, $"{train} の防護無線を発報できませんでした");
-                ack.Add("D_ACK_PROTECT_ON");
                 message = "防護無線の発報";
                 break;
             default:
@@ -423,13 +431,32 @@ public sealed class AiRadioReports(
         }
 
         log.Note($"列車無線: 司令員が {train} に「{message}」を指示しました");
-        if (radio.CallIdOf(IdOf(train)) != null)
+        if (speak && radio.CallIdOf(IdOf(train)) != null && AckFor(train, reply, station) is { } ack)
             _ = Task.Run(async () =>
             {
                 await Task.Delay(TimeSpan.FromSeconds(1), _stopping);
-                await DriverSaysAsync(train, ack.Add("D_OVER"));
+                await DriverSaysAsync(train, ack);
             }, _stopping);
         return (true, $"{train}列車に「{message}」を指示しました");
+    }
+
+    /// <summary>指示の復唱「［列番］列車運転士、（［駅］で停車して待機／その場で待機 など）、了解しました。どうぞ」。作れなければ null。</summary>
+    private VoiceSentence? AckFor(string train, RadioReply reply, string? station)
+    {
+        var ack = new VoiceSentence().TrainNumber(train).Add("RESSHA", VoiceSentence.Gap.AfterRessha).Add("D_UNTEN_ACK");
+        switch (reply)
+        {
+            case RadioReply.Wait: ack.Add("D_ACK_WAIT"); break;
+            case RadioReply.Resume: ack.Add("D_ACK_RESUME"); break;
+            case RadioReply.Hold:
+                if ((station ?? ai.WhereForVoice(train)?.NextStop) is { } at && Has(at)) ack.Add(at, 0.02);
+                ack.Add("D_ACK_HOLD");
+                break;
+            case RadioReply.ProtectOff: ack.Add("D_ACK_PROTECT_OFF"); break;
+            case RadioReply.ProtectOn: ack.Add("D_ACK_PROTECT_ON"); break;
+            default: return null;
+        }
+        return ack.Add("D_OVER");
     }
 
     /// <summary>司令用管理画面に出す、司令員の返事を待っている自動運転列車（司令員と通話中・運転再開の許可待ち）。</summary>

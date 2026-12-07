@@ -118,6 +118,34 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
     /// <summary>声（VOICEVOX）のクレジット。声の部品があるとき、声の側が起動時に入れる。列車無線の状態に載せて画面に出す。</summary>
     public string VoiceCredit { get; set; } = "";
 
+    /// <summary>
+    /// 自動の司令が人の運転士・車掌の呼出にも応答するか（声の部品があり、司令員がいないとき。声の側が1秒ごとに入れる）。
+    /// true のあいだは司令員がいなくても呼び出せ、列車無線の状態の司令員の人数にも自動の司令を1人として数える（端末の呼出キーを使えるように）。
+    /// </summary>
+    public bool AutoAnswer
+    {
+        get { lock (_gate) return _autoAnswer; }
+        set { lock (_gate) { if (_autoAnswer != value) { _autoAnswer = value; _revision++; } } }
+    }
+
+    private bool _autoAnswer;
+
+    /// <summary>司令を呼び出している人（仮の列車を除く。古い順）。自動の司令が応答する相手。</summary>
+    public List<string> PendingHumans()
+    {
+        lock (_gate)
+        {
+            Snapshot();
+            return _pending.OrderBy(x => x.Value.Id).Select(x => x.Key).Where(id => !IsVoice(id)).ToList();
+        }
+    }
+
+    /// <summary>その参加者の列番（運転士・車掌・仮の列車）。分からなければ空。</summary>
+    public string TrainOf(string id)
+    {
+        lock (_gate) return _voiceTrains.TryGetValue(id, out var t) ? t : Snapshot().TryGetValue(id, out var m) ? m.Train : "";
+    }
+
     /// <summary>司令として話す人か（司令員と自動の司令）。</summary>
     private bool IsDispatcherId(string id) => _dispatchers.ContainsKey(id) || id == AutoDispatcherId;
 
@@ -129,7 +157,7 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
     {
         lock (_gate)
         {
-            if (!_voiceTrains.ContainsKey(voiceId) || CallOf(voiceId) != null) return null;
+            if (!(_voiceTrains.ContainsKey(voiceId) || _pending.ContainsKey(voiceId)) || CallOf(voiceId) != null) return null; // 仮の列車か、呼び出している人
             if (_pending.Remove(voiceId)) _revision++;
             foreach (var offer in _offers.Values.Where(o => o.Target == voiceId).ToList()) _offers.Remove(offer.Id);
             var call = new Call { Dispatcher = AutoDispatcherId, Caller = voiceId };
@@ -360,7 +388,7 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
             if (!members.TryGetValue(id, out var me)) return Result(false, "サーバーに参加してから操作してください");
             if (me.IsDispatcher) return Result(false, "司令員は呼び出せません");
             if (me.ListenOnly) return Result(false, "添乗は列車無線を聞くだけです");
-            if (_dispatchers.Count == 0) return Result(false, "司令員が参加していません");
+            if (_dispatchers.Count == 0 && !_autoAnswer) return Result(false, "司令員が参加していません");
             if (CallOf(id) != null) return Result(false, "通話中です");
             if (!_pending.ContainsKey(id))
             {
@@ -672,7 +700,7 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
                 Revision = _revision,
                 SelfId = m.Id,
                 IsDispatcher = m.IsDispatcher,
-                DispatcherCount = _dispatchers.Count,
+                DispatcherCount = _dispatchers.Count + (_dispatchers.Count == 0 && _autoAnswer ? 1 : 0),
                 VoiceCredit = VoiceCredit,
                 MyCall = calls.FirstOrDefault(c => c.Call.Has(m.Id)).View,
                 Audible = calls.Where(c => !c.Call.Private || m.IsDispatcher || c.Call.Has(m.Id)).Select(c => c.View).ToList(),

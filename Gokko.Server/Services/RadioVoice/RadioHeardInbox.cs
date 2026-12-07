@@ -17,12 +17,29 @@ public sealed class RadioHeardInbox(TrainRadio radio, ILogger<RadioHeardInbox> l
     private static readonly TimeSpan MinInterval = TimeSpan.FromSeconds(1);
     private readonly ConcurrentQueue<HeardItem> _queue = new();
     private readonly ConcurrentDictionary<string, DateTime> _last = new();
+    private readonly ConcurrentDictionary<string, string> _buttons = new(); // 報告ボタンを出している人 → 相手（声の参加者 ID）
+
+    /// <summary>報告ボタンを出す（相手を覚えておく）。消すのは <see cref="HideButtons"/>。</summary>
+    public void ShowButtons(string memberId, string partner, RadioPhraseTo to)
+    {
+        _buttons[memberId] = partner;
+        radio.SetReportButtons(memberId, RadioPhrases.For(to).Where(p => p.Id is not (RadioPhrases.Again or RadioPhrases.Confirm or RadioPhrases.End))
+            .Select(p => new RadioPhraseButton { Id = p.Id, Label = p.Label }).ToList());
+    }
+
+    public void HideButtons(string memberId)
+    {
+        if (_buttons.TryRemove(memberId, out _)) radio.SetReportButtons(memberId, []);
+    }
 
     /// <summary>受け取る。memberId は送った人の参加者 ID（スマホは結んでいる PC の接続 ID）。</summary>
     public TrainRadioResult Accept(string memberId, RadioHeard? heard)
     {
         if (heard == null) return Fail("中身がありません");
-        if (radio.VoicePartnerOf(memberId, heard.CallId) is not { } partner) return Fail("聞き取りを送れる通話ではありません");
+        // 報告ボタンは、通話が終わったあと（「業務用携帯電話で連絡します」のあと）でも、ボタンを出した相手へ送れる
+        var partner = radio.VoicePartnerOf(memberId, heard.CallId)
+            ?? (heard.Source == RadioHeard.SourceButton && _buttons.TryGetValue(memberId, out var shown) ? shown : null);
+        if (partner == null) return Fail("聞き取りを送れる通話ではありません");
         var now = DateTime.UtcNow;
         if (_last.TryGetValue(memberId, out var last) && now - last < MinInterval) return Fail("送る間が短すぎます");
         _last[memberId] = now;
