@@ -1795,6 +1795,30 @@
     });
   }
 
+  // ---- 選ぶ窓（ボタンをいくつか並べ、押したボタンの値を返す。やめたら null） ----
+  // choices: [{ value, label, primary }]。いちばん後ろに「やめる」を足す（うっかり Enter で実行しないように、やめるを選んでおく）
+  function choose(message, detail, choices) {
+    return new Promise((resolve) => {
+      const back = document.createElement("div");
+      back.style.cssText = "position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:50; display:flex; align-items:center; justify-content:center; padding:16px";
+      back.innerHTML = `<div role="dialog" aria-modal="true" style="background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:16px 18px; max-width:460px; width:100%; box-shadow:0 4px 16px rgba(0,0,0,.3)">
+          ${detail ? `<div class="muted" style="margin-bottom:8px; white-space:pre-line">${esc(detail)}</div>` : ""}
+          <div style="font-weight:bold; font-size:16px; margin-bottom:14px">${esc(message)}</div>
+          <div class="row" style="justify-content:center; margin:0">
+            ${choices.map((c, i) => `<button data-ch="${i}"${c.primary ? ` class="primary"` : ""}>${esc(c.label)}</button>`).join("")}<button data-ch="no">やめる</button></div></div>`;
+      const close = (v) => { back.remove(); document.removeEventListener("keydown", onKey); resolve(v); };
+      const onKey = (ev) => { if (ev.key === "Escape") close(null); };
+      back.addEventListener("click", (ev) => {
+        const b = ev.target.closest("button[data-ch]");
+        if (b) close(b.dataset.ch === "no" ? null : choices[+b.dataset.ch].value);
+        else if (ev.target === back) close(null);
+      });
+      document.addEventListener("keydown", onKey);
+      document.body.appendChild(back);
+      back.querySelector('[data-ch="no"]').focus();
+    });
+  }
+
   // ---- 手動進路構成（進路名を直接選んで、その列車のゲームに開通・取消させる） ----
   // confirm: true なら、取消のたびに「通告は完了したか？」を聞き、「はい」のときだけ実行する（開通は聞かない）
   // map: true なら、配線図とボタンの形（司令用管理画面）。配線図（tid.html?manual=1&embed=1。manualmap.js）の列番の札か上のプルダウンで列車を選び、
@@ -1940,16 +1964,22 @@
       const st = catalog.find((s) => s.interlock === interlock);
       if (mode === "all") {
         const where = `${st ? st.name : interlock} ${route}`;
-        // 手動介入の進路でなく、自動進路構成が取っている進路なら、取り消してその列車を抑止にする（抑止を解くと自動で取り直す）
+        // 手動介入の進路でなく、自動進路構成が取っている進路なら、その都度選ぶ（2026-12-07 ユーザーの決定）:
+        // 「取消」＝抑止にしない（自動進路構成が今の番線・順序で取り直す）、「取消+抑止」＝その列車のその駅を場内抑止・出発抑止にする
         const auto = !set && !dispatch.some((d) => d.interlock === interlock && d.route === route) && autoTaken.find((a) => a.interlock === interlock && a.route === route);
-        const what = auto ? `${where}（${auto.train} の自動の進路）を取り消して、${auto.train} を抑止にします` : `${where} を取消します（全員のゲームから）`;
-        if (confirm && !set && !(await ask("通告は完了したか？", what))) { say("取りやめました"); return; }
+        let hold = false;
+        if (auto) {
+          const pick = await choose("通告は完了したか？", `${where}（${auto.train} の自動の進路）を取り消します。\n取消: 抑止にしません（自動進路構成が今の番線・順序で取り直します）\n取消+抑止: ${auto.train} を抑止にします（抑止を解くと、自動で取り直します）`,
+            [{ value: "cancel", label: "取消", primary: true }, { value: "hold", label: "取消+抑止" }]);
+          if (!pick) { say("取りやめました"); return; }
+          hold = pick === "hold";
+        } else if (confirm && !set && !(await ask("通告は完了したか？", `${where} を取消します（全員のゲームから）`))) { say("取りやめました"); return; }
         try {
-          let r = await api("POST", "/route/dispatch", { interlock, route, set, confirmed: !!confirm });
+          let r = await api("POST", "/route/dispatch", { interlock, route, set, confirmed: !!confirm || !!auto, hold });
           // 確かめずに送って、列車が接近していると言われたら、通告を確かめて送り直す
           if (r.needConfirm) {
             if (!(await ask("通告は完了したか？", r.message))) { say("取りやめました"); return; }
-            r = await api("POST", "/route/dispatch", { interlock, route, set, confirmed: true });
+            r = await api("POST", "/route/dispatch", { interlock, route, set, confirmed: true, hold });
           }
           say(r.message, !r.ok);
           await loadDispatch();
@@ -1975,7 +2005,7 @@
       if (ev.target.closest(`[data-mr="train"], [data-mr="station"]`)) draw();
       if (map && ev.target.closest('[data-mr="train"]')) { say(q("train").value ? picked(q("train").value) : hint()); post({ gokkoManualFocus: q("train").value }); }
     });
-    const picked = (train) => mode === "all" ? `${train} の周りを出しています。進路のボタンで全員のゲームに開通、緑の番線のボタンで着発線を変えます` : `${train} を選びました。進路のボタンで開通、緑の番線のボタンで着発線を変えます`;
+    const picked = (train) => mode === "all" ? `${train} を選びました。進路のボタンで全員のゲームに開通、緑の番線のボタンで着発線を変えます` : `${train} を選びました。進路のボタンで開通、緑の番線のボタンで着発線を変えます`;
     el.addEventListener("click", (ev) => {
       const b = ev.target.closest("button");
       if (!b || !catalog) return;
@@ -2069,7 +2099,7 @@
     async function loadDispatch() {
       if (!map) return;
       try { dispatch = await api("GET", "/route/dispatch"); } catch (e) { /* 次の読み込みで */ }
-      // 自動進路構成が取っている進路（手動介入の［取消］で取り消して抑止にできる。進路の取り直しの一覧と同じもの）
+      // 自動進路構成が取っている進路（手動介入の［取消］で「取消」・「取消+抑止」を選んで取り消せる。/route/retake の一覧）
       try {
         const rows = (await api("GET", "/route/retake")).rows || [];
         const ilOf = (id) => (catalog.find((s) => s.id === id) || {}).interlock;

@@ -85,7 +85,8 @@ public static class AdminEndpoints
     public sealed record ManualRouteRequest(string Train, string Interlock, string Route, bool Set);
 
     /// <param name="Confirmed">取消で、自動の列車が接近していても取り消す（司令員が通告を済ませた）。</param>
-    public sealed record DispatchRouteRequest(string Interlock, string Route, bool Set, bool Confirmed = false);
+    /// <param name="Hold">自動進路構成が取った進路の取消で、その列車を抑止にする（「取消+抑止」）。false は「取消」（自動で取り直す）。</param>
+    public sealed record DispatchRouteRequest(string Interlock, string Route, bool Set, bool Confirmed = false, bool Hold = false);
 
     public sealed record OpenAtRequest(string Train, string Station, DateTimeOffset? Time);
 
@@ -1034,8 +1035,8 @@ public static class AdminEndpoints
         g.MapPost("/route/dispatch", (DispatchRouteRequest req, RouteEngine engine) =>
         {
             var (ok, message) = engine.DispatchRoute(req.Interlock ?? "", req.Route ?? "", req.Set);
-            // 取消で、手動介入の進路でなければ、自動進路構成が取った進路を取り消して抑止にする（RouteEngine.DispatchCancel.cs）
-            if (!ok && !req.Set && engine.CancelAutoRoute(req.Interlock ?? "", req.Route ?? "", req.Confirmed) is { } auto)
+            // 取消で、手動介入の進路でなければ、自動進路構成が取った進路を取り消す。Hold なら抑止にする（RouteEngine.DispatchCancel.cs）
+            if (!ok && !req.Set && engine.CancelAutoRoute(req.Interlock ?? "", req.Route ?? "", req.Confirmed, req.Hold) is { } auto)
                 return Results.Ok(new { ok = auto.Ok, needConfirm = auto.NeedConfirm, message = auto.Message });
             return Results.Ok(new { ok, needConfirm = false, message });
         });
