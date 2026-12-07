@@ -358,8 +358,22 @@ public sealed class CentralControl(GameClock clock)
 
     private readonly HashSet<string> _panelKeys = new();
 
-    /// <summary>信号制御盤で開通させている進路（盤が入れる）。在線共有の全員のゲームに写す（RouteEngine.OtherRoutes）。</summary>
-    public Func<IReadOnlyList<RouteCommand>> PanelRoutes { get; set; } = () => Array.Empty<RouteCommand>();
+    /// <summary>信号制御盤で開通させている進路（盤が入れる）。</summary>
+    public Func<IReadOnlyList<RouteCommand>> RelayRoutes { get; set; } = () => Array.Empty<RouteCommand>();
+
+    /// <summary>司令員が司令用管理画面の手動進路構成の手動介入（全員に送る）で取った進路（RouteEngine が入れる）。</summary>
+    public Func<IReadOnlyList<RouteCommand>> DispatchRoutes { get; set; } = () => Array.Empty<RouteCommand>();
+
+    /// <summary>
+    /// 人が取った進路: 信号制御盤の進路と、司令員が手動進路構成の手動介入（全員に送る）で取った進路。在線共有の全員のゲームに写す（RouteEngine.OtherRoutes）。
+    /// 自動進路構成は、これと重なる進路を取らずに待つ（RouteEngine.DispatchConflict）
+    /// </summary>
+    public IReadOnlyList<RouteCommand> PanelRoutes()
+    {
+        var relay = RelayRoutes();
+        var dispatch = DispatchRoutes();
+        return dispatch.Count == 0 ? relay : relay.Concat(dispatch).ToList();
+    }
 
     /// <summary>
     /// サーバーが自動で要求していて、まだゲームの進路の一覧に出ていない進路（連動装置, 進路名）。RouteEngine が入れる。

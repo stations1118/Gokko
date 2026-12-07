@@ -1812,6 +1812,13 @@
       + (map ? `<style>
           .mrBar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-bottom: 8px; }
           .mrBadge { background: #f3ecff; color: #5b21b6; border: 1px solid #c4b5fd; border-radius: 999px; padding: 2px 12px; font-weight: 700; font-size: 13px; }
+          .mrBadge.all { background: #eaf1ff; color: #1d4ed8; border-color: #9dbaf5; }
+          .mrMode { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
+          .mrMode button { border: none; border-radius: 0; padding: 3px 12px; background: transparent; font-weight: 700; }
+          .mrMode button + button { border-left: 1px solid var(--line); }
+          .mrMode button.on[data-mr-mode="all"] { background: #2563eb; color: #fff; }
+          .mrMode button.on[data-mr-mode="train"] { background: #7c3aed; color: #fff; }
+          .mrBar label.off { opacity: .55; }
           .mrBar button[data-mr-act="arm"].armed { background: #e07000; border-color: #e07000; color: #fff; }
           .mrResult { font-weight: 700; }
           .mrMap { width: 100%; height: 360px; border: 1px solid var(--line); border-radius: 6px; background: #fff; display: block; }
@@ -1819,26 +1826,59 @@
           .mrGo { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; font-size: 12px; }
           .mrGo button { padding: 1px 8px; border-radius: 999px; }
           .mrOther summary { cursor: pointer; color: var(--muted); }
-          @media (prefers-color-scheme: dark) { .mrBadge { background: #2a1f45; color: #d8c8ff; border-color: #5b3fa8; } }
+          @media (prefers-color-scheme: dark) { .mrBadge { background: #2a1f45; color: #d8c8ff; border-color: #5b3fa8; } .mrBadge.all { background: #1b2a4a; color: #c8d8ff; border-color: #3b5ea8; } }
         </style>
         <div class="mrBar">
-          <span class="mrBadge" title="連動の確認も、列車が接近しているかの確認もしません（運営中に詰んだとき用の強制の操作）">手動進路（連動の確認なし）</span>
-          <label>列車 <select data-mr="train"></select></label>
-          <button data-mr-act="arm" title="押してから進路のボタンを押すと、その進路を取り消します（取り消した駅は抑止になります）">取消</button>
+          <span class="mrMode" title="手動介入: 信号制御盤で進路を取るのと同じく、全員のゲームに送ります（連動を確かめます）。手動強制: 選んだ列車のゲームにだけ送ります（連動を確かめません）">
+            <button data-mr-mode="all">手動介入</button><button data-mr-mode="train">手動強制</button></span>
+          <span class="mrBadge" data-mr="badge"></span>
+          <label data-mr="trainLabel">列車 <select data-mr="train"></select></label>
+          <button data-mr-act="arm">取消</button>
           <label title="外すと、選んだ列車がこれから通る駅だけを出します"><input type="checkbox" data-mr="all"> 全線</label>
-          <span data-mr="result" class="mrResult muted">列番の札を押すか、プルダウンで列車を選んでください</span>
+          <span data-mr="result" class="mrResult muted"></span>
         </div>
         <div class="mrGo" data-mr="go"></div>
         <iframe data-mr="map" class="mrMap" src="tid.html?manual=1&embed=1" title="手動進路構成の配線図"></iframe>
         <div data-mr="game" class="muted" style="margin-top:6px"></div>
-        <details class="mrOther"><summary>その他の進路（ボタンにない進路をプルダウンで選ぶ・軌道回路名つきの配線）</summary>
+        <details class="mrOther"><summary>その他の進路（ボタンにない進路をプルダウンで選ぶ）</summary>
           ${pulldown}
-          <iframe src="tid.html?names=1&embed=1" title="軌道回路名つきの配線" style="width:100%; height:320px; border:1px solid var(--line); border-radius:6px; margin-top:8px; background:#fff"></iframe>
         </details>`
       : pulldown + `<div data-mr="game" class="muted"></div>`);
     const q = (k) => el.querySelector(`[data-mr="${k}"]`);
     let catalog = null, trains = [], armed = false;
+    // 配線図の形の送り先: "all"＝手動介入（全員に送る。信号制御盤で進路を取るのと同じく連動を確かめる。標準）、"train"＝手動強制（選んだ列車のゲームにだけ。連動を確かめない）
+    let mode = map ? "all" : "train", dispatch = [], trainOk = false;
     const NEAR_COUNT = 3;   // 列車を選んだとき、配線図に出す駅の数（これから通る駅）
+    const hint = () => mode === "all" ? "進路のボタンを押すと、全員のゲームに開通させます（列番の札を押すと、その列車の周りだけ出します）"
+      : "列番の札を押すか、プルダウンで列車を選んでください";
+    const sentRoutes = () => mode === "all" ? dispatch.map((d) => ({ interlock: d.interlock, route: d.route })) : null;
+
+    function showMode() {
+      if (!map) return;
+      el.querySelectorAll("[data-mr-mode]").forEach((b) => b.classList.toggle("on", b.dataset.mrMode === mode));
+      const badge = q("badge");
+      badge.className = "mrBadge" + (mode === "all" ? " all" : "");
+      badge.textContent = mode === "all" ? "手動介入（全員に送る・連動の確認あり）" : "手動強制（この列車だけ・連動の確認なし）";
+      badge.title = mode === "all" ? "信号制御盤で進路を取るのと同じく、全員のゲームに送ります。在線・ほかの進路と重なる進路は取れません。自動進路構成は、取った進路と重なる進路を取らずに待ちます"
+        : "選んだ列車のゲームにだけ送ります。連動の確認も、列車が接近しているかの確認もしません（運営中に詰んだとき用の強制の操作）";
+      q("trainLabel").classList.toggle("off", mode === "all" && !q("train").value);
+      el.querySelector('[data-mr-act="arm"]').title = mode === "all" ? "押してから進路のボタンを押すと、取った進路を取り消します"
+        : "押してから進路のボタンを押すと、その進路を取り消します（取り消した駅は抑止になります）";
+    }
+
+    async function setMode(next) {
+      if (next === mode) return;
+      // 手動強制へは、1回だけ確かめる（連動を確かめないので）
+      if (next === "train" && !trainOk) {
+        if (!(await ask("連動の確認をしません", "手動強制は、選んだ列車のゲームにだけ進路を送ります。在線・ほかの進路との重なりも、列車が接近しているかも確かめません。運営中に詰んだときだけ使ってください。"))) return;
+        trainOk = true;
+      }
+      mode = next;
+      setArmed(false);
+      showMode();
+      say(hint());
+      draw();
+    }
 
     function fill(sel, items) {
       const html = items.map((x) => `<option value="${esc(x.value)}">${esc(x.text)}</option>`).join("");
@@ -1858,7 +1898,11 @@
       // 配線図の形では、駅で絞らずに全部の駅の分を出す（どの駅の進路かは配線図のボタンで分かる）
       const mine = t ? t.gameRoutes.filter((g) => map || !st || g.interlock === st.interlock) : [];
       const stName = (il) => { const c = catalog.find((s) => s.interlock === il); return c ? c.name + " " : ""; };
-      const html = t ? (mine.length === 0 ? `${esc(t.train)} のゲームに${map ? "" : "、この駅の"}進路はありません`
+      const html = mode === "all"
+        ? (dispatch.length === 0 ? "全員に送っている進路はありません"
+          : "全員に送っている進路: " + dispatch.map((d) =>
+            `<button data-mr-cancel="${esc(d.route)}" data-mr-il="${esc(d.interlock)}" title="${d.open ? "開通しています。" : "ゲームで開通するのを待っています。"}押すと取り消します">${esc(stName(d.interlock))}${esc(d.route)}${d.open ? "" : "（開通待ち）"} ×</button>`).join(" "))
+        : t ? (mine.length === 0 ? `${esc(t.train)} のゲームに${map ? "" : "、この駅の"}進路はありません`
         : `${esc(t.train)} のゲームにある進路: ` + mine.map((g) =>
             `<button data-mr-cancel="${esc(g.route)}" data-mr-il="${esc(g.interlock)}" title="取消">${map ? esc(stName(g.interlock)) : ""}${esc(g.route)} ×</button>`).join(" ")) : "";
       if (q("game").dataset.html !== html) { q("game").innerHTML = html; q("game").dataset.html = html; }
@@ -1867,6 +1911,7 @@
         const go = catalog.slice().sort((a, b) => num(b.id) - num(a.id)).map((s) => `<button data-mr-go="${esc(s.id)}" title="${esc(s.name)}の所まで送る">${esc(s.name)}</button>`).join("");
         if (q("go").dataset.html !== go) { q("go").innerHTML = go; q("go").dataset.html = go; }
         showNear(t);
+        showMode();
         tell();
       }
     }
@@ -1887,7 +1932,8 @@
       if (!f || !catalog) return;
       const t = trains.find((x) => x.train === q("train").value);
       // tracks: 列車がその駅で使う番線（小窓で、その番線へ行く進路に印を付ける）
-      f.postMessage({ gokkoManual: { train: t ? t.train : "", routes: t ? t.gameRoutes : [], armed, tracks: t ? Object.fromEntries((t.stations || []).filter((s) => s.track != null).map((s) => [s.stationId, s.track])) : {},
+      // all: 手動介入の形（配線図のボタンを青にし、routes は全員に送っている進路）
+      f.postMessage({ gokkoManual: { train: t ? t.train : "", all: mode === "all", routes: sentRoutes() || (t ? t.gameRoutes : []), armed, tracks: t ? Object.fromEntries((t.stations || []).filter((s) => s.track != null).map((s) => [s.stationId, s.track])) : {},
         interlocks: Object.fromEntries(catalog.map((s) => [s.id, s.interlock])) } }, location.origin);
     }
     const post = (m) => { const f = q("map") && q("map").contentWindow; if (f) f.postMessage(m, location.origin); };
@@ -1906,10 +1952,22 @@
     }
 
     async function run(interlock, route, set) {
-      const train = q("train").value;
-      if (!train) { say("先に列車を選んでください", true); return; }
       if (!route) return;
       const st = catalog.find((s) => s.interlock === interlock);
+      if (mode === "all") {
+        const where = `${st ? st.name : interlock} ${route}`;
+        if (confirm && !set && !(await ask("通告は完了したか？", `${where} を取消します（全員のゲームから）`))) { say("取りやめました"); return; }
+        try {
+          const r = await api("POST", "/route/dispatch", { interlock, route, set });
+          say(r.message, !r.ok);
+          await loadDispatch();
+          draw();
+          after && (await after());
+        } catch (e) { say(e.message, true); }
+        return;
+      }
+      const train = q("train").value;
+      if (!train) { say("先に列車を選んでください", true); return; }
       if (confirm && !set && !(await ask("通告は完了したか？", `${train} ${st ? st.name : interlock} ${route} を取消します`))) {
         say("取りやめました");
         return;
@@ -1923,11 +1981,13 @@
 
     el.addEventListener("change", (ev) => {
       if (ev.target.closest('[data-mr="train"], [data-mr="station"], [data-mr="all"]')) draw();
-      if (map && ev.target.closest('[data-mr="train"]')) { say(q("train").value ? `${q("train").value} を選びました。進路のボタンを押すと開通します` : "列番の札を押すか、プルダウンで列車を選んでください"); post({ gokkoManualFocus: q("train").value }); }
+      if (map && ev.target.closest('[data-mr="train"]')) { say(q("train").value ? picked(q("train").value) : hint()); post({ gokkoManualFocus: q("train").value }); }
     });
+    const picked = (train) => mode === "all" ? `${train} の周りを出しています。進路のボタンを押すと、全員のゲームに開通させます` : `${train} を選びました。進路のボタンを押すと開通します`;
     el.addEventListener("click", (ev) => {
       const b = ev.target.closest("button");
       if (!b || !catalog) return;
+      if (b.dataset.mrMode) { setMode(b.dataset.mrMode); return; }
       if (b.dataset.mrCancel) { run(b.dataset.mrIl, b.dataset.mrCancel, false); return; }
       if (b.dataset.mrAct === "arm") { setArmed(!armed); return; }
       if (b.dataset.mrGo) { post({ gokkoManualGo: b.dataset.mrGo }); return; }
@@ -1942,12 +2002,12 @@
       if (ev.origin !== location.origin || !f || ev.source !== f.contentWindow || !ev.data) return;
       const d = ev.data;
       // 読み込んだ配線図へ、進路の行き先（小窓に出す「1番線→藤江方」）を1回だけ渡す
-      if (d.gokkoManualReady) { post({ gokkoManualInfo: Object.fromEntries(catalog.map((s) => [s.id, Object.fromEntries(s.routes.map((r) => [r.name, [r.from, r.to].filter(Boolean).join("→")]))])) }); tell(); if (q("train").value) post({ gokkoManualFocus: q("train").value }); }
+      if (d.gokkoManualReady) { mapReady = true; sendInfo(); }
       if (d.gokkoManualPick) {
-        if (!trains.some((t) => t.train === d.gokkoManualPick)) { say(`${d.gokkoManualPick} は在線共有モードで走っていません（手動進路は送れません）`, true); return; }
+        if (!trains.some((t) => t.train === d.gokkoManualPick)) { say(`${d.gokkoManualPick} は在線共有モードで走っていません${mode === "all" ? "" : "（手動進路は送れません）"}`, true); return; }
         q("train").value = d.gokkoManualPick;
         draw();
-        say(`${d.gokkoManualPick} を選びました。進路のボタンを押すと開通します`);
+        say(picked(d.gokkoManualPick));
       }
       if (d.gokkoManualRoute) {
         const { st: stId, route, lock, inGame } = d.gokkoManualRoute;
@@ -1956,16 +2016,40 @@
         const cancel = armed;
         setArmed(false);
         if (lock && !cancel) { say(lock, true); return; }
+        if (mode === "all") {
+          if (!cancel && inGame) { say(`${st.name} ${route} は取ってあります。取り消すときは［取消］を押してから`, true); return; }
+          if (cancel && !inGame) { say(`${st.name} ${route} は取っていません（取り消せるのは、全員に送っている進路だけです）`, true); return; }
+          run(st.interlock, route, !cancel);
+          return;
+        }
         if (!q("train").value) { say("先に列車を選んでください（列番の札を押すか、プルダウンで）", true); return; }
         if (!cancel && inGame) { say(`${q("train").value} のゲームに ${st.name} ${route} は入っています。取り消すときは［取消］を押してから`, true); return; }
         run(st.interlock, route, !cancel);
       }
     });
 
+    // 全員に送っている進路（司令員の進路）を読む
+    async function loadDispatch() {
+      if (!map) return;
+      try { dispatch = await api("GET", "/route/dispatch"); } catch (e) { /* 次の読み込みで */ }
+    }
+    if (map) { showMode(); say(hint()); }
+
+    // 配線図が読めたら、進路の行き先と今の状態を渡す（進路の一覧がまだなら、読めてから）
+    let mapReady = false;
+    function sendInfo() {
+      if (!mapReady || !catalog) return;
+      mapReady = false;
+      post({ gokkoManualInfo: Object.fromEntries(catalog.map((s) => [s.id, Object.fromEntries(s.routes.map((r) => [r.name, [r.from, r.to].filter(Boolean).join("→")]))])) });
+      tell();
+      if (q("train").value) post({ gokkoManualFocus: q("train").value });
+    }
+
     return {
       async update(list) {
         trains = list || [];
-        if (!catalog) { try { catalog = await api("GET", "/route/catalog"); } catch (e) { return; } }
+        if (!catalog) { try { catalog = await api("GET", "/route/catalog"); } catch (e) { return; } sendInfo(); }
+        await loadDispatch();
         if (el.contains(document.activeElement) && document.activeElement.tagName === "SELECT") return;
         draw();
       }

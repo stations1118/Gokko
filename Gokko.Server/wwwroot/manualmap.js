@@ -68,6 +68,20 @@
     #mrPop .it.plan:not(.game) { border-color: #9db7f5; }
     #mrPop.armed .it:not(.game) { opacity: .45; }
     #mrPop.armed .it.game { border-color: #e07000; background: #fff4e6; }
+    /* 手動介入（全員に送る。標準）は青。手動強制（この列車だけ）は紫のまま */
+    .mrAll .mrb { --edge: #2563eb; --fill: #eef4ff; --ink: #1d4ed8; }
+    .mrAll .mrb.shunt { --edge: #93b4f5; --fill: #ffffff; --ink: #1d4ed8; }
+    .mrAll .mrb.mine { --edge: #1e40af; --fill: #2563eb; --ink: #fff; }
+    .mrAll .chipg.mrSel rect { stroke: #2563eb; }
+    .mrAll #mrPop { border-color: #bcd0f7; }
+    .mrAll #mrPop .hd { color: #1d4ed8; }
+    .mrAll #mrPop .it { border-color: #dde7fb; background: #f6f9ff; }
+    .mrAll #mrPop .it:hover { background: #e8f0ff; border-color: #bcd0f7; }
+    .mrAll #mrPop .it b { color: #1d4ed8; }
+    .mrAll #mrPop .it .tag.game { background: #2563eb; }
+    .mrAll #mrPop .it.game { border-color: #2563eb; }
+    .mrAll #mrPop .hd.armed { color: #b85c00; }
+    .mrAll #mrPop.armed .it.game { border-color: #e07000; background: #fff4e6; }
   `;
   document.head.appendChild(css);
 
@@ -187,15 +201,17 @@
 
   function paint() {
     // 選んだ列車の札を紫の枠で囲む（札は毎回描き直されるので、そのたびに付け直す）
+    document.documentElement.classList.toggle("mrAll", !!view.all);
     document.querySelectorAll(".chipg").forEach((g) => g.classList.toggle("mrSel", !!view.train && g.dataset.train === view.train));
     if (!overlay) return;
     overlay.classList.toggle("armed", !!view.armed);
     overlay.querySelectorAll(".mrb").forEach((el) => {
       const b = placed[+el.dataset.i], rs = routesOf(b.st, b.id);
       const lock = lockOf(b.st), mine = !lock && rs.some((id) => inGame(b.st, id));
-      const cls = `mrb ${kindOf(b.st, b.id)} ${dirOf(b.st, b.id)}${rs.length > 1 ? " multi" : ""}${lock ? " lock" : mine ? " mine" : !view.train ? " idle" : ""}`;
-      const tip = lock ? `${nameOf(b.st)}は${lock}。手動進路は送れません`
-        : `${nameOf(b.st)} ${b.id}\n` + rs.map((id) => `${id}${(info[b.st] || {})[id] ? ` ${info[b.st][id]}` : ""}${inGame(b.st, id) ? `（${view.train} のゲームに入っています）` : ""}`).join("\n");
+      // 手動介入は列車を選ばなくても押せる（薄くしない）
+      const cls = `mrb ${kindOf(b.st, b.id)} ${dirOf(b.st, b.id)}${rs.length > 1 ? " multi" : ""}${lock ? " lock" : mine ? " mine" : !view.train && !view.all ? " idle" : ""}`;
+      const tip = lock ? lockText(b.st, lock)
+        : `${nameOf(b.st)} ${b.id}\n` + rs.map((id) => `${id}${(info[b.st] || {})[id] ? ` ${info[b.st][id]}` : ""}${inGame(b.st, id) ? (view.all ? "（全員に送っています）" : `（${view.train} のゲームに入っています）`) : ""}`).join("\n");
       if (el.className !== cls) el.className = cls;
       if (el.title !== tip) el.title = tip;
     });
@@ -204,8 +220,9 @@
   // 親へ、押した進路を知らせる
   function pick(st, id) {
     const lock = lockOf(st);
-    send({ gokkoManualRoute: { st, route: id, lock: lock ? `${nameOf(st)}は${lock}。手動進路は送れません` : null, inGame: inGame(st, id) } });
+    send({ gokkoManualRoute: { st, route: id, lock: lock ? lockText(st, lock) : null, inGame: inGame(st, id) } });
   }
+  const lockText = (st, lock) => `${nameOf(st)}は${lock}。${view.all ? "進路は取れません" : "手動進路は送れません"}`;
 
   // ---- 行き先の小窓（信号機の進路が2つ以上のとき） ----
   let pop = null;   // { el, b, btn }
@@ -237,11 +254,11 @@
     const { b, el } = pop;
     const rs = routesOf(b.st, b.id);
     el.classList.toggle("armed", !!view.armed);
-    const html = `<div class="hd ${view.armed ? "armed" : ""}">${esc(nameOf(b.st))} ${esc(b.id)}　${view.armed ? "取り消す進路を選ぶ" : view.train ? `${esc(view.train)} に開通させる進路を選ぶ` : "行き先"}<button data-close title="閉じる">×</button></div>`
+    const html = `<div class="hd ${view.armed ? "armed" : ""}">${esc(nameOf(b.st))} ${esc(b.id)}　${view.armed ? "取り消す進路を選ぶ" : view.all ? "全員に開通させる進路を選ぶ" : view.train ? `${esc(view.train)} に開通させる進路を選ぶ` : "行き先"}<button data-close title="閉じる">×</button></div>`
       + rs.map((id) => {
         const g = inGame(b.st, id), p = toPlan(b.st, id);
         return `<button class="it${g ? " game" : ""}${p ? " plan" : ""}" data-route="${esc(id)}"><b>${esc(id)}</b><span class="to">${esc((info[b.st] || {})[id] || "")}</span>`
-          + (g ? `<span class="tag game">ゲームにある</span>` : p ? `<span class="tag plan">${esc(view.tracks[b.st])}番線へ</span>` : "") + `</button>`;
+          + (g ? `<span class="tag game">${view.armed ? "取消" : view.all ? "取ってある" : "ゲームにある"}</span>` : p ? `<span class="tag plan">${esc(view.tracks[b.st])}番線へ</span>` : "") + `</button>`;
       }).join("");
     if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
   }

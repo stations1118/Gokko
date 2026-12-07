@@ -84,6 +84,8 @@ public static class AdminEndpoints
     /// <summary>手動進路（管理者用）。進路名を直接指定する。</summary>
     public sealed record ManualRouteRequest(string Train, string Interlock, string Route, bool Set);
 
+    public sealed record DispatchRouteRequest(string Interlock, string Route, bool Set);
+
     public sealed record OpenAtRequest(string Train, string Station, DateTimeOffset? Time);
 
     /// <summary>乗務の試験（crewtest.html）: 車掌の操作を、列番 Train の運転士のクライアントへ送る。</summary>
@@ -1024,6 +1026,14 @@ public static class AdminEndpoints
 
         g.MapPost("/route/manual-route", (ManualRouteRequest req, RouteEngine engine) =>
             Results.Ok(new { ok = true, message = engine.ManualRoute(req.Train ?? "", req.Interlock ?? "", req.Route ?? "", req.Set) }));
+
+        // 手動進路構成「手動介入」: 信号制御盤で進路を取る・てこを戻すのと同じく、全員のゲームに送る司令員の進路（連動を確かめる。RouteEngine.Dispatch.cs）
+        g.MapGet("/route/dispatch", (RouteEngine engine) => Results.Ok(engine.DispatchRouteList()));
+        g.MapPost("/route/dispatch", (DispatchRouteRequest req, RouteEngine engine) =>
+        {
+            var (ok, message) = engine.DispatchRoute(req.Interlock ?? "", req.Route ?? "", req.Set);
+            return Results.Ok(new { ok, message });
+        });
 
         // 運転モード（フリー運転・ダイヤ運転）の切り替え
         g.MapPost("/mode", (ModeRequest req, CentralControl central) =>

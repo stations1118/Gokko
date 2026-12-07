@@ -1349,7 +1349,7 @@ public sealed class RelayPanels : IDisposable
             }
         }
         logger.LogInformation("信号制御盤: {Count}駅（{Ids}）", _stations.Count, string.Join("・", _stations.Keys));
-        central.PanelRoutes = () => _stations.Values.SelectMany(st => st.GameRoutes).ToList();
+        central.RelayRoutes = () => _stations.Values.SelectMany(st => st.GameRoutes).ToList();
         central.PanelHeldRoutes = () => _stations.Values.SelectMany(st => st.HeldRoutes.Select(r => (st.Data.Interlock, r))).ToList();
         central.PanelSectionDirs = () => _stations.Values.SelectMany(st => st.PanelSectionDirs().ToList()).GroupBy(x => x.Section).ToDictionary(g => g.Key, g => g.First().Dir);
         _timer = new Timer(_ => Tick(), null, 200, 200);
