@@ -65,6 +65,7 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
     private readonly Dictionary<string, Request> _pending = new(); // 呼び出した人の接続ID → 呼出
     private readonly Dictionary<long, Call> _calls = new();
     private readonly Dictionary<long, Offer> _offers = new();
+    private readonly Dictionary<string, string> _voiceTrains = new(); // 声で話す自動運転列車の参加者ID → 列番（RadioVoice が使う）
     private long _revision = 1;
     private long _serial;
 
@@ -101,6 +102,58 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
 
     public static string DispatcherLabel(string crewId) => crewId.Length > 0 ? $"司令員 ID:{crewId}" : "司令員";
 
+    // ---- 声で話す自動運転列車（仮の参加者） ----
+
+    /// <summary>声で話す自動運転列車の参加者 ID の頭。接続 ID とは重ならない（SignalR の接続 ID に「:」は入らない）。</summary>
+    public const string VoicePrefix = "voice:";
+
+    public static bool IsVoice(string id) => id.StartsWith(VoicePrefix, StringComparison.Ordinal);
+
+    /// <summary>
+    /// 自動運転列車を「無線に参加する仮の列車」として入れる（運転士として。呼出・通話・交信の記録は人の運転士と同じ）。
+    /// 参加者 ID を返す。同じ列番がもう入っていれば、その ID。
+    /// </summary>
+    public string AddVoiceTrain(string train)
+    {
+        var id = VoicePrefix + train;
+        lock (_gate)
+        {
+            if (_voiceTrains.TryAdd(id, train)) _revision++;
+        }
+        return id;
+    }
+
+    /// <summary>仮の列車を抜く（呼出・通話も片づける）。</summary>
+    public void RemoveVoiceTrain(string id)
+    {
+        lock (_gate)
+        {
+            if (!_voiceTrains.Remove(id)) return;
+            _revision++;
+        }
+        Remove(id);
+    }
+
+    /// <summary>その参加者が今入っている通話の番号（なければ null）。</summary>
+    public long? CallIdOf(string id)
+    {
+        lock (_gate)
+        {
+            Snapshot();
+            return CallOf(id)?.Id;
+        }
+    }
+
+    /// <summary>その参加者が司令を呼び出し中か（期限の切れた呼出は消してから見る）。</summary>
+    public bool IsRequesting(string id)
+    {
+        lock (_gate)
+        {
+            Snapshot();
+            return _pending.ContainsKey(id);
+        }
+    }
+
     // ---- 参加者 ----
 
     /// <summary>無線を聞ける人（運転士・車掌・司令員）。継続乗務で残している在線は入れない。</summary>
@@ -121,6 +174,8 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
                 list.Add(new Member(r.ConnectionId, r.CrewId, TrainLabel(r.TrainNumber, "添乗"), false) { ListenOnly = true, Train = r.TrainNumber });
         foreach (var (id, crewId) in _dispatchers)
             list.Add(new Member(id, crewId, DispatcherLabel(crewId), true));
+        foreach (var (id, train) in _voiceTrains)
+            list.Add(new Member(id, "", TrainLabel(train, "運転士"), false) { Train = train });
         return list.Select(m => m with { Name = m.Key.Length > 0 ? crew.InfoOf(m.Key)?.Name ?? "" : "" }).ToList();
     }
 
@@ -136,6 +191,8 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
             yield return (id, false);
         foreach (var id in _dispatchers.Keys)
             yield return (id, true);
+        foreach (var id in _voiceTrains.Keys)
+            yield return (id, false);
     }
 
     /// <summary>参加者の名前（「1040列車（運転士）」など）。いなければ空。</summary>
@@ -438,11 +495,14 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
 
             // 司令員の声は、ほかの司令員には送らない（司令員どうしは別の通話（Discord）で話している。列車無線は列車との交信用）
             // 運転士・車掌の声は、個別通話でも司令員みんなに届く（司令員は列車の声をすべて聞ける）
+            // 声で話す自動運転列車（仮の参加者）には送らない（つなぐ先がない）
             if (_dispatchers.ContainsKey(id))
-                return call.Private ? [call.Caller!] : MemberIds().Where(m => !m.IsDispatcher).Select(m => m.Id).Distinct().ToList();
+                return call.Private
+                    ? IsVoice(call.Caller!) ? [] : [call.Caller!]
+                    : MemberIds().Where(m => !m.IsDispatcher && !IsVoice(m.Id)).Select(m => m.Id).Distinct().ToList();
             if (call.Private)
                 return _dispatchers.Keys.Where(m => m != id).Distinct().ToList();
-            return MemberIds().Select(m => m.Id).Where(m => m != id).Distinct().ToList();
+            return MemberIds().Select(m => m.Id).Where(m => m != id && !IsVoice(m)).Distinct().ToList();
         }
     }
 
@@ -517,7 +577,7 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
             var requests = _pending.OrderBy(x => x.Value.Id)
                 .Select(x => new TrainRadioRequest { Id = x.Value.Id, Label = members.TryGetValue(x.Key, out var m) ? m.Label : "" }).ToList();
 
-            return members.Values.ToDictionary(m => m.Id, m => new TrainRadioState
+            return members.Values.Where(m => !IsVoice(m.Id)).ToDictionary(m => m.Id, m => new TrainRadioState
             {
                 Revision = _revision,
                 SelfId = m.Id,

@@ -17,5 +17,8 @@ publish/
 
 Gokko.Client/ServerAddress.Local.cs
 
+# 列車無線の声の部品（VOICEVOX で作った音声）。git に入れず、反映のときに別に置く
+Gokko.Server/Data/Voice/
+
 # 走らせて確かめる試験の記録
 Gokko.Tests/out/

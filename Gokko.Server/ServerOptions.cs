@@ -49,6 +49,13 @@ public sealed class ServerOptions
 
     /// <summary>列車無線の交信の記録（録音と聞き返し）。</summary>
     public Services.RadioLogOptions RadioLog { get; set; } = new();
+
+    /// <summary>
+    /// 列車無線の声の部品（VOICEVOX で作った音声。voices.json と話者ごとのフォルダー）の置き場所。
+    /// 空ならデータファイルのフォルダの Voice（Data/Voice）。相対パスなら exe の場所から。
+    /// 部品は git に入れず、反映のときに別に置く（反映で消さない）。無ければ声なしで動く。
+    /// </summary>
+    public string VoiceDirectory { get; set; } = "";
 }
 
 /// <summary>

@@ -162,6 +162,60 @@ public static class AdminEndpoints
         });
     }
 
+    /// <summary>
+    /// 列車無線の声（RadioVoice）。部品の有無を見る・試しに鳴らす。
+    /// 試し: 指定した列番の自動運転列車を仮に無線へ入れて司令を呼び出し、司令員が応答したら見本の文
+    /// 「高見沢 水越間 停車中、［列番］列車 運転士です。どうぞ」を話す。司令員が終話するか 3 分たったら抜ける。
+    /// </summary>
+    private static void MapRadioVoice(RouteGroupBuilder g)
+    {
+        g.MapGet("/radio-voice", (Services.RadioVoice.RadioVoice voice) => Results.Ok(new
+        {
+            available = voice.Available,
+            directory = voice.Library.Directory,
+            voices = voice.Library.Voices.Select(v => new { name = v.Name, role = v.Role, credit = v.Credit })
+        }));
+        g.MapPost("/radio-voice/try", (TrainRequest req, Services.RadioVoice.RadioVoice voice, TrainRadio radio, RadioPublisher publisher, ILogger<Services.RadioVoice.RadioVoice> logger) =>
+        {
+            var train = (req.Train ?? "").Trim();
+            if (!voice.Available) return Results.Ok(new { ok = false, message = "声の部品がありません（" + voice.Library.Directory + "）" });
+            var sentence = new Services.RadioVoice.VoiceSentence().Position("TH62", "TH63", true).DriverName(train).Add("D_OVER");
+            if (!sentence.Ok) return Results.BadRequest(new { ok = false, message = "その列番は声にできません（頭は回・試、英字は " + Services.RadioVoice.VoiceSentence.Letters + " だけ）" });
+            var driver = voice.DriverVoice(train)!;
+            var id = radio.AddVoiceTrain(train);
+            var result = radio.RequestCall(id);
+            if (!result.Ok)
+            {
+                radio.RemoveVoiceTrain(id);
+                return Results.Ok(new { ok = false, message = result.Message });
+            }
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await publisher.PublishAsync();
+                    if (await voice.WaitForCallAsync(id, TimeSpan.FromMinutes(2)) != null)
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(1)); // 応答の音が鳴り終わるのを待つ
+                        await voice.SpeakAsync(id, driver, sentence);
+                        await voice.WaitForEndAsync(id, TimeSpan.FromMinutes(3));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex, "列車無線の声の試しで失敗しました");
+                }
+                finally
+                {
+                    radio.RemoveVoiceTrain(id);
+                    await publisher.PublishAsync();
+                }
+            });
+            return Results.Ok(new { ok = true, message = $"{train}列車（{driver.Name}）が司令を呼び出しています。応答すると話します" });
+        });
+    }
+
     /// <summary>管理キー（ヘッダー X-Admin-Key）を確かめる。管理画面の呼び出し（/api/admin と、その下の別のまとまり）に付ける。</summary>
     internal static async ValueTask<object?> RequireAdminKey(ServerOptions options, EndpointFilterInvocationContext ctx, EndpointFilterDelegate next)
     {
@@ -188,6 +242,7 @@ public static class AdminEndpoints
     public static void MapAdminEndpoints(this WebApplication app, ServerOptions options)
     {
         var admin = app.MapGroup("/api/admin").AddEndpointFilter((ctx, next) => RequireAdminKey(options, ctx, next));
+        MapRadioVoice(admin);
 
         // ダイヤグラムの設定画面（diasettings.html。他の参加者に公開する用）。ヘッダー X-Dia-Key に DiaPassword を付けて呼ぶ。
         // できるのはダイヤグラムの表示と操作と、ロープレ時刻の設定・停止・再開（特発の作動などは触れない。特発の解除と作動を続ける時間の変更はできる）
