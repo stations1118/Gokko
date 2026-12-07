@@ -1039,6 +1039,20 @@ public sealed partial class RouteEngine
                         // 行き先の番線の回路（「3番線」へ入る進路なら、その番線の回路）。新野崎の 10LC・10LD のように
                         // 回路の並びが同じで行き先の番線だけ違う進路を、在線位置の画面が正しい枝へ引くための手がかり
                         dest = DestCircuit(q.Def)
+                    }))
+                    // 手動介入で取った進路（司令員の進路。RouteEngine.Dispatch.cs）も、自動の進路と同じく、要求中は黄色の破線・開通したら緑の線で出す。
+                    // 列車の進路ではないので train は空（列番の札とは結びつけない）
+                    .Concat(_dispatch.Select(d => new
+                    {
+                        train = "",
+                        station = d.Def.StationId,
+                        route = d.Def.Name,
+                        open = d.Seen,
+                        reply = "",
+                        circuits = d.Def.Circuits.ToList(),
+                        all = d.Def.Circuits,
+                        approach = d.Def.Approach,
+                        dest = DestCircuit(d.Def)
                     })).ToList(),
                 // 単線区間の方向てこ: direction は "下り" / "上り"（まだ一度も使われていなければ null）。locked は、いま使われているか
                 levers = _data.SingleTrackSections.Select(s => new
