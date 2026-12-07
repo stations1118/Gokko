@@ -808,6 +808,9 @@ public sealed partial class RouteEngine
         /// <summary>駅扱いで開通させた進路がある（後続に譲るための自動の取消をしない）。</summary>
         public bool ManualUsed { get; set; }
 
+        /// <summary>出発の進路を取ったときの、出発順序・走行順の印（RouteEngine.Retake.cs。司令員が順序を変えたら、取った出発を確かめ直す）。</summary>
+        public long DepartOrderStamp { get; set; }
+
         public required StationDef St { get; init; }
         public int Zone { get; init; }
         public string StopType { get; set; } = "通過";
@@ -3583,6 +3586,9 @@ public sealed partial class RouteEngine
 
         if (st.ArrivePath.Count == 0 && st.DepartPath.Count == 0 && st.Locked) ResolvePaths(run, st);
 
+        // 取ったあとで司令員が出発順序・走行順を変え、この列車があとになったら、まだ入っていない出発を取り消す（RouteEngine.Retake.cs）
+        RevokeDepartOnOrderChange(run, st, now);
+
         var hold = _central.Hold(run.Train, st.St.Id);
         var arriveHeld = (hold & HoldKind.Arrive) != 0;
         var departHeld = (hold & HoldKind.Depart) != 0;
@@ -4118,7 +4124,11 @@ public sealed partial class RouteEngine
         foreach (var r in Enumerable.Reverse(path).Where(r => !live.Contains(r)))
             run.Requests.Add(new RouteReq { Def = r, Id = ++_seq, Station = st, Departure = departure, RequestedUtc = now });
         RouteLog(now, run, st, departure ? "出発" : st.Track == null ? "通過" : "場内", path);
-        if (departure) (st.Depart, st.DepartWait) = (GroupState.Requested, "");
+        if (departure)
+        {
+            (st.Depart, st.DepartWait) = (GroupState.Requested, "");
+            st.DepartOrderStamp = OrderStampOf(run, st);
+        }
         else (st.Arrive, st.ArriveWait) = (GroupState.Requested, "");
     }
 
@@ -4254,20 +4264,7 @@ public sealed partial class RouteEngine
         // 交換の相手が走っていれば（参加していれば）その列車を待つ。走っていなければ待たない（上の「必ず待つ」で、区間と相手の駅の出発に
         // 列車がいないことは確かめてある。フリー運転と同じく、隣の駅まで進めるなら進路を取る）
         var order = EffectiveSectionOrder(st.St.Id, next); // ダイヤ運転中は、手で決めていなければダイヤの時刻順
-        if (order != null && order.Contains(run.Train))
-        {
-            // 待たない例外（区間を通り終えた・抑止中・同じ番線の後ろ・後ろを走る列車など）は RouteEngine.OrderWaits.cs
-            var before = order.TakeWhile(t => t != run.Train)
-                .Where(t => RunByTrain(t) is { } p && SectionOrderWaitsFor(run, st, next, p))
-                .ToList();
-            // 出現前の自動運転列車（まだ走っていない対向列車）で、走行順が先のもの。出す前から待つ
-            // （先に区間へ出ると、出てきた列車が対向列車を待つことになる。抑止中・時刻を過ぎても出せていない列車は走行順に入らない）
-            var pendingNames = PendingTrains().Where(p => !p.Held && !p.Late).Select(p => p.Number).ToHashSet();
-            before.AddRange(order.TakeWhile(t => t != run.Train)
-                .Where(t => RunByTrain(t) == null && pendingNames.Contains(t) && TrainInfo(t) is { } ti && ti.Dir != run.Dir)
-                .Select(t => $"{t}（出現前）"));
-            return before.Count > 0 ? $"走行順待ち（{st.St.Name}〜{nextName}: {string.Join("・", before)} が先）" : null;
-        }
+        if (SectionOrderWait(run, st, next, order) is { } sectionOrder) return sectionOrder.Wait; // 走行順に入っていれば、その順で（RouteEngine.Retake.cs）
 
         // ---- 対向列車を先に通すか（ダイヤグラムの見込みで）。最大2本 ----
         // 自分が相手の駅に着くより、対向列車が相手の駅を出る見込みの方が十分早い（相手を駅で待たせることになる）なら、先に通す。
