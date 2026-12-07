@@ -1931,7 +1931,7 @@
       // trackOpts: 着発線変更のボタンを置く駅（列車がこれから通る、扱える駅）の、選べる番線といまの番線。trackCircuits: 駅 → 番線 → 軌道回路
       const ids = new Set(catalog.map((s) => s.id));
       const trackOpts = t ? Object.fromEntries((t.stations || []).filter((s) => ids.has(s.stationId)).slice(0, NEAR_COUNT).filter((s) => (s.options || []).length > 1)
-        .map((s) => [s.stationId, { options: s.options, track: s.track }])) : {};
+        .map((s) => [s.stationId, { options: s.options, track: s.track, held: !!s.held }])) : {};
       // tracks: 列車がその駅で使う番線（小窓で、その番線へ行く進路に印を付ける）
       // all: 手動介入の形（配線図のボタンを青にし、routes は全員に送っている進路）
       f.postMessage({ gokkoManual: { train: t ? t.train : "", all: mode === "all", autoRoutes: mode === "all" ? autoTaken : [], routes: sentRoutes() || (t ? t.gameRoutes : []), armed, tracks: t ? Object.fromEntries((t.stations || []).filter((s) => s.track != null).map((s) => [s.stationId, s.track])) : {},
@@ -2052,10 +2052,35 @@
       if (!t || !st) return;
       const s = (t.stations || []).find((x) => x.stationId === stId);
       const from = s && s.track != null ? `${s.track}番線` : "通過";
-      if (!(await ask("番線を変えますか？", `${t.train} ${st.name}: ${from} → ${track}番線（取ってある進路は、列車がまだ入っていなければ取り直します）`))) { say("取りやめました"); return; }
+      // 抑止中（取消+抑止で止めた・司令員が抑止にした）の列車（2026-12-07 ユーザーの頼み）:
+      // ・いまの番線のボタン → 「抑止解除+開通」。抑止（場内・出発とも）を外し、自動進路構成がその番線への進路を取る
+      // ・ほかの番線のボタン → 番線の変更と一緒に、抑止を外すか選ぶ（「番線変更+抑止解除」・「番線変更（抑止のまま）」）
+      // 抑止を外すのは司令員の操作なので、出所（司令員の手・手動進路の取消）を問わず外す
+      const held = !!(s && s.held);
+      const release = () => api("POST", "/route/hold", { train: t.train, station: stId, hold: false });
+      if (s && String(s.track) === String(track)) {
+        if (!held) return;
+        if (!(await choose("抑止を解除して開通しますか？", `${t.train} ${st.name} ${track}番線: 抑止を外します。自動進路構成が、この番線への進路を取ります（ほかの列車がいれば、あくのを待ちます）`,
+          [{ value: "go", label: "抑止解除+開通", primary: true }]))) { say("取りやめました"); return; }
+        try {
+          await release();
+          say(`${t.train} ${st.name} の抑止を外しました。${track}番線への進路を自動で取ります`);
+          after && (await after());
+        } catch (e) { say(e.message, true); }
+        return;
+      }
+      const detail = `${t.train} ${st.name}: ${from} → ${track}番線（取ってある進路は、列車がまだ入っていなければ取り直します）`;
+      let unhold = false;
+      if (held) {
+        const pick = await choose("番線を変えますか？", `${detail}\n${t.train} はこの駅で抑止中です`,
+          [{ value: "release", label: "番線変更+抑止解除", primary: true }, { value: "keep", label: "番線変更（抑止のまま）" }]);
+        if (!pick) { say("取りやめました"); return; }
+        unhold = pick === "release";
+      } else if (!(await ask("番線を変えますか？", detail))) { say("取りやめました"); return; }
       try {
         await api("POST", "/route/track", { train: t.train, station: stId, track });
-        say(`${t.train} ${st.name} を ${track}番線に変えました`);
+        if (unhold) await release();
+        say(`${t.train} ${st.name} を ${track}番線に変えました${unhold ? "（抑止も外しました）" : held ? "（抑止のままです）" : ""}`);
         after && (await after());
       } catch (e) { say(e.message, true); return; }
       setTimeout(() => checkBlocked(t.train, stId, track), 1500);   // 自動進路構成が次の周期で判断してから見る
