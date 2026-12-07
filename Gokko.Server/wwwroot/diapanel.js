@@ -1833,9 +1833,8 @@
         <div class="mrGo" data-mr="go"></div>
         <iframe data-mr="map" class="mrMap" src="tid.html?manual=1&embed=1" title="手動進路構成の配線図"></iframe>
         <div data-mr="game" class="muted" style="margin-top:6px"></div>
-        <details class="mrOther"><summary>その他の進路（ボタンにない進路をプルダウンで選ぶ・軌道回路名つきの配線）</summary>
+        <details class="mrOther"><summary>その他の進路（ボタンにない進路をプルダウンで選ぶ）</summary>
           ${pulldown}
-          <iframe src="tid.html?names=1&embed=1" title="軌道回路名つきの配線" style="width:100%; height:320px; border:1px solid var(--line); border-radius:6px; margin-top:8px; background:#fff"></iframe>
         </details>`
       : pulldown + `<div data-mr="game" class="muted"></div>`);
     const q = (k) => el.querySelector(`[data-mr="${k}"]`);
