@@ -948,6 +948,8 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 if (waiting.Any(w => w.Key == $"train {held[1].Train}")) throw new InvalidOperationException($"発行しないことにした {held[1].Train} が発行待ちに残っています");
                 if (!waiting.Any(w => w.Key == $"train {held[2].Train}")) throw new InvalidOperationException($"{held[2].Train} が発行待ちにありません");
                 if (notices.Any(n => n.Train == held[2].Train)) throw new InvalidOperationException($"司令員の出勤中なのに、{held[2].Train} の通告が発行されました");
+                // 自動運転列車あての券は、発行したらサーバーが受領にする（発行待ちのものは、発行されるまで受領にしない＝通告の表にない）
+                await AutoReceiptAsync(d, issued.Number, held[0].Train);
             }),
             new(9.7, "司令員が退勤する（1本は発行待ちのまま）", async d => { await d.DispatcherOffAsync(); d.Log("司令員が退勤した"); }),
             // 見直しは2秒ごと。負荷で遅れても落ちないよう、空になるまで実際の時間で待つ
@@ -961,6 +963,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 var n = (await d.NoticesAsync()).FirstOrDefault(n => n.Train == held[2].Train);
                 if (n == null || !n.Ticket.Any(t => t.EndsWith(" 抑止"))) throw new InvalidOperationException($"退勤しても {held[2].Train} の抑止の通告が発行されていません");
                 d.Log($"{held[2].Train}: 第{n.Number}号 {string.Join(" / ", n.Ticket)}（退勤で発行）");
+                await AutoReceiptAsync(d, n.Number, held[2].Train);
             }),
             new(11, "抑止を外す", async d =>
             {
@@ -2637,6 +2640,33 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
     /// 通告の発行待ち（/api/admin/dia-notice-waiting）が ok になるまで、実際の時間で max まで待つ（0.5秒ごと）。
     /// 待っても ok にならなければ、そのまま戻る（あとの確かめで、何が違うかを出して落ちる）。
     /// </summary>
+    /// <summary>
+    /// 自動運転列車あての運転通告券が、サーバーの自動の受領になっている（受領の一覧の auto・「自動運転列車（自動）」）。
+    /// 見回りは2秒ごとなので、実際の時間で10秒まで待つ。人の受領は混ざらない（試験の列車はどれも自動運転列車）。
+    /// </summary>
+    private static async Task AutoReceiptAsync(Driver d, string number, string train)
+    {
+        var until = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (true)
+        {
+            var list = await d.NoticeReceiptsAsync();
+            var t = list.GetProperty("tickets").EnumerateArray().FirstOrDefault(x => x.GetProperty("number").GetString() == number);
+            if (t.ValueKind == JsonValueKind.Object)
+            {
+                var rs = t.GetProperty("receipts").EnumerateArray().ToList();
+                if (rs.Count > 0)
+                {
+                    if (rs.Count != 1 || !rs[0].GetProperty("auto").GetBoolean() || rs[0].GetProperty("name").GetString() != "自動運転列車（自動）")
+                        throw new InvalidOperationException($"第{number}号（{train}）の受領が自動運転列車の自動の受領ではありません（{string.Join(" / ", rs.Select(r => r.GetProperty("name").GetString()))}）");
+                    d.Log($"第{number}号（{train}）: 受領 {rs[0].GetProperty("gameTime").GetString()} 自動運転列車（自動）");
+                    return;
+                }
+            }
+            if (DateTime.UtcNow >= until) throw new InvalidOperationException($"自動運転列車 {train} あての第{number}号が、未受領のままです");
+            await Task.Delay(500);
+        }
+    }
+
     private static async Task WaitNoticeAsync(Driver d, Func<(bool OnDuty, List<Driver.NoticeWaiting> Waiting), bool> ok, TimeSpan max)
     {
         var until = DateTime.UtcNow + max;

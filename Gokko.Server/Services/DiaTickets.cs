@@ -7,9 +7,16 @@ namespace Gokko.Server.Services;
 /// タブレットに出している列車・ゲームで運転している列車（特発臨・入換の在線も）・担当している行路の列車・直接折返や途中折返しで続けて走る列車。
 /// 運転課で組んだダイヤは D3 が通告にしないので、ここでは出てきた通告をそのまま出す。
 /// その運転日の通告はメモリに覚え、発行のたび（<see cref="OnIssued"/>）に読み直す（タブレットは数秒ごとに読むので、DB を毎回読まない）。
+/// 自動運転列車（人の乗務員がいない列車）あての券は、サーバーが受領にする（<see cref="ReceiveForAiTrains"/>。2秒ごとの見回りと発行したとき）。
 /// </summary>
-public sealed class DiaTickets
+public sealed class DiaTickets : BackgroundService
 {
+    /// <summary>自動運転列車の受領の印（受領の表の crew_id。社員番号とは重ならない）。</summary>
+    public const string AutoCrewId = "(auto)";
+    public const string AutoCrewName = "自動運転列車";
+    private static readonly TimeSpan AutoInterval = TimeSpan.FromSeconds(2);
+    private readonly HashSet<string> _autoDone = new(StringComparer.Ordinal); // 自動で受領にした（または、もう受領のあった）券の番号
+
     private readonly DiaChangeLog _log;
     private readonly GameClock _clock;
     private readonly RailData _rail;
@@ -37,6 +44,68 @@ public sealed class DiaTickets
     {
         Interlocked.Increment(ref _version);
         _log.PruneReceipts();
+        // 自動運転列車として走っている列車あてなら、すぐ受領に（発行の処理の中で参加者の一覧のロックを取らないよう、裏で）
+        _ = Task.Run(() => { try { ReceiveForAiTrains(); } catch { /* 2秒ごとの見回りで */ } });
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stop)
+    {
+        while (!stop.IsCancellationRequested)
+        {
+            try { ReceiveForAiTrains(); } catch { /* 次の見回りで */ }
+            try { await Task.Delay(AutoInterval, stop); } catch (OperationCanceledException) { break; }
+        }
+    }
+
+    /// <summary>
+    /// 今走っている自動運転列車の列番（人が運転していない列番）。自動運転列車は、接続IDが AI/ の参加者として載っている。
+    /// 同じ列番を人が運転していれば（引き継ぎの途中など）、人の列車とする。
+    /// </summary>
+    private HashSet<string> AiTrainNumbers()
+    {
+        var ai = new HashSet<string>(StringComparer.Ordinal);
+        var human = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var p in _players.Snapshot())
+        {
+            var no = RailData.NormalizeTrain(p.TrainNumber);
+            if (no.Length == 0) continue;
+            if (p.ConnectionId.StartsWith(PlayerRegistry.AiPrefix)) ai.Add(no);
+            else if (!PlayerRegistry.IsVirtual(p.ConnectionId)) human.Add(no);
+        }
+        ai.ExceptWith(human);
+        return ai;
+    }
+
+    /// <summary>
+    /// 自動運転列車あての運転通告券を、サーバーが受領にする（受領の欄では「自動運転列車（自動）」）。
+    /// ・発行したときにその列番の自動運転列車が走っていればすぐ。まだ出ていなければ、自動運転列車として出たとき（折返しで列番が変わったときも、その列番になったとき）
+    /// ・取り消された券は受領にしない（訂正の券は、新しい券として同じように受領にする）。D6 の発行待ちは、発行されるまで通告の表にないので、ここには来ない
+    /// ・もうだれかが受領していれば、足さない
+    /// ・人の列車に替わったら、自動の受領は残したまま、その人のタブレットでは受領していない券として出る（受領は人ごと）
+    /// 受領にした数を返す。
+    /// </summary>
+    public int ReceiveForAiTrains()
+    {
+        var notices = Today();
+        List<DiaNotice> cands;
+        lock (_lock) cands = notices.Where(n => n.CancelledBy == null && !_autoDone.Contains(n.Number)).ToList();
+        if (cands.Count == 0) return 0;
+        var ai = AiTrainNumbers();
+        cands = cands.Where(n => ai.Contains(n.Train!)).ToList();
+        if (cands.Count == 0) return 0;
+        var received = _log.ReceiptsOfDay(DiaChangeLog.DayOf(DateTime.UtcNow)).Select(r => r.Number).ToHashSet(StringComparer.Ordinal);
+        var count = 0;
+        foreach (var n in cands)
+        {
+            if (!received.Contains(n.Number))
+            {
+                var now = DateTime.UtcNow;
+                if (_log.SaveReceipt(new DiaTicketReceipt(n.Number, AutoCrewId, AutoCrewName, n.Train, now, _clock.TextAt(now))) == null) continue;
+                count++;
+            }
+            lock (_lock) _autoDone.Add(n.Number);
+        }
+        return count;
     }
 
     /// <summary>今の運転日の、列車あての通告（通し番の順）。</summary>
@@ -135,7 +204,12 @@ public sealed class DiaTickets
             {
                 number = n.Number, title = n.Title, train = n.Train, issued = n.Issued, gameTime = Hm(n.GameTime),
                 lines = n.Lines.Select(l => l.Ticket), cancelled = n.CancelledBy != null, cancelledBy = n.CancelledBy,
-                receipts = receipts[n.Number].Select(r => new { name = r.CrewName.Length > 0 ? r.CrewName : "（名前なし）", train = r.Train, gameTime = Hm(r.GameTime), at = r.Utc })
+                receipts = receipts[n.Number].Select(r => new
+                {
+                    name = r.CrewId == AutoCrewId ? $"{AutoCrewName}（自動）" : r.CrewName.Length > 0 ? r.CrewName : "（名前なし）",
+                    auto = r.CrewId == AutoCrewId, // サーバーが受領にした（人が押したものではない）
+                    train = r.Train, gameTime = Hm(r.GameTime), at = r.Utc
+                })
             })
         };
     }
