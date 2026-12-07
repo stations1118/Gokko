@@ -1,5 +1,5 @@
 // 司令用管理画面の「運転通告券の受領」（D4）。その運転日の列車あての通告（運転通告券）と、タブレットで［受領］を押した人・時刻を出す（/api/dia/dia-notice-receipts）。
-// 見るだけ。受領していない券は赤い「未受領」、取り消された券は「取消」の印
+// 見るだけ。受領していない券は赤い「未受領」、取り消された券は「取消」の印。自動運転列車あての券は、サーバーが受領にしたもの（灰色の「自動運転列車（自動）」）
 (() => {
   const el = document.getElementById("ticketReceipts");
   if (!el) return;
@@ -20,7 +20,9 @@
             <td${n.cancelled ? ` style="text-decoration:line-through"` : ""}>${n.lines.map(esc).join("<br>")}</td>
             <td style="white-space:nowrap">${[
               ...(n.cancelled ? [`<span class="muted">取消（第 ${esc(n.cancelledBy)} 号）</span>`] : []),
-              ...n.receipts.map((r) => `<span class="ok">受領 ${esc(r.gameTime)}</span> ${esc(r.name)}`),
+              ...n.receipts.map((r) => r.auto
+                ? `<span class="muted" title="自動運転列車あての券は、サーバーが受領にします">受領 ${esc(r.gameTime)} ${esc(r.name)}</span>`
+                : `<span class="ok">受領 ${esc(r.gameTime)}</span> ${esc(r.name)}`),
               ...(!n.cancelled && !n.receipts.length ? [`<b class="ng">未受領</b>`] : [])].join("<br>")}</td></tr>`).join("")}</table>`;
     if (html !== lastHtml) { el.innerHTML = html; lastHtml = html; }
   }

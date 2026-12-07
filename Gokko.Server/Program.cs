@@ -44,7 +44,8 @@ builder.Services.AddSingleton<DiaNoticeDrafts>(); // 通告の下書き（列車
 builder.Services.AddHostedService(sp => sp.GetRequiredService<DiaNoticeDrafts>());
 builder.Services.AddSingleton<DiaNotices>(); // 運転整理の通告（下書きから文面・通告番号を作って DiaChanges.db に残す。起動時と6時間ごとに3か月より古い記録・通告を消す）
 builder.Services.AddHostedService(sp => sp.GetRequiredService<DiaNotices>());
-builder.Services.AddSingleton<DiaTickets>(); // 運転通告券をタブレットに届ける・受領を残す（D4。DiaTicketEndpoints.cs）
+builder.Services.AddSingleton<DiaTickets>(); // 運転通告券をタブレットに届ける・受領を残す。自動運転列車あては2秒ごとの見回りで自動の受領（D4。DiaTicketEndpoints.cs）
+builder.Services.AddHostedService(sp => sp.GetRequiredService<DiaTickets>());
 builder.Services.AddSingleton<TokuhatsuRinji>(); // 特発臨（運転整理のために司令員がその場で立てる臨時列車。メモリだけ）
 builder.Services.AddSingleton<EventStops>(); // 催物用臨停設定（司令用管理画面。再起動で消える）
 builder.Services.AddSingleton(sp => new TempStopRetime(dataDir, rail, sp.GetRequiredService<CentralControl>(), sp.GetRequiredService<EventStops>(), sp.GetService<ILogger<TempStopRetime>>())); // 浜園の特急の臨時停車の時刻（Data/TempStopRetime.json）
