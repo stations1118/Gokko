@@ -68,7 +68,7 @@
     #mrPop .it.plan:not(.game) { border-color: #9db7f5; }
     #mrPop.armed .it:not(.game) { opacity: .45; }
     #mrPop.armed .it.game { border-color: #e07000; background: #fff4e6; }
-    /* 全員に送る形（標準）は青。詰み用（この列車だけ）は紫のまま */
+    /* 手動介入（全員に送る。標準）は青。手動強制（この列車だけ）は紫のまま */
     .mrAll .mrb { --edge: #2563eb; --fill: #eef4ff; --ink: #1d4ed8; }
     .mrAll .mrb.shunt { --edge: #93b4f5; --fill: #ffffff; --ink: #1d4ed8; }
     .mrAll .mrb.mine { --edge: #1e40af; --fill: #2563eb; --ink: #fff; }
@@ -208,7 +208,7 @@
     overlay.querySelectorAll(".mrb").forEach((el) => {
       const b = placed[+el.dataset.i], rs = routesOf(b.st, b.id);
       const lock = lockOf(b.st), mine = !lock && rs.some((id) => inGame(b.st, id));
-      // 全員に送る形は列車を選ばなくても押せる（薄くしない）
+      // 手動介入は列車を選ばなくても押せる（薄くしない）
       const cls = `mrb ${kindOf(b.st, b.id)} ${dirOf(b.st, b.id)}${rs.length > 1 ? " multi" : ""}${lock ? " lock" : mine ? " mine" : !view.train && !view.all ? " idle" : ""}`;
       const tip = lock ? lockText(b.st, lock)
         : `${nameOf(b.st)} ${b.id}\n` + rs.map((id) => `${id}${(info[b.st] || {})[id] ? ` ${info[b.st][id]}` : ""}${inGame(b.st, id) ? (view.all ? "（全員に送っています）" : `（${view.train} のゲームに入っています）`) : ""}`).join("\n");

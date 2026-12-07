@@ -1026,7 +1026,7 @@ public static class AdminEndpoints
         g.MapPost("/route/manual-route", (ManualRouteRequest req, RouteEngine engine) =>
             Results.Ok(new { ok = true, message = engine.ManualRoute(req.Train ?? "", req.Interlock ?? "", req.Route ?? "", req.Set) }));
 
-        // 手動進路構成「全員に送る」: 信号制御盤で進路を取る・てこを戻すのと同じく、全員のゲームに送る司令員の進路（連動を確かめる。RouteEngine.Dispatch.cs）
+        // 手動進路構成「手動介入」: 信号制御盤で進路を取る・てこを戻すのと同じく、全員のゲームに送る司令員の進路（連動を確かめる。RouteEngine.Dispatch.cs）
         g.MapGet("/route/dispatch", (RouteEngine engine) => Results.Ok(engine.DispatchRouteList()));
         g.MapPost("/route/dispatch", (DispatchRouteRequest req, RouteEngine engine) =>
         {

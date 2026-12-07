@@ -361,11 +361,11 @@ public sealed class CentralControl(GameClock clock)
     /// <summary>信号制御盤で開通させている進路（盤が入れる）。</summary>
     public Func<IReadOnlyList<RouteCommand>> RelayRoutes { get; set; } = () => Array.Empty<RouteCommand>();
 
-    /// <summary>司令員が司令用管理画面の手動進路構成（全員に送る）で取った進路（RouteEngine が入れる）。</summary>
+    /// <summary>司令員が司令用管理画面の手動進路構成の手動介入（全員に送る）で取った進路（RouteEngine が入れる）。</summary>
     public Func<IReadOnlyList<RouteCommand>> DispatchRoutes { get; set; } = () => Array.Empty<RouteCommand>();
 
     /// <summary>
-    /// 人が取った進路: 信号制御盤の進路と、司令員が手動進路構成（全員に送る）で取った進路。在線共有の全員のゲームに写す（RouteEngine.OtherRoutes）。
+    /// 人が取った進路: 信号制御盤の進路と、司令員が手動進路構成の手動介入（全員に送る）で取った進路。在線共有の全員のゲームに写す（RouteEngine.OtherRoutes）。
     /// 自動進路構成は、これと重なる進路を取らずに待つ（RouteEngine.DispatchConflict）
     /// </summary>
     public IReadOnlyList<RouteCommand> PanelRoutes()

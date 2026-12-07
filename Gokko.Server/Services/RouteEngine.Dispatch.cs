@@ -2,7 +2,7 @@ using Gokko.Common;
 
 namespace Gokko.Server.Services;
 
-// 司令員の進路（司令用管理画面の手動進路構成「全員に送る」）。
+// 司令員の進路（司令用管理画面の手動進路構成「手動介入」（全員に送る））。
 // 集中の駅で、司令員が配線図のボタンから進路を取る・取り消す。信号制御盤で取った進路と同じく、全員のゲームに送る
 // （CentralControl.PanelRoutes → OtherRoutes・自動運転列車）。取るときは連動を確かめる（在線・ほかの列車の進路・ほかの司令員の進路と重ならない、単線区間の向き）。
 // 自動進路構成は、司令員の進路と重なる進路を取らず、その信号機で待つ（抑止にはしない。司令員の進路が解けたら、ふつうに取る）。
@@ -45,7 +45,7 @@ public sealed partial class RouteEngine
                 if (mine == null) return (false, $"{stName} {routeName} は司令員の進路として取っていません");
                 _dispatch.Remove(mine);
                 PublishDispatch();
-                _log.Note($"{InstructionSource.Dispatcher.Label}: 進路 {stName} {routeName} を取消（全員に送る）");
+                _log.Note($"{InstructionSource.Dispatcher.Label}: 進路 {stName} {routeName} を取消（手動介入）");
                 return (true, $"{stName} {routeName} を取り消しました");
             }
 
@@ -93,7 +93,7 @@ public sealed partial class RouteEngine
                 }
             });
             PublishDispatch();
-            _log.Note($"{InstructionSource.Dispatcher.Label}: 進路 {stName} {routeName} を開通（全員に送る）");
+            _log.Note($"{InstructionSource.Dispatcher.Label}: 進路 {stName} {routeName} を開通（手動介入）");
             return (true, $"{stName} {routeName} を開通させます");
         }
     }
