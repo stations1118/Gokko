@@ -96,13 +96,14 @@ window.GokkoRinji = (() => {
   // =========================================================================================
   // 司令用管理画面の欄
   // =========================================================================================
-  function panel({ el, api, act, onMessage, help = true }) {
+  // title: 見出し（司令用管理画面はメニューと同じ「特発臨」にする）
+  function panel({ el, api, act, onMessage, help = true, title = "特発臨（運転整理の臨時列車）" }) {
     let data = { candidates: [], list: [], types: [], stations: [] };
     const form = { train: "", depot: "", split: "", couple: "", cars: 6, station: "", type: "普通", number: "", numberTouched: false, dest: "", dep: "", linkTurn: true };
     let plan = null; // スジの案（表で直す）
     const msg = (m) => onMessage && onMessage(m);
 
-    el.innerHTML = `<h2>特発臨（運転整理の臨時列車）</h2>
+    el.innerHTML = `<h2>${title}</h2>
       <div data-list></div>
       <div class="row" style="margin-top:8px">
         <select data-f="train"></select>
@@ -269,7 +270,7 @@ window.GokkoRinji = (() => {
 
     picker = (train) => {
       form.train = String(train || "").toUpperCase(); form.depot = ""; form.split = ""; form.couple = ""; form.station = ""; form.dest = ""; form.numberTouched = false; plan = null; drawPlan(); fillSelects();
-      el.scrollIntoView({ behavior: "smooth" });
+      if (window.GokkoLayout) GokkoLayout.show(el); else el.scrollIntoView({ behavior: "smooth" }); // 司令用管理画面では、特発臨の欄を枠に出す
     };
 
     refresh();

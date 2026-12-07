@@ -17,13 +17,93 @@
   body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 "Yu Gothic UI", "Hiragino Sans", system-ui, sans-serif; }
   header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 1; }
   header h1 { font-size: 16px; margin: 0 12px 0 0; }
-  main { display: grid; gap: 16px; padding: 16px; grid-template-columns: 1fr 1fr; max-width: 1400px; margin: 0 auto; }
-  @media (max-width: 800px) { main { grid-template-columns: 1fr; } }
-  section.wide { grid-column: 1 / -1; }
+  /* 画面いっぱいを、左のメニューと枠（1〜4面）で分ける。ページ全体は送らず、枠の中だけで送る */
+  html, body { height: 100%; }
+  body { display: flex; flex-direction: column; overflow: hidden; }
+  .dl-shell { flex: 1; min-height: 0; display: flex; }
+  #dlMenu { width: 216px; flex: none; overflow-y: auto; background: var(--panel); border-right: 1px solid var(--line); padding: 10px 8px 16px; }
+  body.dl-menu-off #dlMenu { display: none; }
+  #dlMenu .dl-layouts { display: flex; gap: 4px; margin: 0 2px 6px; }
+  #dlMenu .dl-layouts button { flex: 1; padding: 5px 0; display: grid; place-items: center; }
+  #dlMenu .dl-layouts button.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  .dl-icon { width: 22px; height: 15px; display: grid; gap: 2px; }
+  .dl-icon i { background: currentColor; opacity: .55; border-radius: 1px; }
+  .dl-hint { font-size: 11px; color: var(--muted); margin: 0 4px 8px; line-height: 1.4; }
+  #dlMenu .dl-group { margin-top: 8px; }
+  #dlMenu .dl-group > summary { list-style: none; cursor: pointer; font-size: 11px; font-weight: bold; color: var(--muted); padding: 4px 6px; letter-spacing: .04em; display: flex; align-items: center; gap: 6px; }
+  #dlMenu .dl-group > summary::-webkit-details-marker { display: none; }
+  #dlMenu .dl-group > summary::before { content: "▾"; font-size: 10px; }
+  #dlMenu .dl-group:not([open]) > summary::before { content: "▸"; }
+  #dlMenu .dl-item { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; border: 0; background: none; border-radius: 6px; padding: 5px 8px; margin: 1px 0; line-height: 1.35; }
+  #dlMenu .dl-item:hover { background: color-mix(in srgb, var(--text) 7%, transparent); }
+  #dlMenu .dl-item.shown { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+  #dlMenu .dl-item.shown.act { background: color-mix(in srgb, var(--accent) 22%, transparent); font-weight: bold; }
+  #dlMenu .dl-item .dl-name { flex: 1; min-width: 0; }
+  #dlMenu .dl-slot { font-size: 11px; min-width: 18px; text-align: center; border-radius: 4px; background: var(--accent); color: #fff; padding: 0 4px; }
+  #dlMenu .dl-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); flex: none; animation: connBlink 1s step-end infinite; }
+  #dlMenu .dl-group[data-alert] > summary { color: var(--danger); }
+  #dlMenu .dl-reset { margin: 14px 4px 0; font-size: 12px; width: calc(100% - 8px); }
+  main { flex: 1; min-width: 0; min-height: 0; display: grid; padding: 10px; gap: 0; --c0: 1fr; --c1: 1fr; --r0: 1fr; --r1: 1fr; }
+  main[data-layout="1"] { grid-template: "p0" 1fr / 1fr; }
+  main[data-layout="lr"] { grid-template-columns: var(--c0) 10px var(--c1); grid-template-rows: 1fr; grid-template-areas: "p0 gv p1"; }
+  main[data-layout="tb"] { grid-template-columns: 1fr; grid-template-rows: var(--r0) 10px var(--r1); grid-template-areas: "p0" "gh" "p1"; }
+  main[data-layout="l12"] { grid-template-columns: var(--c0) 10px var(--c1); grid-template-rows: var(--r0) 10px var(--r1); grid-template-areas: "p0 gv p1" "p0 gv gh" "p0 gv p2"; }
+  main[data-layout="t2"] { grid-template-columns: var(--c0) 10px var(--c1); grid-template-rows: var(--r0) 10px var(--r1); grid-template-areas: "p0 p0 p0" "gh gh gh" "p1 gv p2"; }
+  main[data-layout="q"] { grid-template-columns: var(--c0) 10px var(--c1); grid-template-rows: var(--r0) 10px var(--r1); grid-template-areas: "p0 gv p1" "gh gh gh" "p2 gv2 p3"; }
+  .dl-gut { position: relative; touch-action: none; }
+  .dl-gut::after { content: ""; position: absolute; border-radius: 2px; background: var(--line); transition: background .15s; }
+  .dl-gut[data-axis="c"] { cursor: col-resize; } .dl-gut[data-axis="c"]::after { left: 4px; width: 2px; top: 30%; bottom: 30%; }
+  .dl-gut[data-axis="r"] { cursor: row-resize; } .dl-gut[data-axis="r"]::after { top: 4px; height: 2px; left: 30%; right: 30%; }
+  .dl-gut:hover::after, .dl-gut.drag::after { background: var(--accent); }
+  body.dl-dragging iframe { pointer-events: none; }
+  main > section.dl-off { display: none; }
+  /* 欄ごとの拡大・縮小（--z は dialayout.js が入れる）。欄の枠と余白はそのまま、中身だけを拡大・縮小する */
+  main > section > * { zoom: var(--z, 1); }
+  /* 枠の右上の帯（見出しの横）: 固定と拡大・縮小 */
+  .dl-bar { display: flex; align-items: center; gap: 4px; font-size: 12px; }
+  .dl-bar button { border: 0; background: none; padding: 0 6px; line-height: 22px; border-radius: 6px; }
+  .dl-bar button:hover { background: color-mix(in srgb, var(--text) 8%, transparent); }
+  .dl-zoom { display: flex; align-items: center; gap: 2px; }
+  .dl-zoom .dl-zpct { min-width: 44px; font-variant-numeric: tabular-nums; color: var(--muted); }
+  .dl-zoom input[type=range] { width: 90px; padding: 0; border: 0; background: none; accent-color: var(--accent); }
+  .dl-framebar { align-self: start; justify-self: end; z-index: 5; margin: 5px 18px 0 0; background: var(--panel); border-radius: 999px; padding: 1px 4px;
+    opacity: .55; transition: opacity .15s; }
+  .dl-framebar:hover, .dl-framebar:focus-within { opacity: 1; }
+  .dl-pin { filter: grayscale(1); opacity: .5; }
+  .dl-pin.on { filter: none; opacity: 1; background: color-mix(in srgb, var(--accent) 16%, transparent) !important; }
+  .dl-framebar:has(.dl-pin.on) { opacity: 1; }
+  main > section.dl-locked { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+  /* ポップ（枠を全部固定しているときに押した欄）。帯をつかんで動かし、右下で大きさを変える */
+  main > section.dl-pop { position: fixed; resize: both; min-width: 260px; min-height: 120px; border-radius: 0 0 10px 10px; border-top: 0; }
+  .dl-popbar { position: fixed; height: 32px; padding: 0 6px 0 12px; background: var(--panel); border: 1px solid var(--line); border-bottom-color: var(--line);
+    border-radius: 10px 10px 0 0; cursor: move; user-select: none; }
+  .dl-popbar .dl-poptitle { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+  #dlMenu .dl-item.popped { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+  #dlMenu .dl-item.popped .dl-name::after { content: " ↗"; color: var(--accent); }
+  @media (max-width: 800px) { .dl-bar { display: none; } }
+  main > section.dl-active { box-shadow: 0 0 0 2px var(--accent); }
+  @keyframes dlFlash { from { box-shadow: 0 0 0 4px var(--accent); } }
+  main > section.dl-flash { animation: dlFlash .8s ease-out; }
+  #dlMenuToggle { padding: 2px 8px; }
+  @media (max-width: 800px) {
+    body { overflow: auto; display: block; height: auto; } html { height: auto; }
+    .dl-shell { display: block; }
+    #dlMenu { width: auto; border-right: 0; border-bottom: 1px solid var(--line); max-height: 40vh; }
+    #dlMenu .dl-layouts, #dlMenu .dl-hint { display: none; }
+    main { display: block; padding: 10px; }
+    main > section.dl-on { height: calc(100vh - 120px); }
+  }
   h2 { font-size: 14px; margin: 0 0 10px; }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; min-width: 0; }
-  /* ボックスの大きさは固定。中身が増えたり文字が大きくなったりしても、ボックスの中だけで縦に送る（下のボックスがずれないように） */
-  main > section { height: var(--h); overflow: auto; overscroll-behavior: contain; }
+  /* 欄は枠いっぱいの大きさ。中身が増えたり文字が大きくなったりしても、欄の中だけで縦に送る */
+  main > section { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+  /* 1つの欄の中を左右に分ける（通告の発行待ち｜受領）。左右それぞれの中で送る */
+  main > section.dl-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0; padding: 0; overflow: hidden; }
+  main > section.dl-pair.dl-off { display: none; }
+  .dl-half { min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 14px 12px; }
+  .dl-half + .dl-half { border-left: 1px solid var(--line); }
+  main > section.dl-pair .dl-half h2 { position: sticky; top: 0; margin: 0 -14px 10px; padding: 12px 14px 6px; }
+  @media (max-width: 800px) { main > section.dl-pair { grid-template-columns: 1fr; overflow: auto; } .dl-half { overflow: visible; } .dl-half + .dl-half { border-left: 0; border-top: 1px solid var(--line); } }
   /* 見出しと、その下の入力・ボタンの行は、送っても上に残す */
   main > section h2 { position: sticky; top: -12px; z-index: 2; background: var(--panel); margin: -12px -14px 10px; padding: 12px 14px 6px; }
   main > section .pin { position: sticky; top: 27px; z-index: 2; background: var(--panel); padding-bottom: 4px; }
@@ -86,6 +166,7 @@
 </head>
 <body>
 <header>
+  <button id="dlMenuToggle" title="欄のメニューを畳む・出す" aria-label="欄のメニュー">☰</button>
   <a href="menu.html" data-menu-link style="color:inherit">‹ メニュー</a>
   <h1>司令用管理画面</h1>
   <label>合言葉 <input id="key" type="password" size="16" autocomplete="off"></label>
@@ -100,36 +181,45 @@
   <span class="rpclock" title="ロープレ時刻（管理画面で設定する時刻）"><span id="rpClockNote" class="muted"></span><span id="rpClock">--:--:--</span></span>
 </header>
 
-<main>
-  <!-- ボックスの高さは style の --h で決める（中身が増えてもボックスの中で送るだけ） -->
-  <!-- ダイヤグラムだけは固定しない（詳細表示・拡大縮小に合わせて、ボックスごと伸び縮みする） -->
-  <section class="wide" style="--h:auto; overflow:visible">
+<div class="dl-shell">
+<nav id="dlMenu" aria-label="欄の切り替え"></nav>
+<main id="dlMain">
+  <!-- 欄は左のメニューで選び、枠（1〜4面）に割り付けて出す（dialayout.js）。割り付けていない欄は隠すだけで、読み込み・通知は止めない -->
+  <section id="diagramSec" data-group="運行" data-title="ダイヤグラム">
+    <h2>ダイヤグラム</h2>
     <iframe id="diagramFrame" src="diagrammarker.html?scope=dia&embed=1" title="ダイヤグラム" style="width:100%; height:480px; border:0; display:block"></iframe>
   </section>
-  <section class="wide" style="--h:280px">
+  <section id="trainSec" data-group="運行" data-title="列車別設定">
     <h2>列車別設定</h2>
     <div id="trains"></div>
   </section>
-  <section class="wide" style="--h:260px">
-    <h2>出発順序・単線区間の走行順</h2>
+  <section id="orderSec" data-group="運行" data-title="出発順序・走行順">
+    <h2>出発順序・走行順</h2>
     <div id="orders"></div>
   </section>
-  <section class="wide" id="connSection" style="--h:220px">
+  <section id="connSection" data-group="運行" data-title="接続待ち">
     <h2>接続待ち</h2>
     <div id="connections"></div>
   </section>
-  <section class="wide" id="suggestSection" style="--h:300px">
+  <section id="suggestSection" data-group="ログ" data-title="運転整理の案">
     <h2>運転整理の案 <span id="suggestNote" class="muted"></span></h2>
     <div id="suggest" class="muted">読み込み中…</div>
   </section>
-  <section class="wide" id="noticeSection" style="--h:260px">
-    <h2>通告の発行待ち <span id="noticeNote" class="muted"></span></h2>
-    <div id="noticeWaiting" class="muted">読み込み中…</div>
+  <!-- 通告: 発行待ちと受領を1つの欄に左右に並べる（それぞれの中で縦に送る） -->
+  <section id="noticeSection" class="dl-pair" data-group="運行" data-title="通告">
+    <div class="dl-half">
+      <h2>通告の発行待ち <span id="noticeNote" class="muted"></span></h2>
+      <div id="noticeWaiting" class="muted">読み込み中…</div>
+    </div>
+    <div class="dl-half">
+      <h2>運転通告券の受領 <span class="muted">（タブレットで乗務員が［受領］を押したもの）</span></h2>
+      <div id="ticketReceipts" class="muted">読み込み中…</div>
+    </div>
   </section>
-  <section id="rinjiSection" style="--h:360px">
+  <section id="rinjiSection" data-group="運行" data-title="特発臨">
     <div id="rinji"></div>
   </section>
-  <section id="eventStopSection" style="--h:360px">
+  <section id="eventStopSection" data-group="運行" data-title="催物用臨停設定">
     <h2>催物用臨停設定</h2>
     <div class="row pin">
       <label>駅 <select id="esStation"></select></label>
@@ -141,42 +231,46 @@
     </div>
     <div id="esList"></div>
   </section>
-  <section class="wide" style="--h:1010px">
+  <!-- TID（軌道回路名つきの配線・在線位置）。前は手動進路構成の欄の上にあった。見るだけ -->
+  <section id="tidSec" data-group="運行" data-title="TID">
+    <h2>TID</h2>
+    <iframe id="circuitMap" src="tid.html?names=1&embed=1" title="軌道回路名つきの配線" style="width:100%; height:320px; border:1px solid var(--line); border-radius:6px; background:#fff"></iframe>
+  </section>
+  <section id="manualSec" data-group="進路・信号" data-title="手動進路構成">
     <h2>手動進路構成</h2>
-    <iframe id="circuitMap" src="tid.html?names=1&embed=1" title="軌道回路名つきの配線" style="width:100%; height:320px; border:1px solid var(--line); border-radius:6px; margin-bottom:8px; background:#fff"></iframe>
     <div id="manual"></div>
   </section>
-  <section class="wide" style="--h:260px">
+  <section id="queueSec" data-group="ログ" data-title="進路を取る順番">
     <div id="queue"></div>
   </section>
-  <section class="wide" style="--h:300px">
+  <section id="continueSec" data-group="ログ" data-title="継続乗務申請">
     <div id="continues"></div>
   </section>
-  <section class="wide" style="--h:460px">
+  <section id="aiTrainSec" data-group="サーバー設定" data-title="自動運転列車">
     <div id="aiTrains"></div>
   </section>
-  <section class="wide" id="tempTrainSection" style="--h:280px">
-    <h2>催物用臨時列車設定</h2>
+  <section id="tempTrainSection" data-group="サーバー設定" data-title="催物用臨時列車">
+    <h2>催物用臨時列車</h2>
     <div id="tempTrains" class="muted">読み込み中…</div>
   </section>
-  <section class="wide" style="--h:420px">
+  <section id="blockSec" data-group="進路・信号" data-title="閉塞信号機強制進行">
     <div id="blockSignals"></div>
   </section>
-  <section class="wide" style="--h:240px">
-    <h2>運転通告券の受領 <span class="muted">（タブレットで乗務員が［受領］を押したもの）</span></h2>
-    <div id="ticketReceipts" class="muted">読み込み中…</div>
+  <section id="occLogSec" data-group="ログ" data-title="在線の記録">
+    <h2>在線の記録 <span class="muted">（新しい順。回路が変わったときだけ。サーバーの logs フォルダにも occupancy-日付.log で残ります）</span></h2>
+    <div id="occLog" class="muted">読み込み中…</div>
   </section>
-  <section style="--h:220px">
-    <h2>作動中の特発</h2>
+  <section id="incidentSec" data-group="運行" data-title="特発動作監視">
+    <h2>特発動作監視</h2>
     <div id="incidents"></div>
   </section>
-  <section style="--h:220px">
-    <h2>ランダム特発設定</h2>
+  <section id="randomSec" data-group="サーバー設定" data-title="特発動作設定">
+    <h2>特発動作設定</h2>
     <div class="row"><span id="randomState" class="status muted">-</span>
       <button id="randomOn" class="primary">開始</button><button id="randomOff">停止</button></div>
   </section>
-  <section style="--h:320px">
-    <h2>ロープレ時刻</h2>
+  <section id="clockSec" data-group="サーバー設定" data-title="ロープレ時刻・運転モード">
+    <h2>ロープレ時刻・運転モード</h2>
     <div class="row"><span id="gameTime" class="clock">--:--:--</span><span id="clockState" class="muted"></span></div>
     <div class="row">
       <input id="clockInput" placeholder="11:00" size="8">
@@ -190,15 +284,15 @@
     </div>
     <div id="mode" style="margin-top:12px; padding-top:10px; border-top:1px solid var(--line); min-height:32px"></div>
   </section>
-  <section style="--h:320px">
-    <h2>駅の扱い</h2>
+  <section id="stationModeSec" data-group="進路・信号" data-title="駅解放切替">
+    <h2>駅解放切替</h2>
     <div id="stationModes"></div>
   </section>
-  <section class="wide" style="--h:160px">
+  <section id="passingSec" data-group="サーバー設定" data-title="自動退避設定">
     <h2>自動退避設定</h2>
     <div id="passing"></div>
   </section>
-  <section class="wide" style="--h:260px">
+  <section id="loadSec" data-group="ログ" data-title="サーバーの負荷">
     <h2>サーバーの負荷 <span id="loadNote" class="muted"></span></h2>
     <div id="loadTiles" class="load-tiles"></div>
     <div class="load-charts">
@@ -208,6 +302,8 @@
     </div>
   </section>
 </main>
+</div>
+<script src="dialayout.js"></script>
 
 <script src="gameclock.js"></script>
 <script>
@@ -302,7 +398,7 @@
   const trainSettings = GokkoDia.trainEditor({ el: $("trains"), act });
   const queue = GokkoDia.queuePanel({ el: $("queue"), api, help: false });
   const continues = GokkoDia.continuePanel({ el: $("continues"), act, help: false });
-  const blockSignals = GokkoDia.blockSignalPanel({ el: $("blockSignals"), api, act, help: false });
+  const blockSignals = GokkoDia.blockSignalPanel({ el: $("blockSignals"), api, act, help: false, logEl: $("occLog"), title: "閉塞信号機強制進行" });
   const mode = GokkoDia.modePanel({ el: $("mode"), act, help: false });
   const stationModes = GokkoDia.stationModePanel({ el: $("stationModes"), act });
   const passing = GokkoDia.passingPanel({ el: $("passing"), act });
@@ -360,7 +456,7 @@
     if (cut && !(await GokkoDia.ask(`${waiter} の ${feeder} 待ちを切りますか？`, "切ると、接続を待たずに発車します。"))) return;
     await act("POST", "/route/connection", { key: b.dataset.conn, cut });
   });
-  $("connAlert").onclick = () => $("connSection").scrollIntoView({ behavior: "smooth" });
+  $("connAlert").onclick = () => GokkoLayout.show($("connSection"));
   // 詰まり（互いに待って動けない列車の輪。RouteEngine.Jams）。出発順序・走行順・番線はサーバーが直さない（出勤中は接続も）ので、上に目立たせて出す
   function renderJams(q) {
     const rings = [...new Set((q || []).filter((x) => x.jam).map((x) => x.jam))];
@@ -368,7 +464,7 @@
     head.style.display = rings.length ? "inline-block" : "none";
     head.textContent = rings.length ? `⚠ 詰まり ${rings.length}件: ${rings.join("／")}` : "";
   }
-  $("jamAlert").onclick = () => $("queue").scrollIntoView({ behavior: "smooth" });
+  $("jamAlert").onclick = () => GokkoLayout.show($("queue"));
 
   // ---- 運転整理の案（サーバーが2分ごとに裏で計算した案。/api/dia/auto-dispatch）。出すだけで、押すまで何も変えない ----
   // 「この案を入れる」は、司令員が手でする操作（走行順・出発順序・番線）と同じ API を順に呼ぶ
@@ -531,7 +627,7 @@
   });
 
   // 特発臨（運転整理のために、その場で立てる臨時列車。tokuhatsu-rinji.js）
-  GokkoRinji.panel({ el: $("rinji"), api, act, help: false, onMessage: (m) => { $("error").textContent = m; } });
+  GokkoRinji.panel({ el: $("rinji"), api, act, help: false, title: "特発臨", onMessage: (m) => { $("error").textContent = m; } });
 
   // 自動運転列車（にぎやかし）。速さは管理画面だけに出す
   // 運休の候補（遅れが10分を超えた自動運転列車。司令員の出勤中はサーバーが消さない。AiTrains.RemoveIfLate）は、詰まりと同じく上に目立たせて出す
@@ -541,8 +637,8 @@
     head.style.display = late.length ? "inline-block" : "none";
     head.textContent = late.length ? `⚠ 運休の候補 ${late.length}本: ${late.map((t) => `${t.train}（${t.lateMinutes}分遅れ）`).join("・")}` : "";
   }
-  $("lateAlert").onclick = () => $("aiTrains").scrollIntoView({ behavior: "smooth" });
-  GokkoDia.aiTrainPanel({ el: $("aiTrains"), api, help: false, onTrains: renderLate });
+  $("lateAlert").onclick = () => GokkoLayout.show($("aiTrains"));
+  GokkoDia.aiTrainPanel({ el: $("aiTrains"), api, help: false, onTrains: renderLate, title: "自動運転列車" });
 
   // ランダム特発設定（開始と停止だけ。間隔・確率などは管理画面で変える）
   async function refreshRandom() {
@@ -777,7 +873,7 @@
     discard.disabled = true;
     await act(`/dia-notice-waiting/${discard.dataset.nwDiscard}/discard`);
   });
-  $("noticeAlert").onclick = () => $("noticeSection").scrollIntoView({ behavior: "smooth" });
+  $("noticeAlert").onclick = () => GokkoLayout.show($("noticeSection"));
   $("saveKey").addEventListener("click", () => load());
   load();
   setInterval(load, 3000);

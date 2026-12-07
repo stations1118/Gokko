@@ -1613,7 +1613,8 @@
 
   // ---- 閉塞信号機: 停止にしているもの・強制進行、在線の記録 ----
   // サーバーが在線から出している停止（だれの在線か・方向てこ）を見せ、選んだ閉塞信号機を強制進行にする（解除するまで続く）
-  function blockSignalPanel({ el, api, act, help = true }) {
+  // logEl: 在線の記録を別の欄に出すとき（司令用管理画面のログの欄）。そのときは［在線の記録を見る］を出さず、その欄が見えている間だけ記録を読む
+  function blockSignalPanel({ el, api, act, help = true, logEl = null, title = "閉塞信号機の強制進行" }) {
     let chosen = "", showLog = false, logLines = [], data = null;
     el.addEventListener("change", (ev) => { if (ev.target.matches("select[data-bs]")) chosen = ev.target.value; });
     el.addEventListener("click", async (ev) => {
@@ -1642,13 +1643,19 @@
 
     async function draw(force) {
       try { data = await api("GET", "/signals/block"); } catch (e) { return; }
-      if (showLog) { try { logLines = (await api("GET", "/occupancy/log")).lines; } catch (e) { logLines = [e.message]; } }
+      if (logEl) {
+        if (logEl.offsetParent !== null) { // 隠している欄（display:none）の分は読まない
+          let lines; try { lines = (await api("GET", "/occupancy/log")).lines; } catch (e) { lines = [e.message]; }
+          const html = `<pre style="margin:0;font-size:12px;white-space:pre-wrap">${esc(lines.join("\n")) || "（まだありません）"}</pre>`;
+          if (logEl.dataset.key !== html) { logEl.dataset.key = html; logEl.innerHTML = html; }
+        }
+      } else if (showLog) { try { logLines = (await api("GET", "/occupancy/log")).lines; } catch (e) { logLines = [e.message]; } }
       if (!force && el.contains(document.activeElement) && document.activeElement.tagName === "SELECT") return;
       const sigs = data.signals;
       const forced = sigs.filter((s) => s.forced);
       const stopped = sigs.filter((s) => !s.forced && (s.trains.length || s.lever));
       const label = (s) => s.forced ? "（強制進行中）" : s.trains.length ? `（停止: ${s.trains.join("・")}）` : s.lever ? "（停止: 方向てこ）" : "";
-      const html = `<div class="row" style="margin-bottom:4px"><b>閉塞信号機の強制進行</b>
+      const html = `<div class="row" style="margin-bottom:4px"><b>${esc(title)}</b>
           ${help ? `<span class="muted">（サーバーが在線から出している停止を外します）</span>` : ""}</div>
         <div class="row" style="gap:6px;margin-bottom:6px;flex-wrap:wrap">
           <span>定期解除: <b style="color:${data.sweepEnabled ? "inherit" : "#c62828"}">${data.sweepEnabled ? `入（${data.sweepSeconds}秒ごと）` : "切"}</b></span>
@@ -1664,7 +1671,7 @@
             <td class="muted">${s.trains.length ? `防護区間に ${esc(s.trains.join("・"))}` : ""}</td>
             <td><button data-bs-release="${esc(s.name)}">解除</button></td></tr>`).join("")}</table>`}
         <div class="row" style="margin:8px 0 4px"><b>停止にしている閉塞信号機</b>
-          <button data-bs-log style="margin-left:auto">${showLog ? "在線の記録を閉じる" : "在線の記録を見る"}</button></div>
+          ${logEl ? "" : `<button data-bs-log style="margin-left:auto">${showLog ? "在線の記録を閉じる" : "在線の記録を見る"}</button>`}</div>
         ${stopped.length === 0 ? `<div class="muted">ありません</div>` : `<table>${stopped.map((s) =>
           `<tr><td><b>${esc(s.name)}</b></td><td>${s.trains.length ? esc(s.trains.join("・")) : ""}${s.lever ? `${s.trains.length ? "・" : ""}方向てこ` : ""}</td>
             <td class="muted">${esc(s.protects.join(" "))}</td></tr>`).join("")}</table>`}
@@ -1864,9 +1871,10 @@
   // showSpeed: 走っている速さを出すか（管理画面だけ）。api(method, path, body) はその画面の API（/api/admin か /api/dia）を呼ぶ
   let aiPanelSeq = 0;
   // onTrains: 一覧を読むたびに、走っている列車の一覧を渡す（司令用管理画面が、運休の候補を上に出すのに使う）
-  function aiTrainPanel({ el, api, showSpeed = false, help = true, onTrains = null }) {
+  // title: 見出し（司令用管理画面はメニューと同じ「自動運転列車」にする）
+  function aiTrainPanel({ el, api, showSpeed = false, help = true, onTrains = null, title = "自動運転列車（にぎやかし）" }) {
     const name = "aiMode" + (++aiPanelSeq);
-    el.innerHTML = `<h2>自動運転列車（にぎやかし）</h2>
+    el.innerHTML = `<h2>${esc(title)}</h2>
       ${help ? `<p class="muted">サーバーだけで走る列車です。進路・信号・TID（札の右上に *）・ほかの列車の信号に、ふつうの列車として出ます（ゲームの画面には映りません）。ロープレ時刻が動いている間だけ走ります。</p>` : ""}
       <div class="row"><b>自動運転列車</b>
         <label><input type="radio" name="${name}" value="on"> アリ</label>
