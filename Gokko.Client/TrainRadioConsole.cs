@@ -22,6 +22,8 @@ public sealed class TrainRadioConsole : Form
     private readonly RadioSettings _settings;
     private readonly Action _saveSettings;
     private readonly TrainRadioAudio _audio;
+    private readonly RadioListener _listener;
+    private ReportButtonsForm? _reportForm;
     private readonly Func<bool> _alarm;
     private readonly bool _dispatcher;
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 50 };
@@ -87,6 +89,10 @@ public sealed class TrainRadioConsole : Form
         _alarm = alarm;
         _dispatcher = dispatcher;
         _audio = new TrainRadioAudio(server, settings);
+        // 聞き取り（自動運転列車・自動の司令と話すとき）。司令機は自動運転列車へ、運転士・車掌は自動の司令への言い回しで読む
+        _listener = new RadioListener(dispatcher ? RadioPhraseTo.Train : RadioPhraseTo.Dispatcher);
+        _listener.Heard += heard => { if (!_shuttingDown && IsHandleCreated) BeginInvoke(() => _ = SendHeardAsync(heard)); };
+        _audio.Listener = _listener;
         Text = dispatcher ? "列車無線 — 司令機" : "列車無線";
         _base = new Size(dispatcher ? 1040 : 360, 700);
         var scale = Math.Clamp(dispatcher ? settings.DispatcherScale : settings.DriverScale, MinScale, MaxScale);
@@ -505,6 +511,54 @@ public sealed class TrainRadioConsole : Form
         base.OnHandleDestroyed(e);
     }
 
+    // ---- 聞き取り（自動の相手と話すとき） ----
+
+    /// <summary>聞き取ったひとことをサーバーへ送る。聞き取った文は液晶の下に少し出す。</summary>
+    private async Task SendHeardAsync(RadioHeard heard)
+    {
+        var result = await _server.RadioCommandAsync(Protocol.SendRadioHeard, heard);
+        _notice = result.Ok ? (heard.Text.Length > 0 ? $"聞き取り:「{heard.Text}」" : "") : result.Message;
+        _noticeUntil = DateTime.UtcNow.AddSeconds(5);
+        Invalidate();
+    }
+
+    /// <summary>
+    /// 報告ボタン（小さな窓）を出す・しまう。サーバーが出したもの（「業務用携帯電話で連絡します」のあと）か、
+    /// 自動の相手と話していて聞き取りが使えない（モデルがない・止まった）ときは、その向きの言い回し。
+    /// </summary>
+    private void RefreshReportButtons()
+    {
+        var server = _state?.ReportButtons ?? new();
+        var buttons = server.Count > 0 ? server
+            : _state is { ListenForVoice: true } && !_listener.Available
+                ? RadioPhrases.For(_dispatcher ? RadioPhraseTo.Train : RadioPhraseTo.Dispatcher)
+                    .Where(p => p.Id is not (RadioPhrases.Again or RadioPhrases.End))
+                    .Select(p => new RadioPhraseButton { Id = p.Id, Label = p.Label }).ToList()
+                : new();
+        if (buttons.Count == 0)
+        {
+            if (_reportForm is { Visible: true }) _reportForm.Hide();
+            return;
+        }
+
+        if (_reportForm == null || _reportForm.IsDisposed)
+        {
+            _reportForm = new ReportButtonsForm();
+            _reportForm.Pressed += id => _ = SendHeardAsync(new RadioHeard
+            {
+                CallId = _state?.MyCall?.Id ?? 0, Phrase = id, Source = RadioHeard.SourceButton
+            });
+        }
+        _reportForm.SetButtons(buttons, server.Count > 0 ? "業務用携帯電話の代わり: 伝えることを選んでください"
+            : "聞き取りが使えません" + (_listener.Problem.Length > 0 ? $"（{_listener.Problem}）" : "（聞き取りのモデルがありません）") + "。言うことを選んでください");
+        if (!_reportForm.Visible)
+        {
+            _reportForm.TopMost = TopMost;
+            _reportForm.Location = new Point(Right, Top);
+            _reportForm.Show(this);
+        }
+    }
+
     // ---- 表示 ----
 
     /// <summary>窓の題に、声（VOICEVOX）のクレジットを添える（サーバーに声の部品があるときだけ）。</summary>
@@ -520,6 +574,7 @@ public sealed class TrainRadioConsole : Form
         _online = _server.IsJoined && _server.HasFreshState;
         _state = _online ? _server.TrainRadio : null;
         if (_state is { VoiceCredit: var credit }) UpdateTitle(credit); // 自動運転列車・自動の司令の声（VOICEVOX）のクレジット
+        RefreshReportButtons();
         UpdateProtectionMonitor();
         // 無線機を閉じて（隠して）いても、聞こえる通話・一斉通告・呼出音は流す（×で閉じたときは自分の通話だけ終える）
         _audio.Synchronize(_state, _online, _alarm() || _monitorUnconfirmed);
@@ -908,6 +963,9 @@ public sealed class TrainRadioConsole : Form
         ReleaseDispatcherKeys();
         _timer.Stop();
         _settingsForm?.Close();
+        _reportForm?.Dispose();
+        _audio.Listener = null;
+        _listener.Dispose();
         _audio.Dispose();
         _monitorAudio?.Dispose();
         _monitorAudio = null;
@@ -920,6 +978,8 @@ public sealed class TrainRadioConsole : Form
         {
             _shuttingDown = true;
             _timer.Dispose();
+            _audio.Listener = null;
+            _listener.Dispose();
             _audio.Dispose();
             _face.Dispose();
         }

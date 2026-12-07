@@ -35,6 +35,8 @@
     <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="8.0.11" />
     <!-- 列車無線の録音・再生（MIT ライセンス） -->
     <PackageReference Include="NAudio" Version="2.2.1" />
+    <!-- 列車無線の聞き取り（自動の相手と話すとき。Apache 2.0。日本語の小さいモデルは VoskModel に置いて同梱する） -->
+    <PackageReference Include="Vosk" Version="0.3.38" />
     <!-- ログインのパスワードを記憶するときの暗号化（Windows の DPAPI） -->
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
     <!-- 乗務タブレットを最前面の窓で開く（WebView2。Windows 10/11 の Edge の部品を使う。BSD 系のライセンス） -->
@@ -55,6 +57,12 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Gokko.Common\Gokko.Common.csproj" />
+  </ItemGroup>
+
+  <!-- 列車無線の聞き取りの Vosk の日本語モデル（vosk-model-small-ja-0.22、Apache 2.0）。git には上げない（.gitignore）。
+       あれば exe の横の VoskModel に写して同梱する。なければ聞き取りは使えず、報告ボタンになる -->
+  <ItemGroup Condition="Exists('VoskModel\README')">
+    <None Include="VoskModel\**\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>
 
   <ItemGroup>
