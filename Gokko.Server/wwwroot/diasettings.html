@@ -43,7 +43,8 @@
   #dlMenu .dl-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); flex: none; animation: connBlink 1s step-end infinite; }
   #dlMenu .dl-group[data-alert] > summary { color: var(--danger); }
   #dlMenu .dl-reset { margin: 14px 4px 0; font-size: 12px; width: calc(100% - 8px); }
-  main { flex: 1; min-width: 0; min-height: 0; display: grid; padding: 10px; gap: 0; --c0: 1fr; --c1: 1fr; --r0: 1fr; --r1: 1fr; }
+  /* position・z-index: ポップ（main の中の position:fixed）の重なりを main の中に閉じこめ、確認の窓（z-index 40〜50）より下にする */
+  main { position: relative; z-index: 30; flex: 1; min-width: 0; min-height: 0; display: grid; padding: 10px; gap: 0; --c0: 1fr; --c1: 1fr; --r0: 1fr; --r1: 1fr; }
   main[data-layout="1"] { grid-template: "p0" 1fr / 1fr; }
   main[data-layout="lr"] { grid-template-columns: var(--c0) 10px var(--c1); grid-template-rows: 1fr; grid-template-areas: "p0 gv p1"; }
   main[data-layout="tb"] { grid-template-columns: 1fr; grid-template-rows: var(--r0) 10px var(--r1); grid-template-areas: "p0" "gh" "p1"; }
@@ -58,7 +59,7 @@
   body.dl-dragging iframe { pointer-events: none; }
   main > section.dl-off { display: none; }
   /* 欄ごとの拡大・縮小（--z は dialayout.js が入れる）。欄の枠と余白はそのまま、中身だけを拡大・縮小する */
-  main > section > * { zoom: var(--z, 1); }
+  main > section > *:not(h2):not(.pin) { zoom: var(--z, 1); } /* 見出しは縮めない（縮めると、張り付いた見出しの上に中身がはみ出る） */
   /* 枠の右上の帯（見出しの横）: 固定と拡大・縮小 */
   .dl-bar { display: flex; align-items: center; gap: 4px; font-size: 12px; }
   .dl-bar button { border: 0; background: none; padding: 0 6px; line-height: 22px; border-radius: 6px; }
@@ -74,9 +75,9 @@
   .dl-framebar:has(.dl-pin.on) { opacity: 1; }
   main > section.dl-locked { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
   /* ポップ（枠を全部固定しているときに押した欄）。帯をつかんで動かし、右下で大きさを変える */
-  main > section.dl-pop { position: fixed; resize: both; min-width: 260px; min-height: 120px; border-radius: 0 0 10px 10px; border-top: 0; }
+  main > section.dl-pop { position: fixed; resize: both; min-width: 260px; min-height: 120px; border-radius: 0; border-top: 0; }
   .dl-popbar { position: fixed; height: 32px; padding: 0 6px 0 12px; background: var(--panel); border: 1px solid var(--line); border-bottom-color: var(--line);
-    border-radius: 10px 10px 0 0; cursor: move; user-select: none; }
+    border-radius: 0; cursor: move; user-select: none; }
   .dl-popbar .dl-poptitle { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
   #dlMenu .dl-item.popped { background: color-mix(in srgb, var(--accent) 12%, transparent); }
   #dlMenu .dl-item.popped .dl-name::after { content: " ↗"; color: var(--accent); }
@@ -94,7 +95,7 @@
     main > section.dl-on { height: calc(100vh - 120px); }
   }
   h2 { font-size: 14px; margin: 0 0 10px; }
-  section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; min-width: 0; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 0; padding: 12px 14px; min-width: 0; }
   /* 欄は枠いっぱいの大きさ。中身が増えたり文字が大きくなったりしても、欄の中だけで縦に送る */
   main > section { min-height: 0; overflow: auto; overscroll-behavior: contain; }
   /* 1つの欄の中を左右に分ける（通告の発行待ち｜受領）。左右それぞれの中で送る */
