@@ -121,6 +121,14 @@ window.GokkoLayout = (() => {
     bar.querySelector(".dl-zoom input").value = pct; bar.querySelector(".dl-zpct").textContent = `${pct}%`;
     save();
   }
+  // 欄 sec の拡大率を d（%）だけ変える（埋め込みの TID の Ctrl＋ホイールから。tid.html）。その欄の帯があれば帯の表示もそろえる
+  function zoomBy(sec, d) {
+    const bar = bars.find((b) => b.dataset.sec === sec.id);
+    if (bar) { zoomTo(bar, (st.zoom[sec.id] || 100) + d); return; }
+    const pct = Math.min(ZMAX, Math.max(ZMIN, (st.zoom[sec.id] || 100) + d));
+    if (pct === 100) delete st.zoom[sec.id]; else st.zoom[sec.id] = pct;
+    setZoom(sec, pct); save();
+  }
   for (const root of [document.body]) {
     root.addEventListener("input", (ev) => { const bar = ev.target.closest(".dl-bar"); if (bar && ev.target.matches(".dl-zoom input")) zoomTo(bar, +ev.target.value); });
   }
@@ -319,5 +327,5 @@ window.GokkoLayout = (() => {
   setInterval(drawDots, 1000);
 
   apply();
-  return { show };
+  return { show, zoomBy };
 })();

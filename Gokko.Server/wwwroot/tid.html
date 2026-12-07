@@ -89,6 +89,37 @@
     document.head.appendChild(font);
   }
   if (EMBED) { document.querySelector("header").hidden = true; $("outside").hidden = true; $("scroll").style.padding = "0"; }
+  // 埋め込みのとき（司令用管理画面の TID・手動進路構成の配線図）:
+  // ・中ボタン（ホイール）を押したまま動かすと、図をつかんで送る（横はこの図、縦は親の欄）。ブラウザの自動スクロールや、新しいタブで開くは止める
+  // ・Ctrl＋ホイールは、画面全体の拡大ではなく、親の画面の欄の拡大・縮小（dialayout.js の GokkoLayout.zoomBy）
+  if (EMBED && window.parent !== window) {
+    let pan = null, wheel = 0;
+    const endPan = () => { pan = null; document.documentElement.style.cursor = ""; };
+    addEventListener("mousedown", (ev) => {
+      if (ev.button !== 1) return;
+      ev.preventDefault();
+      pan = { x: ev.clientX, y: ev.clientY };
+      document.documentElement.style.cursor = "grabbing";
+    });
+    addEventListener("mousemove", (ev) => {
+      if (!pan) return;
+      if (!(ev.buttons & 4)) { endPan(); return; }
+      $("scroll").scrollLeft -= ev.clientX - pan.x;
+      if (ev.clientY !== pan.y) window.parent.postMessage({ gokkoTidPanY: pan.y - ev.clientY }, location.origin);
+      pan = { x: ev.clientX, y: ev.clientY };
+    });
+    addEventListener("mouseup", (ev) => { if (ev.button === 1) endPan(); });
+    addEventListener("auxclick", (ev) => { if (ev.button === 1) ev.preventDefault(); });
+    addEventListener("wheel", (ev) => {
+      if (!ev.ctrlKey) return;
+      ev.preventDefault();
+      wheel += ev.deltaY; // タッチパッドのつまむ操作は細かく来るので、ためてから1段
+      while (Math.abs(wheel) >= 100) {
+        window.parent.postMessage({ gokkoTidZoom: wheel < 0 ? 10 : -10 }, location.origin);
+        wheel -= Math.sign(wheel) * 100;
+      }
+    }, { passive: false });
+  }
   let signals = []; // 閉塞信号機 [{ number, direction, circuit }]
 
   let layout = null;
