@@ -89,8 +89,9 @@
     // ・ボタンは自分の駅の中に収める（単線区間は駅間が短く、信号機の手前に置くと隣の駅の所にはみ出すため）
     // ・駅の外から入る場内の信号機は、同じてこの反対向きの出発の信号機の隣（番線の端）に並べる（12L と 12R のように、番線ごとのてこの駅）
     // ・重なったときにずらす向き（away）: 場内は駅の内側へ、ほかは信号機から離れる向きへ
-    function rowGroups(st, layout, stn) {
-      if (autoCache[st]) return autoCache[st];
+    // cache: false は、手動進路構成が駅を広げる前に、駅だけの座標で置き場を見積もるとき（覚えない）
+    function rowGroups(st, layout, stn, cache = true) {
+      if (cache && autoCache[st]) return autoCache[st];
       const d = data[st];
       if (!d) return [];
       const w = COLW / conf.unit, gap = GAP / conf.unit, width = stn.x1 - stn.x0;
@@ -101,23 +102,31 @@
         if (!p) continue;
         seen.add(r.name);
         const entrance = !r.departure && kindOf(st, r.name) === "main" && (r.approach || []).some((c) => !String(c).startsWith(st + "_"));
+        // track: 出発は列車が止まっている番線の回路（接近区間の最後の回路）。circuits: 場内の進路の回路（データの並びは順不同）
+        const cs = r.circuits || [], ap = r.approach || [];
         sigs.push({ id: r.name, lever: r.lever, side: r.side, departure: !!r.departure, entrance, y: p[1],
+          track: r.departure ? ap[ap.length - 1] : null, circuits: cs,
           left: r.side === "L" ? p[0] - stn.x0 + 0.1 : p[0] - stn.x0 - 0.1 - w });
       }
       for (const s of sigs) {
         if (!s.entrance) continue;
         const partner = sigs.find((o) => o !== s && o.departure && o.lever === s.lever && o.side !== s.side);
         if (!partner) continue;
-        s.y = partner.y;
+        // 段は、場内の進路が入る番線（進路の回路に、出発の信号機の番線の回路が入っている）。相方の番線を先に見る。
+        // 高見沢・水越の 12R は相方の 12L と同じ1番線。三郷の 12R は1番線（相方の 12L は2番線、1番線の出発は 13R）。
+        // 西赤山の 13L は2番線（相方の 13R は1番線、2番線の出発は 12L）。分からなければ、信号機の建っている線の段のまま。横は相方の隣（番線の端）
+        const into = [partner, ...sigs.filter((o) => o.departure && o !== partner)].find((o) => o.track && s.circuits.includes(o.track));
+        if (into) s.y = into.y;
         s.left = s.side === "R" ? partner.left + w + gap : partner.left - gap - w;
       }
       const clamp = (x) => Math.max(0.05, Math.min(width - w - 0.05, x));
       // 場内をあとに置く（先に置いた出発の隣へ、重なったら内側へずらす）
-      autoCache[st] = sigs.sort((a, b) => a.entrance - b.entrance).map((s) => ({
+      const out = sigs.sort((a, b) => a.entrance - b.entrance).map((s) => ({
         at: [clamp(s.left), s.y], grow: "down", cols: [[s.id]], side: s.side, auto: true,
         away: s.entrance ? (s.side === "R" ? 1 : -1) : (s.side === "L" ? 1 : -1)
       }));
-      return autoCache[st];
+      if (cache) autoCache[st] = out;
+      return out;
     }
 
     // 置いたボタンの一覧 [{ st, id, left, top }]（px）
@@ -166,7 +175,7 @@
       return at || null;
     }
 
-    return { buttons, labelAt };
+    return { buttons, labelAt, rowSpots: (st, layout, stn) => rowGroups(st, layout, stn, false) };
   }
 
   // 区間の駅だけにして大きく描く（tid.html が配線のデータを読んだときに呼ぶ）。両側の駅間も残す（列車が近づくのが見えるように）

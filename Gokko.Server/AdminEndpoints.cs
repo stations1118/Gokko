@@ -84,7 +84,8 @@ public static class AdminEndpoints
     /// <summary>手動進路（管理者用）。進路名を直接指定する。</summary>
     public sealed record ManualRouteRequest(string Train, string Interlock, string Route, bool Set);
 
-    public sealed record DispatchRouteRequest(string Interlock, string Route, bool Set);
+    /// <param name="Confirmed">取消で、自動の列車が接近していても取り消す（司令員が通告を済ませた）。</param>
+    public sealed record DispatchRouteRequest(string Interlock, string Route, bool Set, bool Confirmed = false);
 
     public sealed record OpenAtRequest(string Train, string Station, DateTimeOffset? Time);
 
@@ -1019,6 +1020,7 @@ public static class AdminEndpoints
             id = s.Id,
             name = s.Name,
             interlock = s.Interlock,
+            tracks = s.TrackCircuit.ToDictionary(kv => kv.Key.ToString(), kv => kv.Value), // 番線 → 番線の軌道回路（手動進路構成の配線図に番線のボタンを置く）
             routes = rail.Routes.Values.Where(r => r.Interlock == s.Interlock)
                 .OrderBy(r => r.Name, StringComparer.Ordinal)
                 .Select(r => new { name = r.Name, from = r.From, to = r.To, kind = r.Kind })
@@ -1032,7 +1034,10 @@ public static class AdminEndpoints
         g.MapPost("/route/dispatch", (DispatchRouteRequest req, RouteEngine engine) =>
         {
             var (ok, message) = engine.DispatchRoute(req.Interlock ?? "", req.Route ?? "", req.Set);
-            return Results.Ok(new { ok, message });
+            // 取消で、手動介入の進路でなければ、自動進路構成が取った進路を取り消して抑止にする（RouteEngine.DispatchCancel.cs）
+            if (!ok && !req.Set && engine.CancelAutoRoute(req.Interlock ?? "", req.Route ?? "", req.Confirmed) is { } auto)
+                return Results.Ok(new { ok = auto.Ok, needConfirm = auto.NeedConfirm, message = auto.Message });
+            return Results.Ok(new { ok, needConfirm = false, message });
         });
 
         // 運転モード（フリー運転・ダイヤ運転）の切り替え

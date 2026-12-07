@@ -13,17 +13,16 @@
   // 人間卒業モードより小さく描く（司令用管理画面の欄に収めるため）: ボタンの大きさと、配線の目の大きさ（ctc-layout.json の unit・unitY に掛ける）
   const SIZE = { COLW: 28, COMBOW: 48, ROWH: 18, GAP: 2, TIP: 4 }, SCALE = { x: 0.58, y: 0.48 };
   const { COLW, ROWH, TIP } = SIZE;
-  // near: 描く駅（選んだ列車がこれから通る駅。司令用管理画面が決める）。なければ区間の全駅
-  const NEAR = (new URLSearchParams(location.search).get("near") || "").split(",").filter(Boolean);
   let stations = [];
   let conf = null, section = null, place = null;
   const data = {};     // 駅 → 盤の駅データ（進路・てこ）
   const sigData = {};  // 駅 → 信号機ごとに1つにまとめた駅データ（ボタンの置き場を決める用。進路の名前を信号機の名前 31L にしたもの）
   const members = {};  // 駅 → 信号機の名前 → その信号機の進路の名前（データの順）
   const state = {};    // 駅 → 盤の状態（駅扱い・人間卒業モード）
-  let view = { train: "", routes: [], tracks: {}, armed: false, interlocks: {} };   // 親から受け取る
+  let view = { train: "", routes: [], tracks: {}, armed: false, interlocks: {}, trackOpts: {}, trackCircuits: {} };   // 親から受け取る（trackOpts: 駅 → 選べる番線、trackCircuits: 駅 → 番線 → 軌道回路）
   let info = {};       // 駅 → 進路の名前 → 「1番線→藤江方」（親から、配線図を読んだときに1回）
   let overlay = null, placed = [], lastKey = null;
+  let occ = new Map();   // 在線のある回路 → 列番（在線位置の画面が描くたびに入れ直す）
   const esc = (s) => Gokko.esc(s);
 
   const css = document.createElement("style");
@@ -68,6 +67,12 @@
     #mrPop .it.plan:not(.game) { border-color: #9db7f5; }
     #mrPop.armed .it:not(.game) { opacity: .45; }
     #mrPop.armed .it.game { border-color: #e07000; background: #fff4e6; }
+    /* 着発線変更: 選んだ列車がこれから通る駅の番線に置くボタン（緑）。いまの番線は塗る */
+    .mrt { position: absolute; box-sizing: border-box; height: 15px; width: 30px; padding: 0; pointer-events: auto; cursor: pointer; border-radius: 8px;
+           border: 1.5px solid #0f766e; background: #fff; color: #0f766e; font: 700 10px/12px "Yu Gothic UI", "Hiragino Sans", system-ui, sans-serif;
+           white-space: nowrap; box-shadow: 0 1px 3px rgba(0, 0, 0, .18); }
+    .mrt:hover { background: #e6f6f3; }
+    .mrt.cur { background: #0f766e; color: #fff; cursor: default; }
     /* 手動介入（全員に送る。標準）は青。手動強制（この列車だけ）は紫のまま */
     .mrAll .mrb { --edge: #2563eb; --fill: #eef4ff; --ink: #1d4ed8; }
     .mrAll .mrb.shunt { --edge: #93b4f5; --fill: #ffffff; --ink: #1d4ed8; }
@@ -153,6 +158,9 @@
   }
   const dirOf = (st, sig) => { const r = firstOf(st, sig); return r && r.side === "L" ? "dl" : "dr"; };
   const inGame = (st, id) => view.routes.some((g) => g.route === id && g.interlock === view.interlocks[st]);
+  // 自動進路構成が取っている進路（手動介入で［取消］を押している間は、これも取り消せる進路として出す）
+  const autoOf = (st, id) => (view.autoRoutes || []).find((g) => g.route === id && g.interlock === view.interlocks[st]);
+  const taken = (st, id) => inGame(st, id) || !!(view.armed && autoOf(st, id));
   // 列車の番線に行く進路（行き先 dest が、その駅で列車が使う番線）
   const toPlan = (st, id) => { const r = routeOf(st, id), t = view.tracks[st]; return !!(r && t != null && String(r.dest) === String(t)); };
   const routesOf = (st, sig) => (members[st] || {})[sig] || [];
@@ -161,7 +169,44 @@
   async function prepare(raw) {
     await ready;
     const r = GokkoRouteButtons.prepare(raw, conf, stations);
-    return { ...r, boxPad: 0, sequence: r.sequence.map((e) => e.yard ? widen({ ...e, orders: [] }) : e) };
+    return { ...r, boxPad: 0, sequence: r.sequence.map((e) => e.yard ? roomy(widen({ ...e, orders: [] })) : e) };
+  }
+  // 番線の線の上に、列番の札と番線のボタンを並べて置ける空きを作る（高見沢の 12R と 14L の間など）。
+  // 駅だけの座標でボタンの置き場を見積もり、同じ段のボタンの間のいちばん広い空きが ROOM px に足りない駅は、
+  // その空きの中ほどで駅を横に広げる（中ほどより右の点を右へずらす。端のボタンは信号機に付いたまま離れる）
+  const ROOM = 108;   // 列番の札（長いもので 52px）＋番線のボタン（30px）＋すき間
+  function roomy(e) {
+    const spots = place.rowSpots(e.yard, { circuits: e.circuits }, { x0: 0, x1: e.width });
+    const w = COLW / conf.unit, need = ROOM / conf.unit, step = 4 / conf.unit, pad = 2 / conf.unit, levels = new Map();
+    // 重なったボタンを信号機から離れる向きへずらす（routebtn.js の buttons と同じ）。ずらしたあとの位置で空きを測る
+    const put = [];
+    for (const s of spots) {
+      let x = s.at[0];
+      for (let i = 0; i < 200 && put.some((p) => p.y === s.at[1] && x < p.x + w + pad && x + w + pad > p.x); i++) x += s.away * step;
+      put.push({ x, y: s.at[1] });
+      const k = Math.round(s.at[1] * 20);
+      if (!levels.has(k)) levels.set(k, []);
+      levels.get(k).push(x);
+    }
+    let cut = null, extra = 0;
+    for (const xs of levels.values()) {
+      if (xs.length < 2) continue;
+      xs.sort((a, b) => a - b);
+      let gap = null;
+      for (let i = 0; i + 1 < xs.length; i++) {
+        const g = xs[i + 1] - (xs[i] + w);
+        if (!gap || g > gap.g) gap = { g, mid: (xs[i] + w + xs[i + 1]) / 2 };
+      }
+      if (gap && need - gap.g > extra) { extra = need - gap.g; cut = gap.mid; }
+    }
+    if (cut == null) return e;
+    const sx = (p) => [p[0] > cut ? p[0] + extra : p[0], ...p.slice(1)];
+    return {
+      ...e, width: e.width + extra, nameAt: [e.nameAt[0] + extra / 2, ...e.nameAt.slice(1)],
+      circuits: Object.fromEntries(Object.entries(e.circuits).map(([n, lines]) => [n, lines.map((l) => l.map(sx))])),
+      platforms: (e.platforms || []).map((f) => f[0] >= cut ? [f[0] + extra, f[1], f[2]] : f[0] + f[2] > cut ? [f[0], f[1], f[2] + extra] : f),
+      labels: (e.labels || []).map(sx)
+    };
   }
   // 狭い駅（単線区間の行き違いの駅など）は横に伸ばす。番線の両端に出発・場内のボタンを2つずつ並べられるように（MIN_W は配線の目）
   const MIN_W = 36;
@@ -179,7 +224,7 @@
 
   function draw({ X, Y, layout, map }) {
     const scroll = map.parentElement;
-    geo = { X, layout };
+    geo = { X, Y, layout };
     if (!overlay) {
       scroll.style.position = "relative";
       overlay = document.createElement("div");
@@ -207,20 +252,73 @@
     overlay.classList.toggle("armed", !!view.armed);
     overlay.querySelectorAll(".mrb").forEach((el) => {
       const b = placed[+el.dataset.i], rs = routesOf(b.st, b.id);
-      const lock = lockOf(b.st), mine = !lock && rs.some((id) => inGame(b.st, id));
+      const lock = lockOf(b.st), mine = !lock && rs.some((id) => taken(b.st, id));
       // 手動介入は列車を選ばなくても押せる（薄くしない）
       const cls = `mrb ${kindOf(b.st, b.id)} ${dirOf(b.st, b.id)}${rs.length > 1 ? " multi" : ""}${lock ? " lock" : mine ? " mine" : !view.train && !view.all ? " idle" : ""}`;
       const tip = lock ? lockText(b.st, lock)
-        : `${nameOf(b.st)} ${b.id}\n` + rs.map((id) => `${id}${(info[b.st] || {})[id] ? ` ${info[b.st][id]}` : ""}${inGame(b.st, id) ? (view.all ? "（全員に送っています）" : `（${view.train} のゲームに入っています）`) : ""}`).join("\n");
+        : `${nameOf(b.st)} ${b.id}\n` + rs.map((id) => `${id}${(info[b.st] || {})[id] ? ` ${info[b.st][id]}` : ""}${inGame(b.st, id) ? (view.all ? "（全員に送っています）" : `（${view.train} のゲームに入っています）`) : view.all && autoOf(b.st, id) ? `（${autoOf(b.st, id).train} の自動の進路）` : ""}`).join("\n");
       if (el.className !== cls) el.className = cls;
       if (el.title !== tip) el.title = tip;
     });
+    paintTracks();
+  }
+
+  // ---- 着発線変更: 選んだ列車がこれから通る駅の番線に、番線のボタンを置く ----
+  // 置き場は番線の軌道回路の線のうち、いちばん長い水平な線の中ほど。進路のボタンに重なれば、線に沿って左右へずらす
+  function trackSpot(circuit) {
+    const lines = (geo && geo.layout.circuits[circuit]) || [];
+    let best = null;
+    for (const l of lines) for (let i = 0; i + 1 < l.length; i++) {
+      const [a, b] = [l[i], l[i + 1]];
+      if (Math.abs(a[1] - b[1]) > 0.01) continue;
+      const len = Math.abs(b[0] - a[0]);
+      if (!best || len > best.len) best = { len, x0: Math.min(a[0], b[0]), x1: Math.max(a[0], b[0]), y: a[1] };
+    }
+    return best;
+  }
+  function paintTracks() {
+    if (!overlay || !geo) return;
+    let box = overlay.querySelector("#mrTracks");
+    if (!box) { box = document.createElement("div"); box.id = "mrTracks"; overlay.appendChild(box); }
+    const items = [], W = 30, H = 15;
+    // 列番の札（在線位置の画面が先に置いた）の場所。札にもかからない所に置く
+    const ob = overlay.getBoundingClientRect();
+    const labels = [...document.querySelectorAll(".chipg")].map((g) => g.getBoundingClientRect())
+      .map((r) => ({ left: r.left - ob.left - 2, top: r.top - ob.top - 2, w: r.width + 4, h: r.height + 4 }));
+    const hit = (l, t) => placed.some((b) => l < b.left + COLW && l + W > b.left && t < b.top + ROWH && t + H > b.top)
+      || labels.some((b) => l < b.left + b.w && l + W > b.left && t < b.top + b.h && t + H > b.top)
+      || items.some((x) => l < x.left + W && l + W > x.left && t < x.top + H && t + H > x.top);
+    for (const [st, o] of Object.entries(view.train ? view.trackOpts || {} : {})) {
+      if (lockOf(st) || !o.options || o.options.length < 2) continue;
+      for (const n of o.options) {
+        const c = ((view.trackCircuits || {})[st] || {})[n], s = c && trackSpot(c);
+        if (!s) continue;
+        // ほかの列車がいる番線には入れない（進路が取れない）ので出さない。選んだ列車がいる番線（いまの番線）は出す
+        if (occ.has(c) && occ.get(c) !== view.train) continue;
+        const x0 = geo.X(s.x0), x1 = geo.X(s.x1), mid = (x0 + x1) / 2 - W / 2, y = geo.Y(s.y) - H / 2;
+        // 線の上の中ほどから左右へ 4px ずつ探す（線の外へは出さない）。線の上に空きがなければ、線のすぐ上・すぐ下で同じように探す
+        let spot = null;
+        const cy = y + H / 2;   // 線の高さ。すぐ上・すぐ下は、線に乗った進路のボタン（高さ ROWH）にかからない所
+        for (const top of [y, cy - ROWH / 2 - H - 1, cy + ROWH / 2 + 1]) {
+          for (let i = 0; i < 120 && !spot; i++) {
+            const left = mid + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * 4;
+            if (left < x0 - W / 2 || left > x1 - W / 2) continue;
+            if (!hit(left, top)) spot = { left, top };
+          }
+          if (spot) break;
+        }
+        items.push({ st, n, ...(spot || { left: mid, top: y }), cur: String(o.track) === String(n) });
+      }
+    }
+    const html = items.map((x) => `<button class="mrt${x.cur ? " cur" : ""}" data-st="${esc(x.st)}" data-track="${esc(x.n)}" style="left:${x.left}px;top:${x.top}px"`
+      + ` title="${esc(nameOf(x.st))} ${esc(x.n)}番線${x.cur ? `（${esc(view.train)} はこの番線）` : `：押すと ${esc(view.train)} をこの番線に変えます`}">${esc(x.n)}番</button>`).join("");
+    if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
   }
 
   // 親へ、押した進路を知らせる
   function pick(st, id) {
     const lock = lockOf(st);
-    send({ gokkoManualRoute: { st, route: id, lock: lock ? lockText(st, lock) : null, inGame: inGame(st, id) } });
+    send({ gokkoManualRoute: { st, route: id, lock: lock ? lockText(st, lock) : null, inGame: taken(st, id) } });
   }
   const lockText = (st, lock) => `${nameOf(st)}は${lock}。${view.all ? "進路は取れません" : "手動進路は送れません"}`;
 
@@ -256,9 +354,9 @@
     el.classList.toggle("armed", !!view.armed);
     const html = `<div class="hd ${view.armed ? "armed" : ""}">${esc(nameOf(b.st))} ${esc(b.id)}　${view.armed ? "取り消す進路を選ぶ" : view.all ? "全員に開通させる進路を選ぶ" : view.train ? `${esc(view.train)} に開通させる進路を選ぶ` : "行き先"}<button data-close title="閉じる">×</button></div>`
       + rs.map((id) => {
-        const g = inGame(b.st, id), p = toPlan(b.st, id);
+        const g = taken(b.st, id), p = toPlan(b.st, id);
         return `<button class="it${g ? " game" : ""}${p ? " plan" : ""}" data-route="${esc(id)}"><b>${esc(id)}</b><span class="to">${esc((info[b.st] || {})[id] || "")}</span>`
-          + (g ? `<span class="tag game">${view.armed ? "取消" : view.all ? "取ってある" : "ゲームにある"}</span>` : p ? `<span class="tag plan">${esc(view.tracks[b.st])}番線へ</span>` : "") + `</button>`;
+          + (g ? `<span class="tag game">${view.armed ? (!inGame(b.st, id) && autoOf(b.st, id) ? `取消（${esc(autoOf(b.st, id).train)}）` : "取消") : view.all ? "取ってある" : "ゲームにある"}</span>` : p ? `<span class="tag plan">${esc(view.tracks[b.st])}番線へ</span>` : "") + `</button>`;
       }).join("");
     if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
   }
@@ -266,6 +364,12 @@
   addEventListener("click", (ev) => { if (pop && !ev.target.closest("#mrPop") && !ev.target.closest(".mrb")) closePop(); });
 
   function onClick(ev) {
+    const t = ev.target.closest(".mrt");
+    if (t) {
+      closePop();
+      if (!t.classList.contains("cur")) send({ gokkoManualTrack: { st: t.dataset.st, track: Number(t.dataset.track) } });
+      return;
+    }
     const el = ev.target.closest(".mrb");
     if (!el) return;
     const b = placed[+el.dataset.i], rs = routesOf(b.st, b.id);
@@ -290,8 +394,7 @@
     const raw = await (await fetch("ctc-layout.json", { cache: "no-store" })).json();
     conf = { ...raw, unit: raw.unit * SCALE.x, unitY: raw.unitY * SCALE.y };
     section = conf.sections[SECTION];
-    stations = NEAR.length ? section.stations.filter((st) => NEAR.includes(st)) : section.stations;
-    if (stations.length === 0) stations = section.stations;
+    stations = section.stations;
     await Promise.all(stations.map(async (st) => { data[st] = await (await fetch(`/api/relay/${encodeURIComponent(st)}/station`, { cache: "no-store" })).json(); groupSignals(st); }));
     place = GokkoRouteButtons.create({ conf, data: sigData, stations, kindOf, size: SIZE, row: true });
     listen(stations);
@@ -299,5 +402,6 @@
   })();
   ready.catch((e) => { const er = document.getElementById("error"); if (er) er.textContent = e.message; });
 
-  window.GokkoCtc = { on: true, prepare, draw, fake: (s) => s, labelAt };
+  // fake: 在線位置の画面が、描くたびに状態を渡してくる（そのまま返す）。在線の回路を覚えて、在線のある番線には番線のボタンを出さない
+  window.GokkoCtc = { on: true, prepare, draw, fake: (s) => { occ = new Map(((s.tid && s.tid.trains) || []).flatMap((t) => (t.circuits || []).map((c) => [c, t.train]))); return s; }, labelAt };
 })();
