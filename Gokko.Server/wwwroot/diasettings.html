@@ -627,6 +627,12 @@
   // 配線（埋め込み。手動進路構成の配線図・軌道回路名つきの配線）: 図の高さに合わせる
   window.addEventListener("message", (ev) => {
     if (ev.origin === location.origin && ev.data && ev.data.gokkoTidHeight) { const f = [...document.querySelectorAll("iframe")].find((x) => x.contentWindow === ev.source); if (f) f.style.height = ev.data.gokkoTidHeight + "px"; }
+    // 埋め込みの配線の中ボタンでつかんで縦に送る・Ctrl＋ホイールで欄の拡大・縮小（tid.html）
+    if (ev.origin === location.origin && ev.data && (ev.data.gokkoTidPanY || ev.data.gokkoTidZoom)) {
+      const f = [...document.querySelectorAll("iframe")].find((x) => x.contentWindow === ev.source), sec = f && f.closest("section");
+      if (sec && ev.data.gokkoTidPanY) sec.scrollTop += ev.data.gokkoTidPanY * (parseFloat(getComputedStyle(f).zoom) || 1); // 図の中の長さを、縮めた分だけ直す
+      if (sec && ev.data.gokkoTidZoom && window.GokkoLayout) GokkoLayout.zoomBy(sec, ev.data.gokkoTidZoom);
+    }
     if (ev.origin === location.origin && ev.data && ev.data.gokkoDiagramHeight) $("diagramFrame").style.height = ev.data.gokkoDiagramHeight + "px"; // ダイヤグラム（diagrammarker.html）
   });
 
