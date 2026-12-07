@@ -12,9 +12,9 @@
   const SECTION = new URLSearchParams(location.search).get("ctc");
   if (!SECTION) { window.GokkoCtc = { on: false }; return; }
 
-  // ボタンの大きさ（px）。名前（てこの名前は4文字まで）を1行で書ける幅の、正方形に近い形。まとめたボタン（総括制御）だけ幅を広く。
-  // 進路の向きへ浅く尖った形で、尖りの頂点がボタンの端（幅に含む）
-  const COLW = 34, COMBOW = 58, ROWH = 24, GAP = 2, TIP = 5;
+  // ボタンの大きさ（px）と置き場は routebtn.js（司令用管理画面の手動進路構成と共通）
+  const { COLW, COMBOW, ROWH, TIP } = GokkoRouteButtons.SIZE;
+  let place = null;         // ボタンの置き場（GokkoRouteButtons.create）
   let conf = null;          // ctc-layout.json
   let section = null;       // { name, stations }
   const data = {};          // 駅 → 盤の駅データ（進路・てこ）
@@ -220,17 +220,7 @@
   // ---- 区間の駅だけにして大きく描く（tid.html が配線のデータを読んだときに呼ぶ） ----
   async function prepare(raw) {
     await ready;
-    const seq = raw.sequence, keep = new Set();
-    seq.forEach((e, i) => {
-      if (!e.yard || !section.stations.includes(e.yard)) return;
-      keep.add(i);
-      if (i > 0 && !seq[i - 1].yard) keep.add(i - 1);          // 両側の駅間も（列車が近づくのが見えるように）
-      if (i + 1 < seq.length && !seq[i + 1].yard) keep.add(i + 1);
-    });
-    return {
-      ...raw, unit: conf.unit || raw.unit, unitY: conf.unitY || raw.unitY, boxPad: conf.boxPad || 0,
-      sequence: seq.filter((_, i) => keep.has(i)).map((e) => e.yard ? e : { ...e, gap: Math.max(6, Math.round(e.gap * (conf.gapScale || 1))) })
-    };
+    return GokkoRouteButtons.prepare(raw, conf, section.stations);
   }
 
   // ---- ボタン ----
@@ -262,119 +252,9 @@
     return { cls: "" };
   }
 
-  // ---- ボタンの置き場を自動で決める（ctc-layout.json に書いていない駅） ----
-  // 進路の始まり（信号機の場所）を、在線位置の画面の線から探す: 進路の最初の回路の端のうち、接近区間の回路に接する端。
-  // 見つからなければ、次の回路に接しない端のうち、R の進路は左端・L の進路は右端。
-  // ボタンは信号機の手前（R は左・L は右）に置き、尖った先を信号機に向ける。同じてこの同じ向きの進路は縦に積み（1列）、
-  // 同じ場所のほかのてこは手前へ列を足す。総括制御で2つ取れる進路は、まとめたボタンの列を足す。
-  // 置き場は束（tid と同じ形 { at, grow, cols, side }）で返す。at は駅の左端からの座標
-  const near = (a, b) => Math.abs(a[0] - b[0]) < 0.05 && Math.abs(a[1] - b[1]) < 0.05;
-  function signalPoint(r, layout) {
-    const lines = (c) => layout.circuits[c] || [];
-    const first = r.circuits.find((c) => lines(c).length);
-    if (!first) return null;
-    const ends = lines(first).flatMap((l) => [l[0], l[l.length - 1]]);
-    const touch = (p, cs) => cs.some((c) => lines(c).some((l) => l.some((q) => near(p, q))));
-    const pick = (ps) => ps.length ? ps.reduce((a, b) => (r.side === "L" ? b[0] > a[0] : b[0] < a[0]) ? b : a) : null;
-    const others = r.circuits.filter((c) => c !== first);
-    const p = pick(ends.filter((q) => touch(q, r.approach || []) && !touch(q, others)));
-    if (p) return flat(p, r.approach, lines) || p;
-    return pick(ends.filter((q) => !touch(q, others))) || pick(ends);
-  }
-  // 信号機が線の折れ目（斜めの線の端。日野森の 3L）にあるときは、手前の回路をたどって、最初の水平な線の始まりにボタンを置く
-  function flat(p, approach, lines) {
-    for (const c of approach || []) for (const l0 of lines(c)) {
-      const l = near(l0[0], p) ? l0 : near(l0[l0.length - 1], p) ? l0.slice().reverse() : null;
-      if (!l) continue;
-      for (let i = 0; i + 1 < l.length; i++) {
-        if (Math.abs(l[i][0] - p[0]) > 8) break;
-        if (Math.abs(l[i + 1][1] - l[i][1]) < 0.01) return l[i];
-      }
-    }
-    return null;
-  }
-  const autoCache = {};
-  function autoGroups(st, layout, stn) {
-    if (autoCache[st]) return autoCache[st];
-    const d = data[st];
-    if (!d) return [];
-    // てこと向きごとに、進路の並び（データの順）と、信号機の場所
-    const spots = new Map();
-    for (const r of d.routes) {
-      const p = signalPoint(r, layout);
-      if (!p) continue;
-      const k = r.lever + r.side;
-      if (!spots.has(k)) spots.set(k, { side: r.side, p, kind: kindOf(st, r.name), names: [], combos: [] });
-      const sp = spots.get(k);
-      if (!sp.names.includes(r.name)) sp.names.push(r.name);
-      for (const second of Object.values(r.through || {})) if (!sp.combos.includes(`${r.name}+${second}`)) sp.combos.push(`${r.name}+${second}`);
-    }
-    // 同じ場所（同じ高さで近い）の束: 同じ種類（主信号機・入換）なら同じ列に積み（藤江の 12R・13R のように、1つの場内信号機を番線ごとのてこで取る駅）、
-    // 種類が違えば手前へ列を足す
-    const groups = [];
-    for (const sp of spots.values()) {
-      const same = groups.find((g) => g.side === sp.side && Math.abs(g.p[1] - sp.p[1]) < 0.05 && Math.abs(g.p[0] - sp.p[0]) < 0.6);
-      const g = same || (groups.push({ side: sp.side, p: sp.p, cols: [], kinds: [] }), groups[groups.length - 1]);
-      const ci = g.kinds.indexOf(sp.kind);
-      if (ci >= 0) g.cols[ci].push(...sp.names);
-      else { g.cols.push(sp.names.slice()); g.kinds.push(sp.kind); }
-      if (sp.combos.length) { g.cols.push(sp.combos); g.kinds.push("combo:" + sp.names[0]); }
-    }
-    autoCache[st] = groups.map((g) => {
-      const w = colsW(g.cols) / conf.unit;
-      // R: 右の端（尖り）を信号機の少し左に。L: 左の端を信号機の少し右に。L の列は信号機に近い順に右へ並ぶので、並びを逆に持つ
-      return g.side === "L"
-        ? { at: [g.p[0] - stn.x0 + 0.1, g.p[1]], grow: "down", cols: g.cols, side: "L", auto: true }
-        : { at: [g.p[0] - stn.x0 - 0.1 - w, g.p[1]], grow: "down", cols: g.cols.slice().reverse(), side: "R", auto: true };
-    });
-    return autoCache[st];
-  }
-  const colW = (c) => (c.some((x) => x.includes("+")) ? COMBOW : COLW);
-  const colsW = (cols) => cols.reduce((a, c) => a + colW(c) + GAP, 0) - GAP;
-
-  function buttons(X, Y, layout) {
-    const out = [];
-    for (const st of section.stations) {
-      const stn = layout.stations.find((x) => x.id === st);
-      if (!stn) continue;
-      const placed = [];   // 自動で置いた束の場所（重なったら、信号機から離れる向きへずらす）
-      for (const g of conf.stations[st] || autoGroups(st, layout, stn)) {
-        let base = X(stn.x0 + g.at[0]);
-        if (g.auto) {
-          const w = colsW(g.cols), top = Y(g.at[1]) - ROWH / 2, bottom = top + Math.max(...g.cols.map((c) => c.length)) * (ROWH + GAP);
-          const away = g.side === "L" ? 1 : -1;
-          for (let i = 0; i < 60 && placed.some((r) => base < r[2] && base + w > r[0] && top < r[3] && bottom > r[1]); i++) base += away * 4;
-          placed.push([base - 2, top - 2, base + w + 2, bottom + 2]);
-        }
-        g.cols.forEach((col, ci) => col.forEach((id, ri) => {
-          const left = base + g.cols.slice(0, ci).reduce((a, c) => a + colW(c) + GAP, 0);
-          const top = Y(g.at[1]) - ROWH / 2 + (g.grow === "up" ? -1 : 1) * ri * (ROWH + GAP);
-          out.push({ st, id, left, top });
-        }));
-      }
-    }
-    return out;
-  }
-
-  // 列番の置き場（tid.html が呼ぶ）: 列車がいる線（lines。配線の座標）の上で、ボタンにも先に置いた列番（taken）にも重ならない所。
-  // 列車の中ほど（anchor）に近い所から順に、線に沿って 4px ずつ探す。見つからなければ null（tid.html は線の少し上に出す）
-  let btnRects = { key: null, rects: [] };
-  function labelAt(X, Y, layout, lines, anchor, w, h, taken) {
-    const key = `${X(0)},${Y(0)},${X(10)},${Y(10)}`;
-    if (btnRects.key !== key) btnRects = { key, rects: buttons(X, Y, layout).map((b) => [b.left - 2, b.top - 2, b.left + (b.id.includes("+") ? COMBOW : COLW) + 2, b.top + ROWH + 2]) };
-    const cands = [];
-    for (const l of lines) for (let i = 0; i + 1 < l.length; i++) {
-      const x1 = X(l[i][0]), y1 = Y(l[i][1]), x2 = X(l[i + 1][0]), y2 = Y(l[i + 1][1]);
-      const n = Math.max(1, Math.ceil(Math.hypot(x2 - x1, y2 - y1) / 4));
-      for (let k = 0; k <= n; k++) cands.push([x1 + (x2 - x1) * k / n, y1 + (y2 - y1) * k / n]);
-    }
-    const ax = X(anchor[0]), ay = Y(anchor[1]);
-    cands.sort((a, b) => Math.hypot(a[0] - ax, a[1] - ay) - Math.hypot(b[0] - ax, b[1] - ay));
-    const hit = (x, y) => (r) => x - w / 2 < r[2] && x + w / 2 > r[0] && y - h / 2 < r[3] && y + h / 2 > r[1];
-    const at = cands.find(([x, y]) => !btnRects.rects.some(hit(x, y)) && !taken.some(hit(x, y)));
-    if (at) taken.push([at[0] - w / 2 - 2, at[1] - h / 2, at[0] + w / 2 + 2, at[1] + h / 2]);
-    return at || null;
-  }
+  // ---- ボタンの置き場（routebtn.js） ----
+  const buttons = (X, Y, layout) => place.buttons(X, Y, layout);
+  const labelAt = (...a) => place.labelAt(...a);
 
   const titleOf = (id) => id.includes("+") ? id.replace("+", " と ") + " をいっしょに取る（総括制御）" : id;
 
@@ -449,6 +329,7 @@
     section = conf.sections[SECTION];
     if (!section) throw new Error(`人間卒業モードの区間 ${SECTION} はありません`);
     await Promise.all(section.stations.map(async (st) => { data[st] = await (await fetch(`/api/relay/${encodeURIComponent(st)}/station`, { cache: "no-store" })).json(); }));
+    place = GokkoRouteButtons.create({ conf, data, stations: section.stations, kindOf });
     if (document.readyState === "loading") await new Promise((r) => document.addEventListener("DOMContentLoaded", r));
     buildHeader();
     listen(section.stations);

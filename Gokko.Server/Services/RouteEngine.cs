@@ -2997,6 +2997,9 @@ public sealed partial class RouteEngine
             {
                 if (active.Count > 0) return $"{train}: {routeName} はもう要求しています";
                 if (st == null) return $"{train}: 扱える駅がありません";
+                // 盤・人間卒業モードの画面が扱う駅には送らない（盤の知らない進路がゲームに入る）。取消は通す（残った要求を片づけられるように）
+                if (_central.PanelControlReason(def.StationId) is { } why)
+                    return $"{train}: {routeName} は開通させません（{_data.Line.StationName(def.StationId)}は{why}）";
                 if (DepartSection(def, run.Dir) is { } ds)
                 {
                     var secName = $"{_data.Line.StationName(ds.Section.Item1)}〜{_data.Line.StationName(ds.Section.Item2)}";

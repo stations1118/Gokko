@@ -415,6 +415,21 @@ public sealed class CentralControl(GameClock clock)
                             || _releaseHolds.Contains(station);
     }
 
+    /// <summary>
+    /// 盤で扱っている駅なら、その訳（手動進路構成で断るときの文）。扱っていなければ null。
+    /// 手動進路はその列車の自動進路の要求に足すものなので、盤・人間卒業モードの画面が扱う駅に送ると、盤の知らない進路がゲームに入る。
+    /// </summary>
+    public string? PanelControlReason(string station)
+    {
+        lock (_lock)
+        {
+            if (_localStations.Contains(station) && _panelKeys.Contains(station)) return "駅扱いで、信号制御盤で扱っています";
+            if (_graduateApplied.Contains(station) && GraduateAllowedLocked(station)) return "人間卒業モードで扱っています";
+            if (_releaseHolds.Contains(station)) return "駅扱いの開放を申請中です";
+            return null;
+        }
+    }
+
     // ---- 司令員がいないときの駅扱いの開放（StationRelease）: 申請の出た駅は、自動の進路を新しく取らない ----
     private readonly HashSet<string> _releaseHolds = new();
 

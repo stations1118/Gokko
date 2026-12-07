@@ -141,9 +141,8 @@
     </div>
     <div id="esList"></div>
   </section>
-  <section class="wide" style="--h:1010px">
+  <section class="wide" style="--h:auto">
     <h2>手動進路構成</h2>
-    <iframe id="circuitMap" src="tid.html?names=1&embed=1" title="軌道回路名つきの配線" style="width:100%; height:320px; border:1px solid var(--line); border-radius:6px; margin-bottom:8px; background:#fff"></iframe>
     <div id="manual"></div>
   </section>
   <section class="wide" style="--h:260px">
@@ -307,7 +306,7 @@
   const stationModes = GokkoDia.stationModePanel({ el: $("stationModes"), act });
   const passing = GokkoDia.passingPanel({ el: $("passing"), act });
   // 手動進路構成: 不用意に取り消さないよう、取消のたびに「通告は完了したか？」を確かめる（開通は確かめない）
-  const manual = GokkoDia.manualRoutePanel({ el: $("manual"), api, after: () => refresh(), confirm: true });
+  const manual = GokkoDia.manualRoutePanel({ el: $("manual"), api, after: () => refresh(), confirm: true, map: true });
   // 接続待ち（ダイヤの「(接)」の組）。接続で待つ列車が遅れる見込みなら赤くして、ヘッダーにも出す
   function renderConnections(c) {
     const rows = (c && c.rows) || [];
@@ -524,9 +523,9 @@
   };
   $("key").addEventListener("keydown", (ev) => { if (ev.key === "Enter") $("saveKey").click(); });
 
-  // 軌道回路名つきの配線（埋め込み）: 図の高さに合わせる
+  // 配線（埋め込み。手動進路構成の配線図・軌道回路名つきの配線）: 図の高さに合わせる
   window.addEventListener("message", (ev) => {
-    if (ev.origin === location.origin && ev.data && ev.data.gokkoTidHeight) $("circuitMap").style.height = ev.data.gokkoTidHeight + "px";
+    if (ev.origin === location.origin && ev.data && ev.data.gokkoTidHeight) { const f = [...document.querySelectorAll("iframe")].find((x) => x.contentWindow === ev.source); if (f) f.style.height = ev.data.gokkoTidHeight + "px"; }
     if (ev.origin === location.origin && ev.data && ev.data.gokkoDiagramHeight) $("diagramFrame").style.height = ev.data.gokkoDiagramHeight + "px"; // ダイヤグラム（diagrammarker.html）
   });
 
