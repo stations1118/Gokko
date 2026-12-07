@@ -169,7 +169,44 @@
   async function prepare(raw) {
     await ready;
     const r = GokkoRouteButtons.prepare(raw, conf, stations);
-    return { ...r, boxPad: 0, sequence: r.sequence.map((e) => e.yard ? widen({ ...e, orders: [] }) : e) };
+    return { ...r, boxPad: 0, sequence: r.sequence.map((e) => e.yard ? roomy(widen({ ...e, orders: [] })) : e) };
+  }
+  // 番線の線の上に、列番の札と番線のボタンを並べて置ける空きを作る（高見沢の 12R と 14L の間など）。
+  // 駅だけの座標でボタンの置き場を見積もり、同じ段のボタンの間のいちばん広い空きが ROOM px に足りない駅は、
+  // その空きの中ほどで駅を横に広げる（中ほどより右の点を右へずらす。端のボタンは信号機に付いたまま離れる）
+  const ROOM = 108;   // 列番の札（長いもので 52px）＋番線のボタン（30px）＋すき間
+  function roomy(e) {
+    const spots = place.rowSpots(e.yard, { circuits: e.circuits }, { x0: 0, x1: e.width });
+    const w = COLW / conf.unit, need = ROOM / conf.unit, step = 4 / conf.unit, pad = 2 / conf.unit, levels = new Map();
+    // 重なったボタンを信号機から離れる向きへずらす（routebtn.js の buttons と同じ）。ずらしたあとの位置で空きを測る
+    const put = [];
+    for (const s of spots) {
+      let x = s.at[0];
+      for (let i = 0; i < 200 && put.some((p) => p.y === s.at[1] && x < p.x + w + pad && x + w + pad > p.x); i++) x += s.away * step;
+      put.push({ x, y: s.at[1] });
+      const k = Math.round(s.at[1] * 20);
+      if (!levels.has(k)) levels.set(k, []);
+      levels.get(k).push(x);
+    }
+    let cut = null, extra = 0;
+    for (const xs of levels.values()) {
+      if (xs.length < 2) continue;
+      xs.sort((a, b) => a - b);
+      let gap = null;
+      for (let i = 0; i + 1 < xs.length; i++) {
+        const g = xs[i + 1] - (xs[i] + w);
+        if (!gap || g > gap.g) gap = { g, mid: (xs[i] + w + xs[i + 1]) / 2 };
+      }
+      if (gap && need - gap.g > extra) { extra = need - gap.g; cut = gap.mid; }
+    }
+    if (cut == null) return e;
+    const sx = (p) => [p[0] > cut ? p[0] + extra : p[0], ...p.slice(1)];
+    return {
+      ...e, width: e.width + extra, nameAt: [e.nameAt[0] + extra / 2, ...e.nameAt.slice(1)],
+      circuits: Object.fromEntries(Object.entries(e.circuits).map(([n, lines]) => [n, lines.map((l) => l.map(sx))])),
+      platforms: (e.platforms || []).map((f) => f[0] >= cut ? [f[0] + extra, f[1], f[2]] : f[0] + f[2] > cut ? [f[0], f[1], f[2] + extra] : f),
+      labels: (e.labels || []).map(sx)
+    };
   }
   // 狭い駅（単線区間の行き違いの駅など）は横に伸ばす。番線の両端に出発・場内のボタンを2つずつ並べられるように（MIN_W は配線の目）
   const MIN_W = 36;
