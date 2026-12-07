@@ -94,6 +94,7 @@
       <li>つないでいる間、PC のマイクは使わず、声はこのスマホから送ります。司令の声もこのスマホから聞こえます。</li>
       <li>マイクの使用を許可してください。</li>
       <li><b>画面を消したり、ほかのアプリに切り替えたりすると止まります。</b>使う間は、この画面を開いたままにしてください。</li>
+      <li>自動運転列車・自動の司令と話すときは、あなたの声をブラウザの音声認識で文字にしてサーバーへ送ります（声そのものは今までどおり無線で流れます）。Android の Chrome などでは、文字にするために<b>声が Google に送られます</b>。音声認識が使えない端末では、言うことを選ぶボタンになります。</li>
     </ul>
     <button class="wide" id="startBtn">受話器を開く</button>
     <div class="error" id="startError"></div>
@@ -121,6 +122,11 @@
         <span class="muted">音量</span><input type="range" id="volume" min="0" max="2" step="0.05" value="1">
         <button class="sub" id="muteBtn">マイク 入</button>
       </div>
+    </div>
+    <!-- 自動運転列車・自動の司令と話すときの聞き取り。使えない端末・聞き取れなかったあとは、言うことを選ぶボタン -->
+    <div class="card hidden" id="heardBox">
+      <div class="muted" id="heardText">聞き取り</div>
+      <div id="reportButtons" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px"></div>
     </div>
     <div class="error" id="radioError"></div>
     <!-- 内線電話（携帯電話）。列車無線とは別の回線。マイクと音は列車無線と共有する（extension/extphone.js） -->
@@ -205,6 +211,8 @@
     GokkoVoice.unlock(ctx); // 先に無音を鳴らして、iPhone で音が出る状態にする
 
     ({ stream, node: micNode, encoder, opus } = await GokkoVoice.openMic(ctx, onFrame));
+    // iPhone では音声認識を始めるとマイクがとられることがある。とられたら音声認識をやめてボタンにする（声の送信を優先）
+    for (const t of stream.getAudioTracks()) t.addEventListener("mute", () => { if (recognizing) { recognitionBroken = true; stopRecognition(); renderHeard(); } });
     ctx.onstatechange = updateResume;
   }
 
@@ -220,6 +228,7 @@
     let peak = 0;
     for (let i = 0; i < pcm.length; i++) peak = Math.max(peak, Math.abs(pcm[i]));
     micLevel = Math.max(micLevel, Math.min(peak, 1));
+    noteOwnVoice(peak);
     const now = performance.now();
     if (peak >= GATE) gateUntil = now + GATE_HOLD;
     const call = myCall();
@@ -324,6 +333,7 @@
     $("callBtn").textContent = canRespond ? "通告応答" : radio && radio.ownRequestPending ? "呼出中…" : "司令呼出";
     $("endBtn").disabled = busy || !(call || radio.ownRequestPending);
     $("endBtn").textContent = call && call.isBroadcast ? "応答終了" : call ? "終 了" : "取 消";
+    updateRecognition();
   }
 
   async function command(name, ...args) {
@@ -350,6 +360,98 @@
     render();
   };
 
+
+  // ---- 聞き取り（自動運転列車・自動の司令と話すとき） ----
+  // ・状態の listenForVoice が true のあいだ（自分の通話の相手が声のとき）だけ、ブラウザの音声認識（Web Speech API）で自分の声を文字にして送る
+  //   （SendRadioHeard。声そのものは今までどおり無線で流れる）。Chrome は文字にするために声を Google に送る（説明に書いてある）
+  // ・スマホは送話キーがなく、通話中は話せば送る作り。聞き取りも通話中は続けて回し、ひとこと言い終わるごとに送る
+  //   受けた声（司令の声がスピーカーから出たもの）を拾わないよう、自分のマイクで声が出ていた直後の結果だけ送る
+  // ・使えない端末・音声認識が止まった（iPhone でマイクとぶつかった など）ときは、言うことを選ぶボタンにする（声の送信を優先）
+  // ・サーバーが出す報告ボタン（reportButtons。「業務用携帯電話で連絡します」のあと）も、ここに出す
+  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const DRIVER_PHRASES = [ // 運転士 → 自動の司令の言い回し（Gokko.Common の RadioPhrases と同じ ID）
+    { id: "report-stop", label: "停止しました" }, { id: "report-protect", label: "防護無線を発報しました" },
+    { id: "report-clear", label: "支障なし" }, { id: "ack", label: "了解" }, { id: "again", label: "もう一度" }];
+  let recognizer = null, recognizing = false, recognitionBroken = !Recognition, lastOwnVoice = 0, heardKey = "";
+
+  function listening() {
+    const radio = status && status.linked ? status.radio : null;
+    return !!(radio && radio.listenForVoice && radio.myCall && !muted);
+  }
+
+  function noteOwnVoice(peak) { if (peak >= GATE && rxLevel < 0.05) lastOwnVoice = performance.now(); }
+
+  function startRecognition() {
+    if (recognitionBroken || recognizing) return;
+    try {
+      recognizer = new Recognition();
+      recognizer.lang = "ja-JP";
+      recognizer.continuous = true;
+      recognizer.interimResults = false;
+      recognizer.maxAlternatives = 5;
+      recognizer.onresult = (ev) => {
+        for (let i = ev.resultIndex; i < ev.results.length; i++) {
+          const r = ev.results[i];
+          if (!r.isFinal) continue;
+          if (performance.now() - lastOwnVoice > 3000) continue; // 自分の声が出ていない: 受けた声を拾ったもの
+          const list = [...r].map((a) => ({ text: (a.transcript || "").trim(), confidence: a.confidence })).filter((a) => a.text);
+          if (list.length === 0) continue;
+          sendHeard({ text: list[0].text, alternatives: list.slice(1).map((a) => a.text), phrase: null,
+            confidence: typeof list[0].confidence === "number" && list[0].confidence > 0 ? list[0].confidence : -1, source: "webspeech" });
+        }
+      };
+      recognizer.onerror = (ev) => {
+        // no-speech・aborted は続けてよい。それ以外（許可がない・マイクがとられた・ネットにつながらない）はボタンに切り替える
+        if (ev.error === "no-speech" || ev.error === "aborted") return;
+        recognitionBroken = true;
+        $("radioError").textContent = "音声認識が使えないので、言うことを選ぶボタンにしました（" + ev.error + "）";
+        renderHeard();
+      };
+      recognizer.onend = () => { recognizing = false; recognizer = null; if (listening()) setTimeout(updateRecognition, 300); };
+      recognizer.start();
+      recognizing = true;
+    } catch (e) {
+      recognitionBroken = true;
+      recognizing = false;
+      renderHeard();
+    }
+  }
+
+  function stopRecognition() {
+    if (!recognizer) return;
+    try { recognizer.stop(); } catch (e) {}
+  }
+
+  function updateRecognition() { if (listening() && !recognitionBroken) startRecognition(); else stopRecognition(); renderHeard(); }
+
+  async function sendHeard(h) {
+    const call = myCall();
+    try {
+      const r = await conn.invoke("SendRadioHeard", { callId: call ? call.id : 0, text: h.text || "", alternatives: h.alternatives || [], phrase: h.phrase, confidence: h.confidence ?? -1, source: h.source });
+      if (!r.ok) $("radioError").textContent = r.message;
+      else if (h.source !== "button") $("heardText").textContent = `聞き取り:「${h.text}」`;
+    } catch (e) { $("radioError").textContent = "聞き取りを送れませんでした: " + e.message; }
+  }
+
+  function renderHeard() {
+    const radio = status && status.linked ? status.radio : null;
+    const server = radio && radio.reportButtons ? radio.reportButtons : [];
+    const buttons = server.length > 0 ? server : listening() && recognitionBroken ? DRIVER_PHRASES : [];
+    const key = JSON.stringify(buttons) + "|" + listening() + "|" + recognitionBroken;
+    $("heardBox").classList.toggle("hidden", buttons.length === 0 && !listening());
+    if (key === heardKey) return;
+    heardKey = key;
+    if (buttons.length === 0) $("heardText").textContent = "自動の相手と話しています。話した言葉を文字にして送ります";
+    else $("heardText").textContent = server.length > 0 ? "業務用携帯電話の代わり: 伝えることを選んでください" : "音声認識が使えません。言うことを選んでください";
+    $("reportButtons").innerHTML = "";
+    for (const b of buttons) {
+      const btn = document.createElement("button");
+      btn.className = "sub";
+      btn.textContent = b.label;
+      btn.onclick = () => sendHeard({ text: "", alternatives: [], phrase: b.id, confidence: -1, source: "button" });
+      $("reportButtons").appendChild(btn);
+    }
+  }
   // ---- 画面を消さない・音が止まったら再開 ----
   let wakeLock = null;
   async function keepAwake() {
@@ -372,6 +474,7 @@
   }, 80);
 
   function stopAudio() {
+    stopRecognition();
     try { stream && stream.getTracks().forEach((t) => t.stop()); } catch (e) {}
     try { micNode && micNode.disconnect(); } catch (e) {}
     try { ctx && ctx.close(); } catch (e) {}
