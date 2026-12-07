@@ -23,5 +23,5 @@ Gokko.Server/Data/Voice/
 # 走らせて確かめる試験の記録
 Gokko.Tests/out/
 
-# 列車無線の聞き取りの Vosk の日本語モデル（vosk-model-small-ja-0.22。約 95MB。git には上げず、手元に置いてビルドで写す。Gokko.Client/VoskModel/README）
+# 列車無線の聞き取りの Vosk の日本語モデル（ふだんはリポジトリの外の out\vosk に置く。ここに置いてもよいが git には上げない）
 Gokko.Client/VoskModel/
