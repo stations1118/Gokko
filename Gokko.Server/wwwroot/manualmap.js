@@ -21,7 +21,7 @@
   const sigData = {};  // 駅 → 信号機ごとに1つにまとめた駅データ（ボタンの置き場を決める用。進路の名前を信号機の名前 31L にしたもの）
   const members = {};  // 駅 → 信号機の名前 → その信号機の進路の名前（データの順）
   const state = {};    // 駅 → 盤の状態（駅扱い・人間卒業モード）
-  let view = { train: "", routes: [], tracks: {}, armed: false, interlocks: {} };   // 親から受け取る
+  let view = { train: "", routes: [], tracks: {}, armed: false, interlocks: {}, trackOpts: {}, trackCircuits: {} };   // 親から受け取る（trackOpts: 駅 → 選べる番線、trackCircuits: 駅 → 番線 → 軌道回路）
   let info = {};       // 駅 → 進路の名前 → 「1番線→藤江方」（親から、配線図を読んだときに1回）
   let overlay = null, placed = [], lastKey = null;
   const esc = (s) => Gokko.esc(s);
@@ -68,6 +68,12 @@
     #mrPop .it.plan:not(.game) { border-color: #9db7f5; }
     #mrPop.armed .it:not(.game) { opacity: .45; }
     #mrPop.armed .it.game { border-color: #e07000; background: #fff4e6; }
+    /* 着発線変更: 選んだ列車がこれから通る駅の番線に置くボタン（緑）。いまの番線は塗る */
+    .mrt { position: absolute; box-sizing: border-box; height: 15px; width: 30px; padding: 0; pointer-events: auto; cursor: pointer; border-radius: 8px;
+           border: 1.5px solid #0f766e; background: #fff; color: #0f766e; font: 700 10px/12px "Yu Gothic UI", "Hiragino Sans", system-ui, sans-serif;
+           white-space: nowrap; box-shadow: 0 1px 3px rgba(0, 0, 0, .18); }
+    .mrt:hover { background: #e6f6f3; }
+    .mrt.cur { background: #0f766e; color: #fff; cursor: default; }
     /* 手動介入（全員に送る。標準）は青。手動強制（この列車だけ）は紫のまま */
     .mrAll .mrb { --edge: #2563eb; --fill: #eef4ff; --ink: #1d4ed8; }
     .mrAll .mrb.shunt { --edge: #93b4f5; --fill: #ffffff; --ink: #1d4ed8; }
@@ -179,7 +185,7 @@
 
   function draw({ X, Y, layout, map }) {
     const scroll = map.parentElement;
-    geo = { X, layout };
+    geo = { X, Y, layout };
     if (!overlay) {
       scroll.style.position = "relative";
       overlay = document.createElement("div");
@@ -215,6 +221,52 @@
       if (el.className !== cls) el.className = cls;
       if (el.title !== tip) el.title = tip;
     });
+    paintTracks();
+  }
+
+  // ---- 着発線変更: 選んだ列車がこれから通る駅の番線に、番線のボタンを置く ----
+  // 置き場は番線の軌道回路の線のうち、いちばん長い水平な線の中ほど。進路のボタンに重なれば、線に沿って左右へずらす
+  function trackSpot(circuit) {
+    const lines = (geo && geo.layout.circuits[circuit]) || [];
+    let best = null;
+    for (const l of lines) for (let i = 0; i + 1 < l.length; i++) {
+      const [a, b] = [l[i], l[i + 1]];
+      if (Math.abs(a[1] - b[1]) > 0.01) continue;
+      const len = Math.abs(b[0] - a[0]);
+      if (!best || len > best.len) best = { len, x0: Math.min(a[0], b[0]), x1: Math.max(a[0], b[0]), y: a[1] };
+    }
+    return best;
+  }
+  function paintTracks() {
+    if (!overlay || !geo) return;
+    let box = overlay.querySelector("#mrTracks");
+    if (!box) { box = document.createElement("div"); box.id = "mrTracks"; overlay.appendChild(box); }
+    const items = [], W = 30, H = 15;
+    const hit = (l, t) => placed.some((b) => l < b.left + COLW && l + W > b.left && t < b.top + ROWH && t + H > b.top)
+      || items.some((x) => l < x.left + W && l + W > x.left && t < x.top + H && t + H > x.top);
+    for (const [st, o] of Object.entries(view.train ? view.trackOpts || {} : {})) {
+      if (lockOf(st) || !o.options || o.options.length < 2) continue;
+      for (const n of o.options) {
+        const c = ((view.trackCircuits || {})[st] || {})[n], s = c && trackSpot(c);
+        if (!s) continue;
+        const x0 = geo.X(s.x0), x1 = geo.X(s.x1), mid = (x0 + x1) / 2 - W / 2, y = geo.Y(s.y) - H / 2;
+        // 線の上の中ほどから左右へ 4px ずつ探す（線の外へは出さない）。線の上に空きがなければ、線のすぐ上・すぐ下で同じように探す
+        let spot = null;
+        const cy = y + H / 2;   // 線の高さ。すぐ上・すぐ下は、線に乗った進路のボタン（高さ ROWH）にかからない所
+        for (const top of [y, cy - ROWH / 2 - H - 1, cy + ROWH / 2 + 1]) {
+          for (let i = 0; i < 120 && !spot; i++) {
+            const left = mid + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * 4;
+            if (left < x0 - W / 2 || left > x1 - W / 2) continue;
+            if (!hit(left, top)) spot = { left, top };
+          }
+          if (spot) break;
+        }
+        items.push({ st, n, ...(spot || { left: mid, top: y }), cur: String(o.track) === String(n) });
+      }
+    }
+    const html = items.map((x) => `<button class="mrt${x.cur ? " cur" : ""}" data-st="${esc(x.st)}" data-track="${esc(x.n)}" style="left:${x.left}px;top:${x.top}px"`
+      + ` title="${esc(nameOf(x.st))} ${esc(x.n)}番線${x.cur ? `（${esc(view.train)} はこの番線）` : `：押すと ${esc(view.train)} をこの番線に変えます`}">${esc(x.n)}番</button>`).join("");
+    if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
   }
 
   // 親へ、押した進路を知らせる
@@ -266,6 +318,12 @@
   addEventListener("click", (ev) => { if (pop && !ev.target.closest("#mrPop") && !ev.target.closest(".mrb")) closePop(); });
 
   function onClick(ev) {
+    const t = ev.target.closest(".mrt");
+    if (t) {
+      closePop();
+      if (!t.classList.contains("cur")) send({ gokkoManualTrack: { st: t.dataset.st, track: Number(t.dataset.track) } });
+      return;
+    }
     const el = ev.target.closest(".mrb");
     if (!el) return;
     const b = placed[+el.dataset.i], rs = routesOf(b.st, b.id);

@@ -1922,12 +1922,16 @@
 
     function tell() {
       const f = q("map") && q("map").contentWindow;
-      if (!f || !catalog) return;
       const t = trains.find((x) => x.train === q("train").value);
+      if (!f || !catalog) return;
+      // trackOpts: 着発線変更のボタンを置く駅（列車がこれから通る、扱える駅）の、選べる番線といまの番線。trackCircuits: 駅 → 番線 → 軌道回路
+      const ids = new Set(catalog.map((s) => s.id));
+      const trackOpts = t ? Object.fromEntries((t.stations || []).filter((s) => ids.has(s.stationId) && (s.options || []).length > 1)
+        .map((s) => [s.stationId, { options: s.options, track: s.track }])) : {};
       // tracks: 列車がその駅で使う番線（小窓で、その番線へ行く進路に印を付ける）
       // all: 手動介入の形（配線図のボタンを青にし、routes は全員に送っている進路）
       f.postMessage({ gokkoManual: { train: t ? t.train : "", all: mode === "all", routes: sentRoutes() || (t ? t.gameRoutes : []), armed, tracks: t ? Object.fromEntries((t.stations || []).filter((s) => s.track != null).map((s) => [s.stationId, s.track])) : {},
-        interlocks: Object.fromEntries(catalog.map((s) => [s.id, s.interlock])) } }, location.origin);
+        interlocks: Object.fromEntries(catalog.map((s) => [s.id, s.interlock])), trackOpts, trackCircuits: Object.fromEntries(catalog.map((s) => [s.id, s.tracks || {}])) } }, location.origin);
     }
     const post = (m) => { const f = q("map") && q("map").contentWindow; if (f) f.postMessage(m, location.origin); };
 
@@ -1976,7 +1980,7 @@
       if (ev.target.closest('[data-mr="train"], [data-mr="station"], [data-mr="all"]')) draw();
       if (map && ev.target.closest('[data-mr="train"]')) { say(q("train").value ? picked(q("train").value) : hint()); post({ gokkoManualFocus: q("train").value }); }
     });
-    const picked = (train) => mode === "all" ? `${train} の周りを出しています。進路のボタンを押すと、全員のゲームに開通させます` : `${train} を選びました。進路のボタンを押すと開通します`;
+    const picked = (train) => mode === "all" ? `${train} の周りを出しています。進路のボタンで全員のゲームに開通、緑の番線のボタンで着発線を変えます` : `${train} を選びました。進路のボタンで開通、緑の番線のボタンで着発線を変えます`;
     el.addEventListener("click", (ev) => {
       const b = ev.target.closest("button");
       if (!b || !catalog) return;
@@ -1996,6 +2000,7 @@
       const d = ev.data;
       // 読み込んだ配線図へ、進路の行き先（小窓に出す「1番線→藤江方」）を1回だけ渡す
       if (d.gokkoManualReady) { mapReady = true; sendInfo(); }
+      if (d.gokkoManualTrack) { changeTrack(d.gokkoManualTrack.st, d.gokkoManualTrack.track); return; }
       if (d.gokkoManualPick) {
         if (!trains.some((t) => t.train === d.gokkoManualPick)) { say(`${d.gokkoManualPick} は在線共有モードで走っていません${mode === "all" ? "" : "（手動進路は送れません）"}`, true); return; }
         q("train").value = d.gokkoManualPick;
@@ -2020,6 +2025,50 @@
         run(st.interlock, route, !cancel);
       }
     });
+
+    // 着発線変更（配線図の番線のボタン）: 選んだ列車のその駅の番線を変える（列車別設定の番線と同じ。取ってある進路はサーバーが取り直す）。
+    // 変えたあと、新しい番線への進路をほかの列車の自動の進路がふさいでいれば、その列車の進路の取り直しを持ちかける
+    async function changeTrack(stId, track) {
+      const t = trains.find((x) => x.train === q("train").value);
+      const st = catalog && catalog.find((s) => s.id === stId);
+      if (!t || !st) return;
+      const s = (t.stations || []).find((x) => x.stationId === stId);
+      const from = s && s.track != null ? `${s.track}番線` : "通過";
+      if (!(await ask("番線を変えますか？", `${t.train} ${st.name}: ${from} → ${track}番線（取ってある進路は、列車がまだ入っていなければ取り直します）`))) { say("取りやめました"); return; }
+      try {
+        await api("POST", "/route/track", { train: t.train, station: stId, track });
+        say(`${t.train} ${st.name} を ${track}番線に変えました`);
+        after && (await after());
+      } catch (e) { say(e.message, true); return; }
+      setTimeout(() => checkBlocked(t.train, stId, track), 1500);   // 自動進路構成が次の周期で判断してから見る
+    }
+
+    async function checkBlocked(train, stId, track) {
+      let list;
+      try { list = (await api("GET", "/trains")).trains || []; } catch (e) { return; }
+      const s = ((list.find((x) => x.train === train) || {}).stations || []).find((x) => x.stationId === stId);
+      if (!s || String(s.track) !== String(track)) return;
+      const name = s.name || stId;
+      const disp = /司令員の進路（([^）]+)）/.exec(s.status || "");
+      if (disp) { say(`${train} ${name} ${track}番線: 取ってある進路 ${disp[1]} が先です（手動介入で取り消すと、自動で取ります）`, true); return; }
+      const m = /進路が重なる（([^）]+)）/.exec(s.status || "");
+      if (!m) return;
+      const other = m[1];
+      if (!(await ask(`${other} の進路がふさいでいます`, `${train} の ${name} ${track}番線への進路を、${other} の自動の進路がふさいでいます。${other} の ${name}の進路を取り消して、自動進路構成に今の指示で取り直させますか？`))) {
+        say(`${train} は ${other} の進路が解けるのを待ちます`);
+        return;
+      }
+      const go = async (confirmed) => api("POST", "/route/retake", { train: other, station: stId, kind: "both", confirmed });
+      try {
+        let r = await go(false);
+        if (r.needConfirm) {
+          if (!(await ask("通告は完了したか？", r.message))) { say("取りやめました"); return; }
+          r = await go(true);
+        }
+        say(r.message, !r.ok);
+        after && (await after());
+      } catch (e) { say(e.message, true); }
+    }
 
     // 全員に送っている進路（司令員の進路）を読む
     async function loadDispatch() {

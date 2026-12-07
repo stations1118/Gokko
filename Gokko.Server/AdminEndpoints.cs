@@ -1019,6 +1019,7 @@ public static class AdminEndpoints
             id = s.Id,
             name = s.Name,
             interlock = s.Interlock,
+            tracks = s.TrackCircuit.ToDictionary(kv => kv.Key.ToString(), kv => kv.Value), // 番線 → 番線の軌道回路（手動進路構成の配線図に番線のボタンを置く）
             routes = rail.Routes.Values.Where(r => r.Interlock == s.Interlock)
                 .OrderBy(r => r.Name, StringComparer.Ordinal)
                 .Select(r => new { name = r.Name, from = r.From, to = r.To, kind = r.Kind })
