@@ -10,9 +10,11 @@ namespace Gokko.Server.Services;
 /// 停止の出し方: サーバーは毎周期（0.5秒）、ほかの列車の在線から「停止にする信号機」を全部求めて送る（SignalCalculator）。
 /// クライアント（SignalApplier）は送ったものとの差分だけゲームへ送り、指示から消えた信号機に1回だけ None（ゲームの現示に戻す）を送る。
 /// ところが、ゲームとつなぎ直したとき・シナリオを閉じたときは、送った記録を捨てるだけで None を送らない。
-/// その瞬間に停止にしていた閉塞信号機は、ゲームの中で停止のまま残り、もうだれも None を送らないので赤に固定される。
+/// その瞬間に停止にしていた信号機は、ゲームの中で停止のまま残り、もうだれも None を送らないので赤に固定される。
+/// 閉塞信号機だけでなく、駅の場内・出発・入換の信号機も同じ（12/7 本番: 大道寺の4番線にいた自動運転列車で下り場内12L を停止にしていた間に、
+/// 運転士が運転画面を出て、戻る前に自動運転列車が出ていった。12L は運転士のゲームで停止のまま残り、進路はあるのに約28分開かなかった）。
 ///
-/// 定期解除: SweepInterval（10秒）ごとに SweepWindow（1.5秒）のあいだ、停止を出していない閉塞信号機すべてに None を入れて送る。
+/// 定期解除: SweepInterval（10秒）ごとに SweepWindow（1.5秒）のあいだ、停止を出していない信号機（<see cref="SweepTargets"/>）すべてに None を入れて送る。
 /// 停止にする判断（在線・方向てこ・強制進行）を全部終えたあとの、同じ周期の結果から「停止にしていないもの」だけを選ぶので、
 /// 停止を出す処理とぶつからない（列車が入れば、その周期から R になり、None は入らない）。
 /// クライアントは配信を0.5秒ごとに読むので、1回分の配信を読み飛ばしても届くよう、窓を数周期ぶん開けておく。
@@ -48,7 +50,7 @@ public sealed class BlockSignals(RailData rail, IncidentManager log)
             _sweepEnabled = on;
         }
 
-        if (changed) log.Note(on ? "閉塞信号機の定期解除を入れました" : "閉塞信号機の定期解除を切りました");
+        if (changed) log.Note(on ? "信号機の定期解除を入れました" : "信号機の定期解除を切りました");
     }
 
     /// <summary>閉塞信号機（中継信号機を除く。名前に「閉塞」を含むもの）。</summary>
@@ -58,6 +60,28 @@ public sealed class BlockSignals(RailData rail, IncidentManager log)
         .ToList();
 
     public bool IsBlock(string name) => All.Any(s => s.Name == name);
+
+    /// <summary>
+    /// 定期解除で None を送る信号機: サーバーが停止を送ることのある信号機すべて。
+    /// 在線で停止にする信号機（中継信号機を除き、防護区間のあるもの。SignalCalculator）・進路の信号機（取り消した進路・現示時素・信号制御盤）・
+    /// 方向てこで停止にする閉塞信号機とその中継信号機。None はゲームの現示に戻すだけ（ゲームが自分の列車・進路から出す停止はそのまま）なので、
+    /// 停止を出していない信号機に送っても、開いていない進路の信号機が開くことはない。
+    /// </summary>
+    public IReadOnlyList<string> SweepTargets { get; } = SweepTargetsOf(rail);
+
+    private static List<string> SweepTargetsOf(RailData rail)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var s in rail.Signals.Values)
+            if ((!s.IsRepeater && (s.StopProtects.Count > 0 || s.Name.Contains("閉塞"))) || s.DirectionRoutes.Count > 0)
+                names.Add(s.Name);
+        foreach (var r in rail.Routes.Values)
+            if (r.Signal.Length > 0) names.Add(r.Signal);
+        // 方向てこの信号機の中継信号機（RouteEngine.LeverSignals と同じく、主の信号機と同じ扱いで停止にする）
+        foreach (var rep in rail.Signals.Values.Where(s => s.IsRepeater && s.Next.Any(n => rail.Signals.TryGetValue(n, out var m) && m.DirectionRoutes.Count > 0)))
+            names.Add(rep.Name);
+        return names.Order(StringComparer.Ordinal).ToList();
+    }
 
     /// <summary>今、定期解除の窓の中か（10秒ごとに1.5秒）。切っていれば false。</summary>
     public bool SweepActive(DateTime now)
@@ -98,8 +122,8 @@ public sealed class BlockSignals(RailData rail, IncidentManager log)
 
         if (!sweep) return;
         var commanded = signals.Select(s => s.Name).ToHashSet(StringComparer.Ordinal);
-        foreach (var s in All)
-            if (!commanded.Contains(s.Name)) signals.Add(new SignalCommand { Name = s.Name, Phase = "None" });
+        foreach (var name in SweepTargets)
+            if (!commanded.Contains(name)) signals.Add(new SignalCommand { Name = name, Phase = "None" });
     }
 }
 

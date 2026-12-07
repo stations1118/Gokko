@@ -1632,8 +1632,8 @@
       } else if (b.dataset.bsSweep !== undefined) {
         const on = b.dataset.bsSweep === "1";
         if (await ask(on ? "定期解除を入れますか？" : "定期解除を切りますか？",
-          on ? `停止を出していない閉塞信号機に、${data ? data.sweepSeconds : 10}秒ごとに解除（None）を送り直します`
-             : "閉塞信号機に解除（None）を送り直さなくなります。ゲームとつなぎ直したときなどに、赤が残ったままになることがあります（強制進行は続きます。サーバーを再起動すると入に戻ります）"))
+          on ? `停止を出していない信号機（閉塞・場内・出発・入換）に、${data ? data.sweepSeconds : 10}秒ごとに解除（None）を送り直します`
+             : "信号機に解除（None）を送り直さなくなります。ゲームとつなぎ直したときなどに、赤が残ったままになることがあります（強制進行は続きます。サーバーを再起動すると入に戻ります）"))
           await act("POST", "/signals/sweep", { on });
       } else if (b.dataset.bsLog !== undefined) {
         showLog = !showLog;

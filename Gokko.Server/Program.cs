@@ -62,7 +62,7 @@ builder.Services.AddSingleton(sp => ActivatorUtilities.CreateInstance<RadioRecor
 builder.Services.AddHostedService(sp => sp.GetRequiredService<RadioRecorder>());
 builder.Services.AddSingleton<CrewRelay>();
 builder.Services.AddSingleton<OnboardAudio>(); // 列車ごとの放送装置（車内放送・車外放送・インターホン）
-builder.Services.AddSingleton<BlockSignals>(); // 閉塞信号機の定期解除と強制進行
+builder.Services.AddSingleton<BlockSignals>(); // 信号機の定期解除と、閉塞信号機の強制進行
 builder.Services.AddSingleton<OccupancyLog>(); // 在線の記録（logs/occupancy-*.log）
 builder.Services.AddSingleton(sp => new AiTrains(dataDir, rail, sp.GetRequiredService<PlayerRegistry>(), sp.GetRequiredService<GameClock>(),
     sp.GetRequiredService<RouteEngine>(), sp.GetRequiredService<CentralControl>(), sp.GetRequiredService<IncidentManager>(),

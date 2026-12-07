@@ -1111,7 +1111,7 @@ public static class AdminEndpoints
             return Results.Ok(new { ok = true });
         });
 
-        // 閉塞信号機の定期解除を入れる・切る（サーバーを止めずに。再起動すると入に戻る）
+        // 信号機の定期解除（停止を出していない信号機へ None）を入れる・切る（サーバーを止めずに。再起動すると入に戻る）
         g.MapPost("/signals/sweep", (SweepRequest req, BlockSignals blocks) =>
         {
             blocks.SetSweepEnabled(req.On);
