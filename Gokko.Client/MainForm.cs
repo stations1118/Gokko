@@ -313,7 +313,7 @@ public sealed partial class MainForm : Form
         if (_mode == ShareMode.Shared) // 列車ごとの放送装置（在線共有のときだけ。同じ列番の中で使う）
             AddPage("車掌", "車掌", BuildOnboardTab(), (_role is CrewRole.Driver or CrewRole.Conductor ? OnboardTexts.CrewHelp : OnboardTexts.RiderHelp)
                 + (_crewPanel != null && _role == CrewRole.Driver ? "\n\n車掌乗務を許可: 入れているときだけ、車掌の乗務の申し込みが届きます。\n車掌スイッチ: 運転台からドア・ブザーを扱う窓を開きます（ワンマンなど）。" : ""));
-        AddPage("列車無線", "列車無線", BuildTrainRadioTab(), TrainRadioHelp);
+        _radioPage = AddPage("列車無線", "列車無線", BuildTrainRadioTab(), TrainRadioHelp);
         _settingsPage = AddPage("設定", "接続設定", BuildSettingsPage(),
             "接続: 合言葉を入れて、サーバーにつなぎます。\n\n" +
             "ゲーム接続・切断: TRAIN CREW とのつなぎを、手で切ったりつなぎ直したりします。\n\n" +
@@ -421,11 +421,16 @@ public sealed partial class MainForm : Form
         inner.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 100));
         inner.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         inner.RowStyles.Add(new RowStyle(SizeType.Absolute, KeyHeight));
-        _helpText.Dock = DockStyle.Fill;
+        // 文が長くて入りきらないとき（列車無線の声のクレジットを添えたときなど）は、スクロールして読む
+        var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Margin = Padding.Empty };
+        _helpText.AutoSize = true;
         _helpText.ForeColor = Mon.Text;
         _helpText.Margin = Padding.Empty;
-        inner.Controls.Add(_helpText, 0, 0);
-        inner.SetColumnSpan(_helpText, 2);
+        _helpText.Location = Point.Empty;
+        scroll.Resize += (_, _) => _helpText.MaximumSize = new Size(Math.Max(50, scroll.ClientSize.Width - SystemInformation.VerticalScrollBarWidth), 0);
+        scroll.Controls.Add(_helpText);
+        inner.Controls.Add(scroll, 0, 0);
+        inner.SetColumnSpan(scroll, 2);
         var close = new MonitorKey { Text = "閉じる", Dock = DockStyle.Fill, Margin = Padding.Empty };
         close.Click += (_, _) => ShowHelp(false);
         inner.Controls.Add(close, 1, 1);
@@ -440,7 +445,8 @@ public sealed partial class MainForm : Form
         if (show && _pageIndex >= 0)
         {
             _helpTitle.Text = "説明　―　" + _pages[_pageIndex].Title;
-            _helpText.Text = _pages[_pageIndex].Help;
+            _helpText.Text = HelpTextOf(_pageIndex);
+            if (_helpText.Parent is ScrollableControl scroll) scroll.AutoScrollPosition = Point.Empty; // 開くたびに頭から
             _helpPopup.Bounds = PopupBounds();
             _helpPopup.BringToFront();
             if (_incidentPopup.Visible) _incidentPopup.BringToFront(); // 特発は説明より手前
@@ -1939,20 +1945,6 @@ public sealed partial class MainForm : Form
 
         VolumeBar(0, "話しているとき", () => _config.Radio.Volume, v => _config.Radio.Volume = v);
         VolumeBar(1, "聞いているだけのとき", () => _config.Radio.ListenVolume, v => _config.Radio.ListenVolume = v);
-
-        // 声（VOICEVOX）のクレジット: サーバーに声の部品があるときだけ、上のキーと同じ大きさのキーを出す
-        var creditRow = new TableLayoutPanel { Dock = DockStyle.Top, Height = 2 * KeyHeight + 10, ColumnCount = 2, Padding = new Padding(0, 10, 0, 0), Margin = Padding.Empty, Visible = false };
-        creditRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        creditRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        var credit = new MonitorKey { Text = VoiceCredits.KeyText, Dock = DockStyle.Fill, Margin = new Padding(0, 0, 5, 0), Font = new Font(Font.FontFamily, 12f) };
-        credit.Click += (_, _) => VoiceCredits.Show(this, _server.TrainRadio?.VoiceCredit);
-        creditRow.Controls.Add(credit, 0, 0);
-        _radioAudioTimer.Tick += (_, _) =>
-        {
-            var has = VoiceCredits.Parse(_server.TrainRadio?.VoiceCredit).Length > 0;
-            if (creditRow.Visible != has) creditRow.Visible = has;
-        };
-        page.Controls.Add(creditRow);
         page.Controls.Add(volumeRow);
         page.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 10 }); // キーと音量の間
         page.Controls.Add(openRow);
@@ -1966,8 +1958,20 @@ public sealed partial class MainForm : Form
         "共通通話は全員に、個別通話は当事者だけに聞こえます。司令からの一斉通告は全員に届きます。" +
         "無線機を閉じていても、聞こえる通話・一斉通告・呼出音は流れます。\n\n" +
         "音量: 「話しているとき」は自分が通話に入っているときの相手の声、「聞いているだけのとき」はほかの人の通話や、応答していない一斉通告の声です。\n\n" +
-        "マイクの感度・エコー除去・無線風の音・人ごとの音量は、無線機の［音の設定］で変えられます。\n\n" +
-        "自動音声（VOICEVOX）: 自動運転列車・自動の司令の声のクレジットです（声を使うサーバーのときだけ出ます）。";
+        "マイクの感度・エコー除去・無線風の音・人ごとの音量は、無線機の［音の設定］で変えられます。";
+
+    private int _radioPage = -1;
+
+    /// <summary>
+    /// 説明の文。列車無線の画面では、声（VOICEVOX）のクレジットを終わりに添える（サーバーに声の部品があるときだけ）。
+    /// </summary>
+    private string HelpTextOf(int index)
+    {
+        var help = _pages[index].Help;
+        if (index != _radioPage) return help;
+        var credits = VoiceCredits.Parse(_server.TrainRadio?.VoiceCredit);
+        return credits.Length == 0 ? help : help + "\n\n" + VoiceCredits.HelpLine(credits);
+    }
 
 
     private async Task ToggleProtectionRadioAsync()
