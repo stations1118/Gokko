@@ -228,7 +228,7 @@ window.GokkoLayout = (() => {
       const b = document.createElement("div");
       b.className = "dl-bar dl-popbar"; b.dataset.sec = id;
       b.innerHTML = `<b class="dl-poptitle">${esc(byId[id].dataset.title)}</b>${zoomHtml(id)}<button type="button" data-close title="閉じる">✕</button>`;
-      document.body.append(b); bars.push(b);
+      main.append(b); bars.push(b); // main の中に置く（ポップを確認の窓より下に重ねる。diasettings.html の main の z-index）
       if (!st.pops[id].w) Object.assign(st.pops[id], popGeom(Object.keys(st.pops).indexOf(id)));
       placePop(id); b.style.zIndex = (+byId[id].style.zIndex || popZ) + 1;
     }
