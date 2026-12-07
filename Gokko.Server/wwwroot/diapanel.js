@@ -1965,12 +1965,12 @@
       if (mode === "all") {
         const where = `${st ? st.name : interlock} ${route}`;
         // 手動介入の進路でなく、自動進路構成が取っている進路なら、その都度選ぶ（2026-12-07 ユーザーの決定）:
-        // 「取消」＝抑止にしない（自動進路構成が今の番線・順序で取り直す）、「取消+抑止」＝その列車のその駅を場内抑止・出発抑止にする
+        // 「取消+抑止」（標準。2026-12-07 ユーザーの頼み）＝その列車のその駅を場内抑止・出発抑止にする、「取消」＝抑止にしない（自動進路構成が今の番線・順序で取り直す）
         const auto = !set && !dispatch.some((d) => d.interlock === interlock && d.route === route) && autoTaken.find((a) => a.interlock === interlock && a.route === route);
         let hold = false;
         if (auto) {
-          const pick = await choose("通告は完了したか？", `${where}（${auto.train} の自動の進路）を取り消します。\n取消: 抑止にしません（自動進路構成が今の番線・順序で取り直します）\n取消+抑止: ${auto.train} を抑止にします（抑止を解くと、自動で取り直します）`,
-            [{ value: "cancel", label: "取消", primary: true }, { value: "hold", label: "取消+抑止" }]);
+          const pick = await choose("通告は完了したか？", `${where}（${auto.train} の自動の進路）を取り消します。\n取消+抑止: ${auto.train} を抑止にします（抑止を解くと、自動で取り直します）\n取消: 抑止にしません（自動進路構成が今の番線・順序で取り直します）`,
+            [{ value: "hold", label: "取消+抑止", primary: true }, { value: "cancel", label: "取消" }]);
           if (!pick) { say("取りやめました"); return; }
           hold = pick === "hold";
         } else if (confirm && !set && !(await ask("通告は完了したか？", `${where} を取消します（全員のゲームから）`))) { say("取りやめました"); return; }
