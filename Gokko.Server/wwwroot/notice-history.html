@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>通告の履歴</title>
+<!--
+  通告の履歴（/api/notice-history。合言葉もログインもなしで誰でも見られる。見るだけ）。
+  ・運転整理で出した通告を、運転日ごとに新しい順で出す。運転日は通告のある日から選ぶ（標準は今日。3か月残る）
+  ・列車あての運転通告券（宛先・本文・受領した人と時刻）と、駅あての運転通告書（駅ごとの文面）の両方
+  ・取り消された通告は「取消」、前の通告を取り消して載せ直したものは「訂正」の印
+  ・列車・駅・種類でしぼれる。しぼり込みは URL（?day=&train=&station=）にも残すので、そのまま人に渡せる
+  色は乗務メニュー（menu.html）にそろえる
+-->
+<style>
+  :root {
+    --bg: #1b2533; --panel: #22304a; --panel2: #1e2a40; --bar: #26354b; --fg: #e8eef6; --muted: #93a3b8; --line: #33445c;
+    --info: #2f6fc0; --ok: #3ccf7f; --ng: #ff8a80; --warn: #e0a526; --ticket: #22c55e; --letter: #38bdf8;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body { background: var(--bg); color: var(--fg); font-family: "Yu Gothic UI", "Meiryo", "Hiragino Sans", sans-serif; font-size: 14px; line-height: 1.5;
+    padding: 16px; max-width: 1100px; margin: 0 auto; }
+  a { color: #9cc3f5; }
+  .header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; background: var(--bar); border-radius: 10px; padding: 10px 16px; margin-bottom: 12px; }
+  .header h1 { margin: 0; font-size: 20px; }
+  .spacer { flex: 1; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .filters { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: end; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 12px; padding: 10px 14px; margin-bottom: 12px; }
+  .filters label { display: grid; gap: 2px; color: var(--muted); font-size: 12px; }
+  input, select, button { font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
+  input { width: 9em; }
+  button { cursor: pointer; }
+  .count { margin-left: auto; color: var(--muted); font-size: 12px; align-self: center; }
+  #error { color: var(--ng); }
+  #error:empty { display: none; }
+  .list { display: grid; gap: 10px; }
+  .empty { background: var(--panel); border: 1px dashed var(--line); border-radius: 12px; padding: 24px; text-align: center; color: var(--muted); }
+
+  /* 通告1つ */
+  .nt { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  .nt.cancelled { opacity: .62; }
+  .nt-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 8px 14px; background: var(--panel2); border-bottom: 1px solid var(--line); }
+  .nt-head .no { font-family: "BIZ UDGothic", "BIZ UDゴシック", "Yu Gothic UI", monospace; font-weight: 700; font-size: 15px; }
+  .nt-head .label { font-weight: 700; }
+  .tag { font-size: 11px; font-weight: 700; border-radius: 4px; padding: 0 6px; }
+  .tag.k-train { background: #14532d; color: #bbf7d0; }
+  .tag.k-order { background: #0c4a6e; color: #bae6fd; }
+  .tag.cancel { background: #5b2525; color: #fecaca; }
+  .tag.fix { background: #5a4510; color: #fde68a; }
+  .nt-body { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; padding: 10px 14px 12px; }
+  .doc { border-radius: 8px; padding: 8px 10px; background: #0b0f0c; font-family: "BIZ UDGothic", "BIZ UDゴシック", "Yu Gothic UI", monospace; font-size: 13px; }
+  .doc.ticket { border: 2px solid var(--ticket); color: #e8f5e9; }
+  .doc.letter { border: 2px solid var(--letter); color: #e0f2fe; }
+  .doc .d-head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; font-size: 12px; border-bottom: 1px solid #1f3b2a; padding-bottom: 3px; margin-bottom: 4px; }
+  .doc.ticket .d-head { color: var(--ticket); }
+  .doc.letter .d-head { color: var(--letter); border-bottom-color: #1e3a52; }
+  .doc .d-head b { color: #fff; font-size: 13px; }
+  .doc ul { margin: 0; padding-left: 1.2em; }
+  .doc .v { color: #facc15; font-weight: 700; }
+  .doc .n { color: #9ca3af; font-size: 12px; }
+  .doc .f { color: #9ca3af; font-size: 12px; margin-right: 4px; }
+  .nt.cancelled .doc li { text-decoration: line-through; }
+  .doc .fax { color: #6b7280; font-size: 11px; margin-top: 4px; }
+  .rc { margin-top: 6px; padding-top: 4px; border-top: 1px solid #1f3b2a; font-family: "Yu Gothic UI", "Meiryo", sans-serif; font-size: 12px; }
+  .rc .ok { color: var(--ok); font-weight: 700; }
+  .rc .ng { color: var(--ng); font-weight: 700; }
+  .letters { display: grid; gap: 8px; }
+  @media (max-width: 600px) { body { padding: 10px; } input { width: 7em; } .count { margin-left: 0; } }
+</style>
+<script src="common.js"></script>
+<script src="menulink.js"></script>
+</head>
+<body>
+<div class="header">
+  <a href="menu.html" data-menu-link style="color:inherit">‹ メニュー</a>
+  <h1>通告の履歴</h1>
+  <span class="spacer"></span>
+  <span class="muted">運転整理で出した運転通告券・運転通告書。3か月残ります</span>
+</div>
+
+<div class="filters">
+  <label>運転日<select id="day"></select></label>
+  <label>列車<input id="train" placeholder="例 1234" inputmode="text" autocomplete="off"></label>
+  <label>駅（運転通告書）<select id="station"><option value="">すべて</option></select></label>
+  <label>種類<select id="kind">
+    <option value="">すべて</option>
+    <option value="ticket">運転通告券（列車あて）</option>
+    <option value="letter">運転通告書（駅あて）</option>
+  </select></label>
+  <button type="button" id="clear">しぼり込みを外す</button>
+  <span class="count" id="count"></span>
+</div>
+<div id="error"></div>
+<div class="list" id="list"><div class="empty">読み込み中…</div></div>
+
+<script>
+(() => {
+  const esc = Gokko.esc;
+  const $ = (id) => document.getElementById(id);
+  const q = new URLSearchParams(location.search);
+  $("train").value = q.get("train") || "";
+  $("kind").value = q.get("kind") || "";
+  let wantStation = q.get("station") || "";
+  let day = q.get("day") || "";
+  let data = null, lastJson = "";
+
+  // URL にしぼり込みを残す（再読み込み・人に渡す用）
+  function saveUrl() {
+    const p = new URLSearchParams();
+    if (day && data && day !== data.today) p.set("day", day);
+    for (const k of ["train", "station", "kind"]) if ($(k).value.trim()) p.set(k, $(k).value.trim());
+    const s = p.toString();
+    history.replaceState(null, "", location.pathname + (s ? "?" + s : ""));
+  }
+
+  const dayLabel = (d) => {
+    const t = new Date(d + "T00:00:00");
+    return isNaN(t) ? d : `${d}（${"日月火水木金土"[t.getDay()]}）`;
+  };
+
+  async function load() {
+    const { res, json } = await Gokko.request("/api/notice-history" + (day ? "?day=" + encodeURIComponent(day) : "")).catch(() => ({ res: { ok: false, status: 0 } }));
+    if (!res.ok || !json) { $("error").textContent = json ? Gokko.errorText(json, res) : "サーバーにつながりません"; return; }
+    $("error").textContent = "";
+    const text = JSON.stringify(json);
+    if (text === lastJson) return;
+    lastJson = text; data = json; day = json.day;
+    // 運転日: 通告のある日と今日（今日はまだ通告がなくても選べるように）
+    const days = [...new Set([json.today, ...json.days, json.day])].sort().reverse();
+    $("day").innerHTML = days.map((d) => `<option value="${esc(d)}">${esc(dayLabel(d))}${d === json.today ? " 今日" : ""}${json.days.includes(d) ? "" : " 通告なし"}</option>`).join("");
+    $("day").value = json.day;
+    // 駅: その日の運転通告書の宛先から
+    const st = new Map();
+    for (const { notice } of json.notices) for (const l of notice.letters) st.set(l.station, l.stationName);
+    const cur = $("station").value || wantStation;
+    $("station").innerHTML = `<option value="">すべて</option>` + [...st].sort((a, b) => a[1].localeCompare(b[1], "ja"))
+      .map(([id, name]) => `<option value="${esc(id)}">${esc(name)}</option>`).join("");
+    if (cur && !st.has(cur)) $("station").insertAdjacentHTML("beforeend", `<option value="${esc(cur)}">${esc(cur)}（この日はなし）</option>`);
+    $("station").value = cur;
+    wantStation = "";
+    render();
+  }
+
+  // 運転通告券の1行（head 本文 note。変えた値は黄、所定は灰）
+  const ticketLine = (l) => l.body
+    ? `<li>${l.head ? esc(l.head) + " " : ""}<span class="v">${esc(l.body)}</span>${l.note ? ` <span class="n">${esc(l.note)}</span>` : ""}</li>`
+    : `<li>${esc(l.text)}</li>`;
+
+  function card({ notice: n, receipts }) {
+    const station = $("station").value, kind = $("kind").value;
+    const tags = [
+      `<span class="tag ${n.kind === "train" ? "k-train" : "k-order"}">${n.kind === "train" ? "列車あて" : "駅あてだけ"}</span>`,
+      ...(n.cancels.length ? [`<span class="tag fix">訂正（${n.cancels.map((c) => `第 ${esc(c)} 号`).join("・")}を取消）</span>`] : []),
+      ...(n.cancelled ? [`<span class="tag cancel">取消（第 ${esc(n.cancelledBy)} 号で）</span>`] : []),
+    ].join("");
+    let ticket = "";
+    if (n.ticket && kind !== "letter") {
+      const rc = receipts.length
+        ? receipts.map((r) => `<span class="ok">受領 ${esc(r.gameTime)}</span> ${esc(r.name)}${r.train && r.train !== n.train ? ` <span class="muted">（${esc(r.train)}列車で）</span>` : ""}`).join("<br>")
+        : n.cancelled ? `<span class="muted">受領なし（取り消し済み）</span>` : `<span class="ng">未受領</span>`;
+      ticket = `<div class="doc ticket">
+        <div class="d-head"><b>運転通告券</b><span>${esc(n.ticket.to)}</span><span>発令 ${esc(n.gameTime.slice(0, 5))}</span><span>${esc(n.issuer)}</span></div>
+        <ul>${n.ticket.lines.map(ticketLine).join("")}</ul>
+        <div class="rc">${rc}</div></div>`;
+    }
+    const letters = kind === "ticket" ? [] : n.letters.filter((l) => !station || l.station === station);
+    const letterHtml = letters.length ? `<div class="letters">${letters.map((l) => `<div class="doc letter">
+        <div class="d-head"><b>運転通告書</b><span>${esc(l.to)}</span></div>
+        <ul>${l.lines.map((x) => `<li><span class="f">${esc(x.field)}</span>${esc(x.text)}</li>`).join("")}</ul>
+        <div class="fax">${esc(l.fax)}</div></div>`).join("")}</div>` : "";
+    return `<article class="nt${n.cancelled ? " cancelled" : ""}">
+      <div class="nt-head"><span class="no">${esc(n.title)}</span><span class="label">${esc(n.label)}</span>${tags}
+        <span class="spacer"></span><span class="muted">発令 ${esc(n.gameTime.slice(0, 5))}（ロープレ時刻）</span></div>
+      <div class="nt-body">${ticket}${letterHtml}</div></article>`;
+  }
+
+  function render() {
+    if (!data) return;
+    const norm = (s) => String(s || "").normalize("NFKC").toUpperCase().trim();
+    const train = norm($("train").value), station = $("station").value, kind = $("kind").value;
+    const list = data.notices.filter(({ notice: n }) =>
+      (!train || norm(n.train).includes(train) || norm(n.label).includes(train))
+      && (!station || n.letters.some((l) => l.station === station))
+      && (kind !== "ticket" || n.ticket)
+      && (kind !== "letter" || n.letters.length));
+    $("count").textContent = `${list.length} 件` + (list.length !== data.notices.length ? `（この日 ${data.notices.length} 件）` : "");
+    $("list").innerHTML = list.length ? list.map(card).join("")
+      : `<div class="empty">${data.notices.length ? "しぼり込みに合う通告はありません" : `${esc(dayLabel(data.day))} の通告はありません`}</div>`;
+    saveUrl();
+  }
+
+  $("day").addEventListener("change", () => { day = $("day").value; lastJson = ""; $("list").innerHTML = `<div class="empty">読み込み中…</div>`; load(); });
+  for (const id of ["train", "station", "kind"]) $(id).addEventListener(id === "train" ? "input" : "change", render);
+  $("clear").addEventListener("click", () => { $("train").value = ""; $("station").value = ""; $("kind").value = ""; render(); });
+  load();
+  // 今日を見ているときは、新しい通告・受領を拾うため読み直す
+  setInterval(() => { if (data && day === data.today && !document.hidden) load(); }, 10000);
+})();
+</script>
+</body>
+</html>

@@ -43,4 +43,33 @@ public static class DiaChangeEndpoints
         g.MapPost("/dia-notice-waiting/{id:long}/discard", (long id, DiaNotices notices) =>
             notices.DiscardWaiting(id) ? Results.Ok(new { ok = true }) : Results.NotFound(new { message = "その下書きはありません" }));
     }
+
+    /// <summary>
+    /// 通告の履歴（notice-history.html。メニューのタイル）。合言葉もログインもなしで誰でも見られる。見るだけ。
+    /// day（yyyy-MM-dd。省くと今の運転日）の通告を新しい順に、運転通告券・運転通告書の文面と、運転通告券の受領（名前・時刻）をつけて返す。
+    /// 通告のある運転日の一覧（days）も返す。列車・駅のしぼり込みは画面でする（1日の通告は多くない）。社員番号は出さない
+    /// </summary>
+    public static void MapNoticeHistory(this WebApplication app)
+    {
+        app.MapGet("/api/notice-history", (string? day, DiaChangeLog log) =>
+        {
+            var today = DiaChangeLog.DayOf(DateTime.UtcNow);
+            var d = string.IsNullOrWhiteSpace(day) ? today : day.Trim();
+            if (!DateOnly.TryParseExact(d, "yyyy-MM-dd", out _)) return Results.BadRequest(new { message = "運転日が正しくありません" });
+            var receipts = log.ReceiptsOfDay(d).ToLookup(r => r.Number);
+            static string Hm(string? t) => t is { Length: >= 5 } ? t[..5] : t ?? "";
+            return Results.Ok(new
+            {
+                day = d, today, days = log.NoticeDays(),
+                notices = log.NoticesOfDay(d).OrderByDescending(n => n.Seq).Select(n => new
+                {
+                    notice = DiaNotices.View(n),
+                    receipts = receipts[n.Number].OrderBy(r => r.Utc).Select(r => new
+                    {
+                        name = r.CrewName.Length > 0 ? r.CrewName : "（名前なし）", train = r.Train, gameTime = Hm(r.GameTime), at = r.Utc
+                    })
+                })
+            });
+        });
+    }
 }
