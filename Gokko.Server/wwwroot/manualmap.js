@@ -310,7 +310,7 @@
       + rs.map((id) => {
         const g = inGame(b.st, id), p = toPlan(b.st, id);
         return `<button class="it${g ? " game" : ""}${p ? " plan" : ""}" data-route="${esc(id)}"><b>${esc(id)}</b><span class="to">${esc((info[b.st] || {})[id] || "")}</span>`
-          + (g ? `<span class="tag game">${view.all ? "取ってある" : "ゲームにある"}</span>` : p ? `<span class="tag plan">${esc(view.tracks[b.st])}番線へ</span>` : "") + `</button>`;
+          + (g ? `<span class="tag game">${view.armed ? "取消" : view.all ? "取ってある" : "ゲームにある"}</span>` : p ? `<span class="tag plan">${esc(view.tracks[b.st])}番線へ</span>` : "") + `</button>`;
       }).join("");
     if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
   }
