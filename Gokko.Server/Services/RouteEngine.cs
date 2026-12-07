@@ -2571,6 +2571,13 @@ public sealed partial class RouteEngine
         st.Options = options;
         var throughOk = routes.Through.Count > 0 && !st.Terminal && !st.IsStart;
 
+        // 司令員の「本線通過」の指定（CentralControl.ThroughTrack）。通過できる駅でだけ効く
+        if (throughOk && _central.ThroughOverride(run.Train, st.St.Id))
+        {
+            (st.Track, st.TrackSource) = (null, "集中");
+            return;
+        }
+
         if (_central.TrackOverride(run.Train, st.St.Id) is { } ct && options.Contains(ct))
         {
             (st.Track, st.TrackSource) = (ct, "集中");
@@ -2732,7 +2739,10 @@ public sealed partial class RouteEngine
     {
         // 出発順序だけでは番線を変えない（追い越させたいときは、司令員が番線も入れる）
         var want = _central.TrackOverride(run.Train, st.St.Id);
-        if (want == null || want == st.Track || !st.Options.Contains(want.Value)) return;
+        // 本線通過の指定（CentralControl.ThroughTrack）: 番線を使わずに本線を通り抜ける（通過できる駅だけ）
+        var through = st.St.Routes[run.Dir].Through.Count > 0 && !st.Terminal && !st.IsStart && _central.ThroughOverride(run.Train, st.St.Id);
+        if (through) { if (st.Track == null) return; }
+        else if (want == null || want == st.Track || !st.Options.Contains(want.Value)) return;
         if (st.IsStart && st.ShuntFrom != null) return; // 入換の番線は、入換要求の前に ChooseTrack で決まる
 
         var active = OpenRequests(run, st);
@@ -2742,7 +2752,7 @@ public sealed partial class RouteEngine
         var old = st.Track;
         (st.Track, st.TrackSource) = (want, "集中");
         RestartAfterTrackChange(run, st, active, now);
-        _log.Note($"番線変更: {run.Train} {st.St.Name} {old?.ToString() ?? "-"}番線 → {want}番線" + (active.Count > 0 ? "（開通済みの進路を取り消して取り直し）" : ""));
+        _log.Note($"番線変更: {run.Train} {st.St.Name} {old?.ToString() ?? "-"}番線 → {(want is { } w ? $"{w}番線" : "本線通過")}" + (active.Count > 0 ? "（開通済みの進路を取り消して取り直し）" : ""));
     }
 
     /// <summary>駅 st の、まだ解放も取消もしていない進路（要求したもの）。</summary>

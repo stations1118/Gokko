@@ -480,6 +480,8 @@ public sealed class DiaNotices : BackgroundService
         switch (s.Kind)
         {
             case "track":
+                if (s.After == "通過") // 本線通過（CentralControl.ThroughTrack。手動進路構成の［通過］）
+                    return L("着発線", "本線通過に変更", s.Scheduled != null ? $"（所定{s.Scheduled}番線）" : null);
                 if (s.After != null)
                     return L("着発線", $"{s.After}番線に変更", s.Scheduled != null && s.Scheduled != s.After ? $"（所定{s.Scheduled}番線）" : null);
                 return L("着発線", s.Scheduled != null ? $"所定の{s.Scheduled}番線に戻す" : "番線の変更を取りやめ");
