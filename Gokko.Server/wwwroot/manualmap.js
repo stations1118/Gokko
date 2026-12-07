@@ -322,7 +322,7 @@
     }
     const label = (x) => x.n === 0 ? "本線通過" : `${x.n}番線`;
     const html = items.map((x) => `<button class="mrt${x.cur ? " cur" : ""}${x.held ? " held" : ""}" data-st="${esc(x.st)}" data-track="${esc(x.n)}" style="left:${x.left}px;top:${x.top}px"`
-      + ` title="${esc(nameOf(x.st))} ${label(x)}${x.held ? `（${esc(view.train)} はこれで抑止中）：押すと抑止解除+開通` : x.cur ? `（${esc(view.train)} はこれ）` : `：押すと ${esc(view.train)} をこれに変えます`}">${x.n === 0 ? "通過" : `${esc(x.n)}番`}</button>`).join("");
+      + ` title="${esc(nameOf(x.st))} ${label(x)}${x.held ? `（${esc(view.train)} はこれで抑止中）：押すと抑止を外す（場内だけ開通か、場内・出発とも開通かを選ぶ）` : x.cur ? `（${esc(view.train)} はこれ）` : `：押すと ${esc(view.train)} をこれに変えます`}">${x.n === 0 ? "通過" : `${esc(x.n)}番`}</button>`).join("");
     if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
   }
 
