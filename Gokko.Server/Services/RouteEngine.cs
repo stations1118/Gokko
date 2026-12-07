@@ -69,6 +69,7 @@ public sealed partial class RouteEngine
         central.Changed += _ => Interlocked.Increment(ref _centralVersion); // 運転順序を作り直す目安（RouteEngine.OrderPlan.cs）
         EventStops = eventStops;
         eventStops.Changed += _ => Interlocked.Increment(ref _centralVersion);
+        central.DispatchRoutes = () => _dispatchCommands; // 司令員の進路（RouteEngine.Dispatch.cs）。ロックを取らずに読める
         central.AutoRouteRequests = () =>
         {
             lock (_lock)
@@ -1324,6 +1325,7 @@ public sealed partial class RouteEngine
                 // 急に現れた列車（始発）は、現れた時刻の順に並べる。すでに走っている列車の方が先
                 .OrderBy(x => x.St.IsStart ? x.St.HereUtc ?? now : x.St.TriggeredUtc)
                 .ToList();
+            UpdateDispatch(occupied); // 司令員の進路: 列車が入ったら外す（RouteEngine.Dispatch.cs）
             foreach (var (run, st) in pending) Process(run, st, occupied, now);
             UpdateJams(now); // 待ちの輪（詰まり）をさがす。次の周期の待ちの判断で使う（RouteEngine.Jams.cs）
             NoteConnections(); // 接続の遅れ見込み・待つ上限を記録に出す（司令用管理画面を開いていなくても）
@@ -4028,6 +4030,7 @@ public sealed partial class RouteEngine
         var circuits = Circuits(path).ToHashSet();
         foreach (var c in circuits)
             if (occupied.TryGetValue(c, out var o) && o != run && o != ignore) return Tagged($"在線（{o.Train}）", WaitKind.Occupied, o.Train);
+        if (DispatchConflict(path, circuits) is { } dispatch) return dispatch; // 司令員の進路が先（RouteEngine.Dispatch.cs）
         foreach (var other in _runs.Values.Where(o => o != run && o != ignore))
             if (other.Requests.Any(r => StillHeld(other, r) && LiveCircuits(other, r).Any(circuits.Contains)))
                 return $"進路が重なる（{other.Train}）";
@@ -4131,6 +4134,7 @@ public sealed partial class RouteEngine
         var circuits = Circuits(path).ToHashSet();
         foreach (var c in circuits)
             if (occupied.TryGetValue(c, out var o) && o != run) return Tagged($"在線（{o.Train}）", WaitKind.Occupied, o.Train);
+        if (DispatchConflict(path, circuits) is { } dispatch) return dispatch; // 司令員の進路が先（RouteEngine.Dispatch.cs）
 
         if (AheadHold(run, st, departure, outerHome ? circuits : null) is { } ahead) return ahead;
 
