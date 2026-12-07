@@ -73,6 +73,8 @@
            white-space: nowrap; box-shadow: 0 1px 3px rgba(0, 0, 0, .18); }
     .mrt:hover { background: #e6f6f3; }
     .mrt.cur { background: #0f766e; color: #fff; cursor: default; }
+    /* 抑止中の列車のいまの番線: 押すと抑止解除+開通 */
+    .mrt.cur.held { background: #c2410c; border-color: #c2410c; cursor: pointer; }
     /* 手動介入（全員に送る。標準）は青。手動強制（この列車だけ）は紫のまま */
     .mrAll .mrb { --edge: #2563eb; --fill: #eef4ff; --ink: #1d4ed8; }
     .mrAll .mrb.shunt { --edge: #93b4f5; --fill: #ffffff; --ink: #1d4ed8; }
@@ -293,8 +295,10 @@
       for (const n of o.options) {
         const c = ((view.trackCircuits || {})[st] || {})[n], s = c && trackSpot(c);
         if (!s) continue;
-        // ほかの列車がいる番線には入れない（進路が取れない）ので出さない。選んだ列車がいる番線（いまの番線）は出す
-        if (occ.has(c) && occ.get(c) !== view.train) continue;
+        // ほかの列車がいる番線には入れない（進路が取れない）ので出さない。選んだ列車が使う番線（いまの番線）は、ほかの列車がいても出す
+        // （取消+抑止で止めた列車の番線を、押して抑止解除+開通できるように。2026-12-07 ユーザーの頼み）
+        const cur = String(o.track) === String(n);
+        if (!cur && occ.has(c) && occ.get(c) !== view.train) continue;
         const x0 = geo.X(s.x0), x1 = geo.X(s.x1), mid = (x0 + x1) / 2 - W / 2, y = geo.Y(s.y) - H / 2;
         // 線の上の中ほどから左右へ 4px ずつ探す（線の外へは出さない）。線の上に空きがなければ、線のすぐ上・すぐ下で同じように探す
         let spot = null;
@@ -307,11 +311,11 @@
           }
           if (spot) break;
         }
-        items.push({ st, n, ...(spot || { left: mid, top: y }), cur: String(o.track) === String(n) });
+        items.push({ st, n, ...(spot || { left: mid, top: y }), cur, held: cur && !!o.held });
       }
     }
-    const html = items.map((x) => `<button class="mrt${x.cur ? " cur" : ""}" data-st="${esc(x.st)}" data-track="${esc(x.n)}" style="left:${x.left}px;top:${x.top}px"`
-      + ` title="${esc(nameOf(x.st))} ${esc(x.n)}番線${x.cur ? `（${esc(view.train)} はこの番線）` : `：押すと ${esc(view.train)} をこの番線に変えます`}">${esc(x.n)}番</button>`).join("");
+    const html = items.map((x) => `<button class="mrt${x.cur ? " cur" : ""}${x.held ? " held" : ""}" data-st="${esc(x.st)}" data-track="${esc(x.n)}" style="left:${x.left}px;top:${x.top}px"`
+      + ` title="${esc(nameOf(x.st))} ${esc(x.n)}番線${x.held ? `（${esc(view.train)} はこの番線で抑止中）：押すと抑止解除+開通` : x.cur ? `（${esc(view.train)} はこの番線）` : `：押すと ${esc(view.train)} をこの番線に変えます`}">${esc(x.n)}番</button>`).join("");
     if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
   }
 
@@ -367,7 +371,7 @@
     const t = ev.target.closest(".mrt");
     if (t) {
       closePop();
-      if (!t.classList.contains("cur")) send({ gokkoManualTrack: { st: t.dataset.st, track: Number(t.dataset.track) } });
+      if (!t.classList.contains("cur") || t.classList.contains("held")) send({ gokkoManualTrack: { st: t.dataset.st, track: Number(t.dataset.track) } });
       return;
     }
     const el = ev.target.closest(".mrb");
