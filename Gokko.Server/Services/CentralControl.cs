@@ -328,9 +328,23 @@ public sealed class CentralControl(GameClock clock)
 
     // ---- 番線・抑止・開通指示 ----
 
+    /// <summary>
+    /// 番線の指定の「本線通過」（司令用管理画面の手動進路構成の［通過］ボタン。2026-12-07）。_tracks に 0 で入れる。
+    /// 本線を通り抜ける進路がある駅（江ノ原信号場など）でだけ効く（RouteEngine.ChooseTrack・ApplyTrackChange）。
+    /// TrackOverride は 0 を返さない（番線の数として読む所を変えないため）。本線通過かは ThroughOverride で見る。
+    /// </summary>
+    public const int ThroughTrack = 0;
+
+    private static string TrackText(int t) => t == ThroughTrack ? "通過" : t.ToString();
+
+    public bool ThroughOverride(string train, string station)
+    {
+        lock (_lock) return _tracks.TryGetValue((train, station), out var t) && t == ThroughTrack;
+    }
+
     public int? TrackOverride(string train, string station)
     {
-        lock (_lock) return _tracks.TryGetValue((train, station), out var t) ? t : null;
+        lock (_lock) return _tracks.TryGetValue((train, station), out var t) && t != ThroughTrack ? t : null;
     }
 
     public HoldKind Hold(string train, string station)
@@ -515,16 +529,16 @@ public sealed class CentralControl(GameClock clock)
         lock (_lock)
         {
             var prev = _marks.GetValueOrDefault((MTrack, train, station));
-            var before = _tracks.TryGetValue((train, station), out var old) ? old.ToString() : null;
+            var before = _tracks.TryGetValue((train, station), out var old) ? TrackText(old) : null;
             if (track is { } t) _tracks[(train, station)] = t;
             else _tracks.Remove((train, station));
             Mark(MTrack, train, station, source, track != null);
-            change = Change(MTrack, train, station, before, track?.ToString(), source, prev);
+            change = Change(MTrack, train, station, before, track is { } nt ? TrackText(nt) : null, source, prev);
         }
 
         if (change != null) Alter([change]);
 
-        Changed?.Invoke($"{source.Label}: {train} {station} 番線 → {(track?.ToString() ?? "指定解除")}");
+        Changed?.Invoke($"{source.Label}: {train} {station} 番線 → {(track is { } ct ? TrackText(ct) : "指定解除")}");
     }
 
     /// <summary>抑止をかける・外す。kind を省くと場内・出発の両方。</summary>
@@ -662,7 +676,7 @@ public sealed class CentralControl(GameClock clock)
     private List<string> DescribeAll()
     {
         var list = new List<string>();
-        foreach (var (k, t) in _tracks) list.Add($"{k.Train} {k.Station} 番線 {t}{Who(_marks.GetValueOrDefault((MTrack, k.Train, k.Station)))}");
+        foreach (var (k, t) in _tracks) list.Add($"{k.Train} {k.Station} 番線 {TrackText(t)}{Who(_marks.GetValueOrDefault((MTrack, k.Train, k.Station)))}");
         foreach (var (k, h) in _holds) list.Add($"{k.Train} {k.Station} {HoldLabel(h)}{Who(_marks.GetValueOrDefault((MHold, k.Train, k.Station)))}");
         foreach (var k in _forces) list.Add($"{k.Train} {k.Station} 開通指示{Who(_marks.GetValueOrDefault((MForce, k.Train, k.Station)))}");
         foreach (var (k, a) in _manual) list.Add($"{k.Train} {k.Station} 駅扱いの強制進路 {a}（まだ扱っていないもの）");
@@ -680,7 +694,7 @@ public sealed class CentralControl(GameClock clock)
         var list = new List<InstructionChange>();
         void Add(string what, string a, string b, string? before) =>
             list.Add(new InstructionChange(what, a, b, before, null, source, _marks.GetValueOrDefault((what, a, b))));
-        foreach (var (k, t) in _tracks) Add(MTrack, k.Train, k.Station, t.ToString());
+        foreach (var (k, t) in _tracks) Add(MTrack, k.Train, k.Station, TrackText(t));
         foreach (var (k, h) in _holds) Add(MHold, k.Train, k.Station, HoldText(h));
         foreach (var (k, at) in _openAt) Add(MOpenAt, k.Train, k.Station, clock.TextAt(at));
         foreach (var (k, s) in _stops) Add(MStop, k.Train, k.Station, s);
@@ -706,7 +720,7 @@ public sealed class CentralControl(GameClock clock)
         lock (_lock)
         {
             var parts = new List<string>();
-            if (_tracks.Remove(key, out var t)) parts.Add($"番線 {t}{Who(_marks.GetValueOrDefault((MTrack, train, station)))}");
+            if (_tracks.Remove(key, out var t)) parts.Add($"番線 {TrackText(t)}{Who(_marks.GetValueOrDefault((MTrack, train, station)))}");
             if (_holds.Remove(key, out var h)) parts.Add($"{HoldLabel(h)}{Who(_marks.GetValueOrDefault((MHold, train, station)))}");
             if (_forces.Remove(key)) parts.Add($"開通指示{Who(_marks.GetValueOrDefault((MForce, train, station)))}");
             if (_manual.Remove(key, out var m)) parts.Add($"駅扱いの強制進路 {m}（まだ扱っていないもの）");

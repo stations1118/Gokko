@@ -291,14 +291,20 @@
       || labels.some((b) => l < b.left + b.w && l + W > b.left && t < b.top + b.h && t + H > b.top)
       || items.some((x) => l < x.left + W && l + W > x.left && t < x.top + H && t + H > x.top);
     for (const [st, o] of Object.entries(view.train ? view.trackOpts || {} : {})) {
-      if (lockOf(st) || !o.options || o.options.length < 2) continue;
-      for (const n of o.options) {
-        const c = ((view.trackCircuits || {})[st] || {})[n], s = c && trackSpot(c);
+      if (lockOf(st) || !o.options) continue;
+      // 番線（数）と、本線を通り抜けられる駅なら「通過」（0。本線通過。o.through はその進路の回路）
+      const choices = [...o.options, ...(o.through ? [0] : [])];
+      if (choices.length < 2) continue;
+      for (const n of choices) {
+        const pass = n === 0;
+        const cs = pass ? o.through : [((view.trackCircuits || {})[st] || {})[n]].filter(Boolean);
+        // 置き場は、回路のいちばん長い水平な線（通過は、本線の進路の回路のうち、いちばん長いもの）
+        const s = cs.map(trackSpot).filter(Boolean).reduce((a, b) => (!a || b.len > a.len ? b : a), null);
         if (!s) continue;
         // ほかの列車がいる番線には入れない（進路が取れない）ので出さない。選んだ列車が使う番線（いまの番線）は、ほかの列車がいても出す
         // （取消+抑止で止めた列車の番線を、押して抑止解除+開通できるように。2026-12-07 ユーザーの頼み）
-        const cur = String(o.track) === String(n);
-        if (!cur && occ.has(c) && occ.get(c) !== view.train) continue;
+        const cur = pass ? o.track == null : String(o.track) === String(n);
+        if (!cur && cs.some((c) => occ.has(c) && occ.get(c) !== view.train)) continue;
         const x0 = geo.X(s.x0), x1 = geo.X(s.x1), mid = (x0 + x1) / 2 - W / 2, y = geo.Y(s.y) - H / 2;
         // 線の上の中ほどから左右へ 4px ずつ探す（線の外へは出さない）。線の上に空きがなければ、線のすぐ上・すぐ下で同じように探す
         let spot = null;
@@ -314,8 +320,9 @@
         items.push({ st, n, ...(spot || { left: mid, top: y }), cur, held: cur && !!o.held });
       }
     }
+    const label = (x) => x.n === 0 ? "本線通過" : `${x.n}番線`;
     const html = items.map((x) => `<button class="mrt${x.cur ? " cur" : ""}${x.held ? " held" : ""}" data-st="${esc(x.st)}" data-track="${esc(x.n)}" style="left:${x.left}px;top:${x.top}px"`
-      + ` title="${esc(nameOf(x.st))} ${esc(x.n)}番線${x.held ? `（${esc(view.train)} はこの番線で抑止中）：押すと抑止解除+開通` : x.cur ? `（${esc(view.train)} はこの番線）` : `：押すと ${esc(view.train)} をこの番線に変えます`}">${esc(x.n)}番</button>`).join("");
+      + ` title="${esc(nameOf(x.st))} ${label(x)}${x.held ? `（${esc(view.train)} はこれで抑止中）：押すと抑止解除+開通` : x.cur ? `（${esc(view.train)} はこれ）` : `：押すと ${esc(view.train)} をこれに変えます`}">${x.n === 0 ? "通過" : `${esc(x.n)}番`}</button>`).join("");
     if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
   }
 

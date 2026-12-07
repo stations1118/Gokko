@@ -1719,6 +1719,10 @@ public sealed partial class RouteEngine
                     track = s.Track,
                     options = s.Options,
                     source = s.TrackSource,
+                    // 本線を通り抜けられる駅なら、その進路の回路（番線の回路を除く）。手動進路構成の配線図に［通過］ボタンを置く。通れなければ null
+                    throughCircuits = s.St.Routes[r.Dir].Through.Count > 0 && !s.Terminal && !s.IsStart
+                        ? s.St.Routes[r.Dir].Through.SelectMany(d => d.Circuits).Where(c => !s.St.TrackCircuit.ContainsValue(c)).Distinct().ToList()
+                        : null,
                     locked = s.Locked,
                     held = _central.IsHeld(r.Train, s.St.Id),
                     holdArrive = (_central.Hold(r.Train, s.St.Id) & HoldKind.Arrive) != 0,
