@@ -65,15 +65,17 @@
   .tc { width: 96px; flex: none; border: 1px solid #808080; margin-left: -1px; padding: 1px 3px; text-align: center; line-height: 1.25; background: #fff; cursor: pointer; }
   .tc b { font: bold 12px "MS Gothic", "Courier New", monospace; display: block; }
   .tc span { display: block; font-size: 11px; white-space: nowrap; }
-  .tc.k-ltd { background: #c0281e; color: #fff; }
-  .tc.k-exp { background: #4f86ec; color: #fff; }
-  .tc.k-kyu { background: #f08a24; color: #fff; }
-  .tc.k-kai { background: #8a3fc0; color: #fff; }
+  /* 色はダイヤの画面（diapanel.js の TYPE_COLORS）と同じ */
+  .tc.k-ltd { background: #d62828; color: #fff; }
+  .tc.k-exp { background: #1e6fd9; color: #fff; }
+  .tc.k-ku { background: #18a33a; color: #fff; }
+  .tc.k-kyu { background: #f08a00; color: #fff; }
+  .tc.k-kai { background: #b04fd0; color: #fff; }
   .tc.k-loc2 { background: #dfeadb; }
   .tc.k-dead { background: #d4d4d4; }
   .tc:hover { box-shadow: inset 0 0 0 1px #f8b330; }
   .tc.on { outline: 3px solid #0a246a; outline-offset: -3px; box-shadow: inset 0 0 0 5px #ffe36b; }
-  .tc.on.k-ltd, .tc.on.k-exp, .tc.on.k-kyu, .tc.on.k-kai { box-shadow: inset 0 0 0 5px #ffe36b; color: #fff; }
+  .tc.on.k-ltd, .tc.on.k-exp, .tc.on.k-kyu, .tc.on.k-kai, .tc.on.k-ku { box-shadow: inset 0 0 0 5px #ffe36b; color: #fff; }
   .gc { width: 50px; flex: none; border: 1px solid #808080; border-left: none; border-right: none; margin-right: 1px; text-align: center; padding: 2px 1px; font-size: 11px; background: #fff; }
   .gc select { height: 19px; width: 46px; padding: 0; font-size: 11px; }
   .gc.ng { background: #ffd0d0; }
@@ -208,7 +210,7 @@
           列車と列車の間の細いセルで、「－（なし）」「休憩」「渡り」を選べます。渡りは、乗り換えのために駅を移ること・ほかの編成に乗り換えることで、「赤換」のように乗り換える駅の頭の字を出します。下の数字は間の分数です。<br>
           決まり: 休憩は5分以上。渡りは3分以上（赤山町は5分以上）、30分までが目安。前の列車の着駅と次の列車の発駅が違うときは渡りにします。ハンドル（乗務・入換・便乗の時間の合計）は 7:45／15:30 が目安で、近いほうとの差を出します（30分より多く超えると赤）。外れた間は赤（目安を超えるだけなら黄）にし、「注意」の欄に書きます。<br>
           移したあとは、列車を発車の順に並べ直します。前から隣り合っていた列車の間はそのまま、新しく隣り合った間は5分以上あけば休憩にします。列車のなくなった行路は消えます。組んだ行路表は「書く先」の名前の CSV に書き、そのまま使います。空なら、いまの行路表が勤怠管理で作ったものならそれに、手で作ったものなら Duties.edit.csv に書きます（手で作った行路表は書き換えません）。</div>
-        <div class="row legend">色: <span class="tc k-ltd" style="width:auto;cursor:default">特急</span><span class="tc k-kai" style="width:auto;cursor:default">快急</span><span class="tc k-kyu" style="width:auto;cursor:default">急行</span><span class="tc k-exp" style="width:auto;cursor:default">準急・区急</span><span class="tc" style="width:auto;cursor:default">普通</span><span class="tc k-loc2" style="width:auto;cursor:default">普通（大道寺から先）</span><span class="tc k-dead" style="width:auto;cursor:default">回送・試運転</span></div>
+        <div class="row legend">色: <span class="tc k-ltd" style="width:auto;cursor:default">特急</span><span class="tc k-kai" style="width:auto;cursor:default">快急</span><span class="tc k-kyu" style="width:auto;cursor:default">急行</span><span class="tc k-ku" style="width:auto;cursor:default">区急</span><span class="tc k-exp" style="width:auto;cursor:default">準急</span><span class="tc" style="width:auto;cursor:default">普通</span><span class="tc k-loc2" style="width:auto;cursor:default">普通（大道寺から先）</span><span class="tc k-dead" style="width:auto;cursor:default">回送・試運転</span></div>
         <div class="row">移す先: <select id="moveTo"></select> <input id="moveNew" type="text" size="8" maxlength="12" placeholder="例: 臨1">
           　書く先: Duties.<input id="editName" type="text" size="12" maxlength="40" placeholder="空なら自動">.csv
           <button id="moveBtn">選んだ列車を移す</button> <button id="moveClear">選ぶのをやめる</button>　選んだ列車: <span id="moveSel" class="mono">なし</span></div>
@@ -556,8 +558,8 @@
     const known = new Set(data.duties.flatMap((d) => d.view.items.map((x) => x.train)).concat(dia.uncovered.map((u) => u.train)));
     [...picked].forEach((t) => { if (!known.has(t)) picked.delete(t); });
     $("moveSel").textContent = picked.size ? [...picked].join("・") : "なし";
-    // 列車のセル: 列番・発駅と発時刻・着駅と着時刻。色は種別（特急＝赤・快急＝紫・急行＝オレンジ・準急と区急＝青・普通＝白・館浜を通らない普通（大道寺から先）＝緑・回送と試運転＝灰）
-    const typeClass = (type, viaTatehama) => type === "特急" ? "k-ltd" : type === "快急" ? "k-kai" : type === "急行" ? "k-kyu" : ["準急", "区急"].includes(type) ? "k-exp"
+    // 列車のセル: 列番・発駅と発時刻・着駅と着時刻。色は種別（特急＝赤・快急＝紫・急行＝オレンジ・区急＝緑・準急＝青・ダイヤの画面と同じ色。普通＝白・館浜を通らない普通（大道寺から先）＝薄い緑・回送と試運転＝灰）
+    const typeClass = (type, viaTatehama) => type === "特急" ? "k-ltd" : type === "快急" ? "k-kai" : type === "急行" ? "k-kyu" : type === "区急" ? "k-ku" : type === "準急" ? "k-exp"
       : type === "回送" || type === "試運転" ? "k-dead" : type === "普通" && !viaTatehama ? "k-loc2" : "";
     const cell = (t, cls, mark, from, dep, to, arr, title) => `<div class="tc ${cls} ${picked.has(t) ? "on" : ""}" data-pick="${esc(t)}" title="${esc(title)}">
       <b>${esc(t)}${mark ? `<small>(${esc(mark)})</small>` : ""}</b><span>${esc(from || "")}${dep}発</span><span>${esc(to || "")}${arr}着</span></div>`;
