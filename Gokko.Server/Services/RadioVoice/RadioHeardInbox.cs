@@ -9,12 +9,21 @@ public sealed record HeardItem(string MemberId, long CallId, string Partner, Rad
 /// <summary>
 /// 列車無線の聞き取りの結果（<see cref="RadioHeard"/>）の受け口。PC のクライアント（Vosk）・スマホのブラウザ（Web Speech API）・報告ボタンから届く。
 /// ・相手が声（自動運転列車・自動の司令）の通話の当事者からだけ受け取る。それ以外は捨てる
-/// ・文字の長さ・候補の数を切りつめ、1 人 1 秒に 1 回まで
-/// ・言い回しを読んで（端末が選んだ ID があればそれ）、<see cref="TryTake"/> で取り出せるように積む。返事（復唱・聞き返し）は声の側が行う
+/// ・文字の長さ・候補の数を切りつめ、1 人 0.25 秒に 1 回まで
+/// ・端末は息つぎ（0.4 秒）ごとに送ってくるので、「どうぞ」が来るまでつなげて一つの文にする（ユーザーが決めた。2026-12-09）。
+///   「どうぞ」が聞き取れないこともあるので、最後のひとことから <see cref="JoinWait"/> 黙ったら、そこまでで区切る。報告ボタンはすぐ
+/// ・つなげた文から言い回しを読んで（読めなければ端末が選んだ ID）、<see cref="TryTake"/> で取り出せるように積む。返事（復唱・聞き返し）は声の側が行う
 /// </summary>
 public sealed class RadioHeardInbox(TrainRadio radio, ILogger<RadioHeardInbox> logger)
 {
-    private static readonly TimeSpan MinInterval = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan MinInterval = TimeSpan.FromSeconds(0.25);
+    /// <summary>「どうぞ」が聞き取れなかったとき、最後のひとことからこれだけ黙ったら区切る。</summary>
+    public static readonly TimeSpan JoinWait = TimeSpan.FromSeconds(2);
+    private const int MaxPieces = 12; // つなげるのはここまで（それを超えたら区切る）
+
+    private sealed record Pending(string Partner, RadioPhraseTo To, List<RadioHeard> Pieces, DateTime Last);
+    private readonly Dictionary<string, Pending> _pending = new(); // 人 → 「どうぞ」を待っている文
+    private readonly object _pendingLock = new();
     private readonly ConcurrentQueue<HeardItem> _queue = new();
     private readonly ConcurrentDictionary<string, DateTime> _last = new();
     private readonly ConcurrentDictionary<string, string> _buttons = new(); // 報告ボタンを出している人 → 相手（声の参加者 ID）
@@ -55,17 +64,83 @@ public sealed class RadioHeardInbox(TrainRadio radio, ILogger<RadioHeardInbox> l
             Source = heard.Source is RadioHeard.SourceVosk or RadioHeard.SourceWebSpeech or RadioHeard.SourceButton ? heard.Source : ""
         };
         var to = partner == TrainRadio.AutoDispatcherId ? RadioPhraseTo.Dispatcher : RadioPhraseTo.Train;
-        var phrase = clean.Phrase is { } id ? RadioPhrases.For(to).FirstOrDefault(x => x.Id == id) : null;
-        phrase ??= new[] { clean.Text }.Concat(clean.Alternatives).Select(t => RadioPhrases.Match(t, to)).FirstOrDefault(x => x != null);
 
-        _queue.Enqueue(new HeardItem(memberId, clean.CallId, partner, to, clean, phrase, now));
-        logger.LogInformation("列車無線の聞き取り: {Member} → {Partner}「{Text}」（{Source}）→ {Phrase}{Station}", memberId, partner, clean.Text, clean.Source, phrase?.Label ?? (to == RadioPhraseTo.Dispatcher && RadioNaming.Is(clean) ? "名乗り" : "読めず"),
-            clean.Station is { } st ? "（駅: " + st + "）" : "");
+        lock (_pendingLock)
+        {
+            if (clean.Source == RadioHeard.SourceButton)
+            {
+                _pending.Remove(memberId); // ボタンを押したら、話しかけの文は捨てる
+                Enqueue(memberId, partner, to, [clean], now);
+                return new TrainRadioResult { Ok = true };
+            }
+            if (_pending.TryGetValue(memberId, out var open) && (open.Partner != partner || open.Pieces[0].CallId != clean.CallId))
+            {
+                _pending.Remove(memberId);
+                Enqueue(memberId, open.Partner, open.To, open.Pieces, now); // 相手・通話が替わった: 前の文はそこまで
+                open = null;
+            }
+            var pieces = open?.Pieces ?? new List<RadioHeard>();
+            pieces.Add(clean);
+            logger.LogInformation("列車無線の聞き取り（ひとこと）: {Member} → {Partner}「{Text}」（{Source}）", memberId, partner, clean.Text, clean.Source);
+            if (HasOver(clean) || pieces.Count >= MaxPieces)
+            {
+                _pending.Remove(memberId);
+                Enqueue(memberId, partner, to, pieces, now);
+            }
+            else _pending[memberId] = new Pending(partner, to, pieces, now);
+        }
         return new TrainRadioResult { Ok = true };
     }
 
-    /// <summary>積んだ聞き取りの結果を取り出す（古い順）。</summary>
-    public bool TryTake(out HeardItem item) => _queue.TryDequeue(out item!);
+    /// <summary>積んだ聞き取りの結果を取り出す（古い順）。「どうぞ」を待っていて <see cref="JoinWait"/> 黙った文も、ここで区切って積む。</summary>
+    public bool TryTake(out HeardItem item)
+    {
+        var now = DateTime.UtcNow;
+        lock (_pendingLock)
+            foreach (var (member, p) in _pending.Where(x => now - x.Value.Last >= JoinWait).ToList())
+            {
+                _pending.Remove(member);
+                Enqueue(member, p.Partner, p.To, p.Pieces, now);
+            }
+        return _queue.TryDequeue(out item!);
+    }
+
+    /// <summary>「どうぞ」があるか（いちばん確からしい文か、ほかの候補に）。</summary>
+    private static bool HasOver(RadioHeard h) =>
+        new[] { h.Text }.Concat(h.Alternatives).Any(t => RadioPhrases.Normalize(t).Contains("どうぞ", StringComparison.Ordinal));
+
+    /// <summary>ひとことをつなげた文を一つにして積む。言い回しはつなげた文から読み、読めなければ端末が選んだ ID。</summary>
+    private void Enqueue(string memberId, string partner, RadioPhraseTo to, List<RadioHeard> pieces, DateTime now)
+    {
+        var heard = pieces.Count == 1 ? pieces[0] : Join(pieces);
+        var phrase = heard.Source == RadioHeard.SourceButton && heard.Phrase is { } bid ? RadioPhrases.For(to).FirstOrDefault(x => x.Id == bid) : null;
+        phrase ??= new[] { heard.Text }.Concat(heard.Alternatives).Select(t => RadioPhrases.Match(t, to)).FirstOrDefault(x => x != null);
+        phrase ??= pieces.Select(x => x.Phrase).Where(id => id != null).Select(id => RadioPhrases.For(to).FirstOrDefault(x => x.Id == id)).FirstOrDefault(x => x != null);
+
+        _queue.Enqueue(new HeardItem(memberId, heard.CallId, partner, to, heard, phrase, now));
+        logger.LogInformation("列車無線の聞き取り: {Member} → {Partner}「{Text}」（{Source}・{Count} 回分）→ {Phrase}{Station}", memberId, partner, heard.Text, heard.Source, pieces.Count,
+            phrase?.Label ?? (to == RadioPhraseTo.Dispatcher && RadioNaming.Is(heard) ? "名乗り" : "読めず"),
+            heard.Station is { } st ? "（駅: " + st + "）" : "");
+    }
+
+    /// <summary>ひとことをつなげる。候補は、同じ順番の候補どうし（なければいちばん確からしい文）をつなげたもの。</summary>
+    private static RadioHeard Join(List<RadioHeard> pieces)
+    {
+        var text = string.Join(" ", pieces.Select(x => x.Text).Where(t => t.Length > 0));
+        var alts = Enumerable.Range(0, RadioHeard.MaxAlternatives)
+            .Select(i => string.Join(" ", pieces.Select(x => i < x.Alternatives.Count ? x.Alternatives[i] : x.Text).Where(t => t.Length > 0)))
+            .Where(a => a != text).Distinct().ToList();
+        return new RadioHeard
+        {
+            CallId = pieces[0].CallId,
+            Text = text,
+            Alternatives = alts,
+            Phrase = null,
+            Station = pieces.Select(x => x.Station).FirstOrDefault(x => x != null),
+            Confidence = -1,
+            Source = pieces[^1].Source
+        };
+    }
 
     private static string Cut(string? s)
     {
