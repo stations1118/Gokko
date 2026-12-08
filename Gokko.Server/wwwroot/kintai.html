@@ -676,7 +676,7 @@
     // 間のセルを選んでいる最中は描き直さない（選んでいるものが消えないように）
     if (document.activeElement && document.activeElement.dataset && document.activeElement.dataset.gap) return;
     if (drag) return; // 板をつかんで動かしている最中も描き直さない
-    setHtml($("editList"), `<table><tr><th>行路</th><th>始業</th><th>終業</th><th>ハンドル</th><th>担当者</th><th>乗務列車（押して選ぶ・つかんで行路へ落とす・間で休憩／渡りを選ぶ）</th><th>注意</th></tr>
+    setHtml($("editList"), `<table><tr><th>行路</th><th>始業</th><th>終業</th><th>ハンドル</th><th>担当者</th><th>乗務列車</th><th>注意</th></tr>
       <tr data-drop="" data-unassign="1"><td class="${noDuty.length ? "ng" : ""}">未割り当て</td><td colspan="3" class="muted">${noDuty.length} 本</td><td></td><td class="strips"><div class="strip" style="flex-wrap:wrap;row-gap:2px">${noDuty.map((u) =>
         cell(u.train, typeClass(u.type, true), "", u.from, hms(u.dep), u.to, hms(u.arr), `${u.type} ${u.from} ${hms(u.dep)} → ${u.to} ${hms(u.arr)}`)).join("") || `<span class="muted">（ここへ落とすと行路から外します）</span>`}</div></td><td></td></tr>
       ${data.duties.map((d) => { const v = d.view, s = strip(v); return `<tr data-drop="${esc(v.id)}">
