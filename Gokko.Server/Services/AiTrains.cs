@@ -2452,7 +2452,7 @@ public sealed partial class AiTrains : BackgroundService
     private void AutoSpawn(HashSet<string> users, List<PlayerInfo> snapshot, IReadOnlyDictionary<string, string> standIn)
     {
         var now = _clock.Now;
-        List<(string Number, string Station, int? Track)> todo = new();
+        List<(string Number, string Station, int? Track, TimeSpan Due)> todo = new();
         var jumpRemoved = 0;
 
         // ユーザーが運転している列車（継続乗務で残した在線も）の運行番号と、その列車の最初の時刻。
@@ -2548,7 +2548,7 @@ public sealed partial class AiTrains : BackgroundService
                 var track = _central.TrackOverride(number, startId);
                 pending.Add(new PendingTrain(number, startId, track ?? start.Track, track != null, due, held, DiaTime.Wrap(n - due) > TimeSpan.Zero));
                 if (held || DiaTime.Wrap(due - n) > (entryPass ? TimeSpan.FromSeconds(EntryLeadSeconds) : TimeSpan.FromMinutes(2))) continue;
-                todo.Add((number, start.Name, track));
+                todo.Add((number, start.Name, track, due));
             }
             // 出現前の列車が、このあと続けて・折り返して走る列番は、出さない（その列車が出れば、走っている列車の続きとして covered に入る）。
             // 出現前の 回1680 の折り返しの 1781C を別の列車として一覧に出すと、ダイヤグラムで 回1680 → 1781C のつなぎが切れ、
@@ -2570,7 +2570,12 @@ public sealed partial class AiTrains : BackgroundService
         }
 
         if (jumpRemoved > 0) _log.Note($"にぎやかし: ロープレ時刻が飛んだので、走っていた自動運転列車 {jumpRemoved}本を消して、新しい時刻で出し直します");
-        foreach (var (number, station, track) in todo) Add(number, CarsOf(number), station, true, track, standIn: _rail.DiaOf(number) is { } sd && IsStandInDia(sd, number));
+        // 発車時刻の早い順に出す。同じ駅・同じ番線から出る列車が2本あると、先に出した方が番線をふさぎ、もう1本は空くまで出られない。
+        // アリにした・時刻を飛ばした直後は、もう発車時刻を少し過ぎた列車（浜園 09:54:40 発の 984C）と、これから着く列車（浜園 09:56:20 着の 960）が
+        // 同じ番線になることがある。ダイヤの表の並びで出すと、あとの列車が先に番線に入り、先の列車がその後ろを遅れて走る（984C が約4分遅れ、
+        // 大道寺で 984C の接続を待つ 1050 も遅れた）
+        if (now is { } spawnNow) todo.Sort((a, b) => DiaTime.Wrap(a.Due - spawnNow).CompareTo(DiaTime.Wrap(b.Due - spawnNow)));
+        foreach (var (number, station, track, _) in todo) Add(number, CarsOf(number), station, true, track, standIn: _rail.DiaOf(number) is { } sd && IsStandInDia(sd, number));
     }
 
     /// <summary>
