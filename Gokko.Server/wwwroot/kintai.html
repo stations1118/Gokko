@@ -82,6 +82,13 @@
   .gc.warn { background: #fff2b0; }
   td.strips { padding: 3px 6px; }
   #editList { max-height: 70vh; }
+  /* 板をつかんで動かす */
+  .tc { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  .tc.ghost { position: fixed; z-index: 10; pointer-events: none; opacity: .9; box-shadow: 3px 3px 6px rgba(0, 0, 0, .45); margin: 0; }
+  .tc.ghost .more { background: #0a246a; color: #fff; margin: 1px -3px -1px; }
+  body.dragging, body.dragging * { cursor: grabbing !important; }
+  #editList tr.drop td { background: #c9dcff; }
+  #editList tr.newdrop td { color: #0046d5; text-align: center; border: 1px dashed #7f9db9; padding: 8px; }
   td.ngcell { color: #c00000; font-weight: bold; }
   .legend span { display: inline-block; border: 1px solid #808080; padding: 0 6px; margin-right: 4px; }
   .statusbar { display: flex; gap: 2px; padding: 2px; border-top: 1px solid #aca899; background: #ece9d8; }
@@ -207,6 +214,7 @@
     <div data-sheet="edit">
       <fieldset><legend>行路を組む</legend>
         <div class="note">1行が1つの行路です。列車のセルには、列番と、乗る区間の発駅・発時刻、着駅・着時刻が出ます。セルを押して選び（もう一度押すと外れます）、移す先の行路を選んで［移す］を押すと、その行路へ移ります。「新しい行路」を選ぶと、入れた行路番号で行路を作ります。<br>
+          列車の板は、つかんでほかの行路の行へ落としても移せます（マウスは押したまま動かす、タブレットは長押ししてから動かす）。選んである板をつかむと、選んである列車をまとめて移します。いちばん下の行へ落とすと、新しい行路を作ります。<br>
           列車と列車の間の細いセルで、「－（なし）」「休憩」「渡り」を選べます。渡りは、乗り換えのために駅を移ること・ほかの編成に乗り換えることで、「赤換」のように乗り換える駅の頭の字を出します。下の数字は間の分数です。<br>
           決まり: 休憩は5分以上。渡りは3分以上（赤山町は5分以上）、30分までが目安。前の列車の着駅と次の列車の発駅が違うときは渡りにします。ハンドル（乗務・入換・便乗の時間の合計）は 7:45／15:30 が目安で、近いほうとの差を出します（30分より多く超えると赤）。外れた間は赤（目安を超えるだけなら黄）にし、「注意」の欄に書きます。<br>
           移したあとは、列車を発車の順に並べ直します。前から隣り合っていた列車の間はそのまま、新しく隣り合った間は5分以上あけば休憩にします。列車のなくなった行路は消えます。組んだ行路表は「書く先」の名前の CSV に書き、そのまま使います。空なら、いまの行路表が勤怠管理で作ったものならそれに、手で作ったものなら Duties.edit.csv に書きます（手で作った行路表は書き換えません）。</div>
@@ -604,14 +612,108 @@
     const noDuty = dia.uncovered;
     // 間のセルを選んでいる最中は描き直さない（選んでいるものが消えないように）
     if (document.activeElement && document.activeElement.dataset && document.activeElement.dataset.gap) return;
-    setHtml($("editList"), `<table><tr><th>行路</th><th>始業</th><th>終業</th><th>ハンドル</th><th>担当者</th><th>乗務列車（押して選ぶ・間で休憩／渡りを選ぶ）</th><th>注意</th></tr>
+    if (drag) return; // 板をつかんで動かしている最中も描き直さない
+    setHtml($("editList"), `<table><tr><th>行路</th><th>始業</th><th>終業</th><th>ハンドル</th><th>担当者</th><th>乗務列車（押して選ぶ・つかんで行路へ落とす・間で休憩／渡りを選ぶ）</th><th>注意</th></tr>
       ${noDuty.length ? `<tr><td class="ng">行路なし</td><td colspan="3" class="muted">${noDuty.length} 本</td><td></td><td class="strips"><div class="strip" style="flex-wrap:wrap;row-gap:2px">${noDuty.map((u) =>
         cell(u.train, typeClass(u.type, true), "", u.from, hms(u.dep), u.to, hms(u.arr), `${u.type} ${u.from} ${hms(u.dep)} → ${u.to} ${hms(u.arr)}`)).join("")}</div></td><td></td></tr>` : ""}
-      ${data.duties.map((d) => { const v = d.view, s = strip(v); return `<tr>
+      ${data.duties.map((d) => { const v = d.view, s = strip(v); return `<tr data-drop="${esc(v.id)}">
         <td class="mono">${esc(v.id)}</td><td class="mono">${hm(v.start)}</td><td class="mono">${hm(v.end)}</td><td class="mono">${handleText(v.handleMinutes)}</td>
         <td class="mono">${d.user ? "ID:" + esc(d.user) : `<span class="muted">なし</span>`}</td>
         <td class="strips">${s.html}</td>
-        <td>${s.notes.map((n) => `<div class="${n.ng ? "ng" : ""}">${esc(n.s)}</div>`).join("")}</td></tr>`; }).join("")}</table>`);
+        <td>${s.notes.map((n) => `<div class="${n.ng ? "ng" : ""}">${esc(n.s)}</div>`).join("")}</td></tr>`; }).join("")}
+      <tr data-drop="" data-new="1" class="newdrop"><td colspan="7">＋ 新しい行路（列車の板をここへ落とすと、行路番号を聞いて新しい行路を作ります）</td></tr></table>`);
+  }
+
+  // ---- 列車の板をつかんで、ほかの行路の行へ落とす ----
+  // マウスは押したまま少し動かすと、タッチ（タブレット）は長押しするとつかむ。選んである板をつかむと、選んである列車をまとめて移す。
+  // 落とす先は行路の行（どこでもよい）と、いちばん下の「新しい行路」の行。行路なしの行には落とせない（行路から外す操作はない）
+  let drag = null, dragClick = false;
+  const dragEnd = () => {
+    if (!drag) return;
+    clearTimeout(drag.timer);
+    if (drag.ghost) drag.ghost.remove();
+    document.querySelectorAll("#editList tr.drop").forEach((r) => r.classList.remove("drop"));
+    document.body.classList.remove("dragging");
+    drag = null;
+  };
+  const dropRow = (x, y) => { const el = document.elementFromPoint(x, y); return el && el.closest("#editList tr[data-drop]"); };
+  function dragBegin() {
+    drag.started = true;
+    const g = drag.src.cloneNode(true);
+    g.classList.remove("on");
+    g.classList.add("ghost");
+    if (drag.trains.length > 1) g.insertAdjacentHTML("beforeend", `<span class="more">ほか ${drag.trains.length - 1} 本</span>`);
+    document.body.appendChild(g);
+    drag.ghost = g;
+    document.body.classList.add("dragging");
+    dragMove(drag.x, drag.y);
+  }
+  function dragMove(x, y) {
+    drag.ghost.style.left = `${x - 48}px`;
+    drag.ghost.style.top = `${y - 24}px`;
+    const row = dropRow(x, y);
+    document.querySelectorAll("#editList tr.drop").forEach((r) => { if (r !== row) r.classList.remove("drop"); });
+    if (row) row.classList.add("drop");
+  }
+  async function dragDrop(x, y) {
+    const row = dropRow(x, y), trains = drag.trains;
+    dragEnd();
+    if (!row) return;
+    let to = row.dataset.drop, newId = "";
+    if (row.dataset.new) {
+      newId = await askText("新しい行路の行路番号を入れてください（例: 臨1）");
+      if (!newId) return;
+      to = "";
+    } else {
+      const d = data.duties.find((x) => x.view.id === to);
+      if (d && trains.every((t) => d.view.items.some((x) => x.train === t))) return; // もとの行路に落とした
+    }
+    const r = await act("POST", "/duties/move", { trains, to, newId, name: $("editName").value.trim() || null });
+    if (r) { trains.forEach((t) => picked.delete(t)); await loadDiagram(); }
+  }
+  $("editList").addEventListener("pointerdown", (ev) => {
+    const c = ev.target.closest(".tc[data-pick]");
+    if (!c || ev.button !== 0 || drag) return;
+    const t = c.dataset.pick;
+    drag = { src: c, trains: picked.has(t) ? [...picked] : [t], x: ev.clientX, y: ev.clientY, x0: ev.clientX, y0: ev.clientY, mouse: ev.pointerType === "mouse", started: false };
+    if (!drag.mouse) drag.timer = setTimeout(() => { if (drag && !drag.started) dragBegin(); }, 350); // タッチは長押しでつかむ
+  });
+  document.addEventListener("pointermove", (ev) => {
+    if (!drag) return;
+    drag.x = ev.clientX; drag.y = ev.clientY;
+    const far = Math.hypot(ev.clientX - drag.x0, ev.clientY - drag.y0);
+    if (!drag.started) {
+      if (drag.mouse && far > 5) dragBegin();
+      else if (!drag.mouse && far > 10) dragEnd(); // 長押しの前に指が動いたら、一覧を流す操作
+      return;
+    }
+    dragMove(ev.clientX, ev.clientY);
+  });
+  document.addEventListener("pointerup", (ev) => {
+    if (!drag) return;
+    if (drag.started) { dragClick = true; setTimeout(() => { dragClick = false; }); dragDrop(ev.clientX, ev.clientY); }
+    else dragEnd();
+  });
+  document.addEventListener("pointercancel", dragEnd);
+  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") dragEnd(); });
+  // つかんでいる間は、指で画面が流れないようにする
+  document.addEventListener("touchmove", (ev) => { if (drag && drag.started) ev.preventDefault(); }, { passive: false });
+
+  // 1行の文字を聞く窓（OK で入れた文字、キャンセルで空）
+  function askText(label) {
+    return new Promise((resolve) => {
+      const m = document.createElement("div");
+      m.className = "modal";
+      m.innerHTML = `<div class="dialog"><div class="titlebar"><span class="icon">勤</span>勤怠管理</div>
+        <div class="body" style="grid-template-columns:1fr"><div>${esc(label)}</div><input type="text" maxlength="12" size="12"></div>
+        <div class="buttons"><button data-b="ok">OK</button><button data-b="">キャンセル</button></div></div>`;
+      const input = m.querySelector("input");
+      const done = (v) => { m.remove(); resolve(v); };
+      m.addEventListener("click", (ev) => { const b = ev.target.closest("button[data-b]"); if (b) done(b.dataset.b ? input.value.trim() : ""); });
+      m.addEventListener("keydown", (ev) => { if (ev.key === "Enter") done(input.value.trim()); if (ev.key === "Escape") done(""); });
+      document.body.appendChild(m);
+      input.focus();
+    });
   }
   $("editList").addEventListener("change", async (ev) => {
     const s = ev.target.closest("select[data-gap]");
@@ -622,7 +724,7 @@
   });
   $("editList").addEventListener("click", (ev) => {
     const c = ev.target.closest("[data-pick]");
-    if (!c) return;
+    if (!c || dragClick) return; // 板を落としたあとの click では、選ぶ・外すをしない
     const t = c.dataset.pick;
     if (picked.has(t)) picked.delete(t); else picked.add(t);
     drawEdit();
