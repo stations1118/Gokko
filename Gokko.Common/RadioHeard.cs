@@ -102,9 +102,9 @@ public static class RadioPhrases
         new(Ack, "了解", RadioPhraseTo.Train, ["了解"]),
         new(End, "おわり", RadioPhraseTo.Train, ["おわり", "以上"]),
 
-        new(ReportStop, "停止しました", RadioPhraseTo.Dispatcher, ["停止しました", "止まりました", "特発"]),
+        new(ReportStop, "停止しました", RadioPhraseTo.Dispatcher, ["停止しました", "止まりました", "特発", "停車しております", "停車しています", "停車しました", "を認め", "で停車"]),
         new(ReportProtect, "防護無線を発報しました", RadioPhraseTo.Dispatcher, ["防護無線を発報"]),
-        new(ReportClear, "支障なし", RadioPhraseTo.Dispatcher, ["支障なし", "異常なし", "復帰しました"]),
+        new(ReportClear, "支障なし", RadioPhraseTo.Dispatcher, ["支障なし", "異常なし", "復帰しました", "支障はありません", "支障ありません", "支障もありません", "支障はない"]),
         new(Ack, "了解", RadioPhraseTo.Dispatcher, ["了解"]),
         new(Again, "もう一度", RadioPhraseTo.Dispatcher, ["もう一度"])
     ];
@@ -115,6 +115,8 @@ public static class RadioPhrases
     /// <summary>
     /// 聞き取った文から言い回しを読む（入っている言い方のうち、いちばん長いものの言い回し）。読めなければ null。
     /// 空白は無視する（Vosk は言葉の間に空白を入れる）。
+    /// 運転士の報告は、ひとつの文に停止と支障なしが両方あれば支障なしを取る（「…特発動作を認め停車しております。運転に支障はありません。どうぞ」。
+    /// ユーザーの言い方 2026-12-09）。防護無線の発報は停止より先に取る。
     /// </summary>
     public static RadioPhrase? Match(string? text, RadioPhraseTo to)
     {
@@ -122,9 +124,11 @@ public static class RadioPhrases
         if (t.Length == 0) return null;
         return For(to).SelectMany(p => p.Sayings.Select(s => (Phrase: p, Saying: Normalize(s))))
                    .Where(x => x.Saying.Length > 0 && t.Contains(x.Saying, StringComparison.Ordinal))
-                   .OrderByDescending(x => x.Saying.Length).Select(x => x.Phrase).FirstOrDefault()
+                   .OrderByDescending(x => Rank(x.Phrase.Id)).ThenByDescending(x => x.Saying.Length).Select(x => x.Phrase).FirstOrDefault()
                ?? Misheard(t, to);
     }
+
+    private static int Rank(string id) => id switch { ReportClear => 3, ReportProtect => 2, ReportStop => 1, _ => 0 };
 
     /// <summary>
     /// 一覧の言い方が入っていなかったときの、聞き違いを拾う決まり（聞き取りの部品の語彙にない言葉があるため）。
