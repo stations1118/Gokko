@@ -536,27 +536,50 @@ public static class AdminEndpoints
         // ---- 勤怠管理（kintai.html）: 乗務員（社員番号）と、行路への割り当て ----
         // /api/kintai はヘッダー X-Kintai-Key に、管理キーか勤怠管理の鍵（KintaiKey。公開する用）を付けて呼ぶ。
         // 勤怠管理の鍵で入ったときは、乗務員の登録・編集・パスワード・役職（/api/admin/crew/...）は使えず、名簿も社員番号・所属だけを返す
+        // 司令員・管理者は、乗務メニューから鍵なしで入れる（ログインの合い札 X-Crew-Token）。役職だけを見て、司令員の出勤は要らない。
+        // 勤怠管理を開いても司令員の出勤にはならない（SetRoleAttend を呼ぶのは /api/tid/crew/role-attend だけ）ので、
+        // 司令員がいる・いないで変わる自動の動き（詰まりの自動ほどき・自動退勤など。CrewRoster.DispatcherOnDuty）は変わらない
         var kintai = app.MapGroup("/api/kintai").AddEndpointFilter(async (ctx, next) =>
         {
             var given = ctx.HttpContext.Request.Headers["X-Kintai-Key"].ToString();
-            var full = given.Length > 0 && !string.IsNullOrEmpty(options.AdminKey) && SameKey(given, options.AdminKey);
+            var keyed = given.Length > 0 && !string.IsNullOrEmpty(options.AdminKey) && SameKey(given, options.AdminKey);
             var limited = given.Length > 0 && !string.IsNullOrEmpty(options.KintaiKey) && SameKey(given, options.KintaiKey);
-            // 司令員は、乗務メニューから鍵なしで入れる（ログインの合い札 X-Crew-Token。勤怠管理の鍵でできることに加えて、行路表も扱える）
             var dispatcher = false;
-            if (!full)
+            var manager = false;
+            if (!keyed)
             {
                 var crew = ctx.HttpContext.RequestServices.GetRequiredService<CrewRoster>();
                 var id = crew.CrewIdOf(ctx.HttpContext.Request);
                 dispatcher = id != null && crew.HasRole(id, CrewRoster.DispatcherRole);
-                if (!limited && !dispatcher)
-                    return Results.Problem(id == null ? "管理キーが違います" : "勤怠管理は、役職「司令員」の人だけが開けます", statusCode: 401);
+                manager = id != null && crew.HasRole(id, CrewRoster.AdminRole);
+                if (!limited && !dispatcher && !manager)
+                    return Results.Problem(id == null ? "管理キーが違います" : "勤怠管理は、役職「司令員」か「管理者」の人だけが開けます", statusCode: 401);
             }
+            var full = keyed || manager; // 乗務員タブ（名簿の全部・申請・役職）は管理キーと管理者
             ctx.HttpContext.Items[KintaiFull] = full;
-            ctx.HttpContext.Items[KintaiDuty] = full || dispatcher; // 行路表（切り替え・運行番号から作る・行路を組む）は管理キーと司令員。勤怠管理の鍵ではできない
+            ctx.HttpContext.Items[KintaiKeyed] = keyed;
+            ctx.HttpContext.Items[KintaiDuty] = full || dispatcher; // 行路表（切り替え・運行番号から作る・行路を組む）は管理キー・管理者・司令員。勤怠管理の鍵ではできない
             return await next(ctx);
         });
         MapKintai(admin);
         MapKintai(kintai);
+
+        // 乗務員の管理（勤怠管理の乗務員タブ: 登録・編集・パスワード・申請・役職・出勤の付け外し）。
+        // /api/admin（管理キー）と、/api/crewadmin（管理キーか、役職「管理者」の人のログインの合い札 X-Crew-Token）の両方に置く
+        var crewAdmin = app.MapGroup("/api/crewadmin").AddEndpointFilter(async (ctx, next) =>
+        {
+            if (!string.IsNullOrEmpty(options.AdminKey) && SameKey(ctx.HttpContext.Request.Headers["X-Admin-Key"].ToString(), options.AdminKey))
+                return await next(ctx);
+            var crew = ctx.HttpContext.RequestServices.GetRequiredService<CrewRoster>();
+            var token = ctx.HttpContext.Request.CrewToken();
+            if (crew.UserOfToken(token) is not { } id)
+                return CrewAuth.LoginExpired(token);
+            if (!crew.HasRole(id, CrewRoster.AdminRole))
+                return Results.Json(new { message = $"ID:{id} には管理者の役職がありません" }, statusCode: 403);
+            return await next(ctx);
+        });
+        MapCrewAdmin(admin);
+        MapCrewAdmin(crewAdmin);
         // 行路を組む（列車を選んで、ほかの行路・新しい行路へ移す。行路名を変える。Data/Duties.{名前}.csv に書いて読む。管理キーと司令員）
         var dutyDataDir = Path.IsPathRooted(options.DataDirectory) ? options.DataDirectory : Path.Combine(AppContext.BaseDirectory, options.DataDirectory);
         foreach (var g in new[] { admin, kintai })
@@ -581,28 +604,6 @@ public static class AdminEndpoints
                 return Results.Ok(new { ok = true, file, message = $"行路 {req.From!.Trim()} を {req.To!.Trim()} に変え、{file} に書きました" });
             });
 
-        // ユーザーを作る（社員番号と、作ったパスワードを返す。本人に伝える。秘密の質問は本人が最初のログインで決める）
-        admin.MapPost("/crew/users", (CrewCreateRequest req, CrewRoster crew) =>
-        {
-            var (id, password, error) = crew.AddUser(req.Name, req.JoinYear ?? 0, req.Depot, req.Id);
-            return error != null ? Results.BadRequest(new { message = error }) : Results.Ok(new { id, password });
-        });
-        // 名簿を書き換える（社員番号・ユーザー名・入社年度・所属。割り当てとログインは引き継ぐ）
-        admin.MapPost("/crew/users/update", (CrewUpdateRequest req, CrewRoster crew) =>
-            crew.Update(req.Id, req.NewId, req.Name, req.JoinYear ?? 0, req.Depot) is { } err
-                ? Results.BadRequest(new { message = err })
-                : Results.Ok(new { ok = true }));
-        // パスワードを出し直す（秘密の質問を忘れた人など）
-        admin.MapPost("/crew/reset", (CrewLoginRequest req, CrewRoster crew) =>
-        {
-            var (password, error) = crew.ResetByAdmin(req.Id);
-            return error != null ? Results.BadRequest(new { message = error }) : Results.Ok(new { password });
-        });
-        admin.MapPost("/crew/users/delete", (CrewLoginRequest req, CrewRoster crew) =>
-            crew.RemoveUser(req.Id) ? Results.Ok(new { ok = true }) : Results.NotFound(new { message = "その人はいません" }));
-        // Discord の紐づけを外す（Discord を作り直した人など。外すとログアウトする。本人は Discord で申請し直す。社員番号を入れれば、この人に戻せる）
-        admin.MapPost("/crew/discord/unlink", (CrewLoginRequest req, CrewRoster crew) =>
-            crew.UnlinkDiscord(req.Id) is { } err ? Results.BadRequest(new { message = err }) : Results.Ok(new { ok = true }));
         // 停止位置目標（Data/StopMarkers.*.csv）を読んだ中身を確かめる。
         // 何も付けなければ全部と読んだときのおかしな所。station と cars を付けると、その駅・番線・向きでその両数が止まる停目（dir は up・down、track は 1・X・引上 など）
         // ランカーブ（1駅間の走り方の記録）を、日・利用者・形式・駅・自動/手動で選んで返す。points=true で行も含める
@@ -630,22 +631,7 @@ public static class AdminEndpoints
                     : new { found = false, dir = d == Dir.Up ? "up" : "down", station, track }),
             });
         });
-        // Discord で申請した人（承認すると名簿に入る。社員番号を入れて申請した人は、その人に紐づく）
         admin.MapGet("/load", (ServerLoad load) => Results.Ok(load.View())); // サーバーの負荷（直近1時間）
-        admin.MapGet("/crew/applications", (CrewRoster crew) => Results.Ok(new { applications = crew.Applications() }));
-        admin.MapPost("/crew/applications/approve", (CrewApplicationRequest req, CrewRoster crew) =>
-        {
-            var (id, error) = crew.Approve(req.Key);
-            return error != null ? Results.BadRequest(new { message = error }) : Results.Ok(new { id });
-        });
-        admin.MapPost("/crew/applications/reject", (CrewApplicationRequest req, CrewRoster crew) =>
-            crew.Reject(req.Key) ? Results.Ok(new { ok = true }) : Results.NotFound(new { message = "その申請はありません" }));
-        // 役職を振る・外す（司令員など）
-        admin.MapPost("/crew/roles", (CrewRoleRequest req, CrewRoster crew) =>
-            crew.SetRole(req.Id, req.Role, req.On) is { } err ? Results.BadRequest(new { message = err }) : Results.Ok(new { ok = true }));
-        // 出勤を付ける・外す（乗務員タブから）
-        admin.MapPost("/crew/attend", (CrewAttendRequest req, CrewRoster crew) =>
-            crew.SetAttend(req.Id, req.On) is { } err ? Results.BadRequest(new { message = err }) : Results.Ok(new { ok = true }));
 
         // 勤怠管理で作った行路表の一覧と、消す（管理画面だけ。管理キーで。もとからある行路表は出さず、消さない）
         admin.MapGet("/duties/kintai-files", (DutyRosters rosters) =>
@@ -657,8 +643,54 @@ public static class AdminEndpoints
     }
 
     private const string KintaiFull = "kintaiFull";
+    private const string KintaiKeyed = "kintaiKeyed";
     private const string KintaiDuty = "kintaiDuty";
-    private const string DutyDenied = "行路表を扱うのは、管理キーか司令員だけです";
+    private const string DutyDenied = "行路表を扱うのは、管理キー・管理者・司令員だけです";
+
+    /// <summary>
+    /// 乗務員の管理（勤怠管理の乗務員タブ）。/api/admin（管理キー）と /api/crewadmin（管理キーか役職「管理者」）に置く。
+    /// どちらのまとまりも、管理キーか管理者でなければ入れないので、管理者の役職の付け外しも、管理キーで入った人と管理者だけができる。
+    /// </summary>
+    private static void MapCrewAdmin(RouteGroupBuilder g)
+    {
+        // ユーザーを作る（社員番号と、作ったパスワードを返す。本人に伝える。秘密の質問は本人が最初のログインで決める）
+        g.MapPost("/crew/users", (CrewCreateRequest req, CrewRoster crew) =>
+        {
+            var (id, password, error) = crew.AddUser(req.Name, req.JoinYear ?? 0, req.Depot, req.Id);
+            return error != null ? Results.BadRequest(new { message = error }) : Results.Ok(new { id, password });
+        });
+        // 名簿を書き換える（社員番号・ユーザー名・入社年度・所属。割り当てとログインは引き継ぐ）
+        g.MapPost("/crew/users/update", (CrewUpdateRequest req, CrewRoster crew) =>
+            crew.Update(req.Id, req.NewId, req.Name, req.JoinYear ?? 0, req.Depot) is { } err
+                ? Results.BadRequest(new { message = err })
+                : Results.Ok(new { ok = true }));
+        // パスワードを出し直す（秘密の質問を忘れた人など）
+        g.MapPost("/crew/reset", (CrewLoginRequest req, CrewRoster crew) =>
+        {
+            var (password, error) = crew.ResetByAdmin(req.Id);
+            return error != null ? Results.BadRequest(new { message = error }) : Results.Ok(new { password });
+        });
+        g.MapPost("/crew/users/delete", (CrewLoginRequest req, CrewRoster crew) =>
+            crew.RemoveUser(req.Id) ? Results.Ok(new { ok = true }) : Results.NotFound(new { message = "その人はいません" }));
+        // Discord の紐づけを外す（Discord を作り直した人など。外すとログアウトする。本人は Discord で申請し直す。社員番号を入れれば、この人に戻せる）
+        g.MapPost("/crew/discord/unlink", (CrewLoginRequest req, CrewRoster crew) =>
+            crew.UnlinkDiscord(req.Id) is { } err ? Results.BadRequest(new { message = err }) : Results.Ok(new { ok = true }));
+        // Discord で申請した人（承認すると名簿に入る。社員番号を入れて申請した人は、その人に紐づく）
+        g.MapGet("/crew/applications", (CrewRoster crew) => Results.Ok(new { applications = crew.Applications() }));
+        g.MapPost("/crew/applications/approve", (CrewApplicationRequest req, CrewRoster crew) =>
+        {
+            var (id, error) = crew.Approve(req.Key);
+            return error != null ? Results.BadRequest(new { message = error }) : Results.Ok(new { id });
+        });
+        g.MapPost("/crew/applications/reject", (CrewApplicationRequest req, CrewRoster crew) =>
+            crew.Reject(req.Key) ? Results.Ok(new { ok = true }) : Results.NotFound(new { message = "その申請はありません" }));
+        // 役職を振る・外す（司令員・管理者など）
+        g.MapPost("/crew/roles", (CrewRoleRequest req, CrewRoster crew) =>
+            crew.SetRole(req.Id, req.Role, req.On) is { } err ? Results.BadRequest(new { message = err }) : Results.Ok(new { ok = true }));
+        // 出勤を付ける・外す（乗務員タブから）
+        g.MapPost("/crew/attend", (CrewAttendRequest req, CrewRoster crew) =>
+            crew.SetAttend(req.Id, req.On) is { } err ? Results.BadRequest(new { message = err }) : Results.Ok(new { ok = true }));
+    }
 
     /// <summary>勤怠管理の、管理キーでも勤怠管理の鍵でも使えるもの（一覧・行路の割り当て・自動割り当て・臨変・行路表の切り替え）。</summary>
     private static void MapKintai(RouteGroupBuilder g)
@@ -695,7 +727,8 @@ public static class AdminEndpoints
             var missing = crew.Assignments().Where(a => roster.DutyById(a.Duty) == null).Select(a => new { duty = a.Duty, user = a.User }).ToList();
             return Results.Ok(new
             {
-                full, users, duties, extras, trains, missing, problems = roster.Problems, hasDuties = roster.Duties.Count > 0,
+                full, keyed = http.Items[KintaiKeyed] is not false, // 管理キーで入ったか（管理画面へのリンクを出す。管理者のログインでは出さない）
+                users, duties, extras, trains, missing, problems = roster.Problems, hasDuties = roster.Duties.Count > 0,
                 dutyFile = roster.File, dutyFileExists = roster.Exists, dutyEdit, dutyFiles = dutyEdit ? rosters.Files() : new List<string>(),
                 depots = CrewRoster.Depots, roleNames = CrewRoster.RoleNames, joinYearFrom = CrewRoster.JoinYears.From, joinYearTo = CrewRoster.JoinYears.To
             });

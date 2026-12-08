@@ -204,7 +204,7 @@
   const $ = (id) => document.getElementById(id);
   let key = "";
   try { key = sessionStorage.getItem("gokkoAdminKey") || ""; } catch (e) {}
-  // 乗務メニューから開いた司令員は、鍵なしで入る（メニューから引き継いだ、このタブだけのログインの合い札。crewsession.js）
+  // 乗務メニューから開いた司令員・管理者は、鍵なしで入る（出勤は要らない）（メニューから引き継いだ、このタブだけのログインの合い札。crewsession.js）
   // URL を直接開いたタブでは引き継がないので、管理キーか、乗務メニューからのログインが要る
   const crewToken = GokkoCrew.token();
   $("key").value = key;
@@ -263,13 +263,13 @@
     $("eName").focus();
   }
 
-  // 乗務員の登録・編集・パスワード・役職・出勤の付け外しは管理キーだけ（/api/admin）。ほかは勤怠管理の鍵でも使える（/api/kintai）
+  // 乗務員の登録・編集・パスワード・役職・出勤の付け外しは管理キー（/api/admin）か、役職「管理者」のログイン（/api/crewadmin）だけ。
+  // ほかは勤怠管理の鍵・司令員のログインでも使える（/api/kintai）
   const adminOnly = ["/crew/users", "/crew/reset", "/crew/roles", "/crew/attend", "/crew/applications", "/crew/discord"];
   async function api(method, path, body) {
     const isAdmin = adminOnly.some((p) => path === p || path.startsWith(p + "/")) && path !== "/crew/attend/clear";
-    return Gokko.api((isAdmin ? "/api/admin" : "/api/kintai") + path, {
-      method, headers: !key && crewToken && !isAdmin ? { "X-Crew-Token": crewToken } : { [isAdmin ? "X-Admin-Key" : "X-Kintai-Key"]: key }, body,
-    });
+    if (!key && crewToken) return Gokko.api((isAdmin ? "/api/crewadmin" : "/api/kintai") + path, { method, headers: { "X-Crew-Token": crewToken }, body });
+    return Gokko.api((isAdmin ? "/api/admin" : "/api/kintai") + path, { method, headers: { [isAdmin ? "X-Admin-Key" : "X-Kintai-Key"]: key }, body });
   }
   async function act(method, path, body) {
     try { const r = await api(method, path, body); await refresh(); return r; }
@@ -317,10 +317,10 @@
 
   function draw() {
     if (!data) return;
-    // 勤怠管理の鍵で入ったときは、乗務員タブを出さない
+    // 勤怠管理の鍵・司令員のログインで入ったときは、乗務員タブを出さない（管理キーと管理者だけ）
     const full = data.full !== false;
     document.querySelector('.tab[data-tab="users"]').hidden = !full;
-    $("adminLink").hidden = !full;
+    $("adminLink").hidden = !full || data.keyed === false; // 管理画面は管理キーで入ったときだけ（管理者のログインでは開けない）
     const dutyEdit = data.dutyEdit !== false; // 行路表を扱える（管理キー・司令員。勤怠管理の鍵ではできない）
     document.querySelector('.tab[data-tab="edit"]').hidden = !dutyEdit;
     if ((!full && tab === "users") || (!dutyEdit && tab === "edit")) { tab = "duties"; showTab(); }
@@ -438,10 +438,10 @@
   }
   async function refreshOnce() {
     $("clock").textContent = GokkoClock.fmt(GokkoClock.now()); // ロープレ時刻（なければこの PC の時計）
-    if (!key && !crewToken) { $("conn").textContent = "管理キーを入力して［接続］を押してください（司令員は、乗務メニューでログインしてから開いてください）"; return; }
+    if (!key && !crewToken) { $("conn").textContent = "管理キーを入力して［接続］を押してください（司令員・管理者は、乗務メニューでログインしてから開いてください）"; return; }
     try {
       data = await api("GET", "/crew");
-      $("conn").textContent = key ? "接続しました" : "司令員のログインで接続しました";
+      $("conn").textContent = key ? "接続しました" : data.full !== false ? "管理者のログインで接続しました" : "司令員のログインで接続しました";
       if (!$("newYear").options.length) {
         let ys = ""; for (let y = data.joinYearTo; y >= data.joinYearFrom; y--) ys += `<option value="${y}">${y}（${era(y)}）</option>`;
         $("newYear").innerHTML = ys;
@@ -454,7 +454,7 @@
     await drawRoleAttend();
   }
 
-  // ---- Discord で申請した人（管理キーだけ。承認すると名簿に入る。社員番号を入れて申請した人は、その人に紐づく） ----
+  // ---- Discord で申請した人（管理キーと管理者だけ。承認すると名簿に入る。社員番号を入れて申請した人は、その人に紐づく） ----
   async function loadApplications() {
     let apps = [];
     try { apps = (await api("GET", "/crew/applications")).applications || []; } catch (e) { setHtml($("apps"), `<span class="ng">${esc(e.message)}</span>`); return; }

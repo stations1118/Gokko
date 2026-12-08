@@ -33,7 +33,12 @@ public sealed class CrewRoster
     public const string RelayKeyRole = "信号扱い";
     /// <summary>「運転課課長代理」は、運転課の画面で、催物用の臨時列車の申請を承認できる。</summary>
     public const string PlanningRole = "運転課課長代理";
-    public static readonly string[] RoleNames = [DispatcherRole, RelayKeyRole, PlanningRole];
+    /// <summary>
+    /// 「管理者」は、管理キーなしで、ログインだけで勤怠管理の乗務員タブ（乗務員の登録・申請の受理・役職の付与など）を扱える。
+    /// 管理者の役職を付け外しできるのは、管理キーで入った人と管理者だけ。出勤はしない（司令員がいる・いないには関わらない）。
+    /// </summary>
+    public const string AdminRole = "管理者";
+    public static readonly string[] RoleNames = [DispatcherRole, RelayKeyRole, PlanningRole, AdminRole];
     /// <summary>出勤する役職（勤怠管理の「出勤者」に出す）。</summary>
     private static readonly string[] AttendRoleNames = [DispatcherRole, RelayKeyRole];
 
