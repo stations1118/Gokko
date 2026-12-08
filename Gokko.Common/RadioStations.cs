@@ -48,8 +48,16 @@ public static class RadioStations
         new("館浜", "たてはま", ["館 浜", "たて はま", "たて 浜"], ["館浜", "館はま", "館山", "たてはま"])
     ];
 
-    /// <summary>司令の名乗り（「館浜司令」）。駅の館浜と取り違えないよう、拾う前に除く。</summary>
-    private static readonly string[] DispatcherNames = ["館浜司令", "館はま司令", "館は司令", "館山司令", "たてはま司令"];
+    /// <summary>
+    /// 司令の名乗り（「こちら館浜司令」「以上、館浜司令、おわり」）。駅の館浜と取り違えないよう、拾う前に除く。
+    /// 館浜の聞こえ方 ＋ 司令の聞こえ方（指令・司・市など）か、こちら・以上 ＋ 館浜の聞こえ方。
+    /// </summary>
+    private static readonly System.Text.RegularExpressions.Regex DispatcherName = new(
+        "(?:こちら|以上)?(?:館浜|館はま|館は|館山|たてはま|たて)(?:司令|指令|司|指|市|し)|(?:こちら|以上)(?:館浜|館はま|館は|館山|たてはま|たて)",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>絞った聞き取りに足す司令の名乗りの言葉。司令・指令の直前と、こちら・以上の直後の言葉（「館浜」）は駅として拾わない。</summary>
+    private static readonly string[] DispatcherWords = ["司令", "指令", "こちら", "以上", "駅", "で"]; // 駅・で は駅名のあとに続く言葉（駅名の音を食われないように）
 
     /// <summary>絞った聞き取りで使う言葉の読み。</summary>
     private static readonly Dictionary<string, string> WordKana = new()
@@ -65,7 +73,7 @@ public static class RadioStations
 
     /// <summary>駅名だけに絞った聞き取り（Vosk の grammar）に渡す JSON。文字は UTF-8 のまま（\u で書かない。Vosk は \u を読まない）。</summary>
     public static string Grammar() =>
-        JsonSerializer.Serialize(All.SelectMany(s => s.Spellings).Distinct().Append("[unk]").ToArray(),
+        JsonSerializer.Serialize(All.SelectMany(s => s.Spellings).Distinct().Concat(DispatcherWords).Append("[unk]").ToArray(),
             new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
 
     /// <summary>
@@ -76,10 +84,23 @@ public static class RadioStations
     {
         var runs = new List<string>();
         var run = new StringBuilder();
-        foreach (var word in (text ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Append("[unk]"))
+        var lastRunAt = -9;    // 最後に足した言葉のつながりが終わった位置
+        var skipUntil = -1;    // こちら・以上のすぐあと（この位置まで）のつながりは捨てる
+        var words = (text ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Append("[unk]").ToArray();
+        for (var i = 0; i < words.Length; i++)
         {
+            var word = words[i];
+            if (word is "司令" or "指令")
+            {
+                // 「館浜司令」の館浜は駅ではない（間に分からない言葉が1つ入っても）
+                run.Clear();
+                if (lastRunAt >= i - 2 && runs.Count > 0) runs.RemoveAt(runs.Count - 1);
+                continue;
+            }
+            if (word is "こちら" or "以上") { run.Clear(); skipUntil = i + 3; continue; }
             if (WordKana.TryGetValue(word, out var kana)) { run.Append(kana); continue; }
-            if (run.Length > 0) runs.Add(Sound(run.ToString()));
+            if (run.Length > 0 && i - 1 > skipUntil) { runs.Add(Sound(run.ToString())); lastRunAt = i; }
+            else if (run.Length > 0) lastRunAt = -9; // 名乗りの館浜として捨てた
             run.Clear();
         }
 
@@ -93,12 +114,26 @@ public static class RadioStations
     public static string? FromText(string? text)
     {
         var t = Normalize(text);
-        foreach (var name in DispatcherNames) t = t.Replace(Normalize(name), "", StringComparison.Ordinal);
+        t = DispatcherName.Replace(t, "");
         if (t.Length == 0) return null;
         var found = All.SelectMany(s => s.Misheard.Append(s.Name).Select(m => (Station: s.Name, Saying: Normalize(m))))
-            .Where(x => x.Saying.Length > 0 && t.Contains(x.Saying, StringComparison.Ordinal))
+            .Where(x => x.Saying.Length > 0 && (x.Station == "館浜" ? HasBeforeDe(t, x.Saying) : t.Contains(x.Saying, StringComparison.Ordinal)))
             .OrderByDescending(x => x.Saying.Length).Select(x => x.Station).Distinct().ToList();
         return Pick(found);
+    }
+
+    /// <summary>
+    /// 館浜は、すぐあとに「で」「駅」「ま（で）」が続くときだけ拾う（「館浜で抑止」「館浜駅」）。
+    /// 司令の名乗り「館浜司令」は聞こえ方がばらばら（館浜司例・館浜指令・館山市など）で除ききれないため。
+    /// </summary>
+    private static bool HasBeforeDe(string t, string saying)
+    {
+        for (var at = t.IndexOf(saying, StringComparison.Ordinal); at >= 0; at = t.IndexOf(saying, at + 1, StringComparison.Ordinal))
+        {
+            var next = at + saying.Length < t.Length ? t[at + saying.Length] : ' ';
+            if (next is 'で' or '駅' or 'ま') return true;
+        }
+        return false;
     }
 
     /// <summary>いくつか拾えたら最初のもの。ただし館浜は、ほかに駅があればそちら（「館浜司令」の聞き違いのことが多い）。</summary>
