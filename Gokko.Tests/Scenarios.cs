@@ -58,7 +58,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         static bool B(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
         async Task<bool> Refused(Driver d, string token, HttpMethod method, string path, object? body)
         {
-            try { await d.CrewCallAsync(token, method, path, body); return false; }
+            try { await (path.StartsWith("/api/crewadmin/") ? d.CrewOnlyCallAsync(token, method, path, body) : d.CrewCallAsync(token, method, path, body)); return false; }
             catch (InvalidOperationException) { return true; }
         }
         var steps = new List<Step>
@@ -81,11 +81,11 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
 
                 var m = await d.CrewCallAsync(mgr, HttpMethod.Get, "/api/kintai/crew", null);
                 if (!B(m, "full") || B(m, "keyed")) throw new InvalidOperationException("管理者のログインの勤怠管理が、乗務員タブあり・管理キーなしになっていません");
-                await d.CrewCallAsync(mgr, HttpMethod.Get, "/api/crewadmin/crew/applications", null);
+                await d.CrewOnlyCallAsync(mgr, HttpMethod.Get, "/api/crewadmin/crew/applications", null);
                 var noneId = (await d.CrewCallAsync(none, HttpMethod.Get, "/api/tid/crew/me", null)).GetProperty("id").GetString();
-                await d.CrewCallAsync(mgr, HttpMethod.Post, "/api/crewadmin/crew/roles", new { id = noneId, role = "管理者", on = true });
-                await d.CrewCallAsync(none, HttpMethod.Get, "/api/crewadmin/crew/applications", null);
-                await d.CrewCallAsync(mgr, HttpMethod.Post, "/api/crewadmin/crew/roles", new { id = noneId, role = "管理者", on = false });
+                await d.CrewOnlyCallAsync(mgr, HttpMethod.Post, "/api/crewadmin/crew/roles", new { id = noneId, role = "管理者", on = true });
+                await d.CrewOnlyCallAsync(none, HttpMethod.Get, "/api/crewadmin/crew/applications", null);
+                await d.CrewOnlyCallAsync(mgr, HttpMethod.Post, "/api/crewadmin/crew/roles", new { id = noneId, role = "管理者", on = false });
                 if (!await Refused(d, none, HttpMethod.Get, "/api/crewadmin/crew/applications", null))
                     throw new InvalidOperationException("管理者の役職を外したのに、乗務員タブの口が開けます");
                 if (await d.DispatcherOnDutyAsync()) throw new InvalidOperationException("管理者の操作のあと、司令員が出勤した扱いになりました");
@@ -3166,6 +3166,19 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
         var login = await (await http.PostAsJsonAsync($"{url}/api/tid/login", new { id, password = created.GetProperty("password").GetString() }))
             .EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>();
         return login.GetProperty("token").GetString()!;
+    }
+
+    /// <summary>試験の通信にいつも付く管理キーを付けずに、ログインの合い札だけで口を呼ぶ（管理キーでも通る /api/crewadmin を、役職だけで確かめるため）。</summary>
+    private static readonly HttpClient bareHttp = new();
+    public async Task<JsonElement> CrewOnlyCallAsync(string token, HttpMethod method, string path, object? body)
+    {
+        using var req = new HttpRequestMessage(method, $"{url}{path}");
+        if (body != null) req.Content = JsonContent.Create(body);
+        req.Headers.Add("X-Crew-Token", token);
+        var res = await bareHttp.SendAsync(req);
+        var text = await res.Content.ReadAsStringAsync();
+        if (!res.IsSuccessStatusCode) throw new InvalidOperationException($"{path} が {(int)res.StatusCode} を返しました: {MessageOf(text)}");
+        return text.Length == 0 ? default : JsonDocument.Parse(text).RootElement.Clone();
     }
 
     /// <summary>ログインの合い札を付けて口を呼ぶ（path は /api から）。うまくいかなければ例外（返ってきた文つき）。</summary>
