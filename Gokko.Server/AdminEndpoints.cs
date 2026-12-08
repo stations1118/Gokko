@@ -48,6 +48,7 @@ public static class AdminEndpoints
     public sealed record DutyMoveRequest(List<string>? Trains, string? To, string? NewId, string? Name);
     public sealed record DutyRenameRequest(string? From, string? To, string? Name);
     public sealed record DutyGapRequest(string? Duty, string? After, string? Kind, string? Name);
+    public sealed record DutyRestoreRequest(string? File, string? Text);
 
     public sealed record CrewRoleRequest(string? Id, string? Role, bool On);
     public sealed record CrewAttendRequest(string? Id, bool On);
@@ -593,6 +594,29 @@ public static class AdminEndpoints
                 if (file == null) return Results.BadRequest(new { message = error });
                 if (rosters.Load(file) is { } err) return Results.BadRequest(new { message = err });
                 return Results.Ok(new { ok = true, file, message = $"{count} 本を行路から外し、{file} に書きました" });
+            });
+        // 行路表の中身（勤怠管理の画面が、ブラウザに写しを残すため。反映・再起動で Data の行路表が消えても、写しから戻せるように。管理キーと司令員）
+        foreach (var g in new[] { admin, kintai })
+            g.MapGet("/duties/csv", (HttpContext http, DutyRosters rosters) =>
+            {
+                if (http.Items[KintaiDuty] is false) return Results.Json(new { message = DutyDenied }, statusCode: 403);
+                var file = rosters.Current.File;
+                var path = Path.Combine(rosters.DataDir, file);
+                if (!File.Exists(path)) return Results.Ok(new { file, exists = false, kintai = false, text = "", modifiedUtc = (DateTime?)null });
+                var kintaiFile = DutyEdit.MadeByKintai(path);
+                return Results.Ok(new { file, exists = true, kintai = kintaiFile, text = kintaiFile ? File.ReadAllText(path) : "", modifiedUtc = (DateTime?)File.GetLastWriteTimeUtc(path) });
+            });
+        // ブラウザに残した行路表の写しを、サーバーに書き戻して使う（勤怠管理で作った行路表だけ。手で作った行路表は上書きしない。管理キーと司令員）
+        foreach (var g in new[] { admin, kintai })
+            g.MapPost("/duties/restore", (HttpContext http, DutyRestoreRequest req, DutyRosters rosters) =>
+            {
+                if (http.Items[KintaiDuty] is false) return Results.Json(new { message = DutyDenied }, statusCode: 403);
+                string? file, error;
+                lock (rosters) (file, error) = DutyEdit.Restore(rosters.DataDir, req.File, req.Text);
+                if (file == null) return Results.BadRequest(new { message = error });
+                if (rosters.Load(file) is { } err) return Results.BadRequest(new { message = err });
+                var r = rosters.Current;
+                return Results.Ok(new { ok = true, file, message = $"ブラウザに残していた {file} を戻し、行路表を切り替えました（行路 {r.Duties.Count} 件・注意 {r.Problems.Count} 件）" });
             });
         // 行路を組む: 列車と列車の間（なし・休憩・渡り・待機）を決める（Data/Duties.{名前}.csv に書いて読む。管理キーと司令員）
         foreach (var g in new[] { admin, kintai })

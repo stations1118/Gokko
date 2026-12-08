@@ -269,6 +269,24 @@ public static class DutyEdit
         return (file, null);
     }
 
+    /// <summary>
+    /// ブラウザに残しておいた行路表（勤怠管理で作った CSV の中身）を、サーバーに書き戻す（反映・再起動で Data の行路表が消えたとき）。
+    /// 勤怠管理で作った印の行がない中身・見出しの違う中身は断る。手で作った行路表と同じ名前なら上書きしない。うまくいけば書いたファイル名、だめなら理由。
+    /// </summary>
+    public static (string? File, string? Error) Restore(string dataDir, string? file, string? text)
+    {
+        var (name, nameErr) = FileNameFor(file, dataDir);
+        if (name == null) return (null, nameErr);
+        if (name != (file ?? "").Trim()) return (null, $"{file} には戻せません（戻せるのは Duties.名前.csv の行路表だけです）");
+        var t = (text ?? "").Replace("\r\n", "\n");
+        if (t.Length == 0 || t.Length > 2_000_000) return (null, "戻す行路表の中身がありません（または大きすぎます）");
+        var lines = t.Split('\n');
+        if (lines.Length < 2 || lines[0].Trim() != "行路番号,順,種別,列車番号,開始駅,終了駅,備考") return (null, "戻す中身が、行路表の形になっていません");
+        if (!(lines[1].StartsWith("# 運行番号から作った行路") || lines[1].StartsWith("# 勤怠管理の「行路を組む」")))
+            return (null, "戻せるのは、勤怠管理で作った行路表だけです");
+        return SaveCsv(dataDir, name, t) is { } err ? (null, err) : (name, null);
+    }
+
     /// <summary>勤怠管理で作った行路表か（2行目に作った印の「#」の行がある）。</summary>
     public static bool MadeByKintai(string path)
     {
