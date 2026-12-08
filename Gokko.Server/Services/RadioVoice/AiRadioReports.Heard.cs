@@ -14,6 +14,8 @@ namespace Gokko.Server.Services.RadioVoice;
 /// ・もう一度: 列車が直前の文を言い直す。了解: 何も言わない。おわり: 通話を閉じる
 ///
 /// 運転士・車掌（人）→ 自動の司令（司令員がいないとき。呼出に自動の司令が 2 秒で応答する）
+/// ・名乗りだけ（「こちらは館浜4番線停車中1284C運転士です、どうぞ」。報告の言い回しがない）:「［列番］運転士、内容どうぞ」と催促する（ユーザーが決めた。2026-12-09）。
+///   名乗りの駅名・列番は読まない（聞き違えやすい）。名乗りと報告を一度に言えば、報告として受ける
 /// ・停止しました・防護無線を発報しました:「［位置］［列番］列車運転士、了解しました。踏切の支障がなくなったら知らせてください。どうぞ」
 /// ・支障なし:「…了解しました。運転を再開してください。どうぞ」
 /// ・了解:「以上こちらは館浜司令、おわり」で通話を閉じる。もう一度: 直前の文を言い直す
@@ -74,7 +76,9 @@ public sealed partial class AiRadioReports
     private async Task OnHeardAsync(HeardItem h)
     {
         log.Note($"列車無線の聞き取り: {Who(h.MemberId)}「{(h.Heard.Text.Length > 0 ? h.Heard.Text : h.Phrase?.Label ?? "")}」"
-                 + (h.Heard.Source == RadioHeard.SourceButton ? "（報告ボタン）" : h.Phrase == null ? "（読めず）" : $"（{h.Phrase.Label}）"));
+                 + (h.Heard.Source == RadioHeard.SourceButton ? "（報告ボタン）"
+                     : h.Phrase != null ? $"（{h.Phrase.Label}）"
+                     : h.To == RadioPhraseTo.Dispatcher && RadioNaming.Is(h.Heard) ? "（名乗り）" : "（読めず）"));
         if (h.To == RadioPhraseTo.Train) await ToTrainAsync(h);
         else await ToDispatcherAsync(h);
     }
@@ -170,6 +174,17 @@ public sealed partial class AiRadioReports
         }
         if (!radio.IsAutoCall(id)) return;
 
+        if (h.Phrase == null && RadioNaming.Is(h.Heard))
+        {
+            // 名乗りだけ: 内容を催促する。列番はサーバーが知っている値
+            _misses.TryRemove(id, out _);
+            await Task.Delay(Between, _stopping);
+            var s = new VoiceSentence();
+            if (VoiceSentence.TrainNumberKeys(train) != null) s.TrainNumber(train).Add("S_UNTEN_ACK");
+            await DispatcherSaysToAsync(id, s.Add("S_NAIYOU"));
+            return;
+        }
+
         if (h.Phrase == null)
         {
             await MissAsync(id, id, RadioPhraseTo.Dispatcher,
@@ -255,4 +270,18 @@ public sealed partial class AiRadioReports
 
     /// <summary>記録に書く名前（「1050C列車」など。列番がなければ参加者 ID）。</summary>
     private string Who(string memberId) => radio.TrainOf(memberId) is { Length: > 0 } t ? $"{t}列車" : memberId;
+}
+
+/// <summary>
+/// 運転士・車掌の名乗り（「こちらは館浜4番線停車中1284C運転士です、どうぞ」）か。報告の言い回しに当たらなかった文だけに使う。
+/// 名乗りの言葉のどれかが入っているか、「どうぞ」で終わっていれば名乗りとする。
+/// 館浜は「肩幅」「縦幅」、列番は「千二百八十四 し」などに崩れるので、駅名・列番は見ない（実機の試し 2026-12-08）。
+/// </summary>
+internal static class RadioNaming
+{
+    private static readonly string[] Words = ["運転士", "運転手", "車掌", "こちら", "番線", "停車中", "走行中"];
+
+    public static bool Is(RadioHeard heard) =>
+        new[] { heard.Text }.Concat(heard.Alternatives).Select(RadioPhrases.Normalize)
+            .Any(t => t.Length > 0 && (Words.Any(w => t.Contains(w, StringComparison.Ordinal)) || t.EndsWith("どうぞ", StringComparison.Ordinal)));
 }

@@ -59,7 +59,7 @@ public sealed class RadioHeardInbox(TrainRadio radio, ILogger<RadioHeardInbox> l
         phrase ??= new[] { clean.Text }.Concat(clean.Alternatives).Select(t => RadioPhrases.Match(t, to)).FirstOrDefault(x => x != null);
 
         _queue.Enqueue(new HeardItem(memberId, clean.CallId, partner, to, clean, phrase, now));
-        logger.LogInformation("列車無線の聞き取り: {Member} → {Partner}「{Text}」（{Source}）→ {Phrase}{Station}", memberId, partner, clean.Text, clean.Source, phrase?.Label ?? "読めず",
+        logger.LogInformation("列車無線の聞き取り: {Member} → {Partner}「{Text}」（{Source}）→ {Phrase}{Station}", memberId, partner, clean.Text, clean.Source, phrase?.Label ?? (to == RadioPhraseTo.Dispatcher && RadioNaming.Is(clean) ? "名乗り" : "読めず"),
             clean.Station is { } st ? "（駅: " + st + "）" : "");
         return new TrainRadioResult { Ok = true };
     }
