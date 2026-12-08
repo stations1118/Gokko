@@ -18,7 +18,11 @@ namespace Gokko.Server.Services.RadioVoice;
 ///   名乗りの駅名・列番は読まない（聞き違えやすい）。名乗りと報告を一度に言えば、報告として受ける
 /// ・停止しました・防護無線を発報しました:「［位置］［列番］列車運転士、了解しました。踏切の支障がなくなったら知らせてください。どうぞ」
 /// ・支障なし:「…了解しました。運転を再開してください。どうぞ」
-/// ・了解:「以上こちらは館浜司令、おわり」で通話を閉じる。もう一度: 直前の文を言い直す
+/// ・指示（運転再開・抑止・支障がなくなったら知らせる）のあとは、運転士の復唱を待って確かめる（ユーザーが決めた。2026-12-09。RadioReadback）。
+///   合っている:「内容その通り。以上こちらは館浜司令、おわり」。違う（別の種類・別の駅がはっきり取れた）:「いいえ、〇〇駅で抑止です。どうぞ」と言い直す。
+///   読めない:「復唱どうぞ」。言い直しと聞き直しは合わせて 2 回まで、3 回目は業務用携帯電話と報告ボタンに切り替える。
+///   復唱が合うまでは指示を了解されたことにしない（記録に「復唱違い→言い直し」なども残す）
+/// ・もう一度: 直前の文を言い直す
 /// ・位置と列番は、聞き取った文字ではなくサーバーが知っている値（その人の列番・在線位置）で言う
 /// ・車掌への返事は「運転士、」を「車掌、」にする
 ///
@@ -33,6 +37,11 @@ public sealed partial class AiRadioReports
     private readonly ConcurrentDictionary<string, int> _misses = new();                                         // 聞き返した回数（列車への指示は仮の列車の ID、自動の司令へは人の ID）
     private readonly ConcurrentDictionary<string, (RadioReply Reply, string? Station)> _awaitingConfirm = new(); // 復唱して「その通り」を待っている指示（列番 → 指示）
     private readonly ConcurrentDictionary<string, byte> _answering = new();                                     // 自動の司令が応答しようとしている人
+    private readonly ConcurrentDictionary<string, HumanOrder> _orders = new();                                  // 復唱を待っている、人への指示（人の ID → 指示）
+    private readonly ConcurrentDictionary<string, HumanOrder> _unacked = new();                                 // 復唱を確かめられずに業務用携帯電話に切り替えた指示
+
+    /// <summary>自動の司令が人に出した指示（station は抑止の駅の ID）。Misses は言い直し・聞き直しの回数。</summary>
+    private sealed record HumanOrder(RadioOrderKind Kind, string? Station, string Label, int Misses = 0);
 
     private static string HeardKey(HeardItem h) => h.To == RadioPhraseTo.Train ? "heard:" + h.Partner : "human:" + h.MemberId;
 
@@ -60,6 +69,7 @@ public sealed partial class AiRadioReports
                     if (!AutoMode || radio.StartAutoCall(id) is not { } callId) return;
                     _ownCalls[callId] = 0;
                     _misses.TryRemove(id, out _);
+                    if (_orders.TryRemove(id, out var stale)) log.Note($"列車無線: {Who(id)} への指示「{stale.Label}」は、復唱がないまま通話が終わっていました（未了解）");
                     inbox.HideButtons(id);
                     await publisher.PublishAsync();
                     log.Note($"列車無線: 自動の司令が {Who(id)} の呼出に応答しました");
@@ -170,10 +180,19 @@ public sealed partial class AiRadioReports
         {
             // 「業務用携帯電話で連絡します」のあとの報告ボタン: 記録に残すだけ（自動の司令には動かすものがない）
             log.Note($"列車無線: {Who(id)} から報告「{h.Phrase?.Label ?? ""}」（報告ボタン）");
+            if (h.Phrase?.Id == RadioPhrases.Ack && _unacked.TryRemove(id, out var phoned))
+                log.Note($"列車無線: {Who(id)} が指示「{phoned.Label}」を了解しました（業務用携帯電話・報告ボタン）");
             inbox.HideButtons(id);
             return;
         }
         if (!radio.IsAutoCall(id)) return;
+
+        if (_orders.TryGetValue(id, out var order) && h.Heard.Source != RadioHeard.SourceButton)
+        {
+            if (h.Phrase?.Id == RadioPhrases.Again) await SayAgainAsync(id);
+            else await ReadbackAsync(id, train, order, h.Heard);
+            return;
+        }
 
         if (h.Phrase == null && RadioNaming.Is(h.Heard))
         {
@@ -205,14 +224,14 @@ public sealed partial class AiRadioReports
         switch (h.Phrase.Id)
         {
             case RadioPhrases.ReportStop or RadioPhrases.ReportProtect:
-                await Task.Delay(Between, _stopping);
-                await DispatcherSaysToAsync(id, AddressOf(id, train).Add("S_ACK").Add("S_WAIT_CLEAR").Add("S_OVER"));
                 log.Note($"列車無線: {Who(id)} から「{h.Phrase.Label}」の報告（自動の司令が受けました）");
+                await Task.Delay(Between, _stopping);
+                await OrderHumanAsync(id, train, RadioOrderKind.WaitClear, null, AddressOf(id, train).Add("S_ACK"));
                 break;
             case RadioPhrases.ReportClear:
+                log.Note($"列車無線: {Who(id)} から支障なしの報告。自動の司令が運転再開を伝えます");
                 await Task.Delay(Between, _stopping);
-                await DispatcherSaysToAsync(id, AddressOf(id, train).Add("S_ACK").Add("S_RESUME").Add("S_OVER"));
-                log.Note($"列車無線: {Who(id)} から支障なしの報告。自動の司令が運転再開を伝えました");
+                await OrderHumanAsync(id, train, RadioOrderKind.Resume, null, AddressOf(id, train).Add("S_ACK"));
                 break;
             case RadioPhrases.Ack:
                 await Task.Delay(Between, _stopping);
@@ -244,6 +263,98 @@ public sealed partial class AiRadioReports
         }
         return s.TrainNumber(train).Add("RESSHA", VoiceSentence.Gap.AfterRessha).Add(CrewAck(memberId));
     }
+
+    // ---- 人への指示と復唱 ----
+
+    /// <summary>
+    /// 自動の司令が人の運転士・車掌に指示を出し（head のあとに指示の文と「どうぞ」を続けて言う）、復唱を待つ。
+    /// station は抑止の駅の ID（抑止のときだけ）。言えなければ false（復唱も待たない）。
+    /// </summary>
+    private async Task<bool> OrderHumanAsync(string memberId, string train, RadioOrderKind kind, string? station, VoiceSentence head)
+    {
+        if (kind == RadioOrderKind.Hold && (station == null || !Has(station))) return false;
+        var label = OrderLabel(kind, station);
+        _orders[memberId] = new HumanOrder(kind, station, label);
+        if (!await DispatcherSaysToAsync(memberId, AddOrder(head, kind, station).Add("S_OVER")))
+        {
+            _orders.TryRemove(memberId, out _);
+            return false;
+        }
+        log.Note($"列車無線: 自動の司令が {Who(memberId)} に「{label}」を指示しました（復唱待ち）");
+        return true;
+    }
+
+    /// <summary>人の運転士・車掌に抑止を指示する（自動の司令と通話中のときだけ）。復唱を確かめる。</summary>
+    public Task<bool> OrderHoldAsync(string memberId, string station) =>
+        radio.IsAutoCall(memberId)
+            ? OrderHumanAsync(memberId, radio.TrainOf(memberId), RadioOrderKind.Hold, station, AddressOf(memberId, radio.TrainOf(memberId)))
+            : Task.FromResult(false);
+
+    /// <summary>指示の文（「運転を再開してください。」「浜園駅で抑止してください。」「踏切の支障がなくなったら知らせてください。」）。</summary>
+    private static VoiceSentence AddOrder(VoiceSentence s, RadioOrderKind kind, string? station) => kind switch
+    {
+        RadioOrderKind.Resume => s.Add("S_RESUME"),
+        RadioOrderKind.Hold => s.Add(station!, 0.02).Add("S_HOLD"),
+        _ => s.Add("S_WAIT_CLEAR")
+    };
+
+    private string OrderLabel(RadioOrderKind kind, string? station) => kind switch
+    {
+        RadioOrderKind.Resume => "運転再開",
+        RadioOrderKind.Hold => $"{data.Line.StationName(station!)}駅で抑止",
+        _ => "踏切の支障がなくなったら知らせる"
+    };
+
+    /// <summary>復唱を確かめる。合えば「内容その通り」で閉じ、違えば言い直し、読めなければ「復唱どうぞ」。合わせて 2 回まで、3 回目は業務用携帯電話。</summary>
+    private async Task ReadbackAsync(string id, string train, HumanOrder order, RadioHeard heard)
+    {
+        var stationName = order.Station is { } st ? data.Line.StationName(st) : null;
+        var result = RadioReadback.Check(order.Kind, stationName, new[] { heard.Text }.Concat(heard.Alternatives), heard.Station);
+        await Task.Delay(Between, _stopping);
+        if (result == RadioReadbackResult.Match)
+        {
+            _orders.TryRemove(id, out _);
+            log.Note($"列車無線: {Who(id)} の復唱「{heard.Text}」が指示「{order.Label}」と合いました（了解）");
+            await DispatcherSaysToAsync(id, new VoiceSentence().Add("S_CORRECT").Add("S_END"));
+            EndCall(id);
+            return;
+        }
+
+        var misses = order.Misses + 1;
+        if (misses > MaxAgain)
+        {
+            _orders.TryRemove(id, out _);
+            _unacked[id] = order;
+            var s = new VoiceSentence();
+            if (VoiceSentence.TrainNumberKeys(train) != null) s.TrainNumber(train).Add("RESSHA", VoiceSentence.Gap.AfterRessha).Add(CrewAck(id));
+            await DispatcherSaysToAsync(id, s.Add("S_PHONE").Add("S_END"));
+            EndCall(id);
+            inbox.ShowButtons(id, TrainRadio.AutoDispatcherId, RadioPhraseTo.Dispatcher);
+            await publisher.PublishAsync();
+            log.Note($"列車無線: {Who(id)} の復唱を確かめられなかったので、業務用携帯電話（報告ボタン）に切り替えました（指示「{order.Label}」は未了解）");
+            return;
+        }
+        _orders[id] = order with { Misses = misses };
+
+        if (result == RadioReadbackResult.Wrong)
+        {
+            log.Note($"列車無線: {Who(id)} の復唱「{heard.Text}」が指示「{order.Label}」と違う → 言い直し");
+            await DispatcherSaysToAsync(id, AddCorrection(new VoiceSentence().Add("S_NO"), order.Kind, order.Station).Add("S_OVER"));
+        }
+        else
+        {
+            log.Note($"列車無線: {Who(id)} の復唱「{heard.Text}」が読めない → 復唱どうぞ");
+            await DispatcherSaysToAsync(id, new VoiceSentence().Add("S_READBACK"));
+        }
+    }
+
+    /// <summary>言い直しの文（「いいえ、」のあと:「運転再開です。」「浜園駅で抑止です。」「踏切の支障がなくなったら知らせてください。」）。</summary>
+    private static VoiceSentence AddCorrection(VoiceSentence s, RadioOrderKind kind, string? station) => kind switch
+    {
+        RadioOrderKind.Resume => s.Add("S_IS_RESUME"),
+        RadioOrderKind.Hold => s.Add(station!, 0.02).Add("S_IS_HOLD"),
+        _ => s.Add("S_WAIT_CLEAR")
+    };
 
     /// <summary>自動の司令が人を呼ぶときの「運転士、」の部品。車掌なら「車掌、」（ユーザーが決めた。2026-12-09）。</summary>
     private string CrewAck(string memberId) => radio.IsConductor(memberId) ? "S_SHASHO_ACK" : "S_UNTEN_ACK";

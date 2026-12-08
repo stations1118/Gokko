@@ -39,7 +39,7 @@ public static class RadioStations
         new("新野崎", "しんのざき", ["新 野崎", "新野 崎"], ["新野崎", "篠崎", "心の先", "心の咲き", "心の崎", "親の先", "親の崎", "親の咲き", "線の滝", "しんのざき"]),
         new("新井川", "あらいがわ", ["新井 川"], ["新井川", "新井側", "荒井側", "洗い釜", "新居川", "新居側", "荒井川", "洗い川", "洗い側", "ライン川", "あらいがわ"]),
         new("羽衣橋", "はごろもばし", ["羽衣 橋"], ["羽衣橋", "羽衣", "羽幌も", "はごろも"]),
-        new("浜園", "はまぞの", ["浜 園"], ["浜園", "花園", "はま園", "濱園", "浜ぞの", "花ぞの", "浜その", "華園", "はまぞの"]),
+        new("浜園", "はまぞの", ["浜 園"], ["浜園", "花園", "はま園", "濱園", "浜ぞの", "花ぞの", "浜その", "華園", "幅その", "はまぞの"]),
         new("津崎", "つざき", ["津崎"], ["津崎", "洲崎", "十崎", "つざき"]),
         new("虹ケ浜", "にじがはま", ["虹 ケ 浜", "虹 が 浜"], ["虹ケ浜", "虹ヶ浜", "虹が浜", "虹がは", "二次が浜", "日が浜", "二次がは", "二次側", "にじがはま"]),
         new("海岸公園", "かいがんこうえん", ["海岸 公園"], ["海岸公園", "かいがんこうえん"]),
@@ -120,6 +120,25 @@ public static class RadioStations
             .Where(x => x.Saying.Length > 0 && (x.Station == "館浜" ? HasBeforeDe(t, x.Saying) : t.Contains(x.Saying, StringComparison.Ordinal)))
             .OrderByDescending(x => x.Saying.Length).Select(x => x.Station).Distinct().ToList();
         return Pick(found);
+    }
+
+    /// <summary>
+    /// 文（<see cref="Normalize"/> したもの）にある駅名・こう聞こえるという言い方を、場所つきで全部挙げる（復唱の抑止の駅を、抑止の言葉の近くから取るため）。
+    /// 司令の名乗り（館浜司令）に重なるものは除く。館浜は <see cref="FromText"/> と同じく、すぐあとに「で」「駅」「ま」が続くときだけ。
+    /// </summary>
+    public static IEnumerable<(string Name, int Start, int End)> Find(string normalized)
+    {
+        var t = normalized ?? "";
+        var names = DispatcherName.Matches(t).Select(m => (m.Index, End: m.Index + m.Length)).ToList();
+        foreach (var s in All)
+            foreach (var saying in s.Misheard.Append(s.Name).Select(Normalize).Where(x => x.Length > 0).Distinct())
+                for (var at = t.IndexOf(saying, StringComparison.Ordinal); at >= 0; at = t.IndexOf(saying, at + 1, StringComparison.Ordinal))
+                {
+                    var end = at + saying.Length;
+                    if (names.Any(n => at < n.End && end > n.Index)) continue;
+                    if (s.Name == "館浜" && !(end < t.Length && t[end] is 'で' or '駅' or 'ま')) continue;
+                    yield return (s.Name, at, end);
+                }
     }
 
     /// <summary>
