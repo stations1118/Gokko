@@ -20,6 +20,7 @@ namespace Gokko.Server.Services.RadioVoice;
 /// ・支障なし:「…了解しました。運転を再開してください。どうぞ」
 /// ・了解:「以上こちらは館浜司令、おわり」で通話を閉じる。もう一度: 直前の文を言い直す
 /// ・位置と列番は、聞き取った文字ではなくサーバーが知っている値（その人の列番・在線位置）で言う
+/// ・車掌への返事は「運転士、」を「車掌、」にする
 ///
 /// どちらも、読めなければ「もう一度どうぞ」と 2 回まで聞き返し、3 回目は「業務用携帯電話で連絡します」と言って報告ボタンを出す。
 /// 読めたら数えなおす。報告ボタン（Source=button）は、聞き取りを通さずにそのまま扱う。
@@ -180,7 +181,7 @@ public sealed partial class AiRadioReports
             _misses.TryRemove(id, out _);
             await Task.Delay(Between, _stopping);
             var s = new VoiceSentence();
-            if (VoiceSentence.TrainNumberKeys(train) != null) s.TrainNumber(train).Add(radio.IsConductor(id) ? "S_SHASHO_ACK" : "S_UNTEN_ACK");
+            if (VoiceSentence.TrainNumberKeys(train) != null) s.TrainNumber(train).Add(CrewAck(id));
             await DispatcherSaysToAsync(id, s.Add("S_NAIYOU"));
             return;
         }
@@ -192,7 +193,7 @@ public sealed partial class AiRadioReports
                 giveUp: async () =>
                 {
                     var s = new VoiceSentence();
-                    if (VoiceSentence.TrainNumberKeys(train) != null) s.TrainNumber(train).Add("RESSHA", VoiceSentence.Gap.AfterRessha).Add("S_UNTEN_ACK");
+                    if (VoiceSentence.TrainNumberKeys(train) != null) s.TrainNumber(train).Add("RESSHA", VoiceSentence.Gap.AfterRessha).Add(CrewAck(id));
                     await DispatcherSaysToAsync(id, s.Add("S_PHONE").Add("S_END"));
                     EndCall(id);
                     return true;
@@ -225,7 +226,7 @@ public sealed partial class AiRadioReports
     }
 
     /// <summary>
-    /// 自動の司令の呼びかけ「［位置］［列番］列車運転士、」。位置と列番はサーバーが知っている値。
+    /// 自動の司令の呼びかけ「［位置］［列番］列車運転士、」（車掌なら「列車車掌、」）。位置と列番はサーバーが知っている値。
     /// 列番を声にできなければ、呼びかけなしで返事だけにする。
     /// </summary>
     private VoiceSentence AddressOf(string memberId, string train)
@@ -237,8 +238,11 @@ public sealed partial class AiRadioReports
             var down = p.Direction >= 0;
             AddZone(s, down ? p.Zones.Max() : p.Zones.Min(), down, p.Speed <= 0.5f);
         }
-        return s.TrainNumber(train).Add("RESSHA", VoiceSentence.Gap.AfterRessha).Add("S_UNTEN_ACK");
+        return s.TrainNumber(train).Add("RESSHA", VoiceSentence.Gap.AfterRessha).Add(CrewAck(memberId));
     }
+
+    /// <summary>自動の司令が人を呼ぶときの「運転士、」の部品。車掌なら「車掌、」（ユーザーが決めた。2026-12-09）。</summary>
+    private string CrewAck(string memberId) => radio.IsConductor(memberId) ? "S_SHASHO_ACK" : "S_UNTEN_ACK";
 
     // ---- 共通 ----
 
