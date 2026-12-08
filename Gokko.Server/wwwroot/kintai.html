@@ -60,6 +60,39 @@
   .chip.pick { cursor: pointer; padding: 0 2px; border: 1px solid transparent; }
   .chip.pick:hover { border-color: #7f9db9; }
   .chip.pick.on { background: #316ac5; color: #fff; }
+  /* 行路を組む: 1行が1つの行路。列車のセルを横に並べ、間に細いセル（なし・休憩・渡り）を挟む。色は種別（特急・優等・普通・大道寺から先の普通・回送） */
+  .strip { display: flex; align-items: stretch; }
+  .tc { width: 96px; flex: none; border: 1px solid #808080; margin-left: -1px; padding: 1px 3px; text-align: center; line-height: 1.25; background: #fff; cursor: pointer; }
+  .tc b { font: bold 12px "MS Gothic", "Courier New", monospace; display: block; }
+  .tc span { display: block; font-size: 11px; white-space: nowrap; }
+  /* 色はダイヤの画面（diapanel.js の TYPE_COLORS）と同じ */
+  .tc.k-ltd { background: #d62828; color: #fff; }
+  .tc.k-exp { background: #1e6fd9; color: #fff; }
+  .tc.k-ku { background: #18a33a; color: #fff; }
+  .tc.k-kyu { background: #f08a00; color: #fff; }
+  .tc.k-kai { background: #b04fd0; color: #fff; }
+  .tc.k-loc2 { background: #dfeadb; }
+  .tc.k-dead { background: #d4d4d4; }
+  .tc:hover { box-shadow: inset 0 0 0 1px #f8b330; }
+  .tc.on { outline: 3px solid #0a246a; outline-offset: -3px; box-shadow: inset 0 0 0 5px #ffe36b; }
+  .tc.on.k-ltd, .tc.on.k-exp, .tc.on.k-kyu, .tc.on.k-kai, .tc.on.k-ku { box-shadow: inset 0 0 0 5px #ffe36b; color: #fff; }
+  .gc { width: 50px; flex: none; border: 1px solid #808080; border-left: none; border-right: none; margin-right: 1px; text-align: center; padding: 2px 1px; font-size: 11px; background: #fff; }
+  .gc select { height: 19px; width: 46px; padding: 0; font-size: 11px; }
+  .gc.ng { background: #ffd0d0; }
+  .gc.warn { background: #fff2b0; }
+  td.strips { padding: 3px 6px; }
+  #editList { max-height: 70vh; }
+  /* 板をつかんで動かす */
+  .tc { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  .tc.ghost { position: fixed; z-index: 10; pointer-events: none; opacity: .9; box-shadow: 3px 3px 6px rgba(0, 0, 0, .45); margin: 0; }
+  .tc.ghost .more { background: #0a246a; color: #fff; margin: 1px -3px -1px; }
+  body.dragging, body.dragging * { cursor: grabbing !important; }
+  #editList tr.drop td { background: #c9dcff; }
+  #editList tr.newdrop td { color: #0046d5; text-align: center; border: 1px dashed #7f9db9; padding: 8px; }
+  td.ngcell { color: #c00000; font-weight: bold; }
+  .draftbar { background: #ffffe1; border: 1px solid #808080; padding: 6px 8px; margin-bottom: 8px; }
+  .draftbar #backupWhat { margin: 3px 0; }
+  .legend span { display: inline-block; border: 1px solid #808080; padding: 0 6px; margin-right: 4px; }
   .statusbar { display: flex; gap: 2px; padding: 2px; border-top: 1px solid #aca899; background: #ece9d8; }
   .statusbar span { border: 1px solid; border-color: #aca899 #fff #fff #aca899; padding: 1px 6px; }
   .statusbar span.grow { flex: 1; }
@@ -91,6 +124,11 @@
 
 <div class="content">
   <fieldset><legend>出勤者（司令員・信号扱い）</legend><div id="roleAttend" class="row" style="gap:4px 18px;margin:0">－</div></fieldset>
+  <div class="draftbar" id="backupBar" hidden>
+    <b>ブラウザに残した行路表の写しがあります。サーバーに戻しますか？</b>
+    <div id="backupWhat"></div>
+    <div class="row"><button id="backupRestore">戻す</button><button id="backupDiscard">捨てる</button></div>
+  </div>
   <div class="tabs" id="tabs">
     <span class="tab" data-tab="users">乗務員</span>
     <span class="tab" data-tab="roster">名簿</span>
@@ -182,9 +220,12 @@
     </div>
     <div data-sheet="edit">
       <fieldset><legend>行路を組む</legend>
-        <div class="note">列番を押して選び（もう一度押すと外れます）、移す先の行路を選んで［移す］を押すと、その行路へ移ります。「新しい行路」を選ぶと、入れた行路番号で行路を作ります。<br>
-          移したあとは、列車を発車の順に並べ直し、5分以上あく所に休憩を入れ直します。列車のなくなった行路は消えます。組んだ行路表は「書く先」の名前の CSV に書き、そのまま使います。空なら、いまの行路表が勤怠管理で作ったものならそれに、手で作ったものなら Duties.edit.csv に書きます（手で作った行路表は書き換えません）。<br>
-          「注意」の欄に、前の列車の着いた駅と次の列車の出る駅が違う所（つながらない）と、時間が重なる所が出ます。</div>
+        <div class="note">1行が1つの行路です。列車のセルには、列番と、乗る区間の発駅・発時刻、着駅・着時刻が出ます。セルを押して選び（もう一度押すと外れます）、移す先の行路を選んで［移す］を押すと、その行路へ移ります。「新しい行路」を選ぶと、入れた行路番号で行路を作ります。<br>
+          列車の板は、つかんでほかの行路の行へ落としても移せます（マウスは押したまま動かす、タブレットは長押ししてから動かす）。選んである板をつかむと、選んである列車をまとめて移します。いちばん上の「未割り当て」の行へ落とすと行路から外し、いちばん下の「＋ 新しい行路」の行へ落とすと、行路番号を聞いて新しい行路を作ります（移す先で「未割り当て」を選んで［移す］を押しても外せます。未割り当ての行には、行路表の時間の中を走る列車だけが出ます）。<br>
+          列車と列車の間の細いセルで、「－（なし）」「休憩」「渡り」を選べます。渡りは、乗り換えのために駅を移ること・ほかの編成に乗り換えることで、「赤換」のように乗り換える駅の頭の字を出します。下の数字は間の分数です。<br>
+          決まり: 休憩は5分以上。渡りは3分以上（赤山町は5分以上）、30分までが目安。前の列車の着駅と次の列車の発駅が違うときは渡りにします。ハンドル（乗務・入換・便乗の時間の合計）は 7:45／15:30 が目安で、近いほうとの差を出します（30分より多く超えると赤）。外れた間は赤（目安を超えるだけなら黄）にし、「注意」の欄に書きます。<br>
+          移したあとは、列車を発車の順に並べ直します。前から隣り合っていた列車の間はそのまま、新しく隣り合った間は5分以上あけば休憩にします。列車のなくなった行路は消えます。組んだ行路表は「書く先」の名前の CSV に書き、そのまま使います。空なら、いまの行路表が勤怠管理で作ったものならそれに、手で作ったものなら Duties.edit.csv に書きます（手で作った行路表は書き換えません）。</div>
+        <div class="row legend">色: <span class="tc k-ltd" style="width:auto;cursor:default">特急</span><span class="tc k-kai" style="width:auto;cursor:default">快急</span><span class="tc k-kyu" style="width:auto;cursor:default">急行</span><span class="tc k-ku" style="width:auto;cursor:default">区急</span><span class="tc k-exp" style="width:auto;cursor:default">準急</span><span class="tc" style="width:auto;cursor:default">普通</span><span class="tc k-loc2" style="width:auto;cursor:default">普通（大道寺から先）</span><span class="tc k-dead" style="width:auto;cursor:default">回送・試運転</span></div>
         <div class="row">移す先: <select id="moveTo"></select> <input id="moveNew" type="text" size="8" maxlength="12" placeholder="例: 臨1">
           　書く先: Duties.<input id="editName" type="text" size="12" maxlength="40" placeholder="空なら自動">.csv
           <button id="moveBtn">選んだ列車を移す</button> <button id="moveClear">選ぶのをやめる</button>　選んだ列車: <span id="moveSel" class="mono">なし</span></div>
@@ -272,7 +313,7 @@
     return Gokko.api((isAdmin ? "/api/admin" : "/api/kintai") + path, { method, headers: { [isAdmin ? "X-Admin-Key" : "X-Kintai-Key"]: key }, body });
   }
   async function act(method, path, body) {
-    try { const r = await api(method, path, body); await refresh(); return r; }
+    try { const r = await api(method, path, body); if (path.startsWith("/duties/")) backupDirty = true; await refresh(); return r; }
     catch (e) {
       // 断られたら、表を作り直して本当の中身に戻す（選び直した欄が、送れていない値のまま残らないように）
       document.querySelectorAll("[data-html]").forEach((el) => { el.dataset.html = ""; });
@@ -450,9 +491,65 @@
       draw();
       if (data.full !== false) await loadApplications();
       if (tab === "diagram" || tab === "edit") await loadDiagram();
+      await keepDutyBackup();
     } catch (e) { $("conn").textContent = "エラー: " + e.message; }
     await drawRoleAttend();
   }
+
+  // ---- 行路表の写しをブラウザに残す（勤怠管理で作った行路表だけ。反映・再起動で Data の行路表が消えても、開き直して戻せる） ----
+  // 行路表を扱える人（管理キー・司令員）の画面だけ。15秒ごとと、行路表を変えたすぐあとに、サーバーの中身を写す。
+  // 開いたとき、写しの行路表がサーバーにない（または、写しのほうが新しくて中身が違う）なら、戻すか聞く。答えるまでは写しを書き換えない
+  const BACKUP_KEY = "gokkoKintaiDutyBackup";
+  let backupReady = false, backupAsked = false, backupAt = 0, backupDirty = false, pendingBackup = null;
+  const readBackups = () => { try { return JSON.parse(localStorage.getItem(BACKUP_KEY) || "{}") || {}; } catch (e) { return {}; } };
+  const writeBackups = (b) => {
+    const names = Object.keys(b).sort((x, y) => b[y].savedAt - b[x].savedAt);
+    names.slice(5).forEach((n) => delete b[n]); // 新しい5つだけ残す
+    try { localStorage.setItem(BACKUP_KEY, JSON.stringify(b)); } catch (e) {} // 使えない・いっぱいなら残さない（画面はそのまま使える）
+  };
+  const dutyCount = (text) => new Set(text.split("\n").slice(1).filter((l) => l.trim() && !l.startsWith("#")).map((l) => l.split(",")[0].trim())).size;
+  async function keepDutyBackup() {
+    if (!data || data.dutyEdit === false) return;
+    if (!backupAsked) { backupAsked = true; await offerDutyBackup(); }
+    if (!backupReady || (!backupDirty && Date.now() - backupAt < 15000)) return;
+    let j;
+    try { j = await api("GET", "/duties/csv"); } catch (e) { return; }
+    backupAt = Date.now(); backupDirty = false;
+    if (!j.exists || !j.kintai || !j.text) return; // 手で作った行路表は、サーバーの Data にもとからあるので残さない
+    const b = readBackups();
+    if (b[j.file] && b[j.file].text === j.text) return;
+    b[j.file] = { savedAt: Date.now(), text: j.text };
+    writeBackups(b);
+  }
+  async function offerDutyBackup() {
+    const b = readBackups();
+    let cur = null;
+    try { cur = await api("GET", "/duties/csv"); } catch (e) { backupReady = true; return; }
+    const cands = Object.entries(b).filter(([name, x]) => x && x.text && (!data.dutyFiles.includes(name)
+      || (name === cur.file && cur.text !== x.text && (!cur.modifiedUtc || x.savedAt > Date.parse(cur.modifiedUtc)))))
+      .sort((p, q) => q[1].savedAt - p[1].savedAt);
+    if (!cands.length) { backupReady = true; return; }
+    const [name, x] = cands[0];
+    pendingBackup = { name, text: x.text };
+    const when = new Date(x.savedAt).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+    $("backupWhat").textContent = `${name}（行路 ${dutyCount(x.text)} 件・${when} までの写し）`
+      + (data.dutyFiles.includes(name) ? " … サーバーの中身が、この写しより古くなっています。" : " … サーバーにこの行路表がありません（反映・再起動で消えた可能性があります）。");
+    $("backupBar").hidden = false;
+  }
+  $("backupRestore").onclick = async () => {
+    const p = pendingBackup;
+    if (!p) return;
+    const r = await act("POST", "/duties/restore", { file: p.name, text: p.text });
+    if (!r) return;
+    pendingBackup = null; $("backupBar").hidden = true; backupReady = true; backupDirty = true;
+    await box(esc(r.message));
+  };
+  $("backupDiscard").onclick = async () => {
+    const p = pendingBackup;
+    if (!p || await box(`ブラウザに残した ${esc(p.name)} の写しを捨てますか？（元に戻せません）`, ["はい", "いいえ"], true) !== "はい") return;
+    const b = readBackups(); delete b[p.name]; writeBackups(b);
+    pendingBackup = null; $("backupBar").hidden = true; backupReady = true; backupDirty = true;
+  };
 
   // ---- Discord で申請した人（管理キーと管理者だけ。承認すると名簿に入る。社員番号を入れて申請した人は、その人に紐づく） ----
   async function loadApplications() {
@@ -524,7 +621,7 @@
     if (!dia || !data) return;
     const sel = $("moveTo").value;
     if (document.activeElement !== $("moveTo"))
-      setHtml($("moveTo"), `<option value="">新しい行路 →</option>` + data.duties.map((d) => `<option value="${esc(d.view.id)}" ${d.view.id === sel ? "selected" : ""}>${esc(d.view.id)}</option>`).join(""));
+      setHtml($("moveTo"), `<option value="">新しい行路 →</option><option value="#unassign" ${sel === "#unassign" ? "selected" : ""}>未割り当て（行路から外す）</option>` + data.duties.map((d) => `<option value="${esc(d.view.id)}" ${d.view.id === sel ? "selected" : ""}>${esc(d.view.id)}</option>`).join(""));
     $("moveNew").hidden = !!$("moveTo").value;
     const rsel = $("renameFrom").value;
     if (document.activeElement !== $("renameFrom"))
@@ -532,29 +629,172 @@
     const known = new Set(data.duties.flatMap((d) => d.view.items.map((x) => x.train)).concat(dia.uncovered.map((u) => u.train)));
     [...picked].forEach((t) => { if (!known.has(t)) picked.delete(t); });
     $("moveSel").textContent = picked.size ? [...picked].join("・") : "なし";
-    const chip = (t, title) => `<span class="chip pick ${picked.has(t) ? "on" : ""}" data-pick="${esc(t)}" title="${esc(title)}">${esc(t)}</span>`;
-    // 注意: 前の列車の着いた駅と次の列車の出る駅が違う・時間が重なる
-    const warn = (items) => {
-      const w = [], ride = items.filter((x) => x.kind !== "休憩");
-      for (let i = 1; i < ride.length; i++) {
-        const p = ride[i - 1], n = ride[i];
-        if (p.to && n.from && p.to !== n.from) w.push(`${p.train} ${p.to} → ${n.train} ${n.from} がつながらない`);
-        if (p.arr && n.dep && n.dep < p.arr) w.push(`${p.train} と ${n.train} の時間が重なる`);
+    // 列車のセル: 列番・発駅と発時刻・着駅と着時刻。色は種別（特急＝赤・快急＝紫・急行＝オレンジ・区急＝緑・準急＝青・ダイヤの画面と同じ色。普通＝白・館浜を通らない普通（大道寺から先）＝薄い緑・回送と試運転＝灰）
+    const typeClass = (type, viaTatehama) => type === "特急" ? "k-ltd" : type === "快急" ? "k-kai" : type === "急行" ? "k-kyu" : type === "区急" ? "k-ku" : type === "準急" ? "k-exp"
+      : type === "回送" || type === "試運転" ? "k-dead" : type === "普通" && !viaTatehama ? "k-loc2" : "";
+    const cell = (t, cls, mark, from, dep, to, arr, title) => `<div class="tc ${cls} ${picked.has(t) ? "on" : ""}" data-pick="${esc(t)}" title="${esc(title)}">
+      <b>${esc(t)}${mark ? `<small>(${esc(mark)})</small>` : ""}</b><span>${esc(from || "")}${dep}発</span><span>${esc(to || "")}${arr}着</span></div>`;
+    // 時刻（"15:24:00"）を秒に。4時前は翌日（0時をまたぐ行路）
+    const sec = (t) => { if (!t) return null; const [h, m, s] = t.split(":").map(Number); const v = h * 3600 + m * 60 + (s || 0); return h < 4 ? v + 86400 : v; };
+    // 間のセルの決まり（休憩は5分以上。渡りは3分以上・赤山町は5分以上、30分まで。着駅と発駅が違えば渡り。時間が重なれば不可）
+    const gapCheck = (p, n, kind) => {
+      const a = sec(p.arr), b = sec(n.dep), min = a != null && b != null ? Math.ceil((b - a) / 60) : null;
+      const ng = [], warn = [];
+      if (min != null && min < 0) ng.push(`${p.train} と ${n.train} の時間が重なる`);
+      if (p.to && n.from && p.to !== n.from && kind !== "渡り") ng.push(`${p.train} ${p.to} → ${n.train} ${n.from} がつながらない（渡りにする）`);
+      if (kind === "休憩" && min != null && min >= 0 && min < 5) ng.push(`${p.train} → ${n.train} の休憩が ${min} 分（5分以上）`);
+      const need = n.from === "赤山町" ? 5 : 3;
+      if (kind === "渡り" && min != null && min >= 0 && min < need) ng.push(`${p.train} → ${n.train} の渡りが ${min} 分（${n.from || ""}は${need}分以上）`);
+      if (kind === "渡り" && min != null && min > 30) warn.push(`${p.train} → ${n.train} の渡りが ${min} 分（30分まで。休憩にするか）`);
+      return { min, ng, warn };
+    };
+    const handleText = (m) => { // ハンドルの目安（7:45／15:30 の近いほう）との差
+      const target = Math.abs(m - 465) <= Math.abs(m - 930) ? 465 : 930, diff = m - target;
+      return `<span class="${diff > 30 ? "ng" : ""}" title="目安 ${fmtMin(target)} との差">${fmtMin(m)}<br><small class="${diff > 30 ? "" : "muted"}">${diff >= 0 ? "+" : "−"}${fmtMin(Math.abs(diff))}</small></span>`;
+    };
+    const strip = (v) => {
+      let html = "", prev = null, gap = null;
+      const notes = [];
+      for (const x of v.items) {
+        if (x.kind === "休憩") { gap = x; continue; }
+        if (prev) {
+          const kind = !gap ? "" : (gap.note || "").startsWith("渡り") ? "渡り" : (gap.note || "").startsWith("待機") ? "待機" : "休憩";
+          const c = gapCheck(prev, x, kind);
+          notes.push(...c.ng.map((s) => ({ s, ng: true })), ...c.warn.map((s) => ({ s, ng: false })));
+          const opt = (k, label) => `<option value="${k}" ${k === kind ? "selected" : ""}>${label}</option>`;
+          html += `<div class="gc ${c.ng.length ? "ng" : c.warn.length ? "warn" : ""}" title="${esc(c.ng.concat(c.warn).join("\n"))}">
+            <select data-gap="${esc(prev.train)}" data-duty="${esc(v.id)}">${opt("", "－")}${opt("休憩", "休憩")}${opt("渡り", "渡り")}${kind === "待機" ? opt("待機", "待機") : ""}</select>
+            <div>${kind === "渡り" ? `<b>${esc((x.from || "").slice(0, 1))}換</b> ` : ""}${c.min != null ? `${c.min}分` : ""}</div></div>`;
+        }
+        html += cell(x.train, typeClass(x.type, x.viaTatehama), x.kind === "乗務" ? "" : x.kind.slice(0, 1), x.from, hm(x.dep), x.to, hm(x.arr),
+          `${x.kind} ${x.type || ""} ${x.from || ""} ${hm(x.dep)} → ${x.to || ""} ${hm(x.arr)}${x.note ? "　" + x.note : ""}`);
+        prev = x; gap = null;
       }
-      return w;
+      return { html: `<div class="strip">${html}</div>`, notes };
     };
     const noDuty = dia.uncovered;
-    setHtml($("editList"), `<table><tr><th>行路</th><th>始業</th><th>終業</th><th>ハンドル</th><th>乗務列車（押して選ぶ）</th><th>担当者</th><th>注意</th></tr>
-      ${noDuty.length ? `<tr><td class="ng">行路なし</td><td colspan="3" class="muted">${noDuty.length} 本</td><td class="wrap">${noDuty.map((u) => chip(u.train, `${u.from} ${hms(u.dep)} → ${u.to} ${hms(u.arr)}`)).join("")}</td><td></td><td></td></tr>` : ""}
-      ${data.duties.map((d) => { const v = d.view, w = warn(v.items); return `<tr>
-        <td class="mono">${esc(v.id)}</td><td class="mono">${hm(v.start)}</td><td class="mono">${hm(v.end)}</td><td class="mono">${fmtMin(v.handleMinutes)}</td>
-        <td class="wrap">${v.items.filter((x) => x.kind !== "休憩").map((x) => chip(x.train, `${x.kind} ${x.from || ""} ${hm(x.dep)} → ${x.to || ""} ${hm(x.arr)}`)).join("")}</td>
+    // 間のセルを選んでいる最中は描き直さない（選んでいるものが消えないように）
+    if (document.activeElement && document.activeElement.dataset && document.activeElement.dataset.gap) return;
+    if (drag) return; // 板をつかんで動かしている最中も描き直さない
+    setHtml($("editList"), `<table><tr><th>行路</th><th>始業</th><th>終業</th><th>ハンドル</th><th>担当者</th><th>乗務列車</th><th>注意</th></tr>
+      <tr data-drop="" data-unassign="1"><td class="${noDuty.length ? "ng" : ""}">未割り当て</td><td colspan="3" class="muted">${noDuty.length} 本</td><td></td><td class="strips"><div class="strip" style="flex-wrap:wrap;row-gap:2px">${noDuty.map((u) =>
+        cell(u.train, typeClass(u.type, true), "", u.from, hms(u.dep), u.to, hms(u.arr), `${u.type} ${u.from} ${hms(u.dep)} → ${u.to} ${hms(u.arr)}`)).join("") || `<span class="muted">（ここへ落とすと行路から外します）</span>`}</div></td><td></td></tr>
+      ${data.duties.map((d) => { const v = d.view, s = strip(v); return `<tr data-drop="${esc(v.id)}">
+        <td class="mono">${esc(v.id)}</td><td class="mono">${hm(v.start)}</td><td class="mono">${hm(v.end)}</td><td class="mono">${handleText(v.handleMinutes)}</td>
         <td class="mono">${d.user ? "ID:" + esc(d.user) : `<span class="muted">なし</span>`}</td>
-        <td>${w.length ? w.map((s) => `<div class="ng">${esc(s)}</div>`).join("") : ""}</td></tr>`; }).join("")}</table>`);
+        <td class="strips">${s.html}</td>
+        <td>${s.notes.map((n) => `<div class="${n.ng ? "ng" : ""}">${esc(n.s)}</div>`).join("")}</td></tr>`; }).join("")}
+      <tr data-drop="" data-new="1" class="newdrop"><td colspan="7">＋ 新しい行路</td></tr></table>`);
   }
+
+  // ---- 列車の板をつかんで、ほかの行路の行へ落とす ----
+  // マウスは押したまま少し動かすと、タッチ（タブレット）は長押しするとつかむ。選んである板をつかむと、選んである列車をまとめて移す。
+  // 落とす先は行路の行（どこでもよい）、いちばん上の「未割り当て」の行（行路から外す）、いちばん下の「新しい行路」の行
+  let drag = null, dragClick = false;
+  const dragEnd = () => {
+    if (!drag) return;
+    clearTimeout(drag.timer);
+    if (drag.ghost) drag.ghost.remove();
+    document.querySelectorAll("#editList tr.drop").forEach((r) => r.classList.remove("drop"));
+    document.body.classList.remove("dragging");
+    drag = null;
+  };
+  const dropRow = (x, y) => { const el = document.elementFromPoint(x, y); return el && el.closest("#editList tr[data-drop]"); };
+  function dragBegin() {
+    drag.started = true;
+    const g = drag.src.cloneNode(true);
+    g.classList.remove("on");
+    g.classList.add("ghost");
+    if (drag.trains.length > 1) g.insertAdjacentHTML("beforeend", `<span class="more">ほか ${drag.trains.length - 1} 本</span>`);
+    document.body.appendChild(g);
+    drag.ghost = g;
+    document.body.classList.add("dragging");
+    dragMove(drag.x, drag.y);
+  }
+  function dragMove(x, y) {
+    drag.ghost.style.left = `${x - 48}px`;
+    drag.ghost.style.top = `${y - 24}px`;
+    const row = dropRow(x, y);
+    document.querySelectorAll("#editList tr.drop").forEach((r) => { if (r !== row) r.classList.remove("drop"); });
+    if (row) row.classList.add("drop");
+  }
+  async function dragDrop(x, y) {
+    const row = dropRow(x, y), trains = drag.trains;
+    dragEnd();
+    if (!row) return;
+    let to = row.dataset.drop, newId = "";
+    if (row.dataset.unassign) {
+      const loose = new Set(dia.uncovered.map((u) => u.train));
+      if (trains.every((t) => loose.has(t))) return; // 未割り当ての板を未割り当てに落とした
+      const r = await act("POST", "/duties/unassign", { trains: trains.filter((t) => !loose.has(t)), name: $("editName").value.trim() || null });
+      if (r) { trains.forEach((t) => picked.delete(t)); await loadDiagram(); }
+      return;
+    }
+    if (row.dataset.new) {
+      newId = await askText("新しい行路の行路番号を入れてください（例: 臨1）");
+      if (!newId) return;
+      to = "";
+    } else {
+      const d = data.duties.find((x) => x.view.id === to);
+      if (d && trains.every((t) => d.view.items.some((x) => x.train === t))) return; // もとの行路に落とした
+    }
+    const r = await act("POST", "/duties/move", { trains, to, newId, name: $("editName").value.trim() || null });
+    if (r) { trains.forEach((t) => picked.delete(t)); await loadDiagram(); }
+  }
+  $("editList").addEventListener("pointerdown", (ev) => {
+    const c = ev.target.closest(".tc[data-pick]");
+    if (!c || ev.button !== 0 || drag) return;
+    const t = c.dataset.pick;
+    drag = { src: c, trains: picked.has(t) ? [...picked] : [t], x: ev.clientX, y: ev.clientY, x0: ev.clientX, y0: ev.clientY, mouse: ev.pointerType === "mouse", started: false };
+    if (!drag.mouse) drag.timer = setTimeout(() => { if (drag && !drag.started) dragBegin(); }, 350); // タッチは長押しでつかむ
+  });
+  document.addEventListener("pointermove", (ev) => {
+    if (!drag) return;
+    drag.x = ev.clientX; drag.y = ev.clientY;
+    const far = Math.hypot(ev.clientX - drag.x0, ev.clientY - drag.y0);
+    if (!drag.started) {
+      if (drag.mouse && far > 5) dragBegin();
+      else if (!drag.mouse && far > 10) dragEnd(); // 長押しの前に指が動いたら、一覧を流す操作
+      return;
+    }
+    dragMove(ev.clientX, ev.clientY);
+  });
+  document.addEventListener("pointerup", (ev) => {
+    if (!drag) return;
+    if (drag.started) { dragClick = true; setTimeout(() => { dragClick = false; }); dragDrop(ev.clientX, ev.clientY); }
+    else dragEnd();
+  });
+  document.addEventListener("pointercancel", dragEnd);
+  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") dragEnd(); });
+  // つかんでいる間は、指で画面が流れないようにする
+  document.addEventListener("touchmove", (ev) => { if (drag && drag.started) ev.preventDefault(); }, { passive: false });
+
+  // 1行の文字を聞く窓（OK で入れた文字、キャンセルで空）
+  function askText(label) {
+    return new Promise((resolve) => {
+      const m = document.createElement("div");
+      m.className = "modal";
+      m.innerHTML = `<div class="dialog"><div class="titlebar"><span class="icon">勤</span>勤怠管理</div>
+        <div class="body" style="grid-template-columns:1fr"><div>${esc(label)}</div><input type="text" maxlength="12" size="12"></div>
+        <div class="buttons"><button data-b="ok">OK</button><button data-b="">キャンセル</button></div></div>`;
+      const input = m.querySelector("input");
+      const done = (v) => { m.remove(); resolve(v); };
+      m.addEventListener("click", (ev) => { const b = ev.target.closest("button[data-b]"); if (b) done(b.dataset.b ? input.value.trim() : ""); });
+      m.addEventListener("keydown", (ev) => { if (ev.key === "Enter") done(input.value.trim()); if (ev.key === "Escape") done(""); });
+      document.body.appendChild(m);
+      input.focus();
+    });
+  }
+  $("editList").addEventListener("change", async (ev) => {
+    const s = ev.target.closest("select[data-gap]");
+    if (!s) return;
+    s.blur();
+    const r = await act("POST", "/duties/gap", { duty: s.dataset.duty, after: s.dataset.gap, kind: s.value, name: $("editName").value.trim() || null });
+    if (r) await loadDiagram();
+  });
   $("editList").addEventListener("click", (ev) => {
     const c = ev.target.closest("[data-pick]");
-    if (!c) return;
+    if (!c || dragClick) return; // 板を落としたあとの click では、選ぶ・外すをしない
     const t = c.dataset.pick;
     if (picked.has(t)) picked.delete(t); else picked.add(t);
     drawEdit();
@@ -564,6 +804,13 @@
   $("moveBtn").onclick = async () => {
     if (!picked.size) { await box("移す列車を選んでください", ["OK"], true); return; }
     const to = $("moveTo").value, newId = $("moveNew").value.trim();
+    if (to === "#unassign") { // 行路から外す
+      const loose = new Set(dia.uncovered.map((u) => u.train)), trains = [...picked].filter((t) => !loose.has(t));
+      if (!trains.length) { await box("選んだ列車は、どの行路にも入っていません", ["OK"], true); return; }
+      const r = await act("POST", "/duties/unassign", { trains, name: $("editName").value.trim() || null });
+      if (r) { picked.clear(); await loadDiagram(); }
+      return;
+    }
     if (!to && !newId) { await box("新しい行路の行路番号を入れてください", ["OK"], true); return; }
     const r = await act("POST", "/duties/move", { trains: [...picked], to, newId, name: $("editName").value.trim() || null });
     if (r) { picked.clear(); $("moveNew").value = ""; $("moveTo").value = r.target; await loadDiagram(); }
