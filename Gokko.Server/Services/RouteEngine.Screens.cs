@@ -1143,9 +1143,12 @@ public sealed partial class RouteEngine
                 last = sp.Arr ?? last;
             }
 
+            // 種別と、館浜を通るか（勤怠管理の「行路を組む」でセルの色を分ける。館浜を通らない普通は大道寺から先の普通）
+            var dia = x.Kind == "休憩" ? null : CancelledBase(x.Train) ?? _data.DiaOf(x.Train);
             return new
             {
                 kind = x.Kind, train = x.Train, from = sp.From, dep = sp.Dep, to = sp.To, arr = sp.Arr, note = x.Note, current = current != null && x.Train == current,
+                type = dia?.Type, viaTatehama = dia?.Stops.Any(s => s.Name == UnyoDuties.StartName) ?? false,
                 cancel = x.Kind != "休憩" && _data.Cancelled.TryGetValue(RailData.NormalizeTrain(x.Train), out var c) ? CancelLabel(c, RailData.NormalizeTrain(x.Train)) : null
             };
         }).ToList();

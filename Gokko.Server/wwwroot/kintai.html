@@ -60,6 +60,26 @@
   .chip.pick { cursor: pointer; padding: 0 2px; border: 1px solid transparent; }
   .chip.pick:hover { border-color: #7f9db9; }
   .chip.pick.on { background: #316ac5; color: #fff; }
+  /* 行路を組む: 1行が1つの行路。列車のセルを横に並べ、間に細いセル（なし・休憩・渡り）を挟む。色は種別（特急・優等・普通・大道寺から先の普通・回送） */
+  .strip { display: flex; align-items: stretch; }
+  .tc { width: 96px; flex: none; border: 1px solid #808080; margin-left: -1px; padding: 1px 3px; text-align: center; line-height: 1.25; background: #fff; cursor: pointer; }
+  .tc b { font: bold 12px "MS Gothic", "Courier New", monospace; display: block; }
+  .tc span { display: block; font-size: 11px; white-space: nowrap; }
+  .tc.k-ltd { background: #c0281e; color: #fff; }
+  .tc.k-exp { background: #4f86ec; color: #fff; }
+  .tc.k-loc2 { background: #dfeadb; }
+  .tc.k-dead { background: #d4d4d4; }
+  .tc:hover { box-shadow: inset 0 0 0 1px #f8b330; }
+  .tc.on { outline: 3px solid #0a246a; outline-offset: -3px; box-shadow: inset 0 0 0 5px #ffe36b; }
+  .tc.on.k-ltd, .tc.on.k-exp { box-shadow: inset 0 0 0 5px #ffe36b; color: #fff; }
+  .gc { width: 50px; flex: none; border: 1px solid #808080; border-left: none; border-right: none; margin-right: 1px; text-align: center; padding: 2px 1px; font-size: 11px; background: #fff; }
+  .gc select { height: 19px; width: 46px; padding: 0; font-size: 11px; }
+  .gc.ng { background: #ffd0d0; }
+  .gc.warn { background: #fff2b0; }
+  td.strips { padding: 3px 6px; }
+  #editList { max-height: 70vh; }
+  td.ngcell { color: #c00000; font-weight: bold; }
+  .legend span { display: inline-block; border: 1px solid #808080; padding: 0 6px; margin-right: 4px; }
   .statusbar { display: flex; gap: 2px; padding: 2px; border-top: 1px solid #aca899; background: #ece9d8; }
   .statusbar span { border: 1px solid; border-color: #aca899 #fff #fff #aca899; padding: 1px 6px; }
   .statusbar span.grow { flex: 1; }
@@ -182,9 +202,11 @@
     </div>
     <div data-sheet="edit">
       <fieldset><legend>行路を組む</legend>
-        <div class="note">列番を押して選び（もう一度押すと外れます）、移す先の行路を選んで［移す］を押すと、その行路へ移ります。「新しい行路」を選ぶと、入れた行路番号で行路を作ります。<br>
-          移したあとは、列車を発車の順に並べ直し、5分以上あく所に休憩を入れ直します。列車のなくなった行路は消えます。組んだ行路表は「書く先」の名前の CSV に書き、そのまま使います。空なら、いまの行路表が勤怠管理で作ったものならそれに、手で作ったものなら Duties.edit.csv に書きます（手で作った行路表は書き換えません）。<br>
-          「注意」の欄に、前の列車の着いた駅と次の列車の出る駅が違う所（つながらない）と、時間が重なる所が出ます。</div>
+        <div class="note">1行が1つの行路です。列車のセルには、列番と、乗る区間の発駅・発時刻、着駅・着時刻が出ます。セルを押して選び（もう一度押すと外れます）、移す先の行路を選んで［移す］を押すと、その行路へ移ります。「新しい行路」を選ぶと、入れた行路番号で行路を作ります。<br>
+          列車と列車の間の細いセルで、「－（なし）」「休憩」「渡り」を選べます。渡りは、乗り換えのために駅を移ること・ほかの編成に乗り換えることで、「赤換」のように乗り換える駅の頭の字を出します。下の数字は間の分数です。<br>
+          決まり: 休憩は5分以上。渡りは3分以上（赤山町は5分以上）、30分までが目安。前の列車の着駅と次の列車の発駅が違うときは渡りにします。ハンドル（乗務・入換・便乗の時間の合計）は 7:45／15:30 が目安で、近いほうとの差を出します（30分より多く超えると赤）。外れた間は赤（目安を超えるだけなら黄）にし、「注意」の欄に書きます。<br>
+          移したあとは、列車を発車の順に並べ直します。前から隣り合っていた列車の間はそのまま、新しく隣り合った間は5分以上あけば休憩にします。列車のなくなった行路は消えます。組んだ行路表は「書く先」の名前の CSV に書き、そのまま使います。空なら、いまの行路表が勤怠管理で作ったものならそれに、手で作ったものなら Duties.edit.csv に書きます（手で作った行路表は書き換えません）。</div>
+        <div class="row legend">色: <span class="tc k-ltd" style="width:auto;cursor:default">特急</span><span class="tc k-exp" style="width:auto;cursor:default">準急・急行など</span><span class="tc" style="width:auto;cursor:default">普通</span><span class="tc k-loc2" style="width:auto;cursor:default">普通（大道寺から先）</span><span class="tc k-dead" style="width:auto;cursor:default">回送・試運転</span></div>
         <div class="row">移す先: <select id="moveTo"></select> <input id="moveNew" type="text" size="8" maxlength="12" placeholder="例: 臨1">
           　書く先: Duties.<input id="editName" type="text" size="12" maxlength="40" placeholder="空なら自動">.csv
           <button id="moveBtn">選んだ列車を移す</button> <button id="moveClear">選ぶのをやめる</button>　選んだ列車: <span id="moveSel" class="mono">なし</span></div>
@@ -532,26 +554,68 @@
     const known = new Set(data.duties.flatMap((d) => d.view.items.map((x) => x.train)).concat(dia.uncovered.map((u) => u.train)));
     [...picked].forEach((t) => { if (!known.has(t)) picked.delete(t); });
     $("moveSel").textContent = picked.size ? [...picked].join("・") : "なし";
-    const chip = (t, title) => `<span class="chip pick ${picked.has(t) ? "on" : ""}" data-pick="${esc(t)}" title="${esc(title)}">${esc(t)}</span>`;
-    // 注意: 前の列車の着いた駅と次の列車の出る駅が違う・時間が重なる
-    const warn = (items) => {
-      const w = [], ride = items.filter((x) => x.kind !== "休憩");
-      for (let i = 1; i < ride.length; i++) {
-        const p = ride[i - 1], n = ride[i];
-        if (p.to && n.from && p.to !== n.from) w.push(`${p.train} ${p.to} → ${n.train} ${n.from} がつながらない`);
-        if (p.arr && n.dep && n.dep < p.arr) w.push(`${p.train} と ${n.train} の時間が重なる`);
+    // 列車のセル: 列番・発駅と発時刻・着駅と着時刻。色は種別（館浜を通らない普通は、大道寺から先の普通）
+    const typeClass = (type, viaTatehama) => type === "特急" ? "k-ltd" : ["準急", "急行", "区急", "快急"].includes(type) ? "k-exp"
+      : type === "回送" || type === "試運転" ? "k-dead" : type === "普通" && !viaTatehama ? "k-loc2" : "";
+    const cell = (t, cls, mark, from, dep, to, arr, title) => `<div class="tc ${cls} ${picked.has(t) ? "on" : ""}" data-pick="${esc(t)}" title="${esc(title)}">
+      <b>${esc(t)}${mark ? `<small>(${esc(mark)})</small>` : ""}</b><span>${esc(from || "")}${dep}発</span><span>${esc(to || "")}${arr}着</span></div>`;
+    // 時刻（"15:24:00"）を秒に。4時前は翌日（0時をまたぐ行路）
+    const sec = (t) => { if (!t) return null; const [h, m, s] = t.split(":").map(Number); const v = h * 3600 + m * 60 + (s || 0); return h < 4 ? v + 86400 : v; };
+    // 間のセルの決まり（休憩は5分以上。渡りは3分以上・赤山町は5分以上、30分まで。着駅と発駅が違えば渡り。時間が重なれば不可）
+    const gapCheck = (p, n, kind) => {
+      const a = sec(p.arr), b = sec(n.dep), min = a != null && b != null ? Math.ceil((b - a) / 60) : null;
+      const ng = [], warn = [];
+      if (min != null && min < 0) ng.push(`${p.train} と ${n.train} の時間が重なる`);
+      if (p.to && n.from && p.to !== n.from && kind !== "渡り") ng.push(`${p.train} ${p.to} → ${n.train} ${n.from} がつながらない（渡りにする）`);
+      if (kind === "休憩" && min != null && min >= 0 && min < 5) ng.push(`${p.train} → ${n.train} の休憩が ${min} 分（5分以上）`);
+      const need = n.from === "赤山町" ? 5 : 3;
+      if (kind === "渡り" && min != null && min >= 0 && min < need) ng.push(`${p.train} → ${n.train} の渡りが ${min} 分（${n.from || ""}は${need}分以上）`);
+      if (kind === "渡り" && min != null && min > 30) warn.push(`${p.train} → ${n.train} の渡りが ${min} 分（30分まで。休憩にするか）`);
+      return { min, ng, warn };
+    };
+    const handleText = (m) => { // ハンドルの目安（7:45／15:30 の近いほう）との差
+      const target = Math.abs(m - 465) <= Math.abs(m - 930) ? 465 : 930, diff = m - target;
+      return `<span class="${diff > 30 ? "ng" : ""}" title="目安 ${fmtMin(target)} との差">${fmtMin(m)}<br><small class="${diff > 30 ? "" : "muted"}">${diff >= 0 ? "+" : "−"}${fmtMin(Math.abs(diff))}</small></span>`;
+    };
+    const strip = (v) => {
+      let html = "", prev = null, gap = null;
+      const notes = [];
+      for (const x of v.items) {
+        if (x.kind === "休憩") { gap = x; continue; }
+        if (prev) {
+          const kind = !gap ? "" : (gap.note || "").startsWith("渡り") ? "渡り" : (gap.note || "").startsWith("待機") ? "待機" : "休憩";
+          const c = gapCheck(prev, x, kind);
+          notes.push(...c.ng.map((s) => ({ s, ng: true })), ...c.warn.map((s) => ({ s, ng: false })));
+          const opt = (k, label) => `<option value="${k}" ${k === kind ? "selected" : ""}>${label}</option>`;
+          html += `<div class="gc ${c.ng.length ? "ng" : c.warn.length ? "warn" : ""}" title="${esc(c.ng.concat(c.warn).join("\n"))}">
+            <select data-gap="${esc(prev.train)}" data-duty="${esc(v.id)}">${opt("", "－")}${opt("休憩", "休憩")}${opt("渡り", "渡り")}${kind === "待機" ? opt("待機", "待機") : ""}</select>
+            <div>${kind === "渡り" ? `<b>${esc((x.from || "").slice(0, 1))}換</b> ` : ""}${c.min != null ? `${c.min}分` : ""}</div></div>`;
+        }
+        html += cell(x.train, typeClass(x.type, x.viaTatehama), x.kind === "乗務" ? "" : x.kind.slice(0, 1), x.from, hm(x.dep), x.to, hm(x.arr),
+          `${x.kind} ${x.type || ""} ${x.from || ""} ${hm(x.dep)} → ${x.to || ""} ${hm(x.arr)}${x.note ? "　" + x.note : ""}`);
+        prev = x; gap = null;
       }
-      return w;
+      return { html: `<div class="strip">${html}</div>`, notes };
     };
     const noDuty = dia.uncovered;
-    setHtml($("editList"), `<table><tr><th>行路</th><th>始業</th><th>終業</th><th>ハンドル</th><th>乗務列車（押して選ぶ）</th><th>担当者</th><th>注意</th></tr>
-      ${noDuty.length ? `<tr><td class="ng">行路なし</td><td colspan="3" class="muted">${noDuty.length} 本</td><td class="wrap">${noDuty.map((u) => chip(u.train, `${u.from} ${hms(u.dep)} → ${u.to} ${hms(u.arr)}`)).join("")}</td><td></td><td></td></tr>` : ""}
-      ${data.duties.map((d) => { const v = d.view, w = warn(v.items); return `<tr>
-        <td class="mono">${esc(v.id)}</td><td class="mono">${hm(v.start)}</td><td class="mono">${hm(v.end)}</td><td class="mono">${fmtMin(v.handleMinutes)}</td>
-        <td class="wrap">${v.items.filter((x) => x.kind !== "休憩").map((x) => chip(x.train, `${x.kind} ${x.from || ""} ${hm(x.dep)} → ${x.to || ""} ${hm(x.arr)}`)).join("")}</td>
+    // 間のセルを選んでいる最中は描き直さない（選んでいるものが消えないように）
+    if (document.activeElement && document.activeElement.dataset && document.activeElement.dataset.gap) return;
+    setHtml($("editList"), `<table><tr><th>行路</th><th>始業</th><th>終業</th><th>ハンドル</th><th>担当者</th><th>乗務列車（押して選ぶ・間で休憩／渡りを選ぶ）</th><th>注意</th></tr>
+      ${noDuty.length ? `<tr><td class="ng">行路なし</td><td colspan="3" class="muted">${noDuty.length} 本</td><td></td><td class="strips"><div class="strip" style="flex-wrap:wrap;row-gap:2px">${noDuty.map((u) =>
+        cell(u.train, typeClass(u.type, true), "", u.from, hms(u.dep), u.to, hms(u.arr), `${u.type} ${u.from} ${hms(u.dep)} → ${u.to} ${hms(u.arr)}`)).join("")}</div></td><td></td></tr>` : ""}
+      ${data.duties.map((d) => { const v = d.view, s = strip(v); return `<tr>
+        <td class="mono">${esc(v.id)}</td><td class="mono">${hm(v.start)}</td><td class="mono">${hm(v.end)}</td><td class="mono">${handleText(v.handleMinutes)}</td>
         <td class="mono">${d.user ? "ID:" + esc(d.user) : `<span class="muted">なし</span>`}</td>
-        <td>${w.length ? w.map((s) => `<div class="ng">${esc(s)}</div>`).join("") : ""}</td></tr>`; }).join("")}</table>`);
+        <td class="strips">${s.html}</td>
+        <td>${s.notes.map((n) => `<div class="${n.ng ? "ng" : ""}">${esc(n.s)}</div>`).join("")}</td></tr>`; }).join("")}</table>`);
   }
+  $("editList").addEventListener("change", async (ev) => {
+    const s = ev.target.closest("select[data-gap]");
+    if (!s) return;
+    s.blur();
+    const r = await act("POST", "/duties/gap", { duty: s.dataset.duty, after: s.dataset.gap, kind: s.value, name: $("editName").value.trim() || null });
+    if (r) await loadDiagram();
+  });
   $("editList").addEventListener("click", (ev) => {
     const c = ev.target.closest("[data-pick]");
     if (!c) return;

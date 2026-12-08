@@ -47,6 +47,7 @@ public static class AdminEndpoints
     public sealed record UnyoDutyRequest(string? From, string? To, int? MaxTransfer, string? Name);
     public sealed record DutyMoveRequest(List<string>? Trains, string? To, string? NewId, string? Name);
     public sealed record DutyRenameRequest(string? From, string? To, string? Name);
+    public sealed record DutyGapRequest(string? Duty, string? After, string? Kind, string? Name);
 
     public sealed record CrewRoleRequest(string? Id, string? Role, bool On);
     public sealed record CrewAttendRequest(string? Id, bool On);
@@ -579,6 +580,18 @@ public static class AdminEndpoints
                 if (rosters.Load(file) is { } err) return Results.BadRequest(new { message = err });
                 crew.RenameDuty(req.From!.Trim(), req.To!.Trim()); // 割り当て・臨変も新しい行路名へ
                 return Results.Ok(new { ok = true, file, message = $"行路 {req.From!.Trim()} を {req.To!.Trim()} に変え、{file} に書きました" });
+            });
+
+        // 行路を組む: 列車と列車の間（なし・休憩・渡り・待機）を決める（Data/Duties.{名前}.csv に書いて読む。管理キーと司令員）
+        foreach (var g in new[] { admin, kintai })
+            g.MapPost("/duties/gap", (HttpContext http, DutyGapRequest req, DutyRosters rosters, RailData rail) =>
+            {
+                if (http.Items[KintaiDuty] is false) return Results.Json(new { message = DutyDenied }, statusCode: 403);
+                string? file, error;
+                lock (rosters) (file, error) = DutyEdit.SetGap(dutyDataDir, rail, rosters.Current, req.Duty, req.After, req.Kind, req.Name);
+                if (file == null) return Results.BadRequest(new { message = error });
+                if (rosters.Load(file) is { } err) return Results.BadRequest(new { message = err });
+                return Results.Ok(new { ok = true, file });
             });
 
         // ユーザーを作る（社員番号と、作ったパスワードを返す。本人に伝える。秘密の質問は本人が最初のログインで決める）

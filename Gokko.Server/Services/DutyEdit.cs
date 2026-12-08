@@ -5,12 +5,25 @@ namespace Gokko.Server.Services;
 /// <summary>
 /// 勤怠管理の「行路を組む」: 列車を選んで、ほかの行路（または新しい行路）へ移す。行路のない列車も入れられる。
 /// いまの行路表を写して Data/Duties.{名前}.csv（既定は Duties.edit.csv）に書き、それを行路表として読む（手で作った CSV は書き換えない）。
-/// 移したあとの行路は、列車を発車の順に並べ直し、5分以上あく所に「休憩」を入れ直す。列車がなくなった行路は消す。
+/// 移したあとの行路は、列車を発車の順に並べ直す。前から隣り合っていた列車の間は、行路表のとおり（休憩・渡り・待機・なし）に残し、新しく隣り合った間は、5分以上あけば「休憩」を入れる。列車がなくなった行路は消す。
+/// 列車と列車の間（間のセル）は、勤怠管理で「なし・休憩・渡り」を選べる（SetGap）。
+/// 行路表では、間はどれも種別「休憩」の行にし、備考で分ける（「27分」＝休憩、「渡り5分」＝渡り（終了駅に移る駅）、「待機16分」＝同じ編成の折返し待ち）。
+/// なしは行を書かない。種別が「休憩」のままなので、いままでの行路表も、タブレットなど休憩の行を読むところも、そのまま読める。
 /// </summary>
 public static class DutyEdit
 {
     public const string FileName = "Duties.edit.csv";
     private const int BreakSec = 300;
+
+    /// <summary>間のセルの種類（"" = なし）。</summary>
+    public const string GapNone = "", GapBreak = "休憩", GapTransfer = "渡り", GapWait = "待機";
+
+    /// <summary>休憩の行の備考から、間の種類を読む（「渡り…」「待機…」のほかは休憩）。</summary>
+    public static string GapKindOf(string? note)
+    {
+        var n = (note ?? "").Trim();
+        return n.StartsWith(GapTransfer) ? GapTransfer : n.StartsWith(GapWait) ? GapWait : GapBreak;
+    }
 
     private sealed class Item
     {
@@ -41,7 +54,7 @@ public static class DutyEdit
         if (outFile == null) return (null, nameErr, null);
         var keys = trains.Select(RailData.NormalizeTrain).Where(t => t.Length > 0).Distinct().ToList();
         if (keys.Count == 0) return (null, "移す列車を選んでください", null);
-        var (duties, order) = Copy(roster);
+        var (duties, order, gaps) = Copy(roster);
 
         var to = (target ?? "").Trim();
         if (to.Length == 0)
@@ -80,8 +93,32 @@ public static class DutyEdit
             duties[to].Add(moved);
         }
 
-        if (Write(dataDir, outFile, rail, roster, duties, order) is { } writeErr) return (null, writeErr, null);
+        if (Write(dataDir, outFile, rail, roster, duties, order, gaps) is { } writeErr) return (null, writeErr, null);
         return (outFile, null, to);
+    }
+
+    /// <summary>
+    /// 行路 duty の、列車 after と次の列車の間を kind（"" = なし・休憩・渡り・待機）にする。うまくいけば書いたファイル名、だめなら理由。
+    /// 次の列車は、発車の順に並べたときの次（書くときと同じ並び）。
+    /// </summary>
+    public static (string? File, string? Error) SetGap(string dataDir, RailData rail, DutyRoster roster, string? duty, string? after, string? kind, string? name = null)
+    {
+        var id = (duty ?? "").Trim();
+        var key = RailData.NormalizeTrain(after ?? "");
+        var k = (kind ?? "").Trim();
+        if (k is "-" or "なし") k = GapNone;
+        if (k is not (GapNone or GapBreak or GapTransfer or GapWait)) return (null, $"間は「なし・休憩・渡り・待機」から選んでください（{k}）");
+        var (outFile, nameErr) = OutFile(dataDir, roster, name);
+        if (outFile == null) return (null, nameErr);
+        var (duties, order, gaps) = Copy(roster);
+        if (!duties.TryGetValue(id, out var items)) return (null, $"行路 {id} はありません");
+        var sortedItems = items.OrderBy(x => Span(rail, x).Dep).ToList();
+        var i = sortedItems.FindIndex(x => x.Train == key);
+        if (i < 0) return (null, $"行路 {id} に {key} はありません");
+        if (i == sortedItems.Count - 1) return (null, $"{key} は行路 {id} の最後の列車なので、あとに間はありません");
+        gaps[(key, sortedItems[i + 1].Train)] = k;
+        if (Write(dataDir, outFile, rail, roster, duties, order, gaps) is { } writeErr) return (null, writeErr);
+        return (outFile, null);
     }
 
     /// <summary>行路番号 from を to に変える（中の列車はそのまま）。うまくいけば書いたファイル名、だめなら理由。</summary>
@@ -93,13 +130,13 @@ public static class DutyEdit
         if (b.Contains(',') || b.StartsWith('#')) return (null, "行路名に「,」や先頭の「#」は使えません");
         var (outFile, nameErr) = OutFile(dataDir, roster, name);
         if (outFile == null) return (null, nameErr);
-        var (duties, order) = Copy(roster);
+        var (duties, order, gaps) = Copy(roster);
         if (!duties.Remove(a, out var items)) return (null, $"行路 {a} はありません");
         if (a == b) return (null, "新しい行路名が、いまと同じです");
         if (duties.ContainsKey(b)) return (null, $"行路 {b} はもうあります");
         duties[b] = items;
         order[order.IndexOf(a)] = b;
-        if (Write(dataDir, outFile, rail, roster, duties, order) is { } writeErr) return (null, writeErr);
+        if (Write(dataDir, outFile, rail, roster, duties, order, gaps) is { } writeErr) return (null, writeErr);
         return (outFile, null);
     }
 
@@ -110,14 +147,35 @@ public static class DutyEdit
         return (MadeByKintai(Path.Combine(dataDir, roster.File)) ? roster.File : FileName, null);
     }
 
-    /// <summary>いまの行路表を写す（休憩は書くときに入れ直すので除く）。</summary>
-    private static (Dictionary<string, List<Item>> Duties, List<string> Order) Copy(DutyRoster roster) =>
-        (roster.Duties.ToDictionary(d => d.Id, d => d.Items.Where(x => x.Kind != "休憩")
-            .Select(x => new Item { Kind = x.Kind, Train = x.Train, From = x.From, To = x.To, Note = x.Note }).ToList()),
-         roster.Duties.Select(d => d.Id).ToList());
+    /// <summary>
+    /// いまの行路表を写す。休憩の行は書くときに入れ直すので除き、隣り合う列車の間の種類（Gaps。前の列番・次の列番 → 種類）として覚える。
+    /// 休憩の行のない間は「なし」と覚える（手で作った行路表でも、書いてあったとおりに残す）。
+    /// </summary>
+    private static (Dictionary<string, List<Item>> Duties, List<string> Order, Dictionary<(string, string), string> Gaps) Copy(DutyRoster roster)
+    {
+        var gaps = new Dictionary<(string, string), string>();
+        foreach (var d in roster.Duties)
+        {
+            string? prev = null, gap = null;
+            foreach (var x in d.Items)
+            {
+                if (x.Kind == "休憩") { gap = GapKindOf(x.Note); continue; }
+                if (prev != null) gaps[(prev, x.Train)] = gap ?? GapNone;
+                prev = x.Train;
+                gap = null;
+            }
+        }
 
-    /// <summary>行路を CSV に書く。列車を発車の順に並べ、5分以上あく所に「休憩」を入れる。列車のない行路は書かない。書けなければ理由を返す。</summary>
-    private static string? Write(string dataDir, string outFile, RailData rail, DutyRoster roster, Dictionary<string, List<Item>> duties, List<string> order)
+        return (roster.Duties.ToDictionary(d => d.Id, d => d.Items.Where(x => x.Kind != "休憩")
+                .Select(x => new Item { Kind = x.Kind, Train = x.Train, From = x.From, To = x.To, Note = x.Note }).ToList()),
+            roster.Duties.Select(d => d.Id).ToList(), gaps);
+    }
+
+    /// <summary>
+    /// 行路を CSV に書く。列車を発車の順に並べ、間は gaps のとおりに書く（gaps にない間は、5分以上あけば「休憩」）。列車のない行路は書かない。書けなければ理由を返す。
+    /// </summary>
+    private static string? Write(string dataDir, string outFile, RailData rail, DutyRoster roster, Dictionary<string, List<Item>> duties, List<string> order,
+        Dictionary<(string, string), string> gaps)
     {
         var csv = new StringBuilder();
         csv.AppendLine("行路番号,順,種別,列車番号,開始駅,終了駅,備考");
@@ -129,8 +187,15 @@ public static class DutyEdit
             (Item x, (int Dep, int Arr, string? FromName, string? ToName) s)? prev = null;
             foreach (var t in items)
             {
-                if (prev is { } p && p.s.Arr != int.MaxValue && t.s.Dep != int.MaxValue && t.s.Dep - p.s.Arr >= BreakSec)
-                    csv.AppendLine($"{id},{++n},休憩,,{p.s.ToName},,{(t.s.Dep - p.s.Arr + 59) / 60}分");
+                if (prev is { } p)
+                {
+                    var known = p.s.Arr != int.MaxValue && t.s.Dep != int.MaxValue;
+                    var min = known ? $"{Math.Max(0, t.s.Dep - p.s.Arr + 59) / 60}分" : "";
+                    var gap = gaps.TryGetValue((p.x.Train, t.x.Train), out var g) ? g : known && t.s.Dep - p.s.Arr >= BreakSec ? GapBreak : GapNone;
+                    if (gap == GapBreak) csv.AppendLine($"{id},{++n},休憩,,{p.s.ToName},,{(min.Length > 0 ? min : GapBreak)}");
+                    else if (gap == GapTransfer) csv.AppendLine($"{id},{++n},休憩,,{p.s.ToName},{t.s.FromName},{GapTransfer}{min}");
+                    else if (gap == GapWait) csv.AppendLine($"{id},{++n},休憩,,{p.s.ToName},,{GapWait}{min}");
+                }
                 csv.AppendLine($"{id},{++n},{t.x.Kind},{t.x.Train},{t.x.From},{t.x.To},{t.x.Note}");
                 prev = t;
             }
