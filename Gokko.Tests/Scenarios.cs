@@ -42,7 +42,58 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         list.Add(GroupCutContinue());
         list.Add(CrossingProtect(false));
         list.Add(CrossingProtect(true));
+        list.Add(KintaiRoles());
         return list;
+    }
+
+    /// <summary>
+    /// 勤怠管理の入り方は役職で決まる（2026-12-08）。
+    /// ・司令員の役職があれば、出勤しなくても勤怠管理（/api/kintai）を開ける。開いても司令員の出勤にはならない（司令員がいる扱いにならない）
+    /// ・役職のない人は開けない
+    /// ・管理者の役職があれば、ログインだけで乗務員タブ（/api/crewadmin: 申請・役職など）を扱える。司令員は扱えない
+    /// ・管理者は、ほかの人に管理者の役職を付け外しできる
+    /// </summary>
+    private static Scenario KintaiRoles()
+    {
+        static bool B(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
+        async Task<bool> Refused(Driver d, string token, HttpMethod method, string path, object? body)
+        {
+            try { await d.CrewCallAsync(token, method, path, body); return false; }
+            catch (InvalidOperationException) { return true; }
+        }
+        var steps = new List<Step>
+        {
+            new(0.2, "司令員・管理者・役職なしの乗務員でログインし、勤怠管理と乗務員タブの口を呼ぶ", async d =>
+            {
+                if (await d.DispatcherOnDutyAsync()) throw new InvalidOperationException("場面の始めから司令員が出勤しています（場面の前提が変わった）");
+                var disp = await d.CrewTokenAsync("試験の司令員（出勤しない）", "司令員");
+                var mgr = await d.CrewTokenAsync("試験の管理者", "管理者");
+                var none = await d.CrewTokenAsync("試験の役職なし");
+
+                var k = await d.CrewCallAsync(disp, HttpMethod.Get, "/api/kintai/crew", null);
+                if (B(k, "full") || !B(k, "dutyEdit")) throw new InvalidOperationException("司令員のログインの勤怠管理が、乗務員タブなし・行路表ありになっていません");
+                if (await d.DispatcherOnDutyAsync()) throw new InvalidOperationException("勤怠管理を開いただけで、司令員が出勤した扱いになりました");
+                d.Log("司令員の役職だけ（出勤なし）で勤怠管理を開けた。司令員は出勤していない扱いのまま");
+                if (!await Refused(d, disp, HttpMethod.Get, "/api/crewadmin/crew/applications", null))
+                    throw new InvalidOperationException("司令員のログインで、乗務員タブの口（申請の一覧）が開けました");
+                if (!await Refused(d, none, HttpMethod.Get, "/api/kintai/crew", null))
+                    throw new InvalidOperationException("役職のない人が勤怠管理を開けました");
+
+                var m = await d.CrewCallAsync(mgr, HttpMethod.Get, "/api/kintai/crew", null);
+                if (!B(m, "full") || B(m, "keyed")) throw new InvalidOperationException("管理者のログインの勤怠管理が、乗務員タブあり・管理キーなしになっていません");
+                await d.CrewCallAsync(mgr, HttpMethod.Get, "/api/crewadmin/crew/applications", null);
+                var noneId = (await d.CrewCallAsync(none, HttpMethod.Get, "/api/tid/crew/me", null)).GetProperty("id").GetString();
+                await d.CrewCallAsync(mgr, HttpMethod.Post, "/api/crewadmin/crew/roles", new { id = noneId, role = "管理者", on = true });
+                await d.CrewCallAsync(none, HttpMethod.Get, "/api/crewadmin/crew/applications", null);
+                await d.CrewCallAsync(mgr, HttpMethod.Post, "/api/crewadmin/crew/roles", new { id = noneId, role = "管理者", on = false });
+                if (!await Refused(d, none, HttpMethod.Get, "/api/crewadmin/crew/applications", null))
+                    throw new InvalidOperationException("管理者の役職を外したのに、乗務員タブの口が開けます");
+                if (await d.DispatcherOnDutyAsync()) throw new InvalidOperationException("管理者の操作のあと、司令員が出勤した扱いになりました");
+                d.Log("管理者のログインで乗務員タブの口を使え、ほかの人に管理者を付け外しできた");
+            })
+        };
+        return new Scenario("勤怠管理の入り方（役職）", "23:00", 2,
+            "司令員の役職があれば出勤しなくても勤怠管理を開け、開いても司令員の出勤にならない。役職がなければ開けない。管理者はログインだけで乗務員タブを扱え、管理者を付け外しできる", steps);
     }
 
     /// <summary>

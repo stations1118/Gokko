@@ -206,11 +206,11 @@
     <span class="desc">てこと着点ボタンで駅の進路を扱う。指でも扱える</span>
   </a>
 
-  <a class="tile" href="kintai.html" id="kintaiTile" data-handoff data-role="司令員" hidden>
+  <a class="tile" href="kintai.html" id="kintaiTile" data-handoff hidden>
     <span class="icon" style="background: #4a6b8a">
       <svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="17" rx="2"/><path d="M3.5 9h17M8 2.5v3M16 2.5v3M7.5 13h3M7.5 17h3M13.5 13h3M13.5 17h3"/></svg>
     </span>
-    <span class="name">勤怠管理<span class="who">司令員</span></span>
+    <span class="name">勤怠管理<span class="who">司令員・管理者</span></span>
     <span class="desc">行路の割り当て・出勤者への自動割り当て・臨変。乗務員の登録は管理者だけ</span>
   </a>
 
@@ -246,7 +246,8 @@
 <script>
   // 乗務メニューがログインの元。合い札はこのブラウザ（localStorage の gokkoTabletId・gokkoTabletToken）に覚え、役職はサーバーに聞く（/api/tid/crew/me）
   // 信号制御盤のタイルは、役職「信号扱い」がある人にだけ出す
-  // 勤怠管理・司令用管理画面のタイルは、役職「司令員」がある人にだけ出す。［スマホでログイン］はログインしている人みんなに出す
+  // 司令用管理画面のタイルは、役職「司令員」がある人にだけ出す。勤怠管理のタイルは「司令員」か「管理者」がある人に出し、出勤しなくても開ける
+  // （勤怠管理を開いただけで司令員がいる扱いにならないように。司令員の出勤は、司令用管理画面を開くときにする）。［スマホでログイン］はログインしている人みんなに出す
   // ログインが要る画面（data-handoff のタイル）は、押すとサーバーから引き継ぎ札（30秒・1回だけ）をもらい、画面#handoff=札 で開く。
   // 開いた画面は札を合い札に替えて、そのタブの中だけに覚える（crewsession.js）。URL を直接開いたタブには札がないので、ログインを求める
   // スマホで QR コードを読むと #qr=使い捨ての番号 で開くので、その番号でログインして、合い札をこのブラウザに覚える
@@ -304,7 +305,7 @@
       $("logout").hidden = false;
       $("loginBox").hidden = true;
       $("relayTile").hidden = !roles.includes("信号扱い");
-      $("kintaiTile").hidden = !roles.includes("司令員");
+      $("kintaiTile").hidden = !roles.includes("司令員") && !roles.includes("管理者");
       $("diaTile").hidden = !roles.includes("司令員");
       $("untenkaTile").hidden = false;
       $("qrTile").hidden = false;
@@ -386,7 +387,8 @@
         } catch (e) {}
         location.href = GokkoRoleAttend.href(a.getAttribute("href"), station) + (code ? "#handoff=" + encodeURIComponent(code) : ""); // 総合指令所サーバーの区間なら区間の画面
       };
-      // 司令員・信号扱いの画面は、その役職で出勤してから開く（出勤していなければ「出勤」のポップ）。信号扱いは出勤した駅の盤を開く
+      // 司令員・信号扱いの画面（data-role のタイル）は、その役職で出勤してから開く（出勤していなければ「出勤」のポップ）。信号扱いは出勤した駅の盤を開く
+      // 勤怠管理は data-role を付けない（役職だけで開ける）
       if (a.dataset.role) GokkoRoleAttend.guard(a.dataset.role, token, open); else open("");
     });
   }
