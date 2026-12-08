@@ -582,6 +582,18 @@ public static class AdminEndpoints
                 return Results.Ok(new { ok = true, file, message = $"行路 {req.From!.Trim()} を {req.To!.Trim()} に変え、{file} に書きました" });
             });
 
+        // 行路を組む: 列車を行路から外す（どの行路にも入っていない列車にする。Data/Duties.{名前}.csv に書いて読む。管理キーと司令員）
+        foreach (var g in new[] { admin, kintai })
+            g.MapPost("/duties/unassign", (HttpContext http, DutyMoveRequest req, DutyRosters rosters, RailData rail) =>
+            {
+                if (http.Items[KintaiDuty] is false) return Results.Json(new { message = DutyDenied }, statusCode: 403);
+                string? file, error;
+                int count;
+                lock (rosters) (file, error, count) = DutyEdit.Unassign(dutyDataDir, rail, rosters.Current, req.Trains ?? new(), req.Name);
+                if (file == null) return Results.BadRequest(new { message = error });
+                if (rosters.Load(file) is { } err) return Results.BadRequest(new { message = err });
+                return Results.Ok(new { ok = true, file, message = $"{count} 本を行路から外し、{file} に書きました" });
+            });
         // 行路を組む: 列車と列車の間（なし・休憩・渡り・待機）を決める（Data/Duties.{名前}.csv に書いて読む。管理キーと司令員）
         foreach (var g in new[] { admin, kintai })
             g.MapPost("/duties/gap", (HttpContext http, DutyGapRequest req, DutyRosters rosters, RailData rail) =>

@@ -214,7 +214,7 @@
     <div data-sheet="edit">
       <fieldset><legend>行路を組む</legend>
         <div class="note">1行が1つの行路です。列車のセルには、列番と、乗る区間の発駅・発時刻、着駅・着時刻が出ます。セルを押して選び（もう一度押すと外れます）、移す先の行路を選んで［移す］を押すと、その行路へ移ります。「新しい行路」を選ぶと、入れた行路番号で行路を作ります。<br>
-          列車の板は、つかんでほかの行路の行へ落としても移せます（マウスは押したまま動かす、タブレットは長押ししてから動かす）。選んである板をつかむと、選んである列車をまとめて移します。いちばん下の行へ落とすと、新しい行路を作ります。<br>
+          列車の板は、つかんでほかの行路の行へ落としても移せます（マウスは押したまま動かす、タブレットは長押ししてから動かす）。選んである板をつかむと、選んである列車をまとめて移します。いちばん上の「未割り当て」の行へ落とすと行路から外し、いちばん下の「＋ 新しい行路」の行へ落とすと、行路番号を聞いて新しい行路を作ります（移す先で「未割り当て」を選んで［移す］を押しても外せます。未割り当ての行には、行路表の時間の中を走る列車だけが出ます）。<br>
           列車と列車の間の細いセルで、「－（なし）」「休憩」「渡り」を選べます。渡りは、乗り換えのために駅を移ること・ほかの編成に乗り換えることで、「赤換」のように乗り換える駅の頭の字を出します。下の数字は間の分数です。<br>
           決まり: 休憩は5分以上。渡りは3分以上（赤山町は5分以上）、30分までが目安。前の列車の着駅と次の列車の発駅が違うときは渡りにします。ハンドル（乗務・入換・便乗の時間の合計）は 7:45／15:30 が目安で、近いほうとの差を出します（30分より多く超えると赤）。外れた間は赤（目安を超えるだけなら黄）にし、「注意」の欄に書きます。<br>
           移したあとは、列車を発車の順に並べ直します。前から隣り合っていた列車の間はそのまま、新しく隣り合った間は5分以上あけば休憩にします。列車のなくなった行路は消えます。組んだ行路表は「書く先」の名前の CSV に書き、そのまま使います。空なら、いまの行路表が勤怠管理で作ったものならそれに、手で作ったものなら Duties.edit.csv に書きます（手で作った行路表は書き換えません）。</div>
@@ -558,7 +558,7 @@
     if (!dia || !data) return;
     const sel = $("moveTo").value;
     if (document.activeElement !== $("moveTo"))
-      setHtml($("moveTo"), `<option value="">新しい行路 →</option>` + data.duties.map((d) => `<option value="${esc(d.view.id)}" ${d.view.id === sel ? "selected" : ""}>${esc(d.view.id)}</option>`).join(""));
+      setHtml($("moveTo"), `<option value="">新しい行路 →</option><option value="#unassign" ${sel === "#unassign" ? "selected" : ""}>未割り当て（行路から外す）</option>` + data.duties.map((d) => `<option value="${esc(d.view.id)}" ${d.view.id === sel ? "selected" : ""}>${esc(d.view.id)}</option>`).join(""));
     $("moveNew").hidden = !!$("moveTo").value;
     const rsel = $("renameFrom").value;
     if (document.activeElement !== $("renameFrom"))
@@ -614,19 +614,19 @@
     if (document.activeElement && document.activeElement.dataset && document.activeElement.dataset.gap) return;
     if (drag) return; // 板をつかんで動かしている最中も描き直さない
     setHtml($("editList"), `<table><tr><th>行路</th><th>始業</th><th>終業</th><th>ハンドル</th><th>担当者</th><th>乗務列車（押して選ぶ・つかんで行路へ落とす・間で休憩／渡りを選ぶ）</th><th>注意</th></tr>
-      ${noDuty.length ? `<tr><td class="ng">行路なし</td><td colspan="3" class="muted">${noDuty.length} 本</td><td></td><td class="strips"><div class="strip" style="flex-wrap:wrap;row-gap:2px">${noDuty.map((u) =>
-        cell(u.train, typeClass(u.type, true), "", u.from, hms(u.dep), u.to, hms(u.arr), `${u.type} ${u.from} ${hms(u.dep)} → ${u.to} ${hms(u.arr)}`)).join("")}</div></td><td></td></tr>` : ""}
+      <tr data-drop="" data-unassign="1"><td class="${noDuty.length ? "ng" : ""}">未割り当て</td><td colspan="3" class="muted">${noDuty.length} 本</td><td></td><td class="strips"><div class="strip" style="flex-wrap:wrap;row-gap:2px">${noDuty.map((u) =>
+        cell(u.train, typeClass(u.type, true), "", u.from, hms(u.dep), u.to, hms(u.arr), `${u.type} ${u.from} ${hms(u.dep)} → ${u.to} ${hms(u.arr)}`)).join("") || `<span class="muted">（ここへ落とすと行路から外します）</span>`}</div></td><td></td></tr>
       ${data.duties.map((d) => { const v = d.view, s = strip(v); return `<tr data-drop="${esc(v.id)}">
         <td class="mono">${esc(v.id)}</td><td class="mono">${hm(v.start)}</td><td class="mono">${hm(v.end)}</td><td class="mono">${handleText(v.handleMinutes)}</td>
         <td class="mono">${d.user ? "ID:" + esc(d.user) : `<span class="muted">なし</span>`}</td>
         <td class="strips">${s.html}</td>
         <td>${s.notes.map((n) => `<div class="${n.ng ? "ng" : ""}">${esc(n.s)}</div>`).join("")}</td></tr>`; }).join("")}
-      <tr data-drop="" data-new="1" class="newdrop"><td colspan="7">＋ 新しい行路（列車の板をここへ落とすと、行路番号を聞いて新しい行路を作ります）</td></tr></table>`);
+      <tr data-drop="" data-new="1" class="newdrop"><td colspan="7">＋ 新しい行路</td></tr></table>`);
   }
 
   // ---- 列車の板をつかんで、ほかの行路の行へ落とす ----
   // マウスは押したまま少し動かすと、タッチ（タブレット）は長押しするとつかむ。選んである板をつかむと、選んである列車をまとめて移す。
-  // 落とす先は行路の行（どこでもよい）と、いちばん下の「新しい行路」の行。行路なしの行には落とせない（行路から外す操作はない）
+  // 落とす先は行路の行（どこでもよい）、いちばん上の「未割り当て」の行（行路から外す）、いちばん下の「新しい行路」の行
   let drag = null, dragClick = false;
   const dragEnd = () => {
     if (!drag) return;
@@ -660,6 +660,13 @@
     dragEnd();
     if (!row) return;
     let to = row.dataset.drop, newId = "";
+    if (row.dataset.unassign) {
+      const loose = new Set(dia.uncovered.map((u) => u.train));
+      if (trains.every((t) => loose.has(t))) return; // 未割り当ての板を未割り当てに落とした
+      const r = await act("POST", "/duties/unassign", { trains: trains.filter((t) => !loose.has(t)), name: $("editName").value.trim() || null });
+      if (r) { trains.forEach((t) => picked.delete(t)); await loadDiagram(); }
+      return;
+    }
     if (row.dataset.new) {
       newId = await askText("新しい行路の行路番号を入れてください（例: 臨1）");
       if (!newId) return;
@@ -734,6 +741,13 @@
   $("moveBtn").onclick = async () => {
     if (!picked.size) { await box("移す列車を選んでください", ["OK"], true); return; }
     const to = $("moveTo").value, newId = $("moveNew").value.trim();
+    if (to === "#unassign") { // 行路から外す
+      const loose = new Set(dia.uncovered.map((u) => u.train)), trains = [...picked].filter((t) => !loose.has(t));
+      if (!trains.length) { await box("選んだ列車は、どの行路にも入っていません", ["OK"], true); return; }
+      const r = await act("POST", "/duties/unassign", { trains, name: $("editName").value.trim() || null });
+      if (r) { picked.clear(); await loadDiagram(); }
+      return;
+    }
     if (!to && !newId) { await box("新しい行路の行路番号を入れてください", ["OK"], true); return; }
     const r = await act("POST", "/duties/move", { trains: [...picked], to, newId, name: $("editName").value.trim() || null });
     if (r) { picked.clear(); $("moveNew").value = ""; $("moveTo").value = r.target; await loadDiagram(); }

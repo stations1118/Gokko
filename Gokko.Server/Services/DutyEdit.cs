@@ -98,6 +98,24 @@ public static class DutyEdit
     }
 
     /// <summary>
+    /// trains を行路から外す（どの行路にも入っていない列車にする）。列車がなくなった行路は消す。うまくいけば書いたファイル名と外した本数、だめなら理由。
+    /// </summary>
+    public static (string? File, string? Error, int Count) Unassign(string dataDir, RailData rail, DutyRoster roster, List<string> trains, string? name = null)
+    {
+        var keys = trains.Select(RailData.NormalizeTrain).Where(t => t.Length > 0).ToHashSet();
+        if (keys.Count == 0) return (null, "外す列車を選んでください", 0);
+        var (outFile, nameErr) = OutFile(dataDir, roster, name);
+        if (outFile == null) return (null, nameErr, 0);
+        var (duties, order, gaps) = Copy(roster);
+        var found = duties.Values.SelectMany(items => items).Where(x => keys.Contains(x.Train)).Select(x => x.Train).ToHashSet();
+        foreach (var items in duties.Values) items.RemoveAll(x => keys.Contains(x.Train));
+        var count = found.Count; // 外した列車の本数（同じ列車が2つの行路にあっても1本）
+        if (count == 0) return (null, "選んだ列車は、どの行路にも入っていません", 0);
+        if (Write(dataDir, outFile, rail, roster, duties, order, gaps) is { } writeErr) return (null, writeErr, 0);
+        return (outFile, null, count);
+    }
+
+    /// <summary>
     /// 行路 duty の、列車 after と次の列車の間を kind（"" = なし・休憩・渡り・待機）にする。うまくいけば書いたファイル名、だめなら理由。
     /// 次の列車は、発車の順に並べたときの次（書くときと同じ並び）。
     /// </summary>
