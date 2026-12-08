@@ -228,12 +228,16 @@ public sealed partial class AiRadioReports
     /// <summary>
     /// 自動の司令の呼びかけ「［位置］［列番］列車運転士、」（車掌なら「列車車掌、」）。位置と列番はサーバーが知っている値。
     /// 列番を声にできなければ、呼びかけなしで返事だけにする。
+    /// 車掌は自分の在線を持たないので、同じ列番の列車（運転士・自動運転・継続乗務の在線）の位置を使う（ユーザーが決めた。2026-12-09）。
     /// </summary>
     private VoiceSentence AddressOf(string memberId, string train)
     {
         var s = new VoiceSentence();
         if (VoiceSentence.TrainNumberKeys(train) == null) return s;
-        if (players.Get(memberId) is { Zones.Count: > 0 } p)
+        var at = radio.IsConductor(memberId)
+            ? players.Snapshot().FirstOrDefault(x => x.TrainNumber == train && x.Zones.Count > 0)
+            : players.Get(memberId);
+        if (at is { Zones.Count: > 0 } p)
         {
             var down = p.Direction >= 0;
             AddZone(s, down ? p.Zones.Max() : p.Zones.Min(), down, p.Speed <= 0.5f);
