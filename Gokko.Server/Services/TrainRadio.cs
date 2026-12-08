@@ -140,6 +140,9 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
         }
     }
 
+    /// <summary>その参加者が車掌か。</summary>
+    public bool IsConductor(string memberId) => relay.IsConductor(memberId);
+
     /// <summary>その参加者の列番（運転士・車掌・仮の列車）。分からなければ空。</summary>
     public string TrainOf(string id)
     {

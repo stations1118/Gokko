@@ -14,7 +14,7 @@ namespace Gokko.Server.Services.RadioVoice;
 /// ・もう一度: 列車が直前の文を言い直す。了解: 何も言わない。おわり: 通話を閉じる
 ///
 /// 運転士・車掌（人）→ 自動の司令（司令員がいないとき。呼出に自動の司令が 2 秒で応答する）
-/// ・名乗りだけ（「こちらは館浜4番線停車中1284C運転士です、どうぞ」。報告の言い回しがない）:「［列番］運転士、内容どうぞ」と催促する（ユーザーが決めた。2026-12-09）。
+/// ・名乗りだけ（「こちらは館浜4番線停車中1284C運転士です、どうぞ」。報告の言い回しがない）:「［列番］運転士、内容どうぞ」と催促する。車掌なら「［列番］車掌、内容どうぞ」（ユーザーが決めた。2026-12-09）。
 ///   名乗りの駅名・列番は読まない（聞き違えやすい）。名乗りと報告を一度に言えば、報告として受ける
 /// ・停止しました・防護無線を発報しました:「［位置］［列番］列車運転士、了解しました。踏切の支障がなくなったら知らせてください。どうぞ」
 /// ・支障なし:「…了解しました。運転を再開してください。どうぞ」
@@ -180,7 +180,7 @@ public sealed partial class AiRadioReports
             _misses.TryRemove(id, out _);
             await Task.Delay(Between, _stopping);
             var s = new VoiceSentence();
-            if (VoiceSentence.TrainNumberKeys(train) != null) s.TrainNumber(train).Add("S_UNTEN_ACK");
+            if (VoiceSentence.TrainNumberKeys(train) != null) s.TrainNumber(train).Add(radio.IsConductor(id) ? "S_SHASHO_ACK" : "S_UNTEN_ACK");
             await DispatcherSaysToAsync(id, s.Add("S_NAIYOU"));
             return;
         }
