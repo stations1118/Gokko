@@ -38,6 +38,9 @@
     <PackageReference Include="QRCoder" Version="1.8.1" />
     <!-- 列車無線の声: 部品（Ogg Opus）を PCM に戻してつなぎ、無線の Opus にし直す（クライアントと同じ版） -->
     <PackageReference Include="Concentus" Version="2.2.2" />
+    <!-- 列車無線の聞き取り: 文を読み（かな）に直して駅名を読みの近さで拾う（LGPL-2.1 のまま DLL で使う。ユーザーが決めた 2026-12-09） -->
+    <PackageReference Include="LibNMeCab" Version="0.10.2" />
+    <PackageReference Include="LibNMeCab.IpaDicBin" Version="0.10.0" />
     <!-- Crew.db の接続・スキーマ作成・トランザクションに使用 -->
     <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />
   </ItemGroup>

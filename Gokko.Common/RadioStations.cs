@@ -142,6 +142,43 @@ public static class RadioStations
     }
 
     /// <summary>
+    /// 読み（かな。ふつうの聞き取りの文を辞書で読みに直したもの）の終わりのほうにある駅を、読みの近さで拾う。拾えなければ null。
+    /// 表の言い方（<see cref="RadioStation.Misheard"/>）に書いていない崩れ（「は マゾ の」「篠崎」「幅 その」など）を拾うため。
+    /// ・駅ごとに、終わりから（駅の読みの字数 ＋ 4）字の中を見る（「えきで」が続いても届き、前の名乗りの駅には届かないように）
+    /// ・濁点・半濁点・小さい字は見ない（「ぞ」と「そ」は聞き分けにくい）。「は」と「わ」も同じにする
+    /// ・許す字の違いは、駅の読みの 4 字ごとに 1 字（3 字の駅は違いなし・4〜7 字は 1 字）。expected（出した指示の駅を確かめるとき）は、その駅だけ 3 字ごとに 1 字
+    /// ・許す違いに収まる駅のうち、いちばん近い駅。同じ近さの駅が2つあれば拾わない
+    /// </summary>
+    public static string? NearByKana(string kana, string? expected = null)
+    {
+        var k = Loose(kana);
+        if (k.Length == 0) return null;
+        var scored = All.Select(s =>
+        {
+            var sk = Loose(s.Kana);
+            var tail = k.Length > sk.Length + 4 ? k[^(sk.Length + 4)..] : k;
+            var allow = sk.Length / (s.Name == expected ? 3 : 4);
+            return (s.Name, Distance: Near(sk, tail), Allow: allow);
+        }).Where(x => x.Distance <= x.Allow).OrderBy(x => x.Distance).ToList();
+        if (scored.Count == 0) return null;
+        if (scored.Count > 1 && scored[1].Distance == scored[0].Distance) return null;
+        return scored[0].Name;
+    }
+
+    /// <summary>読みを、ゆるく比べる形にする（ひらがな・濁点と半濁点を取る・小さい字を並の字に・「わ」を「は」に・「ー」を取る）。</summary>
+    private static string Loose(string kana)
+    {
+        var sb = new StringBuilder();
+        foreach (var c in Normalize(kana).Normalize(NormalizationForm.FormD))
+        {
+            if (c is '\u3099' or '\u309A' or 'ー') continue;
+            if (c is < 'ぁ' or > 'ゖ') continue; // かなでない字（読めなかった漢字・数字）は落とす
+            sb.Append(c switch { 'ぁ' => 'あ', 'ぃ' => 'い', 'ぅ' => 'う', 'ぇ' => 'え', 'ぉ' => 'お', 'っ' => 'つ', 'ゃ' => 'や', 'ゅ' => 'ゆ', 'ょ' => 'よ', 'ゎ' => 'わ', 'わ' => 'は', _ => c });
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>
     /// 館浜は、すぐあとに「で」「駅」「ま（で）」が続くときだけ拾う（「館浜で抑止」「館浜駅」）。
     /// 司令の名乗り「館浜司令」は聞こえ方がばらばら（館浜司例・館浜指令・館山市など）で除ききれないため。
     /// </summary>

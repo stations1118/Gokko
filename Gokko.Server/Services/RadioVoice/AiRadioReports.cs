@@ -39,7 +39,7 @@ public enum RadioReply
 /// </summary>
 public sealed partial class AiRadioReports(
     RadioVoice voice, TrainRadio radio, AiTrains ai, RadioPublisher publisher, CrewRoster crew, GameData data, CentralControl central,
-    IncidentManager log, RadioHeardInbox inbox, PlayerRegistry players, ILogger<AiRadioReports> logger) : BackgroundService
+    IncidentManager log, RadioHeardInbox inbox, PlayerRegistry players, RadioKana kana, ILogger<AiRadioReports> logger) : BackgroundService
 {
     private static readonly TimeSpan Between = TimeSpan.FromSeconds(0.7);     // 話す人が代わるときの間
     private static readonly TimeSpan AutoAnswer = TimeSpan.FromSeconds(2);    // 自動の司令が応答するまで

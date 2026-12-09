@@ -33,6 +33,8 @@ public enum RadioReadbackResult
 /// ・種類が2つ取れたとき（運転再開と抑止の両方など）も読めないとする
 /// ・抑止の駅は、抑止の言葉（抑止・で停車・で止ま）のすぐ前（なければすぐあと）にある駅名を取る。名乗り（「こちら浜園停車中…」）の駅と取り違えないため
 /// ・「踏切の支障がなくなったら知らせてください」は、「了解」だけでも合っているとする（列車を動かす指示ではないため）
+/// ・駅名が表の言い方で取れなければ、抑止の言葉の前を読み（かな）に直して、出した指示の駅と近いかを見る（<see cref="RadioStations.NearByKana"/>）。
+///   近ければ合っているとする。読みで近いだけでは「違う」とは言わない（言い直すのは、表で別の駅がはっきり取れたときだけ）
 /// </summary>
 public static class RadioReadback
 {
@@ -56,10 +58,12 @@ public static class RadioReadback
     /// 復唱を指示と比べる。station は抑止の駅名（<see cref="RadioStations"/> の表記）。
     /// heardStation は PC の駅名だけに絞った聞き取りで拾った駅（文から駅が取れず、名乗りもないときだけ使う）。
     /// </summary>
-    public static RadioReadbackResult Check(RadioOrderKind order, string? station, IEnumerable<string> texts, string? heardStation = null)
+    /// <param name="toKana">漢字まじりの文を読み（かな）に直す（サーバーの辞書）。null なら読みでは比べない。</param>
+    public static RadioReadbackResult Check(RadioOrderKind order, string? station, IEnumerable<string> texts, string? heardStation = null, Func<string, string>? toKana = null)
     {
         var ts = texts.Select(RadioStations.Normalize).Where(t => t.Length > 0).ToList();
         if (ts.Count == 0) return RadioReadbackResult.Unknown;
+        var noStation = new List<string>(); // 抑止とは読めたが、駅名が表の言い方で取れなかった候補
 
         // 候補（いちばん確からしい文 → ほかの候補）のうち、何か読めた最初のものを使う
         foreach (var t in ts)
@@ -74,11 +78,26 @@ public static class RadioReadback
             if (found[0] != order) return RadioReadbackResult.Wrong;
             if (order != RadioOrderKind.Hold) return RadioReadbackResult.Match;
 
-            var said = HoldStation(t) ?? (heardStation != null && !t.Contains("こちら", StringComparison.Ordinal) ? heardStation : null);
-            if (said == null) return RadioReadbackResult.Unknown;
-            return said == station ? RadioReadbackResult.Match : RadioReadbackResult.Wrong;
+            if (HoldStation(t) is { } said) return said == station ? RadioReadbackResult.Match : RadioReadbackResult.Wrong;
+            noStation.Add(t);
         }
+        if (noStation.Count == 0) return RadioReadbackResult.Unknown;
+
+        if (heardStation != null && !noStation[0].Contains("こちら", StringComparison.Ordinal))
+            return heardStation == station ? RadioReadbackResult.Match : RadioReadbackResult.Wrong;
+        if (station != null && toKana != null && noStation.Any(t => KanaHoldStation(t, toKana, station) == station)) return RadioReadbackResult.Match;
         return RadioReadbackResult.Unknown;
+    }
+
+    /// <summary>
+    /// 抑止の言葉のすぐ前を読み（かな）に直して、いちばん近い駅（expected があれば、その駅を少しゆるく見る）。なければ null。
+    /// </summary>
+    public static string? KanaHoldStation(string normalized, Func<string, string> toKana, string? expected = null)
+    {
+        foreach (var w in HoldWords)
+            foreach (var at in Positions(normalized, w))
+                if (at > 0 && RadioStations.NearByKana(toKana(normalized[..at]), expected) is { } name) return name;
+        return null;
     }
 
     /// <summary>文に入っている指示の種類（重ねずに）。</summary>

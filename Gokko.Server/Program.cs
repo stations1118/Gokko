@@ -67,6 +67,7 @@ builder.Services.AddSingleton(sp => new Gokko.Server.Services.RadioVoice.VoiceLi
 builder.Services.AddSingleton<Gokko.Server.Services.RadioVoice.VoiceComposer>();
 builder.Services.AddSingleton<Gokko.Server.Services.RadioVoice.RadioVoice>();
 builder.Services.AddSingleton<Gokko.Server.Services.RadioVoice.RadioHeardInbox>(); // 聞き取りの結果の受け口
+builder.Services.AddSingleton<Gokko.Server.Services.RadioVoice.RadioKana>(); // 聞き取りの文を読み（かな）に直す（駅名を読みの近さで拾う）
 builder.Services.AddSingleton<Gokko.Server.Services.RadioVoice.AiRadioReports>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<Gokko.Server.Services.RadioVoice.AiRadioReports>()); // 自動運転列車が特発を声で司令に報告する
 builder.Services.AddSingleton<CrewRelay>();

@@ -160,14 +160,19 @@ public sealed partial class AiRadioReports
     /// <summary>聞き取った文にある駅名（いちばん長く当たるもの）。声の部品がある駅だけ。なければ null。</summary>
     private string? StationIn(RadioHeard heard)
     {
-        // 1. PC のクライアントが駅名だけに絞った聞き取りで拾った駅 2. 文に駅名か聞き違いの言い方（RadioStations） 3. 文に路線データの駅名
+        // 1. PC のクライアントが駅名だけに絞った聞き取りで拾った駅 2. 文に駅名か聞き違いの言い方（RadioStations） 3. 文に路線データの駅名 4. 読みの近さ
         var name = heard.Station ?? new[] { heard.Text }.Concat(heard.Alternatives).Select(RadioStations.FromText).FirstOrDefault(n => n != null);
         if (name != null && data.Line.StationIds.FirstOrDefault(id => data.Line.StationName(id) == name) is { } byTable && Has(byTable)) return byTable;
         var texts = new[] { heard.Text }.Concat(heard.Alternatives).Select(RadioPhrases.Normalize).Where(t => t.Length > 0).ToList();
-        return data.Line.StationIds
+        var byLine = data.Line.StationIds
             .Select(id => (Id: id, Name: RadioPhrases.Normalize(data.Line.StationName(id))))
             .Where(s => s.Name.Length > 0 && Has(s.Id) && texts.Any(t => t.Contains(s.Name, StringComparison.Ordinal)))
             .OrderByDescending(s => s.Name.Length).Select(s => s.Id).FirstOrDefault();
+        if (byLine != null) return byLine;
+
+        // 4. 抑止の言葉のすぐ前を読み（かな）に直し、読みの近い駅（表の言い方にない崩れ）
+        var near = texts.Select(t => RadioReadback.KanaHoldStation(RadioStations.Normalize(t), kana.ToKana)).FirstOrDefault(n => n != null);
+        return near != null && data.Line.StationIds.FirstOrDefault(id => data.Line.StationName(id) == near) is { } byKana && Has(byKana) ? byKana : null;
     }
 
     // ---- 運転士・車掌（人）→ 自動の司令 ----
@@ -309,7 +314,7 @@ public sealed partial class AiRadioReports
     private async Task ReadbackAsync(string id, string train, HumanOrder order, RadioHeard heard)
     {
         var stationName = order.Station is { } st ? data.Line.StationName(st) : null;
-        var result = RadioReadback.Check(order.Kind, stationName, new[] { heard.Text }.Concat(heard.Alternatives), heard.Station);
+        var result = RadioReadback.Check(order.Kind, stationName, new[] { heard.Text }.Concat(heard.Alternatives), heard.Station, kana.ToKana);
         await Task.Delay(Between, _stopping);
         if (result == RadioReadbackResult.Match)
         {
