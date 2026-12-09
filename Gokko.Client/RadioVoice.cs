@@ -216,7 +216,10 @@ internal sealed class RingTone : ISampleProvider
 /// <summary>一斉通告の開始チャイム（同梱の「ピン・ポン・パーン」。約3.6秒）。<see cref="Start"/> で頭から1回鳴らす。</summary>
 internal sealed class ChimeTone : ISampleProvider
 {
-    private static readonly float[] Samples = Load("broadcast_chime.wav");
+    private static readonly float[] Ordinary = Load("broadcast_chime.wav");
+    private static readonly float[] Dispatch = Load("dispatch_broadcast_chime.wav");
+    private readonly object _sync = new();
+    private float[] _samples = Ordinary;
     private int _position = int.MaxValue;
     public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(TrainRadioFormat.SampleRate, 1);
     public volatile float Gain;
@@ -245,16 +248,24 @@ internal sealed class ChimeTone : ISampleProvider
     }
 
     /// <summary>頭から鳴らす。</summary>
-    public void Start() => _position = 0;
+    public void Start(bool dispatchNotice)
+    {
+        lock (_sync)
+        {
+            _samples = dispatchNotice ? Dispatch : Ordinary;
+            _position = 0;
+        }
+    }
 
     public int Read(float[] buffer, int offset, int count)
     {
-        var gain = Gain;
-        for (var i = 0; i < count; i++)
+        lock (_sync)
         {
-            var p = _position;
-            buffer[offset + i] = p < Samples.Length ? Samples[p] * gain : 0f;
-            if (p < Samples.Length) _position = p + 1;
+            var gain = Gain;
+            var n = Math.Min(count, Math.Max(0, _samples.Length - _position));
+            for (var i = 0; i < n; i++) buffer[offset + i] = _samples[_position + i] * gain;
+            _position += n;
+            Array.Clear(buffer, offset + n, count - n);
         }
 
         return count; // いつも満たして返す（ミキサーから外れないように）

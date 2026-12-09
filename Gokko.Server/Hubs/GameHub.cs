@@ -300,6 +300,9 @@ public sealed partial class GameHub(
     [HubMethodName(Protocol.StartRadioBroadcast)]
     public Task<TrainRadioResult> StartRadioBroadcast() => RadioAsync(trainRadio.StartBroadcast(Context.ConnectionId));
 
+    [HubMethodName(Protocol.StartDispatchBroadcast)]
+    public Task<TrainRadioResult> StartDispatchBroadcast() => RadioAsync(trainRadio.StartBroadcast(Context.ConnectionId, dispatchNotice: true));
+
     [HubMethodName(Protocol.CallRadioTrain)]
     public Task<TrainRadioResult> CallRadioTrain(string targetId) => RadioAsync(trainRadio.CallTrain(Context.ConnectionId, targetId));
 

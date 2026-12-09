@@ -60,6 +60,7 @@ public static class Protocol
 
     /// <summary>司令員: 一斉通告を始める（自分だけが話し、全員に聞こえる）。戻り値 <see cref="TrainRadioResult"/>。</summary>
     public const string StartRadioBroadcast = "StartRadioBroadcast";
+    public const string StartDispatchBroadcast = "StartDispatchBroadcast";
 
     /// <summary>司令員: 列車を指定して個別に呼び出す。引数 string（相手の接続 ID）、戻り値 <see cref="TrainRadioResult"/>。</summary>
     public const string CallRadioTrain = "CallRadioTrain";

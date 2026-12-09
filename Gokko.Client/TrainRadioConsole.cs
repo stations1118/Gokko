@@ -45,6 +45,7 @@ public sealed class TrainRadioConsole : Form
     // 司令操作盤
     private readonly ListBox _requests = DarkList(Color.FromArgb(34, 49, 38), Color.FromArgb(190, 223, 152));
     private readonly ConsoleButton _broadcast = new() { Text = "一斉通告", Small = true };
+    private readonly ConsoleButton _dispatchBroadcast = new() { Text = "運転整理一斉通告", Small = true };
     private readonly ComboBox _firstStation = StationSelector();
     private readonly ComboBox _lastStation = StationSelector();
     private readonly GuardedProtectionSwitch _protectionSwitch = new();
@@ -116,7 +117,8 @@ public sealed class TrainRadioConsole : Form
         if (dispatcher)
         {
             Place(_requests, 390, 112, 290, 108);
-            Place(_broadcast, 390, 280, 290, 42);
+            Place(_broadcast, 390, 280, 112, 42);
+            Place(_dispatchBroadcast, 510, 280, 170, 42);
             Place(_firstStation, 390, 410, 290, 30);
             Place(_lastStation, 390, 465, 290, 30);
             Place(_protectionSwitch, 548, 535, 132, 88);
@@ -126,14 +128,11 @@ public sealed class TrainRadioConsole : Form
             Place(_trainSelect, 744, 345, 272, 30);
             Place(_directCall, 744, 385, 272, 40);
             Place(_ranges, 744, 528, 272, 84);
-            Controls.AddRange([_requests, _broadcast, _firstStation, _lastStation, _protectionSwitch, _keySettings,
+            Controls.AddRange([_requests, _broadcast, _dispatchBroadcast, _firstStation, _lastStation, _protectionSwitch, _keySettings,
                 _protectionSources, _confirmAlarm, _trainSelect, _directCall, _ranges]);
 
-            _broadcast.Click += async (_, _) =>
-            {
-                if (_state?.MyCall is { } b && (b.IsBroadcast || b.BroadcastSession)) await CommandAsync(Protocol.EndRadioCall, b.Id);
-                else await CommandAsync(Protocol.StartRadioBroadcast);
-            };
+            _broadcast.Click += async (_, _) => await ToggleBroadcastAsync(Protocol.StartRadioBroadcast);
+            _dispatchBroadcast.Click += async (_, _) => await ToggleBroadcastAsync(Protocol.StartDispatchBroadcast);
             _protectionSwitch.ToggleRequested += async () =>
             {
                 if (_firstStation.SelectedItem is not ProtectionStation a || _lastStation.SelectedItem is not ProtectionStation b) return;
@@ -400,6 +399,11 @@ public sealed class TrainRadioConsole : Form
         else _answerPrivate = !_answerPrivate;
     }
 
+    private Task ToggleBroadcastAsync(string startMethod) =>
+        _state?.MyCall is { } call && (call.IsBroadcast || call.BroadcastSession)
+            ? CommandAsync(Protocol.EndRadioCall, call.Id)
+            : CommandAsync(startMethod);
+
     private async Task CommandAsync(string method, params object?[] args)
     {
         if (_commandBusy || _shuttingDown) return;
@@ -547,9 +551,15 @@ public sealed class TrainRadioConsole : Form
 
             var broadcasting = my != null && (my.IsBroadcast || my.BroadcastSession);
             var otherBroadcast = _state?.Audible.Any(c => (c.IsBroadcast || c.BroadcastSession) && c.Id != my?.Id) == true;
-            _broadcast.Text = broadcasting ? "通告を終える" : "一斉通告";
-            _broadcast.Accent = broadcasting ? Color.FromArgb(214, 82, 58) : Color.FromArgb(160, 172, 140);
-            _broadcast.Enabled = _online && !_commandBusy && (broadcasting || (!busy && !otherBroadcast));
+            var ordinary = broadcasting && my?.DispatchNotice != true;
+            var dispatch = broadcasting && my?.DispatchNotice == true;
+            var canStart = !broadcasting && !busy && !otherBroadcast;
+            _broadcast.Text = ordinary ? "通告を終える" : "一斉通告";
+            _dispatchBroadcast.Text = dispatch ? "運転整理通告を終える" : "運転整理一斉通告";
+            _broadcast.Accent = ordinary ? Color.FromArgb(214, 82, 58) : Color.FromArgb(160, 172, 140);
+            _dispatchBroadcast.Accent = dispatch ? Color.FromArgb(214, 82, 58) : Color.FromArgb(160, 172, 140);
+            _broadcast.Enabled = _online && !_commandBusy && (ordinary || canStart);
+            _dispatchBroadcast.Enabled = _online && !_commandBusy && (dispatch || canStart);
             _keySettings.Text = $"キー設定：応答 {DispatcherKeys.Label(_keys.Answer)} / 切替 {DispatcherKeys.Label(_keys.Mode)}";
             RefreshMonitor(busy);
             RefreshProtection();

@@ -115,7 +115,7 @@ public sealed class TrainRadioAudio : VoiceAudioBase
         if (_state?.Audible.FirstOrDefault(c => c.IsBroadcast) is { } broadcast && broadcast.Id != _chimeCallId)
         {
             _chimeCallId = broadcast.Id;
-            _chime.Start();
+            _chime.Start(broadcast.DispatchNotice);
         }
 
         _chime.Gain = volume * _duck; // 防護受報中は小さく（防護の警報を優先）

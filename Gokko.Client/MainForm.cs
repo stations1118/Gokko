@@ -1811,10 +1811,14 @@ public sealed partial class MainForm : Form
         };
     }
 
-    // 受信範囲にいて、サーバーとゲームにつながっていて運転画面にいる間だけ鳴らす（配信が5秒止まったら止める）
-    private void UpdateRadioAudio() =>
-        _radioAudio?.Update(!_closing && _server.IsJoined && _server.HasFreshState && _game.IsConnected
-                            && _game.Latest?.InGame == true && _server.State?.ProtectionRadioReceiving == true);
+    // サーバー確定の発報・受報状態で音を選び、切断や配信停止時は止める。
+    private void UpdateRadioAudio()
+    {
+        var state = !_closing && _server.IsJoined && _server.HasFreshState && _game.IsConnected
+                    && _game.Latest?.InGame == true ? _server.State : null;
+        _radioAudio?.Update(receiving: state?.ProtectionRadioReceiving == true,
+                            sending: state?.ProtectionRadioSending == true);
+    }
 
     protected override void OnHandleCreated(EventArgs e)
     {
