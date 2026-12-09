@@ -150,7 +150,7 @@ public static class RadioPhrases
         return id == null ? null : For(to).FirstOrDefault(p => p.Id == id);
     }
 
-    /// <summary>空白を除き、全角英数を半角にする。</summary>
+    /// <summary>空白を除き、全角英数を半角にして、よくある聞き違いを直す（<see cref="RadioFixes"/>）。</summary>
     public static string Normalize(string? text) =>
-        new((text ?? "").Normalize(System.Text.NormalizationForm.FormKC).Where(c => !char.IsWhiteSpace(c)).ToArray());
+        RadioFixes.Apply(new((text ?? "").Normalize(System.Text.NormalizationForm.FormKC).Where(c => !char.IsWhiteSpace(c)).ToArray()));
 }

@@ -196,15 +196,12 @@ public static class RadioStations
     private static string? Pick(List<string> found) =>
         found.Count > 1 ? found.FirstOrDefault(n => n != "館浜") : found.FirstOrDefault();
 
-    /// <summary>空白を除き、全角英数を半角に、カタカナをひらがなにする。</summary>
+    /// <summary>空白を除き、全角英数を半角にして、よくある聞き違いを直し（<see cref="RadioFixes"/>）、カタカナをひらがなにする。</summary>
     public static string Normalize(string? text)
     {
         var sb = new StringBuilder();
-        foreach (var c in (text ?? "").Normalize(NormalizationForm.FormKC))
-        {
-            if (char.IsWhiteSpace(c)) continue;
+        foreach (var c in RadioPhrases.Normalize(text))
             sb.Append(c is >= 'ァ' and <= 'ヶ' ? (char)(c - 0x60) : c);
-        }
         return sb.ToString().Replace("ゕ", "か").Replace("ゖ", "が");
     }
 
