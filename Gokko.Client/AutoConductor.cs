@@ -34,7 +34,14 @@ public sealed class AutoConductor
 
     /// <summary>止まったとみなす速度（km/h）・開けるまで（ms）・開ききるのを待つ（ms）・閉めきるのを待つ（ms）。</summary>
     private const float StoppedSpeed = 0.05f;
-    private const int OpenDelayMs = 800, OpenTimeoutMs = 3000, CloseTimeoutMs = 10_000;
+    private const int OpenTimeoutMs = 3000, CloseTimeoutMs = 10_000;
+
+    /// <summary>ドアが開ききるまで（ms）。開けてからこの間は、次の動作（乗降促進など）に移らない。</summary>
+    private const int DoorOpenMs = 4000;
+
+    /// <summary>止まってから開けるまで（ms）・「－」のブザーの長さ（ms）。性格で変える。</summary>
+    private int OpenDelayMs => Persona switch { ConductorPersona.Slow => 1500, ConductorPersona.Fast => 500, _ => 800 };
+    private int LongBuzzerMs => Persona switch { ConductorPersona.Slow => 1300, ConductorPersona.Fast => 800, _ => 1000 };
 
     public ConductorPersona Persona { get; set; } = ConductorPersona.Basic;
     /// <summary>発車合図（全閉のあと）と、停車予告（止まる駅の <see cref="NoticeDistance"/> m 手前）のブザー。</summary>
@@ -79,9 +86,9 @@ public sealed class AutoConductor
     };
 
     /// <summary>ブザーの鳴らし方（入・切の時刻 ms）。</summary>
-    private static (int At, bool On)[] Pattern(ConductorBuzzer b) => b switch
+    private (int At, bool On)[] Pattern(ConductorBuzzer b) => b switch
     {
-        ConductorBuzzer.Long => [(0, true), (1000, false)],
+        ConductorBuzzer.Long => [(0, true), (LongBuzzerMs, false)],
         ConductorBuzzer.ShortLong => [(0, true), (200, false), (350, true), (1350, false)],
         ConductorBuzzer.ShortShort => [(0, true), (200, false), (350, true), (550, false)],
         _ => [],
@@ -172,6 +179,7 @@ public sealed class AutoConductor
                     // シナリオの始めにドアが開いているのは所定。開いているものとして扱う（発車時刻だけで閉める）
                     _side = s.DoorSide is "Left" or "Right" ? s.DoorSide : "";
                     _openedAt = s.NowTime - TimeSpan.FromSeconds(Times.MinOpen);
+                    _sentMs = now - DoorOpenMs; // 開ききっている
                     _openedMs = now;
                     _phase = s.Terminal ? Phase.Terminal : Phase.Open;
                     Note = $"{s.Station}: 乗降中";
@@ -249,6 +257,7 @@ public sealed class AutoConductor
         if (_phase == Phase.Open)
         {
             if (Waiting) return;
+            if (now - _sentMs < DoorOpenMs) { Note = $"{s.Station}: ドアが開いています"; return; } // 開ききるまで待つ
             var force = _forceClose;
             if (!force && (left > t.Start || now < _reopenUntilMs)) { Note = $"{s.Station}: 乗降中（あと {Math.Max(0, Math.Ceiling(left))} 秒）"; return; }
             if (!force && !s.SignalClear) { Note = $"{s.Station}: 出発信号機の進行を待っています"; return; }

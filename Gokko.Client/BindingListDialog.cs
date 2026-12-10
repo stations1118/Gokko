@@ -11,6 +11,7 @@ public abstract class BindingListDialog : Form
 
     private readonly Dictionary<string, Button> _buttons = new();
     private Control? _bottom;
+    private TableLayoutPanel? _layout;
     private Action<Dictionary<string, string>>? _onChange;
 
     /// <param name="title">窓の題</param>
@@ -34,6 +35,7 @@ public abstract class BindingListDialog : Form
 
         ClientSize = new Size(520, 32 * rows.Count + extraHeight);
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, Padding = new Padding(12) };
+        _layout = layout;
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 170));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 60));
@@ -89,6 +91,8 @@ public abstract class BindingListDialog : Form
         Dock = DockStyle.Fill;
         AutoScroll = true;
         if (_bottom != null) _bottom.Visible = false;
+        // 行が多いので、縮めずにスクロールさせる
+        if (_layout != null) { _layout.Dock = DockStyle.Top; _layout.AutoSize = true; _layout.AutoSizeMode = AutoSizeMode.GrowAndShrink; }
         EmbedStyle.Apply(this);
         Visible = true;
     }
