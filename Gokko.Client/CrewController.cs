@@ -734,11 +734,15 @@ public sealed class CrewController
     private List<StationPlanView> _plan = new();
 
     /// <summary>サーバーから届いた自列車の、この先の駅ごとの予定（臨時停車・発車時刻・出発抑止。変わったときだけ届く）。</summary>
-    public void SetPlan(List<StationPlanView> plan, bool diaMode)
+    public void SetPlan(List<StationPlanView> plan, bool diaMode, Dictionary<string, string>? diaDeps)
     {
         _plan = plan;
         _diaMode = diaMode;
+        _diaDeps = diaDeps;
     }
+
+    // ダイヤの全停車駅の発車時刻（予定は進路を扱う駅だけなので、こちらを先に見る）
+    private Dictionary<string, string>? _diaDeps;
 
     // ダイヤ運転中だけ、サーバーの発車時刻を使う（ゲームの時計がロープレ時刻に合っている）。ほかはゲームのシナリオの時刻
     // （フリーで列番を打ち換えると、サーバーの時刻は新しい列番のダイヤになり、ゲームの時計と合わない）
@@ -749,7 +753,7 @@ public sealed class CrewController
 
     /// <summary>サーバーの予定の発車時刻（時刻を変えたらその時刻）。なければ null。</summary>
     private TimeSpan? PlanDepTime(string station) =>
-        _plan.FirstOrDefault(p => p.Name == station)?.Dep is { } d && TimeSpan.TryParse(d, System.Globalization.CultureInfo.InvariantCulture, out var t) ? t : null;
+        (_plan.FirstOrDefault(p => p.Name == station)?.Dep ?? (_diaDeps != null && _diaDeps.TryGetValue(station, out var dd) ? dd : null)) is { } d && TimeSpan.TryParse(d, System.Globalization.CultureInfo.InvariantCulture, out var t) ? t : null;
 
     /// <summary>その駅で出発抑止がかかっているか。</summary>
     private bool DepartureHeld(string station) => _plan.FirstOrDefault(p => p.Name == station)?.DepartHeld == true;
@@ -799,7 +803,7 @@ public sealed class CrewController
         var here = index >= 0 ? list![index] : null;
         var terminal = index >= 0 && list!.FindLastIndex(x => x.stopType != StopType.Passing) == index;
         var kind = here == null ? "" : PlanKind(stop.Station) ?? (here.stopType == StopType.StopForOperation ? "運転停車" : here.stopType == StopType.Passing ? "通過" : "停車");
-        var depTime = here == null ? (TimeSpan?)null : (_diaMode ? PlanDepTime(stop.Station) : null) ?? (here.DepTime > TimeSpan.Zero ? here.DepTime : null);
+        var depTime = here == null ? (TimeSpan?)null : _diaMode ? PlanDepTime(stop.Station) : here.DepTime > TimeSpan.Zero ? here.DepTime : null;
 
         // 開く側: 入った番線が確定しているときだけ表から引く
         string? side = null;

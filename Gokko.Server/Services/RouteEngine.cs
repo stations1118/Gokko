@@ -993,7 +993,8 @@ public sealed partial class RouteEngine
         string? Message,
         List<RouteKey>? ConductorDeletes = null,
         string? PlanDetail = null,
-        (string Text, string? Next)? NumberCheck = null);
+        (string Text, string? Next)? NumberCheck = null,
+        Dictionary<string, string>? DiaDeps = null);
 
     private readonly Dictionary<string, Output> _outputs = new();
 
@@ -4761,6 +4762,13 @@ public sealed partial class RouteEngine
                 Dep = DiaDaySec(run, s.St.Id, depart: true) is { } dep ? TimeSpan.FromSeconds(Math.Floor(dep) % 86400).ToString(@"hh\:mm\:ss") : null,
                 DepartHeld = (_central.Hold(run.Train, s.St.Id) & HoldKind.Depart) != 0
             }).ToList();
+            // ダイヤの全停車駅の発車時刻（駅名 → "HH:mm:ss"）。予定（plan）は進路を扱う駅だけなので、自動ツーマンの車掌のために別に送る
+            var diaDeps = DiaMode && run.Dia != null && !run.ConnId.StartsWith(PlayerRegistry.AiPrefix)
+                ? run.Dia.Stops.Where(x => x.StationId != null && x.Stop == "停")
+                    .Select(x => (x.Name, Sec: DiaDaySec(run, x.StationId!, depart: true)))
+                    .Where(x => x.Sec != null).GroupBy(x => x.Name)
+                    .ToDictionary(g => g.Key, g => TimeSpan.FromSeconds(Math.Floor(g.First().Sec!.Value) % 86400).ToString(@"hh\:mm\:ss"))
+                : null;
             // 詳しい状態（進路待ちの理由など）は、自動運転の列車だけが「止まっている理由」に使う。この先の最初の駅の分だけ作る
             var planDetail = run.ConnId.StartsWith(PlayerRegistry.AiPrefix) && run.Stations.FirstOrDefault(s => !s.Done) is { } ds
                 ? $"{ds.St.Name}: {Status(run, ds)}" : null;
@@ -4781,7 +4789,7 @@ public sealed partial class RouteEngine
             // 後ろを走る車掌がまだ使う進路を消して、運転士が抜けたあとの赤い信号に車掌を引っかけてしまうため）
             var conductorDeletes = run.Requests.Where(r => !r.Released && r.CancelledUtc != null)
                 .Select(r => new RouteKey { Interlocking = r.Def.Interlock, RouteName = r.Def.Name }).ToList();
-            _outputs[run.ConnId] = new Output(routes, deletes, plan, canDepart, label, message, conductorDeletes, planDetail, NumberCheckOf(run));
+            _outputs[run.ConnId] = new Output(routes, deletes, plan, canDepart, label, message, conductorDeletes, planDetail, NumberCheckOf(run), diaDeps);
         }
 
         foreach (var (conn, a) in _appear)

@@ -246,6 +246,9 @@ public sealed class ClientState
     /// <summary>自列車の、この先の駅ごとの番線と状態。</summary>
     public List<StationPlanView> Plan { get; set; } = new();
 
+    /// <summary>ダイヤ運転中の、自列車のダイヤの停車駅ごとの発車時刻（駅名 → "HH:mm:ss"。時刻変更を入れた値）。ほかは null。</summary>
+    public Dictionary<string, string>? DiaDeps { get; set; }
+
     /// <summary>出発要求ボタンを押せるか（駅に止まっていて、出発進路がまだのとき）。</summary>
     public bool CanRequestDeparture { get; set; }
 
