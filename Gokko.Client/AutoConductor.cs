@@ -44,6 +44,7 @@ public sealed class AutoConductor
     private int LongBuzzerMs => Persona switch { ConductorPersona.Slow => 600, ConductorPersona.Fast => 400, _ => 500 };
     private int DashInPairMs => Persona switch { ConductorPersona.Slow => 500, ConductorPersona.Fast => 300, _ => 400 }; // 「・－」の「－」
     private int GapMs => Persona switch { ConductorPersona.Slow => 200, ConductorPersona.Fast => 100, _ => 150 }; // 音と音の間
+    private int DotMs => Persona switch { ConductorPersona.Slow => 150, ConductorPersona.Fast => 70, _ => 100 }; // 「・」（「・・」は2打とも同じ）
 
     public ConductorPersona Persona { get; set; } = ConductorPersona.Basic;
     /// <summary>発車合図（全閉のあと）と、停車予告（止まる駅の <see cref="NoticeDistance"/> m 手前）のブザー。</summary>
@@ -91,8 +92,8 @@ public sealed class AutoConductor
     private (int At, bool On)[] Pattern(ConductorBuzzer b) => b switch
     {
         ConductorBuzzer.Long => [(0, true), (LongBuzzerMs, false)],
-        ConductorBuzzer.ShortLong => [(0, true), (95, false), (95 + GapMs, true), (95 + GapMs + DashInPairMs, false)],
-        ConductorBuzzer.ShortShort => [(0, true), (85, false), (85 + GapMs, true), (85 + GapMs + 110, false)],
+        ConductorBuzzer.ShortLong => [(0, true), (DotMs, false), (DotMs + GapMs, true), (DotMs + GapMs + DashInPairMs, false)],
+        ConductorBuzzer.ShortShort => [(0, true), (DotMs, false), (DotMs + GapMs, true), (DotMs + GapMs + DotMs, false)],
         _ => [],
     };
 
