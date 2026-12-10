@@ -44,8 +44,10 @@
   <ItemGroup>
     <!-- 防護無線の警報音（EXE に埋め込む） -->
     <EmbeddedResource Include="Audio\bougo_radio_alarm.wav" />
+    <EmbeddedResource Include="Audio\bougo_radio_sender.wav" />
     <!-- 一斉通告の開始チャイム（ピン・ポン・パーン。約3.6秒。作者は共同制作者） -->
     <EmbeddedResource Include="Audio\broadcast_chime.wav" />
+    <EmbeddedResource Include="Audio\dispatch_broadcast_chime.wav" />
     <!-- 列車無線の呼出音（ピン・ポン。約2.7秒をくり返す。作者は共同制作者） -->
     <EmbeddedResource Include="Audio\private_call_chime.wav" />
     <!-- 車掌用操作盤の車掌スイッチの絵（作者はこのソフトの利用者本人。4枚とも同じ大きさの透明な PNG） -->

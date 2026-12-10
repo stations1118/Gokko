@@ -51,6 +51,7 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
         public required string Dispatcher;
         public string? Caller; // null なら一斉通告
         public bool Private;
+        public bool DispatchNotice;
         public bool BroadcastSession; // 個別に切り替えた間も一斉通告の枠を確保する
 
         /// <summary>一斉通告に応答して話している運転士・車掌（何人でも）。</summary>
@@ -261,7 +262,7 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
         }
     }
 
-    public TrainRadioResult StartBroadcast(string id)
+    public TrainRadioResult StartBroadcast(string id, bool dispatchNotice = false)
     {
         lock (_gate)
         {
@@ -272,7 +273,7 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
             if (_calls.Values.FirstOrDefault(c => c.BroadcastSession) is { } other)
                 return Result(false, $"{DispatcherLabel(_dispatchers.GetValueOrDefault(other.Dispatcher, ""))} が一斉通告中です");
             // 全員で開始チャイムを鳴らす。司令員のマイクはすぐ開く（チャイムと声は重なって流れる）
-            Renumber(new Call { Dispatcher = id, BroadcastSession = true });
+            Renumber(new Call { Dispatcher = id, BroadcastSession = true, DispatchNotice = dispatchNotice });
             return Result(true, "一斉通告を始めました（全員に聞こえます）");
         }
     }
@@ -488,7 +489,7 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
                 : new TrainRadioSpeaker { Id = id };
             var calls = _calls.Values.Where(c => !c.Private).OrderBy(c => c.Id).Select(c => new TrainRadioCall
             {
-                Id = c.Id, Dispatcher = Speaker(c.Dispatcher), Caller = c.Caller == null ? null : Speaker(c.Caller),
+                Id = c.Id, DispatchNotice = c.DispatchNotice, Dispatcher = Speaker(c.Dispatcher), Caller = c.Caller == null ? null : Speaker(c.Caller),
                 Responders = c.Responders.Select(Speaker).OrderBy(s => s.Label, StringComparer.CurrentCulture).ToList()
             }).ToList();
             return (_dispatchers.Count, members.Values.Count(m => !m.IsDispatcher && !m.ListenOnly), calls);
@@ -507,7 +508,7 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
                 : new TrainRadioSpeaker { Id = id };
             var calls = _calls.Values.OrderBy(c => c.Id).Select(c => (Call: c, View: new TrainRadioCall
             {
-                Id = c.Id, IsPrivate = c.Private, BroadcastSession = c.BroadcastSession, Dispatcher = Speaker(c.Dispatcher), Caller = c.Caller == null ? null : Speaker(c.Caller),
+                Id = c.Id, DispatchNotice = c.DispatchNotice, IsPrivate = c.Private, BroadcastSession = c.BroadcastSession, Dispatcher = Speaker(c.Dispatcher), Caller = c.Caller == null ? null : Speaker(c.Caller),
                 Responders = c.Responders.Select(Speaker).OrderBy(s => s.Label, StringComparer.CurrentCulture).ToList()
             })).ToList();
             TrainRadioOffer OfferView(long offerId, string who) => new() { Id = offerId, Label = members.TryGetValue(who, out var m) ? m.Label : "" };

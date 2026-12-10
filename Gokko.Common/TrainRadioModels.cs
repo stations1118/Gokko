@@ -68,6 +68,9 @@ public sealed class TrainRadioCall
 
     /// <summary>個別通話に切り替えている間も含め、一斉通告として開始した通話。</summary>
     public bool BroadcastSession { get; set; }
+
+    /// <summary>運転整理一斉通告の開始チャイムを使う。</summary>
+    public bool DispatchNotice { get; set; }
 }
 
 /// <summary>列車無線の状態（その人から見たもの）。</summary>
