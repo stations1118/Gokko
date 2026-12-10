@@ -1,4 +1,5 @@
 # 走らせて確かめる試験（Gokko.Tests）。PR と main への push のたびに、サーバーを早回しで走らせて決まりを見張る。
+# 場面が多く、1台では25分に収まらないので、場面を5組に分けて、組ごとに別のマシンで同時に走らせる（--shard）。
 name: 走らせて確かめる試験
 
 on:
@@ -14,22 +15,36 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  sim:
+  data:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
-      - name: データの突き合わせ
+      - name: データの突き合わせ・クライアントの自動運転の決まり
         run: dotnet run --project Gokko.Tests -c Release -- --data
-      - name: 走らせる（ダイヤどおりの5つの時間帯と、司令員の操作を入れた場面。8倍速）
-        run: dotnet run --project Gokko.Tests -c Release -- --speed 8 --parallel 10
+
+  sim:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      # 1つの組が落ちても、ほかの組は最後まで走らせる（どの場面が落ちたかを全部見るため）
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: 走らせる（5組に分けた ${{ matrix.shard }}組目。8倍速）
+        run: dotnet run --project Gokko.Tests -c Release -- --speed 8 --parallel 10 --shard ${{ matrix.shard }}/5
       - name: 記録を残す
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: sim-test-records
+          name: sim-test-records-${{ matrix.shard }}
           path: Gokko.Tests/out
           retention-days: 7
