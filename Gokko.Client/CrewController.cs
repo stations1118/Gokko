@@ -843,7 +843,7 @@ public sealed class CrewController
         var first = AutoDriver.OnRoute(signals).FirstOrDefault();
         var clear = first != null && !AutoDriver.IsStop(first.phase) && !DepartureHeld(stop.Station);
         _conductor.Step(new AutoConductorInput(s.InGame, s.Speed, s.AllClose, raw.NowTime, here == null ? "" : stop.Key, stop.Station, kind, depTime,
-            terminal, side, within, clear, stop.Kind == StopDistanceKind.None ? null : stop.Remaining), now);
+            terminal, side, within, clear, stop.Kind == StopDistanceKind.None ? null : stop.Remaining, s.CarOccupancy), now);
     }
 
     // ---- 運転士 ----

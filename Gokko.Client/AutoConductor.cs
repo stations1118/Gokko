@@ -13,12 +13,12 @@ public enum DriverSignal { None, WaitOrResume, Close, Reopen }
 /// 自動車掌が1周期に見るもの。DepTime はみなす前の発車時刻（なければ null）。Kind は "停車"・"運転停車"・"通過"。
 /// DoorSide は開く側の表の値（"Left"・"Right"・"None"。表にない・番線が確定しなければ null）。
 /// WithinStop は停目の幅に止まっているか（判定しない位置なら null）。SignalClear は出発信号機（なければ次の閉塞信号機）が停止でないか。
-/// Remaining は次に止まる停目までの残り（m。停車予告に使う）。
+/// Remaining は次に止まる停目までの残り（m。停車予告に使う）。Occupancy は全編成の車両ごとの乗車率（乗降が終わったかを見る）。
 /// </summary>
 public sealed record AutoConductorInput(
     bool InGame, float Speed, bool AllClose, TimeSpan NowTime,
     string StopKey, string Station, string Kind, TimeSpan? DepTime, bool Terminal,
-    string? DoorSide, bool? WithinStop, bool SignalClear, double? Remaining = null);
+    string? DoorSide, bool? WithinStop, bool SignalClear, double? Remaining = null, float[]? Occupancy = null);
 
 /// <summary>
 /// 自動ツーマンの車掌（クライアントだけで動く。ゲームは強制ワンマンのまま、運転士のゲームのドアをクライアントが扱う）。
@@ -45,6 +45,28 @@ public sealed class AutoConductor
     private int DashInPairMs => Persona switch { ConductorPersona.Slow => 500, ConductorPersona.Fast => 300, _ => 400 }; // 「・－」の「－」
     private int GapMs => Persona switch { ConductorPersona.Slow => 200, ConductorPersona.Fast => 100, _ => 150 }; // 音と音の間
     private int DotMs => Persona switch { ConductorPersona.Slow => 150, ConductorPersona.Fast => 70, _ => 100 }; // 「・」（「・・」は2打とも同じ）
+
+    /// <summary>全編成の乗車率が変わらなくなってから閉めるまで（ms）。性格で変える。</summary>
+    private int SettleMs => Persona switch { ConductorPersona.Slow => 1000, ConductorPersona.Fast => 0, _ => 500 };
+
+    /// <summary>乗車率が変わり続けても、閉める時刻からこれだけ過ぎたら閉める（ms）。</summary>
+    private const int SettleLimitMs = 30_000;
+
+    // 全編成の乗車率（どれか1両でも変わったら、乗降中とみなす）
+    private float[]? _occ;
+    private long _occChangedMs;
+
+    private void WatchOccupancy(float[]? occ, long now)
+    {
+        if (occ == null || occ.Length == 0) { _occ = null; return; }
+        var changed = _occ == null || _occ.Length != occ.Length;
+        for (var i = 0; !changed && i < occ.Length; i++) changed = Math.Abs(occ[i] - _occ![i]) > 1e-4f;
+        if (changed) { _occ = (float[])occ.Clone(); _occChangedMs = now; }
+    }
+
+    /// <summary>乗降が終わったか（全編成の乗車率が、性格の秒数のあいだ変わっていない。乗車率が読めなければ見ない）。</summary>
+    private bool BoardingDone(long now, long closeAtMs) =>
+        _occ == null || now - _occChangedMs >= SettleMs || now - closeAtMs >= SettleLimitMs;
 
     public ConductorPersona Persona { get; set; } = ConductorPersona.Basic;
     /// <summary>発車合図（全閉のあと）と、停車予告（止まる駅の <see cref="NoticeDistance"/> m 手前）のブザー。</summary>
@@ -143,6 +165,7 @@ public sealed class AutoConductor
     public void Step(AutoConductorInput s, long now)
     {
         if (!s.InGame) { Stop(); return; }
+        WatchOccupancy(s.Occupancy, now);
         var stopped = s.Speed < StoppedSpeed;
 
         // 走り出したら次の駅へ（開いたまま走り出したら知らせる）
@@ -275,7 +298,14 @@ public sealed class AutoConductor
 
         // 乗降促進中
         if (_joukouOn && now - _joukouMs >= t.Joukou * 1000) { Hold?.Invoke("JoukouSokusin", false); _joukouOn = false; }
-        if (_forceClose || now - _joukouMs >= t.ToClose * 1000) BeginClose(s, now);
+        // 閉める: 乗降促進から性格の秒数が過ぎて、全編成の乗車率が変わらなくなってから（運転士の「－」はすぐ）
+        var closeAt = _joukouMs + (long)(t.ToClose * 1000);
+        if (_forceClose) BeginClose(s, now);
+        else if (now >= closeAt)
+        {
+            if (BoardingDone(now, closeAt)) BeginClose(s, now);
+            else Note = $"{s.Station}: 乗降が終わるのを待っています";
+        }
     }
 
     private void BeginClose(AutoConductorInput s, long now)
