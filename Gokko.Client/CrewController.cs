@@ -207,6 +207,33 @@ public sealed class CrewController
     private readonly Dictionary<string, long> _buzzerLast = new();
     private bool _driverGameBuzzer;
 
+    // 止まっている間の全編成の乗車率の変わり方を記録する（乗降の終わりの見方を決めるため。ローカルで試すときだけ）
+    private string _occLogLast = "";
+    private readonly System.Diagnostics.Stopwatch _occWatch = System.Diagnostics.Stopwatch.StartNew();
+    private long _occLogLastMs = -1;
+
+    private void LogOccupancy(TciState s)
+    {
+        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GOKKO_SERVER"))) return;
+        if (s.Speed > 0.05f || s.CarOccupancy is not { Length: > 0 } occ) { _occLogLast = ""; return; }
+        var text = string.Join(" ", occ.Select(v => v.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)));
+        if (text == _occLogLast) return;
+        _occLogLast = text;
+        var ms = _occWatch.ElapsedMilliseconds;
+        var gap = _occLogLastMs < 0 ? "" : $"\t前から {ms - _occLogLastMs} ms";
+        _occLogLastMs = ms;
+        try
+        {
+            Directory.CreateDirectory(LinkMonitor.LogDir);
+            File.AppendAllText(Path.Combine(LinkMonitor.LogDir, $"{DateTime.Now:yyyyMMdd}_乗車率記録.log"),
+                $"{DateTime.Now:HH:mm:ss.fff}\t{(s.AllClose ? "閉" : "開")}\t{text}{gap}\t{_conductor.Note}\n");
+        }
+        catch
+        {
+            // 書けなければ残さない
+        }
+    }
+
     private void LogBuzzerEdge(bool on, string source = "キー")
     {
         if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GOKKO_SERVER"))) return; // 本番では取らない（ローカルのサーバーで試すときだけ）
@@ -854,6 +881,7 @@ public sealed class CrewController
         // ゲームのキーで押したブザーも記録する（自動車掌が鳴らしているものは除く）
         var gameBuzzerNow = s is { InGame: true, Buzzer: true } && !_conductorBuzzerOn;
         if (gameBuzzerNow != _driverGameBuzzer) { _driverGameBuzzer = gameBuzzerNow; LogBuzzerEdge(gameBuzzerNow, "ゲーム"); }
+        if (s is { InGame: true }) LogOccupancy(s);
         if (s is { InGame: true })
         {
             _panel?.SyncDoors(s.AllClose, s.DoorSide); // 運転台の車掌スイッチの絵をゲームのドアに合わせる

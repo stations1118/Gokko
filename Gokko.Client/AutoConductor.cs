@@ -52,6 +52,9 @@ public sealed class AutoConductor
     /// <summary>乗車率が変わり続けても、閉める時刻からこれだけ過ぎたら閉める（ms）。</summary>
     private const int SettleLimitMs = 30_000;
 
+    /// <summary>乗車率がこれだけ変わらなければ、乗降が終わったとみなす（ms）。乗客は1人ずつ乗り、間が 2秒あまり空くことがある。</summary>
+    private const int QuietMs = 3000;
+
     // 全編成の乗車率（どれか1両でも変わったら、乗降中とみなす）
     private float[]? _occ;
     private long _occChangedMs;
@@ -64,9 +67,9 @@ public sealed class AutoConductor
         if (changed) { _occ = (float[])occ.Clone(); _occChangedMs = now; }
     }
 
-    /// <summary>乗降が終わったか（全編成の乗車率が、性格の秒数のあいだ変わっていない。乗車率が読めなければ見ない）。</summary>
+    /// <summary>乗降が終わったか（全編成の乗車率が 3秒変わらず＝乗降の終わり、そこから性格の秒数が過ぎた。乗車率が読めなければ見ない）。</summary>
     private bool BoardingDone(long now, long closeAtMs) =>
-        _occ == null || now - _occChangedMs >= SettleMs || now - closeAtMs >= SettleLimitMs;
+        _occ == null || now - _occChangedMs >= QuietMs + SettleMs || now - closeAtMs >= SettleLimitMs;
 
     public ConductorPersona Persona { get; set; } = ConductorPersona.Basic;
     /// <summary>発車合図（全閉のあと）と、停車予告（止まる駅の <see cref="NoticeDistance"/> m 手前）のブザー。</summary>
