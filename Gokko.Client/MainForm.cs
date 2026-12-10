@@ -639,27 +639,16 @@ public sealed partial class MainForm : Form
             var driverKeys = new MonitorKey { Text = "運転士のキー" };
             driverKeys.Click += (_, _) =>
             {
-                using var dialog = new DriverKeyDialog(_crewPanel.DriverBuzzerBindings, _crewPanel.DriverKeys);
-                if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                _crewPanel.SetDriverKeys(dialog.Result);
-                ShowMessage("運転士のキーを保存しました（押すと、乗っている車掌のゲームでも同じボタンを押します）");
+                var view = new DriverKeyDialog(_crewPanel.DriverBuzzerBindings, _crewPanel.DriverKeys);
+                view.Embed(result => _crewPanel.SetDriverKeys(new Dictionary<string, string>(result))); // 変えるたびに保存する
+                ShowSettingsDetail("運転士のキー", view);
             };
             connectKeys.Add(driverKeys); // 車掌スイッチは［車掌］の画面
 
             // 自動車掌のブザー（発車合図・停車予告を別に選ぶ）と、性格（ふだんはランダム。いまは確かめるために選べるようにしている）
             var crew = _crewPanel;
             var buzzerKey = new MonitorKey { Text = "ブザー設定" };
-            buzzerKey.Click += (_, _) =>
-            {
-                string[] names = ["Long", "ShortLong", "ShortShort", "None"];
-                string[] texts = ["－（長く1回）", "・－", "・・", "鳴らさない"];
-                var picked = ChooseDialog("ブザー設定（自動車掌）",
-                    [("発車合図", texts, Array.IndexOf(names, _config.AutoConductorDepartBuzzer)),
-                     ("停車予告", texts, Array.IndexOf(names, _config.AutoConductorStopBuzzer))]);
-                if (picked == null) return;
-                crew.SetAutoConductorStyle(_config.AutoConductorPersona, names[picked[0]], names[picked[1]]);
-                ShowMessage($"自動車掌のブザー: 発車合図 {texts[picked[0]]}、停車予告 {texts[picked[1]]}");
-            };
+            buzzerKey.Click += (_, _) => ShowSettingsDetail("ブザー設定（自動車掌）", BuildBuzzerView(crew));
             var personaKey = new MonitorKey { Text = "自動車掌の性格" };
             personaKey.Click += (_, _) =>
             {
@@ -704,8 +693,81 @@ public sealed partial class MainForm : Form
             AddWide(l, Font.Height + 8);
         }
 
-        page.Controls.Add(layout);
+        // 通信状況・運転士のキー・ブザー設定は、窓を出さずにこの画面の中に出す（上の［戻る］で戻る）
+        _settingsMain.Dock = DockStyle.Fill;
+        _settingsMain.AutoScroll = true;
+        _settingsMain.Controls.Add(layout);
+        page.Controls.Add(_settingsMain);
+        page.Controls.Add(BuildSettingsDetail());
         return page;
+    }
+
+    private readonly Panel _settingsMain = new();
+    private readonly Panel _settingsDetail = new() { Dock = DockStyle.Fill, Visible = false };
+    private readonly Panel _settingsDetailBody = new() { Dock = DockStyle.Fill };
+    private readonly Label _settingsDetailTitle = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Mon.Caption };
+
+    private Control BuildSettingsDetail()
+    {
+        var back = new MonitorKey { Text = "戻る", Dock = DockStyle.Right, Width = 120, Margin = Padding.Empty };
+        back.Click += (_, _) => CloseSettingsDetail();
+        var head = new Panel { Dock = DockStyle.Top, Height = KeyHeight + 8, Padding = new Padding(0, 4, 4, 4) };
+        head.Controls.Add(_settingsDetailTitle);
+        head.Controls.Add(back);
+        _settingsDetail.Controls.Add(_settingsDetailBody);
+        _settingsDetail.Controls.Add(head);
+        return _settingsDetail;
+    }
+
+    /// <summary>設定の画面の中に、通信状況などを出す（設定の画面にして、ほかの中身と入れ替える）。</summary>
+    private void ShowSettingsDetail(string title, Control content)
+    {
+        CloseSettingsDetail();
+        _settingsDetailTitle.Text = title;
+        content.Dock = DockStyle.Fill;
+        _settingsDetailBody.Controls.Add(content);
+        _settingsMain.Visible = false;
+        _settingsDetail.Visible = true;
+        ShowPage(_settingsPage);
+    }
+
+    private void CloseSettingsDetail()
+    {
+        foreach (Control c in _settingsDetailBody.Controls.Cast<Control>().ToList()) c.Dispose();
+        _settingsDetailBody.Controls.Clear();
+        _linkForm = null;
+        _settingsDetail.Visible = false;
+        _settingsMain.Visible = true;
+    }
+
+    /// <summary>ブザー設定: 発車合図と停車予告を、選んだらすぐ保存する。</summary>
+    private Control BuildBuzzerView(CrewController crew)
+    {
+        string[] names = ["Long", "ShortLong", "ShortShort", "None"];
+        string[] texts = ["－（長く1回）", "・－", "・・", "鳴らさない"];
+        var table = new TableLayoutPanel { ColumnCount = 2, Padding = new Padding(8), AutoSize = true, Dock = DockStyle.Top };
+        table.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
+        table.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 260));
+        ComboBox Add(string label, string current)
+        {
+            table.Controls.Add(new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left, ForeColor = Mon.Caption, Margin = new Padding(0, 8, 8, 8) });
+            var box = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 240, BackColor = Mon.Field, ForeColor = Mon.Text, FlatStyle = FlatStyle.Flat, Margin = new Padding(0, 4, 0, 4) };
+            box.Items.AddRange(texts);
+            box.SelectedIndex = Math.Max(0, Array.IndexOf(names, current));
+            table.Controls.Add(box);
+            return box;
+        }
+        var depart = Add("発車合図", _config.AutoConductorDepartBuzzer);
+        var stop = Add("停車予告", _config.AutoConductorStopBuzzer);
+        var note = new Label { Text = $"停車予告は、止まる駅の停目の {AutoConductor.NoticeDistance:0}m 手前で1回鳴らします。", AutoSize = true, ForeColor = Mon.Dim, Margin = new Padding(0, 8, 0, 0) };
+        table.Controls.Add(note);
+        table.SetColumnSpan(note, 2);
+        void Save(object? _, EventArgs __) => crew.SetAutoConductorStyle(_config.AutoConductorPersona, names[depart.SelectedIndex], names[stop.SelectedIndex]);
+        depart.SelectedIndexChanged += Save;
+        stop.SelectedIndexChanged += Save;
+        var host = new Panel { BackColor = Mon.Screen };
+        host.Controls.Add(table);
+        return host;
     }
 
     /// <summary>
@@ -1374,21 +1436,12 @@ public sealed partial class MainForm : Form
 
     private void OpenLinkStatus()
     {
-        if (_linkForm is { IsDisposed: false })
-        {
-            if (_linkForm.WindowState == FormWindowState.Minimized) _linkForm.WindowState = FormWindowState.Normal;
-            _linkForm.Activate();
-            return;
-        }
-
-        _linkForm = new LinkStatusForm { Owner = this };
-        // 本体の右に出す（画面からはみ出すなら左に）
-        var area = Screen.FromControl(this).WorkingArea;
-        var x = Right + 4 + _linkForm.Width <= area.Right ? Right + 4 : Math.Max(area.Left, Left - 4 - _linkForm.Width);
-        _linkForm.Location = new Point(x, Math.Max(area.Top, Top));
-        _linkForm.FormClosed += (_, _) => _linkForm = null;
-        _linkForm.ShowItems(_link.Items, _link.LogPath);
-        _linkForm.Show();
+        // 窓を出さずに、設定の画面の中に出す
+        var view = new LinkStatusForm();
+        view.Embed();
+        view.ShowItems(_link.Items, _link.LogPath);
+        ShowSettingsDetail("通信状況", view);
+        _linkForm = view;
     }
 
     private void UpdateLinkView()

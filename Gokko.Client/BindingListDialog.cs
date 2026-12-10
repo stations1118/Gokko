@@ -10,6 +10,8 @@ public abstract class BindingListDialog : Form
     public Dictionary<string, string> Result { get; } = new();
 
     private readonly Dictionary<string, Button> _buttons = new();
+    private Control? _bottom;
+    private Action<Dictionary<string, string>>? _onChange;
 
     /// <param name="title">窓の題</param>
     /// <param name="note">上に出す説明</param>
@@ -55,11 +57,12 @@ public abstract class BindingListDialog : Form
                 var kept = CrewController.SplitBindings(Result[name]).Where(x => JoystickPoller.IsJoystick(x) != isJoy);
                 Result[name] = string.Join("|", kept.Append(chosen));
                 ShowKeys();
+                _onChange?.Invoke(Result);
             };
             _buttons[name] = b;
             layout.Controls.Add(b);
             var clear = new Button { Text = "なし", Dock = DockStyle.Fill };
-            clear.Click += (_, _) => { Result[name] = ""; ShowKeys(); };
+            clear.Click += (_, _) => { Result[name] = ""; ShowKeys(); _onChange?.Invoke(Result); };
             layout.Controls.Add(clear);
         }
 
@@ -70,10 +73,24 @@ public abstract class BindingListDialog : Form
         bottom.Controls.AddRange([cancel, ok]);
         layout.Controls.Add(bottom);
         layout.SetColumnSpan(bottom, 3);
+        _bottom = bottom;
         Controls.Add(layout);
         AcceptButton = ok;
         CancelButton = cancel;
         ShowKeys();
+    }
+
+    /// <summary>窓にせず、ほかの画面の中に埋め込む（変えるたびに <paramref name="onChange"/> で保存する。保存・やめるのボタンは出さない）。</summary>
+    public void Embed(Action<Dictionary<string, string>> onChange)
+    {
+        _onChange = onChange;
+        TopLevel = false;
+        FormBorderStyle = FormBorderStyle.None;
+        Dock = DockStyle.Fill;
+        AutoScroll = true;
+        if (_bottom != null) _bottom.Visible = false;
+        EmbedStyle.Apply(this);
+        Visible = true;
     }
 
     private void ShowKeys()

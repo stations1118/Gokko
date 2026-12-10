@@ -82,8 +82,8 @@ public sealed class AutoConductor
     private static (int At, bool On)[] Pattern(ConductorBuzzer b) => b switch
     {
         ConductorBuzzer.Long => [(0, true), (1000, false)],
-        ConductorBuzzer.ShortLong => [(0, true), (200, false), (500, true), (1500, false)],
-        ConductorBuzzer.ShortShort => [(0, true), (200, false), (500, true), (700, false)],
+        ConductorBuzzer.ShortLong => [(0, true), (200, false), (350, true), (1350, false)],
+        ConductorBuzzer.ShortShort => [(0, true), (200, false), (350, true), (550, false)],
         _ => [],
     };
 
