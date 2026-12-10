@@ -562,7 +562,20 @@
       <ul style="margin:2px 0 0 1.2em; padding:0">${reports.slice(0, 10).map((r) => `<li>${esc(r.gameTime || "")} <b>${esc(r.train)}列車</b> ${esc(r.crossing)} ${esc(r.text)}</li>`).join("")}</ul>`;
     return prot + rep;
   }
-  function renderIncidents(list, protections = [], reports = []) {
+  // 列車無線で司令員の返事を待っている自動運転列車（通話中・運転再開の許可待ち）。声の聞き取りが入るまで、返事はこのボタンで返す（通話中なら列車が復唱する）
+  function radioVoiceHtml(list) {
+    const esc = GokkoDia.esc;
+    if (list.length === 0) return "";
+    return `<div class="muted" style="margin-top:6px">列車無線（自動運転列車）: 司令員の返事</div><table>${list.map((t) => { const n = esc(t.train); return `<tr>
+        <td><b>${n}列車</b></td>
+        <td class="muted">${[t.inCall ? "通話中" : "", t.waitingResume ? "<b class=\"ng\">運転再開の許可待ち</b>" : "", t.protecting ? "防護無線発報中" : ""].filter((s) => s).join("・")}</td>
+        <td><button data-voice-reply="wait" data-train="${n}" title="その場で待機するよう指示する">待機</button>
+          <button data-voice-reply="resume" data-train="${n}" title="運転を再開させる（復帰を確かめて許可を待っている列車は動き出す）">運転再開</button>
+          <button data-voice-reply="hold" data-train="${n}" title="次に止まる駅（${esc(t.nextStop || "不明")}）で抑止する"${t.nextStop ? "" : " disabled"}>抑止</button>
+          <button data-voice-reply="protect-off" data-train="${n}" title="この列車の防護無線を解除させる"${t.protecting ? "" : " disabled"}>防護無線の解除</button>
+          <button data-voice-reply="protect-on" data-train="${n}" title="この列車に防護無線を発報させる"${t.protecting ? " disabled" : ""}>防護無線の発報</button></td></tr>`; }).join("")}</table>`;
+  }
+  function renderIncidents(list, protections = [], reports = [], voice = []) {
     GokkoChime.watch(list.map((i) => i.crossing)); // 新しく作動したらチャイム
     const html = (list.length === 0 ? `<div class="muted">作動中の特発はありません</div>`
       : `<table>${list.map((i) => { const c = GokkoDia.esc(i.crossing); const timed = i.releaseInSeconds != null; return `<tr><td><b>${c}</b></td><td class="muted">${GokkoDia.esc(i.reason)}</td>
@@ -571,7 +584,7 @@
           <td><button data-extend="${c}" data-sec="10" title="自動復帰を10秒のばす（解除まで動作のときは、いまから10秒後に自動復帰）">＋10秒</button>
             <button data-extend="${c}" data-sec="-10" title="自動復帰を10秒早める"${timed ? "" : " disabled"}>－10秒</button>
             <button data-extend="${c}" data-until="1" title="自動では復帰させず、解除するまで作動を続ける"${timed ? "" : " disabled"}>解除まで動作</button></td>
-          <td><button data-release="${c}">解除</button></td></tr>`; }).join("")}</table>`) + crossingReportsHtml(protections, reports);
+          <td><button data-release="${c}">解除</button></td></tr>`; }).join("")}</table>`) + radioVoiceHtml(voice) + crossingReportsHtml(protections, reports);
     // 表は中身が変わったときだけ作り直し、残り秒数は数字だけ書き換える（毎秒作り直すと、押している途中のボタンが消えるため）
     if ($("incidents").dataset.key !== html) {
       $("incidents").dataset.key = html;
@@ -586,6 +599,13 @@
     const e = ev.target.closest("button[data-extend]");
     if (e) {
       await act("POST", "/extend", e.dataset.until ? { crossing: e.dataset.extend, untilRelease: true } : { crossing: e.dataset.extend, seconds: Number(e.dataset.sec) });
+      return;
+    }
+    const vr = ev.target.closest("button[data-voice-reply]");
+    if (vr) {
+      try { const r = await api("POST", "/radio-voice/reply", { train: vr.dataset.train, kind: vr.dataset.voiceReply }); $("error").textContent = r.ok ? "" : r.message; }
+      catch (e) { $("error").textContent = e.message; }
+      await refresh();
       return;
     }
     const pc = ev.target.closest("button[data-protect-clear]");
@@ -608,7 +628,7 @@
       trainSettings.update(trains);
       manual.update(trains);
       const inc = await api("GET", "/incidents");
-      renderIncidents(inc.incidents, inc.protections || [], inc.reports || []);
+      renderIncidents(inc.incidents, inc.protections || [], inc.reports || [], inc.radioVoice || []);
       $("conn").textContent = key || !crewToken ? "接続中" : "司令員のログインで接続中"; $("conn").className = "status ok";
       $("error").textContent = "";
     } catch (e) {

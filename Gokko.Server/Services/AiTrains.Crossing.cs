@@ -72,15 +72,33 @@ public sealed partial class AiTrains
 
         if (t.CrossingHold is { } held)
         {
-            if (_activeCrossings.ContainsKey(held)) t.CrossingConfirmLeft = CrossingConfirmSeconds;
+            if (_activeCrossings.ContainsKey(held))
+            {
+                t.CrossingConfirmLeft = CrossingConfirmSeconds;
+                t.CrossingReadySent = false; // また作動した: 列車無線の運転再開の許可は、復帰してから取り直す
+                _resumeGrants.Remove(t.Number);
+            }
             else if (t.Speed <= 0)
             {
                 // 復帰した: 止まってから確かめて、動き出す（止まりきるまではブレーキを続ける）
                 t.CrossingConfirmLeft -= dt;
                 if (t.CrossingConfirmLeft <= 0)
                 {
-                    t.CrossingHold = null;
-                    OnCrossingCleared(t, held);
+                    // 列車無線の声があるときは、司令の「運転を再開してください」を待ってから動き出す（AiTrains.Voice.cs）
+                    if (VoiceGate && !_resumeGrants.Remove(t.Number))
+                    {
+                        if (!t.CrossingReadySent)
+                        {
+                            t.CrossingReadySent = true;
+                            _voiceEvents.Enqueue(new CrossingVoiceEvent(CrossingVoiceKind.Cleared, t.Number, held, "", false, _autoProtection.ContainsKey(t.Number)));
+                        }
+                    }
+                    else
+                    {
+                        t.CrossingHold = null;
+                        t.CrossingReadySent = false;
+                        OnCrossingCleared(t, held);
+                    }
                 }
             }
             if (t.CrossingHold != null) return;
@@ -151,11 +169,17 @@ public sealed partial class AiTrains
             ? $"にぎやかし: {t.Number} は {incident.Crossing} の特発を {distance:0}m 手前で見て、非常停止します（踏切の手前では止まりきれません）"
             : $"にぎやかし: {t.Number} は {incident.Crossing} の特発を {distance:0}m 手前で見て、踏切の手前で停止します");
         Report(t.Number, incident.Crossing, (overrun ? "特発で非常停止（踏切の手前で止まりきれず）" : "特発で停止") + $"（{incident.Reason}）");
+        _resumeGrants.Remove(t.Number);
+        t.CrossingReadySent = false;
 
-        if (!_log.IsSevere(incident.Reason) || t.Info.Zones.Count == 0) return;
-        if (!_crossingProtected.Add((incident.Crossing, incident.StartedUtc))) return; // この特発では、もうほかの列車が発報した
-        var front = t.Dir == Dir.Down ? t.Info.Zones.Max() : t.Info.Zones.Min();
-        _crossingRadioStarts.Add((t.Number, front, incident.Crossing));
+        var protect = false;
+        if (_log.IsSevere(incident.Reason) && t.Info.Zones.Count > 0 && _crossingProtected.Add((incident.Crossing, incident.StartedUtc))) // 1つの特発で発報は1本だけ
+        {
+            var front = t.Dir == Dir.Down ? t.Info.Zones.Max() : t.Info.Zones.Min();
+            _crossingRadioStarts.Add((t.Number, front, incident.Crossing));
+            protect = true;
+        }
+        if (VoiceGate) _voiceEvents.Enqueue(new CrossingVoiceEvent(CrossingVoiceKind.Seen, t.Number, incident.Crossing, incident.Reason, overrun, protect));
     }
 
     /// <summary>特発の復帰を確かめて動き出すとき（自分のロックの中）。自分の防護無線が続いていれば、その解除を待つ。</summary>

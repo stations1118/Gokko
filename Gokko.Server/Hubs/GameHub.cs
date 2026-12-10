@@ -17,6 +17,7 @@ public sealed partial class GameHub(
     RadioPublisher radioPublisher,
     RadioPhones radioPhones,
     RadioRecorder radioRecorder,
+    Services.RadioVoice.RadioHeardInbox heardInbox,
     CrewRelay relay,
     OnboardAudio onboard,
     ServerOptions options,
@@ -325,12 +326,37 @@ public sealed partial class GameHub(
     [HubMethodName(Protocol.EndRadioCall)]
     public Task<TrainRadioResult> EndRadioCall(long callId) => RadioAsync(trainRadio.End(Context.ConnectionId, callId));
 
+    /// <summary>聞き取りの結果（相手が声の通話で話したひとこと分・報告ボタン）。スマホを受話器にしているあいだは、スマホから届いたものを使う。</summary>
+    [HubMethodName(Protocol.SendRadioHeard)]
+    public TrainRadioResult SendRadioHeard(RadioHeard heard, [Microsoft.AspNetCore.Mvc.FromServices] Services.RadioVoice.RadioHeardInbox inbox) =>
+        radioPhones.HasPhone(Context.ConnectionId) ? new TrainRadioResult { Message = "スマホを受話器にしています" } : inbox.Accept(Context.ConnectionId, heard);
+
+    /// <summary>文字の列車無線（ボタンで組んだ文・手打ちの文）。スマホを受話器にしていても PC から送れる。</summary>
+    [HubMethodName(Protocol.SendRadioText)]
+    public async Task<TrainRadioResult> SendRadioText(RadioTextSend send, [Microsoft.AspNetCore.Mvc.FromServices] Services.RadioVoice.RadioTextService text)
+    {
+        var r = text.Send(Context.ConnectionId, send);
+        await radioPublisher.PublishAsync();
+        return r;
+    }
+
+    /// <summary>文字の列車無線の設定（聞き専・声）。</summary>
+    [HubMethodName(Protocol.SetRadioTextPrefs)]
+    public async Task<TrainRadioResult> SetRadioTextPrefs(RadioTextPrefs prefs)
+    {
+        if (prefs == null) return new TrainRadioResult { Message = "中身がありません" };
+        trainRadio.SetTextPrefs(Context.ConnectionId, prefs);
+        await radioPublisher.PublishAsync();
+        return new TrainRadioResult { Ok = true };
+    }
+
     [HubMethodName(Protocol.SendRadioAudio)]
     public async Task SendRadioAudio(TrainRadioPacket packet)
     {
         if (packet == null) return;
         if (radioPhones.HasPhone(Context.ConnectionId)) return; // スマホを受話器にしているあいだは、PC のマイクの音は送らない（声が二重にならないように）
         var recipients = trainRadio.Route(Context.ConnectionId, packet, out var toMonitors);
+        heardInbox.NoteVoice(Context.ConnectionId); // しゃべっている最中に自動の司令が割り込まないように
         radioRecorder.Add(toMonitors, packet.SessionId, packet.SenderId, packet.Opus); // 共通通話・一斉通告だけ録る
         await radioPublisher.SendAudioAsync(recipients, packet, toMonitors);
     }

@@ -323,7 +323,7 @@ public sealed partial class MainForm : Form
         if (_mode == ShareMode.Shared) // 列車ごとの放送装置（在線共有のときだけ。同じ列番の中で使う）
             AddPage("車掌", "車掌", BuildOnboardTab(), (_role is CrewRole.Driver or CrewRole.Conductor ? OnboardTexts.CrewHelp : OnboardTexts.RiderHelp)
                 + (_crewPanel != null && _role == CrewRole.Driver ? "\n\n車掌乗務を許可: 入れているときだけ、車掌の乗務の申し込みが届きます。\n車掌スイッチ: 運転台からドア・ブザーを扱う窓を開きます（ワンマンなど）。" : ""));
-        AddPage("列車無線", "列車無線", BuildTrainRadioTab(), TrainRadioHelp);
+        _radioPage = AddPage("列車無線", "列車無線", BuildTrainRadioTab(), TrainRadioHelp);
         _settingsPage = AddPage("設定", "接続設定", BuildSettingsPage(),
             "接続: 合言葉を入れて、サーバーにつなぎます。\n\n" +
             "ゲーム接続・切断: TRAIN CREW とのつなぎを、手で切ったりつなぎ直したりします。\n\n" +
@@ -478,11 +478,16 @@ public sealed partial class MainForm : Form
         inner.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 100));
         inner.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         inner.RowStyles.Add(new RowStyle(SizeType.Absolute, KeyHeight));
-        _helpText.Dock = DockStyle.Fill;
+        // 文が長くて入りきらないとき（列車無線の声のクレジットを添えたときなど）は、スクロールして読む
+        var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Margin = Padding.Empty };
+        _helpText.AutoSize = true;
         _helpText.ForeColor = Mon.Text;
         _helpText.Margin = Padding.Empty;
-        inner.Controls.Add(_helpText, 0, 0);
-        inner.SetColumnSpan(_helpText, 2);
+        _helpText.Location = Point.Empty;
+        scroll.Resize += (_, _) => _helpText.MaximumSize = new Size(Math.Max(50, scroll.ClientSize.Width - SystemInformation.VerticalScrollBarWidth), 0);
+        scroll.Controls.Add(_helpText);
+        inner.Controls.Add(scroll, 0, 0);
+        inner.SetColumnSpan(scroll, 2);
         var close = new MonitorKey { Text = "閉じる", Dock = DockStyle.Fill, Margin = Padding.Empty };
         close.Click += (_, _) => ShowHelp(false);
         inner.Controls.Add(close, 1, 1);
@@ -497,7 +502,8 @@ public sealed partial class MainForm : Form
         if (show && _pageIndex >= 0)
         {
             _helpTitle.Text = "説明　―　" + _pages[_pageIndex].Title;
-            _helpText.Text = _pages[_pageIndex].Help;
+            _helpText.Text = HelpTextOf(_pageIndex);
+            if (_helpText.Parent is ScrollableControl scroll) scroll.AutoScrollPosition = Point.Empty; // 開くたびに頭から
             _helpPopup.Bounds = PopupBounds();
             _helpPopup.BringToFront();
             if (_incidentPopup.Visible) _incidentPopup.BringToFront(); // 特発は説明より手前
@@ -2083,6 +2089,53 @@ public sealed partial class MainForm : Form
 
         VolumeBar(0, "話しているとき", () => _config.Radio.Volume, v => _config.Radio.Volume = v);
         VolumeBar(1, "聞いているだけのとき", () => _config.Radio.ListenVolume, v => _config.Radio.ListenVolume = v);
+
+        // テキスト交信設定（ユーザーが決めた。2026-12-10）: 聞き専と、ボタンで組んだ文を流す声
+        var textRow = new TableLayoutPanel { Dock = DockStyle.Top, Height = 74, ColumnCount = 3, RowCount = 2, Padding = new Padding(0, 6, 0, 0), BackColor = Mon.Screen };
+        textRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        textRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        textRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 230));
+        var textTitle = new Label { Text = "テキスト交信設定", AutoSize = true, Anchor = AnchorStyles.Right, ForeColor = Mon.Caption, Margin = new Padding(0, 0, 8, 0) };
+        var listenOnly = new CheckBox { Text = "聞き専（声を出さず、ボタンと文字で話す）", AutoSize = true, Anchor = AnchorStyles.Left, Checked = _config.Radio.ListenOnly, ForeColor = Mon.Caption };
+        var voiceTitle = new Label { Text = "応答する声", AutoSize = true, Anchor = AnchorStyles.Right, ForeColor = Mon.Caption, Margin = new Padding(0, 0, 8, 0) };
+        var voicePick = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, AccessibleName = "テキスト交信で応答する声" };
+        var voiceKey = "";
+        void FillVoices()
+        {
+            var voices = _server.TrainRadio?.TextVoices ?? new();
+            if (voices.Count == 0 && _config.Radio.TextVoice.Length > 0) voices = [_config.Radio.TextVoice]; // つながる前も、選んだ声を出しておく
+            var key = string.Join("|", voices);
+            if (key == voiceKey) return;
+            voiceKey = key;
+            voicePick.BeginUpdate();
+            voicePick.Items.Clear();
+            voicePick.Items.Add("おまかせ（列番で決まる声）");
+            foreach (var v in voices) voicePick.Items.Add(v);
+            var i = voices.IndexOf(_config.Radio.TextVoice);
+            voicePick.SelectedIndex = i >= 0 ? i + 1 : 0;
+            voicePick.EndUpdate();
+        }
+        FillVoices();
+        voicePick.SelectedIndexChanged += (_, _) =>
+        {
+            var v = voicePick.SelectedIndex <= 0 ? "" : voicePick.SelectedItem?.ToString() ?? "";
+            if (v == _config.Radio.TextVoice) return;
+            _config.Radio.TextVoice = v;
+            _config.Save();
+        };
+        listenOnly.CheckedChanged += (_, _) =>
+        {
+            if (_config.Radio.ListenOnly == listenOnly.Checked) return;
+            _config.Radio.ListenOnly = listenOnly.Checked;
+            _config.Save();
+        };
+        _radioAudioTimer.Tick += (_, _) => FillVoices();
+        textRow.Controls.Add(textTitle, 0, 0);
+        textRow.Controls.Add(listenOnly, 1, 0);
+        textRow.SetColumnSpan(listenOnly, 2);
+        textRow.Controls.Add(voiceTitle, 1, 1);
+        textRow.Controls.Add(voicePick, 2, 1);
+        page.Controls.Add(textRow);
         page.Controls.Add(volumeRow);
         page.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 10 }); // キーと音量の間
         page.Controls.Add(openRow);
@@ -2097,6 +2150,19 @@ public sealed partial class MainForm : Form
         "無線機を閉じていても、聞こえる通話・一斉通告・呼出音は流れます。\n\n" +
         "音量: 「話しているとき」は自分が通話に入っているときの相手の声、「聞いているだけのとき」はほかの人の通話や、応答していない一斉通告の声です。\n\n" +
         "マイクの感度・エコー除去・無線風の音・人ごとの音量は、無線機の［音の設定］で変えられます。";
+
+    private int _radioPage = -1;
+
+    /// <summary>
+    /// 説明の文。列車無線の画面では、声（VOICEVOX）のクレジットを終わりに添える（サーバーに声の部品があるときだけ）。
+    /// </summary>
+    private string HelpTextOf(int index)
+    {
+        var help = _pages[index].Help;
+        if (index != _radioPage) return help;
+        var credits = VoiceCredits.Parse(_server.TrainRadio?.VoiceCredit);
+        return credits.Length == 0 ? help : help + "\n\n" + VoiceCredits.HelpLine(credits);
+    }
 
 
     private async Task ToggleProtectionRadioAsync()

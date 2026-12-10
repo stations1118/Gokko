@@ -61,6 +61,15 @@
   .row { display: flex; align-items: center; gap: 10px; }
   .row input[type=range] { flex: 1; }
   .hidden { display: none !important; }
+  .tlog { max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+  .tlog div { background: #0d141b; border-radius: 8px; padding: 6px 8px; font-size: 14px; white-space: pre-wrap; word-break: break-all; }
+  .tlog div.disp { background: #1d2c40; }
+  .tlog small { color: var(--muted); display: block; }
+  .tbtns { display: flex; flex-direction: column; gap: 6px; }
+  .tbtns button { text-align: left; white-space: normal; padding: 10px 12px; font-weight: normal; }
+  .tbtns .grp { color: var(--muted); font-size: 12.5px; margin-top: 6px; }
+  .tpreview { background: #0d141b; border-radius: 8px; padding: 8px; min-height: 2.6em; margin: 8px 0; font-size: 14px; }
+  select { font: inherit; padding: 8px; border-radius: 8px; background: #0d141b; color: var(--fg); border: 1px solid var(--line); width: 100%; }
   .menu-link { display: inline-block; margin-bottom: 6px; color: inherit; opacity: .75; text-decoration: none; font-size: 14px; }
   /* スマホの車掌盤（conductor.html）の中に出すときは、見出しと注意書きを省く */
   .embedded h1, .embedded .note { display: none; }
@@ -98,6 +107,7 @@
       <li>つないでいる間、PC のマイクは使わず、声はこのスマホから送ります。司令の声もこのスマホから聞こえます。</li>
       <li>マイクの使用を許可してください。</li>
       <li><b>画面を消したり、ほかのアプリに切り替えたりすると止まります。</b>使う間は、この画面を開いたままにしてください。</li>
+      <li>自動運転列車・自動の司令と話すときは、あなたの声をブラウザの音声認識で文字にしてサーバーへ送ります（声そのものは今までどおり無線で流れます）。Android の Chrome などでは、文字にするために<b>声が Google に送られます</b>。音声認識が使えない端末では、言うことを選ぶボタンになります。</li>
     </ul>
     <button class="wide" id="startBtn">受話器を開く</button>
     <div class="error" id="startError"></div>
@@ -125,6 +135,24 @@
         <span class="muted">音量</span><input type="range" id="volume" min="0" max="2" step="0.05" value="1">
         <button class="sub" id="muteBtn">マイク 入</button>
       </div>
+    </div>
+    <!-- 自動運転列車・自動の司令と話すときの聞き取り。使えない端末・聞き取れなかったあとは、言うことを選ぶボタン -->
+    <div class="card hidden" id="heardBox">
+      <div class="muted" id="heardText">聞き取り</div>
+      <div id="reportButtons" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px"></div>
+    </div>
+    <div class="card hidden" id="textBox">
+      <div class="muted" id="textCaption">文字の列車無線</div>
+      <div class="tlog" id="textLog"></div>
+      <div class="tbtns" id="textButtons"></div>
+      <div class="tpreview" id="textPreview"></div>
+      <input type="text" id="textFree" maxlength="120" placeholder="手打ちの文（司令員と話しているときだけ）">
+      <div class="row" style="margin-top:8px"><button class="sub" id="textClear" style="flex:1">消す</button><button id="textSend" style="flex:2">送る</button></div>
+    </div>
+    <div class="card" id="textPrefsBox">
+      <label style="display:flex;align-items:center;gap:8px;margin:0;color:var(--fg)"><input type="checkbox" id="listenOnly"> 聞き専（声を出さず、ボタンと文字で話す）</label>
+      <div id="voicePart" class="hidden"><label for="textVoice">ボタンで組んだ文を流す声</label><select id="textVoice"></select></div>
+      <div style="margin-top:8px"><button class="sub" id="textOpen">文字の列車無線を開く</button></div>
     </div>
     <div class="error" id="radioError"></div>
     <!-- 内線電話（携帯電話）。列車無線とは別の回線。マイクと音は列車無線と共有する（extension/extphone.js） -->
@@ -209,6 +237,8 @@
     GokkoVoice.unlock(ctx); // 先に無音を鳴らして、iPhone で音が出る状態にする
 
     ({ stream, node: micNode, encoder, opus } = await GokkoVoice.openMic(ctx, onFrame));
+    // iPhone では音声認識を始めるとマイクがとられることがある。とられたら音声認識をやめてボタンにする（声の送信を優先）
+    for (const t of stream.getAudioTracks()) t.addEventListener("mute", () => { if (recognizing) { recognitionBroken = true; stopRecognition(); renderHeard(); } });
     ctx.onstatechange = updateResume;
   }
 
@@ -224,6 +254,7 @@
     let peak = 0;
     for (let i = 0; i < pcm.length; i++) peak = Math.max(peak, Math.abs(pcm[i]));
     micLevel = Math.max(micLevel, Math.min(peak, 1));
+    noteOwnVoice(peak);
     const now = performance.now();
     if (peak >= GATE) gateUntil = now + GATE_HOLD;
     const call = myCall();
@@ -328,6 +359,7 @@
     $("callBtn").textContent = canRespond ? "通告応答" : radio && radio.ownRequestPending ? "呼出中…" : "司令呼出";
     $("endBtn").disabled = busy || !(call || radio.ownRequestPending);
     $("endBtn").textContent = call && call.isBroadcast ? "応答終了" : call ? "終 了" : "取 消";
+    updateRecognition();
   }
 
   async function command(name, ...args) {
@@ -354,6 +386,205 @@
     render();
   };
 
+
+  // ---- 聞き取り（自動運転列車・自動の司令と話すとき） ----
+  // ・状態の listenForVoice が true のあいだ（自分の通話の相手が声のとき）だけ、ブラウザの音声認識（Web Speech API）で自分の声を文字にして送る
+  //   （SendRadioHeard。声そのものは今までどおり無線で流れる）。Chrome は文字にするために声を Google に送る（説明に書いてある）
+  // ・スマホは送話キーがなく、通話中は話せば送る作り。聞き取りも通話中は続けて回し、ひとこと言い終わるごとに送る
+  //   受けた声（司令の声がスピーカーから出たもの）を拾わないよう、自分のマイクで声が出ていた直後の結果だけ送る
+  // ・使えない端末・音声認識が止まった（iPhone でマイクとぶつかった など）ときは、言うことを選ぶボタンにする（声の送信を優先）
+  // ・サーバーが出す報告ボタン（reportButtons。「業務用携帯電話で連絡します」のあと）も、ここに出す
+  const textPrefs /* 文字の列車無線の設定（下の「文字の列車無線」） */ = JSON.parse(localStorage.getItem("radioTextPrefs") || "{}");
+  textPrefs.listenOnly = !!textPrefs.listenOnly; textPrefs.voice = textPrefs.voice || "";
+  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const DRIVER_PHRASES = [ // 運転士 → 自動の司令の言い回し（Gokko.Common の RadioPhrases と同じ ID）
+    { id: "report-stop", label: "停止しました" }, { id: "report-protect", label: "防護無線を発報しました" },
+    { id: "report-clear", label: "支障なし" }, { id: "ack", label: "了解" }, { id: "again", label: "もう一度" }];
+  let recognizer = null, recognizing = false, recognitionBroken = !Recognition, lastOwnVoice = 0, heardKey = "";
+
+  function listening() {
+    const radio = status && status.linked ? status.radio : null;
+    return !!(radio && radio.listenForVoice && radio.myCall && !muted && !textPrefs.listenOnly);
+  }
+
+  function noteOwnVoice(peak) { if (peak >= GATE && rxLevel < 0.05) lastOwnVoice = performance.now(); }
+
+  function startRecognition() {
+    if (recognitionBroken || recognizing) return;
+    try {
+      recognizer = new Recognition();
+      recognizer.lang = "ja-JP";
+      recognizer.continuous = true;
+      recognizer.interimResults = false;
+      recognizer.maxAlternatives = 5;
+      recognizer.onresult = (ev) => {
+        for (let i = ev.resultIndex; i < ev.results.length; i++) {
+          const r = ev.results[i];
+          if (!r.isFinal) continue;
+          if (performance.now() - lastOwnVoice > 3000) continue; // 自分の声が出ていない: 受けた声を拾ったもの
+          const list = [...r].map((a) => ({ text: (a.transcript || "").trim(), confidence: a.confidence })).filter((a) => a.text);
+          if (list.length === 0) continue;
+          sendHeard({ text: list[0].text, alternatives: list.slice(1).map((a) => a.text), phrase: null,
+            confidence: typeof list[0].confidence === "number" && list[0].confidence > 0 ? list[0].confidence : -1, source: "webspeech" });
+        }
+      };
+      recognizer.onerror = (ev) => {
+        // no-speech・aborted は続けてよい。それ以外（許可がない・マイクがとられた・ネットにつながらない）はボタンに切り替える
+        if (ev.error === "no-speech" || ev.error === "aborted") return;
+        recognitionBroken = true;
+        $("radioError").textContent = "音声認識が使えないので、言うことを選ぶボタンにしました（" + ev.error + "）";
+        renderHeard();
+      };
+      recognizer.onend = () => { recognizing = false; recognizer = null; if (listening()) setTimeout(updateRecognition, 300); };
+      recognizer.start();
+      recognizing = true;
+    } catch (e) {
+      recognitionBroken = true;
+      recognizing = false;
+      renderHeard();
+    }
+  }
+
+  function stopRecognition() {
+    if (!recognizer) return;
+    try { recognizer.stop(); } catch (e) {}
+  }
+
+  function updateRecognition() { if (listening() && !recognitionBroken) startRecognition(); else stopRecognition(); renderHeard(); renderText(); }
+
+  async function sendHeard(h) {
+    const call = myCall();
+    try {
+      const r = await conn.invoke("SendRadioHeard", { callId: call ? call.id : 0, text: h.text || "", alternatives: h.alternatives || [], phrase: h.phrase, confidence: h.confidence ?? -1, source: h.source });
+      if (!r.ok) $("radioError").textContent = r.message;
+      else if (h.source !== "button") $("heardText").textContent = `聞き取り:「${h.text}」`;
+    } catch (e) { $("radioError").textContent = "聞き取りを送れませんでした: " + e.message; }
+  }
+
+  function renderHeard() {
+    const radio = status && status.linked ? status.radio : null;
+    const server = radio && radio.reportButtons ? radio.reportButtons : [];
+    const buttons = server.length > 0 ? server : [];
+    const key = JSON.stringify(buttons) + "|" + listening() + "|" + recognitionBroken;
+    $("heardBox").classList.toggle("hidden", buttons.length === 0 && !listening());
+    if (key === heardKey) return;
+    heardKey = key;
+    if (buttons.length === 0) $("heardText").textContent = "自動の相手と話しています。話した言葉を文字にして送ります";
+    else $("heardText").textContent = server.length > 0 ? "業務用携帯電話の代わり: 伝えることを選んでください" : "音声認識が使えません。言うことを選んでください";
+    $("reportButtons").innerHTML = "";
+    for (const b of buttons) {
+      const btn = document.createElement("button");
+      btn.className = "sub";
+      btn.textContent = b.label;
+      btn.onclick = () => sendHeard({ text: "", alternatives: [], phrase: b.id, confidence: -1, source: "button" });
+      $("reportButtons").appendChild(btn);
+    }
+  }
+  // ---- 文字の列車無線（ユーザーが決めた。2026-12-10。PC の「文字」の画面と同じ） ----
+  // ・聞き専（この端末に覚える）: 通話中は文を組む画面を出し、聞き取りは使わない。ボタンで組んだ文は選んだ声で無線に流れる
+  // ・業務用携帯電話に切り替わった（textFallback）・音声認識が使えないときも出す
+  // ・手打ちの文は、司令員（人）が相手のとき（textFree）だけ
+  let textChosen = [], textWanted = false, textBtnKey = "", textLogKey = "", prefsSent = "", textCallId = 0;
+  $("listenOnly").checked = textPrefs.listenOnly;
+  function saveTextPrefs() { localStorage.setItem("radioTextPrefs", JSON.stringify(textPrefs)); prefsSent = ""; syncTextPrefs(); updateRecognition(); }
+  $("listenOnly").onchange = () => { textPrefs.listenOnly = $("listenOnly").checked; saveTextPrefs(); };
+  $("textVoice").onchange = () => { textPrefs.voice = $("textVoice").value; saveTextPrefs(); };
+  $("textOpen").onclick = () => { textWanted = !textWanted; $("textOpen").textContent = textWanted ? "文字の列車無線を閉じる" : "文字の列車無線を開く"; renderText(); };
+  $("textClear").onclick = () => { textChosen = []; $("textFree").value = ""; renderPreview(); };
+  $("textFree").oninput = () => renderPreview();
+  $("textFree").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); sendText(); } };
+  $("textSend").onclick = () => sendText();
+
+  function syncTextPrefs() {
+    const radio = status && status.linked ? status.radio : null;
+    if (!radio || radio.isDispatcher) return;
+    const key = radio.selfId + "|" + textPrefs.listenOnly + "|" + textPrefs.voice;
+    if (key === prefsSent) return;
+    prefsSent = key;
+    conn.invoke("SetRadioTextPrefs", { listenOnly: textPrefs.listenOnly, voice: textPrefs.voice }).catch(() => { prefsSent = ""; });
+  }
+
+  function renderPreview() {
+    const radio = status && status.linked ? status.radio : null;
+    const free = $("textFree").disabled ? "" : $("textFree").value.trim();
+    const body = textChosen.map((b) => b.label).join("") + free;
+    $("textPreview").textContent = body ? (radio ? radio.textHead : "") + body : "ボタンを押して文を組んでください。";
+    $("textSend").disabled = !body;
+  }
+
+  function renderText() {
+    const radio = status && status.linked ? status.radio : null;
+    syncTextPrefs();
+    const voices = radio && radio.textVoices ? radio.textVoices : [];
+    $("voicePart").classList.toggle("hidden", voices.length === 0);
+    if ($("textVoice").options.length !== voices.length + 1) {
+      $("textVoice").innerHTML = "";
+      const any = document.createElement("option"); any.value = ""; any.textContent = "おまかせ（列番で決まる声）"; $("textVoice").appendChild(any);
+      for (const v of voices) { const o = document.createElement("option"); o.value = v; o.textContent = v; $("textVoice").appendChild(o); }
+      $("textVoice").value = textPrefs.voice;
+    }
+    const call = radio ? radio.myCall : null;
+    if ((call ? call.id : 0) !== textCallId) textCallId = call ? call.id : 0;
+    const show = !!radio && !radio.isDispatcher && (textWanted || (!!call && (textPrefs.listenOnly || radio.textFallback || (radio.listenForVoice && recognitionBroken))));
+    $("textBox").classList.toggle("hidden", !show);
+    if (!show) return;
+    $("textCaption").textContent = !call ? "通話の前です。文を組んでおき、司令とつながったら「送る」を押してください" : radio.textFallback ? "業務用携帯電話の代わり: ボタンで文を組んで送ってください"
+      : textPrefs.listenOnly ? "聞き専: ボタンで文を組んで送ると、選んだ声で無線に流れます" : "ボタンで文を組んで送れます（声でも流れます）";
+    const lines = call ? call.texts || [] : [];
+    const logKey = lines.map((l) => l.id).join("|");
+    if (logKey !== textLogKey) {
+      textLogKey = logKey;
+      $("textLog").innerHTML = "";
+      for (const l of lines) {
+        const d = document.createElement("div");
+        if (l.fromDispatcher) d.className = "disp";
+        const s = document.createElement("small");
+        s.textContent = new Date(l.utc.endsWith("Z") ? l.utc : l.utc + "Z").toLocaleTimeString("ja-JP") + " " + l.from;
+        d.appendChild(s);
+        d.appendChild(document.createTextNode(l.text));
+        $("textLog").appendChild(d);
+      }
+      $("textLog").scrollTop = $("textLog").scrollHeight;
+    }
+    const buttons = radio.textButtons || [];
+    const key = JSON.stringify(buttons);
+    if (key !== textBtnKey) {
+      textBtnKey = key;
+      textChosen = textChosen.filter((c) => buttons.some((b) => b.id === c.id));
+      $("textButtons").innerHTML = "";
+      let group = null;
+      for (const b of buttons) {
+        if (b.group !== group) {
+          group = b.group;
+          const g = document.createElement("div"); g.className = "grp"; g.textContent = group; $("textButtons").appendChild(g);
+        }
+        const btn = document.createElement("button");
+        btn.className = "sub";
+        btn.textContent = b.label;
+        btn.onclick = () => { textChosen.push(b); renderPreview(); };
+        $("textButtons").appendChild(btn);
+      }
+    }
+    $("textFree").disabled = !radio.textFree;
+    if (!radio.textFree) $("textFree").value = "";
+    renderPreview();
+  }
+
+  async function sendText() {
+    const call = myCall();
+    const free = $("textFree").disabled ? "" : $("textFree").value.trim();
+    const items = textChosen.map((b) => b.id);
+    if (items.length === 0 && !free) return;
+    if (!call) { $("radioError").textContent = "通話がつながってから送ってください（組んだ文は残しておきます）"; return; }
+    $("textSend").disabled = true;
+    try {
+      const r = await conn.invoke("SendRadioText", { callId: call.id, items, free });
+      if (!r.ok) $("radioError").textContent = r.message;
+      else { textChosen = []; $("textFree").value = ""; $("radioError").textContent = ""; }
+    } catch (e) { $("radioError").textContent = "送れませんでした: " + e.message; }
+    renderPreview();
+  }
+
   // ---- 画面を消さない・音が止まったら再開 ----
   let wakeLock = null;
   async function keepAwake() {
@@ -376,6 +607,7 @@
   }, 80);
 
   function stopAudio() {
+    stopRecognition();
     try { stream && stream.getTracks().forEach((t) => t.stop()); } catch (e) {}
     try { micNode && micNode.disconnect(); } catch (e) {}
     try { ctx && ctx.close(); } catch (e) {}
@@ -444,5 +676,6 @@
     setInterval(() => { const r = phone.running && phone.ringing; if (r && !was) setOpen(true); was = r; }, 300);
   })();
 </script>
+<script src="radio-credit.js"></script>
 </body>
 </html>

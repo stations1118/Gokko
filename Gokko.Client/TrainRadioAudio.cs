@@ -31,6 +31,9 @@ public sealed class TrainRadioAudio : VoiceAudioBase
     private volatile float _micLevel;
     private volatile string _micKind = "";
 
+    /// <summary>聞き取り（自動の相手と話すとき）。無線機の画面が入れる。null なら聞き取らない。</summary>
+    public RadioListener? Listener { get; set; }
+
     /// <summary>マイクの大きさ（感度をかけたあと。0〜1）。</summary>
     public float MicLevel => _micLevel;
 
@@ -184,7 +187,11 @@ public sealed class TrainRadioAudio : VoiceAudioBase
         if (peak >= _settings.Gate) _gateOpenUntil = now + (long)GateHold.TotalMilliseconds;
         var open = now < _gateOpenUntil;
         _transmitting = open && _micWanted;
-        if (!_transmitting) return;
+        if (!_transmitting)
+        {
+            Listener?.End(); // ひとことが終わった: 聞き取った文を送る
+            return;
+        }
 
         // 声の山が目安（0.4）になるように。上げるのはゆっくり、下げるのは速く（急に大声を出しても割れにくい）
         _agc = _settings.AutoGain ? StepAgc(_agc, peak) : 1f;
@@ -195,6 +202,10 @@ public sealed class TrainRadioAudio : VoiceAudioBase
 
         var packet = encoder.Encode(samples);
         if (packet != null) frames.Writer.TryWrite(packet);
+
+        // 相手が声（自動運転列車・自動の司令）のあいだは、送る声と同じものを聞き取りにも渡す
+        if (_state is { ListenForVoice: true, MyCall: { } call }) Listener?.Feed(call.Id, samples);
+        else Listener?.End();
     }
 
     protected override Task? SendFrameAsync(byte[] opus, CancellationToken ct)

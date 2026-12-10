@@ -35,6 +35,8 @@
     <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="8.0.11" />
     <!-- 列車無線の録音・再生（MIT ライセンス） -->
     <PackageReference Include="NAudio" Version="2.2.1" />
+    <!-- 列車無線の聞き取り（自動の相手と話すとき。Apache 2.0。日本語の小さいモデルは out\vosk に置いて同梱する） -->
+    <PackageReference Include="Vosk" Version="0.3.38" />
     <!-- ログインのパスワードを記憶するときの暗号化（Windows の DPAPI） -->
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
     <!-- 乗務タブレットを最前面の窓で開く（WebView2。Windows 10/11 の Edge の部品を使う。BSD 系のライセンス） -->
@@ -58,6 +60,23 @@
   <ItemGroup>
     <ProjectReference Include="..\Gokko.Common\Gokko.Common.csproj" />
   </ItemGroup>
+
+  <!-- 列車無線の聞き取りの Vosk の日本語モデル（vosk-model-small-ja-0.22、Apache 2.0）。git には上げない。
+       置き場所は、リポジトリの外の out\vosk（声の部品の out\voice と同じ。作業用フォルダーからも上へたどって見つける）。
+       -p:VoskModelDir=… で別の場所も指定できる。Gokko.Client\VoskModel に置いてもよい（.gitignore 済み）。
+       見つかれば exe の横の VoskModel に写して同梱する。なければ聞き取りは使えず、報告ボタンになる -->
+  <PropertyGroup>
+    <VoskModelDir Condition="'$(VoskModelDir)' == '' And Exists('$(MSBuildProjectDirectory)\VoskModel\README')">$(MSBuildProjectDirectory)\VoskModel</VoskModelDir>
+    <_VoskOutAbove>$([MSBuild]::GetDirectoryNameOfFileAbove($(MSBuildProjectDirectory), 'out\vosk\README'))</_VoskOutAbove>
+    <VoskModelDir Condition="'$(VoskModelDir)' == '' And '$(_VoskOutAbove)' != ''">$(_VoskOutAbove)\out\vosk</VoskModelDir>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(VoskModelDir)' != '' And Exists('$(VoskModelDir)\README')">
+    <None Include="$(VoskModelDir)\**\*" Link="VoskModel\%(RecursiveDir)%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
+  <Target Name="WarnNoVoskModel" BeforeTargets="Build" Condition="'$(VoskModelDir)' == '' Or !Exists('$(VoskModelDir)\README')">
+    <Warning Text="列車無線の聞き取りのモデル（out\vosk）が見つかりません。このクライアントでは聞き取りが使えず、報告ボタンになります" />
+  </Target>
 
   <ItemGroup>
     <!-- TRAIN CREW の公式の入出力ライブラリ（溝月レイル/Acty）。ソフトに同梱する形での再配布は可。解析・改変はしない -->

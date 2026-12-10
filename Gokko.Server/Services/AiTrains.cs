@@ -3147,6 +3147,8 @@ public sealed partial class AiTrains : BackgroundService
         public double CrossingDecel { get; set; }
         /// <summary>特発が復帰してから、動き出すまでに確かめる残り（ロープレ時刻の秒）。</summary>
         public double CrossingConfirmLeft { get; set; }
+        /// <summary>復帰を確かめ終え、列車無線で運転再開の許可を待っている（AiTrains.Voice.cs）。</summary>
+        public bool CrossingReadySent { get; set; }
         public bool Dwelling { get; set; }
         public int DwellIndex { get; set; }
         public DateTime ArrivedUtc { get; set; }

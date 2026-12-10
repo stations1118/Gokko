@@ -61,6 +61,17 @@ builder.Services.AddSingleton<DispatcherProtection>();
 builder.Services.AddSingleton<RadioPublisher>();
 builder.Services.AddSingleton(sp => ActivatorUtilities.CreateInstance<RadioRecorder>(sp, dataDir)); // 列車無線の交信の記録（Data/RadioLog。radio-log.html で聞き返す）
 builder.Services.AddHostedService(sp => sp.GetRequiredService<RadioRecorder>());
+// 列車無線の声（VOICEVOX で作った部品をつないで流す。部品は git に入れず Data/Voice へ別に置く。無ければ声なし）
+var voiceDir = options.VoiceDirectory.Length == 0 ? Path.Combine(dataDir, "Voice")
+    : Path.IsPathRooted(options.VoiceDirectory) ? options.VoiceDirectory : Path.Combine(AppContext.BaseDirectory, options.VoiceDirectory);
+builder.Services.AddSingleton(sp => new Gokko.Server.Services.RadioVoice.VoiceLibrary(voiceDir, sp.GetService<ILogger<Gokko.Server.Services.RadioVoice.VoiceLibrary>>()));
+builder.Services.AddSingleton<Gokko.Server.Services.RadioVoice.VoiceComposer>();
+builder.Services.AddSingleton<Gokko.Server.Services.RadioVoice.RadioVoice>();
+builder.Services.AddSingleton<Gokko.Server.Services.RadioVoice.RadioHeardInbox>(); // 聞き取りの結果の受け口
+builder.Services.AddSingleton<Gokko.Server.Services.RadioVoice.RadioKana>(); // 聞き取りの文を読み（かな）に直す（駅名を読みの近さで拾う）
+builder.Services.AddSingleton<Gokko.Server.Services.RadioVoice.AiRadioReports>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<Gokko.Server.Services.RadioVoice.AiRadioReports>()); // 自動運転列車が特発を声で司令に報告する
+builder.Services.AddSingleton<Gokko.Server.Services.RadioVoice.RadioTextService>(); // 文字の列車無線（ボタンで組んだ文・手打ちの文）
 builder.Services.AddSingleton<CrewRelay>();
 builder.Services.AddSingleton<OnboardAudio>(); // 列車ごとの放送装置（車内放送・車外放送・インターホン）
 builder.Services.AddSingleton<BlockSignals>(); // 信号機の定期解除と、閉塞信号機の強制進行
@@ -100,6 +111,7 @@ builder.Services.AddSignalR(o =>
 });
 
 var app = builder.Build();
+app.Services.GetRequiredService<Gokko.Server.Services.RadioVoice.RadioTextService>(); // 列車無線の状態に文を組むボタンを載せるため、先に作る
 
 // 古い記録（logs/*-yyyyMMdd.log）を消す。30日より古いもの・全体が 2GB を超えた分（日付の古いものから）
 DailyLog.Cleanup(DailyLog.Dir, DateTime.Now.Date);

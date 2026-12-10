@@ -71,6 +71,9 @@ public sealed class TrainRadioCall
 
     /// <summary>運転整理一斉通告の開始チャイムを使う。</summary>
     public bool DispatchNotice { get; set; }
+
+    /// <summary>この通話に出た文字（送った文・相手の返事。古い順・新しいもの <see cref="TrainRadioState.MaxTexts"/> 行まで）。</summary>
+    public List<RadioTextLine> Texts { get; set; } = new();
 }
 
 /// <summary>列車無線の状態（その人から見たもの）。</summary>
@@ -87,6 +90,9 @@ public sealed class TrainRadioState
 
     /// <summary>参加している司令員の人数。0 なら呼び出せない。</summary>
     public int DispatcherCount { get; set; }
+
+    /// <summary>自動運転列車の声（VOICEVOX）のクレジット。声がなければ空。列車無線の画面に出す。</summary>
+    public string VoiceCredit { get; set; } = "";
 
     /// <summary>自分が当事者の通話（マイクを開いてよい）。なければ null。</summary>
     public TrainRadioCall? MyCall { get; set; }
@@ -114,6 +120,32 @@ public sealed class TrainRadioState
 
     /// <summary>司令員へ: 個別に呼び出せる相手。</summary>
     public List<TrainRadioTarget> Targets { get; set; } = new();
+
+    /// <summary>自分の通話の相手が声（自動運転列車・自動の司令）か。true のあいだだけ、端末は自分が話した声を聞き取って <see cref="Protocol.SendRadioHeard"/> で送る。</summary>
+    public bool ListenForVoice { get; set; }
+
+    /// <summary>報告ボタンに出すもの（聞き取りが使えない端末・聞き取れずに「業務用携帯電話で連絡します」となったあと）。空なら出さない。</summary>
+    public List<RadioPhraseButton> ReportButtons { get; set; } = new();
+
+    /// <summary>文字の列車無線: 文を組むボタン（運転士・車掌にいつも。通話の前から文を組める。踏切・抑止の駅などはサーバーが入れてある）。</summary>
+    public List<RadioTextButton> TextButtons { get; set; } = new();
+
+    /// <summary>文字の列車無線: 文の頭（「1284C列車運転士です。」。サーバーが自動で付ける）。</summary>
+    public string TextHead { get; set; } = "";
+
+    /// <summary>文字の列車無線: 手打ちの文を送れるか（相手が司令員（人）のときだけ）。</summary>
+    public bool TextFree { get; set; }
+
+    /// <summary>文字の列車無線: ボタンで組んだ文を流すときに選べる声（運転士の声の名前）。声の部品がなければ空。</summary>
+    public List<string> TextVoices { get; set; } = new();
+
+    /// <summary>自動の司令との通話で「業務用携帯電話で連絡します」となり、ボタンと文字で続けている（文を組む画面を出す）。</summary>
+    public bool TextFallback { get; set; }
+
+    /// <summary>サーバーが受け取っている自分の聞き専の設定。</summary>
+    public bool TextListenOnly { get; set; }
+
+    public const int MaxTexts = 30;
 }
 
 /// <summary>列車無線の操作の結果。</summary>

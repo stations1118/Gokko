@@ -9,7 +9,7 @@ namespace Gokko.Server.Hubs;
 /// 社員番号とパスワードでログインした合い札で参加し、同じ社員番号で PC から参加している本人の受話器になる。
 /// 呼出・取消・終了・音声は、結んでいる PC の接続が行ったものとして扱う。
 /// </summary>
-public sealed class PhoneHub(RadioPhones phones, TrainRadio trainRadio, RadioPublisher publisher, RadioRecorder recorder, CrewRoster crew, ILogger<PhoneHub> logger) : Hub
+public sealed class PhoneHub(RadioPhones phones, TrainRadio trainRadio, RadioPublisher publisher, RadioRecorder recorder, Services.RadioVoice.RadioHeardInbox heardInbox, CrewRoster crew, ILogger<PhoneHub> logger) : Hub
 {
     private static readonly TrainRadioResult NotLinked = new() { Message = "PC のクライアントで参加していません" };
 
@@ -44,11 +44,37 @@ public sealed class PhoneHub(RadioPhones phones, TrainRadio trainRadio, RadioPub
     [HubMethodName(Protocol.PhoneRespondBroadcast)]
     public Task<TrainRadioResult> RespondBroadcast(long callId) => AsPcAsync(pc => trainRadio.RespondBroadcast(pc, callId));
 
+    /// <summary>聞き取りの結果（スマホのブラウザの Web Speech API・報告ボタン）。話した人は PC の接続。</summary>
+    [HubMethodName(Protocol.PhoneSendHeard)]
+    public TrainRadioResult SendHeard(RadioHeard heard, [Microsoft.AspNetCore.Mvc.FromServices] Services.RadioVoice.RadioHeardInbox inbox) =>
+        phones.PcOf(Context.ConnectionId) is { } pc ? inbox.Accept(pc, heard) : NotLinked;
+
+    /// <summary>文字の列車無線（スマホから。送った人は PC の接続）。</summary>
+    [HubMethodName(Protocol.PhoneSendText)]
+    public async Task<TrainRadioResult> SendText(RadioTextSend send, [Microsoft.AspNetCore.Mvc.FromServices] Services.RadioVoice.RadioTextService text)
+    {
+        if (phones.PcOf(Context.ConnectionId) is not { } pc) return NotLinked;
+        var r = text.Send(pc, send);
+        await publisher.PublishAsync();
+        return r;
+    }
+
+    /// <summary>スマホの聞き専の設定（スマホを受話器にしているあいだは、スマホの設定を使う）。</summary>
+    [HubMethodName(Protocol.PhoneSetTextPrefs)]
+    public async Task<TrainRadioResult> SetTextPrefs(RadioTextPrefs prefs, [Microsoft.AspNetCore.Mvc.FromServices] TrainRadio radio)
+    {
+        if (phones.PcOf(Context.ConnectionId) is not { } pc || prefs == null) return NotLinked;
+        radio.SetTextPrefs(pc, prefs);
+        await publisher.PublishAsync();
+        return new TrainRadioResult { Ok = true };
+    }
+
     [HubMethodName(Protocol.PhoneSendAudio)]
     public async Task SendAudio(TrainRadioPacket packet)
     {
         if (packet == null || phones.PcOf(Context.ConnectionId) is not { } pc) return;
         var recipients = trainRadio.Route(pc, packet, out var toMonitors); // 話した人は PC の接続（Route が SenderId を上書きする）
+        heardInbox.NoteVoice(pc); // しゃべっている最中に自動の司令が割り込まないように
         recorder.Add(toMonitors, packet.SessionId, packet.SenderId, packet.Opus);
         await publisher.SendAudioAsync(recipients, packet, toMonitors);
     }

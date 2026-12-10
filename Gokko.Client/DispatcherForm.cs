@@ -46,11 +46,48 @@ public sealed class DispatcherForm : Form
         var page = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(20, 16, 20, 16) };
         Controls.Add(page);
         page.Controls.Add(new Label { Text = "司令（列車無線）", AutoSize = true, Font = new Font("Yu Gothic UI", 14f, FontStyle.Bold) });
-        page.Controls.Add(new Label
+        // 説明の文（とその下の声のクレジット）。高さを決めておき、長くなったら中でスクロールする（下のボタンを押しやらない）
+        // 声（VOICEVOX）のクレジット: サーバーに声の部品があるときだけ、説明の下に「▶ 自動音声（VOICEVOX）」を出し、押すと全員分を開く
+        // （1つのラベルの中の文字のリンクにする。ラベルを並べると、隠したものの高さが残ることがあるため）
+        const string about = "運転士・車掌からの呼出への応答、全列車への一斉通告、区間防護を扱います。TRAIN CREW は起動しなくてかまいません。";
+        var describe = new LinkLabel
         {
-            Text = "運転士・車掌からの呼出への応答、全列車への一斉通告、区間防護を扱います。TRAIN CREW は起動しなくてかまいません。",
-            AutoSize = true, MaximumSize = new Size(410, 0), ForeColor = Muted, Margin = new Padding(0, 4, 0, 12)
-        });
+            Text = about, AutoSize = true, MaximumSize = new Size(390, 0), ForeColor = Muted, LinkColor = Muted, ActiveLinkColor = Accent,
+            LinkBehavior = LinkBehavior.HoverUnderline, Margin = Padding.Empty, Location = Point.Empty
+        };
+        describe.Links.Clear();
+        var credits = Array.Empty<string>();
+        var creditsOpen = false;
+        void ShowDescribe()
+        {
+            if (credits.Length == 0)
+            {
+                describe.Text = about;
+                describe.Links.Clear();
+                return;
+            }
+            var key = (creditsOpen ? "▼ " : "▶ ") + VoiceCredits.KeyText;
+            describe.Text = about + "\n" + key + (creditsOpen ? "\n" + string.Join("\n", credits.Select(c => "　" + c)) : "");
+            describe.Links.Clear();
+            describe.Links.Add(about.Length + 1, key.Length);
+        }
+
+        describe.LinkClicked += (_, _) =>
+        {
+            creditsOpen = !creditsOpen;
+            ShowDescribe();
+        };
+        _timer.Tick += (_, _) =>
+        {
+            var now = VoiceCredits.Parse(_server.TrainRadio?.VoiceCredit);
+            if (now.SequenceEqual(credits)) return;
+            credits = now;
+            if (credits.Length == 0) creditsOpen = false;
+            ShowDescribe();
+        };
+        var describeBox = new Panel { AutoScroll = true, Width = 410, Height = 3 * Font.Height + 14, Margin = new Padding(0, 4, 0, 10) };
+        describeBox.Controls.Add(describe);
+        page.Controls.Add(describeBox);
 
         var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 0, 0, 8) };
         row.Controls.Add(new Label { Text = "合言葉", AutoSize = true, Margin = new Padding(0, 6, 8, 0) });

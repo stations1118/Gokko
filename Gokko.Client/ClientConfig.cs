@@ -284,6 +284,12 @@ public sealed class RadioSettings
     /// <summary>入力デバイス（マイク）の ID。空なら Windows の既定のマイク。</summary>
     public string InputDeviceId { get; set; } = "";
 
+    /// <summary>聞き専（声を出さず、ボタンと文字で列車無線を使う。ボタンで組んだ文は <see cref="TextVoice"/> の声で流れる）。</summary>
+    public bool ListenOnly { get; set; }
+
+    /// <summary>聞き専・文字の列車無線で、ボタンで組んだ文を流す声（運転士の声の名前）。空なら列番で決まる声。</summary>
+    public string TextVoice { get; set; } = "";
+
     /// <summary>エコー除去（Windows の通話用の音声処理を使う）。</summary>
     public bool EchoCancel { get; set; } = true;
 

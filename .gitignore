@@ -17,8 +17,14 @@ publish/
 
 Gokko.Client/ServerAddress.Local.cs
 
+# 列車無線の声の部品（VOICEVOX で作った音声）。git に入れず、反映のときに別に置く
+Gokko.Server/Data/Voice/
+
 # 走らせて確かめる試験の記録
 Gokko.Tests/out/
 
 # 開く側の表（自動ツーマン）。サーバーにだけ置く
 Gokko.Server/Data/DoorSides.csv
+
+# 列車無線の聞き取りの Vosk の日本語モデル（ふだんはリポジトリの外の out\vosk に置く。ここに置いてもよいが git には上げない）
+Gokko.Client/VoskModel/

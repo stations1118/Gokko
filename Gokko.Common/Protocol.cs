@@ -84,6 +84,21 @@ public static class Protocol
     /// <summary>音声 40ms 分を送る（応答を待たない）。引数 <see cref="TrainRadioPacket"/>。</summary>
     public const string SendRadioAudio = "SendRadioAudio";
 
+    /// <summary>
+    /// 聞き取りの結果を送る（相手が声の通話で、自分が話したひとこと分。報告ボタンも同じ）。引数 <see cref="RadioHeard"/>、戻り値 <see cref="TrainRadioResult"/>。
+    /// 古いサーバーにはない（呼ぶと失敗する。聞き取りを使わないだけ）。
+    /// </summary>
+    public const string SendRadioHeard = "SendRadioHeard";
+
+    /// <summary>
+    /// 文字の列車無線を送る（ボタンで組んだ文・手打ちの文）。引数 <see cref="RadioTextSend"/>、戻り値 <see cref="TrainRadioResult"/>。
+    /// 古いサーバーにはない（呼ぶと失敗する）。
+    /// </summary>
+    public const string SendRadioText = "SendRadioText";
+
+    /// <summary>文字の列車無線の設定（聞き専・声）を伝える。引数 <see cref="RadioTextPrefs"/>、戻り値 <see cref="TrainRadioResult"/>。参加のたびに送る。</summary>
+    public const string SetRadioTextPrefs = "SetRadioTextPrefs";
+
     /// <summary>司令員: 区間防護の発報・解除。引数 bool（発報するか）・string（開始駅）・string（終了駅）、戻り値 <see cref="TrainRadioResult"/>。</summary>
     public const string SetDispatcherProtection = "SetDispatcherProtection";
 
@@ -130,6 +145,9 @@ public static class Protocol
     public const string PhoneEndCall = EndRadioCall;
     public const string PhoneRespondBroadcast = RespondRadioBroadcast;
     public const string PhoneSendAudio = SendRadioAudio;
+    public const string PhoneSendHeard = SendRadioHeard;
+    public const string PhoneSendText = SendRadioText;
+    public const string PhoneSetTextPrefs = SetRadioTextPrefs;
 
     /// <summary>サーバー → スマホ: 結んでいる相手と列車無線の状態。引数 <see cref="PhoneRadioStatus"/>。1秒ごと、および変わった瞬間。</summary>
     public const string ReceivePhoneStatus = "ReceivePhoneStatus";
