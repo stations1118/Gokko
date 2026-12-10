@@ -17,6 +17,24 @@ namespace Gokko.Tests;
 // 決まり（見張るもの）は Rules.cs。破ってもよいと分かっているもの（まだ直していない既知のもの）は known.txt に書く。
 public static class Program
 {
+    /// <summary>
+    /// 場面を shards 組に分けて、shard 番目（1から）の組を返す。GitHub で組ごとに別のマシンで同時に走らせるため。
+    /// 長い場面から順に、いま長さ（分）の合計がいちばん短い組へ入れる（どの組もほぼ同じ時間で終わる）。並びは元の順のまま。
+    /// 場面の並びと長さだけで決まるので、どのマシンで分けても同じ組になる。
+    /// </summary>
+    public static List<Scenario> Shard(List<Scenario> scenarios, int shard, int shards)
+    {
+        var total = new int[shards];
+        var mine = new HashSet<int>();
+        foreach (var (s, i) in scenarios.Select((s, i) => (s, i)).OrderByDescending(x => x.s.Minutes).ThenBy(x => x.i))
+        {
+            var to = Array.IndexOf(total, total.Min());
+            total[to] += s.Minutes;
+            if (to == shard - 1) mine.Add(i);
+        }
+        return scenarios.Where((_, i) => mine.Contains(i)).ToList();
+    }
+
     public static async Task<int> Main(string[] args)
     {
         Console.OutputEncoding = Encoding.UTF8;
@@ -47,6 +65,7 @@ public static class Program
         var scenarios = opt.Slices != null ? opt.Slices.Select(s => Scenario.Plain(s, opt.Minutes)).ToList() : Scenario.All(opt.Minutes);
         if (opt.Only != null) scenarios = scenarios.Where(s => s.Name.Contains(opt.Only) || s.Slice == opt.Only).ToList();
         if (opt.SelfTest) scenarios = [Scenario.Plain("17:30", Math.Max(opt.Minutes, 30))];
+        if (opt.Shard is var (shard, shards) && shards > 1) scenarios = Shard(scenarios, shard, shards);
         if (scenarios.Count == 0) { Console.WriteLine("走らせる場面がありません"); return 2; }
 
         Console.WriteLine($"走らせて確かめる試験: {scenarios.Count}つの場面、{opt.Speed}倍速、同時に {opt.Parallel}本");
@@ -152,7 +171,7 @@ public static class Program
     }
 }
 
-public sealed record Options(List<string>? Slices, int Minutes, double Speed, int Parallel, int Port, string? ServerDir, string? OutDir, bool SelfTest, string? Only)
+public sealed record Options(List<string>? Slices, int Minutes, double Speed, int Parallel, int Port, string? ServerDir, string? OutDir, bool SelfTest, string? Only, (int Shard, int Shards)? Shard = null)
 {
     public static Options? Parse(string[] args)
     {
@@ -162,6 +181,7 @@ public sealed record Options(List<string>? Slices, int Minutes, double Speed, in
         double speed = 8;
         string? server = null, outDir = null;
         var selfTest = false;
+        (int, int)? shard = null;
         for (var i = 0; i < args.Length; i++)
         {
             string Next() => i + 1 < args.Length ? args[++i] : "";
@@ -178,12 +198,17 @@ public sealed record Options(List<string>? Slices, int Minutes, double Speed, in
                 case "--selftest": selfTest = true; break;
                 // 名前にこの言葉を含む場面（または、この時刻から始まる場面）だけ走らせる
                 case "--only": only = Next(); break;
+                // 場面を組に分けて、その1組だけ走らせる（「2/4」なら、4組に分けた2組目）。GitHub で組ごとに同時に走らせるため
+                case "--shard":
+                    if (Next().Split('/') is [var a, var b] && int.TryParse(a, out var k) && int.TryParse(b, out var n) && n >= 1 && k >= 1 && k <= n) { shard = (k, n); break; }
+                    Console.WriteLine("--shard は「2/4」の形で書いてください（4組に分けた2組目）");
+                    return null;
                 default:
-                    Console.WriteLine("使い方: dotnet run --project Gokko.Tests -- [--data] [--only 抑止] [--slices 07:30,17:30] [--minutes 60] [--speed 8] [--parallel 3] [--server ビルド済みのフォルダ] [--out 記録の置き場]");
+                    Console.WriteLine("使い方: dotnet run --project Gokko.Tests -- [--data] [--only 抑止] [--shard 2/4] [--slices 07:30,17:30] [--minutes 60] [--speed 8] [--parallel 3] [--server ビルド済みのフォルダ] [--out 記録の置き場]");
                     return null;
             }
         }
-        return new Options(slices, minutes, speed, parallel, port, server, outDir, selfTest, only);
+        return new Options(slices, minutes, speed, parallel, port, server, outDir, selfTest, only, shard);
     }
 }
 

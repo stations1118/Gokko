@@ -12,8 +12,9 @@
 dotnet run --project Gokko.Tests
 ```
 
-- 既定は、下の場面を全部、8倍速で、同時に5本。13分ほどで終わります（`--parallel 10` なら8分ほど）。
+- 既定は、下の場面を全部、8倍速で、同時に5本。場面が多いので、全部だと手元でも1時間近くかかります（`--parallel` を上げると縮みます）。
 - 名前で選んで1つだけ走らせるとき: `dotnet run --project Gokko.Tests -- --only 抑止`
+- 場面を組に分けて1組だけ走らせるとき: `dotnet run --project Gokko.Tests -- --shard 2/4`（4組に分けた2組目）。長い場面から順に、長さの合計がいちばん短い組へ入れるので、どの組もほぼ同じ時間で終わります
 - 1つの時間帯だけ短く見るとき: `dotnet run --project Gokko.Tests -- --slices 17:30 --minutes 30`
 - 決まりを破ると、終了コードが 1 になり、どの列車が・いつ・何を破ったかを出します。
 - 次のときも、その場面は不合格です（決まりを見ていないのに合格にしないため）:
@@ -24,7 +25,7 @@ dotnet run --project Gokko.Tests
 - 記録（サーバーの記録・進路の記録・自動運転の状態の記録・在線の記録・入れた操作）は `Gokko.Tests/out/場面/` に残ります。場面の確かめの失敗も `violations.txt` と `operations.txt` に残ります。
 - サーバーの作業のフォルダは TEMP の `gokko-tests` の下に作り、走り終えたら消します（自分でビルドしたサーバーも消します。`--server` で渡したものは残します）。途中で止めて残ったものは、次に走らせたときに、1日より古いものを消します。
 
-PR を出す・main に入れると、GitHub でも自動で走ります（`.github/workflows/sim-test.yml`）。
+PR を出す・main に入れると、GitHub でも自動で走ります（`.github/workflows/sim-test.yml`）。1台では25分に収まらないので、場面を5組に分けて（`--shard 1/5`〜`5/5`）、組ごとに別のマシンで同時に走らせます。データの突き合わせ（`--data`）は別に走らせます。記録は組ごとに `sim-test-records-1`〜`5` に残ります。
 
 ## 走らせる場面（`Scenarios.cs`）
 
