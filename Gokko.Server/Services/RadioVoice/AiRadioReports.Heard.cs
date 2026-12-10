@@ -250,6 +250,7 @@ public sealed partial class AiRadioReports
             // 名乗りだけ: 内容を催促する。列番はサーバーが知っている値
             _misses.TryRemove(id, out _);
             await Task.Delay(Between, _stopping);
+            if (inbox.IsMidSpeech(id)) return; // 続けて内容を話しはじめた: 催促しない
             var s = new VoiceSentence();
             if (VoiceSentence.TrainNumberKeys(train) != null) s.TrainNumber(train).Add(CrewAck(id));
             await DispatcherSaysToAsync(id, s.Add("S_NAIYOU"));
@@ -258,6 +259,7 @@ public sealed partial class AiRadioReports
 
         if (h.Phrase == null)
         {
+            if (inbox.IsMidSpeech(id)) return; // 続けて話している: 聞き返さない（続きと合わせて読む）
             await MissAsync(id, id, RadioPhraseTo.Dispatcher,
                 again: () => DispatcherSaysToAsync(id, new VoiceSentence().Add("S_AGAIN")),
                 giveUp: async () =>

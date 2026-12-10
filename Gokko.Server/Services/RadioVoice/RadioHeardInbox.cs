@@ -11,7 +11,11 @@ public sealed record HeardItem(string MemberId, long CallId, string Partner, Rad
 /// ・相手が声（自動運転列車・自動の司令）の通話の当事者からだけ受け取る。それ以外は捨てる
 /// ・文字の長さ・候補の数を切りつめ、1 人 0.25 秒に 1 回まで
 /// ・端末は息つぎ（0.4 秒）ごとに送ってくるので、「どうぞ」が来るまでつなげて一つの文にする（ユーザーが決めた。2026-12-09）。
-///   「どうぞ」が聞き取れないこともあるので、最後のひとことから <see cref="JoinWait"/>（4 秒）黙ったら、そこまでで区切る。報告ボタンはすぐ
+///   「どうぞ」が聞き取れないこともあるので、<see cref="JoinWait"/>（4 秒）黙ったら、そこまでで区切る。報告ボタンはすぐ。
+///   黙ったかは、最後のひとことだけでなく声の音（<see cref="NoteVoice"/>。端末はしゃべっている間だけ音を送る）でも見る。
+///   ひとことは言い終わってから届くので、長く話していると届いたときからの時間では途中で切れていた（試運転 2026-12-10）。
+///   名乗りだけで「どうぞ」がないときは、続けて内容を言うつもりのことが多いので <see cref="NamingWait"/>（7 秒）待つ
+/// ・「えー」「あの」だけのひとことは捨てる（聞き返さない）
 /// ・つなげた文から言い回しを読んで（読めなければ端末が選んだ ID）、<see cref="TryTake"/> で取り出せるように積む。返事（復唱・聞き返し）は声の側が行う
 /// </summary>
 public sealed class RadioHeardInbox(TrainRadio radio, ILogger<RadioHeardInbox> logger)
@@ -20,6 +24,11 @@ public sealed class RadioHeardInbox(TrainRadio radio, ILogger<RadioHeardInbox> l
     /// <summary>「どうぞ」が聞き取れなかったとき、最後のひとことからこれだけ黙ったら区切る。</summary>
     /// 話の途中の息つぎ・言いよどみで切らないよう、余裕を持たせる（2 秒では途中で切れた。ユーザーの試し 2026-12-10）。
     public static readonly TimeSpan JoinWait = TimeSpan.FromSeconds(4);
+    /// <summary>名乗りだけで「どうぞ」がないとき、区切るまで待つ時間。</summary>
+    public static readonly TimeSpan NamingWait = TimeSpan.FromSeconds(7);
+    /// <summary>声の音がこれだけ途切れていなければ、しゃべっている最中とみる。</summary>
+    public static readonly TimeSpan TalkingGap = TimeSpan.FromSeconds(0.8);
+    private static readonly HashSet<string> Fillers = ["え", "えー", "えーと", "えっと", "ええ", "えええ", "あ", "あー", "あの", "あのー", "その", "うー", "うん", "んー", "ん", "まあ", "はい"];
     private const int MaxPieces = 12; // つなげるのはここまで（それを超えたら区切る）
 
     private sealed record Pending(string Partner, RadioPhraseTo To, List<RadioHeard> Pieces, DateTime Last);
@@ -28,6 +37,20 @@ public sealed class RadioHeardInbox(TrainRadio radio, ILogger<RadioHeardInbox> l
     private readonly ConcurrentQueue<HeardItem> _queue = new();
     private readonly ConcurrentDictionary<string, DateTime> _last = new();
     private readonly ConcurrentDictionary<string, string> _buttons = new(); // 報告ボタンを出している人 → 相手（声の参加者 ID）
+    private readonly ConcurrentDictionary<string, DateTime> _voiceAt = new(); // 人 → 最後に声の音が届いたとき
+
+    /// <summary>列車無線の声の音が届いた（端末はしゃべっている間だけ送る）。memberId は PC の接続 ID。</summary>
+    public void NoteVoice(string memberId) => _voiceAt[memberId] = DateTime.UtcNow;
+
+    /// <summary>その人がいましゃべっている最中か（声の音が <see cref="TalkingGap"/> 以内に届いた）。</summary>
+    public bool IsTalking(string memberId) => _voiceAt.TryGetValue(memberId, out var t) && DateTime.UtcNow - t < TalkingGap;
+
+    /// <summary>その人の話がまだ続きそうか（つなげている途中のひとことがある、かしゃべっている最中）。返事の催促を控えるのに使う。</summary>
+    public bool IsMidSpeech(string memberId)
+    {
+        lock (_pendingLock) if (_pending.ContainsKey(memberId)) return true;
+        return IsTalking(memberId);
+    }
 
     /// <summary>報告ボタンを出す（相手を覚えておく）。消すのは <see cref="HideButtons"/>。</summary>
     public void ShowButtons(string memberId, string partner, RadioPhraseTo to)
@@ -80,6 +103,13 @@ public sealed class RadioHeardInbox(TrainRadio radio, ILogger<RadioHeardInbox> l
                 Enqueue(memberId, open.Partner, open.To, open.Pieces, now); // 相手・通話が替わった: 前の文はそこまで
                 open = null;
             }
+            if (IsFiller(clean))
+            {
+                // 「えー」だけ: 文にはつなげない（つなげている途中なら、待つ時間だけ延ばす）
+                if (open != null) _pending[memberId] = open with { Last = now };
+                logger.LogInformation("列車無線の聞き取り（ひとこと・言いよどみなので捨てる）: {Member}「{Text}」", memberId, clean.Text);
+                return new TrainRadioResult { Ok = true };
+            }
             var pieces = open?.Pieces ?? new List<RadioHeard>();
             pieces.Add(clean);
             logger.LogInformation("列車無線の聞き取り（ひとこと）: {Member} → {Partner}「{Text}」（{Source}）", memberId, partner, clean.Text, clean.Source);
@@ -98,12 +128,34 @@ public sealed class RadioHeardInbox(TrainRadio radio, ILogger<RadioHeardInbox> l
     {
         var now = DateTime.UtcNow;
         lock (_pendingLock)
-            foreach (var (member, p) in _pending.Where(x => now - x.Value.Last >= JoinWait).ToList())
+            foreach (var (member, p) in _pending.Where(x => Quiet(x.Key, x.Value, now)).ToList())
             {
                 _pending.Remove(member);
                 Enqueue(member, p.Partner, p.To, p.Pieces, now);
             }
         return _queue.TryDequeue(out item!);
+    }
+
+    /// <summary>つなげている文を区切ってよいか: 最後のひとこと・最後の声の音から、待つ時間だけ黙った。</summary>
+    private bool Quiet(string member, Pending p, DateTime now)
+    {
+        var last = _voiceAt.TryGetValue(member, out var v) && v > p.Last ? v : p.Last;
+        return now - last >= (NamingOnly(p) ? NamingWait : JoinWait);
+    }
+
+    /// <summary>名乗りだけ（報告の言い回しがない）の文か。</summary>
+    private static bool NamingOnly(Pending p)
+    {
+        if (p.To != RadioPhraseTo.Dispatcher) return false;
+        var heard = p.Pieces.Count == 1 ? p.Pieces[0] : Join(p.Pieces);
+        return RadioNaming.Is(heard) && new[] { heard.Text }.Concat(heard.Alternatives).All(t => RadioPhrases.Match(t, p.To) == null);
+    }
+
+    /// <summary>言いよどみ（「えー」「あの」）だけのひとことか。</summary>
+    private static bool IsFiller(RadioHeard h)
+    {
+        var words = (h.Text ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        return words.Length == 0 || words.All(w => Fillers.Contains(w.Trim('ー', '、', '。')) || Fillers.Contains(w));
     }
 
     /// <summary>「どうぞ」があるか（いちばん確からしい文か、ほかの候補に）。</summary>

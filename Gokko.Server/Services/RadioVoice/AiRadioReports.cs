@@ -351,6 +351,8 @@ public sealed partial class AiRadioReports(
     private async Task<bool> DispatcherSaysToAsync(string memberId, VoiceSentence s)
     {
         if (voice.DispatcherVoice is not { } v || !radio.IsAutoCall(memberId)) return false;
+        // 相手がしゃべっている最中なら、言い終わるまで待つ（被せない。試運転 2026-12-10）。長くても 10 秒
+        for (var waited = 0; inbox.IsTalking(memberId) && waited < 10_000; waited += 200) await Task.Delay(200, _stopping);
         _lastSaid[memberId] = (true, s); // 「もう一度」で言い直す
         if (radio.PostText(TrainRadio.AutoDispatcherId, VoiceText.Render(s), memberId)) _ = publisher.PublishAsync(); // 文字でも出す（文字の列車無線）
         return await voice.SpeakAsync(TrainRadio.AutoDispatcherId, v, s, _stopping, memberId);

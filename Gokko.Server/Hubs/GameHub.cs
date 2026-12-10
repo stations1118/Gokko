@@ -17,6 +17,7 @@ public sealed partial class GameHub(
     RadioPublisher radioPublisher,
     RadioPhones radioPhones,
     RadioRecorder radioRecorder,
+    Services.RadioVoice.RadioHeardInbox heardInbox,
     CrewRelay relay,
     OnboardAudio onboard,
     ServerOptions options,
@@ -352,6 +353,7 @@ public sealed partial class GameHub(
         if (packet == null) return;
         if (radioPhones.HasPhone(Context.ConnectionId)) return; // スマホを受話器にしているあいだは、PC のマイクの音は送らない（声が二重にならないように）
         var recipients = trainRadio.Route(Context.ConnectionId, packet, out var toMonitors);
+        heardInbox.NoteVoice(Context.ConnectionId); // しゃべっている最中に自動の司令が割り込まないように
         radioRecorder.Add(toMonitors, packet.SessionId, packet.SenderId, packet.Opus); // 共通通話・一斉通告だけ録る
         await radioPublisher.SendAudioAsync(recipients, packet, toMonitors);
     }
