@@ -1,0 +1,164 @@
+using System.Text.Json;
+using System.Threading.Channels;
+using Gokko.Common;
+using Vosk;
+
+namespace Gokko.Client;
+
+/// <summary>
+/// 列車無線の聞き取り（Vosk）。自動の相手（自動運転列車・自動の司令）と話しているあいだ、自分が話した声を文字にしてサーバーへ送る。
+/// ・モデルは exe の横の VoskModel（vosk-model-small-ja-0.22。同梱）。なければ <see cref="Available"/> が false になり、無線機は報告ボタンを出す
+/// ・モデルは初めて聞き取るときに読む（約 100MB のメモリ。使わない人には読まない）
+/// ・声はノイズゲートが開いているあいだのひとこと分。ゲートが閉じたら1回分として結果を出す（<see cref="Heard"/>）
+/// ・文は自由に聞き取り（位置・列番など決まっていない部分を含むので、言葉を一覧に絞らない）、言い回しの一覧（<see cref="RadioPhrases"/>）と照らして ID を付ける
+/// ・司令機は、駅名だけに絞った聞き取り（StationListener）も並べてかけ、抑止の駅を Station に入れる（館浜電鉄の駅名はモデルの語彙にないため）
+/// ・音の処理は音の流れとは別のスレッドで行う（マイクの 40ms ごとの処理を止めない）
+/// </summary>
+public sealed class RadioListener : IDisposable
+{
+    private static readonly string ModelDirectory = Path.Combine(AppContext.BaseDirectory, "VoskModel");
+
+    private readonly Channel<(long CallId, short[]? Samples)> _frames = Channel.CreateUnbounded<(long, short[]?)>(new() { SingleReader = true });
+    private readonly RadioPhraseTo _to;
+    private readonly CancellationTokenSource _stop = new();
+    private Model? _model;
+    private VoskRecognizer? _recognizer;
+    private StationListener? _stations; // 司令機だけ: 駅名だけに絞った聞き取り（抑止の駅）
+    private long _activeCall; // 聞いているひとことの通話（0 なら聞いていない）
+    private volatile bool _failed;
+
+    /// <summary>聞き取った（ひとこと分）。音のスレッドではない所から呼ぶ。</summary>
+    public event Action<RadioHeard>? Heard;
+
+    /// <param name="to">言い回しの向き（司令機は自動運転列車へ、運転士・車掌は自動の司令へ）。</param>
+    public RadioListener(RadioPhraseTo to)
+    {
+        _to = to;
+        _ = Task.Run(RunAsync);
+    }
+
+    /// <summary>聞き取りが使えるか（モデルがあり、読めなかったことがない）。</summary>
+    public bool Available => !_failed && File.Exists(Path.Combine(ModelDirectory, "README"));
+
+    /// <summary>使えないときのわけ（無線機に出す）。</summary>
+    public string Problem { get; private set; } = "";
+
+    /// <summary>話している声 40ms 分（16kHz・モノラル・16bit）。音のスレッドから呼ぶ。</summary>
+    public void Feed(long callId, short[] samples)
+    {
+        if (!Available) return;
+        _activeCall = callId;
+        _frames.Writer.TryWrite((callId, samples));
+    }
+
+    /// <summary>ひとことが終わった（ゲートが閉じた・相手が人に替わった）。聞いていなければ何もしない。</summary>
+    public void End()
+    {
+        if (_activeCall == 0) return;
+        _frames.Writer.TryWrite((_activeCall, null));
+        _activeCall = 0;
+    }
+
+    private async Task RunAsync()
+    {
+        try
+        {
+            var samplesInUtterance = 0;
+            await foreach (var (callId, samples) in _frames.Reader.ReadAllAsync(_stop.Token))
+            {
+                if (!EnsureModel()) continue;
+                if (samples != null)
+                {
+                    _recognizer!.AcceptWaveform(samples, samples.Length);
+                    _stations?.Feed(samples);
+                    samplesInUtterance += samples.Length;
+                    continue;
+                }
+
+                var json = _recognizer!.FinalResult();
+                _recognizer.Reset();
+                var station = _stations?.End();
+                var enough = samplesInUtterance >= TrainRadioFormat.SampleRate / 4; // 0.25 秒より短い音（咳・物音）は送らない
+                samplesInUtterance = 0;
+                if (enough && Parse(json, callId, station) is { } heard) Heard?.Invoke(heard);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Fail("聞き取りが止まりました: " + ex.Message);
+        }
+    }
+
+    private bool EnsureModel()
+    {
+        if (_recognizer != null) return true;
+        if (_failed) return false;
+        try
+        {
+            Vosk.Vosk.SetLogLevel(-1);
+            _model = new Model(ModelDirectory);
+            _recognizer = new VoskRecognizer(_model, TrainRadioFormat.SampleRate);
+            _recognizer.SetMaxAlternatives(RadioHeard.MaxAlternatives);
+            if (_to == RadioPhraseTo.Train) _stations = StationListener.TryCreate(_model);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Fail("聞き取りのモデルを読めませんでした: " + ex.Message);
+            return false;
+        }
+    }
+
+    private void Fail(string problem)
+    {
+        _failed = true;
+        Problem = problem;
+    }
+
+    /// <summary>Vosk の結果（{"alternatives":[{"text":…,"confidence":…}]} か {"text":…}）を、送る形にする。文が空なら null。</summary>
+    private RadioHeard? Parse(string json, long callId, string? station)
+    {
+        var list = new List<(string Text, double Confidence)>();
+        using (var doc = JsonDocument.Parse(json))
+        {
+            if (doc.RootElement.TryGetProperty("alternatives", out var alts))
+                foreach (var a in alts.EnumerateArray())
+                    list.Add((a.TryGetProperty("text", out var t) ? t.GetString() ?? "" : "", a.TryGetProperty("confidence", out var c) && c.TryGetDouble(out var d) ? d : -1));
+            else if (doc.RootElement.TryGetProperty("text", out var text))
+                list.Add((text.GetString() ?? "", -1));
+        }
+        list = list.Where(x => x.Text.Trim().Length > 0).ToList();
+        if (list.Count == 0) return null;
+
+        var texts = list.Select(x => x.Text.Trim()).ToList();
+        var phrase = texts.Select(t => RadioPhrases.Match(t, _to)).FirstOrDefault(p => p != null);
+        return new RadioHeard
+        {
+            CallId = callId,
+            Text = Cut(texts[0]),
+            Alternatives = texts.Skip(1).Select(Cut).Distinct().Take(RadioHeard.MaxAlternatives).ToList(),
+            Phrase = phrase?.Id,
+            Station = station,
+            Confidence = -1, // Vosk の候補の値は確からしさ（0〜1）ではないので送らない
+            Source = RadioHeard.SourceVosk
+        };
+    }
+
+    private static string Cut(string s) => s.Length > RadioHeard.MaxText ? s[..RadioHeard.MaxText] : s;
+
+    private bool _disposed;
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _stop.Cancel();
+        _frames.Writer.TryComplete();
+        _stations?.Dispose();
+        _recognizer?.Dispose();
+        _model?.Dispose();
+    }
+}
