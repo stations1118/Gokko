@@ -112,16 +112,17 @@ public static class RadioPhrases
 
         new(ReportStop, "停止しました", RadioPhraseTo.Dispatcher, ["停止しました", "止まりました", "特発", "停車しております", "停車しています", "停車しました", "を認め", "で停車"]),
         new(ReportProtect, "防護無線を発報しました", RadioPhraseTo.Dispatcher, ["防護無線を発報"]),
-        new(ReportClear, "支障なし", RadioPhraseTo.Dispatcher, ["支障なし", "異常なし", "支障はありません", "支障ありません", "支障がありません", "支障もありません", "支障はない"]),
+        new(ReportClear, "支障なし", RadioPhraseTo.Dispatcher, ["支障なし", "異常なし", "支障はありません", "支障ありません", "支障がありません", "支障もありません", "支障はない", "支障がなくなりました", "支障なくなりました"]),
         // 復帰扱いの報告は「しました」の形だけ（復唱「復帰扱いをし、報告します」と取り違えないため）
-        new(ReportRestored, "復帰扱いしました", RadioPhraseTo.Dispatcher, ["復帰しました", "復帰扱いしました", "復帰扱いをしました", "復帰扱い完了", "復帰扱いを完了", "復帰完了"]),
+        new(ReportRestored, "復帰扱いしました", RadioPhraseTo.Dispatcher, ["復帰しました", "復帰扱いしました", "復帰扱いをしました", "復帰扱い完了", "復帰扱いを完了", "復帰完了",
+            "扱いしました", "扱いをしました"]), // 「復帰」はよく崩れる（キー扱い・ベッキー扱い・日扱い。試運転 2026-12-10）。扱いの過去形だけで受ける
         new(ReportTrouble, "運転に支障があります", RadioPhraseTo.Dispatcher, ["支障があります", "支障がある", "支障あります"]),
         // 綱領4項を履行します: 急用でしばらく離れるときの言い方（ユーザーが決めた。2026-12-10）
         // 踏切以外の発報事由（ホームの無い側のドアを開けた・停止位置を誤った・線路内に動物 など。ユーザーが決めた。2026-12-10）
         new(ReportOther, "踏切以外の事由です", RadioPhraseTo.Dispatcher, ["踏切以外", "その他の事由", "ドアを開け", "扉を開け", "動物", "停止位置を誤", "停止位置を間違"]),
         // 踏切以外の事由のあと: 安全を確認できました →（防護無線を復位してください）→ 復位完了しました（ユーザーが決めた。2026-12-10）
         new(ReportSafe, "安全を確認できました", RadioPhraseTo.Dispatcher, ["安全を確認できました", "安全確認できました", "安全を確認しました", "安全確認しました", "安全を確認できた"]),
-        new(ReportResetDone, "復位完了しました", RadioPhraseTo.Dispatcher, ["復位完了", "復位しました", "復位を完了", "復位できました"]),
+        new(ReportResetDone, "復位完了しました", RadioPhraseTo.Dispatcher, ["復位完了", "復位しました", "復位を完了", "復位できました", "復旧しました"]),
         new(ReportKouryou, "綱領4項を履行します", RadioPhraseTo.Dispatcher, ["綱領4項", "綱領四項", "綱領よんこう", "こうりょうよんこう"]),
         new(Ack, "了解", RadioPhraseTo.Dispatcher, ["了解"]),
         new(Again, "もう一度", RadioPhraseTo.Dispatcher, ["もう一度"])

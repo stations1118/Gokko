@@ -400,10 +400,10 @@ public sealed partial class AiRadioReports
     /// <summary>その指示に、報告で答えたことになるか（「知らせてください」に支障なし・復帰扱いしました、「報告してください」に復帰扱いしました）。</summary>
     private static bool ReportAnswersOrder(RadioOrderKind kind, string? phrase) => kind switch
     {
-        RadioOrderKind.WaitClear => phrase is RadioPhrases.ReportClear or RadioPhrases.ReportRestored,
-        RadioOrderKind.Restore => phrase is RadioPhrases.ReportRestored,
+        RadioOrderKind.WaitClear => phrase is RadioPhrases.ReportClear or RadioPhrases.ReportRestored or RadioPhrases.ReportResetDone,
+        RadioOrderKind.Restore => phrase is RadioPhrases.ReportRestored or RadioPhrases.ReportResetDone,
         RadioOrderKind.ClearRestore => phrase is RadioPhrases.ReportRestored or RadioPhrases.ReportClear,
-        RadioOrderKind.CheckSafety => phrase is RadioPhrases.ReportSafe or RadioPhrases.ReportClear or RadioPhrases.ReportRestored,
+        RadioOrderKind.CheckSafety => phrase is RadioPhrases.ReportSafe or RadioPhrases.ReportClear or RadioPhrases.ReportRestored or RadioPhrases.ReportResetDone,
         RadioOrderKind.ProtectReset => phrase is RadioPhrases.ReportResetDone,
         _ => false
     };
