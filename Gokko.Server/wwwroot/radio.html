@@ -485,7 +485,7 @@
   function saveTextPrefs() { localStorage.setItem("radioTextPrefs", JSON.stringify(textPrefs)); prefsSent = ""; syncTextPrefs(); updateRecognition(); }
   $("listenOnly").onchange = () => { textPrefs.listenOnly = $("listenOnly").checked; saveTextPrefs(); };
   $("textVoice").onchange = () => { textPrefs.voice = $("textVoice").value; saveTextPrefs(); };
-  $("textOpen").onclick = () => { textWanted = true; renderText(); if ($("textBox").classList.contains("hidden")) $("radioError").textContent = "文字の列車無線は、通話中に使えます"; };
+  $("textOpen").onclick = () => { textWanted = !textWanted; $("textOpen").textContent = textWanted ? "文字の列車無線を閉じる" : "文字の列車無線を開く"; renderText(); };
   $("textClear").onclick = () => { textChosen = []; $("textFree").value = ""; renderPreview(); };
   $("textFree").oninput = () => renderPreview();
   $("textFree").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); sendText(); } };
@@ -520,13 +520,13 @@
       $("textVoice").value = textPrefs.voice;
     }
     const call = radio ? radio.myCall : null;
-    if ((call ? call.id : 0) !== textCallId) { textCallId = call ? call.id : 0; if (!call) textWanted = false; }
-    const show = !!call && (textPrefs.listenOnly || radio.textFallback || (radio.listenForVoice && recognitionBroken) || textWanted);
+    if ((call ? call.id : 0) !== textCallId) textCallId = call ? call.id : 0;
+    const show = !!radio && !radio.isDispatcher && (textWanted || (!!call && (textPrefs.listenOnly || radio.textFallback || (radio.listenForVoice && recognitionBroken))));
     $("textBox").classList.toggle("hidden", !show);
     if (!show) return;
-    $("textCaption").textContent = radio.textFallback ? "業務用携帯電話の代わり: ボタンで文を組んで送ってください"
+    $("textCaption").textContent = !call ? "通話の前です。文を組んでおき、司令とつながったら「送る」を押してください" : radio.textFallback ? "業務用携帯電話の代わり: ボタンで文を組んで送ってください"
       : textPrefs.listenOnly ? "聞き専: ボタンで文を組んで送ると、選んだ声で無線に流れます" : "ボタンで文を組んで送れます（声でも流れます）";
-    const lines = call.texts || [];
+    const lines = call ? call.texts || [] : [];
     const logKey = lines.map((l) => l.id).join("|");
     if (logKey !== textLogKey) {
       textLogKey = logKey;
@@ -570,7 +570,8 @@
     const call = myCall();
     const free = $("textFree").disabled ? "" : $("textFree").value.trim();
     const items = textChosen.map((b) => b.id);
-    if (!call || (items.length === 0 && !free)) return;
+    if (items.length === 0 && !free) return;
+    if (!call) { $("radioError").textContent = "通話がつながってから送ってください（組んだ文は残しておきます）"; return; }
     $("textSend").disabled = true;
     try {
       const r = await conn.invoke("SendRadioText", { callId: call.id, items, free });

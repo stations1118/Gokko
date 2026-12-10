@@ -24,8 +24,7 @@ public sealed class RadioSettingsForm : Form
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 50 };
     private string _speakerKey = "";
 
-    /// <param name="textVoices">聞き専の声に選べる運転士の声（司令員・声の部品がないときは null か空。そのときは声を選ぶ欄を出さない）。</param>
-    public RadioSettingsForm(RadioSettings settings, TrainRadioAudio audio, Action save, IReadOnlyList<string>? textVoices = null, bool listenOnlyCard = true)
+    public RadioSettingsForm(RadioSettings settings, TrainRadioAudio audio, Action save)
     {
         _settings = settings;
         _audio = audio;
@@ -84,31 +83,6 @@ public sealed class RadioSettingsForm : Form
         mic.Controls.Add(meterRow);
         mic.Controls.Add(Hint("縦の線より大きい音だけを送ります。声を出してもメーターが線に届かないなら、感度（ブースト）を上げるか線を下げてください。話していないときに線を越えるなら、線を上げてください。"));
         mic.Controls.Add(_micState);
-
-        // ---- 聞き専（文字の列車無線） ----
-        if (listenOnlyCard)
-        {
-            var text = NewCard(page, "聞き専（声を出さない）", "列車無線を聞くだけにして、話すことはボタンで文を組んで送ります。司令員（人）が相手なら手打ちの文も送れます。");
-            AddCheck(text, "聞き専にする", "通話中は、文を組む画面を出します（聞き取りは使いません）。ボタンで組んだ文は、下で選んだ声で無線に流れます。",
-                settings.ListenOnly, v => settings.ListenOnly = v);
-            var voices = textVoices ?? [];
-            if (voices.Count > 0)
-            {
-                text.Controls.Add(new Label { Text = "ボタンで組んだ文を流す声", AutoSize = true, Margin = new Padding(0, 8, 0, 2), Font = new Font(Font, FontStyle.Bold) });
-                var pick = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260 };
-                pick.Items.Add("おまかせ（列番で決まる声）");
-                foreach (var v in voices) pick.Items.Add(v);
-                pick.SelectedIndex = Math.Max(0, voices.ToList().IndexOf(settings.TextVoice) + 1);
-                pick.SelectedIndexChanged += (_, _) =>
-                {
-                    settings.TextVoice = pick.SelectedIndex <= 0 ? "" : voices[pick.SelectedIndex - 1];
-                    _save();
-                };
-                text.Controls.Add(pick);
-                text.Controls.Add(Hint("聞き専でなくても、文字の画面のボタンで送った文はこの声で流れます。"));
-            }
-            else text.Controls.Add(Hint("声を選ぶ欄は、サーバーに声の部品があり、列車無線につながっているときに出ます。"));
-        }
 
         // ---- 人ごとの音量 ----
         var people = NewCard(page, "人ごとの音量", "これまでに聞いた人です（名前の横は、最後に聞いたときの列番と役割）。100% がふつうの大きさです。");

@@ -17,6 +17,9 @@ namespace Gokko.Server.Services.RadioVoice;
 /// ・名乗りだけ（「こちらは館浜4番線停車中1284C運転士です、どうぞ」。報告の言い回しがない）:「［列番］運転士、内容どうぞ」と催促する。車掌なら「［列番］車掌、内容どうぞ」（ユーザーが決めた。2026-12-09）。
 ///   名乗りの駅名・列番は読まない（聞き違えやすい）。名乗りと報告を一度に言えば、報告として受ける
 /// ・停止しました・防護無線を発報しました:「［位置］［列番］列車運転士、了解しました。踏切の支障がなくなったら知らせてください。どうぞ」
+/// ・防護無線を発報しました（踏切と言っていない）:「…了解しました。防護無線の発報事由をどうぞ」と事由を聞く。
+///   踏切なら停止しましたと同じ。踏切以外（ドア・停止位置・動物など）なら「…了解しました。安全を確認してください。どうぞ」、
+///   そのあとの支障なしには運転再開（復帰扱いはない）（ユーザーが決めた。2026-12-10）
 /// ・支障なし:「…了解しました。支障がなければ復帰扱いをし、報告してください。どうぞ」（特発を復帰する時を指示する。ユーザーが決めた。2026-12-10）。
 ///   声の部品 S_RESTORE がなければ、これまでどおり「運転を再開してください」
 /// ・復帰扱いしました:「…了解しました。運転を再開してください。どうぞ」
@@ -42,7 +45,8 @@ public sealed partial class AiRadioReports
     private readonly ConcurrentDictionary<string, (RadioReply Reply, string? Station)> _awaitingConfirm = new(); // 復唱して「その通り」を待っている指示（列番 → 指示）
     private readonly ConcurrentDictionary<string, byte> _answering = new();                                     // 自動の司令が応答しようとしている人
     private readonly ConcurrentDictionary<string, HumanOrder> _orders = new();                                  // 復唱を待っている、人への指示（人の ID → 指示）
-    private readonly ConcurrentDictionary<string, HumanOrder> _unacked = new();                                 // 復唱を確かめられずに業務用携帯電話に切り替えた指示
+    private readonly ConcurrentDictionary<string, HumanOrder> _unacked = new();
+    private readonly ConcurrentDictionary<string, byte> _nonCrossing = new();                                    // 踏切以外の事由で安全の確認を指示した人（あとの支障なしに運転再開を返す）                                 // 復唱を確かめられずに業務用携帯電話に切り替えた指示
 
     /// <summary>自動の司令が人に出した指示（station は抑止の駅の ID）。Misses は言い直し・聞き直しの回数。</summary>
     private sealed record HumanOrder(RadioOrderKind Kind, string? Station, string Label, int Misses = 0);
@@ -196,6 +200,22 @@ public sealed partial class AiRadioReports
         }
         if (!radio.IsAutoCall(id)) return;
 
+        if (_orders.TryGetValue(id, out var asked) && asked.Kind == RadioOrderKind.ProtectReason)
+        {
+            // 「防護無線の発報事由をどうぞ」への答え: 踏切ならいまの流れ、それ以外なら「安全を確認してください」（ユーザーが決めた。2026-12-10）
+            if (h.Phrase?.Id == RadioPhrases.Again) { await SayAgainAsync(id); return; }
+            if (h.Phrase == null && h.Heard.Text.Trim().Length == 0 && h.Heard.Alternatives.Count == 0) return;
+            _orders.TryRemove(id, out _);
+            await Task.Delay(Between, _stopping);
+            if (MentionsCrossing(h) || h.Phrase?.Id == RadioPhrases.ReportStop)
+            {
+                log.Note($"列車無線: {Who(id)} の防護無線の発報事由は踏切（「{h.Heard.Text}」）");
+                await OrderHumanAsync(id, train, RadioOrderKind.WaitClear, null, AddressOf(id, train).Add("S_ACK"));
+            }
+            else await OtherReasonAsync(id, train, h);
+            return;
+        }
+
         if (_orders.TryGetValue(id, out var order) && ReportAnswersOrder(order.Kind, h.Phrase?.Id))
         {
             // 「知らせてください」「報告してください」に、その場で支障なし・復帰扱いしましたと答えた: 復唱の代わりに受けて、報告として返事をする
@@ -252,10 +272,27 @@ public sealed partial class AiRadioReports
 
         switch (h.Phrase.Id)
         {
+            case RadioPhrases.ReportProtect when !MentionsCrossing(h) && Has("S_PROTECT_REASON"):
+                // 防護無線の発報だけで、踏切と言っていない: 発報事由を聞く（踏切以外のこともある。ユーザーが決めた。2026-12-10）
+                log.Note($"列車無線: {Who(id)} から防護無線の発報の報告。自動の司令が発報事由を聞きます");
+                await Task.Delay(Between, _stopping);
+                await OrderHumanAsync(id, train, RadioOrderKind.ProtectReason, null, AddressOf(id, train).Add("S_ACK"));
+                break;
+            case RadioPhrases.ReportOther:
+                await Task.Delay(Between, _stopping);
+                await OtherReasonAsync(id, train, h);
+                break;
             case RadioPhrases.ReportStop or RadioPhrases.ReportProtect:
+                _nonCrossing.TryRemove(id, out _);
                 log.Note($"列車無線: {Who(id)} から「{h.Phrase.Label}」の報告（自動の司令が受けました）");
                 await Task.Delay(Between, _stopping);
                 await OrderHumanAsync(id, train, RadioOrderKind.WaitClear, null, AddressOf(id, train).Add("S_ACK"));
+                break;
+            case RadioPhrases.ReportClear when _nonCrossing.TryRemove(id, out _):
+                // 踏切以外の事由で安全を確かめた: 復帰扱いはないので、運転再開
+                log.Note($"列車無線: {Who(id)} から支障なしの報告（踏切以外の事由）。自動の司令が運転再開を伝えます");
+                await Task.Delay(Between, _stopping);
+                await OrderHumanAsync(id, train, RadioOrderKind.Resume, null, AddressOf(id, train).Add("S_ACK"));
                 break;
             case RadioPhrases.ReportClear when Has("S_RESTORE"):
                 log.Note($"列車無線: {Who(id)} から支障なしの報告。自動の司令が復帰扱いを指示します");
@@ -326,7 +363,9 @@ public sealed partial class AiRadioReports
         if (kind == RadioOrderKind.Hold && (station == null || !Has(station))) return false;
         var label = OrderLabel(kind, station);
         _orders[memberId] = new HumanOrder(kind, station, label);
-        if (!await DispatcherSaysToAsync(memberId, AddOrder(head, kind, station).Add("S_OVER")))
+        var said = AddOrder(head, kind, station);
+        if (kind != RadioOrderKind.ProtectReason) said.Add("S_OVER"); // 「発報事由をどうぞ」は、どうぞまで入っている
+        if (!await DispatcherSaysToAsync(memberId, said))
         {
             _orders.TryRemove(memberId, out _);
             return false;
@@ -347,8 +386,21 @@ public sealed partial class AiRadioReports
         RadioOrderKind.WaitClear => phrase is RadioPhrases.ReportClear or RadioPhrases.ReportRestored,
         RadioOrderKind.Restore => phrase is RadioPhrases.ReportRestored,
         RadioOrderKind.ClearRestore => phrase is RadioPhrases.ReportRestored or RadioPhrases.ReportClear,
+        RadioOrderKind.CheckSafety => phrase is RadioPhrases.ReportClear or RadioPhrases.ReportRestored,
         _ => false
     };
+
+    /// <summary>踏切以外の発報事由:「了解しました。安全を確認してください。どうぞ」。あとの「支障なし」には運転再開を返す。</summary>
+    private async Task OtherReasonAsync(string id, string train, HeardItem h)
+    {
+        log.Note($"列車無線: {Who(id)} の防護無線の発報事由は踏切以外（「{h.Heard.Text}」）。自動の司令が安全の確認を指示します");
+        _nonCrossing[id] = 0;
+        await OrderHumanAsync(id, train, Has("S_CHECK_SAFETY") ? RadioOrderKind.CheckSafety : RadioOrderKind.WaitClear, null, AddressOf(id, train).Add("S_ACK"));
+    }
+
+    /// <summary>踏切のことを言っているか（「〇〇踏切で特発動作…」など）。</summary>
+    private static bool MentionsCrossing(HeardItem h) =>
+        new[] { h.Heard.Text }.Concat(h.Heard.Alternatives).Any(t => t.Contains("踏切", StringComparison.Ordinal) || t.Contains("ふみきり", StringComparison.Ordinal));
 
     /// <summary>その人に出して、復唱を待っている指示（文字の列車無線の復唱ボタンに使う）。なければ null。</summary>
     public (RadioOrderKind Kind, string? Station)? PendingOrder(string memberId) =>
@@ -362,6 +414,8 @@ public sealed partial class AiRadioReports
         RadioOrderKind.Restore => s.Add("S_RESTORE"),
         RadioOrderKind.ClearRestore => s.Add("S_CLEAR_RESTORE"),
         RadioOrderKind.ResumeOnReturn => s.Add("S_KOURYOU_RESUME"),
+        RadioOrderKind.ProtectReason => s.Add("S_PROTECT_REASON"),
+        RadioOrderKind.CheckSafety => s.Add("S_CHECK_SAFETY"),
         _ => s.Add("S_WAIT_CLEAR")
     };
 
@@ -372,6 +426,8 @@ public sealed partial class AiRadioReports
         RadioOrderKind.Restore => "支障がなければ復帰扱いをし報告する",
         RadioOrderKind.ClearRestore => "支障をなくして復帰扱いをする",
         RadioOrderKind.ResumeOnReturn => "復帰次第運転を再開する",
+        RadioOrderKind.ProtectReason => "防護無線の発報事由を答える",
+        RadioOrderKind.CheckSafety => "安全を確認する",
         _ => "踏切の支障がなくなったら知らせる"
     };
 
@@ -427,6 +483,8 @@ public sealed partial class AiRadioReports
         RadioOrderKind.Restore => s.Add("S_RESTORE"),
         RadioOrderKind.ClearRestore => s.Add("S_CLEAR_RESTORE"),
         RadioOrderKind.ResumeOnReturn => s.Add("S_KOURYOU_RESUME"),
+        RadioOrderKind.ProtectReason => s.Add("S_PROTECT_REASON"),
+        RadioOrderKind.CheckSafety => s.Add("S_CHECK_SAFETY"),
         _ => s.Add("S_WAIT_CLEAR")
     };
 

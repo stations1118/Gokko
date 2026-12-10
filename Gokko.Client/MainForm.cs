@@ -1945,6 +1945,53 @@ public sealed partial class MainForm : Form
 
         VolumeBar(0, "話しているとき", () => _config.Radio.Volume, v => _config.Radio.Volume = v);
         VolumeBar(1, "聞いているだけのとき", () => _config.Radio.ListenVolume, v => _config.Radio.ListenVolume = v);
+
+        // テキスト交信設定（ユーザーが決めた。2026-12-10）: 聞き専と、ボタンで組んだ文を流す声
+        var textRow = new TableLayoutPanel { Dock = DockStyle.Top, Height = 74, ColumnCount = 3, RowCount = 2, Padding = new Padding(0, 6, 0, 0), BackColor = Mon.Screen };
+        textRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        textRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        textRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 230));
+        var textTitle = new Label { Text = "テキスト交信設定", AutoSize = true, Anchor = AnchorStyles.Right, ForeColor = Mon.Caption, Margin = new Padding(0, 0, 8, 0) };
+        var listenOnly = new CheckBox { Text = "聞き専（声を出さず、ボタンと文字で話す）", AutoSize = true, Anchor = AnchorStyles.Left, Checked = _config.Radio.ListenOnly, ForeColor = Mon.Caption };
+        var voiceTitle = new Label { Text = "応答する声", AutoSize = true, Anchor = AnchorStyles.Right, ForeColor = Mon.Caption, Margin = new Padding(0, 0, 8, 0) };
+        var voicePick = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, AccessibleName = "テキスト交信で応答する声" };
+        var voiceKey = "";
+        void FillVoices()
+        {
+            var voices = _server.TrainRadio?.TextVoices ?? new();
+            if (voices.Count == 0 && _config.Radio.TextVoice.Length > 0) voices = [_config.Radio.TextVoice]; // つながる前も、選んだ声を出しておく
+            var key = string.Join("|", voices);
+            if (key == voiceKey) return;
+            voiceKey = key;
+            voicePick.BeginUpdate();
+            voicePick.Items.Clear();
+            voicePick.Items.Add("おまかせ（列番で決まる声）");
+            foreach (var v in voices) voicePick.Items.Add(v);
+            var i = voices.IndexOf(_config.Radio.TextVoice);
+            voicePick.SelectedIndex = i >= 0 ? i + 1 : 0;
+            voicePick.EndUpdate();
+        }
+        FillVoices();
+        voicePick.SelectedIndexChanged += (_, _) =>
+        {
+            var v = voicePick.SelectedIndex <= 0 ? "" : voicePick.SelectedItem?.ToString() ?? "";
+            if (v == _config.Radio.TextVoice) return;
+            _config.Radio.TextVoice = v;
+            _config.Save();
+        };
+        listenOnly.CheckedChanged += (_, _) =>
+        {
+            if (_config.Radio.ListenOnly == listenOnly.Checked) return;
+            _config.Radio.ListenOnly = listenOnly.Checked;
+            _config.Save();
+        };
+        _radioAudioTimer.Tick += (_, _) => FillVoices();
+        textRow.Controls.Add(textTitle, 0, 0);
+        textRow.Controls.Add(listenOnly, 1, 0);
+        textRow.SetColumnSpan(listenOnly, 2);
+        textRow.Controls.Add(voiceTitle, 1, 1);
+        textRow.Controls.Add(voicePick, 2, 1);
+        page.Controls.Add(textRow);
         page.Controls.Add(volumeRow);
         page.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 10 }); // キーと音量の間
         page.Controls.Add(openRow);

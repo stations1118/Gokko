@@ -176,12 +176,7 @@ public sealed class TrainRadioConsole : Form
             _textWanted = true;
             if (_reportForm != null) _reportForm.UserHidden = false;
             RefreshReportButtons();
-            if (_reportForm is not { Visible: true })
-            {
-                _notice = "文字の列車無線は、通話中に使えます";
-                _noticeUntil = DateTime.UtcNow.AddSeconds(5);
-                Invalidate();
-            }
+            _reportForm?.Activate();
         };
         _pinButton.Click += (_, _) =>
         {
@@ -352,7 +347,7 @@ public sealed class TrainRadioConsole : Form
             return;
         }
 
-        _settingsForm = new RadioSettingsForm(_settings, _audio, _saveSettings, _state?.TextVoices, !_dispatcher) { TopMost = topMost };
+        _settingsForm = new RadioSettingsForm(_settings, _audio, _saveSettings) { TopMost = topMost };
         if (Visible) _settingsForm.Show(this);
         else _settingsForm.Show(); // 無線機を閉じていても開けるように
     }
@@ -547,12 +542,12 @@ public sealed class TrainRadioConsole : Form
     private void RefreshReportButtons()
     {
         SyncTextPrefs();
+        if (_reportForm is { UserHidden: true }) _textWanted = false; // ×でしまった
         var my = _state?.MyCall;
         if (my?.Id != _textCallId)
         {
             _textCallId = my?.Id ?? 0;
-            if (_reportForm != null) _reportForm.UserHidden = false;
-            if (my == null) _textWanted = false;
+            if (_reportForm != null && my != null) _reportForm.UserHidden = false;
         }
         var server = _state?.ReportButtons ?? new();
         var noListener = _state is { ListenForVoice: true } && !_listener.Available;
@@ -582,7 +577,13 @@ public sealed class TrainRadioConsole : Form
             ShowTextForm(true).SetPhraseButtons("業務用携帯電話の代わり: 伝えることを選んでください", lines, server);
             return;
         }
-        if (my == null) { HideTextForm(); return; }
+        if (my == null)
+        {
+            // 通話の前: 「文字」で開いていれば、文を組んでおける（送るのは通話がつながってから）
+            if (!_textWanted || _state == null) { HideTextForm(); return; }
+            ShowTextForm(false).SetState("通話の前です。文を組んでおき、司令とつながったら「送る」を押してください", lines, _state.TextButtons, _state.TextHead, false);
+            return;
+        }
         var force = _state!.TextFallback || noListener;
         var want = force || _state.TextListenOnly || _textWanted || (_state.TextFree && lines.Count > 0 && _settings.ListenOnly);
         if (!want) { HideTextForm(); return; }
@@ -624,7 +625,14 @@ public sealed class TrainRadioConsole : Form
     /// <summary>組んだ文を送る。</summary>
     private async Task<bool> SendTextAsync(List<string> items, string free)
     {
-        if (_state?.MyCall is not { } call) return false;
+        if (_state?.MyCall is not { } call)
+        {
+            _notice = "通話がつながってから送ってください（組んだ文は残しておきます）";
+            _noticeUntil = DateTime.UtcNow.AddSeconds(5);
+            KeyBeep.Error();
+            Invalidate();
+            return false;
+        }
         TrainRadioResult result;
         try
         {

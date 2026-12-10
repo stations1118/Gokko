@@ -19,7 +19,13 @@ public enum RadioOrderKind
     ClearRestore,
 
     /// <summary>復帰次第、運転を再開してください（「綱領4項を履行します」のあと。ユーザーが決めた。2026-12-10）。</summary>
-    ResumeOnReturn
+    ResumeOnReturn,
+
+    /// <summary>防護無線の発報事由をどうぞ（復唱ではなく事由を待つ。踏切か、それ以外か。ユーザーが決めた。2026-12-10）。</summary>
+    ProtectReason,
+
+    /// <summary>安全を確認してください（踏切以外の事由のとき。了解だけでもよい）。</summary>
+    CheckSafety
 }
 
 /// <summary>復唱を比べた結果。</summary>
@@ -55,7 +61,8 @@ public static class RadioReadback
         (RadioOrderKind.WaitClear, ["知らせ", "連絡します", "なくなったら", "支障がなくなり"]),
         (RadioOrderKind.Restore, ["復帰扱い", "復帰", "報告します"]),
         (RadioOrderKind.ClearRestore, ["支障をなくし", "なくして"]),
-        (RadioOrderKind.ResumeOnReturn, ["復帰次第"])
+        (RadioOrderKind.ResumeOnReturn, ["復帰次第"]),
+        (RadioOrderKind.CheckSafety, ["安全を確認", "安全確認"])
     ];
 
     private static readonly string[] HoldWords = ["抑止", "停車して待機", "で停車", "で止ま"];
@@ -83,7 +90,7 @@ public static class RadioReadback
             var found = KindsIn(t);
             if (found.Count == 0)
             {
-                if (order is RadioOrderKind.WaitClear or RadioOrderKind.Restore or RadioOrderKind.ClearRestore or RadioOrderKind.ResumeOnReturn
+                if (order is RadioOrderKind.WaitClear or RadioOrderKind.Restore or RadioOrderKind.ClearRestore or RadioOrderKind.ResumeOnReturn or RadioOrderKind.CheckSafety
                     && AckWords.Any(a => t.Contains(a, StringComparison.Ordinal))) return RadioReadbackResult.Match;
                 continue;
             }

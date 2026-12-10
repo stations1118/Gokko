@@ -761,9 +761,8 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
         // 文を組むボタン・文の頭は、ほかの道具（列車の位置・指示）から作るので、鍵の外で入れる
         foreach (var (id, v) in views)
         {
-            if (v.MyCall == null) continue;
-            v.TextFree = TalksWithHuman(id);
-            if (v.IsDispatcher) continue;
+            v.TextFree = v.MyCall != null && TalksWithHuman(id);
+            if (v.IsDispatcher) continue; // 運転士・車掌は、通話の前から文を組めるように、いつも載せる
             v.TextButtons = TextButtonsFor?.Invoke(id) ?? new();
             v.TextHead = TextHeadFor?.Invoke(id) ?? "";
         }

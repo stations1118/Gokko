@@ -124,7 +124,7 @@ public sealed class TrainRadioState
     /// <summary>報告ボタンに出すもの（聞き取りが使えない端末・聞き取れずに「業務用携帯電話で連絡します」となったあと）。空なら出さない。</summary>
     public List<RadioPhraseButton> ReportButtons { get; set; } = new();
 
-    /// <summary>文字の列車無線: 文を組むボタン（自分の通話があるときだけ。踏切・抑止の駅などはサーバーが入れてある）。</summary>
+    /// <summary>文字の列車無線: 文を組むボタン（運転士・車掌にいつも。通話の前から文を組める。踏切・抑止の駅などはサーバーが入れてある）。</summary>
     public List<RadioTextButton> TextButtons { get; set; } = new();
 
     /// <summary>文字の列車無線: 文の頭（「1284C列車運転士です。」。サーバーが自動で付ける）。</summary>
