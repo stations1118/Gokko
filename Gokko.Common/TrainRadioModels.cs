@@ -68,6 +68,9 @@ public sealed class TrainRadioCall
 
     /// <summary>個別通話に切り替えている間も含め、一斉通告として開始した通話。</summary>
     public bool BroadcastSession { get; set; }
+
+    /// <summary>この通話に出た文字（送った文・相手の返事。古い順・新しいもの <see cref="TrainRadioState.MaxTexts"/> 行まで）。</summary>
+    public List<RadioTextLine> Texts { get; set; } = new();
 }
 
 /// <summary>列車無線の状態（その人から見たもの）。</summary>
@@ -120,6 +123,26 @@ public sealed class TrainRadioState
 
     /// <summary>報告ボタンに出すもの（聞き取りが使えない端末・聞き取れずに「業務用携帯電話で連絡します」となったあと）。空なら出さない。</summary>
     public List<RadioPhraseButton> ReportButtons { get; set; } = new();
+
+    /// <summary>文字の列車無線: 文を組むボタン（自分の通話があるときだけ。踏切・抑止の駅などはサーバーが入れてある）。</summary>
+    public List<RadioTextButton> TextButtons { get; set; } = new();
+
+    /// <summary>文字の列車無線: 文の頭（「1284C列車運転士です。」。サーバーが自動で付ける）。</summary>
+    public string TextHead { get; set; } = "";
+
+    /// <summary>文字の列車無線: 手打ちの文を送れるか（相手が司令員（人）のときだけ）。</summary>
+    public bool TextFree { get; set; }
+
+    /// <summary>文字の列車無線: ボタンで組んだ文を流すときに選べる声（運転士の声の名前）。声の部品がなければ空。</summary>
+    public List<string> TextVoices { get; set; } = new();
+
+    /// <summary>自動の司令との通話で「業務用携帯電話で連絡します」となり、ボタンと文字で続けている（文を組む画面を出す）。</summary>
+    public bool TextFallback { get; set; }
+
+    /// <summary>サーバーが受け取っている自分の聞き専の設定。</summary>
+    public bool TextListenOnly { get; set; }
+
+    public const int MaxTexts = 30;
 }
 
 /// <summary>列車無線の操作の結果。</summary>

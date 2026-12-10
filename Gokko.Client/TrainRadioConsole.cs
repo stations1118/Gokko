@@ -23,7 +23,10 @@ public sealed class TrainRadioConsole : Form
     private readonly Action _saveSettings;
     private readonly TrainRadioAudio _audio;
     private readonly RadioListener _listener;
-    private ReportButtonsForm? _reportForm;
+    private RadioTextForm? _reportForm;
+    private bool _textWanted;   // 「文字」を押して開いた（通話が終わるまで出しておく）
+    private long _textCallId;   // 文字の画面を出している通話（替わったら、×でしまったのを忘れる）
+    private string _prefsSent = "";
     private readonly Func<bool> _alarm;
     private readonly bool _dispatcher;
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 50 };
@@ -36,6 +39,7 @@ public sealed class TrainRadioConsole : Form
     private readonly VolumeKnob _volume = new();
     private readonly ConsoleButton _settingsButton = new() { Text = "音の設定", Small = true };
     private readonly ConsoleButton _pinButton = new() { Small = true };
+    private readonly ConsoleButton _textButton = new() { Text = "文字", Small = true };
 
     // 大きさの変更: 絵と部品を、もとの大きさ（_base）の座標で置き、倍率をかけて描く。縦横の比は変えない
     private readonly Size _base;
@@ -115,9 +119,10 @@ public sealed class TrainRadioConsole : Form
         _mode.Visible = dispatcher;
         Place(_volume, 87, 145, 49, 49);
         _volume.Value = settings.Volume;
-        Place(_settingsButton, 40, 650, 140, 26);
-        Place(_pinButton, 186, 650, 134, 26);
-        Controls.AddRange([_call, _mode, _cancel, _volume, _settingsButton, _pinButton]);
+        Place(_settingsButton, 40, 650, 96, 26);
+        Place(_textButton, 140, 650, 62, 26);
+        Place(_pinButton, 206, 650, 114, 26);
+        Controls.AddRange([_call, _mode, _cancel, _volume, _settingsButton, _textButton, _pinButton]);
 
         if (dispatcher)
         {
@@ -166,6 +171,18 @@ public sealed class TrainRadioConsole : Form
             _saveSettings();
         };
         _settingsButton.Click += (_, _) => OpenSettings();
+        _textButton.Click += (_, _) =>
+        {
+            _textWanted = true;
+            if (_reportForm != null) _reportForm.UserHidden = false;
+            RefreshReportButtons();
+            if (_reportForm is not { Visible: true })
+            {
+                _notice = "文字の列車無線は、通話中に使えます";
+                _noticeUntil = DateTime.UtcNow.AddSeconds(5);
+                Invalidate();
+            }
+        };
         _pinButton.Click += (_, _) =>
         {
             TopMost = !TopMost;
@@ -335,7 +352,7 @@ public sealed class TrainRadioConsole : Form
             return;
         }
 
-        _settingsForm = new RadioSettingsForm(_settings, _audio, _saveSettings) { TopMost = topMost };
+        _settingsForm = new RadioSettingsForm(_settings, _audio, _saveSettings, _state?.TextVoices, !_dispatcher) { TopMost = topMost };
         if (Visible) _settingsForm.Show(this);
         else _settingsForm.Show(); // 無線機を閉じていても開けるように
     }
@@ -523,40 +540,118 @@ public sealed class TrainRadioConsole : Form
     }
 
     /// <summary>
-    /// 報告ボタン（小さな窓）を出す・しまう。サーバーが出したもの（「業務用携帯電話で連絡します」のあと）か、
-    /// 自動の相手と話していて聞き取りが使えない（モデルがない・止まった）ときは、その向きの言い回し。
+    /// 文字の列車無線の画面（小さな窓）を出す・しまう（ユーザーが決めた。2026-12-10）。
+    /// ・運転士・車掌: 通話中で、聞き専・業務用携帯電話に切り替わった・聞き取りが使えない・「文字」を押したときに出す。文を組むボタンと手打ち
+    /// ・司令員: 自動運転列車への報告ボタン（サーバーが出したもの・聞き取りが使えないとき）。人と話していて文字が出たら、通話の文字と手打ち
     /// </summary>
     private void RefreshReportButtons()
     {
-        var server = _state?.ReportButtons ?? new();
-        var buttons = server.Count > 0 ? server
-            : _state is { ListenForVoice: true } && !_listener.Available
-                ? RadioPhrases.For(_dispatcher ? RadioPhraseTo.Train : RadioPhraseTo.Dispatcher)
-                    .Where(p => p.Id is not (RadioPhrases.Again or RadioPhrases.End))
-                    .Select(p => new RadioPhraseButton { Id = p.Id, Label = p.Label }).ToList()
-                : new();
-        if (buttons.Count == 0)
+        SyncTextPrefs();
+        var my = _state?.MyCall;
+        if (my?.Id != _textCallId)
         {
-            if (_reportForm is { Visible: true }) _reportForm.Hide();
+            _textCallId = my?.Id ?? 0;
+            if (_reportForm != null) _reportForm.UserHidden = false;
+            if (my == null) _textWanted = false;
+        }
+        var server = _state?.ReportButtons ?? new();
+        var noListener = _state is { ListenForVoice: true } && !_listener.Available;
+        var lines = (IReadOnlyList<RadioTextLine>?)my?.Texts ?? Array.Empty<RadioTextLine>();
+        var listenNote = _listener.Problem.Length > 0 ? $"（{_listener.Problem}）" : "（聞き取りのモデルがありません）";
+
+        if (_dispatcher && (server.Count > 0 || noListener))
+        {
+            var buttons = server.Count > 0 ? server
+                : RadioPhrases.For(RadioPhraseTo.Train).Where(p => p.Id is not (RadioPhrases.Again or RadioPhrases.End))
+                    .Select(p => new RadioPhraseButton { Id = p.Id, Label = p.Label }).ToList();
+            ShowTextForm(true).SetPhraseButtons(server.Count > 0 ? "業務用携帯電話の代わり: 伝えることを選んでください" : "聞き取りが使えません" + listenNote + "。言うことを選んでください",
+                lines, buttons);
+            return;
+        }
+        if (_dispatcher)
+        {
+            var show = my != null && (_textWanted || (_state!.TextFree && lines.Count > 0));
+            if (!show) { HideTextForm(); return; }
+            ShowTextForm(false).SetState(_state!.TextFree ? "通話の文字（手打ちで返事ができます）" : "通話の文字", lines, [], "", _state.TextFree);
             return;
         }
 
+        if (my == null && server.Count > 0)
+        {
+            // 古い形（通話を閉じてからの報告ボタン）
+            ShowTextForm(true).SetPhraseButtons("業務用携帯電話の代わり: 伝えることを選んでください", lines, server);
+            return;
+        }
+        if (my == null) { HideTextForm(); return; }
+        var force = _state!.TextFallback || noListener;
+        var want = force || _state.TextListenOnly || _textWanted || (_state.TextFree && lines.Count > 0 && _settings.ListenOnly);
+        if (!want) { HideTextForm(); return; }
+        var caption = _state.TextFallback ? "業務用携帯電話の代わり: ボタンで文を組んで送ってください"
+            : noListener ? "聞き取りが使えません" + listenNote + "。ボタンで文を組んで送ってください"
+            : _state.TextListenOnly ? "聞き専: ボタンで文を組んで送ると、選んだ声で無線に流れます"
+            : "ボタンで文を組んで送れます（声でも流れます）";
+        ShowTextForm(force).SetState(caption, lines, _state.TextButtons, _state.TextHead, _state.TextFree);
+    }
+
+    /// <summary>文字の画面を出す（×でしまったあとは force のときだけ。しまったままでも中身は入れる）。</summary>
+    private RadioTextForm ShowTextForm(bool force)
+    {
         if (_reportForm == null || _reportForm.IsDisposed)
         {
-            _reportForm = new ReportButtonsForm();
-            _reportForm.Pressed += id => _ = SendHeardAsync(new RadioHeard
+            _reportForm = new RadioTextForm();
+            _reportForm.PhrasePressed += id => _ = SendHeardAsync(new RadioHeard
             {
                 CallId = _state?.MyCall?.Id ?? 0, Phrase = id, Source = RadioHeard.SourceButton
             });
+            _reportForm.SendRequested += SendTextAsync;
         }
-        _reportForm.SetButtons(buttons, server.Count > 0 ? "業務用携帯電話の代わり: 伝えることを選んでください"
-            : "聞き取りが使えません" + (_listener.Problem.Length > 0 ? $"（{_listener.Problem}）" : "（聞き取りのモデルがありません）") + "。言うことを選んでください");
+        if (_reportForm.UserHidden && !force) return _reportForm; // 中身は入れておく（「文字」で開いたとき古くないように）
+        if (force) _reportForm.UserHidden = false;
         if (!_reportForm.Visible)
         {
             _reportForm.TopMost = TopMost;
             _reportForm.Location = new Point(Right, Top);
             _reportForm.Show(this);
         }
+        return _reportForm;
+    }
+
+    private void HideTextForm()
+    {
+        if (_reportForm is { Visible: true }) _reportForm.Hide();
+    }
+
+    /// <summary>組んだ文を送る。</summary>
+    private async Task<bool> SendTextAsync(List<string> items, string free)
+    {
+        if (_state?.MyCall is not { } call) return false;
+        TrainRadioResult result;
+        try
+        {
+            result = await _server.RadioCommandAsync(Protocol.SendRadioText, new RadioTextSend { CallId = call.Id, Items = items, Free = free });
+        }
+        catch (Exception ex)
+        {
+            result = new TrainRadioResult { Message = "送れませんでした（" + ex.Message + "）" };
+        }
+        if (!result.Ok)
+        {
+            _notice = result.Message.Length > 0 ? result.Message : "送れませんでした";
+            _noticeUntil = DateTime.UtcNow.AddSeconds(5);
+            KeyBeep.Error();
+            Invalidate();
+        }
+        return result.Ok;
+    }
+
+    /// <summary>聞き専・声の設定をサーバーへ（変わったとき・つなぎ直したとき）。</summary>
+    private void SyncTextPrefs()
+    {
+        if (_dispatcher || _state == null) return;
+        var key = _state.SelfId + "|" + _settings.ListenOnly + "|" + _settings.TextVoice;
+        if (key == _prefsSent) return;
+        _prefsSent = key;
+        _ = _server.RadioCommandAsync(Protocol.SetRadioTextPrefs, new RadioTextPrefs { ListenOnly = _settings.ListenOnly, Voice = _settings.TextVoice });
     }
 
     // ---- 表示 ----

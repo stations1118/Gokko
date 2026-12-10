@@ -13,7 +13,13 @@ public enum RadioOrderKind
     WaitClear,
 
     /// <summary>支障がなければ復帰扱いをし、報告してください（支障なしの報告のあと。ユーザーが決めた。2026-12-10）。</summary>
-    Restore
+    Restore,
+
+    /// <summary>支障をなくして、復帰扱いをしてください（「運転に支障があります」のあと。ユーザーが決めた。2026-12-10）。</summary>
+    ClearRestore,
+
+    /// <summary>復帰次第、運転を再開してください（「綱領4項を履行します」のあと。ユーザーが決めた。2026-12-10）。</summary>
+    ResumeOnReturn
 }
 
 /// <summary>復唱を比べた結果。</summary>
@@ -47,7 +53,9 @@ public static class RadioReadback
         (RadioOrderKind.Resume, ["運転再開", "再開します", "再開の件", "運転を再開", "再開"]),
         (RadioOrderKind.Hold, ["抑止", "停車して待機", "で停車", "で止ま"]),
         (RadioOrderKind.WaitClear, ["知らせ", "連絡します", "なくなったら", "支障がなくなり"]),
-        (RadioOrderKind.Restore, ["復帰扱い", "復帰", "報告します"])
+        (RadioOrderKind.Restore, ["復帰扱い", "復帰", "報告します"]),
+        (RadioOrderKind.ClearRestore, ["支障をなくし", "なくして"]),
+        (RadioOrderKind.ResumeOnReturn, ["復帰次第"])
     ];
 
     private static readonly string[] HoldWords = ["抑止", "停車して待機", "で停車", "で止ま"];
@@ -75,9 +83,13 @@ public static class RadioReadback
             var found = KindsIn(t);
             if (found.Count == 0)
             {
-                if (order is RadioOrderKind.WaitClear or RadioOrderKind.Restore && AckWords.Any(a => t.Contains(a, StringComparison.Ordinal))) return RadioReadbackResult.Match;
+                if (order is RadioOrderKind.WaitClear or RadioOrderKind.Restore or RadioOrderKind.ClearRestore or RadioOrderKind.ResumeOnReturn
+                    && AckWords.Any(a => t.Contains(a, StringComparison.Ordinal))) return RadioReadbackResult.Match;
                 continue;
             }
+            // 「支障をなくして復帰扱い」は復帰扱い・「復帰次第運転再開」は運転再開の言葉も入る。その指示の言葉があれば合っているとする
+            if (order == RadioOrderKind.ClearRestore && found.All(k => k is RadioOrderKind.ClearRestore or RadioOrderKind.Restore)) return RadioReadbackResult.Match;
+            if (order == RadioOrderKind.ResumeOnReturn && found.All(k => k is RadioOrderKind.ResumeOnReturn or RadioOrderKind.Resume or RadioOrderKind.Restore)) return RadioReadbackResult.Match;
             if (found.Count > 1) return RadioReadbackResult.Unknown;
             if (found[0] != order) return RadioReadbackResult.Wrong;
             if (order != RadioOrderKind.Hold) return RadioReadbackResult.Match;

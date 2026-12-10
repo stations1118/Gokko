@@ -34,6 +34,8 @@ public sealed class RadioHeard
     public const string SourceVosk = "vosk";
     public const string SourceWebSpeech = "webspeech";
     public const string SourceButton = "button";
+    /// <summary>文字の列車無線（ボタンで組んだ文・手打ちの文。<see cref="RadioTextSend"/>）。Text に組んだ文、Phrase に言い回し。</summary>
+    public const string SourceText = "text";
 
     public const int MaxText = 200;
     public const int MaxAlternatives = 5;
@@ -86,6 +88,8 @@ public static class RadioPhrases
     public const string ReportProtect = "report-protect";
     public const string ReportClear = "report-clear";
     public const string ReportRestored = "report-restored";
+    public const string ReportTrouble = "report-trouble";
+    public const string ReportKouryou = "report-kouryou";
 
     // どちらの向きにもある
     public const string Again = "again";
@@ -105,9 +109,12 @@ public static class RadioPhrases
 
         new(ReportStop, "停止しました", RadioPhraseTo.Dispatcher, ["停止しました", "止まりました", "特発", "停車しております", "停車しています", "停車しました", "を認め", "で停車"]),
         new(ReportProtect, "防護無線を発報しました", RadioPhraseTo.Dispatcher, ["防護無線を発報"]),
-        new(ReportClear, "支障なし", RadioPhraseTo.Dispatcher, ["支障なし", "異常なし", "支障はありません", "支障ありません", "支障もありません", "支障はない"]),
+        new(ReportClear, "支障なし", RadioPhraseTo.Dispatcher, ["支障なし", "異常なし", "支障はありません", "支障ありません", "支障がありません", "支障もありません", "支障はない"]),
         // 復帰扱いの報告は「しました」の形だけ（復唱「復帰扱いをし、報告します」と取り違えないため）
         new(ReportRestored, "復帰扱いしました", RadioPhraseTo.Dispatcher, ["復帰しました", "復帰扱いしました", "復帰扱いをしました", "復帰扱い完了", "復帰扱いを完了", "復帰完了"]),
+        new(ReportTrouble, "運転に支障があります", RadioPhraseTo.Dispatcher, ["支障があります", "支障がある", "支障あります"]),
+        // 綱領4項を履行します: 急用でしばらく離れるときの言い方（ユーザーが決めた。2026-12-10）
+        new(ReportKouryou, "綱領4項を履行します", RadioPhraseTo.Dispatcher, ["綱領4項", "綱領四項", "綱領よんこう", "こうりょうよんこう"]),
         new(Ack, "了解", RadioPhraseTo.Dispatcher, ["了解"]),
         new(Again, "もう一度", RadioPhraseTo.Dispatcher, ["もう一度"])
     ];
@@ -132,7 +139,7 @@ public static class RadioPhrases
                ?? Misheard(t, to);
     }
 
-    private static int Rank(string id) => id switch { ReportRestored => 4, ReportClear => 3, ReportProtect => 2, ReportStop => 1, _ => 0 };
+    private static int Rank(string id) => id switch { ReportKouryou => 6, ReportTrouble => 5, ReportRestored => 4, ReportClear => 3, ReportProtect => 2, ReportStop => 1, _ => 0 };
 
     /// <summary>
     /// 一覧の言い方が入っていなかったときの、聞き違いを拾う決まり（聞き取りの部品の語彙にない言葉があるため）。

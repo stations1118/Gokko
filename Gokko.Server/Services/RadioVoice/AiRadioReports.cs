@@ -339,7 +339,9 @@ public sealed partial class AiRadioReports(
     private async Task<bool> DriverSaysAsync(string train, VoiceSentence s)
     {
         _lastSaid[IdOf(train)] = (false, s); // 「もう一度」で言い直す
-        return voice.DriverVoice(train) is { } v && await voice.SpeakAsync(IdOf(train), v, s, _stopping);
+        if (voice.DriverVoice(train) is not { } v) return false;
+        if (radio.PostText(IdOf(train), VoiceText.Render(s))) _ = publisher.PublishAsync(); // 文字でも出す（文字の列車無線）
+        return await voice.SpeakAsync(IdOf(train), v, s, _stopping);
     }
 
     /// <summary>自動の司令が話す（その列車との通話で）。</summary>
@@ -350,6 +352,7 @@ public sealed partial class AiRadioReports(
     {
         if (voice.DispatcherVoice is not { } v || !radio.IsAutoCall(memberId)) return false;
         _lastSaid[memberId] = (true, s); // 「もう一度」で言い直す
+        if (radio.PostText(TrainRadio.AutoDispatcherId, VoiceText.Render(s), memberId)) _ = publisher.PublishAsync(); // 文字でも出す（文字の列車無線）
         return await voice.SpeakAsync(TrainRadio.AutoDispatcherId, v, s, _stopping, memberId);
     }
 

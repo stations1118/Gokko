@@ -49,6 +49,26 @@ public sealed class PhoneHub(RadioPhones phones, TrainRadio trainRadio, RadioPub
     public TrainRadioResult SendHeard(RadioHeard heard, [Microsoft.AspNetCore.Mvc.FromServices] Services.RadioVoice.RadioHeardInbox inbox) =>
         phones.PcOf(Context.ConnectionId) is { } pc ? inbox.Accept(pc, heard) : NotLinked;
 
+    /// <summary>文字の列車無線（スマホから。送った人は PC の接続）。</summary>
+    [HubMethodName(Protocol.PhoneSendText)]
+    public async Task<TrainRadioResult> SendText(RadioTextSend send, [Microsoft.AspNetCore.Mvc.FromServices] Services.RadioVoice.RadioTextService text)
+    {
+        if (phones.PcOf(Context.ConnectionId) is not { } pc) return NotLinked;
+        var r = text.Send(pc, send);
+        await publisher.PublishAsync();
+        return r;
+    }
+
+    /// <summary>スマホの聞き専の設定（スマホを受話器にしているあいだは、スマホの設定を使う）。</summary>
+    [HubMethodName(Protocol.PhoneSetTextPrefs)]
+    public async Task<TrainRadioResult> SetTextPrefs(RadioTextPrefs prefs, [Microsoft.AspNetCore.Mvc.FromServices] TrainRadio radio)
+    {
+        if (phones.PcOf(Context.ConnectionId) is not { } pc || prefs == null) return NotLinked;
+        radio.SetTextPrefs(pc, prefs);
+        await publisher.PublishAsync();
+        return new TrainRadioResult { Ok = true };
+    }
+
     [HubMethodName(Protocol.PhoneSendAudio)]
     public async Task SendAudio(TrainRadioPacket packet)
     {

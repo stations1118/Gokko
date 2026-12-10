@@ -58,6 +58,9 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
 
         public readonly Dictionary<string, Budget> Budgets = new();
         public bool Has(string id) => Dispatcher == id || Caller == id || Responders.Contains(id);
+
+        /// <summary>この通話に出た文字（文字の列車無線。新しいもの <see cref="TrainRadioState.MaxTexts"/> 行まで）。</summary>
+        public readonly List<RadioTextLine> Texts = new();
     }
 
     private readonly object _gate = new();
@@ -67,6 +70,9 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
     private readonly Dictionary<long, Offer> _offers = new();
     private readonly Dictionary<string, string> _voiceTrains = new(); // 声で話す自動運転列車の参加者ID → 列番（RadioVoice が使う）
     private readonly Dictionary<string, List<RadioPhraseButton>> _reportButtons = new(); // 参加者ID → 報告ボタン（聞き取りの返事の側が出す・消す）
+    private readonly Dictionary<string, RadioTextPrefs> _textPrefs = new(); // 参加者ID → 文字の列車無線の設定（聞き専・声）
+    private long _textSeq;
+    private readonly HashSet<string> _textFallback = new(); // 業務用携帯電話（ボタンと文字）に切り替えた人
     private long _revision = 1;
     private long _serial;
 
@@ -200,6 +206,75 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
         if (!call.Has(id) || IsVoice(id)) return null;
         if (call.Dispatcher == AutoDispatcherId) return AutoDispatcherId;
         return call.Dispatcher == id && call.Caller is { } caller && IsVoice(caller) ? caller : null;
+    }
+
+    // ---- 文字の列車無線 ----
+
+    /// <summary>文字の列車無線: 文を組むボタンを、その人に合わせて作る（踏切・抑止の駅など。RadioTextService が入れる）。</summary>
+    public Func<string, List<RadioTextButton>>? TextButtonsFor { get; set; }
+
+    /// <summary>文字の列車無線: 文の頭（「1284C列車運転士です。」。RadioTextService が入れる）。</summary>
+    public Func<string, string>? TextHeadFor { get; set; }
+
+    /// <summary>文字の列車無線: 選べる声（運転士の声の名前）。</summary>
+    public List<string> TextVoices { get; set; } = new();
+
+    public void SetTextPrefs(string id, RadioTextPrefs prefs)
+    {
+        lock (_gate)
+        {
+            _textPrefs[id] = new RadioTextPrefs { ListenOnly = prefs.ListenOnly, Voice = prefs.Voice is { Length: <= 40 } v ? v : "" };
+            _revision++;
+        }
+    }
+
+    /// <summary>司令員（人・自動）か。</summary>
+    public bool IsDispatcherMember(string id)
+    {
+        lock (_gate) return IsDispatcherId(id);
+    }
+
+    /// <summary>
+    /// 自動の司令との通話で、声を聞き取れずに「業務用携帯電話で連絡します」となった（通話は閉じず、ボタンと文字で続ける。ユーザーが決めた。2026-12-10）。
+    /// 聞き取りを止め、端末は文を組む画面を出す。通話が終われば消える。
+    /// </summary>
+    public void SetTextFallback(string id, bool on)
+    {
+        lock (_gate)
+        {
+            if (on ? _textFallback.Add(id) : _textFallback.Remove(id)) _revision++;
+        }
+    }
+
+    public RadioTextPrefs TextPrefsOf(string id)
+    {
+        lock (_gate) return _textPrefs.GetValueOrDefault(id) ?? new RadioTextPrefs();
+    }
+
+    /// <summary>その人の通話の相手が司令員（人）か（手打ちの文を送れるのはこのときだけ）。司令員自身なら、相手が人の運転士・車掌か。</summary>
+    public bool TalksWithHuman(string id)
+    {
+        lock (_gate)
+        {
+            if (CallOf(id) is not { } call) return false;
+            if (call.Dispatcher == id) return call.Caller is { } c && !IsVoice(c);
+            return !IsVoice(call.Dispatcher);
+        }
+    }
+
+    /// <summary>通話に文字の1行を出す（その通話が聞こえる人みんなに見える）。通話がなければ false。</summary>
+    public bool PostText(string fromId, string text, string? callOf = null)
+    {
+        lock (_gate)
+        {
+            if (CallOf(callOf ?? fromId) is not { } call || (callOf == null && !call.Has(fromId))) return false;
+            var members = Snapshot();
+            var from = fromId == AutoDispatcherId ? AutoDispatcherLabel : members.TryGetValue(fromId, out var m) ? m.Label : fromId;
+            call.Texts.Add(new RadioTextLine { Id = ++_textSeq, Utc = clock.GetUtcNow().UtcDateTime, From = from, Text = text, FromDispatcher = IsDispatcherId(fromId) });
+            if (call.Texts.Count > TrainRadioState.MaxTexts) call.Texts.RemoveRange(0, call.Texts.Count - TrainRadioState.MaxTexts);
+            _revision++;
+            return true;
+        }
     }
 
     /// <summary>報告ボタンを出す（空の並びで消す）。列車無線の状態に載せて配る。</summary>
@@ -356,6 +431,7 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
 
     private void EndCall(Call call)
     {
+        if (call.Caller != null) _textFallback.Remove(call.Caller);
         _calls.Remove(call.Id);
         _revision++;
     }
@@ -582,6 +658,8 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
         {
             if (_pending.Remove(id)) _revision++;
             if (_reportButtons.Remove(id)) _revision++;
+            _textPrefs.Remove(id);
+            _textFallback.Remove(id);
             if (_dispatchers.Remove(id)) _revision++;
             foreach (var offer in _offers.Values.Where(o => o.Dispatcher == id || o.Target == id).ToList())
             {
@@ -679,6 +757,21 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
     /// <summary>参加者ごとの列車無線の状態（接続ID → 状態）。</summary>
     public Dictionary<string, TrainRadioState> Views()
     {
+        var views = ViewsLocked();
+        // 文を組むボタン・文の頭は、ほかの道具（列車の位置・指示）から作るので、鍵の外で入れる
+        foreach (var (id, v) in views)
+        {
+            if (v.MyCall == null) continue;
+            v.TextFree = TalksWithHuman(id);
+            if (v.IsDispatcher) continue;
+            v.TextButtons = TextButtonsFor?.Invoke(id) ?? new();
+            v.TextHead = TextHeadFor?.Invoke(id) ?? "";
+        }
+        return views;
+    }
+
+    private Dictionary<string, TrainRadioState> ViewsLocked()
+    {
         var links = phones.Links();
         lock (_gate)
         {
@@ -689,7 +782,8 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
             var calls = _calls.Values.OrderBy(c => c.Id).Select(c => (Call: c, View: new TrainRadioCall
             {
                 Id = c.Id, IsPrivate = c.Private, BroadcastSession = c.BroadcastSession, Dispatcher = Speaker(c.Dispatcher), Caller = c.Caller == null ? null : Speaker(c.Caller),
-                Responders = c.Responders.Select(Speaker).OrderBy(s => s.Label, StringComparer.CurrentCulture).ToList()
+                Responders = c.Responders.Select(Speaker).OrderBy(s => s.Label, StringComparer.CurrentCulture).ToList(),
+                Texts = c.Texts.ToList()
             })).ToList();
             TrainRadioOffer OfferView(long offerId, string who) => new() { Id = offerId, Label = members.TryGetValue(who, out var m) ? m.Label : "" };
             var targets = members.Values.Where(m => !m.IsDispatcher && !m.ListenOnly)
@@ -711,9 +805,13 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
                 Incoming = OfferTo(m.Id) is { } inc ? OfferView(inc.Id, inc.Dispatcher) : null,
                 Outgoing = OfferFrom(m.Id) is { } outg ? OfferView(outg.Id, outg.Target) : null,
                 Targets = m.IsDispatcher ? targets : new(),
-                ListenForVoice = calls.FirstOrDefault(c => c.Call.Has(m.Id)).Call is { } mine && VoicePartner(mine, m.Id) != null,
+                ListenForVoice = calls.FirstOrDefault(c => c.Call.Has(m.Id)).Call is { } mine && VoicePartner(mine, m.Id) != null
+                    && !(_textPrefs.GetValueOrDefault(m.Id)?.ListenOnly ?? false) && !_textFallback.Contains(m.Id), // 聞き専・業務用携帯電話は聞き取らない（ボタンと文字で話す）
+                TextFallback = _textFallback.Contains(m.Id),
                 ReportButtons = _reportButtons.GetValueOrDefault(m.Id) ?? new(),
                 PhoneLinked = links.ContainsKey(m.Id),
+                TextVoices = m.IsDispatcher ? new() : TextVoices,
+                TextListenOnly = _textPrefs.GetValueOrDefault(m.Id)?.ListenOnly ?? false,
                 Requests = m.IsDispatcher ? requests : new()
             });
         }

@@ -62,13 +62,13 @@ public sealed class RadioHeardInbox(TrainRadio radio, ILogger<RadioHeardInbox> l
             Phrase = heard.Phrase is { Length: > 0 and <= 40 } p ? p : null,
             Station = RadioStations.All.FirstOrDefault(s => s.Name == heard.Station)?.Name, // 表にある駅名だけ受け取る
             Confidence = double.IsFinite(heard.Confidence) ? Math.Clamp(heard.Confidence, -1, 1) : -1,
-            Source = heard.Source is RadioHeard.SourceVosk or RadioHeard.SourceWebSpeech or RadioHeard.SourceButton ? heard.Source : ""
+            Source = heard.Source is RadioHeard.SourceVosk or RadioHeard.SourceWebSpeech or RadioHeard.SourceButton or RadioHeard.SourceText ? heard.Source : ""
         };
         var to = partner == TrainRadio.AutoDispatcherId ? RadioPhraseTo.Dispatcher : RadioPhraseTo.Train;
 
         lock (_pendingLock)
         {
-            if (clean.Source == RadioHeard.SourceButton)
+            if (clean.Source is RadioHeard.SourceButton or RadioHeard.SourceText)
             {
                 _pending.Remove(memberId); // ボタンを押したら、話しかけの文は捨てる
                 Enqueue(memberId, partner, to, [clean], now);
@@ -114,7 +114,7 @@ public sealed class RadioHeardInbox(TrainRadio radio, ILogger<RadioHeardInbox> l
     private void Enqueue(string memberId, string partner, RadioPhraseTo to, List<RadioHeard> pieces, DateTime now)
     {
         var heard = pieces.Count == 1 ? pieces[0] : Join(pieces);
-        var phrase = heard.Source == RadioHeard.SourceButton && heard.Phrase is { } bid ? RadioPhrases.For(to).FirstOrDefault(x => x.Id == bid) : null;
+        var phrase = heard.Source is RadioHeard.SourceButton or RadioHeard.SourceText && heard.Phrase is { } bid ? RadioPhrases.For(to).FirstOrDefault(x => x.Id == bid) : null;
         phrase ??= new[] { heard.Text }.Concat(heard.Alternatives).Select(t => RadioPhrases.Match(t, to)).FirstOrDefault(x => x != null);
         phrase ??= pieces.Select(x => x.Phrase).Where(id => id != null).Select(id => RadioPhrases.For(to).FirstOrDefault(x => x.Id == id)).FirstOrDefault(x => x != null);
 
