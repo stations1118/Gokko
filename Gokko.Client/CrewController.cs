@@ -202,6 +202,27 @@ public sealed class CrewController
 
     private readonly HashSet<string> _buzzerDown = new(); // ブザーに割り当てたキー・ボタンのうち、押しているもの
 
+    // 運転士のブザーを押した・離した時刻を crew-logs に残す（自動車掌のブザーの間合いを、運転士の押し方に合わせるため）
+    private readonly System.Diagnostics.Stopwatch _buzzerWatch = System.Diagnostics.Stopwatch.StartNew();
+    private readonly Dictionary<string, long> _buzzerLast = new();
+    private bool _driverGameBuzzer;
+
+    private void LogBuzzerEdge(bool on, string source = "キー")
+    {
+        var ms = _buzzerWatch.ElapsedMilliseconds;
+        var gap = _buzzerLast.TryGetValue(source, out var last) ? $"\t前から {ms - last} ms" : "";
+        _buzzerLast[source] = ms;
+        try
+        {
+            Directory.CreateDirectory(LinkMonitor.LogDir);
+            File.AppendAllText(Path.Combine(LinkMonitor.LogDir, $"{DateTime.Now:yyyyMMdd}_ブザー記録.log"), $"{DateTime.Now:HH:mm:ss.fff}\t{source}\t{(on ? "入" : "切")}{gap}\n");
+        }
+        catch
+        {
+            // 書けなければ残さない
+        }
+    }
+
     /// <summary>
     /// 運転士: キーかコントローラーのボタン（割り当ての文字列）を押した・離した。
     /// ブザーは押している間、ほかは同じボタンを車掌のゲームでも押す・離す。
@@ -212,7 +233,9 @@ public sealed class CrewController
         {
             if (down) _buzzerDown.Add(binding);
             else _buzzerDown.Remove(binding);
+            var was = _keyBuzzer;
             _keyBuzzer = _buzzerDown.Count > 0;
+            if (was != _keyBuzzer) LogBuzzerEdge(_keyBuzzer);
         }
 
         foreach (var (action, text) in _config.DriverKeys)
@@ -353,6 +376,7 @@ public sealed class CrewController
         };
         _panel.BuzzerChanged += on =>
         {
+            if (_buzzer != on && _role == CrewRole.Driver) LogBuzzerEdge(on);
             _buzzer = on;
             UpdateLocalBuzzer(); // 押している間だけ鳴る（自分のゲームにも）
             SendConductor("");
@@ -643,6 +667,7 @@ public sealed class CrewController
                 DriverJoukou(on);
                 return;
             case "Buzzer":
+                if (_driverPhoneBuzzer != on) LogBuzzerEdge(on);
                 _driverPhoneBuzzer = on;
                 _tci.SetButton("Buzzer", on);
                 return;
@@ -825,6 +850,9 @@ public sealed class CrewController
     private void DriverTick(TciState? s)
     {
         var now = Environment.TickCount64;
+        // ゲームのキーで押したブザーも記録する（自動車掌が鳴らしているものは除く）
+        var gameBuzzerNow = s is { InGame: true, Buzzer: true } && !_conductorBuzzerOn;
+        if (gameBuzzerNow != _driverGameBuzzer) { _driverGameBuzzer = gameBuzzerNow; LogBuzzerEdge(gameBuzzerNow, "ゲーム"); }
         if (s is { InGame: true })
         {
             _panel?.SyncDoors(s.AllClose, s.DoorSide); // 運転台の車掌スイッチの絵をゲームのドアに合わせる
