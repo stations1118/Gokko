@@ -175,6 +175,10 @@ public sealed class AutoConductor
     /// <summary>運転士のブザーの合図。</summary>
     public void Signal(DriverSignal signal, long now)
     {
+        // ブザー試験の返事を鳴らしている間に届いた合図は捨てる（返事が来るまで待ちきれずに押したもの）
+        if (_testReply != null) return;
+        // 試験の「・」を待っている間は、「・」だけの合図（・・、・・・ も）を良好とみなす（待って・開け直してとは読まない）
+        if (_testOkUntilMs > 0 && now <= _testOkUntilMs && signal is DriverSignal.WaitOrResume or DriverSignal.Reopen) signal = DriverSignal.Dot;
         switch (signal)
         {
             // ブザー試験: 止まっていて、ほかのブザー（発車合図・停車予告・試験の返事）を鳴らしていないときだけ受ける
@@ -197,6 +201,7 @@ public sealed class AutoConductor
                 if (Waiting && _joukouOn) { Hold?.Invoke("JoukouSokusin", false); _joukouOn = false; _phase = Phase.Open; }
                 if (!Waiting) _reopenUntilMs = now; // 再開: すぐ（信号が開いていれば）乗降促進から
                 Note = Waiting ? "運転士の合図で待っています（「・・」で再開）" : "再開しました";
+                if (Waiting) Message?.Invoke("自動車掌: 運転士の合図「・・」で、閉めずに待っています（もう一度「・・」で再開）");
                 break;
             case DriverSignal.Close when _phase is Phase.Open or Phase.Joukou:
                 Waiting = false;
