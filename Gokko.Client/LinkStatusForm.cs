@@ -20,6 +20,20 @@ public sealed class LinkStatusForm : Form
 
     private readonly Label _logLabel = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true, ForeColor = SystemColors.GrayText };
     private string _shape = "";
+    private readonly CheckBox _topMost;
+
+    /// <summary>窓にせず、ほかの画面の中に埋め込む（「いつも手前に出す」は出さない）。</summary>
+    public void Embed()
+    {
+        TopLevel = false;
+        FormBorderStyle = FormBorderStyle.None;
+        Dock = DockStyle.Fill;
+        _topMost.Visible = false;
+        EmbedStyle.Apply(this);
+        _list.BackColor = Mon.Field;
+        _list.ForeColor = Mon.Text;
+        Visible = true;
+    }
 
     public LinkStatusForm()
     {
@@ -44,7 +58,8 @@ public sealed class LinkStatusForm : Form
             Text = "● 緑: よい　● 橙: 遅れ気味　● 赤: 途切れている・つながっていない"
         };
 
-        var topMost = new CheckBox { Text = "いつも手前に出す", AutoSize = true, Margin = new Padding(0, 6, 8, 0) };
+        _topMost = new CheckBox { Text = "いつも手前に出す", AutoSize = true, Margin = new Padding(0, 6, 8, 0) };
+        var topMost = _topMost;
         topMost.CheckedChanged += (_, _) => TopMost = topMost.Checked;
         var openFolder = new Button { Text = "記録のフォルダを開く", AutoSize = true };
         openFolder.Click += (_, _) =>

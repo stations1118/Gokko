@@ -93,6 +93,9 @@ public sealed partial class MainForm : Form
 
     // 継続乗務: 押している間に運転画面を出ると、サーバーが最後の在線位置を5分間残す（同じ番線から次のシナリオを始めると、その列番で続ける）
     private readonly CheckBox _continueButton = new MonitorToggle { Text = "継続乗務" };
+    // 自動車掌（自動ツーマン）: 車掌がいない列車で、クライアントがドアを扱う。運転士の一任で入・切（運転士の画面の出発要求の左）
+    private readonly CheckBox _autoTwomanButton = new MonitorToggle { Text = "自動車掌" };
+    private readonly ColumnStyle _autoTwomanColumn = new(SizeType.Absolute, 160);
     private readonly CheckBox _allowConductorButton = new MonitorToggle { Text = "車掌乗務を許可" };
 
     private readonly Dictionary<string, CrewPromptForm> _requestForms = new(); // 運転士: 車掌の申し込みの窓（申し込みの番号ごと）
@@ -205,6 +208,13 @@ public sealed partial class MainForm : Form
 
         Controls.Add(BuildLayout());
         if (_role != CrewRole.Driver) _continueButton.Enabled = false; // 継続乗務は運転士が扱う
+        if (_role == CrewRole.Driver && _crewPanel != null)
+        {
+            var autoTimer = new System.Windows.Forms.Timer { Interval = 500 };
+            autoTimer.Tick += (_, _) => SyncAutoTwoman();
+            autoTimer.Start();
+            FormClosed += (_, _) => autoTimer.Dispose();
+        }
 
         // ゲームからの返事（SetRoute の結果）はサーバーへ知らせる
         _game.ApiMessage += (title, message) =>
@@ -337,10 +347,57 @@ public sealed partial class MainForm : Form
         keyRow.Controls.Add(pageKeys, 1, 0);
         screen.Controls.Add(keyRow, 0, 3);
         _continueColumn.Width = _pages[^1].Key.Width + KeyGap + _pages[^2].Key.Width;
+        _autoTwomanColumn.Width = _role == CrewRole.Driver && _crewPanel != null ? _continueColumn.Width + KeyGap : 0; // 自動車掌は継続乗務と同じ大きさ（運転士だけ）
         // 出発要求は左端から（継続乗務だけ右の2つのキーにそろえる）
 
         ShowPage(_settingsPage); // 最初は接続の画面（接続したら、進路の画面などに切り替える）
         return screen;
+    }
+
+    /// <summary>項目ごとに1つ選ぶ小さな窓。OK なら選んだ番号（項目の順）、取り消しなら null。</summary>
+    private int[]? ChooseDialog(string title, (string Label, string[] Options, int Selected)[] items)
+    {
+        using var form = new Form
+        {
+            Text = title, FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent,
+            MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Font = Font
+        };
+        var table = new TableLayoutPanel { AutoSize = true, ColumnCount = 2, Padding = new Padding(12), Dock = DockStyle.Fill };
+        var boxes = new List<ComboBox>();
+        foreach (var (label, options, selected) in items)
+        {
+            table.Controls.Add(new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 6, 12, 6) });
+            var box = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 240 };
+            box.Items.AddRange(options);
+            box.SelectedIndex = Math.Clamp(selected, 0, options.Length - 1);
+            table.Controls.Add(box);
+            boxes.Add(box);
+        }
+        var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 8, 0, 0) };
+        var cancel = new Button { Text = "取消", DialogResult = DialogResult.Cancel, AutoSize = true };
+        var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, AutoSize = true };
+        buttons.Controls.Add(cancel);
+        buttons.Controls.Add(ok);
+        table.Controls.Add(buttons);
+        table.SetColumnSpan(buttons, 2);
+        form.Controls.Add(table);
+        form.AcceptButton = ok;
+        form.CancelButton = cancel;
+        return form.ShowDialog(this) == DialogResult.OK ? boxes.Select(b => b.SelectedIndex).ToArray() : null;
+    }
+
+    /// <summary>自動車掌のキーの色（入は緑）。</summary>
+    private void PaintAutoTwoman()
+    {
+        _autoTwomanButton.BackColor = _autoTwomanButton.Checked ? Mon.Green : Mon.Key;
+        _autoTwomanButton.ForeColor = Mon.Text;
+    }
+
+    /// <summary>自動車掌の入・切を、ブラウザの車掌盤で変えたときに合わせる（0.5 秒ごと）。</summary>
+    private void SyncAutoTwoman()
+    {
+        if (_crewPanel == null || _role != CrewRole.Driver) return;
+        if (_autoTwomanButton.Checked != _crewPanel.AutoTwoman) _autoTwomanButton.Checked = _crewPanel.AutoTwoman;
     }
 
     private const int KeyGap = 5; // 切替キーの間（運転士の画面の下の段も、同じ間をあける）
@@ -579,12 +636,17 @@ public sealed partial class MainForm : Form
             var driverKeys = new MonitorKey { Text = "運転士のキー" };
             driverKeys.Click += (_, _) =>
             {
-                using var dialog = new DriverKeyDialog(_crewPanel.DriverBuzzerBindings, _crewPanel.DriverKeys);
-                if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                _crewPanel.SetDriverKeys(dialog.Result);
-                ShowMessage("運転士のキーを保存しました（押すと、乗っている車掌のゲームでも同じボタンを押します）");
+                var view = new DriverKeyDialog(_crewPanel.DriverBuzzerBindings, _crewPanel.DriverKeys);
+                view.Embed(result => _crewPanel.SetDriverKeys(new Dictionary<string, string>(result))); // 変えるたびに保存する
+                ShowSettingsDetail("運転士のキー", view);
             };
             connectKeys.Add(driverKeys); // 車掌スイッチは［車掌］の画面
+
+            // 自動車掌のブザー（発車合図・停車予告を別に選ぶ）。性格は乗るたびにランダム
+            var crew = _crewPanel;
+            var buzzerKey = new MonitorKey { Text = "ブザー設定" };
+            buzzerKey.Click += (_, _) => ShowSettingsDetail("ブザー設定（自動車掌）", BuildBuzzerView(crew));
+            connectKeys.Add(buzzerKey);
         }
 
         // 段: 接続と通信状況 ／ 運転士の扱い（運転士のキー・車掌スイッチ・車掌乗務を許可） ／ ほかの窓 ／ モードを選ぶ画面に戻る
@@ -617,8 +679,81 @@ public sealed partial class MainForm : Form
             AddWide(l, Font.Height + 8);
         }
 
-        page.Controls.Add(layout);
+        // 通信状況・運転士のキー・ブザー設定は、窓を出さずにこの画面の中に出す（上の［戻る］で戻る）
+        _settingsMain.Dock = DockStyle.Fill;
+        _settingsMain.AutoScroll = true;
+        _settingsMain.Controls.Add(layout);
+        page.Controls.Add(_settingsMain);
+        page.Controls.Add(BuildSettingsDetail());
         return page;
+    }
+
+    private readonly Panel _settingsMain = new();
+    private readonly Panel _settingsDetail = new() { Dock = DockStyle.Fill, Visible = false };
+    private readonly Panel _settingsDetailBody = new() { Dock = DockStyle.Fill };
+    private readonly Label _settingsDetailTitle = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Mon.Caption };
+
+    private Control BuildSettingsDetail()
+    {
+        var back = new MonitorKey { Text = "戻る", Dock = DockStyle.Right, Width = 120, Margin = Padding.Empty };
+        back.Click += (_, _) => CloseSettingsDetail();
+        var head = new Panel { Dock = DockStyle.Top, Height = KeyHeight + 8, Padding = new Padding(0, 4, 4, 4) };
+        head.Controls.Add(_settingsDetailTitle);
+        head.Controls.Add(back);
+        _settingsDetail.Controls.Add(_settingsDetailBody);
+        _settingsDetail.Controls.Add(head);
+        return _settingsDetail;
+    }
+
+    /// <summary>設定の画面の中に、通信状況などを出す（設定の画面にして、ほかの中身と入れ替える）。</summary>
+    private void ShowSettingsDetail(string title, Control content)
+    {
+        CloseSettingsDetail();
+        _settingsDetailTitle.Text = title;
+        content.Dock = DockStyle.Fill;
+        _settingsDetailBody.Controls.Add(content);
+        _settingsMain.Visible = false;
+        _settingsDetail.Visible = true;
+        ShowPage(_settingsPage);
+    }
+
+    private void CloseSettingsDetail()
+    {
+        foreach (Control c in _settingsDetailBody.Controls.Cast<Control>().ToList()) c.Dispose();
+        _settingsDetailBody.Controls.Clear();
+        _linkForm = null;
+        _settingsDetail.Visible = false;
+        _settingsMain.Visible = true;
+    }
+
+    /// <summary>ブザー設定: 発車合図と停車予告を、選んだらすぐ保存する。</summary>
+    private Control BuildBuzzerView(CrewController crew)
+    {
+        string[] names = ["Long", "ShortLong", "ShortShort", "None"];
+        string[] texts = ["－（長く1回）", "・－", "・・", "鳴らさない"];
+        var table = new TableLayoutPanel { ColumnCount = 2, Padding = new Padding(8), AutoSize = true, Dock = DockStyle.Top };
+        table.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
+        table.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 260));
+        ComboBox Add(string label, string current)
+        {
+            table.Controls.Add(new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left, ForeColor = Mon.Caption, Margin = new Padding(0, 8, 8, 8) });
+            var box = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 240, BackColor = Mon.Field, ForeColor = Mon.Text, FlatStyle = FlatStyle.Flat, Margin = new Padding(0, 4, 0, 4) };
+            box.Items.AddRange(texts);
+            box.SelectedIndex = Math.Max(0, Array.IndexOf(names, current));
+            table.Controls.Add(box);
+            return box;
+        }
+        var depart = Add("発車合図", _config.AutoConductorDepartBuzzer);
+        var stop = Add("停車予告", _config.AutoConductorStopBuzzer);
+        var note = new Label { Text = $"停車予告は、止まる駅の停目の {AutoConductor.NoticeDistance:0}m 手前で1回鳴らします。", AutoSize = true, ForeColor = Mon.Dim, Margin = new Padding(0, 8, 0, 0) };
+        table.Controls.Add(note);
+        table.SetColumnSpan(note, 2);
+        void Save(object? _, EventArgs __) => crew.SetAutoConductorStyle(_config.AutoConductorPersona, names[depart.SelectedIndex], names[stop.SelectedIndex]);
+        depart.SelectedIndexChanged += Save;
+        stop.SelectedIndexChanged += Save;
+        var host = new Panel { BackColor = Mon.Screen };
+        host.Controls.Add(table);
+        return host;
     }
 
     /// <summary>
@@ -703,7 +838,7 @@ public sealed partial class MainForm : Form
                 ? "継続乗務: このまま運転画面を出ると、在線位置を5分間残します。同じ番線から次のシナリオを始めると、この列番で続けます"
                 : "継続乗務を取り消しました");
         };
-        var bottom = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
+        var bottom = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = Padding.Empty };
         // 行の高さを決めておく（決めていないと、ボタンが欄より高く（100px）なり、真ん中に描く文字が欄の外に出て見えなくなっていた）
         bottom.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         // 運転士: 「車掌乗務を許可」を入れているときだけ、車掌の乗務の申し込みが届く（車掌・特発のみのモードでは出さない）
@@ -719,6 +854,7 @@ public sealed partial class MainForm : Form
         };
         // 車掌乗務の許可のキーは、接続設定の画面に置く
         // 下の切替キーと区切りをそろえる: 継続乗務は右の2つのキーと同じ幅（BuildLayout で決める）、出発要求は残り
+        bottom.ColumnStyles.Add(_autoTwomanColumn); // 自動車掌（運転士だけ。継続乗務と同じ幅）
         bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); // 出発要求（と、その右に並ぶ確認・入換）は左端から
         bottom.ColumnStyles.Add(_continueColumn);
         // 出発要求の欄の右に、入換で動かすボタン（出すときだけ）
@@ -735,8 +871,20 @@ public sealed partial class MainForm : Form
         _ignoreAppearButton.Dock = DockStyle.Right;
         _ignoreAppearButton.Width = 130;
         departCell.Controls.Add(_ignoreAppearButton);
-        bottom.Controls.Add(departCell, 0, 0);
-        bottom.Controls.Add(_continueButton, 1, 0);
+        _autoTwomanButton.Dock = DockStyle.Fill;
+        _autoTwomanButton.Margin = new Padding(0, 3, KeyGap, 3);
+        _autoTwomanButton.Font = new Font(Font.FontFamily, 10f, FontStyle.Bold);
+        _autoTwomanButton.Visible = _role == CrewRole.Driver && _crewPanel != null;
+        _autoTwomanButton.Checked = _crewPanel?.AutoTwoman == true;
+        PaintAutoTwoman();
+        _autoTwomanButton.CheckedChanged += (_, _) =>
+        {
+            PaintAutoTwoman();
+            _crewPanel?.SetAutoTwoman(_autoTwomanButton.Checked);
+        };
+        bottom.Controls.Add(_autoTwomanButton, 0, 0);
+        bottom.Controls.Add(departCell, 1, 0);
+        bottom.Controls.Add(_continueButton, 2, 0);
         // 出発要求の右に並ぶキー（確認・X線入換・取消）は、左にすき間をあけて描く
         ((MonitorKey)_ignoreAppearButton).LeadingGap = KeyGap;
         ((MonitorKey)_shuntCancelButton).LeadingGap = KeyGap;
@@ -1274,21 +1422,12 @@ public sealed partial class MainForm : Form
 
     private void OpenLinkStatus()
     {
-        if (_linkForm is { IsDisposed: false })
-        {
-            if (_linkForm.WindowState == FormWindowState.Minimized) _linkForm.WindowState = FormWindowState.Normal;
-            _linkForm.Activate();
-            return;
-        }
-
-        _linkForm = new LinkStatusForm { Owner = this };
-        // 本体の右に出す（画面からはみ出すなら左に）
-        var area = Screen.FromControl(this).WorkingArea;
-        var x = Right + 4 + _linkForm.Width <= area.Right ? Right + 4 : Math.Max(area.Left, Left - 4 - _linkForm.Width);
-        _linkForm.Location = new Point(x, Math.Max(area.Top, Top));
-        _linkForm.FormClosed += (_, _) => _linkForm = null;
-        _linkForm.ShowItems(_link.Items, _link.LogPath);
-        _linkForm.Show();
+        // 窓を出さずに、設定の画面の中に出す
+        var view = new LinkStatusForm();
+        view.Embed();
+        view.ShowItems(_link.Items, _link.LogPath);
+        ShowSettingsDetail("通信状況", view);
+        _linkForm = view;
     }
 
     private void UpdateLinkView()
@@ -1564,6 +1703,7 @@ public sealed partial class MainForm : Form
             _routeMessage.Text = RouteMessageText(state?.RouteMessage) ?? (_diaLock ? "ダイヤ運転中は、番線・進路はダイヤどおりに自動で扱います（列車からは変えられません）"
                 : state?.Plan.Count > 0 ? "番線は、手前の駅を通過するまで選べます" : "この先に、進路を扱う駅はありません");
             UpdatePlan(state?.Plan ?? new List<StationPlanView>());
+            _crewPanel?.SetPlan(state?.Plan ?? new List<StationPlanView>(), state?.DiaMode == true, state?.DiaDeps); // 自動ツーマンの車掌が、臨時停車・発車時刻・出発抑止を見る
             // 出発要求は運転士が出す（車掌でも、自動運転の間はサーバーが運転士と同じに数えているので出せる）
             _departButton.Enabled = state?.CanRequestDeparture == true && (_role == CrewRole.Driver || (_role == CrewRole.Conductor && _crewPanel?.AutoDriving == true));
             _departButton.Text = state?.DepartureLabel ?? "出発要求";

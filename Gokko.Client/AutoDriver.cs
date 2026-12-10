@@ -496,14 +496,14 @@ public sealed class AutoDriver
     }
 
     /// <summary>停止の現示か（R・停止）。</summary>
-    private static bool IsStop(string? phase) =>
+    internal static bool IsStop(string? phase) =>
         phase is { Length: > 0 } p && (p.StartsWith("R", StringComparison.OrdinalIgnoreCase) || p.Contains("停止") || p.Equals("Stop", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// 並んで建っている信号機（同じ場所の番線ごとの場内など）のうち、自分の進路のものだけを残す。
     /// ゲームは並んでいる信号機をすべて返すので、同じ距離（±10m）の中で一番進める現示を取る。どれも停止なら停止。
     /// </summary>
-    private static List<SignalInfo> OnRoute(IReadOnlyList<SignalInfo> signals)
+    internal static List<SignalInfo> OnRoute(IReadOnlyList<SignalInfo> signals)
     {
         var result = new List<SignalInfo>();
         foreach (var sig in signals.Where(x => x.distance >= 0).OrderBy(x => x.distance))

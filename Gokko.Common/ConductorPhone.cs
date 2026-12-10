@@ -42,7 +42,9 @@ public sealed class PhoneInput
         "LeftKey", "LeftOpen", "LeftClose", "LeftReOpen", "RightKey", "RightOpen", "RightClose", "RightReOpen",
         "ToggleEB", "Joukou", "Buzzer", "door34sw", "doorCutSw",
         // 運転士の画面（ツーマンの運転士。運転台の車掌スイッチと同じに、自分のゲームと車掌・添乗のゲームのドアを扱う）
-        "DoorOpnLeft", "DoorClsLeft", "DoorOpnRight", "DoorClsRight"
+        "DoorOpnLeft", "DoorClsLeft", "DoorOpnRight", "DoorClsRight",
+        // 運転士の画面: 自動ツーマンの入・切（押すたびに入れ替える）
+        "AutoTwoman"
     };
 
     /// <summary>運転士の画面のドアの名前（ゲームのボタン名のまま）。</summary>
@@ -97,6 +99,12 @@ public sealed class ConductorPanelState
 
     /// <summary>自動運転（車掌モード）が入っているか。</summary>
     public bool Auto { get; set; }
+
+    /// <summary>運転士: 自動ツーマン（車掌がいない列車で、クライアントがドアを扱う）が入っているか。</summary>
+    public bool AutoTwoman { get; set; }
+
+    /// <summary>運転士: 自動車掌の今の様子（「乗降中（あと 12 秒）」「車掌が乗っているので休んでいます」など）。</summary>
+    public string AutoTwomanNote { get; set; } = "";
 
     /// <summary>ゲームの運転画面にいるか。</summary>
     public bool InGame { get; set; }
