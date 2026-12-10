@@ -54,6 +54,7 @@ builder.Services.AddSingleton<RouteEngine>();
 builder.Services.AddSingleton<ProtectionRadio>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<RadioPhones>(); // スマホの列車無線（受話器）
+builder.Services.AddSingleton<ConductorPhones>(); // スマホの車掌盤（PC の車掌用操作盤のリモコン。中継だけ）
 builder.Services.AddSingleton<RadioMonitors>(); // 列車無線のモニター（受信だけ。radio-monitor.html）
 builder.Services.AddSingleton<TrainRadio>();
 builder.Services.AddSingleton<DispatcherProtection>();
@@ -213,6 +214,7 @@ app.MapHub<PhoneHub>(Protocol.PhoneHubPath);
 app.MapHub<RadioMonitorHub>(RadioMonitorHub.Path);
 app.MapHub<ExtensionHub>(ExtensionProtocol.HubPath);
 app.MapHub<OnboardPhoneHub>(OnboardPhoneHub.Path); // 乗務タブレット（スマホ）のマイクで放送装置に話す
+app.MapHub<ConductorPhoneHub>(ConductorPhoneProtocol.HubPath); // スマホの車掌盤（タッチでドア扱い）
 app.MapAdminEndpoints(options);
 app.MapDiscordEndpoints(options);
 app.MapExtensionEndpoints(options);

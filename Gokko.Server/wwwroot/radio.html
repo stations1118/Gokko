@@ -62,7 +62,11 @@
   .row input[type=range] { flex: 1; }
   .hidden { display: none !important; }
   .menu-link { display: inline-block; margin-bottom: 6px; color: inherit; opacity: .75; text-decoration: none; font-size: 14px; }
+  /* スマホの車掌盤（conductor.html）の中に出すときは、見出しと注意書きを省く */
+  .embedded h1, .embedded .note { display: none; }
+  .embedded body { padding: 4px 2px; }
 </style>
+<script>try { if (window.top !== window.self) document.documentElement.classList.add("embedded"); } catch (e) { document.documentElement.classList.add("embedded"); }</script>
 <script src="common.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.7/signalr.min.js"></script>
 <script src="menulink.js"></script>

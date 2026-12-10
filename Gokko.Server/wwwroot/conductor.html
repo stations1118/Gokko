@@ -1,0 +1,729 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#111820">
+<title>車掌盤（スマホ）</title>
+<style>
+  /* スマホの車掌盤。PC のクライアントで乗っている本人の、車掌用操作盤（車掌）・運転台の車掌スイッチ（運転士）のリモコンになる。
+     車掌は PC の車掌用操作盤と同じ並び（車掌スイッチの絵・戸閉保安装置の表示灯・乗降促進とブザーは縦に積む）。
+     運転士はドアの扱いの画面（閉・開は押すと点滅し、設定で動く）。縦（片手）と横（両手）で並びを変える */
+  :root {
+    --bg: #111820; --card: #1a2430; --card2: #233142; --line: #2c3a4a; --fg: #e9eff6; --muted: #8fa1b5;
+    --accent: #2f7fe0; --ok: #23a35a; --warn: #d99a1c; --ng: #d33b3b; --key: #f0aa28;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background: var(--bg); color: var(--fg); font-family: system-ui, -apple-system, "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif;
+    font-size: 15px; line-height: 1.4; font-variant-numeric: tabular-nums;
+    padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+    -webkit-user-select: none; user-select: none; overscroll-behavior: none;
+  }
+  .hidden { display: none !important; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .menu-link { display: inline-block; margin-bottom: 6px; color: inherit; opacity: .75; text-decoration: none; font-size: 14px; }
+  button { font: inherit; color: var(--fg); background: var(--card2); border: 1px solid var(--line); border-radius: 12px; cursor: pointer; touch-action: none; }
+  input { font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; width: 100%; -webkit-user-select: text; user-select: text; }
+  .error { color: var(--warn); font-size: 13px; min-height: 1.3em; }
+  button.held { filter: brightness(1.5); transform: scale(.97); }
+
+  /* ログイン */
+  #loginView { max-width: 420px; margin: 0 auto; display: flex; flex-direction: column; gap: 8px; }
+  #loginView button.wide { padding: 12px; background: var(--accent); border: none; font-weight: 600; }
+
+  .banner { border-radius: 12px; padding: 10px 12px; font-weight: 600; text-align: center; background: var(--ng); color: #fff; margin: 0 auto 10px; max-width: 760px; }
+  .banner.warn { background: var(--warn); color: #1a1200; }
+
+  /* ===== 車掌の画面 =====
+     縦: 上から 列番・時刻 → 停目 → 非常 → 戸閉保安装置 → 車掌スイッチ（左・右）→ NFB → 乗降促進 → ブザー → 時刻表 → 放送・無線
+     横: 左右の端に車掌スイッチ、真ん中にほかを縦に並べる */
+  #cond { display: flex; flex-direction: column; gap: 10px; max-width: 760px; margin: 0 auto; }
+  #center { display: contents; }
+  #cswRow { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; order: 5; }
+  #headCard { order: 1; } #stopCard { order: 2; } #eb { order: 3; } #lockRow { order: 4; }
+  #nfbRow { order: 6; } #joukou { order: 7; } #buzzer { order: 8; } #msg { order: 9; } #ttCard { order: 10; } #comms { order: 11; } #foot { order: 12; }
+  @media (orientation: landscape) and (min-width: 600px) {
+    #cond { display: grid; max-width: none; grid-template-columns: minmax(150px, 1fr) minmax(0, 2.2fr) minmax(150px, 1fr); align-items: start; }
+    #cswRow { display: contents; }
+    #cswL { grid-column: 1; grid-row: 1; position: sticky; top: 0; }
+    #center { display: flex; flex-direction: column; gap: 10px; grid-column: 2; grid-row: 1; min-width: 0; }
+    #cswR { grid-column: 3; grid-row: 1; position: sticky; top: 0; }
+  }
+
+  /* 上の帯: 列番・運転士・通信、時刻・発車まで */
+  .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+  .head .train { font-size: 22px; font-weight: 700; }
+  .head .link { flex: 1; min-width: 0; font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .head .link.ok { color: var(--ok); }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); margin-right: 4px; vertical-align: 1px; }
+  .dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.ng { background: var(--ng); }
+  .clockrow { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; margin-top: 2px; }
+  .clock { font-size: 30px; font-weight: 700; letter-spacing: .02em; }
+  .count { font-size: 15px; } .count b { font-size: 20px; } .late { color: #ff8a80; }
+  .info { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; margin-top: 4px; }
+  .info .sta { font-size: 17px; font-weight: 700; }
+  .info .speed { margin-left: auto; font-size: 17px; font-weight: 600; }
+  .door { font-size: 13px; padding: 2px 8px; border-radius: 999px; background: var(--card2); }
+  .door.closed { background: #1d4d33; color: #8ff0b8; } .door.open { background: #5a2a1a; color: #ffb38a; }
+
+  /* 停目: 真ん中の線が自分（車掌の位置）。停止位置目標（両数の黄色い四角）の方が走ってくる（右から左へ）。
+     ±20m までは等しい縮尺、その先は縮めて 300m で端 */
+  .stop .nums { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .stop .big { font-size: 24px; font-weight: 700; }
+  .stop .big.okc { color: #8ff0b8; } .stop .big.over { color: #ff8a80; } .stop .big.short { color: #ffd28a; }
+  .track { position: relative; height: 70px; margin-top: 6px; background: #0c1219; border-radius: 8px; overflow: hidden; }
+  .track .okzone { position: absolute; top: 0; bottom: 0; background: #23a35a33; }
+  .track .tick { position: absolute; bottom: 0; width: 1px; height: 8px; background: #4a5a6c; }
+  .track .tick b { position: absolute; bottom: 9px; left: 0; transform: translateX(-50%); font-size: 9px; font-weight: 400; color: #6c7d90; white-space: nowrap; }
+  .track .me { position: absolute; top: 0; bottom: 0; left: 50%; width: 2px; margin-left: -1px; background: #fff; box-shadow: 0 0 6px #fff8; z-index: 2; }
+  .track .marker { position: absolute; top: 12px; width: 38px; height: 38px; margin-left: -19px; background: #a9bd16; border: 1px solid #6f7d0a; border-radius: 2px;
+    color: #10140a; font: 600 26px/36px system-ui, sans-serif; text-align: center; z-index: 1; transition: left .2s linear; }
+  .track .marker.edge { opacity: .55; }
+  .stop.rough .marker, .stop.rough .big { opacity: .6; }
+  .tag { font-size: 11px; padding: 1px 6px; border-radius: 6px; background: var(--card2); color: var(--muted); }
+
+  /* 非常ブレーキ */
+  #eb { min-height: 58px; font-size: 19px; font-weight: 700; color: #ff8a8a; border: 2px solid var(--ng); background: #2a1416; }
+  #eb.on { background: var(--ng); color: #fff; }
+
+  /* 戸閉保安装置の表示灯（ゲームの車内と同じ: 開ロック中は緑の「走行」、外れたらオレンジの「解錠」） */
+  .lock { display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 12px; color: var(--muted); }
+  .lock b { display: inline-block; min-width: 52px; padding: 2px 8px; border-radius: 4px; text-align: center; font-size: 15px; }
+  .lock .run { background: #183c2a; color: #5f7a68; } .lock .run.on { background: #28c86e; color: #0b1a10; }
+  .lock .unl { background: #462e10; color: #84704c; } .lock .unl.on { background: #ffa828; color: #1a1000; }
+
+  /* 車掌スイッチ（クライアントと同じ絵。上のレバーの所は閉、真ん中のスイッチの所は鍵、下のレバーの所は開） */
+  .csw { display: flex; flex-direction: column; gap: 8px; }
+  .csw h2 { margin: 0; font-size: 15px; text-align: center; color: var(--muted); }
+  .csw .board { background: #e2e7ee; border-radius: 14px; padding: 8px 6px 4px; display: flex; flex-direction: column; align-items: center; touch-action: none; cursor: pointer; }
+  .csw .pic { position: relative; aspect-ratio: 327 / 616; width: min(100%, calc(46vh * 327 / 616)); }
+  @media (orientation: landscape) and (min-width: 600px) { .csw .pic { width: min(100%, calc(70vh * 327 / 616)); } }
+  .csw .pic img { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .csw .hint { font-size: 12px; color: #6e7682; padding: 2px 0; text-align: center; }
+  .csw.keyed .hint { color: #28303a; }
+  .csw .board.flash { filter: brightness(.9); }
+  .csw .reopen { min-height: 48px; font-size: 15px; }
+
+  /* NFB（3/4閉・羽衣橋）: 押すたびに入・切。入なら横の表示が赤く光る */
+  #nfbRow { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .nfb { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 12px; background: #c9d3c3; border: none; color: #222; min-height: 64px; }
+  .nfb .sw { width: 22px; height: 44px; border-radius: 4px; background: #16191e; position: relative; flex: none; }
+  .nfb .sw::after { content: ""; position: absolute; left: 4px; right: 4px; height: 14px; top: 24px; background: #555; border-radius: 2px; }
+  .nfb.on .sw::after { top: 6px; background: #f2f2f2; }
+  .nfb .lbl { flex: 1; display: flex; flex-direction: column; gap: 3px; align-items: stretch; }
+  .nfb .lamp { background: #7a3a3a; color: #c79a9a; font-weight: 700; font-size: 16px; text-align: center; border-radius: 3px; padding: 1px 0; }
+  .nfb.on .lamp { background: #e8302e; color: #fff; }
+  .nfb .name { background: #232a33; color: #e9eff6; font-size: 13px; text-align: center; border-radius: 3px; padding: 1px 0; }
+
+  #joukou, #buzzer { min-height: 56px; font-size: 18px; font-weight: 700; }
+  #joukou.on, #buzzer.on { background: var(--accent); }
+  .msg { text-align: center; font-size: 13px; color: var(--muted); min-height: 1.3em; }
+
+  /* 時刻表（前後の数駅。押すと全部） */
+  .tt { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .tt td { padding: 4px 4px; border-top: 1px solid var(--line); white-space: nowrap; }
+  .tt tr:first-child td { border-top: none; }
+  .tt .nm { width: 100%; white-space: normal; }
+  .tt .tm { text-align: right; } .tt .tm small { color: var(--muted); font-size: 11px; }
+  .tt .trk { text-align: center; color: var(--muted); }
+  .tt .trk.chg { color: var(--key); font-weight: 700; }
+  .tt tr.passed { color: var(--muted); }
+  .tt tr.now td { background: #2f7fe022; } .tt tr.now .nm { font-weight: 700; }
+  .tt tr.now td:first-child { box-shadow: inset 3px 0 var(--accent); }
+  .ttmore { display: block; width: 100%; margin-top: 4px; padding: 4px; background: none; border: none; color: var(--muted); font-size: 12px; }
+
+  /* 放送（車内・車外・連絡）と列車無線 */
+  #comms { display: flex; flex-direction: column; gap: 8px; }
+  .ob-head { display: flex; gap: 8px; align-items: baseline; font-size: 12px; color: var(--muted); }
+  .ob-head b { color: var(--fg); font-size: 14px; } .ob-other { color: #fcd34d; }
+  .ob-buttons { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .ob-buttons button { font-size: 17px; font-weight: 700; padding: 12px 0; touch-action: manipulation; }
+  .ob-buttons button:disabled { color: #6b7280; }
+  .ob-buttons button.on-inside, .ob-buttons button.on-outside, .ob-buttons button.on-intercom { background: #38bdf8; border-color: #38bdf8; color: #082f49; }
+  .ob-mic { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: center; }
+  .ob-mic button { font-size: 14px; padding: 8px 12px; touch-action: manipulation; }
+  .ob-mic button.on { background: #dc2626; border-color: #dc2626; color: #fff; }
+  .ob-meter { height: 8px; border-radius: 4px; background: #374151; overflow: hidden; }
+  .ob-meter i { display: block; height: 100%; width: 0; background: #4ade80; }
+  .ob-meter.tx i { background: #f87171; }
+  .ob-msg { font-size: 12px; color: var(--muted); min-height: 1.2em; }
+  .ob-off { font-size: 13px; color: var(--muted); }
+  #radio summary { cursor: pointer; padding: 10px 12px; border-radius: 12px; background: var(--card2); border: 1px solid var(--line); font-weight: 600; list-style: none; }
+  #radio summary::-webkit-details-marker { display: none; }
+  #radio iframe { width: 100%; height: 560px; border: none; border-radius: 12px; margin-top: 8px; background: var(--bg); }
+  .foot { text-align: right; font-size: 13px; } .foot button { background: none; border: none; color: var(--muted); text-decoration: underline; padding: 4px; touch-action: manipulation; }
+
+  /* ===== 運転士の画面（ドアの扱い） =====
+     閉・開を押すと、そのボタンと設定が点滅し、設定を押すと動く（もう一度押すと取り消し）。再開閉・乗降促進は押している間だけ */
+  #drv { max-width: 980px; margin: 0 auto; background: #0e2147; border: 1px solid #2a4680; border-radius: 6px; padding: 8px; color: #e8eefc; }
+  .t-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; padding: 4px 6px 8px; border-bottom: 1px solid #2a4680; }
+  .t-top .t-title { color: #7ee0a6; font-size: 15px; }
+  .t-top .t-train { font-size: 13px; color: #b9c6e6; } .t-top .t-train b { font-size: 24px; color: #7ee0a6; letter-spacing: .15em; margin-left: 6px; }
+  .t-top .t-clock { margin-left: auto; font-size: 22px; letter-spacing: .08em; }
+  .t-top .t-speed { font-size: 16px; }
+  .t-top .lock { margin-left: 4px; }
+  .t-doors { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; align-items: center; padding: 10px 6px; font-size: 12px; color: #b9c6e6; }
+  .t-doors .cars, .t-doors .train { display: flex; gap: 6px; justify-content: center; } /* 開閉の行と号車の行は同じ幅・同じ間隔 */
+  .t-doors .cars i { display: block; flex: 1; min-width: 0; max-width: 60px; height: 22px; border: 1px solid #c8d4f0; font: 600 13px/20px system-ui, sans-serif; font-style: normal; text-align: center; color: #c8d4f0; }
+  .t-doors .cars i.open { background: #f2c037; border-color: #f2c037; color: #2a1f00; }
+
+  .t-doors .train span { flex: 1; min-width: 0; max-width: 60px; text-align: center; border: 1px solid #8ea2cc; border-radius: 3px; font-size: 11px; color: #c8d4f0; }
+  .t-grid { display: grid; grid-template-columns: 1fr 1.05fr 1fr; grid-template-areas: "cl jk cr" "ol set or" "rl set rr" "bz bz bz"; gap: 6px; }
+  .t-grid button { min-height: 64px; font-size: 26px; border-radius: 4px; border: 1px solid #1a1a1a; box-shadow: inset 0 1px #fff8, inset 0 -2px #0004; }
+  .t-close { background: #f5cfe6; color: #6a5a8a; }
+  .t-open { background: #31b54a; color: #0d2a12; }
+  .t-open.locked { background: #3a5a40; color: #6c8a70; }
+  .t-reopen { background: #f5b321; color: #e0281e; }
+  .t-joukou { background: #1b3a8f; color: #fff; font-size: 20px !important; border-color: #5a78c8 !important; }
+  .t-set { background: #1b3a8f; color: #fff; font-size: 34px !important; letter-spacing: .5em; border-color: #5a78c8 !important; }
+  .t-buzzer { background: #2b3f6e; color: #fff; font-size: 20px !important; min-height: 52px !important; border-color: #5a78c8 !important; }
+  .t-buzzer.held, .t-joukou.held { background: #3d63c8; }
+  /* 画面の切り替え（車掌・運転士） */
+  .viewsw { display: flex; justify-content: center; gap: 0; margin: 0 auto 8px; max-width: 260px; }
+  .viewsw button { flex: 1; padding: 5px 0; font-size: 14px; border-radius: 0; touch-action: manipulation; color: var(--muted); }
+  .viewsw button:first-child { border-radius: 10px 0 0 10px; } .viewsw button:last-child { border-radius: 0 10px 10px 0; }
+  .viewsw button.on { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
+  .t-grid .pending, .t-set.pending { animation: blink 1s steps(1) infinite; } /* 0.5秒おきに点滅 */
+  @keyframes blink { 50% { filter: brightness(.45); } }
+  .t-side { display: grid; grid-template-columns: 1fr 1.05fr 1fr; gap: 6px; font-size: 12px; color: #b9c6e6; text-align: center; margin-bottom: 4px; }
+  .t-msg { min-height: 1.4em; padding: 6px 4px 0; font-size: 13px; color: #b9c6e6; }
+  .t-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-top: 6px; font-size: 12px; color: #8ea2cc; }
+  .t-foot button { background: none; border: none; color: #8ea2cc; text-decoration: underline; padding: 4px; touch-action: manipulation; }
+  @media (orientation: portrait) { .t-grid button { min-height: 76px; } .t-set { letter-spacing: .2em; } }
+  /* 横のスマホ（高さが低い）: 1画面に収める */
+  @media (orientation: landscape) and (max-height: 500px) {
+    body:has(#drv:not(.hidden)) .menu-link { display: none; }
+    #drv { padding: 4px 8px; }
+    .t-top { padding: 0 4px 4px; } .t-top .t-train b { font-size: 20px; } .t-top .t-clock { font-size: 18px; }
+    .t-doors { padding: 4px 6px; gap: 3px 10px; } .t-doors .cars i { height: 18px; line-height: 16px; font-size: 12px; }
+    .t-side { margin-bottom: 2px; }
+    .t-grid { gap: 5px; } .t-grid button { min-height: calc((100vh - 268px) / 3); font-size: 22px; } .t-grid .t-buzzer { min-height: 36px !important; font-size: 17px !important; } .viewsw { margin-bottom: 4px; } .viewsw button { padding: 2px 0; }
+    .t-msg { padding-top: 2px; } .t-foot { padding-top: 0; }
+  }
+</style>
+<script src="common.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.7/signalr.min.js"></script>
+<script src="menulink.js"></script>
+<script src="crewsession.js"></script>
+<script src="gameclock.js"></script>
+<script src="onboard.js"></script>
+</head>
+<body>
+<a href="menu.html" data-menu-link class="menu-link">‹ メニュー</a>
+
+<!-- ログイン（乗務タブレット・列車無線と同じ社員番号とパスワード） -->
+<section class="card hidden" id="loginView">
+  <div style="font-size:17px;font-weight:700">🚪 車掌盤（スマホ）</div>
+  <div class="muted">PC のクライアントと同じ社員番号でログインしてください。PC で車掌か運転士として乗っている間、このスマホから車掌用操作盤・ドアの扱いの画面を扱えます（画面は上で車掌・運転士を選べます）。</div>
+  <label for="loginId">社員番号</label><input type="text" id="loginId" inputmode="numeric" autocomplete="username">
+  <label for="loginPw">パスワード</label><input type="password" id="loginPw" autocomplete="current-password">
+  <button class="wide" id="loginBtn">ログイン</button>
+  <div class="error" id="loginError"></div>
+</section>
+
+<div class="hidden" id="app">
+  <!-- 画面はどちらの役で乗っていても選べる（このブラウザに覚える） -->
+  <div class="viewsw" id="viewsw"><button data-view="Conductor">車掌</button><button data-view="Driver">運転士</button></div>
+  <div id="banner" class="banner hidden"></div>
+
+  <!-- ===== 車掌 ===== -->
+  <div id="cond">
+    <div id="center">
+      <div class="card" id="headCard">
+        <div class="head"><span class="train" id="train">列番 ―</span><span class="link" id="link"><span class="dot"></span>接続しています…</span></div>
+        <div class="clockrow"><span class="clock" id="clock">--:--:--</span><span class="count" id="count"></span></div>
+        <div class="info"><span class="sta" id="sta">―</span><span class="door" id="door">ドア ―</span><span class="speed" id="speed">0km/h</span></div>
+      </div>
+      <div class="card stop" id="stopCard">
+        <div class="nums"><span class="big" id="stopBig">停目 ―</span><span class="muted" id="stopSub"></span></div>
+        <div class="track" id="track"><div class="okzone" id="okZone"></div><div class="me"></div><div class="marker hidden" id="marker"></div></div>
+      </div>
+      <button id="eb" data-press="ToggleEB">非常ブレーキ</button>
+      <div class="lock" id="lockRow"><span>戸閉保安装置</span><b class="run">走行</b><b class="unl">解錠</b></div>
+      <div id="nfbRow">
+        <button class="nfb" data-press="door34sw" id="door34"><span class="sw"></span><span class="lbl"><span class="lamp">閉</span><span class="name">3/4閉</span></span></button>
+        <button class="nfb" data-press="doorCutSw" id="doorCut"><span class="sw"></span><span class="lbl"><span class="lamp">締切</span><span class="name">羽衣橋</span></span></button>
+      </div>
+      <button id="joukou" data-press="Joukou">乗降促進</button>
+      <button id="buzzer" data-press="Buzzer">ブザー</button>
+      <div class="msg" id="msg"></div>
+      <div class="card" id="ttCard">
+        <table class="tt" id="tt"><tr><td class="muted">時刻表を読んでいます…</td></tr></table>
+        <button class="ttmore" id="ttMore">全部を出す ▼</button>
+      </div>
+      <div class="card" id="comms">
+        <div id="onboard"></div>
+        <div class="ob-off hidden" id="obOff">放送は、PC のクライアントで乗務に入ると使えます</div>
+        <details id="radio">
+          <summary>📻 列車無線（このスマホのマイクで話す）</summary>
+          <iframe id="radioFrame" title="列車無線" allow="microphone; autoplay"></iframe>
+        </details>
+      </div>
+      <div class="foot" id="foot"><span class="muted who"></span> <button data-logout>ログアウト</button></div>
+    </div>
+    <div id="cswRow">
+      <section class="csw" id="cswL" data-side="Left">
+        <h2>左</h2>
+        <div class="board"><div class="pic"><img class="lever" src="conductor/close.png" alt=""><img src="conductor/csw.png" alt=""><img class="keyimg hidden" src="conductor/key.png" alt=""></div><div class="hint">真ん中を押すと鍵</div></div>
+        <button class="reopen" data-press="LeftReOpen">再開閉</button>
+      </section>
+      <section class="csw" id="cswR" data-side="Right">
+        <h2>右</h2>
+        <div class="board"><div class="pic"><img class="lever" src="conductor/close.png" alt=""><img src="conductor/csw.png" alt=""><img class="keyimg hidden" src="conductor/key.png" alt=""></div><div class="hint">真ん中を押すと鍵</div></div>
+        <button class="reopen" data-press="RightReOpen">再開閉</button>
+      </section>
+    </div>
+  </div>
+
+  <!-- ===== 運転士（ドアの扱い） ===== -->
+  <div id="drv" class="hidden">
+    <div class="t-top">
+      <span class="t-title">扉操作</span>
+      <span class="t-train">列車番号<b id="dTrain">―</b></span>
+      <span class="lock" id="dLock"><span>戸閉保安装置</span><b class="run">走行</b><b class="unl">解錠</b></span>
+      <span class="t-speed" id="dSpeed">0km/h</span>
+      <span class="t-clock" id="dClock">--:--:--</span>
+    </div>
+    <div class="t-doors">
+      <span>【左側】</span><div class="cars" id="dLeft"></div>
+      <span></span><div class="train" id="dCars"></div>
+      <span>【右側】</span><div class="cars" id="dRight"></div>
+    </div>
+    <div class="t-side"><span>左</span><span></span><span>右</span></div>
+    <div class="t-grid">
+      <button class="t-close" style="grid-area:cl" data-drv="DoorClsLeft">閉</button>
+      <button class="t-joukou" style="grid-area:jk" data-press="Joukou">乗降促進</button>
+      <button class="t-close" style="grid-area:cr" data-drv="DoorClsRight">閉</button>
+      <button class="t-open" style="grid-area:ol" data-drv="DoorOpnLeft">開</button>
+      <button class="t-set" style="grid-area:set" id="dSet">設定</button>
+      <button class="t-open" style="grid-area:or" data-drv="DoorOpnRight">開</button>
+      <button class="t-reopen" style="grid-area:rl" data-press="LeftReOpen">再開閉</button>
+      <button class="t-reopen" style="grid-area:rr" data-press="RightReOpen">再開閉</button>
+      <button class="t-buzzer" style="grid-area:bz" data-press="Buzzer">ブザー</button>
+    </div>
+    <div class="t-msg" id="dMsg"></div>
+    <div class="t-foot"><span id="dLink"></span><span><span class="who"></span> <button data-logout>ログアウト</button></span></div>
+  </div>
+</div>
+
+<script>
+  // スマホの車掌盤。
+  // ・ログインの合い札で /conductor-phone に参加すると、サーバーが同じ社員番号で車掌か運転士として乗っている PC のクライアントに結ぶ
+  // ・車掌: 押した・離したを送るだけ。鍵・走行中の開ロック・左右のドアのボタン名・自分と運転士のゲームへの送り出しは、PC の操作盤がそのまま行う
+  // ・運転士: 閉・開は「押す → 設定」で、ゲームのボタン名（DoorClsLeft など）を送る。PC が自分のゲームと車掌・添乗のゲームで扱う（走行中の開は PC が断る）
+  //   押している間だけのもの（再開閉・乗降促進・ブザー）は 0.3 秒ごとに送り直す（届かなくなったら PC が離したことにする）
+  // ・画面の値は PC が計算して送ってくる（停目までの残りは車掌モードの自動運転と同じ計算）。サーバーは中継だけ
+  // ・時刻はロープレ時刻（gameclock.js）。時刻表は列番が変わったときと 30 秒ごとに読む（乗務タブレットと同じ /api/tid/tablet）
+  const $ = (id) => document.getElementById(id);
+  const MOMENTARY = new Set(["LeftReOpen", "RightReOpen", "Joukou", "Buzzer"]);
+  const STALE_MS = 3000, PENDING_MS = 10000;
+  let user = GokkoCrew.id(), token = GokkoCrew.token();
+  let conn = null, state = null, stateAt = 0, rtt = -1, replaced = false;
+  const held = new Map(); // 押している名前 → { el, timer }
+
+  function show(view) {
+    $("loginView").classList.toggle("hidden", view !== "login");
+    $("app").classList.toggle("hidden", view !== "app");
+    for (const w of document.querySelectorAll(".who")) w.textContent = user ? `ID:${user}` : "";
+  }
+
+  // ---- ログイン ----
+  $("loginBtn").onclick = async () => {
+    $("loginError").textContent = "";
+    try {
+      const { ok, json: j } = await Gokko.crewLogin($("loginId").value.trim(), $("loginPw").value, $("loginView"));
+      if (!ok) throw new Error(j.message || "ログインできませんでした");
+      user = j.id; token = j.token; GokkoCrew.login(user, token);
+      $("loginPw").value = "";
+      start();
+    } catch (e) { $("loginError").textContent = e.message; }
+  };
+  $("loginPw").addEventListener("keydown", (e) => { if (e.key === "Enter") $("loginBtn").click(); });
+  GokkoCrew.discordButton($("loginView"), $("loginError"));
+  for (const b of document.querySelectorAll("[data-logout]")) b.onclick = async () => {
+    releaseAll(); cancelPending();
+    onboard.stopMic();
+    try { await conn?.stop(); } catch (e) {}
+    conn = null;
+    await Gokko.crewLogout(token);
+    GokkoCrew.logout(); user = ""; token = "";
+    show("login");
+  };
+
+  // ---- 接続（切れたら3秒ごとにつなぎ直す） ----
+  async function start() {
+    show("app");
+    replaced = false;
+    conn = new signalR.HubConnectionBuilder().withUrl("/conductor-phone")
+      .withAutomaticReconnect({ nextRetryDelayInMilliseconds: (c) => (c.previousRetryCount < 3 ? 1000 : 3000) }).build();
+    conn.on("ReceiveState", (s) => { state = s; stateAt = Date.now(); render(); });
+    conn.on("ReceiveReplaced", () => { replaced = true; releaseAll(); cancelPending(); conn.stop(); render(); });
+    conn.onreconnecting(() => { releaseAll(); cancelPending(); render(); });
+    conn.onreconnected(() => join());
+    conn.onclose(() => { releaseAll(); cancelPending(); render(); if (!replaced && conn) setTimeout(connect, 3000); });
+    await connect();
+  }
+  async function connect() {
+    if (!conn || conn.state !== signalR.HubConnectionState.Disconnected) return;
+    try { await conn.start(); await join(); }
+    catch (e) { render(); setTimeout(connect, 3000); }
+  }
+  async function join() {
+    const r = await conn.invoke("Join", token);
+    if (!r.ok && /ログイン/.test(r.message || "")) {
+      GokkoCrew.logout(); user = ""; token = ""; await conn.stop(); conn = null; show("login"); $("loginError").textContent = r.message;
+    }
+  }
+  const connected = () => conn && conn.state === signalR.HubConnectionState.Connected;
+  // 出す画面（車掌・運転士）。PC の役とは関係なく選べる（どちらの画面のボタンも、PC が役に合わせて扱う）
+  let view = (() => { try { return localStorage.getItem("gokkoCondView") === "Driver" ? "Driver" : "Conductor"; } catch (e) { return "Conductor"; } })();
+  const isDriver = () => view === "Driver";
+  for (const b of document.querySelectorAll("[data-view]")) b.addEventListener("click", () => {
+    view = b.dataset.view;
+    try { localStorage.setItem("gokkoCondView", view); } catch (e) {}
+    render();
+  });
+
+  // ---- 押す ----
+  function press(name, down) {
+    if (!connected()) return;
+    conn.invoke("Press", { name, down }).then((ok) => { if (!ok && down) flash("PC のクライアントで車掌か運転士として乗っていません"); }).catch(() => {});
+  }
+  function release(name) {
+    const h = held.get(name);
+    if (!h) return;
+    held.delete(name);
+    clearInterval(h.timer);
+    h.el.classList.remove("held");
+    if (MOMENTARY.has(name)) press(name, false);
+  }
+  function releaseAll() { for (const name of [...held.keys()]) release(name); }
+  function hold(name, el) {
+    if (held.has(name)) return;
+    el.classList.add("held");
+    const timer = MOMENTARY.has(name) ? setInterval(() => press(name, true), 300) : 0;
+    held.set(name, { el, timer });
+    press(name, true);
+    if (navigator.vibrate) navigator.vibrate(12);
+    keepAwake();
+  }
+  for (const el of document.querySelectorAll("[data-press]")) {
+    const name = el.dataset.press;
+    el.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      try { el.setPointerCapture(e.pointerId); } catch (x) {}
+      hold(name, el);
+    });
+    for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) el.addEventListener(t, () => release(name));
+    el.addEventListener("contextmenu", (e) => e.preventDefault());
+  }
+  // 車掌スイッチの絵: 押した場所で閉・鍵・開（クライアントと同じ。スイッチの板は絵の 95〜525 / 616）
+  for (const box of document.querySelectorAll(".csw")) {
+    const side = box.dataset.side, board = box.querySelector(".board"), pic = box.querySelector(".pic");
+    board.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      const r = pic.getBoundingClientRect();
+      const y = (e.clientY - r.top) / r.height;
+      const name = side + (y < 95 / 616 ? "Close" : y > 525 / 616 ? "Open" : "Key");
+      press(name, true);
+      board.classList.add("flash"); setTimeout(() => board.classList.remove("flash"), 120);
+      if (navigator.vibrate) navigator.vibrate(12);
+      keepAwake();
+    });
+    board.addEventListener("contextmenu", (e) => e.preventDefault());
+  }
+  // ほかのアプリに切り替えた・画面を消したら、押しているものを離す
+  document.addEventListener("visibilitychange", () => { if (document.hidden) { releaseAll(); cancelPending(); } else keepAwake(); });
+
+  // ---- 運転士: 閉・開は押すと点滅し、設定で動く ----
+  let pending = null, pendingTimer = 0;
+  function cancelPending() { pending = null; clearTimeout(pendingTimer); renderPending(); }
+  function renderPending() {
+    for (const b of document.querySelectorAll("[data-drv]")) b.classList.toggle("pending", b.dataset.drv === pending);
+    $("dSet").classList.toggle("pending", !!pending);
+    if (pending && !$("dMsg").dataset.flash) $("dMsg").textContent = "設定を押すと動きます（もう一度押すと取り消し）";
+  }
+  for (const b of document.querySelectorAll("[data-drv]")) {
+    b.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      const name = b.dataset.drv;
+      if (pending === name) { cancelPending(); return; } // もう一度押すと取り消し
+      if (name.startsWith("DoorOpn") && state?.openLocked) { dflash("走行中は開けません"); return; }
+      pending = name;
+      clearTimeout(pendingTimer);
+      pendingTimer = setTimeout(cancelPending, PENDING_MS);
+      renderPending();
+      if (navigator.vibrate) navigator.vibrate(12);
+      keepAwake();
+    });
+  }
+  $("dSet").addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    if (!pending) return;
+    if (pending.startsWith("DoorOpn") && state?.openLocked) { dflash("走行中は開けません"); cancelPending(); return; }
+    press(pending, true);
+    if (navigator.vibrate) navigator.vibrate([12, 40, 12]);
+    cancelPending();
+  });
+
+  let msgTimer = 0;
+  function flash(text) {
+    for (const id of ["msg", "dMsg"]) { $(id).textContent = text; $(id).dataset.flash = "1"; }
+    clearTimeout(msgTimer);
+    msgTimer = setTimeout(() => { $("msg").dataset.flash = $("dMsg").dataset.flash = ""; render(); }, 2500);
+  }
+  const dflash = flash;
+
+  // 画面を消さない（使える端末だけ）
+  let wakeLock = null;
+  async function keepAwake() {
+    try { if ("wakeLock" in navigator && !wakeLock && !document.hidden) { wakeLock = await navigator.wakeLock.request("screen"); wakeLock.addEventListener("release", () => { wakeLock = null; }); } } catch (e) {}
+  }
+
+  // 往復の時間（5秒ごと）
+  setInterval(async () => {
+    if (!connected()) { rtt = -1; return; }
+    const t0 = performance.now();
+    try { await conn.invoke("Ping"); rtt = Math.round(performance.now() - t0); } catch (e) { rtt = -1; }
+  }, 5000);
+
+  // ---- 放送（車内・車外・連絡）。乗務タブレットと同じ部品（onboard.js） ----
+  const onboard = GokkoOnboard.mount($("onboard"), () => token, {
+    onShow: (on) => { $("onboard").classList.toggle("hidden", !on); $("obOff").classList.toggle("hidden", on); },
+  });
+
+  // ---- 表示 ----
+  const fmtM = (m) => `${Math.abs(m) >= 100 ? Math.round(Math.abs(m)) : Math.abs(m).toFixed(1)}m`;
+  let shownRole = "";
+  function render() {
+    const now = Date.now();
+    const fresh = state && now - stateAt < STALE_MS;
+    const s = state || {};
+    const role = isDriver() ? "Driver" : "Conductor";
+    if (role !== shownRole) {
+      shownRole = role;
+      releaseAll(); cancelPending();
+      $("cond").classList.toggle("hidden", role !== "Conductor");
+      $("drv").classList.toggle("hidden", role !== "Driver");
+      onboard.setActive(role === "Conductor");
+      for (const b of document.querySelectorAll("[data-view]")) b.classList.toggle("on", b.dataset.view === role);
+    }
+    // 帯（切れた・届かない）
+    let banner = "", warn = false;
+    if (replaced) banner = "ほかのスマホで車掌盤を開いたので、こちらは外しました";
+    else if (!connected()) banner = "サーバーとの通信が切れています。つなぎ直しています…（PC の操作盤では続けて扱えます）";
+    else if (!fresh) { banner = "PC から届きません。PC のクライアントで車掌か運転士として乗っているか確かめてください"; warn = true; }
+    $("banner").textContent = banner;
+    $("banner").classList.toggle("hidden", !banner);
+    $("banner").classList.toggle("warn", warn);
+
+    for (const box of [$("lockRow"), $("dLock")]) {
+      box.querySelector(".run").classList.toggle("on", !!(fresh && s.openLocked));
+      box.querySelector(".unl").classList.toggle("on", !!(fresh && !s.openLocked));
+    }
+    if (role === "Driver") renderDriver(s, fresh);
+    else renderConductor(s, fresh);
+  }
+
+  function renderConductor(s, fresh) {
+    $("train").textContent = s.train ? `列番 ${s.train}` : "列番 ―";
+    const dot = !connected() ? "ng" : !fresh ? "warn" : s.linkOk ? "ok" : "warn";
+    const rttText = rtt >= 0 ? `　スマホ ${rtt}ms` : "";
+    const pcText = fresh && s.rttMs >= 0 ? `・PC ${s.rttMs}ms` : "";
+    $("link").innerHTML = "";
+    const d = document.createElement("span"); d.className = "dot " + dot; $("link").appendChild(d);
+    $("link").appendChild(document.createTextNode((fresh ? s.link || "" : "") + rttText + pcText));
+    $("link").classList.toggle("ok", !!(fresh && s.linkOk));
+
+    // 次の駅・ドア・速度
+    $("sta").textContent = s.stopStation ? `${s.stopStation}${s.stopTrack ? " " + s.stopTrack + "番" : ""}` : "―";
+    const door = $("door");
+    door.className = "door" + (s.allClose === true ? " closed" : s.allClose === false ? " open" : "");
+    door.textContent = s.allClose === true ? "全閉 ●" : s.allClose === false ? (s.leftOpen && s.rightOpen ? "左右 開" : s.leftOpen ? "左 開" : s.rightOpen ? "右 開" : "開") : "ドア ―";
+    $("speed").textContent = `${Math.round(s.speed || 0)}km/h`;
+
+    renderStop(s, fresh);
+
+    // 車掌スイッチの絵（開閉のレバー・鍵）
+    for (const [side, key, open] of [["L", s.leftKey, s.leftOpen], ["R", s.rightKey, s.rightOpen]]) {
+      const box = $("csw" + side);
+      box.classList.toggle("keyed", !!key);
+      const lever = box.querySelector(".lever"), src = open ? "conductor/open.png" : "conductor/close.png";
+      if (!lever.src.endsWith(src)) lever.src = src;
+      box.querySelector(".keyimg").classList.toggle("hidden", !key);
+      box.querySelector(".hint").textContent = key ? (open ? "開　（上を押すと閉）" : "閉　（下を押すと開）") : "真ん中を押すと鍵";
+    }
+    $("buzzer").classList.toggle("on", !!s.buzzer);
+    $("joukou").classList.toggle("on", !!s.joukou);
+    $("door34").classList.toggle("on", !!s.door34);
+    $("doorCut").classList.toggle("on", !!s.doorCut);
+    $("eb").classList.toggle("on", !!s.emergency); $("eb").textContent = s.emergency ? "非常ブレーキ　入" : "非常ブレーキ";
+    if (!$("msg").dataset.flash) $("msg").textContent = fresh ? (s.auto ? "自動運転 入　" : "") + (s.message || "") : "";
+
+    renderTable(s);
+  }
+
+  // 停目: 真ん中の線が自分。停止位置目標（rem 先）が右にあり、近づくと左へ走ってくる。行き過ぎたら線の左。止まって ±1m なら OK
+  const SCALE_NEAR = 20, SCALE_FAR = 300;
+  function posOf(d) { // 線からの位置（-1〜1）
+    const a = Math.abs(d);
+    const p = a <= SCALE_NEAR ? a / SCALE_NEAR * 0.6 : 0.6 + 0.4 * Math.min(1, Math.log(a / SCALE_NEAR) / Math.log(SCALE_FAR / SCALE_NEAR));
+    return Math.sign(d) * p;
+  }
+  const leftOf = (d) => `${50 + posOf(d) * 46}%`;
+  {
+    const track = $("track");
+    for (const m of [-20, -10, -5, -1, 1, 5, 10, 20, 50, 100, 200]) {
+      const t = document.createElement("div"); t.className = "tick"; t.style.left = leftOf(m);
+      if (Math.abs(m) >= 5) { const b = document.createElement("b"); b.textContent = String(Math.abs(m)); t.appendChild(b); }
+      track.appendChild(t);
+    }
+    $("okZone").style.left = leftOf(-1); $("okZone").style.width = `calc(${leftOf(1)} - ${leftOf(-1)})`;
+  }
+  function renderStop(s, fresh) {
+    const box = $("stopCard"), marker = $("marker");
+    const rem = s.stopRemaining;
+    box.classList.toggle("rough", !s.stopConfirmed);
+    if (!fresh || rem == null) {
+      $("stopBig").textContent = "停目 ―"; $("stopBig").className = "big"; $("stopSub").textContent = "";
+      marker.classList.add("hidden");
+      return;
+    }
+    const stopped = (s.speed || 0) < 0.5;
+    const big = $("stopBig");
+    if (stopped && Math.abs(rem) <= 15) {
+      if (Math.abs(rem) <= 1) { big.textContent = `停目 OK（${rem < 0 ? "+" : "−"}${fmtM(rem)}）`; big.className = "big okc"; }
+      else if (rem < 0) { big.textContent = `${fmtM(rem)} 行き過ぎ`; big.className = "big over"; }
+      else { big.textContent = `${fmtM(rem)} 手前`; big.className = "big short"; }
+    } else {
+      big.textContent = rem < 0 ? `${fmtM(rem)} 行き過ぎ` : `あと ${fmtM(rem)}`;
+      big.className = "big" + (rem < -1 ? " over" : "");
+    }
+    $("stopSub").innerHTML = "";
+    const sub = document.createElement("span");
+    sub.textContent = `${s.cars ? s.cars + "両停目" : "停目"} `;
+    const tag = document.createElement("span"); tag.className = "tag"; tag.textContent = s.stopConfirmed ? "確定" : "おおよそ";
+    $("stopSub").append(sub, tag);
+    marker.classList.remove("hidden");
+    marker.textContent = s.cars || "";
+    marker.style.left = leftOf(rem);
+    marker.classList.toggle("edge", Math.abs(rem) > SCALE_FAR);
+  }
+
+  // ---- 時刻表 ----
+  let tt = null, ttTrain = "", ttAt = 0, ttAll = false, ttLoading = false;
+  async function loadTable(train) {
+    if (ttLoading) return;
+    ttLoading = true;
+    try {
+      const r = await fetch(`/api/tid/tablet?train=${encodeURIComponent(train)}`, { headers: { "X-Crew-Token": token }, cache: "no-store" });
+      const j = await r.json();
+      tt = r.ok ? j : { message: j.message || "時刻表を読めませんでした" };
+    } catch (e) { tt = { message: "時刻表を読めませんでした" }; }
+    ttTrain = train; ttAt = Date.now(); ttLoading = false;
+    render();
+  }
+  $("ttMore").onclick = () => { ttAll = !ttAll; render(); };
+  const daySecOf = (t) => { const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(t || ""); return m ? +m[1] * 3600 + +m[2] * 60 + +(m[3] || 0) : null; };
+  const isStop = (x) => x.stop !== "通" || x.stopChange === "停車";
+
+  // 今の駅（止まる駅）: PC から届いた止まる駅の名前、なければ時刻表の「次」
+  function currentIndex(s) {
+    const rows = tt?.stops || [];
+    if (s.stopStation) { const i = rows.findIndex((x) => !x.passed && x.name === s.stopStation); if (i >= 0) return i; const j = rows.findIndex((x) => x.name === s.stopStation); if (j >= 0) return j; }
+    return tt?.next ?? -1;
+  }
+
+  function renderTable(s) {
+    const train = s.train || "";
+    if (train && (train !== ttTrain || Date.now() - ttAt > 30000)) loadTable(train);
+    const table = $("tt");
+    table.innerHTML = "";
+    const addMsg = (text) => { const tr = table.insertRow(); const td = tr.insertCell(); td.className = "muted"; td.textContent = text; };
+    if (!train) { addMsg("列番を確定すると時刻表を出します"); $("ttMore").classList.add("hidden"); $("count").textContent = ""; return; }
+    if (!tt || ttTrain !== train) { addMsg("時刻表を読んでいます…"); return; }
+    if (!tt.stops) { addMsg(tt.message || "時刻表がありません"); return; }
+    $("ttMore").classList.remove("hidden");
+    $("ttMore").textContent = ttAll ? "前後の駅だけにする ▲" : "全部を出す ▼";
+    const rows = tt.stops.map((x, i) => ({ ...x, i })).filter(isStop);
+    const cur = currentIndex(s);
+    let at = rows.findIndex((x) => x.i >= cur);
+    if (at < 0) at = rows.length - 1;
+    const shown = ttAll ? rows : rows.slice(Math.max(0, at - 1), at + 3);
+    for (const x of shown) {
+      const tr = table.insertRow();
+      if (x.i === cur) tr.className = "now"; else if (x.passed || x.i < cur) tr.className = "passed";
+      const nm = tr.insertCell(); nm.className = "nm"; nm.textContent = (x.i === cur ? "▶ " : "") + x.name + (x.stop === "臨停" || x.stopChange === "停車" ? "（臨停）" : "");
+      const trk = tr.insertCell(); trk.className = "trk" + (x.newTrack ? " chg" : "");
+      trk.textContent = x.newTrack ? `${x.newTrack}番` : x.track ? `${x.track}番` : "";
+      for (const t of [x.arr, x.dep]) {
+        const td = tr.insertCell(); td.className = "tm";
+        const m = /^(\d{1,2}:\d{2})(?::(\d{2}))?/.exec(t || "");
+        if (m) { td.textContent = m[1]; if (m[2] && m[2] !== "00") { const sm = document.createElement("small"); sm.textContent = ":" + m[2]; td.appendChild(sm); } }
+        else td.textContent = t ? t : "";
+      }
+    }
+    // 発車まで（今の駅に止まっていれば、その駅の発車時刻まで）／到着まで（走っていれば次の駅の着）
+    const row = tt.stops[cur];
+    const nowSec = GokkoClock.daySec(GokkoClock.now());
+    const stopped = (s.speed || 0) < 0.5 && s.stopRemaining != null && Math.abs(s.stopRemaining) <= 15;
+    const target = row ? (stopped ? row.dep : row.arr || row.dep) : null;
+    const ts = daySecOf(target);
+    const count = $("count");
+    count.textContent = "";
+    let diff = ts == null ? null : ts - nowSec;
+    if (diff != null) { if (diff > 43200) diff -= 86400; if (diff < -43200) diff += 86400; }
+    if (diff != null && Math.abs(diff) <= 3600) { // 1時間より離れていれば出さない（ロープレ時刻を合わせていないとき）
+      const m = Math.floor(Math.abs(diff) / 60), sec = Math.floor(Math.abs(diff) % 60);
+      const label = document.createTextNode(stopped ? "発車まで " : "到着まで ");
+      const b = document.createElement("b"); b.textContent = `${diff < 0 ? "+" : ""}${m}:${String(sec).padStart(2, "0")}`;
+      if (diff < 0) b.className = "late";
+      count.append(label, b);
+    }
+    if (tt.delay) { const late = document.createElement("span"); late.className = "late"; late.textContent = `　遅れ ${tt.delay}分`; count.appendChild(late); }
+  }
+
+  // ---- 運転士の画面 ----
+  function renderDriver(s, fresh) {
+    $("dTrain").textContent = s.train || "―";
+    $("dSpeed").textContent = `${Math.round(s.speed || 0)}km/h`;
+    // 車両ごとのドア（ゲームから来るのは車両ごとの開・閉だけ。左右は最後に開けた側、3/4 は 3/4閉の NFB が入なら）。
+    // 左が後ろ・右が先頭（1号車）。開けた側が分からなければ両側に出す
+    const carOpen = fresh && Array.isArray(s.carOpen) ? s.carOpen : [];
+    const cars = carOpen.length || (s.cars > 0 ? s.cars : 6);
+    const anySide = !s.leftOpen && !s.rightOpen;
+    for (const [id, sideOpen] of [["dLeft", s.leftOpen], ["dRight", s.rightOpen]]) {
+      const box = $(id);
+      if (box.childElementCount !== cars) box.innerHTML = "<i></i>".repeat(cars);
+      [...box.children].forEach((el, k) => {
+        const open = !!carOpen[cars - 1 - k] && (sideOpen || anySide);
+        el.className = open ? "open" : "";
+        el.textContent = !carOpen.length ? "" : open ? (s.door34 ? "3/4" : "開") : "閉";
+      });
+    }
+    const carsBox = $("dCars");
+    if (carsBox.childElementCount !== cars) carsBox.innerHTML = Array.from({ length: cars }, (_, i) => `<span>${cars - i}</span>`).join("");
+    for (const b of document.querySelectorAll(".t-open")) b.classList.toggle("locked", !!s.openLocked);
+    if (pending && pending.startsWith("DoorOpn") && s.openLocked) cancelPending();
+    const rttText = rtt >= 0 ? `スマホ ${rtt}ms` : "";
+    $("dLink").textContent = (fresh ? (s.link || "") + "　" : "") + rttText;
+    if (!$("dMsg").dataset.flash) $("dMsg").textContent = !fresh ? "" : pending ? "設定を押すと動きます（もう一度押すと取り消し）" : s.allClose === true ? "全閉" : s.allClose === false ? "ドアが開いています" : "";
+  }
+
+  // 時計（ロープレ時刻）と、届かなくなったかの見張り
+  setInterval(() => {
+    const t = GokkoClock.fmt(GokkoClock.now(), true);
+    $("clock").textContent = t; $("dClock").textContent = t;
+    if (!$("app").classList.contains("hidden")) render();
+  }, 500);
+
+  // 無線は開いたときに読み込む（列車無線の画面をそのまま中に出す。マイクはこのスマホ）
+  $("radio").addEventListener("toggle", () => { if ($("radio").open && !$("radioFrame").src) $("radioFrame").src = "radio.html"; });
+
+  if (user && token) start(); else show("login");
+</script>
+</body>
+</html>

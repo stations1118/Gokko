@@ -109,6 +109,7 @@ public sealed class CrewController
         _config = config;
         _crew.DriverInputReceived += OnDriverInput;
         _crew.ConductorInputReceived += i => _fromConductor.Enqueue(i);
+        _crew.PhoneInputReceived += i => _fromPhone.Enqueue(i);
         _timer.Tick += (_, _) => Tick();
     }
 
@@ -293,14 +294,16 @@ public sealed class CrewController
         if (_role != CrewRole.Driver) return;
         if (_panel != null)
         {
-            ClosePanel();
+            if (!_panel.Visible) _panel.Show(); // スマホの車掌盤のために窓を出さずに作ってあったもの: 出す
+            else ClosePanel();
             return;
         }
 
         ShowPanel();
     }
 
-    private void ShowPanel()
+    /// <param name="visible">false は窓を出さずに作るだけ（運転士がスマホの車掌の画面を使うとき。鍵などの状態を操作盤に持たせる）。</param>
+    private void ShowPanel(bool visible = true)
     {
         if (_panel != null) return;
         var driver = _role == CrewRole.Driver;
@@ -369,16 +372,19 @@ public sealed class CrewController
         var b = _config.ConductorPanelBounds.Split(',');
         if (b.Length == 4 && b.All(x => int.TryParse(x, out _)))
             _panel.ApplySavedBounds(new Rectangle(int.Parse(b[0]), int.Parse(b[1]), int.Parse(b[2]), int.Parse(b[3])));
-        _panel.Show();
+        if (visible) _panel.Show();
     }
 
     /// <summary>操作盤を閉じる。closed は、窓がもう閉じられた（運転士が閉じるボタンで閉じた）とき。</summary>
     private void ClosePanel(bool closed = false)
     {
         if (_panel == null) return;
-        var r = _panel.SavedBounds; // 次に出すときも同じ位置・大きさにする
-        _config.ConductorPanelBounds = $"{r.X},{r.Y},{r.Width},{r.Height}";
-        _config.Save();
+        if (_panel.Visible) // 次に出すときも同じ位置・大きさにする（窓を出さずに作ったものは覚えない）
+        {
+            var r = _panel.SavedBounds;
+            _config.ConductorPanelBounds = $"{r.X},{r.Y},{r.Width},{r.Height}";
+            _config.Save();
+        }
         StopAuto("");
         if (_emergency) _tci.SetAtoNotch(0);
         if (_localBuzzerOn) _tci.SetButton("Buzzer", false);
@@ -451,10 +457,202 @@ public sealed class CrewController
         }
         if (_role == CrewRole.Driver) DriverTick(s);
         else ConductorTick(s);
+        if (_role is CrewRole.Conductor or CrewRole.Driver) PhoneTick(s);
         var now = Environment.TickCount64;
         if (now - _lastViewMs < 100) return;
         _lastViewMs = now;
         UpdateView(s);
+    }
+
+    // ---- スマホの車掌盤（車掌。PC の操作盤のリモコン。サーバーは中継だけで、表示の値はここで計算して送る） ----
+
+    /// <summary>押している間だけのもの（ブザーなど）は、スマホが 0.3 秒ごとに送り直す。これだけ届かなければ離したことにする。</summary>
+    private const int PhoneHoldMs = 1000;
+
+    private readonly ConcurrentQueue<PhoneInput> _fromPhone = new();
+    private readonly Dictionary<string, long> _phoneHeld = new(); // スマホで押している間だけのもの（名前 → 最後に届いた時刻）
+    private bool _phoneWasLinked;
+    private long _lastPhoneStateMs;
+    private string _lastPhoneSig = "";
+    private StopDistanceResult _lastAutoStop = StopDistanceResult.Nothing;
+    private bool _driverLeftOpen, _driverRightOpen; // 運転士: 最後に開けた側（スマホの画面のドアの表示用。全閉で戻す）
+
+    private bool _driverPhoneBuzzer; // 運転士: スマホのブザーを押している（車掌のゲームへは運転士のブザーとして届く）
+    private StopDistanceResult _lastDriverStop = StopDistanceResult.Nothing;
+
+    /// <summary>
+    /// スマホの車掌盤。画面（車掌・運転士）はスマホで自由に選べ、どちらの役で乗っていても両方の画面のボタンを受ける。
+    /// ・車掌: 車掌用操作盤をキーで扱ったのと同じ（鍵・走行中の開ロック・自分と運転士のゲームへの送り出しは操作盤のまま）。
+    ///   運転士の画面の閉・開（DoorClsLeft など）は、鍵なしで操作盤から扱う
+    /// ・運転士: 運転台の車掌スイッチと同じに、自分のゲームと乗っている車掌・添乗のゲームを扱う。
+    ///   車掌の画面の鍵・開閉・非常・NFB は運転台の車掌スイッチで扱う（閉じていれば出す）。
+    ///   運転士の画面の閉・開・再開閉・乗降促進・ブザーは、運転台の車掌スイッチが閉じていればここで直接扱う
+    /// 走っている間の開は効かせない。押している間だけのものは、送り直しが途絶えたら離したことにする。
+    /// </summary>
+    private void PhoneTick(TciState? s)
+    {
+        var now = Environment.TickCount64;
+        var driver = _role == CrewRole.Driver;
+        var linked = _crew.PhoneLinked && (driver || _panel != null);
+        var moving = s is { InGame: true } && s.Speed >= 0.5f;
+
+        while (_fromPhone.TryDequeue(out var p))
+        {
+            if (!PhoneInput.Names.Contains(p.Name)) continue;
+            var momentary = PhoneInput.Momentary.Contains(p.Name);
+            if (driver && _panel == null && p.Down && !momentary && !PhoneInput.DriverDoors.Contains(p.Name)) ShowPanel(visible: false);
+            if (momentary)
+            {
+                if (p.Down)
+                {
+                    var first = !_phoneHeld.ContainsKey(p.Name);
+                    _phoneHeld[p.Name] = now;
+                    if (first) PhoneHold(p.Name, true);
+                }
+                else if (_phoneHeld.Remove(p.Name)) PhoneHold(p.Name, false);
+            }
+            else if (p.Down) PhonePress(p.Name, s, moving);
+        }
+
+        // 押している間の送り直しが途絶えた（スマホとの通信が切れた）ら、離したことにする。鍵・ドア・非常はそのまま
+        foreach (var name in _phoneHeld.Where(kv => !linked || now - kv.Value > PhoneHoldMs).Select(kv => kv.Key).ToList())
+        {
+            _phoneHeld.Remove(name);
+            PhoneHold(name, false);
+        }
+
+        if (linked != _phoneWasLinked)
+        {
+            _phoneWasLinked = linked;
+            _lastPhoneSig = "";
+            Message?.Invoke(linked ? "スマホの車掌盤がつながりました" : "スマホの車掌盤が外れました");
+        }
+
+        if (!driver) _tci.WantStations = linked || _auto != null; // 停目までの残りに、停車駅の一覧が要る（運転士はいつも読む）
+        if (!linked) return;
+
+        var stop = StopDistanceResult.Nothing;
+        var cars = 0;
+        bool[] carOpen = [];
+        if (s is { InGame: true } && _tci.LastRaw is { } raw)
+        {
+            cars = raw.CarStates?.Count ?? 0;
+            carOpen = raw.CarStates?.Select(c => !c.DoorClose).ToArray() ?? [];
+            if (s.IsDriver) stop = driver ? _lastDriverStop : _auto != null ? _lastAutoStop : UpdateStop(s, raw, _tci.Signals());
+        }
+
+        if (s is { InGame: true, AllClose: true }) _driverLeftOpen = _driverRightOpen = false;
+        var st = _panel?.Snapshot() ?? new ConductorPanelState
+        {
+            LeftOpen = _driverLeftOpen, RightOpen = _driverRightOpen, OpenLocked = moving,
+            ReOpen = _reOpen, Joukou = _joukou, Buzzer = _buzzer, Emergency = _emergency
+        };
+        if (driver)
+        {
+            st.Role = "Driver";
+            st.Link = _crew.Status is { Conductors: > 0 } ? "車掌が乗っています" : "車掌は乗っていません";
+            st.LinkOk = true;
+            st.HasDriver = true;
+        }
+        else
+        {
+            st.HasDriver = _crew.Status is { Drivers: > 0 };
+            st.DriverAgeMs = PeerInputAgeMs;
+        }
+        st.Train = _crew.Status?.TrainNumber ?? "";
+        st.Auto = _auto != null;
+        st.InGame = s is { InGame: true };
+        st.AllClose = s is { InGame: true } ? s.AllClose : null;
+        st.Speed = s is { InGame: true } ? MathF.Round(s.Speed, 1) : 0;
+        st.Cars = cars;
+        st.CarOpen = carOpen;
+        if (stop.Kind != StopDistanceKind.None)
+        {
+            st.StopStation = stop.Station;
+            st.StopTrack = stop.Track;
+            st.StopOffset = _stopDistance.OffsetFor(stop, cars);
+            st.StopRemaining = Math.Round(stop.Remaining, 1);
+            st.ZeroRemaining = Math.Round(stop.Remaining + st.StopOffset, 1);
+            st.StopConfirmed = stop.Kind == StopDistanceKind.Confirmed;
+        }
+        st.RttMs = _crew.RttMs;
+
+        // 変わったらすぐ（0.1秒あけて）、走っている間は 0.25 秒ごと、止まっていれば 1 秒ごと
+        var sig = $"{st.Role}|{st.Train}|{st.Link}|{st.Message}|{st.Emergency}{st.LeftKey}{st.RightKey}{st.LeftOpen}{st.RightOpen}{st.OpenLocked}" +
+                  $"{st.ReOpen}{st.Joukou}{st.Buzzer}{st.Door34}{st.DoorCut}{st.Auto}{st.InGame}{st.AllClose}|{st.StopStation}|{st.StopTrack}|" +
+                  string.Concat(carOpen.Select(o => o ? '1' : '0'));
+        var interval = sig != _lastPhoneSig ? 100 : st.Speed > 0.5f ? 250 : 1000;
+        if (now - _lastPhoneStateMs < interval) return;
+        _lastPhoneStateMs = now;
+        _lastPhoneSig = sig;
+        _crew.SendPanelState(st);
+    }
+
+    /// <summary>スマホの押したとき（押している間だけのもの以外）。</summary>
+    private void PhonePress(string name, TciState? s, bool moving)
+    {
+        if (PhoneInput.DriverDoors.Contains(name))
+        {
+            if (name.StartsWith("DoorOpn") && moving)
+            {
+                Message?.Invoke("走行中なので、スマホのドアの開は効かせませんでした");
+                return;
+            }
+            if (_panel != null)
+            {
+                _panel.RemoteInput(name, true); // 操作盤から（自分のゲームと、相手のゲームへ）
+                return;
+            }
+            if (_role != CrewRole.Driver || s is not { InGame: true }) return;
+            _ = _tci.PressAsync(name, 50);
+            RelayDriverPanel(name);
+            NoteDriverDoor(name);
+            return;
+        }
+        _panel?.RemoteInput(name, true);
+    }
+
+    /// <summary>スマホの押している間だけのもの（再開閉・乗降促進・ブザー）の入・切。</summary>
+    private void PhoneHold(string name, bool on)
+    {
+        if (_panel != null)
+        {
+            _panel.RemoteInput(name, on);
+            return;
+        }
+        if (_role != CrewRole.Driver) return;
+        // 運転士で、運転台の車掌スイッチを閉じているとき: 自分のゲームと、乗っている車掌・添乗のゲームで直接扱う
+        switch (name)
+        {
+            case "LeftReOpen" or "RightReOpen":
+                var reOpen = _phoneHeld.ContainsKey("LeftReOpen") || _phoneHeld.ContainsKey("RightReOpen");
+                if (reOpen == _reOpen) return;
+                _reOpen = reOpen;
+                _tci.SetButton("ReOpenSW", reOpen);
+                RelayDriverPanel("");
+                return;
+            case "Joukou":
+                _joukou = on;
+                _tci.SetButton("JoukouSokusin", on);
+                RelayDriverPanel("");
+                return;
+            case "Buzzer":
+                _driverPhoneBuzzer = on;
+                _tci.SetButton("Buzzer", on);
+                return;
+        }
+    }
+
+    /// <summary>運転士: 扱ったドアの側を覚える（自分・車掌のどちらが扱っても）。</summary>
+    private void NoteDriverDoor(string action)
+    {
+        switch (action)
+        {
+            case "DoorOpnLeft": _driverLeftOpen = true; break;
+            case "DoorClsLeft": _driverLeftOpen = false; break;
+            case "DoorOpnRight": _driverRightOpen = true; break;
+            case "DoorClsRight": _driverRightOpen = false; break;
+        }
     }
 
     // ---- 運転士 ----
@@ -462,11 +660,16 @@ public sealed class CrewController
     private void DriverTick(TciState? s)
     {
         var now = Environment.TickCount64;
-        if (s is { InGame: true }) _panel?.SyncDoors(s.AllClose, s.DoorSide); // 運転台の車掌スイッチの絵をゲームのドアに合わせる
+        if (s is { InGame: true })
+        {
+            _panel?.SyncDoors(s.AllClose, s.DoorSide); // 運転台の車掌スイッチの絵をゲームのドアに合わせる
+            _panel?.SetOpenLocked(s.Speed > 0.05f);   // 走っている間は開をロック（戸閉保安装置の表示灯も）
+        }
         if (s is { InGame: true, IsDriver: true } && _tci.LastRaw is { } raw)
         {
             var signals = _tci.Signals();
-            Record("manual", s, raw, UpdateStop(s, raw, signals), signals, 0, 0, now);
+            _lastDriverStop = UpdateStop(s, raw, signals); // スマホの車掌盤の停目にも使う
+            Record("manual", s, raw, _lastDriverStop, signals, 0, 0, now);
         }
 
         foreach (var (binding, down) in _joystick.Poll()) OnDriverInputDevice(binding, down); // コントローラーのボタン
@@ -485,6 +688,7 @@ public sealed class CrewController
                 case { Length: > 0 }:
                     _ = _tci.PressAsync(c.Action, 50);
                     if (c.Action.StartsWith("DoorOpn")) _lastOpenAction = c.Action;
+                    NoteDriverDoor(c.Action);
                     _lastDoorFixMs = now; // 押したばかりなので、しばらく合わせ直さない
                     _doorMismatchSinceMs = 0;
                     break;
@@ -536,7 +740,7 @@ public sealed class CrewController
         // 運転士が押したブザー: ブザーのキーを押している間（キーはゲームにもそのまま届く）。
         // ゲームのブザーの状態（trainSwitch）は今のゲームでは値が入らないが、入るようになったときのために見ておく
         // （車掌のブザーを自分のゲームで鳴らしている間と、止めた直後は除く）
-        var ownBuzzer = _keyBuzzer || (s.Buzzer && !_appliedBuzzer && now - _appliedBuzzerOffMs > 400);
+        var ownBuzzer = _keyBuzzer || _driverPhoneBuzzer || (_panel != null && _buzzer) || (s.Buzzer && !_appliedBuzzer && now - _appliedBuzzerOffMs > 400);
 
         var game = _game.Latest;
         var input = new DriverInput
@@ -933,6 +1137,7 @@ public sealed class CrewController
 
         var signals = _tci.Signals();
         var stop = UpdateStop(s, raw, signals);
+        _lastAutoStop = stop; // スマホの車掌盤にも出す（同じ周期に2回数えない）
         var (power, brake) = _auto.Step(s, raw, signals, stop, departSignal, _emergency, now, _stopDistance.RouteLimits(stop, raw.CarStates?.Count ?? 0));
         Record("auto", s, raw, stop, signals, _auto.Gain, _auto.StopOffset, now);
         _tci.SetReverser(1, resend);

@@ -1,4 +1,5 @@
 using System.Drawing.Drawing2D;
+using Gokko.Common;
 
 namespace Gokko.Client;
 
@@ -95,6 +96,7 @@ public sealed class ConductorPanelForm : Form
     private readonly FlatButton _autoButton = new("自動運転　切");
     private readonly CswView _leftCsw = new();
     private readonly CswView _rightCsw = new();
+    private readonly DoorLockLamp _lockLamp = new();
     private readonly Label _statusLabel = new();
     private readonly Label _keysLabel = new();
 
@@ -132,8 +134,8 @@ public sealed class ConductorPanelForm : Form
         BackColor = Back;
         ForeColor = Text1;
         Font = new Font("Yu Gothic UI", 10f);
-        ClientSize = new Size(380, 798);
-        MinimumSize = new Size(300, 698);
+        ClientSize = new Size(380, 828);
+        MinimumSize = new Size(300, 728);
         DoubleBuffered = true;
         var wa = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1280, 720);
         Location = new Point(wa.Right - Width - 16, wa.Top + 40);
@@ -223,6 +225,10 @@ public sealed class ConductorPanelForm : Form
         _ebButton.Margin = new Padding(3, 8, 3, 8);
         _ebButton.MouseDown += (_, e) => { if (e.Button == MouseButtons.Left) ToggleEmergency(); };
         Row(66, _ebButton);
+
+        // 戸閉保安装置の表示灯（ゲームの車内と同じ: 開ロック中は緑の「走行」、外れたらオレンジの「解錠」）
+        _lockLamp.Margin = new Padding(3, 0, 3, 2);
+        Row(30, _lockLamp);
 
         var left = SideLabel("左");
         var right = SideLabel("右");
@@ -424,7 +430,8 @@ public sealed class ConductorPanelForm : Form
         UpdateView();
     }
 
-    private void Door(bool left, bool open)
+    /// <param name="needKey">false はスマホの運転士の画面から（鍵なしで扱う。走行中の開ロックは同じに効く）。</param>
+    private void Door(bool left, bool open, bool needKey = true)
     {
         if (open && _openLocked)
         {
@@ -432,7 +439,7 @@ public sealed class ConductorPanelForm : Form
             return;
         }
 
-        if (!(left ? _leftKey : _rightKey))
+        if (needKey && !(left ? _leftKey : _rightKey))
         {
             Status($"{(left ? "左" : "右")}の車掌スイッチに鍵を差し込んでください（真ん中を押す）");
             return;
@@ -504,6 +511,65 @@ public sealed class ConductorPanelForm : Form
         else if (key == _keys["Buzzer"]) SetBuzzer(false);
     }
 
+    // ---- スマホの車掌盤（キーで扱うのと同じ道。名前はキーの割り当ての名前と、NFB は TrainCrewInput のボタン名） ----
+
+    /// <summary>スマホの車掌盤で押した・離した（UI のスレッドで呼ぶ）。鍵・開・閉・非常・NFB は押したときだけ効く。</summary>
+    public void RemoteInput(string name, bool down)
+    {
+        if (!down)
+        {
+            switch (name)
+            {
+                case "LeftReOpen": SetReOpen(left: true, on: false); break;
+                case "RightReOpen": SetReOpen(left: false, on: false); break;
+                case "Joukou": SetJoukou(false); break;
+                case "Buzzer": SetBuzzer(false); break;
+            }
+            return;
+        }
+
+        switch (name)
+        {
+            case "LeftKey": ToggleKey(left: true); break;
+            case "RightKey": ToggleKey(left: false); break;
+            case "LeftOpen": if (!CoolingDown()) Door(left: true, open: true); break;
+            case "LeftClose": if (!CoolingDown()) Door(left: true, open: false); break;
+            case "RightOpen": if (!CoolingDown()) Door(left: false, open: true); break;
+            case "RightClose": if (!CoolingDown()) Door(left: false, open: false); break;
+            case "LeftReOpen": SetReOpen(left: true, on: true); break;
+            case "RightReOpen": SetReOpen(left: false, on: true); break;
+            case "ToggleEB": ToggleEmergency(); break;
+            case "Joukou": SetJoukou(true); break;
+            case "Buzzer": SetBuzzer(true); break;
+            case "door34sw": ToggleNfb(_door34, "door34sw"); break;
+            case "doorCutSw": ToggleNfb(_doorCut, "doorCutSw"); break;
+            // スマホの運転士の画面（「押す → 設定」のあとに届く。鍵は要らない）
+            case "DoorOpnLeft": if (!CoolingDown()) Door(left: true, open: true, needKey: false); break;
+            case "DoorClsLeft": if (!CoolingDown()) Door(left: true, open: false, needKey: false); break;
+            case "DoorOpnRight": if (!CoolingDown()) Door(left: false, open: true, needKey: false); break;
+            case "DoorClsRight": if (!CoolingDown()) Door(left: false, open: false, needKey: false); break;
+        }
+    }
+
+    /// <summary>操作盤の状態（スマホの車掌盤へ送る分。列番・運転士・停目などは CrewController が足す）。</summary>
+    public ConductorPanelState Snapshot() => new()
+    {
+        Link = _linkLabel.Text,
+        LinkOk = _linkLabel.ForeColor == Green,
+        Message = _statusLabel.Text,
+        Emergency = _emergency,
+        LeftKey = _leftKey,
+        RightKey = _rightKey,
+        LeftOpen = _leftOpen,
+        RightOpen = _rightOpen,
+        OpenLocked = _openLocked,
+        ReOpen = _leftReOpen || _rightReOpen,
+        Joukou = _joukou,
+        Buzzer = _buzzer,
+        Door34 = _door34.On,
+        DoorCut = _doorCut.On
+    };
+
     private void EditKeys()
     {
         _editingKeys = true;
@@ -543,6 +609,7 @@ public sealed class ConductorPanelForm : Form
 
         _leftCsw.Set(_leftOpen, _leftKey, _openLocked);
         _rightCsw.Set(_rightOpen, _rightKey, _openLocked);
+        _lockLamp.Locked = _openLocked;
 
         string K(string name) => KeyText(_keys[name]);
         _keysLabel.Text = $"鍵 {K("LeftKey")}/{K("RightKey")}　開 {K("LeftOpen")}/{K("RightOpen")}　" +
@@ -700,21 +767,60 @@ public sealed class ConductorPanelForm : Form
 
             using var f = new Font("Yu Gothic UI", 8.5f);
 
-            // 開のロック中（運転士の列車が走っている）: 開の側（絵の下）に赤い帯で「ロック」を出す
-            var lockedNow = _locked && !_open;
-            if (lockedNow)
-            {
-                var band = new RectangleF(rect.X, rect.Y + rect.Height * OpenZone - 4, rect.Width, rect.Height * (1 - OpenZone) + 4);
-                using (var b = new SolidBrush(Color.FromArgb(200, 214, 48, 49)))
-                    g.FillRectangle(b, band);
-                using var bf = new Font("Yu Gothic UI", 9f, FontStyle.Bold);
-                TextRenderer.DrawText(g, "開 ロック", bf, Rectangle.Round(band), Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-            }
-
-            var text = lockedNow ? "走行中は開けません" : _key ? (_open ? "開　（上を押すと閉）" : "閉　（下を押すと開）") : "真ん中を押すと鍵";
+            // 開のロックは、上の戸閉保安装置の表示灯（走行・解錠）で出す
+            var text = _key ? (_open ? "開　（上を押すと閉）" : "閉　（下を押すと開）") : "真ん中を押すと鍵";
             TextRenderer.DrawText(g, text, f, new Rectangle(board.X, board.Bottom - hint - 2, board.Width, hint),
-                lockedNow ? Color.FromArgb(200, 40, 40) : _key ? Color.FromArgb(40, 46, 56) : Color.FromArgb(110, 118, 130),
+                _key ? Color.FromArgb(40, 46, 56) : Color.FromArgb(110, 118, 130),
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        }
+    }
+
+    /// <summary>
+    /// 戸閉保安装置の表示灯。ゲームの車内の表示と同じく「走行」（緑。開ロック中）と「解錠」（オレンジ。開ロックが外れた）を横に並べ、
+    /// 今の方だけ光らせる。邪魔にならないよう細い1行にする。
+    /// </summary>
+    private sealed class DoorLockLamp : Control
+    {
+        private bool _locked;
+
+        public bool Locked
+        {
+            get => _locked;
+            set { if (_locked == value) return; _locked = value; Invalidate(); }
+        }
+
+        public DoorLockLamp()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            BackColor = Back;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using var title = new Font("Yu Gothic UI", 9f);
+            using var lamp = new Font("Yu Gothic UI", 10f, FontStyle.Bold);
+            var h = Math.Max(16, Height - 6);
+            const int w = 54, gap = 8;
+            var titleSize = TextRenderer.MeasureText(g, "戸閉保安装置", title);
+            var total = titleSize.Width + gap + w + gap + w;
+            var x = Math.Max(0, (Width - total) / 2);
+            var y = (Height - h) / 2;
+            TextRenderer.DrawText(g, "戸閉保安装置", title, new Rectangle(x, 0, titleSize.Width, Height), Text2,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
+            x += titleSize.Width + gap;
+            Draw(new Rectangle(x, y, w, h), "走行", _locked, Color.FromArgb(40, 200, 110), Color.FromArgb(24, 60, 42));
+            Draw(new Rectangle(x + w + gap, y, w, h), "解錠", !_locked, Color.FromArgb(255, 168, 40), Color.FromArgb(70, 46, 16));
+
+            void Draw(Rectangle r, string text, bool on, Color lit, Color dark)
+            {
+                using (var path = RoundRect(r, 4))
+                using (var b = new SolidBrush(on ? lit : dark))
+                    g.FillPath(b, path);
+                TextRenderer.DrawText(g, text, lamp, r, on ? Color.FromArgb(20, 24, 20) : Color.FromArgb(110, 120, 112),
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            }
         }
     }
 
