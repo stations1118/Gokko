@@ -877,6 +877,8 @@ public sealed class CrewController
     private void DriverTick(TciState? s)
     {
         var now = Environment.TickCount64;
+        // 停目の表（開く側も）が読めていなければ読み直す（サーバーの再起動中に乗務を始めると、読めないままになる）
+        if (_stopTable == null && !_stopTableLoading && now - _stopTableTriedMs > StopTableRetryMs) _ = LoadStopTableAsync();
         // ゲームのキーで押したブザーも記録する（自動車掌が鳴らしているものは除く）
         var gameBuzzerNow = s is { InGame: true, Buzzer: true } && !_conductorBuzzerOn;
         if (gameBuzzerNow != _driverGameBuzzer) { _driverGameBuzzer = gameBuzzerNow; LogBuzzerEdge(gameBuzzerNow, "ゲーム"); }
@@ -1231,7 +1233,12 @@ public sealed class CrewController
 
     private AutoDriver? _auto;
     private StopDistance _stopDistance = new(null); // 停目までの残り（運転士の記録・自動運転で使う）
-    private StopTargetTable? _stopTable; // 停目の表（乗務を始めたときにサーバーから1回だけ読む。読めなければ null）
+    private StopTargetTable? _stopTable; // 停目の表（乗務を始めたときにサーバーから読む。読めなければ null。運転士は読めるまで読み直す）
+    private bool _stopTableLoading;
+    private long _stopTableTriedMs;
+
+    /// <summary>停目の表が読めていないとき、読み直す間（ms）。表には開く側も入っていて、ないと自動車掌がどの駅でもドアを扱えない。</summary>
+    private const int StopTableRetryMs = 30_000;
     private BrakeProfileTable? _brakeProfiles; // 自動運転の見込みの値（乗務を始めたときにサーバーから1回だけ読む。読めなければ null）
     private readonly RunRecorder _recorder = new(); // ランカーブ（運転士の人の運転・車掌の自動運転）
     private bool _autoBuzzer; // 発車の合図（ブザー）が鳴っていたか（鳴り始めを見る）
@@ -1290,7 +1297,12 @@ public sealed class CrewController
     /// <summary>停目の表を読む（読めなければゲームの距離だけで動く）。読めたら、停目までの残りを出し直す（記録は次の駅間から）。</summary>
     private async Task LoadStopTableAsync()
     {
-        var table = await StopDistance.LoadTableAsync();
+        if (_stopTableLoading) return;
+        _stopTableLoading = true;
+        _stopTableTriedMs = Environment.TickCount64;
+        StopTargetTable? table;
+        try { table = await StopDistance.LoadTableAsync(); }
+        finally { _stopTableLoading = false; }
         if (table == null) return;
         _stopTable = table;
         _stopDistance = new StopDistance(table);

@@ -441,12 +441,13 @@ public sealed class AutoConductor
 }
 
 /// <summary>
-/// 運転士のブザーの合図を読む（押した長さ: 0.6 秒未満は「・」、0.8 秒以上は「－」。1.2 秒あいたら合図の終わり）。
+/// 運転士のブザーの合図を読む（押した長さ: 0.3 秒未満は「・」、0.3 秒以上は「－」。1.2 秒あいたら合図の終わり）。
+/// 運転士のお手本は「－」が 0.46 秒くらい、「・」が 0.09 秒くらい（AutoConductor のブザーの長さと同じ測り方）。
 /// 「・・」= 待って／再開、「－」= 閉めて、「・・・」= 開け直して、「・・－・・」= ブザー試験、「・」= 試験の良好。それ以外は読まない。
 /// </summary>
 public sealed class DriverSignalReader
 {
-    private const int DotUnderMs = 600, DashOverMs = 800, EndGapMs = 1200;
+    private const int DashFromMs = 300, EndGapMs = 1200;
     private bool _down;
     private long _downMs, _upMs;
     private string _marks = "";
@@ -460,7 +461,7 @@ public sealed class DriverSignalReader
             _down = false;
             _upMs = now;
             var len = now - _downMs;
-            _marks += len < DotUnderMs ? "・" : len >= DashOverMs ? "－" : "?";
+            _marks += len < DashFromMs ? "・" : "－";
         }
         if (_down || _marks.Length == 0 || now - _upMs < EndGapMs) return DriverSignal.None;
         var m = _marks;
