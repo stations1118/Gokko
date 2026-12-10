@@ -11,14 +11,15 @@ public sealed record HeardItem(string MemberId, long CallId, string Partner, Rad
 /// ・相手が声（自動運転列車・自動の司令）の通話の当事者からだけ受け取る。それ以外は捨てる
 /// ・文字の長さ・候補の数を切りつめ、1 人 0.25 秒に 1 回まで
 /// ・端末は息つぎ（0.4 秒）ごとに送ってくるので、「どうぞ」が来るまでつなげて一つの文にする（ユーザーが決めた。2026-12-09）。
-///   「どうぞ」が聞き取れないこともあるので、最後のひとことから <see cref="JoinWait"/> 黙ったら、そこまでで区切る。報告ボタンはすぐ
+///   「どうぞ」が聞き取れないこともあるので、最後のひとことから <see cref="JoinWait"/>（4 秒）黙ったら、そこまでで区切る。報告ボタンはすぐ
 /// ・つなげた文から言い回しを読んで（読めなければ端末が選んだ ID）、<see cref="TryTake"/> で取り出せるように積む。返事（復唱・聞き返し）は声の側が行う
 /// </summary>
 public sealed class RadioHeardInbox(TrainRadio radio, ILogger<RadioHeardInbox> logger)
 {
     private static readonly TimeSpan MinInterval = TimeSpan.FromSeconds(0.25);
     /// <summary>「どうぞ」が聞き取れなかったとき、最後のひとことからこれだけ黙ったら区切る。</summary>
-    public static readonly TimeSpan JoinWait = TimeSpan.FromSeconds(2);
+    /// 話の途中の息つぎ・言いよどみで切らないよう、余裕を持たせる（2 秒では途中で切れた。ユーザーの試し 2026-12-10）。
+    public static readonly TimeSpan JoinWait = TimeSpan.FromSeconds(4);
     private const int MaxPieces = 12; // つなげるのはここまで（それを超えたら区切る）
 
     private sealed record Pending(string Partner, RadioPhraseTo To, List<RadioHeard> Pieces, DateTime Last);

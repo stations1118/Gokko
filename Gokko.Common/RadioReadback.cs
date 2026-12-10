@@ -10,7 +10,10 @@ public enum RadioOrderKind
     Hold,
 
     /// <summary>踏切の支障がなくなったら知らせてください。</summary>
-    WaitClear
+    WaitClear,
+
+    /// <summary>支障がなければ復帰扱いをし、報告してください（支障なしの報告のあと。ユーザーが決めた。2026-12-10）。</summary>
+    Restore
 }
 
 /// <summary>復唱を比べた結果。</summary>
@@ -32,7 +35,7 @@ public enum RadioReadbackResult
 /// ・違うとするのは、別の種類か別の駅がはっきり取れたときだけ。取れなければ読めないとする（Vosk の崩れで、正しい復唱を違うと言わないため）
 /// ・種類が2つ取れたとき（運転再開と抑止の両方など）も読めないとする
 /// ・抑止の駅は、抑止の言葉（抑止・で停車・で止ま）のすぐ前（なければすぐあと）にある駅名を取る。名乗り（「こちら浜園停車中…」）の駅と取り違えないため
-/// ・「踏切の支障がなくなったら知らせてください」は、「了解」だけでも合っているとする（列車を動かす指示ではないため）
+/// ・「踏切の支障がなくなったら知らせてください」「支障がなければ復帰扱いをし、報告してください」は、「了解」だけでも合っているとする（列車を動かす指示ではないため）
 /// ・駅名が表の言い方で取れなければ、抑止の言葉の前を読み（かな）に直して、出した指示の駅と近いかを見る（<see cref="RadioStations.NearByKana"/>）。
 ///   近ければ合っているとする。読みで近いだけでは「違う」とは言わない（言い直すのは、表で別の駅がはっきり取れたときだけ）
 /// </summary>
@@ -43,7 +46,8 @@ public static class RadioReadback
     [
         (RadioOrderKind.Resume, ["運転再開", "再開します", "再開の件", "運転を再開", "再開"]),
         (RadioOrderKind.Hold, ["抑止", "停車して待機", "で停車", "で止ま"]),
-        (RadioOrderKind.WaitClear, ["知らせ", "連絡します", "なくなったら", "支障がなくなり"])
+        (RadioOrderKind.WaitClear, ["知らせ", "連絡します", "なくなったら", "支障がなくなり"]),
+        (RadioOrderKind.Restore, ["復帰扱い", "復帰", "報告します"])
     ];
 
     private static readonly string[] HoldWords = ["抑止", "停車して待機", "で停車", "で止ま"];
@@ -71,7 +75,7 @@ public static class RadioReadback
             var found = KindsIn(t);
             if (found.Count == 0)
             {
-                if (order == RadioOrderKind.WaitClear && AckWords.Any(a => t.Contains(a, StringComparison.Ordinal))) return RadioReadbackResult.Match;
+                if (order is RadioOrderKind.WaitClear or RadioOrderKind.Restore && AckWords.Any(a => t.Contains(a, StringComparison.Ordinal))) return RadioReadbackResult.Match;
                 continue;
             }
             if (found.Count > 1) return RadioReadbackResult.Unknown;

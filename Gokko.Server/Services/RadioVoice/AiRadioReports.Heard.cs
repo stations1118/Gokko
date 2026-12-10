@@ -17,7 +17,11 @@ namespace Gokko.Server.Services.RadioVoice;
 /// ・名乗りだけ（「こちらは館浜4番線停車中1284C運転士です、どうぞ」。報告の言い回しがない）:「［列番］運転士、内容どうぞ」と催促する。車掌なら「［列番］車掌、内容どうぞ」（ユーザーが決めた。2026-12-09）。
 ///   名乗りの駅名・列番は読まない（聞き違えやすい）。名乗りと報告を一度に言えば、報告として受ける
 /// ・停止しました・防護無線を発報しました:「［位置］［列番］列車運転士、了解しました。踏切の支障がなくなったら知らせてください。どうぞ」
-/// ・支障なし:「…了解しました。運転を再開してください。どうぞ」
+/// ・支障なし:「…了解しました。支障がなければ復帰扱いをし、報告してください。どうぞ」（特発を復帰する時を指示する。ユーザーが決めた。2026-12-10）。
+///   声の部品 S_RESTORE がなければ、これまでどおり「運転を再開してください」
+/// ・復帰扱いしました:「…了解しました。運転を再開してください。どうぞ」
+/// ・「支障がなくなったら知らせてください」への返事に、その場で「支障なし」と言ってもよい（復唱の代わりとして受け、支障なしの返事をする）。
+///   「復帰扱いをし、報告してください」への返事の「復帰扱いしました」も同じ（ユーザーが決めた。2026-12-10）
 /// ・指示（運転再開・抑止・支障がなくなったら知らせる）のあとは、運転士の復唱を待って確かめる（ユーザーが決めた。2026-12-09。RadioReadback）。
 ///   合っている:「内容その通り。以上こちらは館浜司令、おわり」。違う（別の種類・別の駅がはっきり取れた）:「いいえ、〇〇駅で抑止です。どうぞ」と言い直す。
 ///   読めない:「復唱どうぞ」。言い直しと聞き直しは合わせて 2 回まで、3 回目は業務用携帯電話と報告ボタンに切り替える。
@@ -192,7 +196,13 @@ public sealed partial class AiRadioReports
         }
         if (!radio.IsAutoCall(id)) return;
 
-        if (_orders.TryGetValue(id, out var order) && h.Heard.Source != RadioHeard.SourceButton)
+        if (_orders.TryGetValue(id, out var order) && ReportAnswersOrder(order.Kind, h.Phrase?.Id))
+        {
+            // 「知らせてください」「報告してください」に、その場で支障なし・復帰扱いしましたと答えた: 復唱の代わりに受けて、報告として返事をする
+            _orders.TryRemove(id, out _);
+            log.Note($"列車無線: {Who(id)} が指示「{order.Label}」にその場で「{h.Phrase!.Label}」と答えました（了解として受けます）");
+        }
+        else if (order != null && h.Heard.Source != RadioHeard.SourceButton)
         {
             if (h.Phrase?.Id == RadioPhrases.Again) await SayAgainAsync(id);
             else await ReadbackAsync(id, train, order, h.Heard);
@@ -233,8 +243,13 @@ public sealed partial class AiRadioReports
                 await Task.Delay(Between, _stopping);
                 await OrderHumanAsync(id, train, RadioOrderKind.WaitClear, null, AddressOf(id, train).Add("S_ACK"));
                 break;
-            case RadioPhrases.ReportClear:
-                log.Note($"列車無線: {Who(id)} から支障なしの報告。自動の司令が運転再開を伝えます");
+            case RadioPhrases.ReportClear when Has("S_RESTORE"):
+                log.Note($"列車無線: {Who(id)} から支障なしの報告。自動の司令が復帰扱いを指示します");
+                await Task.Delay(Between, _stopping);
+                await OrderHumanAsync(id, train, RadioOrderKind.Restore, null, AddressOf(id, train).Add("S_ACK"));
+                break;
+            case RadioPhrases.ReportClear or RadioPhrases.ReportRestored:
+                log.Note($"列車無線: {Who(id)} から「{h.Phrase.Label}」の報告。自動の司令が運転再開を伝えます");
                 await Task.Delay(Between, _stopping);
                 await OrderHumanAsync(id, train, RadioOrderKind.Resume, null, AddressOf(id, train).Add("S_ACK"));
                 break;
@@ -295,11 +310,20 @@ public sealed partial class AiRadioReports
             ? OrderHumanAsync(memberId, radio.TrainOf(memberId), RadioOrderKind.Hold, station, AddressOf(memberId, radio.TrainOf(memberId)))
             : Task.FromResult(false);
 
-    /// <summary>指示の文（「運転を再開してください。」「浜園駅で抑止してください。」「踏切の支障がなくなったら知らせてください。」）。</summary>
+    /// <summary>その指示に、報告で答えたことになるか（「知らせてください」に支障なし・復帰扱いしました、「報告してください」に復帰扱いしました）。</summary>
+    private static bool ReportAnswersOrder(RadioOrderKind kind, string? phrase) => kind switch
+    {
+        RadioOrderKind.WaitClear => phrase is RadioPhrases.ReportClear or RadioPhrases.ReportRestored,
+        RadioOrderKind.Restore => phrase is RadioPhrases.ReportRestored,
+        _ => false
+    };
+
+    /// <summary>指示の文（「運転を再開してください。」「浜園駅で抑止してください。」「踏切の支障がなくなったら知らせてください。」「支障がなければ復帰扱いをし、報告してください。」）。</summary>
     private static VoiceSentence AddOrder(VoiceSentence s, RadioOrderKind kind, string? station) => kind switch
     {
         RadioOrderKind.Resume => s.Add("S_RESUME"),
         RadioOrderKind.Hold => s.Add(station!, 0.02).Add("S_HOLD"),
+        RadioOrderKind.Restore => s.Add("S_RESTORE"),
         _ => s.Add("S_WAIT_CLEAR")
     };
 
@@ -307,6 +331,7 @@ public sealed partial class AiRadioReports
     {
         RadioOrderKind.Resume => "運転再開",
         RadioOrderKind.Hold => $"{data.Line.StationName(station!)}駅で抑止",
+        RadioOrderKind.Restore => "支障がなければ復帰扱いをし報告する",
         _ => "踏切の支障がなくなったら知らせる"
     };
 
@@ -358,6 +383,7 @@ public sealed partial class AiRadioReports
     {
         RadioOrderKind.Resume => s.Add("S_IS_RESUME"),
         RadioOrderKind.Hold => s.Add(station!, 0.02).Add("S_IS_HOLD"),
+        RadioOrderKind.Restore => s.Add("S_RESTORE"),
         _ => s.Add("S_WAIT_CLEAR")
     };
 
