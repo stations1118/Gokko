@@ -7,7 +7,7 @@ namespace Gokko.Client;
 
 /// <summary>
 /// 列車無線の聞き取り（Vosk）。自動の相手（自動運転列車・自動の司令）と話しているあいだ、自分が話した声を文字にしてサーバーへ送る。
-/// ・モデルは exe の横の VoskModel（vosk-model-small-ja-0.22。同梱）。なければ <see cref="Available"/> が false になり、無線機は報告ボタンを出す
+/// ・モデルは exe に埋め込んだ zip（vosk-model-small-ja-0.22）。初めて聞き取るときに AppData へ取り出す。なければ <see cref="Available"/> が false になり、無線機は報告ボタンを出す
 /// ・モデルは初めて聞き取るときに読む（約 100MB のメモリ。使わない人には読まない）
 /// ・声はノイズゲートが開いているあいだのひとこと分。ゲートが閉じたら1回分として結果を出す（<see cref="Heard"/>）
 /// ・文は自由に聞き取り（位置・列番など決まっていない部分を含むので、言葉を一覧に絞らない）、言い回しの一覧（<see cref="RadioPhrases"/>）と照らして ID を付ける
@@ -16,7 +16,45 @@ namespace Gokko.Client;
 /// </summary>
 public sealed class RadioListener : IDisposable
 {
-    private static readonly string ModelDirectory = Path.Combine(AppContext.BaseDirectory, "VoskModel");
+    private const string ModelResource = "VoskModel.zip";
+    private static readonly long ModelResourceLength = ResourceLength();
+
+    /// <summary>
+    /// モデルの場所。exe に埋め込んだ zip（<see cref="ModelResource"/>）があれば、%LOCALAPPDATA%\Gokko\VoskModel-（zip の大きさ）へ取り出して使う
+    /// （exe の横には出さない。モデルを替えれば大きさが変わり、別のフォルダーに取り出し直す）。埋め込みがなければ exe の横の VoskModel（手元の試し）。
+    /// </summary>
+    private static readonly string ModelDirectory = ModelResourceLength > 0
+        ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Gokko", $"VoskModel-{ModelResourceLength}")
+        : Path.Combine(AppContext.BaseDirectory, "VoskModel");
+
+    private static long ResourceLength()
+    {
+        try
+        {
+            using var s = typeof(RadioListener).Assembly.GetManifestResourceStream(ModelResource);
+            return s?.Length ?? 0;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    /// <summary>埋め込みのモデルをまだ取り出していなければ取り出す（途中で止まっても半端なフォルダーを使わないよう、別名に出してから名前を替える）。</summary>
+    private static void ExtractModel()
+    {
+        if (ModelResourceLength == 0 || File.Exists(Path.Combine(ModelDirectory, "README"))) return;
+        var temp = ModelDirectory + ".part";
+        if (Directory.Exists(temp)) Directory.Delete(temp, true);
+        using (var s = typeof(RadioListener).Assembly.GetManifestResourceStream(ModelResource)!)
+            System.IO.Compression.ZipFile.ExtractToDirectory(s, temp);
+        if (Directory.Exists(ModelDirectory)) Directory.Delete(ModelDirectory, true);
+        Directory.Move(temp, ModelDirectory);
+        // 古い版のモデル（大きさ違い）は消す
+        foreach (var old in Directory.GetDirectories(Path.GetDirectoryName(ModelDirectory)!, "VoskModel-*"))
+            if (!string.Equals(old, ModelDirectory, StringComparison.OrdinalIgnoreCase))
+                try { Directory.Delete(old, true); } catch { }
+    }
 
     private readonly Channel<(long CallId, short[]? Samples)> _frames = Channel.CreateUnbounded<(long, short[]?)>(new() { SingleReader = true });
     private readonly RadioPhraseTo _to;
@@ -38,7 +76,7 @@ public sealed class RadioListener : IDisposable
     }
 
     /// <summary>聞き取りが使えるか（モデルがあり、読めなかったことがない）。</summary>
-    public bool Available => !_failed && File.Exists(Path.Combine(ModelDirectory, "README"));
+    public bool Available => !_failed && (ModelResourceLength > 0 || File.Exists(Path.Combine(ModelDirectory, "README")));
 
     /// <summary>使えないときのわけ（無線機に出す）。</summary>
     public string Problem { get; private set; } = "";
@@ -98,6 +136,7 @@ public sealed class RadioListener : IDisposable
         if (_failed) return false;
         try
         {
+            ExtractModel();
             Vosk.Vosk.SetLogLevel(-1);
             _model = new Model(ModelDirectory);
             _recognizer = new VoskRecognizer(_model, TrainRadioFormat.SampleRate);
