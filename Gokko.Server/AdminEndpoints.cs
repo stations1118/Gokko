@@ -598,6 +598,11 @@ public static class AdminEndpoints
             Results.Ok(new { credit = voice.Available ? voice.Library.CreditText : "" }));
         app.MapGet("/api/brake-profiles", (BrakeProfiles profiles) => Results.Ok(profiles.Current));
 
+        // 車内放送（試作）: いつ流すかの表と声の部品（Data/Announce。自動ツーマンのクライアントが読む）
+        app.MapGet("/api/car-announce/timing", (CarAnnounceFiles files) => Results.Ok(files.Timing));
+        app.MapGet("/api/car-announce/voice/{name}", (CarAnnounceFiles files, string name) =>
+            files.VoicePath(name) is { } path ? Results.File(path, "audio/wav") : Results.NotFound());
+
         app.MapGet("/api/stop-targets", (AiTrains ai, StopMarkers markers, RailData rail) =>
             Results.Ok(stopTargets ??= StopTargets.Build(ai, markers, rail)));
 

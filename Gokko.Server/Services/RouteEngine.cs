@@ -994,7 +994,8 @@ public sealed partial class RouteEngine
         List<RouteKey>? ConductorDeletes = null,
         string? PlanDetail = null,
         (string Text, string? Next)? NumberCheck = null,
-        Dictionary<string, string>? DiaDeps = null);
+        Dictionary<string, string>? DiaDeps = null,
+        CarAnnounceInfo? CarAnnounce = null);
 
     private readonly Dictionary<string, Output> _outputs = new();
 
@@ -4789,7 +4790,16 @@ public sealed partial class RouteEngine
             // 後ろを走る車掌がまだ使う進路を消して、運転士が抜けたあとの赤い信号に車掌を引っかけてしまうため）
             var conductorDeletes = run.Requests.Where(r => !r.Released && r.CancelledUtc != null)
                 .Select(r => new RouteKey { Interlocking = r.Def.Interlock, RouteName = r.Def.Name }).ToList();
-            _outputs[run.ConnId] = new Output(routes, deletes, plan, canDepart, label, message, conductorDeletes, planDetail, NumberCheckOf(run), diaDeps);
+            // 車内放送（試作）: 終点は、列車別設定・運転士の打ち切りがあればその駅、なければ時刻表の最後の停車駅
+            var announce = run.Dia != null && !run.ConnId.StartsWith(PlayerRegistry.AiPrefix)
+                ? new CarAnnounceInfo
+                {
+                    Type = run.Dia.Type,
+                    Up = run.Dir == Dir.Up,
+                    Terminal = run.Stations.FirstOrDefault(s => s.Terminal)?.St.Name ?? run.Dia.Stops.LastOrDefault(x => x.Stop == "停")?.Name ?? ""
+                }
+                : null;
+            _outputs[run.ConnId] = new Output(routes, deletes, plan, canDepart, label, message, conductorDeletes, planDetail, NumberCheckOf(run), diaDeps, announce);
         }
 
         foreach (var (conn, a) in _appear)

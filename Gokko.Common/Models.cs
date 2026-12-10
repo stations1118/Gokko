@@ -249,6 +249,9 @@ public sealed class ClientState
     /// <summary>ダイヤ運転中の、自列車のダイヤの停車駅ごとの発車時刻（駅名 → "HH:mm:ss"。時刻変更を入れた値）。ほかは null。</summary>
     public Dictionary<string, string>? DiaDeps { get; set; }
 
+    /// <summary>車内放送（試作）に使う、自列車の種別・向き・終点。時刻表のない列車は null。</summary>
+    public CarAnnounceInfo? CarAnnounce { get; set; }
+
     /// <summary>出発要求ボタンを押せるか（駅に止まっていて、出発進路がまだのとき）。</summary>
     public bool CanRequestDeparture { get; set; }
 
@@ -397,4 +400,32 @@ public sealed class StationPlanView
 
     /// <summary>運転士に見せる状態: 「出発要求待ち」（入換なら「入換要求待ち」）「進路確定」「進路未確定」の3段階だけ。</summary>
     public string Status { get; set; } = "";
+}
+
+/// <summary>車内放送（試作）の、いつ流すかの表の1行（「発車後（次は）」の自動放送）。</summary>
+public sealed class CarAnnounceTiming
+{
+    /// <summary>次の駅（この駅の「次は」の放送）。</summary>
+    public string Station { get; set; } = "";
+    public bool Up { get; set; }
+
+    /// <summary>種別（特急・快急・急行・区急・準急・普通）。</summary>
+    public string Type { get; set; } = "";
+
+    /// <summary>基準の駅（前の停車駅。始発の区間は「始発（運転開始位置）」）。</summary>
+    public string Base { get; set; } = "";
+
+    /// <summary>基準から、ゲームの自動放送が流れ始めるまでの距離（m）。</summary>
+    public double Distance { get; set; }
+
+    /// <summary>ゲームの自動放送の長さ（秒）。</summary>
+    public double Length { get; set; }
+}
+
+/// <summary>車内放送（試作）に使う、自列車の種別・向き・終点（列車別設定・運転士の打ち切りを入れた駅）。</summary>
+public sealed class CarAnnounceInfo
+{
+    public string Type { get; set; } = "";
+    public bool Up { get; set; }
+    public string Terminal { get; set; } = "";
 }

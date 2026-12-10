@@ -785,9 +785,16 @@ public sealed class CrewController
 
     private List<StationPlanView> _plan = new();
 
+    // 車内放送（試作）に使う、自列車の種別・向き・終点（サーバーから）
+    private CarAnnounceInfo? _carAnnounce;
+
+    /// <summary>車内放送（試作）。自動ツーマンで、人の車掌が乗っていないときだけ動く。</summary>
+    public CarAnnouncer Announcer { get; } = new();
+
     /// <summary>サーバーから届いた自列車の、この先の駅ごとの予定（臨時停車・発車時刻・出発抑止。変わったときだけ届く）。</summary>
-    public void SetPlan(List<StationPlanView> plan, bool diaMode, Dictionary<string, string>? diaDeps)
+    public void SetPlan(List<StationPlanView> plan, bool diaMode, Dictionary<string, string>? diaDeps, CarAnnounceInfo? carAnnounce = null)
     {
+        _carAnnounce = carAnnounce;
         _plan = plan;
         _diaMode = diaMode;
         _diaDeps = diaDeps;
@@ -823,7 +830,7 @@ public sealed class CrewController
             };
             _conductor.Message = m => Message?.Invoke(m);
         }
-        if (!_config.AutoTwoman) return;
+        if (!_config.AutoTwoman) { Announcer.Reset(); return; }
 
         // 人の車掌が乗っていれば休む（降りたら戻る）
         var resting = _crew.Status is { Conductors: > 0 };
@@ -833,7 +840,16 @@ public sealed class CrewController
             if (resting) StopConductor();
             Message?.Invoke(resting ? "車掌が乗ったので、自動車掌は休みます" : "車掌が降りたので、自動車掌が戻りました");
         }
-        if (resting) return;
+        if (resting) { Announcer.Reset(); return; }
+
+        // 車内放送（試作）: 出口の向きはゲームの開く側
+        Announcer.Step(raw.diaName ?? "", raw, s.Speed, _carAnnounce, name =>
+            raw.stationList?.FirstOrDefault(x => x.Name == name && x.stopType != StopType.Passing)?.doorDir switch
+            {
+                DoorDir.LeftSide => "Left",
+                DoorDir.RightSide => "Right",
+                _ => null
+            });
 
         // 性格: ランダムなら乗るたびに決める（設定で決めてあればそれ）
         if (_rollPersona)
