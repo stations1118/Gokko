@@ -203,8 +203,9 @@ public sealed class TrainRadioAudio : VoiceAudioBase
         var packet = encoder.Encode(samples);
         if (packet != null) frames.Writer.TryWrite(packet);
 
-        // 相手が声（自動運転列車・自動の司令）のあいだは、送る声と同じものを聞き取りにも渡す
-        if (_state is { ListenForVoice: true, MyCall: { } call }) Listener?.Feed(call.Id, samples);
+        // 相手が声（自動運転列車・自動の司令）のあいだは、送る声と同じものを聞き取りにも渡す。
+        // 相手の声が聞こえている間は渡さない（スピーカーの声をマイクが拾い、列車の復唱「運転再開、了解しました」を新しい指示と読まないように）
+        if (_state is { ListenForVoice: true, MyCall: { } call } && now - Interlocked.Read(ref _voicePartnerHeardAt) > 300) Listener?.Feed(call.Id, samples);
         else Listener?.End();
     }
 
@@ -217,11 +218,15 @@ public sealed class TrainRadioAudio : VoiceAudioBase
 
     // ---- 受話 ----
 
+    private long _voicePartnerHeardAt; // 自動の相手（自動運転列車・自動の司令）の声が最後に届いたとき（TickCount64）
+
     private void Receive(TrainRadioPacket packet)
     {
         if (_disposed || !_online) return;
         var state = _state;
         if (state == null || packet.Opus is not { Length: > 0 and <= TrainRadioFormat.MaxPacketBytes } || packet.SenderId == state.SelfId) return;
+        if (packet.SessionId == state.MyCall?.Id && packet.SenderId.StartsWith("voice:", StringComparison.Ordinal)) // 声の参加者の ID（サーバーの TrainRadio.VoicePrefix）
+            Interlocked.Exchange(ref _voicePartnerHeardAt, Environment.TickCount64);
         var call = state.Audible.FirstOrDefault(c => c.Id == packet.SessionId);
         var who = packet.SenderId == call?.Dispatcher.Id ? call.Dispatcher
             : packet.SenderId == call?.Caller?.Id ? call.Caller

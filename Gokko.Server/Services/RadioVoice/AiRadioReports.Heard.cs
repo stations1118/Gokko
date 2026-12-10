@@ -43,7 +43,8 @@ public sealed partial class AiRadioReports
 
     private readonly ConcurrentDictionary<string, (bool Dispatcher, VoiceSentence Sentence)> _lastSaid = new(); // 参加者 ID → 直前に言った文（自動の司令か）
     private readonly ConcurrentDictionary<string, int> _misses = new();                                         // 聞き返した回数（列車への指示は仮の列車の ID、自動の司令へは人の ID）
-    private readonly ConcurrentDictionary<string, (RadioReply Reply, string? Station)> _awaitingConfirm = new(); // 復唱して「その通り」を待っている指示（列番 → 指示）
+    private readonly ConcurrentDictionary<string, List<(RadioReply Reply, string? Station)>> _awaitingConfirm = new(); // 復唱して確かめを待っている指示（列番 → 指示。行う順）
+    private readonly ConcurrentDictionary<string, DateTime> _greetedAt = new();                                 // 列車が名乗った（「…列車運転士ですどうぞ」）とき
     private readonly ConcurrentDictionary<string, byte> _answering = new();                                     // 自動の司令が応答しようとしている人
     private readonly ConcurrentDictionary<string, HumanOrder> _orders = new();                                  // 復唱を待っている、人への指示（人の ID → 指示）
     private readonly ConcurrentDictionary<string, HumanOrder> _unacked = new();
@@ -111,50 +112,98 @@ public sealed partial class AiRadioReports
         var train = radio.TrainOf(voiceId);
         if (train.Length == 0) return;
         var button = h.Heard.Source == RadioHeard.SourceButton;
-        if (h.Phrase == null)
-        {
-            await MissAsync(voiceId, h.MemberId, RadioPhraseTo.Train,
-                again: () => DriverSaysAsync(train, new VoiceSentence().Add("D_AGAIN")),
-                giveUp: () => DriverSaysAsync(train, new VoiceSentence().TrainNumber(train).Add("RESSHA", VoiceSentence.Gap.AfterRessha).Add("D_UNTEN_ACK").Add("D_PHONE").Add("D_OVER")));
-            return;
-        }
-        _misses.TryRemove(voiceId, out _);
+        var awaiting = _awaitingConfirm.ContainsKey(train);
+        // 文（声の聞き取り・司令員の文字）から読む。報告ボタンは押した言い回しのまま
+        var reading = button && h.Phrase != null ? RadioDispatcherReading.Read([], awaiting, h.Phrase.Id) : RadioDispatcherReading.Read(h.Heard, awaiting);
+        if (reading.Kind == RadioDispatcherSays.None && h.Phrase != null) reading = RadioDispatcherReading.Read([], awaiting, h.Phrase.Id);
+        if (reading.Kind != RadioDispatcherSays.None) _misses.TryRemove(voiceId, out _);
 
-        if (ReplyOf(h.Phrase.Id) is { } reply)
+        switch (reading.Kind)
         {
-            var station = reply == RadioReply.Hold ? StationIn(h.Heard) : null;
-            if (button)
+            case RadioDispatcherSays.Orders:
             {
-                // 報告ボタンは画面のボタンと同じ: すぐ動かし、通話中なら復唱する
-                await ReplyAsync(train, reply, station);
-                inbox.HideButtons(h.MemberId);
+                var orders = reading.Orders.Select(ReplyOf).OfType<RadioReply>()
+                    .Select(r => (Reply: r, Station: r == RadioReply.Hold ? StationIn(h.Heard) : null)).ToList();
+                if (orders.Count == 0) return;
+                if (!button && radio.CallIdOf(voiceId) == null)
+                {
+                    // 通話を切ったあとに届いた指示（息つぎの前に切った）: 復唱できないので、そのまま行う（切った＝言い終えた）
+                    _awaitingConfirm[train] = orders;
+                    await ExecuteAwaitingAsync(train, "聞き取る前に司令員が通話を終えた");
+                    return;
+                }
+                if (button)
+                {
+                    // 報告ボタンは画面のボタンと同じ: すぐ動かし、通話中なら復唱する
+                    foreach (var (reply, station) in orders) await ReplyAsync(train, reply, station);
+                    inbox.HideButtons(h.MemberId);
+                    return;
+                }
+                if (AckFor(train, orders) is not { } ack) return;
+                _awaitingConfirm[train] = orders;
+                log.Note($"列車無線: 司令員の指示「{string.Join("・", orders.Select(o => ReplyLabel(o.Reply, o.Station)))}」を {train} が復唱します（確かめ待ち）");
+                await Task.Delay(TimeSpan.FromSeconds(0.5), _stopping);
+                await DriverSaysAsync(train, ack); // 復唱。「その通り」「以上」「よろしく」・画面のボタン・終話で動く
                 return;
             }
-            if (AckFor(train, reply, station) is not { } ack) return;
-            _awaitingConfirm[train] = (reply, station);
-            await Task.Delay(TimeSpan.FromSeconds(0.5), _stopping);
-            await DriverSaysAsync(train, ack); // 復唱。「その通り」か画面のボタンで動く
-            return;
-        }
-
-        switch (h.Phrase.Id)
-        {
-            case RadioPhrases.Confirm:
-                if (_awaitingConfirm.TryRemove(train, out var order))
-                {
-                    var (ok, message) = await ReplyAsync(train, order.Reply, order.Station, speak: false);
-                    if (!ok) logger.LogInformation("列車無線: {Train} の指示を動かせませんでした（{Message}）", train, message);
-                }
-                break;
-            case RadioPhrases.Again:
+            case RadioDispatcherSays.Confirm:
+                await ExecuteAwaitingAsync(train, "司令員が確かめた");
+                return;
+            case RadioDispatcherSays.Again:
                 await SayAgainAsync(voiceId);
-                break;
-            case RadioPhrases.End:
-                _awaitingConfirm.TryRemove(train, out _);
+                return;
+            case RadioDispatcherSays.End:
+                await ExecuteAwaitingAsync(train, "司令員が以上と言った");
                 EndCall(voiceId);
-                break;
+                return;
+            case RadioDispatcherSays.Ack:
+                return;
+            case RadioDispatcherSays.Call:
+                // 呼びかけ（「…列車運転士、応答願います」）: 名乗ったばかりでなければ名乗り直す（聞き返さない）
+                if (_greetedAt.TryGetValue(train, out var at) && DateTime.UtcNow - at < TimeSpan.FromSeconds(8)) return;
+                // 支障なしの報告をして運転再開を待っているなら、その報告を言い直す（「内容どうぞ」への答え）
+                if (ai.WaitingResume(train) && _lastSaid.TryGetValue(voiceId, out var last) && !last.Dispatcher) await SayAgainAsync(voiceId);
+                else await GreetAsync(train);
+                return;
+            default:
+                await MissAsync(voiceId, h.MemberId, RadioPhraseTo.Train,
+                    again: () => DriverSaysAsync(train, new VoiceSentence().Add("D_AGAIN")),
+                    giveUp: () => DriverSaysAsync(train, new VoiceSentence().TrainNumber(train).Add("RESSHA", VoiceSentence.Gap.AfterRessha).Add("D_UNTEN_ACK").Add("D_PHONE").Add("D_OVER")));
+                return;
         }
     }
+
+    /// <summary>復唱して確かめを待っていた指示を行う（司令員が確かめた・以上と言った・通話を終えた）。待っていなければ何もしない。</summary>
+    private async Task ExecuteAwaitingAsync(string train, string why)
+    {
+        if (!_awaitingConfirm.TryRemove(train, out var orders)) return;
+        log.Note($"列車無線: {train} の{(why.StartsWith("聞き取る前") ? "指示は" : "復唱を")}{why}ので、指示「{string.Join("・", orders.Select(o => ReplyLabel(o.Reply, o.Station)))}」を行います");
+        foreach (var (reply, station) in orders)
+        {
+            var (ok, message) = await ReplyAsync(train, reply, station, speak: false);
+            if (ok) continue;
+            log.Note($"列車無線: {train} の指示を行えませんでした（{message}）");
+            if (radio.PostText(IdOf(train), $"（{message}）")) _ = publisher.PublishAsync();
+        }
+    }
+
+    /// <summary>通話が終わったのに確かめを待っていた指示は、復唱どおりに行う（復唱に「違う」と言わずに終話した）。</summary>
+    private void ExecuteOnHangUp()
+    {
+        foreach (var train in _awaitingConfirm.Keys)
+            if (radio.CallIdOf(IdOf(train)) == null)
+                _ = Task.Run(() => RunFlowAsync("heard:" + IdOf(train), () => ExecuteAwaitingAsync(train, "訂正せずに司令員が通話を終えた")), _stopping);
+    }
+
+    private string ReplyLabel(RadioReply reply, string? station) => reply switch
+    {
+        RadioReply.Wait => "その場で待機",
+        RadioReply.Resume => "運転再開",
+        RadioReply.Hold => station != null ? $"{data.Line.StationName(station)}で抑止" : "次の停車駅で抑止",
+        RadioReply.ProtectOff => "防護無線の解除",
+        RadioReply.ProtectOn => "防護無線の発報",
+        _ => reply.ToString()
+    };
 
     private static RadioReply? ReplyOf(string id) => id switch
     {

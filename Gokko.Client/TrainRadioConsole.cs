@@ -558,6 +558,16 @@ public sealed class TrainRadioConsole : Form
         var lines = (IReadOnlyList<RadioTextLine>?)my?.Texts ?? Array.Empty<RadioTextLine>();
         var listenNote = _listener.Problem.Length > 0 ? $"（{_listener.Problem}）" : "（聞き取りのモデルがありません）";
 
+        if (_dispatcher && my != null && _state!.TextButtons.Count > 0)
+        {
+            // 自動運転列車と話している: 指示のボタンと手打ち（列車が読んで復唱する）。聞き取りが使えない・報告ボタンが出たときは、しまっていても出す
+            ShowTextForm(server.Count > 0 || noListener).SetState(
+                noListener ? "聞き取りが使えません" + listenNote + "。ボタンか手打ちで指示を送ってください"
+                : server.Count > 0 ? "声を聞き取れませんでした。ボタンか手打ちで指示を送ってください"
+                : "自動運転列車への指示: ボタンで文を組むか手打ちして送れます（声でも話せます）",
+                lines, _state.TextButtons, _state.TextHead, true);
+            return;
+        }
         if (_dispatcher && (server.Count > 0 || noListener))
         {
             var buttons = server.Count > 0 ? server

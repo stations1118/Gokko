@@ -9,7 +9,8 @@ namespace Gokko.Client;
 /// 列車無線の聞き取り（Vosk）。自動の相手（自動運転列車・自動の司令）と話しているあいだ、自分が話した声を文字にしてサーバーへ送る。
 /// ・モデルは exe に埋め込んだ zip（vosk-model-small-ja-0.22）。初めて聞き取るときに AppData へ取り出す。なければ <see cref="Available"/> が false になり、無線機は報告ボタンを出す
 /// ・モデルは初めて聞き取るときに読む（約 100MB のメモリ。使わない人には読まない）
-/// ・声はノイズゲートが開いているあいだのひとこと分。ゲートが閉じたら1回分として結果を出す（<see cref="Heard"/>）
+/// ・声はノイズゲートが開いているあいだのひとこと分。ゲートが閉じたら1回分として結果を出す（<see cref="Heard"/>）。
+///   ゲートが開いたままでも、Vosk が息つぎを見つけたらそこで1回分として出す（送話が開きっぱなしの人のため）
 /// ・文は自由に聞き取り（位置・列番など決まっていない部分を含むので、言葉を一覧に絞らない）、言い回しの一覧（<see cref="RadioPhrases"/>）と照らして ID を付ける
 /// ・司令機は、駅名だけに絞った聞き取り（StationListener）も並べてかけ、抑止の駅を Station に入れる（館浜電鉄の駅名はモデルの語彙にないため）
 /// ・音の処理は音の流れとは別のスレッドで行う（マイクの 40ms ごとの処理を止めない）
@@ -105,16 +106,22 @@ public sealed class RadioListener : IDisposable
             await foreach (var (callId, samples) in _frames.Reader.ReadAllAsync(_stop.Token))
             {
                 if (!EnsureModel()) continue;
+                string json;
                 if (samples != null)
                 {
-                    _recognizer!.AcceptWaveform(samples, samples.Length);
+                    var ended = _recognizer!.AcceptWaveform(samples, samples.Length);
                     _stations?.Feed(samples);
                     samplesInUtterance += samples.Length;
-                    continue;
+                    // Vosk が息つぎ（無音）を見つけたら、ゲートが開いたままでもそこで1回分として送る。
+                    // ノイズゲートが閉じない（送話が開きっぱなし）と、通話を切るまで何も送れず、切ったあとに送っても通話が終わっていて捨てられていた（本番 2026-12-10）
+                    if (!ended) continue;
+                    json = _recognizer.Result();
                 }
-
-                var json = _recognizer!.FinalResult();
-                _recognizer.Reset();
+                else
+                {
+                    json = _recognizer!.FinalResult();
+                    _recognizer.Reset();
+                }
                 var station = _stations?.End();
                 var enough = samplesInUtterance >= TrainRadioFormat.SampleRate / 4; // 0.25 秒より短い音（咳・物音）は送らない
                 samplesInUtterance = 0;

@@ -40,10 +40,26 @@ public sealed class RadioHeardInbox(TrainRadio radio, ILogger<RadioHeardInbox> l
     private readonly ConcurrentDictionary<string, DateTime> _voiceAt = new(); // 人 → 最後に声の音が届いたとき
 
     /// <summary>列車無線の声の音が届いた（端末はしゃべっている間だけ送る）。memberId は PC の接続 ID。</summary>
-    public void NoteVoice(string memberId) => _voiceAt[memberId] = DateTime.UtcNow;
+    public void NoteVoice(string memberId)
+    {
+        var now = DateTime.UtcNow;
+        if (!_voiceAt.TryGetValue(memberId, out var last) || now - last >= TalkingGap) _runStart[memberId] = now; // 途切れてから、また話し始めた
+        _voiceAt[memberId] = now;
+    }
 
-    /// <summary>その人がいましゃべっている最中か（声の音が <see cref="TalkingGap"/> 以内に届いた）。</summary>
-    public bool IsTalking(string memberId) => _voiceAt.TryGetValue(memberId, out var t) && DateTime.UtcNow - t < TalkingGap;
+    /// <summary>
+    /// 送話が開きっぱなし（声の音が <see cref="OpenMicAfter"/> より長く途切れずに届いている。ノイズゲートが閉じない人）。
+    /// このときは声の音でしゃべっているかを見ない（いつまでも区切れず・返事ができなくなる。本番 2026-12-10）。
+    /// </summary>
+    public bool IsOpenMic(string memberId) =>
+        _voiceAt.TryGetValue(memberId, out var t) && DateTime.UtcNow - t < TalkingGap && _runStart.TryGetValue(memberId, out var s) && t - s > OpenMicAfter;
+
+    /// <summary>その人がいましゃべっている最中か（声の音が <see cref="TalkingGap"/> 以内に届いた。送話が開きっぱなしなら見ない）。</summary>
+    public bool IsTalking(string memberId) => _voiceAt.TryGetValue(memberId, out var t) && DateTime.UtcNow - t < TalkingGap && !IsOpenMic(memberId);
+
+    /// <summary>声の音がこれより長く途切れずに続いたら、送話が開きっぱなしとみる。</summary>
+    public static readonly TimeSpan OpenMicAfter = TimeSpan.FromSeconds(12);
+    private readonly ConcurrentDictionary<string, DateTime> _runStart = new(); // 人 → 声の音が途切れずに続いている始まり
 
     /// <summary>その人の話がまだ続きそうか（つなげている途中のひとことがある、かしゃべっている最中）。返事の催促を控えるのに使う。</summary>
     public bool IsMidSpeech(string memberId)
@@ -139,7 +155,7 @@ public sealed class RadioHeardInbox(TrainRadio radio, ILogger<RadioHeardInbox> l
     /// <summary>つなげている文を区切ってよいか: 最後のひとこと・最後の声の音から、待つ時間だけ黙った。</summary>
     private bool Quiet(string member, Pending p, DateTime now)
     {
-        var last = _voiceAt.TryGetValue(member, out var v) && v > p.Last ? v : p.Last;
+        var last = !IsOpenMic(member) && _voiceAt.TryGetValue(member, out var v) && v > p.Last ? v : p.Last;
         return now - last >= (NamingOnly(p) ? NamingWait : JoinWait);
     }
 
