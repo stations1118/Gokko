@@ -160,7 +160,8 @@
      閉・開を押すと、そのボタンと設定が点滅し、設定を押すと動く（もう一度押すと取り消し）。再開閉・乗降促進は押している間だけ */
   #drv { max-width: 980px; margin: 0 auto; background: #0e2147; border: 1px solid #2a4680; border-radius: 6px; padding: 8px; color: #e8eefc; }
   .t-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; padding: 4px 6px 8px; border-bottom: 1px solid #2a4680; }
-  .t-top .t-title { color: #7ee0a6; font-size: 15px; }
+  .t-top .t-title { color: #7ee0a6; font-size: 15px; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  .t-top .t-title.lag::after { content: "."; } /* 隠しの遅らせるが入っている（気づかれにくい小さな点） */
   .t-top .t-train { font-size: 13px; color: #b9c6e6; } .t-top .t-train b { font-size: 24px; color: #7ee0a6; letter-spacing: .15em; margin-left: 6px; }
   .t-top .t-clock { margin-left: auto; font-size: 22px; letter-spacing: .08em; }
   .t-top .t-speed { font-size: 16px; }
@@ -285,7 +286,7 @@
   <!-- ===== 運転士（ドアの扱い） ===== -->
   <div id="drv" class="hidden">
     <div class="t-top">
-      <span class="t-title">扉操作</span>
+      <span class="t-title" id="dTitle">扉操作</span>
       <span class="t-train">列車番号<b id="dTrain">―</b></span>
       <span class="lock" id="dLock"><span>戸閉保安装置</span><b class="run">走行</b><b class="unl">解錠</b></span>
       <span class="t-speed" id="dSpeed">0km/h</span>
@@ -469,10 +470,34 @@
     e.preventDefault();
     if (!pending) return;
     if (pending.startsWith("DoorOpn") && state?.openLocked) { dflash("走行中は開けません"); cancelPending(); return; }
-    press(pending, true);
+    const name = pending;
+    if (lagOn) { // 隠し: わざと 3〜5 秒遅らせて動かす（毎回ばらつく）
+      clearTimeout(lagTimer);
+      lagTimer = setTimeout(() => {
+        if (name.startsWith("DoorOpn") && state?.openLocked) return; // 待つ間に走り出したら開けない
+        press(name, true);
+      }, LAG_MIN_MS + Math.random() * (LAG_MAX_MS - LAG_MIN_MS));
+    } else press(name, true);
     if (navigator.vibrate) navigator.vibrate([12, 40, 12]);
     cancelPending();
   });
+
+  // ---- 隠し: 運転士の閉・開をわざと遅らせる。見出し「扉操作」を 2 秒長押しで入・切（ブラウザが覚える） ----
+  const LAG_MIN_MS = 3000, LAG_MAX_MS = 5000;
+  let lagOn = (() => { try { return localStorage.getItem("gokkoDrvLag") === "1"; } catch (e) { return false; } })(), lagTimer = 0, lagPress = 0;
+  function renderLag() { $("dTitle").classList.toggle("lag", lagOn); }
+  renderLag();
+  $("dTitle").addEventListener("pointerdown", () => {
+    clearTimeout(lagPress);
+    lagPress = setTimeout(() => {
+      lagOn = !lagOn;
+      try { localStorage.setItem("gokkoDrvLag", lagOn ? "1" : "0"); } catch (e) {}
+      renderLag();
+      if (navigator.vibrate) navigator.vibrate(lagOn ? [30, 60, 30] : 30);
+    }, 2000);
+  });
+  for (const ev of ["pointerup", "pointerleave", "pointercancel"]) $("dTitle").addEventListener(ev, () => clearTimeout(lagPress));
+  $("dTitle").addEventListener("contextmenu", (e) => e.preventDefault());
 
   let msgTimer = 0;
   function flash(text) {
@@ -692,6 +717,7 @@
   }
 
   // ---- 運転士の画面 ----
+  let doorSides = { L: false, R: false }; // 運転士の画面のドア欄: 開いている（閉まっている途中も含む）側
   function renderDriver(s, fresh) {
     // 自動ツーマン（車掌がいない列車で、PC のクライアントがドアを扱う）。押すと入・切
     $("dAuto").textContent = fresh && s.autoTwoman ? "入" : "切";
@@ -703,8 +729,11 @@
     // 左が後ろ・右が先頭（1号車）。開けた側が分からなければ両側に出す
     const carOpen = fresh && Array.isArray(s.carOpen) ? s.carOpen : [];
     const cars = carOpen.length || (s.cars > 0 ? s.cars : 6);
-    const anySide = !s.leftOpen && !s.rightOpen;
-    for (const [id, sideOpen] of [["dLeft", s.leftOpen], ["dRight", s.rightOpen]]) {
+    // 閉を押すと左右の「開」はすぐ消えるが、ドアが閉まりきるまで車両は開のまま。その間は最後に開いていた側に出す（全閉で忘れる）
+    if (fresh && s.allClose === true) doorSides = { L: false, R: false };
+    else if (fresh && (s.leftOpen || s.rightOpen)) doorSides = { L: !!s.leftOpen, R: !!s.rightOpen };
+    const anySide = !doorSides.L && !doorSides.R;
+    for (const [id, sideOpen] of [["dLeft", doorSides.L], ["dRight", doorSides.R]]) {
       const box = $(id);
       if (box.childElementCount !== cars) box.innerHTML = "<i></i>".repeat(cars);
       [...box.children].forEach((el, k) => {
