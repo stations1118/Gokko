@@ -7,7 +7,7 @@ namespace Gokko.Server.Services.RadioVoice;
 public sealed record HeardItem(string MemberId, long CallId, string Partner, RadioPhraseTo To, RadioHeard Heard, RadioPhrase? Phrase, DateTime Utc);
 
 /// <summary>
-/// 列車無線の聞き取りの結果（<see cref="RadioHeard"/>）の受け口。PC のクライアント（Vosk）・スマホのブラウザ（Web Speech API）・報告ボタンから届く。
+/// 列車無線の聞き取りの結果（<see cref="RadioHeard"/>）の受け口。PC のクライアント（Kanaria・Vosk）・スマホのブラウザ（Web Speech API）・報告ボタンから届く。
 /// ・相手が声（自動運転列車・自動の司令）の通話の当事者からだけ受け取る。それ以外は捨てる
 /// ・文字の長さ・候補の数を切りつめ、1 人 0.25 秒に 1 回まで
 /// ・端末は息つぎ（0.4 秒）ごとに送ってくるので、「どうぞ」が来るまでつなげて一つの文にする（ユーザーが決めた。2026-12-09）。
@@ -101,7 +101,7 @@ public sealed class RadioHeardInbox(TrainRadio radio, ILogger<RadioHeardInbox> l
             Phrase = heard.Phrase is { Length: > 0 and <= 40 } p ? p : null,
             Station = RadioStations.All.FirstOrDefault(s => s.Name == heard.Station)?.Name, // 表にある駅名だけ受け取る
             Confidence = double.IsFinite(heard.Confidence) ? Math.Clamp(heard.Confidence, -1, 1) : -1,
-            Source = heard.Source is RadioHeard.SourceVosk or RadioHeard.SourceWebSpeech or RadioHeard.SourceButton or RadioHeard.SourceText ? heard.Source : ""
+            Source = heard.Source is RadioHeard.SourceVosk or RadioHeard.SourceKanaria or RadioHeard.SourceWebSpeech or RadioHeard.SourceButton or RadioHeard.SourceText ? heard.Source : ""
         };
         var to = partner == TrainRadio.AutoDispatcherId ? RadioPhraseTo.Dispatcher : RadioPhraseTo.Train;
 

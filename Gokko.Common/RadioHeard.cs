@@ -32,6 +32,8 @@ public sealed class RadioHeard
     public string Source { get; set; } = "";
 
     public const string SourceVosk = "vosk";
+    /// <summary>PC のクライアントの Kanaria（サーバーから取ってきたモデル。取り終えるまでは Vosk）。</summary>
+    public const string SourceKanaria = "kanaria";
     public const string SourceWebSpeech = "webspeech";
     public const string SourceButton = "button";
     /// <summary>文字の列車無線（ボタンで組んだ文・手打ちの文。<see cref="RadioTextSend"/>）。Text に組んだ文、Phrase に言い回し。</summary>

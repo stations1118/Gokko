@@ -19,6 +19,9 @@ Gokko.Client/ServerAddress.Local.cs
 
 # 列車無線の声の部品（VOICEVOX で作った音声）。git に入れず、反映のときに別に置く
 Gokko.Server/Data/Voice/
+# 列車無線の聞き取りのモデル（Kanaria。PC のクライアントに配る）。git に入れず、反映のときに別に置く
+Gokko.Server/Data/Kanaria/
+Gokko.Client/KanariaModel/
 
 # 走らせて確かめる試験の記録
 Gokko.Tests/out/

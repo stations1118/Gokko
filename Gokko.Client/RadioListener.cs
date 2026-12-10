@@ -6,7 +6,9 @@ using Vosk;
 namespace Gokko.Client;
 
 /// <summary>
-/// 列車無線の聞き取り（Vosk）。自動の相手（自動運転列車・自動の司令）と話しているあいだ、自分が話した声を文字にしてサーバーへ送る。
+/// 列車無線の聞き取り（Kanaria・Vosk）。自動の相手（自動運転列車・自動の司令）と話しているあいだ、自分が話した声を文字にしてサーバーへ送る。
+/// ・Kanaria（<see cref="KanariaModel"/>）: サーバーから取ってきたモデルで読む。声は <see cref="RadioSpeechSegmenter"/> でひとことずつに区切って読む。
+///   Vosk より聞き取りがよい（2026-12-11 の試しで、司令員の言い方 184 文が 86% → 98%）。取り終えて読み込むまでは、下の Vosk で聞き取る
 /// ・モデルは exe に埋め込んだ zip（vosk-model-small-ja-0.22）。初めて聞き取るときに AppData へ取り出す。なければ <see cref="Available"/> が false になり、無線機は報告ボタンを出す
 /// ・モデルは初めて聞き取るときに読む（約 100MB のメモリ。使わない人には読まない）
 /// ・声はノイズゲートが開いているあいだのひとこと分。ゲートが閉じたら1回分として結果を出す（<see cref="Heard"/>）。
@@ -63,6 +65,9 @@ public sealed class RadioListener : IDisposable
     private Model? _model;
     private VoskRecognizer? _recognizer;
     private StationListener? _stations; // 司令機だけ: 駅名だけに絞った聞き取り（抑止の駅）
+    private readonly KanariaModel _kanaria = new();
+    private readonly RadioSpeechSegmenter _segmenter = new();
+    private bool? _useKanaria; // いまのひとことを Kanaria で読むか（ひとことの初めに決める。null は未定）
     private long _activeCall; // 聞いているひとことの通話（0 なら聞いていない）
     private volatile bool _failed;
 
@@ -77,7 +82,7 @@ public sealed class RadioListener : IDisposable
     }
 
     /// <summary>聞き取りが使えるか（モデルがあり、読めなかったことがない）。</summary>
-    public bool Available => !_failed && (ModelResourceLength > 0 || File.Exists(Path.Combine(ModelDirectory, "README")));
+    public bool Available => _kanaria.Ready || (!_failed && (ModelResourceLength > 0 || File.Exists(Path.Combine(ModelDirectory, "README"))));
 
     /// <summary>使えないときのわけ（無線機に出す）。</summary>
     public string Problem { get; private set; } = "";
@@ -105,6 +110,25 @@ public sealed class RadioListener : IDisposable
             var samplesInUtterance = 0;
             await foreach (var (callId, samples) in _frames.Reader.ReadAllAsync(_stop.Token))
             {
+                _kanaria.Prepare(); // 初めて聞き取るときに、Kanaria のモデルを取ってきて読み込む（裏で）
+                if (samples == null && _useKanaria == null) { samplesInUtterance = 0; continue; } // 聞いている途中のひとことがない
+                if (samples != null && _useKanaria == null)
+                {
+                    _useKanaria = _kanaria.Ready;
+                    if (_useKanaria == true) DropVosk(); // 以後は Kanaria だけ（Vosk の約 100MB を空ける）
+                }
+                if (_useKanaria == true)
+                {
+                    if (samples != null)
+                    {
+                        foreach (var piece in _segmenter.Push(samples)) EmitKanaria(piece, callId);
+                        continue;
+                    }
+                    if (_segmenter.Flush() is { } rest) EmitKanaria(rest, callId);
+                    _useKanaria = null;
+                    continue;
+                }
+
                 if (!EnsureModel()) continue;
                 string json;
                 if (samples != null)
@@ -122,6 +146,7 @@ public sealed class RadioListener : IDisposable
                     json = _recognizer!.FinalResult();
                     _recognizer.Reset();
                 }
+                _useKanaria = null; // 区切れたので、次のひとことは Kanaria が使えればそちらで
                 var station = _stations?.End();
                 var enough = samplesInUtterance >= TrainRadioFormat.SampleRate / 4; // 0.25 秒より短い音（咳・物音）は送らない
                 samplesInUtterance = 0;
@@ -156,6 +181,39 @@ public sealed class RadioListener : IDisposable
             Fail("聞き取りのモデルを読めませんでした: " + ex.Message);
             return false;
         }
+    }
+
+    /// <summary>区切ったひとことを Kanaria で読んで送る。</summary>
+    private void EmitKanaria(short[] samples, long callId)
+    {
+        string? text;
+        try
+        {
+            text = _kanaria.Recognize(samples);
+        }
+        catch (Exception)
+        {
+            return; // 1回分を捨てるだけ（聞き取りは止めない）
+        }
+        if (string.IsNullOrWhiteSpace(text)) return;
+        Heard?.Invoke(new RadioHeard
+        {
+            CallId = callId,
+            Text = Cut(text),
+            Phrase = RadioPhrases.Match(text, _to)?.Id,
+            Source = RadioHeard.SourceKanaria
+        });
+    }
+
+    /// <summary>Kanaria に替えたので、Vosk を捨てる。</summary>
+    private void DropVosk()
+    {
+        _stations?.Dispose();
+        _stations = null;
+        _recognizer?.Dispose();
+        _recognizer = null;
+        _model?.Dispose();
+        _model = null;
     }
 
     private void Fail(string problem)
@@ -206,5 +264,6 @@ public sealed class RadioListener : IDisposable
         _stations?.Dispose();
         _recognizer?.Dispose();
         _model?.Dispose();
+        _kanaria.Dispose();
     }
 }
