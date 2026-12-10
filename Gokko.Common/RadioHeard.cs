@@ -91,6 +91,8 @@ public static class RadioPhrases
     public const string ReportTrouble = "report-trouble";
     public const string ReportKouryou = "report-kouryou";
     public const string ReportOther = "report-other";
+    public const string ReportSafe = "report-safe";
+    public const string ReportResetDone = "report-reset-done";
 
     // どちらの向きにもある
     public const string Again = "again";
@@ -117,6 +119,9 @@ public static class RadioPhrases
         // 綱領4項を履行します: 急用でしばらく離れるときの言い方（ユーザーが決めた。2026-12-10）
         // 踏切以外の発報事由（ホームの無い側のドアを開けた・停止位置を誤った・線路内に動物 など。ユーザーが決めた。2026-12-10）
         new(ReportOther, "踏切以外の事由です", RadioPhraseTo.Dispatcher, ["踏切以外", "その他の事由", "ドアを開け", "扉を開け", "動物", "停止位置を誤", "停止位置を間違"]),
+        // 踏切以外の事由のあと: 安全を確認できました →（防護無線を復位してください）→ 復位完了しました（ユーザーが決めた。2026-12-10）
+        new(ReportSafe, "安全を確認できました", RadioPhraseTo.Dispatcher, ["安全を確認できました", "安全確認できました", "安全を確認しました", "安全確認しました", "安全を確認できた"]),
+        new(ReportResetDone, "復位完了しました", RadioPhraseTo.Dispatcher, ["復位完了", "復位しました", "復位を完了", "復位できました"]),
         new(ReportKouryou, "綱領4項を履行します", RadioPhraseTo.Dispatcher, ["綱領4項", "綱領四項", "綱領よんこう", "こうりょうよんこう"]),
         new(Ack, "了解", RadioPhraseTo.Dispatcher, ["了解"]),
         new(Again, "もう一度", RadioPhraseTo.Dispatcher, ["もう一度"])
@@ -142,7 +147,7 @@ public static class RadioPhrases
                ?? Misheard(t, to);
     }
 
-    private static int Rank(string id) => id switch { ReportOther => 7, ReportKouryou => 6, ReportTrouble => 5, ReportRestored => 4, ReportClear => 3, ReportProtect => 2, ReportStop => 1, _ => 0 };
+    private static int Rank(string id) => id switch { ReportResetDone => 9, ReportSafe => 8, ReportOther => 7, ReportKouryou => 6, ReportTrouble => 5, ReportRestored => 4, ReportClear => 3, ReportProtect => 2, ReportStop => 1, _ => 0 };
 
     /// <summary>
     /// 一覧の言い方が入っていなかったときの、聞き違いを拾う決まり（聞き取りの部品の語彙にない言葉があるため）。

@@ -59,6 +59,8 @@ public sealed class RadioTextService
         list.Add(new("reason-position", "発報事由（踏切以外）", "停止位置を誤り、ホームの無い場所でドアを開けました。", RadioPhrases.ReportOther, ["D_REASON_POSITION"]));
         list.Add(new("reason-animal", "発報事由（踏切以外）", "線路内に動物がいて、運転に支障があります。", RadioPhrases.ReportOther, ["D_REASON_ANIMAL"]));
         list.Add(new("reason-other", "発報事由（踏切以外）", "踏切以外の事由です。", RadioPhrases.ReportOther, ["D_REASON_OTHER"]));
+        list.Add(new("safe", "発報事由（踏切以外）", "安全を確認できました。", RadioPhrases.ReportSafe, ["D_SAFE"]));
+        list.Add(new("reset-done", "発報事由（踏切以外）", "復位完了しました。", RadioPhrases.ReportResetDone, ["D_RESET_DONE"]));
 
         // 返事: 復唱を待っている指示があれば、その復唱を先に出す
         switch (_reports.PendingOrder(id))
@@ -129,7 +131,8 @@ public sealed class RadioTextService
         // ボタンで組んだ文は声にもする。相手が自動の司令なら、声のあとに渡す
         // 言い回しは、事由（踏切以外）→ 踏切の特発 → 先に押したもの の順に選ぶ（「防護無線を発報しています。ホームの無い側の…」は踏切以外の事由として受ける）
         var phrases = items.Select(i => i.Phrase).OfType<string>().ToList();
-        var phrase = phrases.FirstOrDefault(p => p == RadioPhrases.ReportOther) ?? phrases.FirstOrDefault(p => p == RadioPhrases.ReportStop)
+        var phrase = phrases.FirstOrDefault(p => p == RadioPhrases.ReportResetDone) ?? phrases.FirstOrDefault(p => p == RadioPhrases.ReportSafe)
+                     ?? phrases.FirstOrDefault(p => p == RadioPhrases.ReportOther) ?? phrases.FirstOrDefault(p => p == RadioPhrases.ReportStop)
                      ?? phrases.FirstOrDefault(p => p != RadioPhrases.Ack && p != RadioPhrases.Again) ?? phrases.FirstOrDefault();
         var toAuto = _radio.VoicePartnerOf(id, callId) != null;
         _ = Task.Run(async () =>

@@ -19,7 +19,8 @@ namespace Gokko.Server.Services.RadioVoice;
 /// ・停止しました・防護無線を発報しました:「［位置］［列番］列車運転士、了解しました。踏切の支障がなくなったら知らせてください。どうぞ」
 /// ・防護無線を発報しました（踏切と言っていない）:「…了解しました。防護無線の発報事由をどうぞ」と事由を聞く。
 ///   踏切なら停止しましたと同じ。踏切以外（ドア・停止位置・動物など）なら「…了解しました。安全を確認してください。どうぞ」、
-///   そのあとの支障なしには運転再開（復帰扱いはない）（ユーザーが決めた。2026-12-10）
+///   そのあと「安全を確認できました」→「防護無線を復位してください」→「復位完了しました」→「運転を再開してください」→「了解しました」で閉じる
+///   （復帰扱いはない。ユーザーが決めた。2026-12-10）
 /// ・支障なし:「…了解しました。支障がなければ復帰扱いをし、報告してください。どうぞ」（特発を復帰する時を指示する。ユーザーが決めた。2026-12-10）。
 ///   声の部品 S_RESTORE がなければ、これまでどおり「運転を再開してください」
 /// ・復帰扱いしました:「…了解しました。運転を再開してください。どうぞ」
@@ -288,11 +289,27 @@ public sealed partial class AiRadioReports
                 await Task.Delay(Between, _stopping);
                 await OrderHumanAsync(id, train, RadioOrderKind.WaitClear, null, AddressOf(id, train).Add("S_ACK"));
                 break;
-            case RadioPhrases.ReportClear when _nonCrossing.TryRemove(id, out _):
-                // 踏切以外の事由で安全を確かめた: 復帰扱いはないので、運転再開
-                log.Note($"列車無線: {Who(id)} から支障なしの報告（踏切以外の事由）。自動の司令が運転再開を伝えます");
+            case RadioPhrases.ReportSafe:
+            case RadioPhrases.ReportClear when _nonCrossing.ContainsKey(id):
+                // 踏切以外の事由で安全を確かめた: 防護無線を復位させる（復帰扱いはない。ユーザーが決めた。2026-12-10）
                 await Task.Delay(Between, _stopping);
-                await OrderHumanAsync(id, train, RadioOrderKind.Resume, null, AddressOf(id, train).Add("S_ACK"));
+                if (Has("S_PROTECT_RESET"))
+                {
+                    log.Note($"列車無線: {Who(id)} から安全を確認できたと報告。自動の司令が防護無線の復位を指示します");
+                    await OrderHumanAsync(id, train, RadioOrderKind.ProtectReset, null, AddressOf(id, train).Add("S_ACK"));
+                }
+                else
+                {
+                    _nonCrossing.TryRemove(id, out _);
+                    log.Note($"列車無線: {Who(id)} から安全を確認できたと報告。自動の司令が運転再開を伝えます");
+                    await OrderHumanAsync(id, train, RadioOrderKind.ResumeAck, null, AddressOf(id, train).Add("S_ACK"));
+                }
+                break;
+            case RadioPhrases.ReportResetDone:
+                _nonCrossing.TryRemove(id, out _);
+                log.Note($"列車無線: {Who(id)} から防護無線の復位完了の報告。自動の司令が運転再開を伝えます");
+                await Task.Delay(Between, _stopping);
+                await OrderHumanAsync(id, train, RadioOrderKind.ResumeAck, null, AddressOf(id, train).Add("S_ACK"));
                 break;
             case RadioPhrases.ReportClear when Has("S_RESTORE"):
                 log.Note($"列車無線: {Who(id)} から支障なしの報告。自動の司令が復帰扱いを指示します");
@@ -386,7 +403,8 @@ public sealed partial class AiRadioReports
         RadioOrderKind.WaitClear => phrase is RadioPhrases.ReportClear or RadioPhrases.ReportRestored,
         RadioOrderKind.Restore => phrase is RadioPhrases.ReportRestored,
         RadioOrderKind.ClearRestore => phrase is RadioPhrases.ReportRestored or RadioPhrases.ReportClear,
-        RadioOrderKind.CheckSafety => phrase is RadioPhrases.ReportClear or RadioPhrases.ReportRestored,
+        RadioOrderKind.CheckSafety => phrase is RadioPhrases.ReportSafe or RadioPhrases.ReportClear or RadioPhrases.ReportRestored,
+        RadioOrderKind.ProtectReset => phrase is RadioPhrases.ReportResetDone,
         _ => false
     };
 
@@ -416,6 +434,8 @@ public sealed partial class AiRadioReports
         RadioOrderKind.ResumeOnReturn => s.Add("S_KOURYOU_RESUME"),
         RadioOrderKind.ProtectReason => s.Add("S_PROTECT_REASON"),
         RadioOrderKind.CheckSafety => s.Add("S_CHECK_SAFETY"),
+        RadioOrderKind.ProtectReset => s.Add("S_PROTECT_RESET"),
+        RadioOrderKind.ResumeAck => s.Add("S_RESUME"),
         _ => s.Add("S_WAIT_CLEAR")
     };
 
@@ -428,6 +448,8 @@ public sealed partial class AiRadioReports
         RadioOrderKind.ResumeOnReturn => "復帰次第運転を再開する",
         RadioOrderKind.ProtectReason => "防護無線の発報事由を答える",
         RadioOrderKind.CheckSafety => "安全を確認する",
+        RadioOrderKind.ProtectReset => "防護無線を復位する",
+        RadioOrderKind.ResumeAck => "運転再開",
         _ => "踏切の支障がなくなったら知らせる"
     };
 
@@ -485,6 +507,8 @@ public sealed partial class AiRadioReports
         RadioOrderKind.ResumeOnReturn => s.Add("S_KOURYOU_RESUME"),
         RadioOrderKind.ProtectReason => s.Add("S_PROTECT_REASON"),
         RadioOrderKind.CheckSafety => s.Add("S_CHECK_SAFETY"),
+        RadioOrderKind.ProtectReset => s.Add("S_PROTECT_RESET"),
+        RadioOrderKind.ResumeAck => s.Add("S_RESUME"),
         _ => s.Add("S_WAIT_CLEAR")
     };
 

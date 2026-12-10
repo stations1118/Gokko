@@ -28,6 +28,7 @@ public static class VoiceText
         ["D_RESTORED"] = "復帰扱いしました。",
         ["D_REASON_DOOR"] = "ホームの無い側のドアを開けました。", ["D_REASON_POSITION"] = "停止位置を誤り、ホームの無い場所でドアを開けました。",
         ["D_REASON_ANIMAL"] = "線路内に動物がいて、運転に支障があります。", ["D_REASON_OTHER"] = "踏切以外の事由です。",
+        ["D_SAFE"] = "安全を確認できました。", ["D_RESET_DONE"] = "復位完了しました。", ["S_PROTECT_RESET"] = "防護無線を復位してください。",
         ["S_PROTECT_REASON"] = "防護無線の発報事由をどうぞ", ["S_CHECK_SAFETY"] = "安全を確認してください。",
         ["S_ANSWER"] = "こちら館浜司令です、お呼びの列車、位置、列番、内容をどうぞ", ["S_ACK"] = "了解しました。",
         ["S_WAIT_CLEAR"] = "踏切の支障がなくなったら知らせてください。", ["S_RESTORE"] = "支障がなければ復帰扱いをし、報告してください。",
