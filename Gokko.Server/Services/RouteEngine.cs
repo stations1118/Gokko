@@ -4757,7 +4757,9 @@ public sealed partial class RouteEngine
                 CanPass = s.St.Routes[run.Dir].Through.Count > 0 && !s.Terminal && !s.IsStart,
                 TrackSource = s.TrackSource,
                 Locked = s.Locked,
-                Status = ClientStatus(run, s) // 運転士には3段階だけ（詳しい状態は配信にのせない）
+                Status = ClientStatus(run, s), // 運転士には3段階だけ（詳しい状態は配信にのせない）
+                Dep = DiaDaySec(run, s.St.Id, depart: true) is { } dep ? TimeSpan.FromSeconds(Math.Floor(dep) % 86400).ToString(@"hh\:mm\:ss") : null,
+                DepartHeld = (_central.Hold(run.Train, s.St.Id) & HoldKind.Depart) != 0
             }).ToList();
             // 詳しい状態（進路待ちの理由など）は、自動運転の列車だけが「止まっている理由」に使う。この先の最初の駅の分だけ作る
             var planDetail = run.ConnId.StartsWith(PlayerRegistry.AiPrefix) && run.Stations.FirstOrDefault(s => !s.Done) is { } ds

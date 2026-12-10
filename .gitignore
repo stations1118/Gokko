@@ -19,3 +19,6 @@ Gokko.Client/ServerAddress.Local.cs
 
 # 走らせて確かめる試験の記録
 Gokko.Tests/out/
+
+# 開く側の表（自動ツーマン）。サーバーにだけ置く
+Gokko.Server/Data/DoorSides.csv

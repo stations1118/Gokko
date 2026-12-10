@@ -50,6 +50,7 @@ public static class StopTargets
         return new StopTargetTable
         {
             Targets = rows.Values.OrderBy(t => t.Dir).ThenBy(t => t.Station, StringComparer.Ordinal).ThenBy(t => t.Track, StringComparer.Ordinal).ToList(),
+            Doors = markers.Doors.Select(d => new DoorSide { Station = d.Station, Dir = d.Dir == Dir.Up ? "up" : "down", Track = d.Track, Side = d.Side, Before = d.Before, After = d.After }).ToList(),
         };
     }
 }

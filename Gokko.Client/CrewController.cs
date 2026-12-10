@@ -401,6 +401,7 @@ public sealed class CrewController
 
     private void OnPanelDoor(string action)
     {
+        if (_role == CrewRole.Driver) NoteManualDoor();
         _lastPanelDoorMs = Environment.TickCount64;
         _ = _tci.PressAsync(action, 50);
         SendConductor(action);
@@ -499,6 +500,11 @@ public sealed class CrewController
         while (_fromPhone.TryDequeue(out var p))
         {
             if (!PhoneInput.Names.Contains(p.Name)) continue;
+            if (p.Name == "AutoTwoman")
+            {
+                if (driver && p.Down) SetAutoTwoman(!_config.AutoTwoman); // 運転士の画面の自動ツーマンの入・切
+                continue;
+            }
             var momentary = PhoneInput.Momentary.Contains(p.Name);
             if (driver && _panel == null && p.Down && !momentary && !PhoneInput.DriverDoors.Contains(p.Name)) ShowPanel(visible: false);
             if (momentary)
@@ -561,6 +567,8 @@ public sealed class CrewController
         }
         st.Train = _crew.Status?.TrainNumber ?? "";
         st.Auto = _auto != null;
+        st.AutoTwoman = driver && _config.AutoTwoman;
+        st.AutoTwomanNote = driver ? AutoTwomanNote : "";
         st.InGame = s is { InGame: true };
         st.AllClose = s is { InGame: true } ? s.AllClose : null;
         st.Speed = s is { InGame: true } ? MathF.Round(s.Speed, 1) : 0;
@@ -579,7 +587,7 @@ public sealed class CrewController
 
         // 変わったらすぐ（0.1秒あけて）、走っている間は 0.25 秒ごと、止まっていれば 1 秒ごと
         var sig = $"{st.Role}|{st.Train}|{st.Link}|{st.Message}|{st.Emergency}{st.LeftKey}{st.RightKey}{st.LeftOpen}{st.RightOpen}{st.OpenLocked}" +
-                  $"{st.ReOpen}{st.Joukou}{st.Buzzer}{st.Door34}{st.DoorCut}{st.Auto}{st.InGame}{st.AllClose}|{st.StopStation}|{st.StopTrack}|" +
+                  $"{st.ReOpen}{st.Joukou}{st.Buzzer}{st.Door34}{st.DoorCut}{st.Auto}{st.AutoTwoman}{st.InGame}|{st.AutoTwomanNote}|{st.AllClose}|{st.StopStation}|{st.StopTrack}|" +
                   string.Concat(carOpen.Select(o => o ? '1' : '0'));
         var interval = sig != _lastPhoneSig ? 100 : st.Speed > 0.5f ? 250 : 1000;
         if (now - _lastPhoneStateMs < interval) return;
@@ -604,9 +612,8 @@ public sealed class CrewController
                 return;
             }
             if (_role != CrewRole.Driver || s is not { InGame: true }) return;
-            _ = _tci.PressAsync(name, 50);
-            RelayDriverPanel(name);
-            NoteDriverDoor(name);
+            NoteManualDoor();
+            DriverDoor(name);
             return;
         }
         _panel?.RemoteInput(name, true);
@@ -632,9 +639,8 @@ public sealed class CrewController
                 RelayDriverPanel("");
                 return;
             case "Joukou":
-                _joukou = on;
-                _tci.SetButton("JoukouSokusin", on);
-                RelayDriverPanel("");
+                NoteManualDoor();
+                DriverJoukou(on);
                 return;
             case "Buzzer":
                 _driverPhoneBuzzer = on;
@@ -655,6 +661,140 @@ public sealed class CrewController
         }
     }
 
+    // ---- 運転士のドア操作（ブラウザの車掌盤・運転台の車掌スイッチを閉じているとき・自動ツーマンで使い回す） ----
+
+    /// <summary>運転士: 自分のゲームのドアを扱い、乗っている車掌・添乗のゲームへも送る。</summary>
+    private void DriverDoor(string action)
+    {
+        _ = _tci.PressAsync(action, 50);
+        RelayDriverPanel(action);
+        NoteDriverDoor(action);
+    }
+
+    /// <summary>運転士: 乗降促進の入切（自分のゲームと、乗っている車掌・添乗のゲーム）。</summary>
+    private void DriverJoukou(bool on)
+    {
+        _joukou = on;
+        _tci.SetButton("JoukouSokusin", on);
+        RelayDriverPanel("");
+    }
+
+    // ---- 自動ツーマン（運転士。車掌がいない列車で、ドアをクライアントが扱う） ----
+
+    private readonly AutoConductor _conductor = new();
+    private readonly DriverSignalReader _signalReader = new();
+    private bool _conductorBuzzerOn; // 自動車掌がブザーを鳴らしている（運転士の合図として読まない）
+    private bool _conductorResting;  // 人の車掌が乗っているので休んでいる
+    private bool _conductorWired;
+
+    /// <summary>自動ツーマンが入っているか（本体とブラウザの車掌盤に出す）。</summary>
+    public bool AutoTwoman => _config.AutoTwoman;
+
+    /// <summary>自動車掌の今の様子。</summary>
+    public string AutoTwomanNote => !_config.AutoTwoman ? "切" : _conductorResting ? "車掌が乗っているので休んでいます" : _conductor.Note;
+
+    /// <summary>自動ツーマンを入れる・切る（運転士の一任）。</summary>
+    public void SetAutoTwoman(bool on)
+    {
+        if (_config.AutoTwoman == on) return;
+        _config.AutoTwoman = on;
+        _config.Save();
+        if (!on) StopConductor();
+        Message?.Invoke(on ? "自動ツーマンを入れました（車掌がいなければ、ドアを自動で扱います）" : "自動ツーマンを切りました");
+    }
+
+    /// <summary>自動車掌の性格・ブザーを変える。</summary>
+    public void SetAutoConductorStyle(string persona, string buzzer)
+    {
+        _config.AutoConductorPersona = persona;
+        _config.AutoConductorBuzzer = buzzer;
+        _config.Save();
+    }
+
+    private void StopConductor()
+    {
+        _conductor.Stop();
+        if (_joukou && _panel == null) DriverJoukou(false);
+        if (_conductorBuzzerOn) { _tci.SetButton("Buzzer", false); _conductorBuzzerOn = false; }
+    }
+
+    /// <summary>運転士が手で扱った（ブラウザ・車掌スイッチ）。その駅は運転士に任せる。</summary>
+    private void NoteManualDoor()
+    {
+        if (_config.AutoTwoman) _conductor.DriverTookOver();
+    }
+
+    private List<StationPlanView> _plan = new();
+
+    /// <summary>サーバーから届いた自列車の、この先の駅ごとの予定（臨時停車・発車時刻・出発抑止。変わったときだけ届く）。</summary>
+    public void SetPlan(List<StationPlanView> plan) => _plan = plan;
+
+    /// <summary>サーバーの予定の停車種別（臨時停車・運転停車・通過）。予定になければ null（ゲームの停車駅の一覧で決める）。</summary>
+    private string? PlanKind(string station) => _plan.FirstOrDefault(p => p.Name == station) is { StopType.Length: > 0 } p ? p.StopType : null;
+
+    /// <summary>サーバーの予定の発車時刻（時刻を変えたらその時刻）。なければ null。</summary>
+    private TimeSpan? PlanDepTime(string station) =>
+        _plan.FirstOrDefault(p => p.Name == station)?.Dep is { } d && TimeSpan.TryParse(d, System.Globalization.CultureInfo.InvariantCulture, out var t) ? t : null;
+
+    /// <summary>その駅で出発抑止がかかっているか。</summary>
+    private bool DepartureHeld(string station) => _plan.FirstOrDefault(p => p.Name == station)?.DepartHeld == true;
+
+    private void AutoConductorTick(TciState s, TrainState raw, IReadOnlyList<SignalInfo> signals, StopDistanceResult stop, long now)
+    {
+        if (!_conductorWired)
+        {
+            _conductorWired = true;
+            _conductor.Press = a => DriverDoor(a);
+            _conductor.Hold = (name, on) =>
+            {
+                if (name == "Buzzer") { _conductorBuzzerOn = on; _tci.SetButton("Buzzer", on); }
+                else DriverJoukou(on);
+            };
+            _conductor.Message = m => Message?.Invoke(m);
+        }
+        if (!_config.AutoTwoman) return;
+
+        // 人の車掌が乗っていれば休む（降りたら戻る）
+        var resting = _crew.Status is { Conductors: > 0 };
+        if (resting != _conductorResting)
+        {
+            _conductorResting = resting;
+            if (resting) StopConductor();
+            Message?.Invoke(resting ? "車掌が乗ったので、自動車掌は休みます" : "車掌が降りたので、自動車掌が戻りました");
+        }
+        if (resting) return;
+
+        _conductor.Persona = Enum.TryParse<ConductorPersona>(_config.AutoConductorPersona, out var p) ? p : ConductorPersona.Basic;
+        _conductor.Buzzer = Enum.TryParse<ConductorBuzzer>(_config.AutoConductorBuzzer, out var b) ? b : ConductorBuzzer.Long;
+
+        // 運転士のブザーの合図（自動車掌が鳴らしているブザーは読まない）
+        var driverBuzzer = _keyBuzzer || _driverPhoneBuzzer || (_panel != null && _buzzer);
+        var signal = _signalReader.Step(driverBuzzer && !_conductorBuzzerOn, now);
+        if (signal != DriverSignal.None) _conductor.Signal(signal, now);
+
+        var list = raw.stationList;
+        var index = list == null || stop.Kind == StopDistanceKind.None ? -1
+            : list.FindIndex(x => GameStop.KeyOf(x.Name, x.StopPosName) == stop.Key);
+        var here = index >= 0 ? list![index] : null;
+        var terminal = index >= 0 && list!.FindLastIndex(x => x.stopType != StopType.Passing) == index;
+        var kind = here == null ? "" : PlanKind(stop.Station) ?? (here.stopType == StopType.StopForOperation ? "運転停車" : here.stopType == StopType.Passing ? "通過" : "停車");
+        var depTime = here == null ? (TimeSpan?)null : PlanDepTime(stop.Station) ?? (here.DepTime > TimeSpan.Zero ? here.DepTime : null);
+
+        // 開く側: 入った番線が確定しているときだけ表から引く
+        string? side = null;
+        bool? within = null;
+        if (here != null && stop.Kind == StopDistanceKind.Confirmed && _stopTable?.FindDoor(stop.Dir, stop.Station, stop.Track) is { } door)
+        {
+            side = door.Side;
+            within = door.Before is { } before && door.After is { } after ? stop.Remaining <= before && -stop.Remaining <= after : null;
+        }
+
+        var first = AutoDriver.OnRoute(signals).FirstOrDefault();
+        var clear = first != null && !AutoDriver.IsStop(first.phase) && !DepartureHeld(stop.Station);
+        _conductor.Step(new AutoConductorInput(s.InGame, s.Speed, s.AllClose, raw.NowTime, here == null ? "" : stop.Key, stop.Station, kind, depTime,
+            terminal, side, within, clear), now);
+    }
+
     // ---- 運転士 ----
 
     private void DriverTick(TciState? s)
@@ -669,6 +809,7 @@ public sealed class CrewController
         {
             var signals = _tci.Signals();
             _lastDriverStop = UpdateStop(s, raw, signals); // スマホの車掌盤の停目にも使う
+            AutoConductorTick(s, raw, signals, _lastDriverStop, now);
             Record("manual", s, raw, _lastDriverStop, signals, 0, 0, now);
         }
 
@@ -706,6 +847,7 @@ public sealed class CrewController
         {
             CloseLog(); // 運転画面を出たら、次のシナリオは別のファイルにする
             DropKeyEventsOutsideGame();
+            StopConductor();
             return;
         }
 

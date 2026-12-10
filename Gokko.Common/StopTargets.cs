@@ -7,6 +7,28 @@ namespace Gokko.Common;
 public sealed class StopTargetTable
 {
     public List<StopTarget> Targets { get; set; } = new();
+
+    /// <summary>開く側の表（自動ツーマンの車掌が使う。Data/DoorSides.csv）。</summary>
+    public List<DoorSide> Doors { get; set; } = new();
+
+    /// <summary>その駅・番線の開く側。番線の行がなければ、番線のない行。どちらもなければ null。</summary>
+    public DoorSide? FindDoor(string dir, string station, string track) =>
+        (track.Length > 0 ? Doors.LastOrDefault(d => d.Dir == dir && d.Station == station && d.Track == track) : null)
+        ?? Doors.LastOrDefault(d => d.Dir == dir && d.Station == station && d.Track.Length == 0);
+}
+
+/// <summary>
+/// 駅・方向・番線ごとの開く側。Side は "Left"・"Right"・"None"（客扱いしない番線。開けない）。
+/// Before・After は、停目からこの範囲（m。手前・先）に止まっていれば開けてよい。null はそこで開ける判定をしない。
+/// </summary>
+public sealed class DoorSide
+{
+    public string Station { get; set; } = "";
+    public string Dir { get; set; } = "";
+    public string Track { get; set; } = "";
+    public string Side { get; set; } = "";
+    public double? Before { get; set; }
+    public double? After { get; set; }
 }
 
 /// <summary>

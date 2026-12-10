@@ -269,6 +269,42 @@ public sealed partial class MainForm
             crewRow.Controls.Add(driverPanel, 1, 0);
             left.Controls.Add(crewRow);
             left.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 8 });
+
+            // 自動ツーマン（車掌がいない列車で、クライアントがドアを扱う。運転士の一任で入・切）と、自動車掌の性格・ブザー・今の様子
+            var autoRow = new TableLayoutPanel { Dock = DockStyle.Top, Height = KeyHeight + 4, ColumnCount = 3, Margin = Padding.Empty };
+            for (var i = 0; i < 3; i++) autoRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / 3));
+            var autoToggle = new MonitorToggle { Text = "自動ツーマン", Dock = DockStyle.Fill, Font = Font, Margin = new Padding(3, 0, 3, 0), Checked = crewPanel.AutoTwoman };
+            var persona = new MonitorKey { Dock = DockStyle.Fill, Margin = new Padding(3, 0, 3, 0) };
+            var buzzer = new MonitorKey { Dock = DockStyle.Fill, Margin = new Padding(3, 0, 3, 0) };
+            var autoNote = new Label { Dock = DockStyle.Top, Height = Font.Height * 2 + 6, ForeColor = Mon.Text, BackColor = Color.Transparent, Padding = new Padding(3, 2, 3, 2) };
+            string[] personas = ["Basic", "Slow", "Fast"], buzzers = ["Long", "ShortLong", "ShortShort", "None"];
+            string PersonaText(string p) => "性格: " + (p switch { "Slow" => "遅い", "Fast" => "早い", _ => "基本" });
+            string BuzzerText(string b) => "ブザー: " + (b switch { "ShortLong" => "・－", "ShortShort" => "・・", "None" => "鳴らさない", _ => "－" });
+            void ShowStyle()
+            {
+                persona.Text = PersonaText(_config.AutoConductorPersona);
+                buzzer.Text = BuzzerText(_config.AutoConductorBuzzer);
+            }
+            string Next(string[] list, string cur) => list[(Array.IndexOf(list, cur) + 1) % list.Length];
+            ShowStyle();
+            autoToggle.CheckedChanged += (_, _) => crewPanel.SetAutoTwoman(autoToggle.Checked);
+            persona.Click += (_, _) => { crewPanel.SetAutoConductorStyle(Next(personas, _config.AutoConductorPersona), _config.AutoConductorBuzzer); ShowStyle(); };
+            buzzer.Click += (_, _) => { crewPanel.SetAutoConductorStyle(_config.AutoConductorPersona, Next(buzzers, _config.AutoConductorBuzzer)); ShowStyle(); };
+            var autoTimer = new System.Windows.Forms.Timer { Interval = 500 };
+            autoTimer.Tick += (_, _) =>
+            {
+                if (autoToggle.Checked != crewPanel.AutoTwoman) autoToggle.Checked = crewPanel.AutoTwoman; // ブラウザの車掌盤で入・切したとき
+                var note = crewPanel.AutoTwoman ? "自動車掌: " + crewPanel.AutoTwomanNote : "自動ツーマン 切（ドアは運転士が扱います）";
+                if (autoNote.Text != note) autoNote.Text = note;
+            };
+            autoTimer.Start();
+            page.Disposed += (_, _) => autoTimer.Dispose();
+            autoRow.Controls.Add(autoToggle, 0, 0);
+            autoRow.Controls.Add(persona, 1, 0);
+            autoRow.Controls.Add(buzzer, 2, 0);
+            left.Controls.Add(autoNote);
+            left.Controls.Add(autoRow);
+            left.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 8 });
         }
 
 

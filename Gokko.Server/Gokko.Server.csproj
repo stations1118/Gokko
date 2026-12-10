@@ -31,6 +31,8 @@
     <Content Include="Data\TrainCars.csv" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- 停止位置目標（上り・下り）。ユーザーが作った CSV をそのまま置く（見出しの距離と、各距離にある停目の両数） -->
     <Content Include="Data\StopMarkers.up.csv;Data\StopMarkers.down.csv" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- 開く側の表（自動ツーマンの車掌）。git に上げず、サーバーにだけ置く（なければ自動車掌はドアを開けない） -->
+    <Content Include="Data\DoorSides.csv" Condition="Exists('Data\DoorSides.csv')" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- 管理画面。exe の場所を基準に読むので、dotnet build の出力にもコピーする -->
     <Content Update="wwwroot\**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>

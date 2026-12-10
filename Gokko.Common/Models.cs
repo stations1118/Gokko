@@ -356,6 +356,12 @@ public sealed class SignalCommand
 /// <summary>この先の駅1つ分の、番線と状態。</summary>
 public sealed class StationPlanView
 {
+    /// <summary>ダイヤ運転モードで、この駅の発車時刻（"HH:mm:ss"。時刻を変えたらその時刻。ダイヤがなければ null）。自動ツーマンの車掌が閉め始めの頃合いに使う。</summary>
+    public string? Dep { get; set; }
+
+    /// <summary>この駅で出発抑止がかかっている（自動ツーマンの車掌は閉め始めない）。</summary>
+    public bool DepartHeld { get; set; }
+
     public string StationId { get; set; } = "";
     public string Name { get; set; } = "";
 

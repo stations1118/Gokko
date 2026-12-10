@@ -1,0 +1,321 @@
+namespace Gokko.Client;
+
+/// <summary>自動車掌の性格（閉め始め・乗降促進・ブザーの頃合い）。</summary>
+public enum ConductorPersona { Basic, Slow, Fast }
+
+/// <summary>自動車掌の発車の合図のブザー。Long は「－」（1秒）、ShortLong は「・－」、ShortShort は「・・」、None は鳴らさない（知らせ灯式）。</summary>
+public enum ConductorBuzzer { Long, ShortLong, ShortShort, None }
+
+/// <summary>運転士のブザーの合図。</summary>
+public enum DriverSignal { None, WaitOrResume, Close, Reopen }
+
+/// <summary>
+/// 自動車掌が1周期に見るもの。DepTime はみなす前の発車時刻（なければ null）。Kind は "停車"・"運転停車"・"通過"。
+/// DoorSide は開く側の表の値（"Left"・"Right"・"None"。表にない・番線が確定しなければ null）。
+/// WithinStop は停目の幅に止まっているか（判定しない位置なら null）。SignalClear は出発信号機（なければ次の閉塞信号機）が停止でないか。
+/// </summary>
+public sealed record AutoConductorInput(
+    bool InGame, float Speed, bool AllClose, TimeSpan NowTime,
+    string StopKey, string Station, string Kind, TimeSpan? DepTime, bool Terminal,
+    string? DoorSide, bool? WithinStop, bool SignalClear);
+
+/// <summary>
+/// 自動ツーマンの車掌（クライアントだけで動く。ゲームは強制ワンマンのまま、運転士のゲームのドアをクライアントが扱う）。
+/// ・完全に止まって 0.8 秒で、開く側の表の側を開ける（運転停車・通過は開けない。終着は開けたまま）
+/// ・みなす発車時刻 = max(発車時刻, 開けた時刻 + 性格の最短)。そこから性格の秒数前に、出発信号機が停止でなければ乗降促進 → 閉 → 全閉 → ブザー
+/// ・運転士のブザー「・・」で待つ（もう1回で再開）、「－」ですぐ閉める、「・・・」で開け直す
+/// ・運転士が手で扱ったら、その駅は運転士に任せる。おかしなことがあれば止めて運転士に知らせる
+/// 送るのは <see cref="Press"/>（DoorOpnLeft など）と <see cref="Hold"/>（JoukouSokusin・Buzzer の入切）だけ。
+/// </summary>
+public sealed class AutoConductor
+{
+    private enum Phase { Running, Stopped, Opening, Open, Joukou, Closing, Closed, Done, Terminal, HandedOver }
+
+    /// <summary>止まったとみなす速度（km/h）・開けるまで（ms）・開ききるのを待つ（ms）・閉めきるのを待つ（ms）。</summary>
+    private const float StoppedSpeed = 0.05f;
+    private const int OpenDelayMs = 800, OpenTimeoutMs = 3000, CloseTimeoutMs = 10_000;
+
+    public ConductorPersona Persona { get; set; } = ConductorPersona.Basic;
+    public ConductorBuzzer Buzzer { get; set; } = ConductorBuzzer.Long;
+
+    /// <summary>ドアのボタンを押す（DoorOpnLeft・DoorClsLeft・DoorOpnRight・DoorClsRight）。</summary>
+    public Action<string>? Press { get; set; }
+
+    /// <summary>押している間だけのもの（JoukouSokusin・Buzzer）の入切。</summary>
+    public Action<string, bool>? Hold { get; set; }
+
+    /// <summary>運転士へのお知らせ（任せたとき・おかしなとき）。</summary>
+    public Action<string>? Message { get; set; }
+
+    /// <summary>今の様子（本体とブラウザの車掌盤に出す）。</summary>
+    public string Note { get; private set; } = "待機中";
+
+    /// <summary>この駅を運転士に任せているか・待っているか。</summary>
+    public bool HandedOver => _phase == Phase.HandedOver;
+    public bool Waiting { get; private set; }
+
+    private Phase _phase = Phase.Running;
+    private string _key = "", _side = "";
+    private long _stoppedMs, _sentMs, _openedMs, _closedMs, _joukouMs, _buzzerMs;
+    private TimeSpan _openedAt;
+    private bool _joukouOn, _buzzerOn, _forceClose;
+    private long _reopenUntilMs;
+
+    /// <summary>性格ごとの秒数: 最短の開いている時間・閉め始め（乗降促進）の何秒前・乗降促進の長さ・乗降促進から閉までの間・全閉からブザーまで。</summary>
+    private (double MinOpen, double Start, double Joukou, double ToClose, double Buzzer) Times => Persona switch
+    {
+        ConductorPersona.Slow => (30, 5, 4, 6, 2),
+        ConductorPersona.Fast => (10, 10, 1, 2, 0.5),
+        _ => (20, 10, 2, 3, 1),
+    };
+
+    /// <summary>ブザーの鳴らし方（入・切の時刻 ms）。</summary>
+    private (int At, bool On)[] Pattern => Buzzer switch
+    {
+        ConductorBuzzer.Long => [(0, true), (1000, false)],
+        ConductorBuzzer.ShortLong => [(0, true), (200, false), (500, true), (1500, false)],
+        ConductorBuzzer.ShortShort => [(0, true), (200, false), (500, true), (700, false)],
+        _ => [],
+    };
+
+    /// <summary>やめる（押しっぱなしのものを戻す）。</summary>
+    public void Stop()
+    {
+        Release();
+        _phase = Phase.Running;
+        Note = "待機中";
+    }
+
+    /// <summary>運転士が手で扱った（ブラウザ・車掌スイッチ・ゲームのキー）。止まっている駅は、発車まで運転士に任せる。</summary>
+    public void DriverTookOver()
+    {
+        if (_phase is Phase.Running or Phase.HandedOver) return;
+        HandOver("運転士が扱ったので、この駅は運転士に任せます", notify: false);
+    }
+
+    /// <summary>運転士のブザーの合図。</summary>
+    public void Signal(DriverSignal signal, long now)
+    {
+        switch (signal)
+        {
+            case DriverSignal.WaitOrResume when _phase is Phase.Open or Phase.Joukou:
+                Waiting = !Waiting;
+                if (Waiting && _joukouOn) { Hold?.Invoke("JoukouSokusin", false); _joukouOn = false; _phase = Phase.Open; }
+                if (!Waiting) _reopenUntilMs = now; // 再開: すぐ（信号が開いていれば）乗降促進から
+                Note = Waiting ? "運転士の合図で待っています（「・・」で再開）" : "再開しました";
+                break;
+            case DriverSignal.Close when _phase is Phase.Open or Phase.Joukou:
+                Waiting = false;
+                _forceClose = true;
+                break;
+            case DriverSignal.Reopen when _phase is Phase.Closing or Phase.Closed or Phase.Done && _side.Length > 0 && _key.Length > 0:
+                Release();
+                Press?.Invoke("DoorOpn" + _side);
+                _phase = Phase.Opening;
+                _sentMs = now;
+                _reopenUntilMs = now + 5000; // 開け直したら、少なくとも 5 秒は開けておく
+                Note = "運転士の合図で開け直します";
+                break;
+        }
+    }
+
+    public void Step(AutoConductorInput s, long now)
+    {
+        if (!s.InGame) { Stop(); return; }
+        var stopped = s.Speed < StoppedSpeed;
+
+        // 走り出したら次の駅へ（開いたまま走り出したら知らせる）
+        if (!stopped && s.Speed > 1)
+        {
+            if (_phase is Phase.Open or Phase.Joukou or Phase.Opening or Phase.Terminal && !s.AllClose)
+                Message?.Invoke("自動車掌: ドアが開いたまま走り出しました");
+            if (_phase != Phase.Running) { Release(); _phase = Phase.Running; Waiting = false; _forceClose = false; }
+            Note = "走行中";
+            return;
+        }
+
+        switch (_phase)
+        {
+            case Phase.Running:
+                if (!stopped || s.StopKey.Length == 0) return;
+                _phase = Phase.Stopped;
+                _key = s.StopKey;
+                _side = "";
+                _stoppedMs = now;
+                Note = $"{s.Station} に停車";
+                return;
+
+            case Phase.Stopped:
+                if (now - _stoppedMs < OpenDelayMs) return;
+                if (!s.AllClose) { HandOver("止まったときにドアが開いていたので、この駅は運転士に任せます"); return; }
+                if (s.Kind is "運転停車" or "通過") { _phase = Phase.Done; Note = $"{s.Station}: 運転停車（ドアは開けません）"; return; }
+                if (s.DoorSide == null) { HandOver($"{s.Station}: 入った番線が確定しない・開く側が分からないので、この駅は運転士に任せます"); return; }
+                if (s.DoorSide == "None") { HandOver($"{s.Station}: 客扱いしない番線なので開けません。運転士に任せます"); return; }
+                if (s.WithinStop == false) { HandOver($"{s.Station}: 停目からずれて止まったので開けません。運転士に任せます"); return; }
+                if (s.WithinStop == null) { _phase = Phase.Done; Note = $"{s.Station}: ここでは開けません"; return; }
+                _side = s.DoorSide;
+                Press?.Invoke("DoorOpn" + _side);
+                _phase = Phase.Opening;
+                _sentMs = now;
+                _openedAt = s.NowTime;
+                Note = $"{s.Station}: 開けます（{(_side == "Left" ? "左" : "右")}）";
+                return;
+
+            case Phase.Opening:
+                if (!s.AllClose)
+                {
+                    _phase = s.Terminal ? Phase.Terminal : Phase.Open;
+                    _openedMs = now;
+                    Note = s.Terminal ? $"{s.Station}: 終着（開けたままにします）" : $"{s.Station}: 乗降中";
+                    return;
+                }
+                if (now - _sentMs > OpenTimeoutMs) HandOver($"{s.Station}: ドアが開かないので、運転士に任せます");
+                return;
+
+            case Phase.Open:
+            case Phase.Joukou:
+                if (s.AllClose) { HandOver($"{s.Station}: ドアが閉まった（自動車掌は閉めていない）ので、この駅は運転士に任せます", notify: false); return; }
+                StepOpen(s, now);
+                return;
+
+            case Phase.Closing:
+                if (s.AllClose)
+                {
+                    _phase = Phase.Closed;
+                    _closedMs = now;
+                    Note = $"{s.Station}: 全閉";
+                    return;
+                }
+                if (now - _sentMs > CloseTimeoutMs) HandOver($"{s.Station}: ドアが閉まりきらないので、運転士に任せます");
+                return;
+
+            case Phase.Closed:
+                if (!s.AllClose) { HandOver($"{s.Station}: ドアが開いた（自動車掌は開けていない）ので、この駅は運転士に任せます", notify: false); return; }
+                if (_buzzerMs == 0)
+                {
+                    if (now - _closedMs < Times.Buzzer * 1000 || !s.SignalClear) return;
+                    _buzzerMs = now;
+                }
+                if (!PlayBuzzer(now)) return;
+                _phase = Phase.Done;
+                Note = $"{s.Station}: 発車の合図をしました";
+                return;
+
+            case Phase.Terminal:
+            case Phase.Done:
+            case Phase.HandedOver:
+                return;
+        }
+    }
+
+    private void StepOpen(AutoConductorInput s, long now)
+    {
+        var t = Times;
+        var opened = s.NowTime;
+        var minDep = _openedAt + TimeSpan.FromSeconds(t.MinOpen);
+        var dep = s.DepTime is { } d && Seconds(d - minDep) > 0 ? d : minDep; // みなす発車時刻
+        var left = Seconds(dep - opened);
+
+        if (_phase == Phase.Open)
+        {
+            if (Waiting) return;
+            var force = _forceClose;
+            if (!force && (left > t.Start || now < _reopenUntilMs)) { Note = $"{s.Station}: 乗降中（あと {Math.Max(0, Math.Ceiling(left))} 秒）"; return; }
+            if (!force && !s.SignalClear) { Note = $"{s.Station}: 出発信号機の進行を待っています"; return; }
+            if (force) { BeginClose(s, now); return; }
+            Hold?.Invoke("JoukouSokusin", true);
+            _joukouOn = true;
+            _joukouMs = now;
+            _phase = Phase.Joukou;
+            Note = $"{s.Station}: 乗降促進";
+            return;
+        }
+
+        // 乗降促進中
+        if (_joukouOn && now - _joukouMs >= t.Joukou * 1000) { Hold?.Invoke("JoukouSokusin", false); _joukouOn = false; }
+        if (_forceClose || now - _joukouMs >= t.ToClose * 1000) BeginClose(s, now);
+    }
+
+    private void BeginClose(AutoConductorInput s, long now)
+    {
+        if (_joukouOn) { Hold?.Invoke("JoukouSokusin", false); _joukouOn = false; }
+        Press?.Invoke("DoorClsLeft");
+        Press?.Invoke("DoorClsRight");
+        _phase = Phase.Closing;
+        _sentMs = now;
+        _buzzerMs = 0;
+        _forceClose = false;
+        Note = $"{s.Station}: 閉めます";
+    }
+
+    /// <summary>ブザーを鳴らす（鳴らし終えたら true）。</summary>
+    private bool PlayBuzzer(long now)
+    {
+        var p = Pattern;
+        if (p.Length == 0) return true;
+        var at = now - _buzzerMs;
+        var on = false;
+        foreach (var (ms, v) in p) if (at >= ms) on = v;
+        if (on != _buzzerOn) { Hold?.Invoke("Buzzer", on); _buzzerOn = on; }
+        return at >= p[^1].At;
+    }
+
+    private void HandOver(string message, bool notify = true)
+    {
+        Release();
+        _phase = Phase.HandedOver;
+        Waiting = false;
+        Note = message;
+        if (notify) Message?.Invoke("自動車掌: " + message);
+    }
+
+    private void Release()
+    {
+        if (_joukouOn) Hold?.Invoke("JoukouSokusin", false);
+        if (_buzzerOn) Hold?.Invoke("Buzzer", false);
+        _joukouOn = _buzzerOn = false;
+    }
+
+    private static double Seconds(TimeSpan diff)
+    {
+        var s = diff.TotalSeconds;
+        if (s < -12 * 3600) s += 24 * 3600;
+        if (s > 12 * 3600) s -= 24 * 3600;
+        return s;
+    }
+}
+
+/// <summary>
+/// 運転士のブザーの合図を読む（押した長さ: 0.6 秒未満は「・」、0.8 秒以上は「－」。1.2 秒あいたら合図の終わり）。
+/// 「・・」= 待って／再開、「－」= 閉めて、「・・・」= 開け直して。それ以外は読まない。
+/// </summary>
+public sealed class DriverSignalReader
+{
+    private const int DotUnderMs = 600, DashOverMs = 800, EndGapMs = 1200;
+    private bool _down;
+    private long _downMs, _upMs;
+    private string _marks = "";
+
+    /// <summary>毎周期呼ぶ。合図が終わったら、その合図を返す。</summary>
+    public DriverSignal Step(bool pressed, long now)
+    {
+        if (pressed && !_down) { _down = true; _downMs = now; }
+        else if (!pressed && _down)
+        {
+            _down = false;
+            _upMs = now;
+            var len = now - _downMs;
+            _marks += len < DotUnderMs ? "・" : len >= DashOverMs ? "－" : "?";
+        }
+        if (_down || _marks.Length == 0 || now - _upMs < EndGapMs) return DriverSignal.None;
+        var m = _marks;
+        _marks = "";
+        return m switch
+        {
+            "・・" => DriverSignal.WaitOrResume,
+            "－" => DriverSignal.Close,
+            "・・・" => DriverSignal.Reopen,
+            _ => DriverSignal.None,
+        };
+    }
+}

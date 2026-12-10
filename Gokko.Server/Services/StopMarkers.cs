@@ -21,6 +21,25 @@ public sealed class StopMarkers
 {
     public const string UpFileName = "StopMarkers.up.csv";
     public const string DownFileName = "StopMarkers.down.csv";
+    public const string DoorFileName = "DoorSides.csv";
+
+    /// <summary>
+    /// 開く側の表の1行（自動ツーマンの車掌が使う）。Side は "Left"・"Right"・"None"（客扱いしない番線。開けない）。
+    /// Before・After は、停目からこの範囲（m。手前・先）に止まっていれば開けてよい。空（null）の行は、そこでは開ける判定をしない
+    /// （シナリオの始めにだけ出る位置で、走ってきて止まることがない）。
+    /// </summary>
+    public sealed record DoorRow(Dir Dir, string Station, string Track, string Side, double? Before, double? After);
+
+    /// <summary>開く側の表（Data/DoorSides.csv。駅,上下,番線,開く側,手前m,先m）。</summary>
+    public IReadOnlyList<DoorRow> Doors { get; private init; } = [];
+
+    /// <summary>その駅・番線の開く側。番線の行がなければ、番線のない行。どちらもなければ null。</summary>
+    public DoorRow? FindDoor(Dir dir, string station, string? track)
+    {
+        var t = NormalizeTrack(track);
+        return (t.Length > 0 ? Doors.LastOrDefault(d => d.Dir == dir && d.Station == station && d.Track == t) : null)
+               ?? Doors.LastOrDefault(d => d.Dir == dir && d.Station == station && d.Track.Length == 0);
+    }
 
     /// <summary>停目1つ。Offset は 0m の列の停目から手前への距離（m）。</summary>
     public sealed record Marker(int Cars, double Offset);
@@ -70,7 +89,8 @@ public sealed class StopMarkers
         var entries = new List<Entry>();
         foreach (var (dir, file) in new[] { (Dir.Up, UpFileName), (Dir.Down, DownFileName) })
             ReadFile(Path.Combine(dataDir, file), file, dir, names, entries, problems);
-        return new StopMarkers(entries, problems);
+        var doors = ReadDoors(Path.Combine(dataDir, DoorFileName), problems);
+        return new StopMarkers(entries, problems) { Doors = doors };
     }
 
     private static readonly Regex DistanceHead = new(@"^\s*(\d+(?:\.\d+)?)\s*m", RegexOptions.IgnoreCase);
@@ -152,6 +172,27 @@ public sealed class StopMarkers
             entries.RemoveAll(e => e.Dir == dir && e.Station == station && e.Track == track);
             entries.Add(new Entry(dir, station, track, label, rowNo, markers));
         }
+    }
+
+    private static List<DoorRow> ReadDoors(string path, List<string> problems)
+    {
+        var list = new List<DoorRow>();
+        if (!File.Exists(path)) { problems.Add($"{DoorFileName} がありません（自動ツーマンの車掌はドアを開けません）"); return list; }
+        List<List<string>> rows;
+        try { rows = UnyoCars.ParseCsv(File.ReadAllText(path, Encoding.UTF8)); }
+        catch (Exception ex) { problems.Add($"{DoorFileName} を読めませんでした（{ex.Message}）"); return list; }
+        static double? Num(List<string> row, int i) =>
+            i < row.Count && double.TryParse(row[i].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : null;
+        for (var r = 1; r < rows.Count; r++)
+        {
+            var row = rows[r].Select(c => c.Trim().Normalize(NormalizationForm.FormKC)).ToList();
+            if (row.Count < 4 || row[0].Length == 0) continue;
+            Dir? dir = row[1] switch { "上" => Dir.Up, "下" => Dir.Down, _ => null };
+            string? side = row[3] switch { "左" => "Left", "右" => "Right", "なし" => "None", _ => null };
+            if (dir == null || side == null) { problems.Add($"{DoorFileName} {r + 1}行目: 上下「{row[1]}」か開く側「{row[3]}」を読めません（読みません）"); continue; }
+            list.Add(new DoorRow(dir.Value, row[0], NormalizeTrack(row[2]), side, Num(row, 4), Num(row, 5)));
+        }
+        return list;
     }
 
     /// <summary>番線を表の形にする（全角→半角、英字は大文字。「1番線」「1番」も 1）。null は ""。</summary>
