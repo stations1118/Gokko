@@ -39,9 +39,9 @@ public sealed class AutoConductor
     /// <summary>ドアが開ききるまで（ms）。開けてからこの間は、次の動作（乗降促進など）に移らない。</summary>
     private const int DoorOpenMs = 4000;
 
-    /// <summary>止まってから開けるまで（ms）・「－」のブザーの長さ（ms）。性格で変える。</summary>
-    private int OpenDelayMs => Persona switch { ConductorPersona.Slow => 1500, ConductorPersona.Fast => 500, _ => 800 };
-    private int LongBuzzerMs => Persona switch { ConductorPersona.Slow => 1300, ConductorPersona.Fast => 800, _ => 1000 };
+    /// <summary>止まってから開けるまで（ms）・「－」のブザーの長さ（ms。「・－」の「－」も）。性格で変える。音と音の間は 0.1 秒。</summary>
+    private int OpenDelayMs => Persona switch { ConductorPersona.Slow => 1500, ConductorPersona.Fast => 200, _ => 800 };
+    private int LongBuzzerMs => Persona switch { ConductorPersona.Slow => 1000, ConductorPersona.Fast => 500, _ => 700 };
 
     public ConductorPersona Persona { get; set; } = ConductorPersona.Basic;
     /// <summary>発車合図（全閉のあと）と、停車予告（止まる駅の <see cref="NoticeDistance"/> m 手前）のブザー。</summary>
@@ -80,8 +80,8 @@ public sealed class AutoConductor
     /// <summary>性格ごとの秒数: 最短の開いている時間・閉め始め（乗降促進）の何秒前・乗降促進の長さ・乗降促進から閉までの間・全閉からブザーまで。</summary>
     private (double MinOpen, double Start, double Joukou, double ToClose, double Buzzer) Times => Persona switch
     {
-        ConductorPersona.Slow => (30, 5, 4, 6, 2),
-        ConductorPersona.Fast => (10, 10, 1, 2, 0.5),
+        ConductorPersona.Slow => (30, 5, 4, 6, 3),
+        ConductorPersona.Fast => (10, 10, 1, 2, 0.2),
         _ => (20, 10, 2, 3, 1),
     };
 
@@ -89,8 +89,8 @@ public sealed class AutoConductor
     private (int At, bool On)[] Pattern(ConductorBuzzer b) => b switch
     {
         ConductorBuzzer.Long => [(0, true), (LongBuzzerMs, false)],
-        ConductorBuzzer.ShortLong => [(0, true), (200, false), (350, true), (1350, false)],
-        ConductorBuzzer.ShortShort => [(0, true), (200, false), (350, true), (550, false)],
+        ConductorBuzzer.ShortLong => [(0, true), (200, false), (300, true), (300 + LongBuzzerMs, false)],
+        ConductorBuzzer.ShortShort => [(0, true), (200, false), (300, true), (500, false)],
         _ => [],
     };
 
