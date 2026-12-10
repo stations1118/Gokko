@@ -96,7 +96,6 @@ public sealed partial class MainForm : Form
     // 自動車掌（自動ツーマン）: 車掌がいない列車で、クライアントがドアを扱う。運転士の一任で入・切（運転士の画面の出発要求の左）
     private readonly CheckBox _autoTwomanButton = new MonitorToggle { Text = "自動車掌" };
     private readonly ColumnStyle _autoTwomanColumn = new(SizeType.Absolute, 160);
-    private readonly ToolTip _autoTwomanTip = new();
     private readonly CheckBox _allowConductorButton = new MonitorToggle { Text = "車掌乗務を許可" };
 
     private readonly Dictionary<string, CrewPromptForm> _requestForms = new(); // 運転士: 車掌の申し込みの窓（申し込みの番号ごと）
@@ -394,13 +393,11 @@ public sealed partial class MainForm : Form
         _autoTwomanButton.ForeColor = Mon.Text;
     }
 
-    /// <summary>自動車掌の入・切（ブラウザの車掌盤で変えたとき）と、マウスを載せたときに出す今の様子を合わせる（0.5 秒ごと）。</summary>
+    /// <summary>自動車掌の入・切を、ブラウザの車掌盤で変えたときに合わせる（0.5 秒ごと）。</summary>
     private void SyncAutoTwoman()
     {
         if (_crewPanel == null || _role != CrewRole.Driver) return;
         if (_autoTwomanButton.Checked != _crewPanel.AutoTwoman) _autoTwomanButton.Checked = _crewPanel.AutoTwoman;
-        var note = "自動車掌: " + _crewPanel.AutoTwomanNote;
-        if (_autoTwomanTip.GetToolTip(_autoTwomanButton) != note) _autoTwomanTip.SetToolTip(_autoTwomanButton, note);
     }
 
     private const int KeyGap = 5; // 切替キーの間（運転士の画面の下の段も、同じ間をあける）
@@ -645,22 +642,11 @@ public sealed partial class MainForm : Form
             };
             connectKeys.Add(driverKeys); // 車掌スイッチは［車掌］の画面
 
-            // 自動車掌のブザー（発車合図・停車予告を別に選ぶ）と、性格（ふだんはランダム。いまは確かめるために選べるようにしている）
+            // 自動車掌のブザー（発車合図・停車予告を別に選ぶ）。性格は乗るたびにランダム
             var crew = _crewPanel;
             var buzzerKey = new MonitorKey { Text = "ブザー設定" };
             buzzerKey.Click += (_, _) => ShowSettingsDetail("ブザー設定（自動車掌）", BuildBuzzerView(crew));
-            var personaKey = new MonitorKey { Text = "自動車掌の性格" };
-            personaKey.Click += (_, _) =>
-            {
-                string[] names = ["Random", "Basic", "Slow", "Fast"];
-                string[] texts = ["ランダム（乗るたびに決める）", "基本", "遅い", "早い"];
-                var picked = ChooseDialog("自動車掌の性格（確かめる用）", [("性格", texts, Math.Max(0, Array.IndexOf(names, _config.AutoConductorPersona)))]);
-                if (picked == null) return;
-                crew.SetAutoConductorStyle(names[picked[0]], _config.AutoConductorDepartBuzzer, _config.AutoConductorStopBuzzer);
-                ShowMessage($"自動車掌の性格: {texts[picked[0]]}");
-            };
             connectKeys.Add(buzzerKey);
-            connectKeys.Add(personaKey);
         }
 
         // 段: 接続と通信状況 ／ 運転士の扱い（運転士のキー・車掌スイッチ・車掌乗務を許可） ／ ほかの窓 ／ モードを選ぶ画面に戻る

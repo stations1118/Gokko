@@ -744,9 +744,8 @@ public sealed class CrewController
     public bool AutoTwoman => _config.AutoTwoman;
 
     /// <summary>自動車掌の今の様子。</summary>
-    public string AutoTwomanNote => !_config.AutoTwoman ? "切" : _conductorResting ? "車掌が乗っているので休んでいます" : $"{_conductor.Note}（性格: {PersonaName(_conductor.Persona)}）";
+    public string AutoTwomanNote => !_config.AutoTwoman ? "切" : _conductorResting ? "車掌が乗っているので休んでいます" : _conductor.Note;
 
-    private static string PersonaName(ConductorPersona p) => p switch { ConductorPersona.Slow => "遅い", ConductorPersona.Fast => "早い", _ => "基本" };
 
     private bool _rollPersona = true; // ランダムの性格を、次に乗ったときに決め直す
 
@@ -840,7 +839,7 @@ public sealed class CrewController
         if (_rollPersona)
         {
             _rollPersona = false;
-            _conductor.Persona = Enum.TryParse<ConductorPersona>(_config.AutoConductorPersona, out var p) ? p : (ConductorPersona)Random.Shared.Next(3);
+            _conductor.Persona = (ConductorPersona)Random.Shared.Next(3); // 性格は乗るたびにランダム
         }
         _conductor.DepartBuzzer = Enum.TryParse<ConductorBuzzer>(_config.AutoConductorDepartBuzzer, out var b) ? b : ConductorBuzzer.Long;
         _conductor.StopBuzzer = Enum.TryParse<ConductorBuzzer>(_config.AutoConductorStopBuzzer, out var sb) ? sb : ConductorBuzzer.ShortShort;
