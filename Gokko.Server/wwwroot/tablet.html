@@ -251,6 +251,7 @@
   // 司令員の役職がある人には、勤怠管理と司令用管理画面へのリンクを、信号扱いの役職がある人には信号制御盤へのリンクを出す
   // （同じタブで開くので、ログインを引き継ぐ。合言葉・管理キーは要らない）。dispatcher は、どちらかのリンクを出すか
   // 開く前に、その役職で出勤していなければ「出勤」のポップを出す（roleattend.js）
+  // 勤怠管理は、司令員か管理者の役職があれば出勤しなくても開ける（開いただけで司令員がいる扱いにならないように。data-role を付けない）
   let dispatcher = false, roles = [];
   async function loadRoles() {
     dispatcher = false; roles = [];
@@ -259,12 +260,13 @@
       const res = await fetch("/api/tid/crew/me", { headers: { "X-Crew-Token": token }, cache: "no-store" });
       if (res.ok) roles = (await res.json()).roles || [];
     } catch (e) {}
-    dispatcher = roles.includes("司令員") || roles.includes("信号扱い");
+    dispatcher = roles.includes("司令員") || roles.includes("信号扱い") || roles.includes("管理者");
   }
   let rolesReady = loadRoles();
-  const roleLink = (href, label, role) => `<span><a href="${href}" data-role="${role}" style="color:var(--muted)">${label}</a></span>`;
+  const roleLink = (href, label, role) => `<span><a href="${href}"${role ? ` data-role="${role}"` : ""} style="color:var(--muted)">${label}</a></span>`;
   const dispatchLinks = () =>
-    (roles.includes("司令員") ? roleLink("kintai.html", "勤怠管理", "司令員") + roleLink("diasettings.html", "司令用管理画面", "司令員") : "")
+    (roles.includes("司令員") || roles.includes("管理者") ? roleLink("kintai.html", "勤怠管理", "") : "")
+    + (roles.includes("司令員") ? roleLink("diasettings.html", "司令用管理画面", "司令員") : "")
     + (roles.includes("信号扱い") ? roleLink("relaypanel.html", "信号制御盤", "信号扱い") : "");
   document.addEventListener("click", (ev) => {
     const a = ev.target.closest("a[data-role]");
