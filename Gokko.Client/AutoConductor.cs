@@ -7,7 +7,8 @@ public enum ConductorPersona { Basic, Slow, Fast }
 public enum ConductorBuzzer { Long, ShortLong, ShortShort, None }
 
 /// <summary>運転士のブザーの合図。</summary>
-public enum DriverSignal { None, WaitOrResume, Close, Reopen }
+/// BuzzerTest は「・・－・・」（ブザー試験）、Dot は「・」（試験の良好。試験の返事を待っているときだけ読む）。
+public enum DriverSignal { None, WaitOrResume, Close, Reopen, BuzzerTest, Dot }
 
 /// <summary>
 /// 自動車掌が1周期に見るもの。DepTime はみなす前の発車時刻（なければ null）。Kind は "停車"・"運転停車"・"通過"。
@@ -25,6 +26,7 @@ public sealed record AutoConductorInput(
 /// ・完全に止まって 0.8 秒で、開く側の表の側を開ける（運転停車・通過は開けない。終着は開けたまま）
 /// ・みなす発車時刻 = max(発車時刻, 開けた時刻 + 性格の最短)。そこから性格の秒数前に、出発信号機が停止でなければ乗降促進 → 閉 → 全閉 → ブザー
 /// ・運転士のブザー「・・」で待つ（もう1回で再開）、「－」ですぐ閉める、「・・・」で開け直す
+/// ・ブザー試験: 止まっている間に運転士が「・・－・・」→ 車掌「・・－・・」→ 運転士「・」（良好）→ 車掌「・」。返す間合いは性格のまま
 /// ・運転士が手で扱ったら、その駅は運転士に任せる。おかしなことがあれば止めて運転士に知らせる
 /// 送るのは <see cref="Press"/>（DoorOpnLeft など）と <see cref="Hold"/>（JoukouSokusin・Buzzer の入切）だけ。
 /// </summary>
@@ -45,6 +47,12 @@ public sealed class AutoConductor
     private int DashInPairMs => Persona switch { ConductorPersona.Slow => 500, ConductorPersona.Fast => 300, _ => 400 }; // 「・－」の「－」
     private int GapMs => Persona switch { ConductorPersona.Slow => 200, ConductorPersona.Fast => 100, _ => 150 }; // 音と音の間
     private int DotMs => Persona switch { ConductorPersona.Slow => 150, ConductorPersona.Fast => 70, _ => 100 }; // 「・」（「・・」は2打とも同じ）
+
+    /// <summary>ブザー試験で、運転士の合図が終わってから返し始めるまで（ms）。性格で変える。</summary>
+    private int ReplyDelayMs => Persona switch { ConductorPersona.Slow => 1000, ConductorPersona.Fast => 300, _ => 600 };
+
+    /// <summary>ブザー試験で「・・－・・」を返してから、運転士の「・」（良好）を待つ長さ（ms）。過ぎたら試験は終わりにする。</summary>
+    private const int TestOkWaitMs = 15_000;
 
     /// <summary>全編成の乗車率が変わらなくなってから閉めるまで（ms）。性格で変える。</summary>
     private int SettleMs => Persona switch { ConductorPersona.Slow => 1000, ConductorPersona.Fast => 0, _ => 500 };
@@ -105,6 +113,13 @@ public sealed class AutoConductor
     private string _noticedKey = "";
     private long _noticeMs;
 
+    // ブザー試験: 返すブザー（null なら返していない）と、返し始める時刻。返し終えたら「・」を待つ
+    private (int At, bool On)[]? _testReply;
+    private long _testAtMs;
+    private bool _testIsCheck;    // 返しているのが「・・－・・」（終えたら運転士の「・」を待つ）
+    private long _testOkUntilMs;  // この時刻まで、運転士の「・」を良好として受ける
+    private bool _stopped;        // 前の周期に止まっていたか（ブザー試験は止まっている間だけ受ける）
+
     /// <summary>性格ごとの秒数: 最短の開いている時間・閉め始め（乗降促進）の何秒前・乗降促進の長さ・乗降促進から閉までの間・全閉からブザーまで。</summary>
     private (double MinOpen, double Start, double Joukou, double ToClose, double Buzzer) Times => Persona switch
     {
@@ -112,6 +127,23 @@ public sealed class AutoConductor
         ConductorPersona.Fast => (10, 10, 1, 2, 0.2),
         _ => (20, 10, 2, 3, 1),
     };
+
+    /// <summary>ブザー試験の「・・－・・」（「－」は発車合図の「－」と同じ長さ）と「・」。</summary>
+    private (int At, bool On)[] TestCheckPattern()
+    {
+        var marks = new[] { DotMs, DotMs, LongBuzzerMs, DotMs, DotMs };
+        var list = new List<(int, bool)>();
+        var t = 0;
+        foreach (var len in marks)
+        {
+            list.Add((t, true));
+            list.Add((t + len, false));
+            t += len + GapMs;
+        }
+        return list.ToArray();
+    }
+
+    private (int At, bool On)[] TestDotPattern() => [(0, true), (DotMs, false)];
 
     /// <summary>ブザーの鳴らし方（入・切の時刻 ms）。</summary>
     private (int At, bool On)[] Pattern(ConductorBuzzer b) => b switch
@@ -129,6 +161,7 @@ public sealed class AutoConductor
         _phase = Phase.Running;
         _sawRunning = false;
         _noticeMs = 0;
+        EndTest();
         Note = "待機中";
     }
 
@@ -144,6 +177,21 @@ public sealed class AutoConductor
     {
         switch (signal)
         {
+            // ブザー試験: 止まっていて、ほかのブザー（発車合図・停車予告・試験の返事）を鳴らしていないときだけ受ける
+            case DriverSignal.BuzzerTest when _stopped && !_buzzerOn && _testReply == null && _noticeMs == 0 && !(_phase == Phase.Closed && _buzzerMs > 0):
+                _testReply = TestCheckPattern();
+                _testIsCheck = true;
+                _testAtMs = now + ReplyDelayMs;
+                _testOkUntilMs = 0;
+                Note = "ブザー試験: 「・・－・・」を返します";
+                break;
+            case DriverSignal.Dot when _stopped && _testReply == null && now <= _testOkUntilMs:
+                _testReply = TestDotPattern();
+                _testIsCheck = false;
+                _testAtMs = now + ReplyDelayMs;
+                _testOkUntilMs = 0;
+                Note = "ブザー試験: 良好。「・」を返します";
+                break;
             case DriverSignal.WaitOrResume when _phase is Phase.Open or Phase.Joukou:
                 Waiting = !Waiting;
                 if (Waiting && _joukouOn) { Hold?.Invoke("JoukouSokusin", false); _joukouOn = false; _phase = Phase.Open; }
@@ -170,6 +218,9 @@ public sealed class AutoConductor
         if (!s.InGame) { Stop(); return; }
         WatchOccupancy(s.Occupancy, now);
         var stopped = s.Speed < StoppedSpeed;
+        _stopped = stopped;
+        if (!stopped) EndTest(); // 動き出したらブザー試験はやめる
+        else StepTest(now);
 
         // 走り出したら次の駅へ（開いたまま走り出したら知らせる）
         if (!stopped && s.Speed > 1)
@@ -260,7 +311,7 @@ public sealed class AutoConductor
                 if (!s.AllClose) { HandOver($"{s.Station}: ドアが開いた（自動車掌は開けていない）ので、この駅は運転士に任せます", notify: false); return; }
                 if (_buzzerMs == 0)
                 {
-                    if (now - _closedMs < Times.Buzzer * 1000 || !s.SignalClear) return;
+                    if (now - _closedMs < Times.Buzzer * 1000 || !s.SignalClear || _testReply != null) return; // ブザー試験の返事を鳴らし終えてから
                     _buzzerMs = now;
                 }
                 if (!PlayBuzzer(DepartBuzzer, now - _buzzerMs)) return;
@@ -334,6 +385,36 @@ public sealed class AutoConductor
         return at >= p[^1].At;
     }
 
+    /// <summary>ブザー試験の返事を鳴らす（返し始める時刻まで待つ）。「・・－・・」を返し終えたら、運転士の「・」を待つ。</summary>
+    private void StepTest(long now)
+    {
+        if (_testReply == null)
+        {
+            if (_testOkUntilMs > 0 && now > _testOkUntilMs) _testOkUntilMs = 0;
+            return;
+        }
+        if (now < _testAtMs) return;
+        var at = now - _testAtMs;
+        var on = false;
+        foreach (var (ms, v) in _testReply) if (at >= ms) on = v;
+        if (on != _buzzerOn) { Hold?.Invoke("Buzzer", on); _buzzerOn = on; }
+        if (at < _testReply[^1].At) return;
+        _testReply = null;
+        if (_testIsCheck)
+        {
+            _testOkUntilMs = now + TestOkWaitMs;
+            Note = "ブザー試験: 「・・－・・」を返しました（良好なら「・」）";
+        }
+        else Note = "ブザー試験: 終わりました";
+    }
+
+    private void EndTest()
+    {
+        if (_testReply != null && _buzzerOn) { Hold?.Invoke("Buzzer", false); _buzzerOn = false; }
+        _testReply = null;
+        _testOkUntilMs = 0;
+    }
+
     private void HandOver(string message, bool notify = true)
     {
         Release();
@@ -361,7 +442,7 @@ public sealed class AutoConductor
 
 /// <summary>
 /// 運転士のブザーの合図を読む（押した長さ: 0.6 秒未満は「・」、0.8 秒以上は「－」。1.2 秒あいたら合図の終わり）。
-/// 「・・」= 待って／再開、「－」= 閉めて、「・・・」= 開け直して。それ以外は読まない。
+/// 「・・」= 待って／再開、「－」= 閉めて、「・・・」= 開け直して、「・・－・・」= ブザー試験、「・」= 試験の良好。それ以外は読まない。
 /// </summary>
 public sealed class DriverSignalReader
 {
@@ -389,6 +470,8 @@ public sealed class DriverSignalReader
             "・・" => DriverSignal.WaitOrResume,
             "－" => DriverSignal.Close,
             "・・・" => DriverSignal.Reopen,
+            "・・－・・" => DriverSignal.BuzzerTest,
+            "・" => DriverSignal.Dot,
             _ => DriverSignal.None,
         };
     }
