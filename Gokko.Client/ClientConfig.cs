@@ -123,11 +123,12 @@ public sealed class ClientConfig
     /// <summary>運転士: 自動ツーマン（車掌がいない列車で、クライアントがドアを扱う）を入れておくか。</summary>
     public bool AutoTwoman { get; set; }
 
-    /// <summary>自動車掌の性格（"Basic" 基本・"Slow" 遅い・"Fast" 早い）。</summary>
-    public string AutoConductorPersona { get; set; } = "Basic";
+    /// <summary>自動車掌の性格（"Random" 乗るたびに決める・"Basic" 基本・"Slow" 遅い・"Fast" 早い）。いまは確かめるために設定に出している。</summary>
+    public string AutoConductorPersona { get; set; } = "Random";
 
-    /// <summary>自動車掌の発車の合図のブザー（"Long" －・"ShortLong" ・－・"ShortShort" ・・・"None" 鳴らさない）。</summary>
-    public string AutoConductorBuzzer { get; set; } = "Long";
+    /// <summary>自動車掌のブザー（"Long" －・"ShortLong" ・－・"ShortShort" ・・・"None" 鳴らさない）。発車合図と停車予告で別に選ぶ。</summary>
+    public string AutoConductorDepartBuzzer { get; set; } = "Long";
+    public string AutoConductorStopBuzzer { get; set; } = "ShortShort";
 
     /// <summary>運転士: ゲームで使っているキー・コントローラーのボタン（ボタン名 → "N" や "Joy0:5"、両方なら "N|Joy0:5"）。押すと車掌のゲームでも同じボタンを押す。</summary>
     public Dictionary<string, string> DriverKeys { get; set; } = new();

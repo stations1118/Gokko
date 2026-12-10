@@ -3,7 +3,7 @@ namespace Gokko.Client;
 /// <summary>自動車掌の性格（閉め始め・乗降促進・ブザーの頃合い）。</summary>
 public enum ConductorPersona { Basic, Slow, Fast }
 
-/// <summary>自動車掌の発車の合図のブザー。Long は「－」（1秒）、ShortLong は「・－」、ShortShort は「・・」、None は鳴らさない（知らせ灯式）。</summary>
+/// <summary>自動車掌のブザー（発車合図・停車予告で別に選ぶ）。Long は「－」（1秒）、ShortLong は「・－」、ShortShort は「・・」、None は鳴らさない（知らせ灯式）。</summary>
 public enum ConductorBuzzer { Long, ShortLong, ShortShort, None }
 
 /// <summary>運転士のブザーの合図。</summary>
@@ -13,11 +13,12 @@ public enum DriverSignal { None, WaitOrResume, Close, Reopen }
 /// 自動車掌が1周期に見るもの。DepTime はみなす前の発車時刻（なければ null）。Kind は "停車"・"運転停車"・"通過"。
 /// DoorSide は開く側の表の値（"Left"・"Right"・"None"。表にない・番線が確定しなければ null）。
 /// WithinStop は停目の幅に止まっているか（判定しない位置なら null）。SignalClear は出発信号機（なければ次の閉塞信号機）が停止でないか。
+/// Remaining は次に止まる停目までの残り（m。停車予告に使う）。
 /// </summary>
 public sealed record AutoConductorInput(
     bool InGame, float Speed, bool AllClose, TimeSpan NowTime,
     string StopKey, string Station, string Kind, TimeSpan? DepTime, bool Terminal,
-    string? DoorSide, bool? WithinStop, bool SignalClear);
+    string? DoorSide, bool? WithinStop, bool SignalClear, double? Remaining = null);
 
 /// <summary>
 /// 自動ツーマンの車掌（クライアントだけで動く。ゲームは強制ワンマンのまま、運転士のゲームのドアをクライアントが扱う）。
@@ -36,7 +37,12 @@ public sealed class AutoConductor
     private const int OpenDelayMs = 800, OpenTimeoutMs = 3000, CloseTimeoutMs = 10_000;
 
     public ConductorPersona Persona { get; set; } = ConductorPersona.Basic;
-    public ConductorBuzzer Buzzer { get; set; } = ConductorBuzzer.Long;
+    /// <summary>発車合図（全閉のあと）と、停車予告（止まる駅の <see cref="NoticeDistance"/> m 手前）のブザー。</summary>
+    public ConductorBuzzer DepartBuzzer { get; set; } = ConductorBuzzer.Long;
+    public ConductorBuzzer StopBuzzer { get; set; } = ConductorBuzzer.ShortShort;
+
+    /// <summary>停車予告を鳴らす、停目までの残り（m）。</summary>
+    public const double NoticeDistance = 500;
 
     /// <summary>ドアのボタンを押す（DoorOpnLeft・DoorClsLeft・DoorOpnRight・DoorClsRight）。</summary>
     public Action<string>? Press { get; set; }
@@ -60,6 +66,9 @@ public sealed class AutoConductor
     private TimeSpan _openedAt;
     private bool _joukouOn, _buzzerOn, _forceClose;
     private long _reopenUntilMs;
+    private bool _sawRunning; // 入れてから走ったか（走る前に止まっていてドアが開いていれば、シナリオの始めの所定）
+    private string _noticedKey = "";
+    private long _noticeMs;
 
     /// <summary>性格ごとの秒数: 最短の開いている時間・閉め始め（乗降促進）の何秒前・乗降促進の長さ・乗降促進から閉までの間・全閉からブザーまで。</summary>
     private (double MinOpen, double Start, double Joukou, double ToClose, double Buzzer) Times => Persona switch
@@ -70,7 +79,7 @@ public sealed class AutoConductor
     };
 
     /// <summary>ブザーの鳴らし方（入・切の時刻 ms）。</summary>
-    private (int At, bool On)[] Pattern => Buzzer switch
+    private static (int At, bool On)[] Pattern(ConductorBuzzer b) => b switch
     {
         ConductorBuzzer.Long => [(0, true), (1000, false)],
         ConductorBuzzer.ShortLong => [(0, true), (200, false), (500, true), (1500, false)],
@@ -83,6 +92,8 @@ public sealed class AutoConductor
     {
         Release();
         _phase = Phase.Running;
+        _sawRunning = false;
+        _noticeMs = 0;
         Note = "待機中";
     }
 
@@ -129,8 +140,17 @@ public sealed class AutoConductor
         {
             if (_phase is Phase.Open or Phase.Joukou or Phase.Opening or Phase.Terminal && !s.AllClose)
                 Message?.Invoke("自動車掌: ドアが開いたまま走り出しました");
+            _sawRunning = true;
             if (_phase != Phase.Running) { Release(); _phase = Phase.Running; Waiting = false; _forceClose = false; }
             Note = "走行中";
+            // 停車予告: 止まる駅の停目の手前で1回
+            if (_noticeMs == 0 && s.StopKey.Length > 0 && s.StopKey != _noticedKey && s.Kind is "停車" or "運転停車"
+                && s.Remaining is > 0 and <= NoticeDistance && s.Speed > 5)
+            {
+                _noticedKey = s.StopKey;
+                _noticeMs = now;
+            }
+            if (_noticeMs > 0 && PlayBuzzer(StopBuzzer, now - _noticeMs)) _noticeMs = 0;
             return;
         }
 
@@ -147,6 +167,16 @@ public sealed class AutoConductor
 
             case Phase.Stopped:
                 if (now - _stoppedMs < OpenDelayMs) return;
+                if (!s.AllClose && !_sawRunning)
+                {
+                    // シナリオの始めにドアが開いているのは所定。開いているものとして扱う（発車時刻だけで閉める）
+                    _side = s.DoorSide is "Left" or "Right" ? s.DoorSide : "";
+                    _openedAt = s.NowTime - TimeSpan.FromSeconds(Times.MinOpen);
+                    _openedMs = now;
+                    _phase = s.Terminal ? Phase.Terminal : Phase.Open;
+                    Note = $"{s.Station}: 乗降中";
+                    return;
+                }
                 if (!s.AllClose) { HandOver("止まったときにドアが開いていたので、この駅は運転士に任せます"); return; }
                 if (s.Kind is "運転停車" or "通過") { _phase = Phase.Done; Note = $"{s.Station}: 運転停車（ドアは開けません）"; return; }
                 if (s.DoorSide == null) { HandOver($"{s.Station}: 入った番線が確定しない・開く側が分からないので、この駅は運転士に任せます"); return; }
@@ -196,7 +226,7 @@ public sealed class AutoConductor
                     if (now - _closedMs < Times.Buzzer * 1000 || !s.SignalClear) return;
                     _buzzerMs = now;
                 }
-                if (!PlayBuzzer(now)) return;
+                if (!PlayBuzzer(DepartBuzzer, now - _buzzerMs)) return;
                 _phase = Phase.Done;
                 Note = $"{s.Station}: 発車の合図をしました";
                 return;
@@ -249,11 +279,10 @@ public sealed class AutoConductor
     }
 
     /// <summary>ブザーを鳴らす（鳴らし終えたら true）。</summary>
-    private bool PlayBuzzer(long now)
+    private bool PlayBuzzer(ConductorBuzzer b, long at)
     {
-        var p = Pattern;
+        var p = Pattern(b);
         if (p.Length == 0) return true;
-        var at = now - _buzzerMs;
         var on = false;
         foreach (var (ms, v) in p) if (at >= ms) on = v;
         if (on != _buzzerOn) { Hold?.Invoke("Buzzer", on); _buzzerOn = on; }

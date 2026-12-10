@@ -691,7 +691,11 @@ public sealed class CrewController
     public bool AutoTwoman => _config.AutoTwoman;
 
     /// <summary>自動車掌の今の様子。</summary>
-    public string AutoTwomanNote => !_config.AutoTwoman ? "切" : _conductorResting ? "車掌が乗っているので休んでいます" : _conductor.Note;
+    public string AutoTwomanNote => !_config.AutoTwoman ? "切" : _conductorResting ? "車掌が乗っているので休んでいます" : $"{_conductor.Note}（性格: {PersonaName(_conductor.Persona)}）";
+
+    private static string PersonaName(ConductorPersona p) => p switch { ConductorPersona.Slow => "遅い", ConductorPersona.Fast => "早い", _ => "基本" };
+
+    private bool _rollPersona = true; // ランダムの性格を、次に乗ったときに決め直す
 
     /// <summary>自動ツーマンを入れる・切る（運転士の一任）。</summary>
     public void SetAutoTwoman(bool on)
@@ -704,15 +708,18 @@ public sealed class CrewController
     }
 
     /// <summary>自動車掌の性格・ブザーを変える。</summary>
-    public void SetAutoConductorStyle(string persona, string buzzer)
+    public void SetAutoConductorStyle(string persona, string departBuzzer, string stopBuzzer)
     {
         _config.AutoConductorPersona = persona;
-        _config.AutoConductorBuzzer = buzzer;
+        _config.AutoConductorDepartBuzzer = departBuzzer;
+        _config.AutoConductorStopBuzzer = stopBuzzer;
         _config.Save();
+        _rollPersona = true;
     }
 
     private void StopConductor()
     {
+        _rollPersona = true;
         _conductor.Stop();
         if (_joukou && _panel == null) DriverJoukou(false);
         if (_conductorBuzzerOn) { _tci.SetButton("Buzzer", false); _conductorBuzzerOn = false; }
@@ -727,7 +734,15 @@ public sealed class CrewController
     private List<StationPlanView> _plan = new();
 
     /// <summary>サーバーから届いた自列車の、この先の駅ごとの予定（臨時停車・発車時刻・出発抑止。変わったときだけ届く）。</summary>
-    public void SetPlan(List<StationPlanView> plan) => _plan = plan;
+    public void SetPlan(List<StationPlanView> plan, bool diaMode)
+    {
+        _plan = plan;
+        _diaMode = diaMode;
+    }
+
+    // ダイヤ運転中だけ、サーバーの発車時刻を使う（ゲームの時計がロープレ時刻に合っている）。ほかはゲームのシナリオの時刻
+    // （フリーで列番を打ち換えると、サーバーの時刻は新しい列番のダイヤになり、ゲームの時計と合わない）
+    private bool _diaMode;
 
     /// <summary>サーバーの予定の停車種別（臨時停車・運転停車・通過）。予定になければ null（ゲームの停車駅の一覧で決める）。</summary>
     private string? PlanKind(string station) => _plan.FirstOrDefault(p => p.Name == station) is { StopType.Length: > 0 } p ? p.StopType : null;
@@ -764,8 +779,14 @@ public sealed class CrewController
         }
         if (resting) return;
 
-        _conductor.Persona = Enum.TryParse<ConductorPersona>(_config.AutoConductorPersona, out var p) ? p : ConductorPersona.Basic;
-        _conductor.Buzzer = Enum.TryParse<ConductorBuzzer>(_config.AutoConductorBuzzer, out var b) ? b : ConductorBuzzer.Long;
+        // 性格: ランダムなら乗るたびに決める（設定で決めてあればそれ）
+        if (_rollPersona)
+        {
+            _rollPersona = false;
+            _conductor.Persona = Enum.TryParse<ConductorPersona>(_config.AutoConductorPersona, out var p) ? p : (ConductorPersona)Random.Shared.Next(3);
+        }
+        _conductor.DepartBuzzer = Enum.TryParse<ConductorBuzzer>(_config.AutoConductorDepartBuzzer, out var b) ? b : ConductorBuzzer.Long;
+        _conductor.StopBuzzer = Enum.TryParse<ConductorBuzzer>(_config.AutoConductorStopBuzzer, out var sb) ? sb : ConductorBuzzer.ShortShort;
 
         // 運転士のブザーの合図（自動車掌が鳴らしているブザーは読まない）
         var driverBuzzer = _keyBuzzer || _driverPhoneBuzzer || (_panel != null && _buzzer);
@@ -778,7 +799,7 @@ public sealed class CrewController
         var here = index >= 0 ? list![index] : null;
         var terminal = index >= 0 && list!.FindLastIndex(x => x.stopType != StopType.Passing) == index;
         var kind = here == null ? "" : PlanKind(stop.Station) ?? (here.stopType == StopType.StopForOperation ? "運転停車" : here.stopType == StopType.Passing ? "通過" : "停車");
-        var depTime = here == null ? (TimeSpan?)null : PlanDepTime(stop.Station) ?? (here.DepTime > TimeSpan.Zero ? here.DepTime : null);
+        var depTime = here == null ? (TimeSpan?)null : (_diaMode ? PlanDepTime(stop.Station) : null) ?? (here.DepTime > TimeSpan.Zero ? here.DepTime : null);
 
         // 開く側: 入った番線が確定しているときだけ表から引く
         string? side = null;
@@ -792,7 +813,7 @@ public sealed class CrewController
         var first = AutoDriver.OnRoute(signals).FirstOrDefault();
         var clear = first != null && !AutoDriver.IsStop(first.phase) && !DepartureHeld(stop.Station);
         _conductor.Step(new AutoConductorInput(s.InGame, s.Speed, s.AllClose, raw.NowTime, here == null ? "" : stop.Key, stop.Station, kind, depTime,
-            terminal, side, within, clear), now);
+            terminal, side, within, clear, stop.Kind == StopDistanceKind.None ? null : stop.Remaining), now);
     }
 
     // ---- 運転士 ----
