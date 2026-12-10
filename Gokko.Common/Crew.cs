@@ -53,6 +53,9 @@ public static class CrewProtocol
     /// <summary>中継との往復の時間を測る（何もせずに返す）。戻り値 bool。</summary>
     public const string Ping = "CrewPing";
 
+    /// <summary>車掌: 操作盤の状態（スマホの車掌盤が結ばれている間だけ。変わったとき、および1秒ごと）。引数 <see cref="ConductorPanelState"/>。</summary>
+    public const string SendPanelState = "SendPanelState";
+
     // ---- サーバー → クライアント ----
 
     /// <summary>運転士の操作が届いた（車掌へ）。引数 <see cref="DriverInput"/>。</summary>
@@ -72,6 +75,12 @@ public static class CrewProtocol
 
     /// <summary>乗務の許可の状態（車掌へ）。引数 <see cref="CrewApproval"/>。</summary>
     public const string ReceiveApproval = "ReceiveCrewApproval";
+
+    /// <summary>スマホの車掌盤で押した・離した（車掌へ）。引数 <see cref="PhoneInput"/>。</summary>
+    public const string ReceivePhoneInput = "ReceivePhoneInput";
+
+    /// <summary>スマホの車掌盤が結ばれた・外れた（車掌へ）。引数 bool。</summary>
+    public const string ReceivePhoneLinked = "ReceivePhoneLinked";
 }
 
 public sealed class CrewJoinRequest

@@ -218,6 +218,13 @@ public sealed partial class StopDistance
         return (actual.Limits.Select(l => (six - l.Before, l.Kmh)).ToList(), scenario.Limits.Select(l => (six - l.Before, l.Kmh)).ToList());
     }
 
+    /// <summary>
+    /// 止まる両数の停目が、0m の停目から何 m 手前か（スマホの車掌盤の停目のバー。0m までの残り = 残り + この値）。
+    /// 停目の表は 0m の停目からの距離で書いてある。表がなければ 0（0m の停目を両数の停目とみなす）。
+    /// </summary>
+    public double OffsetFor(StopDistanceResult r, int cars) =>
+        r.Kind == StopDistanceKind.None ? 0 : Find(r.Dir, r.Station, r.Track)?.OffsetFor(cars) ?? 0;
+
     private StopTarget? Find(string dir, string station, string track) =>
         track.Length > 0 && _rows.TryGetValue((dir, station, track), out var row) ? row
         : _rows.TryGetValue((dir, station, ""), out var any) ? any : null;

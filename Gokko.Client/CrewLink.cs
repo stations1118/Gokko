@@ -32,6 +32,12 @@ public sealed class CrewLink
     /// <summary>車掌へ: 乗務の許可の状態が変わった。</summary>
     public event Action<CrewApproval>? ApprovalReceived;
 
+    /// <summary>車掌へ: スマホの車掌盤で押した・離した。</summary>
+    public event Action<PhoneInput>? PhoneInputReceived;
+
+    /// <summary>車掌: スマホの車掌盤が結ばれているか（中継が切れたら false）。</summary>
+    public volatile bool PhoneLinked;
+
     /// <summary>車掌: 乗務の許可の状態（列番を変えたら null に戻る）。</summary>
     public volatile CrewApproval? Approval;
 
@@ -114,6 +120,14 @@ public sealed class CrewLink
         _ = SendQuietAsync(conn, CrewProtocol.SendConductorInput, input);
     }
 
+    /// <summary>車掌: 操作盤の状態をスマホの車掌盤へ（結ばれている間だけ呼ぶ）。</summary>
+    public void SendPanelState(ConductorPanelState state)
+    {
+        var conn = _conn;
+        if (conn == null || !IsJoined) return;
+        _ = SendQuietAsync(conn, CrewProtocol.SendPanelState, state);
+    }
+
     private static async Task SendQuietAsync(HubConnection conn, string method, object arg)
     {
         try { await conn.SendAsync(method, arg); }
@@ -167,6 +181,8 @@ public sealed class CrewLink
                 conn.On<CrewStatus>(CrewProtocol.ReceiveStatus, s => Status = s);
                 conn.On<ConductorRequest>(CrewProtocol.ReceiveConductorRequest, r => ConductorRequested?.Invoke(r));
                 conn.On<string>(CrewProtocol.ReceiveRequestCancelled, id => RequestCancelled?.Invoke(id));
+                conn.On<PhoneInput>(CrewProtocol.ReceivePhoneInput, i => PhoneInputReceived?.Invoke(i));
+                conn.On<bool>(CrewProtocol.ReceivePhoneLinked, linked => PhoneLinked = linked);
                 conn.On<CrewApproval>(CrewProtocol.ReceiveApproval, a =>
                 {
                     Approval = a;
@@ -196,6 +212,7 @@ public sealed class CrewLink
                 RttMs = -1;
                 _joined = false;
                 _conn = null;
+                PhoneLinked = false; // つなぎ直したら、サーバーがまた知らせる
                 Status = null;
                 Approval = null;
             });

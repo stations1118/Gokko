@@ -487,4 +487,15 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
             .Select(x => (x.TrainNumber, x.CrewId, x.Name)).ToList();
 
     public string? TrainOf(string connectionId) => _members.TryGetValue(connectionId, out var m) ? m.TrainNumber : null;
+
+    /// <summary>中継（/crew）に車掌として入っている接続の社員番号（車掌でなければ null）。スマホの車掌盤へ状態を渡すのに使う。</summary>
+    public string? ConductorCrewOf(string connectionId) =>
+        _members.TryGetValue(connectionId, out var m) && IsPanelRole(m.Role) && m.CrewId.Length > 0 ? m.CrewId : null;
+
+    /// <summary>社員番号 crewId で中継に車掌か運転士として入っている接続（なければ null）。スマホの車掌盤の操作を渡す先。</summary>
+    public string? ConductorConnectionOf(string crewId) =>
+        crewId.Length == 0 ? null : _members.Values.FirstOrDefault(x => IsPanelRole(x.Role) && x.CrewId == crewId)?.ConnectionId;
+
+    /// <summary>スマホの車掌盤を結べる役（車掌は車掌の画面、運転士は運転士の画面。添乗は扱えるものがない）。</summary>
+    public static bool IsPanelRole(CrewRole role) => role is CrewRole.Conductor or CrewRole.Driver;
 }
