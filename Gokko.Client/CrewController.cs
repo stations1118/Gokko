@@ -202,13 +202,14 @@ public sealed class CrewController
 
     private readonly HashSet<string> _buzzerDown = new(); // ブザーに割り当てたキー・ボタンのうち、押しているもの
 
-    // 運転士のブザーを押した・離した時刻を crew-logs に残す（自動車掌のブザーの間合いを、運転士の押し方に合わせるため）
+    // 運転士のブザーを押した・離した時刻を crew-logs に残す（自動車掌のブザーの間合いを、運転士の押し方に合わせるため。ローカルで試すときだけ）
     private readonly System.Diagnostics.Stopwatch _buzzerWatch = System.Diagnostics.Stopwatch.StartNew();
     private readonly Dictionary<string, long> _buzzerLast = new();
     private bool _driverGameBuzzer;
 
     private void LogBuzzerEdge(bool on, string source = "キー")
     {
+        if (ServerAddress.Current == ServerAddress.Url) return; // 本番では取らない（ローカルのサーバーで試すときだけ）
         var ms = _buzzerWatch.ElapsedMilliseconds;
         var gap = _buzzerLast.TryGetValue(source, out var last) ? $"\t前から {ms - last} ms" : "";
         _buzzerLast[source] = ms;
