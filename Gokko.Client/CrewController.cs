@@ -209,7 +209,7 @@ public sealed class CrewController
 
     private void LogBuzzerEdge(bool on, string source = "キー")
     {
-        if (ServerAddress.Current == ServerAddress.Url) return; // 本番では取らない（ローカルのサーバーで試すときだけ）
+        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GOKKO_SERVER"))) return; // 本番では取らない（ローカルのサーバーで試すときだけ）
         var ms = _buzzerWatch.ElapsedMilliseconds;
         var gap = _buzzerLast.TryGetValue(source, out var last) ? $"\t前から {ms - last} ms" : "";
         _buzzerLast[source] = ms;
