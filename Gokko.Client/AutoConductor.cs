@@ -41,8 +41,9 @@ public sealed class AutoConductor
 
     /// <summary>止まってから開けるまで（ms）・「－」のブザーの長さ（ms）。性格で変える。ブザーの長さと間は、運転士が押したお手本を測った値（基本）。</summary>
     private int OpenDelayMs => Persona switch { ConductorPersona.Slow => 1500, ConductorPersona.Fast => 200, _ => 800 };
-    private int LongBuzzerMs => Persona switch { ConductorPersona.Slow => 600, ConductorPersona.Fast => 370, _ => 460 };
-    private int DashInPairMs => Persona switch { ConductorPersona.Slow => 500, ConductorPersona.Fast => 310, _ => 390 }; // 「・－」の「－」
+    private int LongBuzzerMs => Persona switch { ConductorPersona.Slow => 600, ConductorPersona.Fast => 400, _ => 500 };
+    private int DashInPairMs => Persona switch { ConductorPersona.Slow => 500, ConductorPersona.Fast => 300, _ => 400 }; // 「・－」の「－」
+    private int GapMs => Persona switch { ConductorPersona.Slow => 200, ConductorPersona.Fast => 100, _ => 150 }; // 音と音の間
 
     public ConductorPersona Persona { get; set; } = ConductorPersona.Basic;
     /// <summary>発車合図（全閉のあと）と、停車予告（止まる駅の <see cref="NoticeDistance"/> m 手前）のブザー。</summary>
@@ -90,8 +91,8 @@ public sealed class AutoConductor
     private (int At, bool On)[] Pattern(ConductorBuzzer b) => b switch
     {
         ConductorBuzzer.Long => [(0, true), (LongBuzzerMs, false)],
-        ConductorBuzzer.ShortLong => [(0, true), (95, false), (265, true), (265 + DashInPairMs, false)],
-        ConductorBuzzer.ShortShort => [(0, true), (85, false), (225, true), (335, false)],
+        ConductorBuzzer.ShortLong => [(0, true), (95, false), (95 + GapMs, true), (95 + GapMs + DashInPairMs, false)],
+        ConductorBuzzer.ShortShort => [(0, true), (85, false), (85 + GapMs, true), (85 + GapMs + 110, false)],
         _ => [],
     };
 
