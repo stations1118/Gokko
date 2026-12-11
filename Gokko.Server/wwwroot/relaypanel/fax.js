@@ -299,7 +299,7 @@
     fax.show(true);
     renderTray(); badge();
     rxLamp.classList.add('on');
-    lcd('受信中', `${String(f.gameTime || '').slice(0, 5)} 館浜司令`, true);
+    lcd('受信中', `${String(f.gameTime || '').slice(0, 5)} ${f.issuer || '館浜司令'}`, true);
     ringSound();
     await new Promise(r => setTimeout(r, 1300));
     // 紙は口の奥から押し出されて生えてくる: 見える丈（clip の高さ）が伸びるのに合わせて、紙そのものも上から下へ送られる
