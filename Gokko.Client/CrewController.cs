@@ -892,6 +892,16 @@ public sealed class CrewController
         {
             var signals = _tci.Signals();
             _lastDriverStop = UpdateStop(s, raw, signals); // スマホの車掌盤の停目にも使う
+            if (_trainChanged is { } why)
+            {
+                // 列車が替わった: 自動車掌も初めから（前の列車の終着のまま止まらないように）
+                _trainChanged = null;
+                if (_config.AutoTwoman && !_conductorResting)
+                {
+                    StopConductor();
+                    Message?.Invoke($"自動車掌: {why}ので、停車駅を読み直して初めから扱います");
+                }
+            }
             AutoConductorTick(s, raw, signals, _lastDriverStop, now);
             Record("manual", s, raw, _lastDriverStop, signals, 0, 0, now);
         }
@@ -1310,12 +1320,57 @@ public sealed class CrewController
     }
 
     /// <summary>停目までの残り（走った距離・両数・停車駅・信号機・軌道回路から）。</summary>
-    private StopDistanceResult UpdateStop(TciState s, TrainState raw, IReadOnlyList<SignalInfo> signals) =>
-        _stopDistance.Update(new StopDistanceInput(
+    private StopDistanceResult UpdateStop(TciState s, TrainState raw, IReadOnlyList<SignalInfo> signals)
+    {
+        var stops = GameStops(raw, out var stopsChanged);
+        WatchTrainChange(s, raw, stopsChanged);
+        return _stopDistance.Update(new StopDistanceInput(
             raw.TotalLength, s.Speed, raw.CarStates?.Count ?? 0,
-            GameStops(raw),
+            stops,
             signals.Select(x => new GameSignal(x.name ?? "", x.phase ?? "", x.distance)).ToList(),
             _game.Latest?.TrackCircuits ?? []));
+    }
+
+    // 列車が替わったかを見るための、前に見た値
+    private string _seenDia = "", _seenNumber = "";
+    private double _seenTraveled;
+    private long _seenMs;
+    private string? _trainChanged; // 列車が替わった訳（運転士の周期で自動車掌を初めからにする）
+
+    /// <summary>
+    /// 列車が替わった（シナリオを読み直した・列番を変えた・ゲームの画面から戻った）ら、停目までの残りの起点を捨て、停車駅の一覧を頼み直す。
+    /// 捨てないと、終着まで止まり終えたままになり、次の列車で止まる駅が「なし」になる（停目が出ず、自動車掌も動かない）。
+    /// ゲームの停車駅の一覧は頼んだ返事でしか入れ替わらないので、前の列車の一覧が残っていることもある。
+    /// </summary>
+    private void WatchTrainChange(TciState s, TrainState raw, bool stopsChanged)
+    {
+        var now = Environment.TickCount64;
+        var number = _crew.Status?.TrainNumber ?? "";
+        string? why = null;
+        if (_seenMs > 0)
+        {
+            if (now - _seenMs > 3000) why = "ゲームの画面に戻った";
+            else if (s.DiaName.Length > 0 && _seenDia.Length > 0 && s.DiaName != _seenDia) why = "ゲームの列番が変わった";
+            else if (number.Length > 0 && _seenNumber.Length > 0 && number != _seenNumber) why = "列番が変わった";
+            else if (raw.TotalLength < _seenTraveled - 100) why = "シナリオを読み直した";
+        }
+        _seenMs = now;
+        if (s.DiaName.Length > 0) _seenDia = s.DiaName;
+        if (number.Length > 0) _seenNumber = number;
+        _seenTraveled = raw.TotalLength;
+
+        if (why != null)
+        {
+            _stopDistance.Reset();
+            _recorder.Reset();
+            _tci.RequestStations();
+            _trainChanged = why;
+        }
+        else if (stopsChanged)
+        {
+            _stopDistance.Reset(); // 新しい一覧が届いた（頼み直した返事）。前の一覧の起点は使えない
+        }
+    }
 
     private List<GameStop> _gameStops = new();
 
@@ -1323,8 +1378,9 @@ public sealed class CrewController
     /// 停車駅の並び（ゲームの stationList から）。20ms ごとに呼ばれるが、並びはシナリオの間ほとんど変わらないので、
     /// 前回と同じなら前回作ったものを返す（StopDistance は読むだけで、持ち続けない）。
     /// </summary>
-    private List<GameStop> GameStops(TrainState raw)
+    private List<GameStop> GameStops(TrainState raw, out bool changed)
     {
+        changed = false;
         var list = raw.stationList;
         var n = list?.Count ?? 0;
         var same = n == _gameStops.Count;
@@ -1336,7 +1392,10 @@ public sealed class CrewController
         }
 
         if (!same)
+        {
+            changed = n > 0; // 新しい一覧が届いた（頼み直すと、いったん空になってから届く）
             _gameStops = (list ?? []).Select(x => new GameStop(x.Name ?? "", x.StopPosName ?? "", x.stopType != StopType.Passing, x.TotalLength)).ToList();
+        }
         return _gameStops;
     }
 
