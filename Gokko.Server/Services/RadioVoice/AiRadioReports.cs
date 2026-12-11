@@ -151,6 +151,43 @@ public sealed partial class AiRadioReports(
         await DriverSaysAsync(train, s.TrainNumber(train).Add("RESSHA", VoiceSentence.Gap.AfterRessha).Add("D_UNTEN_OVER"));
     }
 
+    /// <summary>
+    /// 「内容どうぞ」への答え: 止まったわけ・いまの様子を言う（ユーザーが決めた。2026-12-11）。
+    /// 踏切の特発で止まっている → 止まった報告（踏切・理由・防護無線）。復帰を確かめた → 支障なし。ほかの列車の防護無線で止まった → 受報。
+    /// 「その場で待機」で止まっている → 待機中。防護無線を出している → 発報中。何もなければ「運転に支障はありません」。
+    /// </summary>
+    private async Task SituationAsync(string train)
+    {
+        if (_busy.ContainsKey(train)) return; // 自分から報告している最中（呼び出して報告する流れが答える）
+        var s = new VoiceSentence();
+        var crossing = ai.WhereForVoice(train)?.Crossing;
+        if (crossing != null ? !AddCrossingPosition(s, train, crossing) : !AddTrainPosition(s, train)) s = new VoiceSentence();
+        s.DriverName(train).GapBefore(VoiceSentence.Gap.Phrase);
+        var protecting = ai.IsProtecting(train);
+        if (crossing != null && ai.CrossingActive(train))
+        {
+            AddIfHas(s, crossing, 0.02);
+            s.Add("D_STOP");
+            if (ai.CrossingReason(train) is { } reason) AddIfHas(s, data.ReasonSpecOf(reason)?.Name ?? reason);
+            if (protecting) s.Add("D_PROTECTING");
+        }
+        else if (crossing != null)
+        {
+            AddIfHas(s, crossing, 0.02);
+            s.Add("D_CLEAR");
+            if (protecting) s.Add("D_PROTECTING");
+        }
+        else if (ai.ReceivingProtection(train)) s.Add(HasDriver("D_PROTECT_RECEIVED") ? "D_PROTECT_RECEIVED" : "D_TROUBLE");
+        else if (ai.VoiceHeld(train)) s.Add(HasDriver("D_WAITING") ? "D_WAITING" : "D_NO_TROUBLE");
+        else if (protecting) s.Add("D_PROTECTING");
+        else s.Add("D_NO_TROUBLE");
+        s.Add("D_OVER");
+        log.Note($"列車無線: 司令員の「内容どうぞ」に {train} が答えます（{VoiceText.Render(s)}）");
+        await DriverSaysAsync(train, s);
+    }
+
+    private bool HasDriver(string key) => voice.Library.Drivers.Count > 0 && voice.Library.Has(voice.Library.Drivers[0], key);
+
     /// <summary>列番ごとに、やりとりを1つずつ行う。</summary>
     private async Task RunFlowAsync(string train, Func<Task> flow)
     {
@@ -424,10 +461,13 @@ public sealed partial class AiRadioReports(
         switch (reply)
         {
             case RadioReply.Wait:
+                // 走っていれば非常停車し、止まっていればその場で、運転再開の指示まで止まる（ユーザーが決めた。2026-12-11）
+                if (!ai.HoldByVoice(train)) return (false, $"{train} は自動運転で走っていません");
                 message = "その場で待機";
                 break;
             case RadioReply.Resume:
                 if (ai.CrossingActive(train)) return (false, $"{train} の止まっている踏切の特発がまだ動作しています。復帰してから運転再開を指示してください");
+                ai.ReleaseVoiceHold(train); // 「その場で待機」で止めていれば解く
                 if (ai.WaitingResume(train) || ai.CrossingCleared(train)) ai.GrantResume(train); // 復帰を確かめている最中でも取っておく
                 else ReleaseHolds(train); // 踏切で止まっていない: 抑止で止めていれば解く
                 message = "運転再開";

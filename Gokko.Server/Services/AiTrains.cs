@@ -837,7 +837,7 @@ public sealed partial class AiTrains : BackgroundService
                             // 動かせない列車も、遅れで消す決まりは飛ばさない（飛ばすと、例外を出し続ける列車がいつまでも残り、番線・駅間をふさぐ）
                             try
                             {
-                                RemoveIfLate(t, _clock.IsRunning ? dt * _clock.Speed : 0, protectedStop || t.CrossingHold != null, shielded.Contains(t.Id), standIn);
+                                RemoveIfLate(t, _clock.IsRunning ? dt * _clock.Speed : 0, protectedStop || t.CrossingHold != null || t.VoiceHold, shielded.Contains(t.Id), standIn);
                             }
                             catch (Exception lateError)
                             {
@@ -859,7 +859,7 @@ public sealed partial class AiTrains : BackgroundService
                             continue;
                         }
                         // 踏切の特発で止まっている（復帰を確かめている）間も、防護無線と同じく人・出来事が止めている分として遅れに数えない
-                        if (RemoveIfLate(t, _clock.IsRunning ? dt * _clock.Speed : 0, protectedStop || t.CrossingHold != null, shielded.Contains(t.Id), standIn)) continue;
+                        if (RemoveIfLate(t, _clock.IsRunning ? dt * _clock.Speed : 0, protectedStop || t.CrossingHold != null || t.VoiceHold, shielded.Contains(t.Id), standIn)) continue;
                     }
                     _standInPassed = passedEdge;
                 }
@@ -1011,6 +1011,20 @@ public sealed partial class AiTrains : BackgroundService
             t.Speed = brakingDistance >= brakingRoom || dt >= t.Speed / ProtectionDecel ? 0 : t.Speed - ProtectionDecel * dt;
             t.BrakingForProtection = t.Speed > 0;
             t.Status = t.BrakingForProtection ? "防護無線受信・制動中" : "防護無線により停車中";
+            Release(t);
+            UpdateInfo(t);
+            return;
+        }
+
+        // 司令員の「その場で待機」: 走っていれば非常停車し、止まっていれば（駅に停車中・防護無線で止まった など）その場で、運転再開の指示まで動かない（AiTrains.Voice.cs）
+        if (t.VoiceHold)
+        {
+            var holdRoom = Math.Max(0, target - t.Head);
+            var holdTime = Math.Min(dt, t.Speed / VoiceHoldDecel);
+            var holdDistance = (t.Speed - 0.5 * VoiceHoldDecel * holdTime) * holdTime;
+            t.Head += Math.Min(holdRoom, holdDistance);
+            t.Speed = holdDistance >= holdRoom || dt >= t.Speed / VoiceHoldDecel ? 0 : t.Speed - VoiceHoldDecel * dt;
+            t.Status = t.Speed > 0 ? "司令員の指示で非常停車中（制動中）" : "司令員の指示でその場で待機中";
             Release(t);
             UpdateInfo(t);
             return;
@@ -3149,6 +3163,8 @@ public sealed partial class AiTrains : BackgroundService
         public double CrossingConfirmLeft { get; set; }
         /// <summary>復帰を確かめ終え、列車無線で運転再開の許可を待っている（AiTrains.Voice.cs）。</summary>
         public bool CrossingReadySent { get; set; }
+        /// <summary>司令員の「その場で待機」で止まっている（AiTrains.Voice.cs）。運転再開の指示まで動かない。</summary>
+        public bool VoiceHold { get; set; }
         public bool Dwelling { get; set; }
         public int DwellIndex { get; set; }
         public DateTime ArrivedUtc { get; set; }

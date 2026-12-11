@@ -158,12 +158,13 @@ public sealed partial class AiRadioReports
                 return;
             case RadioDispatcherSays.Ack:
                 return;
+            case RadioDispatcherSays.AskContent:
+                await SituationAsync(train);
+                return;
             case RadioDispatcherSays.Call:
                 // 呼びかけ（「…列車運転士、応答願います」）: 名乗ったばかりでなければ名乗り直す（聞き返さない）
                 if (_greetedAt.TryGetValue(train, out var at) && DateTime.UtcNow - at < TimeSpan.FromSeconds(8)) return;
-                // 支障なしの報告をして運転再開を待っているなら、その報告を言い直す（「内容どうぞ」への答え）
-                if (ai.WaitingResume(train) && _lastSaid.TryGetValue(voiceId, out var last) && !last.Dispatcher) await SayAgainAsync(voiceId);
-                else await GreetAsync(train);
+                await GreetAsync(train);
                 return;
             default:
                 await MissAsync(voiceId, h.MemberId, RadioPhraseTo.Train,

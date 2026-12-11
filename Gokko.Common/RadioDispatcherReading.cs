@@ -22,7 +22,10 @@ public enum RadioDispatcherSays
     Ack,
 
     /// <summary>呼びかけ（「〇〇列車運転士、こちらは館浜司令です、応答願います」）。列車は名乗り直す。</summary>
-    Call
+    Call,
+
+    /// <summary>何があったかを聞いた（「内容どうぞ」「状況をどうぞ」）。列車は止まったわけ・いまの様子を言う。</summary>
+    AskContent
 }
 
 /// <summary>読んだ結果。Orders は指示の言い回しの ID（<see cref="RadioPhrases"/>）を、行う順に。</summary>
@@ -32,7 +35,10 @@ public sealed record RadioDispatcherReading(RadioDispatcherSays Kind, IReadOnlyL
 
     // 復唱のあとに司令員が言う締め（本番の交信 2026-12-10: 「はい、よろしくお願いします、以上です」がほとんどで、「その通り」はまれ）
     private static readonly string[] ConfirmAfterReadback = ["その通り", "そのとおり", "以上", "おわり", "終わり", "了解", "よろしく", "お願いします", "お願いいたします", "結構です", "合ってます", "あってます", "はいそうです", "それで"];
-    private static readonly string[] CallWords = ["応答願", "応答ねが", "応答して", "こちらは館浜司令", "こちら館浜司令", "館浜司令です", "内容どうぞ", "内容をどうぞ"];
+    private static readonly string[] CallWords = ["応答願", "応答ねが", "応答して", "こちらは館浜司令", "こちら館浜司令", "館浜司令です"];
+    // 何があったかを聞く言葉（呼びかけの言葉と一緒でも、こちらを取る）
+    private static readonly string[] AskWords = ["内容どうぞ", "内容をどうぞ", "内容を続けて", "内容お願い", "内容を教えて", "用件どうぞ", "用件をどうぞ", "状況どうぞ", "状況をどうぞ",
+                                                 "状況を教えて", "状況を知らせ", "状況を報告", "状況を申告", "現在の状況", "状況はどう", "何がありました", "何かありました", "どうしました", "どうされました"];
     private static readonly string[] Yes = ["はい", "はーい", "ええ", "うん"];
 
     /// <summary>
@@ -59,7 +65,10 @@ public sealed record RadioDispatcherReading(RadioDispatcherSays Kind, IReadOnlyL
             return new(afterReadback ? RadioDispatcherSays.Confirm : RadioDispatcherSays.None, []);
         // 「以上こちらは館浜司令、おわり」は呼びかけではなく終わり
         if (list.Any(t => t.Contains("以上", StringComparison.Ordinal) || t.Contains("おわり", StringComparison.Ordinal))) return new(RadioDispatcherSays.End, []);
-        // 呼びかけ: 「応答願います」「内容どうぞ」、館浜の崩れた「こちら〇〇司令です」
+        // 何があったかを聞いた: 「内容どうぞ」（「内容」と「どうぞ」が離れていても）・「状況をどうぞ」
+        if (list.Any(t => AskWords.Any(w => t.Contains(w, StringComparison.Ordinal)) || (t.Contains("内容", StringComparison.Ordinal) && t.Contains("どうぞ", StringComparison.Ordinal))))
+            return new(RadioDispatcherSays.AskContent, []);
+        // 呼びかけ: 「応答願います」、館浜の崩れた「こちら〇〇司令です」
         if (list.Any(t => CallWords.Any(w => t.Contains(w, StringComparison.Ordinal))
                           || (t.Contains("こちら", StringComparison.Ordinal) && t.Contains("司令", StringComparison.Ordinal))))
             return new(RadioDispatcherSays.Call, []);
