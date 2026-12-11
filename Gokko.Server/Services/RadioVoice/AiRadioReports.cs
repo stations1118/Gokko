@@ -75,6 +75,7 @@ public sealed partial class AiRadioReports(
                     lastSync = DateTime.UtcNow;
                     SyncMembers();
                     AnswerDispatcherCalls();
+                    ExecuteOnHangUp();
                     UpdateAutoAnswer();
                 }
                 AnswerHumans();
@@ -133,12 +134,59 @@ public sealed partial class AiRadioReports(
             {
                 if (radio.CallIdOf(IdOf(train)) != callId || _ownCalls.ContainsKey(callId)) return;
                 await Task.Delay(HumanAnswer, _stopping); // 司令員の呼びかけ（「…列車運転士、応答願いますどうぞ」）を待つ
-                var s = new VoiceSentence();
-                if (!AddTrainPosition(s, train)) return;
-                await DriverSaysAsync(train, s.TrainNumber(train).Add("RESSHA", VoiceSentence.Gap.AfterRessha).Add("D_UNTEN_OVER"));
+                await GreetAsync(train);
             }), _stopping);
         }
     }
+
+    /// <summary>名乗る「［位置］［列番］列車運転士ですどうぞ」。位置を言えなければ位置を省く（黙らない）。</summary>
+    private async Task GreetAsync(string train)
+    {
+        // 司令員が話している最中なら、言い終わるのを待つ（送話が開きっぱなしの人もいるので、長くても 6 秒）
+        var dispatcher = radio.DispatcherOf(IdOf(train));
+        for (var waited = 0; dispatcher != null && inbox.IsTalking(dispatcher) && waited < 6_000; waited += 200) await Task.Delay(200, _stopping);
+        var s = new VoiceSentence();
+        if (!AddTrainPosition(s, train)) s = new VoiceSentence();
+        _greetedAt[train] = DateTime.UtcNow;
+        await DriverSaysAsync(train, s.TrainNumber(train).Add("RESSHA", VoiceSentence.Gap.AfterRessha).Add("D_UNTEN_OVER"));
+    }
+
+    /// <summary>
+    /// 「内容どうぞ」への答え: 止まったわけ・いまの様子を言う（ユーザーが決めた。2026-12-11）。
+    /// 踏切の特発で止まっている → 止まった報告（踏切・理由・防護無線）。復帰を確かめた → 支障なし。ほかの列車の防護無線で止まった → 受報。
+    /// 「その場で待機」で止まっている → 待機中。防護無線を出している → 発報中。何もなければ「運転に支障はありません」。
+    /// </summary>
+    private async Task SituationAsync(string train)
+    {
+        if (_busy.ContainsKey(train)) return; // 自分から報告している最中（呼び出して報告する流れが答える）
+        var s = new VoiceSentence();
+        var crossing = ai.WhereForVoice(train)?.Crossing;
+        if (crossing != null ? !AddCrossingPosition(s, train, crossing) : !AddTrainPosition(s, train)) s = new VoiceSentence();
+        s.DriverName(train).GapBefore(VoiceSentence.Gap.Phrase);
+        var protecting = ai.IsProtecting(train);
+        if (crossing != null && ai.CrossingActive(train))
+        {
+            AddIfHas(s, crossing, 0.02);
+            s.Add("D_STOP");
+            if (ai.CrossingReason(train) is { } reason) AddIfHas(s, data.ReasonSpecOf(reason)?.Name ?? reason);
+            if (protecting) s.Add("D_PROTECTING");
+        }
+        else if (crossing != null)
+        {
+            AddIfHas(s, crossing, 0.02);
+            s.Add("D_CLEAR");
+            if (protecting) s.Add("D_PROTECTING");
+        }
+        else if (ai.ReceivingProtection(train)) s.Add(HasDriver("D_PROTECT_RECEIVED") ? "D_PROTECT_RECEIVED" : "D_TROUBLE");
+        else if (ai.VoiceHeld(train)) s.Add(HasDriver("D_WAITING") ? "D_WAITING" : "D_NO_TROUBLE");
+        else if (protecting) s.Add("D_PROTECTING");
+        else s.Add("D_NO_TROUBLE");
+        s.Add("D_OVER");
+        log.Note($"列車無線: 司令員の「内容どうぞ」に {train} が答えます（{VoiceText.Render(s)}）");
+        await DriverSaysAsync(train, s);
+    }
+
+    private bool HasDriver(string key) => voice.Library.Drivers.Count > 0 && voice.Library.Has(voice.Library.Drivers[0], key);
 
     /// <summary>列番ごとに、やりとりを1つずつ行う。</summary>
     private async Task RunFlowAsync(string train, Func<Task> flow)
@@ -406,16 +454,22 @@ public sealed partial class AiRadioReports(
     public async Task<(bool Ok, string Message)> ReplyAsync(string train, RadioReply reply, string? station = null, bool speak = true)
     {
         await Task.CompletedTask;
+        if (speak) _awaitingConfirm.TryRemove(train, out _); // 画面のボタンで指示した: 声の指示の確かめ待ちは要らない
         if (!ai.RunningNumbers().Contains(train)) return (false, $"{train} は自動運転で走っていません");
         if (reply == RadioReply.Hold && (station ?? ai.WhereForVoice(train)?.NextStop) is null) return (false, $"{train} の次に止まる駅が分かりません");
         string message;
         switch (reply)
         {
             case RadioReply.Wait:
+                // 走っていれば非常停車し、止まっていればその場で、運転再開の指示まで止まる（ユーザーが決めた。2026-12-11）
+                if (!ai.HoldByVoice(train)) return (false, $"{train} は自動運転で走っていません");
                 message = "その場で待機";
                 break;
             case RadioReply.Resume:
-                if (ai.WaitingResume(train)) ai.GrantResume(train);
+                if (ai.CrossingActive(train)) return (false, $"{train} の止まっている踏切の特発がまだ動作しています。復帰してから運転再開を指示してください");
+                ai.ReleaseVoiceHold(train); // 「その場で待機」で止めていれば解く
+                if (ai.WaitingResume(train) || ai.CrossingCleared(train)) ai.GrantResume(train); // 復帰を確かめている最中でも取っておく
+                else ReleaseHolds(train); // 踏切で止まっていない: 抑止で止めていれば解く
                 message = "運転再開";
                 break;
             case RadioReply.Hold:
@@ -445,22 +499,38 @@ public sealed partial class AiRadioReports(
         return (true, $"{train}列車に「{message}」を指示しました");
     }
 
+    /// <summary>運転再開: 次に止まる駅・いま止まっている駅の抑止を解く。</summary>
+    private void ReleaseHolds(string train)
+    {
+        if (ai.WhereForVoice(train) is not { } w) return;
+        foreach (var st in new[] { w.NextStop, w.Zone % 2 == 0 ? data.Line.StationAtZone(w.Zone) : null }.OfType<string>().Distinct())
+            if (central.IsHeld(train, st))
+            {
+                central.SetHold(train, st, false, InstructionSource.Dispatcher);
+                log.Note($"列車無線: 司令員の運転再開で {train} の{data.Line.StationName(st)}の抑止を解きました");
+            }
+    }
+
     /// <summary>指示の復唱「［列番］列車運転士、（［駅］で停車して待機／その場で待機 など）、了解しました。どうぞ」。作れなければ null。</summary>
-    private VoiceSentence? AckFor(string train, RadioReply reply, string? station)
+    private VoiceSentence? AckFor(string train, RadioReply reply, string? station) => AckFor(train, [(reply, station)]);
+
+    /// <summary>指示（1 つか 2 つ。「防護無線の解除、了解しました。運転再開、了解しました」）の復唱。</summary>
+    private VoiceSentence? AckFor(string train, List<(RadioReply Reply, string? Station)> orders)
     {
         var ack = new VoiceSentence().TrainNumber(train).Add("RESSHA", VoiceSentence.Gap.AfterRessha).Add("D_UNTEN_ACK");
-        switch (reply)
-        {
-            case RadioReply.Wait: ack.Add("D_ACK_WAIT"); break;
-            case RadioReply.Resume: ack.Add("D_ACK_RESUME"); break;
-            case RadioReply.Hold:
-                if ((station ?? ai.WhereForVoice(train)?.NextStop) is { } at && Has(at)) ack.Add(at, 0.02);
-                ack.Add("D_ACK_HOLD");
-                break;
-            case RadioReply.ProtectOff: ack.Add("D_ACK_PROTECT_OFF"); break;
-            case RadioReply.ProtectOn: ack.Add("D_ACK_PROTECT_ON"); break;
-            default: return null;
-        }
+        foreach (var (reply, station) in orders)
+            switch (reply)
+            {
+                case RadioReply.Wait: ack.Add("D_ACK_WAIT"); break;
+                case RadioReply.Resume: ack.Add("D_ACK_RESUME"); break;
+                case RadioReply.Hold:
+                    if ((station ?? ai.WhereForVoice(train)?.NextStop) is { } at && Has(at)) ack.Add(at, 0.02);
+                    ack.Add("D_ACK_HOLD");
+                    break;
+                case RadioReply.ProtectOff: ack.Add("D_ACK_PROTECT_OFF"); break;
+                case RadioReply.ProtectOn: ack.Add("D_ACK_PROTECT_ON"); break;
+                default: return null;
+            }
         return ack.Add("D_OVER");
     }
 

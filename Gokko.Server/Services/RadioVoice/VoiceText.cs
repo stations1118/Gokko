@@ -25,7 +25,7 @@ public static class VoiceText
         ["D_AGAIN"] = "よく聞き取れませんでした、もう一度どうぞ", ["D_PHONE"] = "業務用携帯電話で連絡します。", ["D_OVER"] = "どうぞ",
         ["D_TOKUHATSU"] = "で特発動作のため非常停車しました。", ["D_PROTECTING"] = "防護無線を発報しています。",
         ["D_TROUBLE"] = "運転に支障があります。", ["D_NO_TROUBLE"] = "運転に支障はありません。", ["D_KOURYOU4"] = "綱領4項を履行します。",
-        ["D_RESTORED"] = "復帰扱いしました。",
+        ["D_RESTORED"] = "復帰扱いしました。", ["D_PROTECT_RECEIVED"] = "防護無線を受報し、停車しました。", ["D_WAITING"] = "指示により、その場で待機しています。",
         ["D_REASON_DOOR"] = "ホームの無い側のドアを開けました。", ["D_REASON_POSITION"] = "停止位置を誤り、ホームの無い場所でドアを開けました。",
         ["D_REASON_ANIMAL"] = "線路内に動物がいて、運転に支障があります。", ["D_REASON_OTHER"] = "踏切以外の事由です。",
         ["D_SAFE"] = "安全を確認できました。", ["D_RESET_DONE"] = "復位完了しました。", ["S_PROTECT_RESET"] = "防護無線を復位してください。",

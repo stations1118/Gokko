@@ -32,6 +32,8 @@ public sealed class RadioHeard
     public string Source { get; set; } = "";
 
     public const string SourceVosk = "vosk";
+    /// <summary>PC のクライアントの Kanaria（サーバーから取ってきたモデル。取り終えるまでは Vosk）。</summary>
+    public const string SourceKanaria = "kanaria";
     public const string SourceWebSpeech = "webspeech";
     public const string SourceButton = "button";
     /// <summary>文字の列車無線（ボタンで組んだ文・手打ちの文。<see cref="RadioTextSend"/>）。Text に組んだ文、Phrase に言い回し。</summary>
@@ -101,14 +103,14 @@ public static class RadioPhrases
     public static readonly IReadOnlyList<RadioPhrase> All =
     [
         new(Wait, "待機", RadioPhraseTo.Train, ["待機", "待って", "そのまま", "その場で"]),
-        new(Resume, "運転再開", RadioPhraseTo.Train, ["運転再開", "再開してください", "運転を再開"]),
+        new(Resume, "運転再開", RadioPhraseTo.Train, ["運転再開", "再開してください", "運転を再開", "再開して", "再開とし"]),
         new(Hold, "抑止", RadioPhraseTo.Train, ["抑止", "で停車", "で止まって"]),
-        new(ProtectOff, "防護無線の解除", RadioPhraseTo.Train, ["防護無線を解除", "防護解除", "発報を止め"]),
+        new(ProtectOff, "防護無線の解除", RadioPhraseTo.Train, ["防護無線を解除", "防護無線の解除", "防護無線解除", "防護解除", "発報を止め", "防護無線を復位", "防護無線の復位"]),
         new(ProtectOn, "防護無線の発報", RadioPhraseTo.Train, ["防護無線を発報", "防護発報"]),
         new(Confirm, "その通り", RadioPhraseTo.Train, ["その通り", "そのとおり", "はいそうです"]),
         new(Again, "もう一度", RadioPhraseTo.Train, ["もう一度", "もう一回"]),
         new(Ack, "了解", RadioPhraseTo.Train, ["了解"]),
-        new(End, "おわり", RadioPhraseTo.Train, ["おわり", "以上"]),
+        new(End, "おわり", RadioPhraseTo.Train, ["おわり", "終わり", "以上"]),
 
         new(ReportStop, "停止しました", RadioPhraseTo.Dispatcher, ["停止しました", "止まりました", "特発", "停車しております", "停車しています", "停車しました", "を認め", "で停車"]),
         new(ReportProtect, "防護無線を発報しました", RadioPhraseTo.Dispatcher, ["防護無線を発報"]),

@@ -37,6 +37,8 @@
     <PackageReference Include="NAudio" Version="2.2.1" />
     <!-- 列車無線の聞き取り（自動の相手と話すとき。Apache 2.0。日本語の小さいモデルは out\vosk に置いて同梱する） -->
     <PackageReference Include="Vosk" Version="0.3.38" />
+    <!-- 列車無線の聞き取り（Kanaria を読む。Apache 2.0。モデルは exe に入れず、サーバーの Data/Kanaria から初めて聞き取るときに取ってくる） -->
+    <PackageReference Include="org.k2fsa.sherpa.onnx" Version="2.0.4" />
     <!-- ログインのパスワードを記憶するときの暗号化（Windows の DPAPI） -->
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
     <!-- 乗務タブレットを最前面の窓で開く（WebView2。Windows 10/11 の Edge の部品を使う。BSD 系のライセンス） -->

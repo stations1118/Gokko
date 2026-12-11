@@ -7,7 +7,7 @@ namespace Gokko.Server.Services.RadioVoice;
 public sealed record HeardItem(string MemberId, long CallId, string Partner, RadioPhraseTo To, RadioHeard Heard, RadioPhrase? Phrase, DateTime Utc);
 
 /// <summary>
-/// 列車無線の聞き取りの結果（<see cref="RadioHeard"/>）の受け口。PC のクライアント（Vosk）・スマホのブラウザ（Web Speech API）・報告ボタンから届く。
+/// 列車無線の聞き取りの結果（<see cref="RadioHeard"/>）の受け口。PC のクライアント（Kanaria・Vosk）・スマホのブラウザ（Web Speech API）・報告ボタンから届く。
 /// ・相手が声（自動運転列車・自動の司令）の通話の当事者からだけ受け取る。それ以外は捨てる
 /// ・文字の長さ・候補の数を切りつめ、1 人 0.25 秒に 1 回まで
 /// ・端末は息つぎ（0.4 秒）ごとに送ってくるので、「どうぞ」が来るまでつなげて一つの文にする（ユーザーが決めた。2026-12-09）。
@@ -40,10 +40,26 @@ public sealed class RadioHeardInbox(TrainRadio radio, ILogger<RadioHeardInbox> l
     private readonly ConcurrentDictionary<string, DateTime> _voiceAt = new(); // 人 → 最後に声の音が届いたとき
 
     /// <summary>列車無線の声の音が届いた（端末はしゃべっている間だけ送る）。memberId は PC の接続 ID。</summary>
-    public void NoteVoice(string memberId) => _voiceAt[memberId] = DateTime.UtcNow;
+    public void NoteVoice(string memberId)
+    {
+        var now = DateTime.UtcNow;
+        if (!_voiceAt.TryGetValue(memberId, out var last) || now - last >= TalkingGap) _runStart[memberId] = now; // 途切れてから、また話し始めた
+        _voiceAt[memberId] = now;
+    }
 
-    /// <summary>その人がいましゃべっている最中か（声の音が <see cref="TalkingGap"/> 以内に届いた）。</summary>
-    public bool IsTalking(string memberId) => _voiceAt.TryGetValue(memberId, out var t) && DateTime.UtcNow - t < TalkingGap;
+    /// <summary>
+    /// 送話が開きっぱなし（声の音が <see cref="OpenMicAfter"/> より長く途切れずに届いている。ノイズゲートが閉じない人）。
+    /// このときは声の音でしゃべっているかを見ない（いつまでも区切れず・返事ができなくなる。本番 2026-12-10）。
+    /// </summary>
+    public bool IsOpenMic(string memberId) =>
+        _voiceAt.TryGetValue(memberId, out var t) && DateTime.UtcNow - t < TalkingGap && _runStart.TryGetValue(memberId, out var s) && t - s > OpenMicAfter;
+
+    /// <summary>その人がいましゃべっている最中か（声の音が <see cref="TalkingGap"/> 以内に届いた。送話が開きっぱなしなら見ない）。</summary>
+    public bool IsTalking(string memberId) => _voiceAt.TryGetValue(memberId, out var t) && DateTime.UtcNow - t < TalkingGap && !IsOpenMic(memberId);
+
+    /// <summary>声の音がこれより長く途切れずに続いたら、送話が開きっぱなしとみる。</summary>
+    public static readonly TimeSpan OpenMicAfter = TimeSpan.FromSeconds(12);
+    private readonly ConcurrentDictionary<string, DateTime> _runStart = new(); // 人 → 声の音が途切れずに続いている始まり
 
     /// <summary>その人の話がまだ続きそうか（つなげている途中のひとことがある、かしゃべっている最中）。返事の催促を控えるのに使う。</summary>
     public bool IsMidSpeech(string memberId)
@@ -85,7 +101,7 @@ public sealed class RadioHeardInbox(TrainRadio radio, ILogger<RadioHeardInbox> l
             Phrase = heard.Phrase is { Length: > 0 and <= 40 } p ? p : null,
             Station = RadioStations.All.FirstOrDefault(s => s.Name == heard.Station)?.Name, // 表にある駅名だけ受け取る
             Confidence = double.IsFinite(heard.Confidence) ? Math.Clamp(heard.Confidence, -1, 1) : -1,
-            Source = heard.Source is RadioHeard.SourceVosk or RadioHeard.SourceWebSpeech or RadioHeard.SourceButton or RadioHeard.SourceText ? heard.Source : ""
+            Source = heard.Source is RadioHeard.SourceVosk or RadioHeard.SourceKanaria or RadioHeard.SourceWebSpeech or RadioHeard.SourceButton or RadioHeard.SourceText ? heard.Source : ""
         };
         var to = partner == TrainRadio.AutoDispatcherId ? RadioPhraseTo.Dispatcher : RadioPhraseTo.Train;
 
@@ -139,7 +155,7 @@ public sealed class RadioHeardInbox(TrainRadio radio, ILogger<RadioHeardInbox> l
     /// <summary>つなげている文を区切ってよいか: 最後のひとこと・最後の声の音から、待つ時間だけ黙った。</summary>
     private bool Quiet(string member, Pending p, DateTime now)
     {
-        var last = _voiceAt.TryGetValue(member, out var v) && v > p.Last ? v : p.Last;
+        var last = !IsOpenMic(member) && _voiceAt.TryGetValue(member, out var v) && v > p.Last ? v : p.Last;
         return now - last >= (NamingOnly(p) ? NamingWait : JoinWait);
     }
 

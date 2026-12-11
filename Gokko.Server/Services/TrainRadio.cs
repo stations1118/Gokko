@@ -199,7 +199,20 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
     /// </summary>
     public string? VoicePartnerOf(string id, long callId)
     {
-        lock (_gate) return _calls.TryGetValue(callId, out var call) ? VoicePartner(call, id) : null;
+        lock (_gate)
+        {
+            if (_calls.TryGetValue(callId, out var call)) return VoicePartner(call, id);
+            return _endedVoice.TryGetValue((callId, id), out var ended) && clock.GetUtcNow() - ended.At <= EndedVoiceGrace ? ended.Partner : null;
+        }
+    }
+
+    private static readonly TimeSpan EndedVoiceGrace = TimeSpan.FromSeconds(10);
+    private readonly Dictionary<(long CallId, string Member), (string Partner, DateTimeOffset At)> _endedVoice = new(); // 終わった声の通話（_gate の中で触る）
+
+    /// <summary>その参加者の通話の司令員（人・自動）の ID。通話していなければ null。</summary>
+    public string? DispatcherOf(string id)
+    {
+        lock (_gate) return CallOf(id)?.Dispatcher;
     }
 
     private static string? VoicePartner(Call call, string id)
@@ -216,6 +229,9 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
 
     /// <summary>文字の列車無線: 文の頭（「1284C列車運転士です。」。RadioTextService が入れる）。</summary>
     public Func<string, string>? TextHeadFor { get; set; }
+
+    /// <summary>文字の列車無線: 自動運転列車と話している司令員のボタンと文の頭（話していなければ null。RadioTextService が入れる）。</summary>
+    public Func<string, (List<RadioTextButton> Buttons, string Head)?>? DispatcherTextFor { get; set; }
 
     /// <summary>文字の列車無線: 選べる声（運転士の声の名前）。</summary>
     public List<string> TextVoices { get; set; } = new();
@@ -432,6 +448,11 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
 
     private void EndCall(Call call)
     {
+        // 声の相手との通話は、終わってからしばらく聞き取りを受ける（息つぎの前に通話を切ると、最後のひとことが通話のあとに届く。本番 2026-12-10）
+        var now = clock.GetUtcNow();
+        foreach (var old in _endedVoice.Where(x => now - x.Value.At > EndedVoiceGrace).Select(x => x.Key).ToList()) _endedVoice.Remove(old);
+        foreach (var member in new[] { call.Dispatcher, call.Caller }.OfType<string>())
+            if (VoicePartner(call, member) is { } partner) _endedVoice[(call.Id, member)] = (partner, now);
         if (call.Caller != null) _textFallback.Remove(call.Caller);
         _calls.Remove(call.Id);
         _revision++;
@@ -763,7 +784,18 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
         foreach (var (id, v) in views)
         {
             v.TextFree = v.MyCall != null && TalksWithHuman(id);
-            if (v.IsDispatcher) continue; // 運転士・車掌は、通話の前から文を組めるように、いつも載せる
+            if (v.IsDispatcher)
+            {
+                // 司令員: 自動運転列車と話しているあいだは、指示のボタンと手打ち（列車が読んで復唱する。2026-12-11）
+                if (v.MyCall != null && DispatcherTextFor?.Invoke(id) is { } d)
+                {
+                    v.TextButtons = d.Buttons;
+                    v.TextHead = d.Head;
+                    v.TextFree = true;
+                }
+                continue;
+            }
+            // 運転士・車掌は、通話の前から文を組めるように、いつも載せる
             v.TextButtons = TextButtonsFor?.Invoke(id) ?? new();
             v.TextHead = TextHeadFor?.Invoke(id) ?? "";
         }

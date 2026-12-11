@@ -607,6 +607,10 @@ public static class AdminEndpoints
         app.MapGet("/api/radio-voice/credits", (Services.RadioVoice.RadioVoice voice) =>
             Results.Ok(new { credit = voice.Available ? voice.Library.CreditText : "" }));
         app.MapGet("/api/brake-profiles", (BrakeProfiles profiles) => Results.Ok(profiles.Current));
+        // 列車無線の聞き取りのモデル（Kanaria）。PC のクライアントが初めて聞き取るときに取ってくる（目録 → ファイル。途中から取り直せる）
+        app.MapGet(Gokko.Common.RadioAsrManifest.Path, (Services.RadioVoice.RadioAsrFiles asr) => Results.Ok(asr.Manifest()));
+        app.MapGet(Gokko.Common.RadioAsrManifest.Path + "/{name}", (string name, Services.RadioVoice.RadioAsrFiles asr) =>
+            asr.PathOf(name) is { } path ? Results.File(path, "application/octet-stream", name, enableRangeProcessing: true) : Results.NotFound());
 
         app.MapGet("/api/stop-targets", (AiTrains ai, StopMarkers markers, RailData rail) =>
             Results.Ok(stopTargets ??= StopTargets.Build(ai, markers, rail)));
