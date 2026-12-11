@@ -438,7 +438,7 @@
           const res = await fetch("/api/tid/crew/handoff", { method: "POST", headers: { "X-Crew-Token": token } });
           if (res.ok) code = (await res.json()).code || "";
         } catch (e) {}
-        location.href = GokkoRoleAttend.href(a.getAttribute("href"), station) + (code ? "#handoff=" + encodeURIComponent(code) : ""); // 総合指令所サーバーの区間なら区間の画面
+        location.href = GokkoRoleAttend.href(a.getAttribute("href"), station) + (code ? "#handoff=" + encodeURIComponent(code) : ""); // 総合司令所サーバーの区間なら区間の画面
       };
       // 司令員・信号扱いの画面（data-role のタイル）は、その役職で出勤してから開く（出勤していなければ「出勤」のポップ）。信号扱いは出勤した駅の盤を開く
       // 勤怠管理は data-role を付けない（役職だけで開ける）

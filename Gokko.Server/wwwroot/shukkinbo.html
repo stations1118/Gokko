@@ -150,8 +150,8 @@
     setHtml($("relay"), (relay.stations.length
       ? relay.stations.map((s) => `<tr><td class="st">${esc(s.name)}</td><td>${s.people.length ? s.people.map(who).join("") : FREE}</td></tr>`).join("")
       : `<tr><td colspan="2" class="none">信号制御盤のある駅がありません</td></tr>`)
-      // 総合指令所サーバー（人間卒業モードの区間）: 出勤者のいる区間だけ
-      + (relay.sections || []).filter((s) => s.people.length).map((s) => `<tr><td class="st">総合指令所（${esc(s.name)}）</td><td>${s.people.map(who).join("")}</td></tr>`).join(""));
+      // 総合司令所サーバー（人間卒業モードの区間）: 出勤者のいる区間だけ
+      + (relay.sections || []).filter((s) => s.people.length).map((s) => `<tr><td class="st">総合司令所（${esc(s.name)}）</td><td>${s.people.map(who).join("")}</td></tr>`).join(""));
     const disp = j.roles.find((r) => r.role === "司令員") || { people: [] };
     setHtml($("dispatch"), disp.people.length ? disp.people.map(who).join("") : `<span class="none">いません</span>`);
   }

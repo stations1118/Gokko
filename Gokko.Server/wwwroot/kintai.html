@@ -466,7 +466,7 @@
       setHtml($("roleAttend"), j.roles.map((r) => r.stations
         ? `<span><b>${esc(r.role)}</b>（${r.people.length} / ${r.stations.length} 駅）: ${r.stations.map((s) =>
             `${esc(s.name)} ${s.people.length ? s.people.map(who).join("、") : `<span class="ng">空き</span>`}`).join("　") || `<span class="muted">盤のある駅がありません</span>`}${(r.sections || []).filter((s) => s.people.length).map((s) =>
-            `　総合指令所（${esc(s.name)}） ${s.people.map(who).join("、")}`).join("")}</span>`
+            `　総合司令所（${esc(s.name)}） ${s.people.map(who).join("、")}`).join("")}</span>`
         : `<span><b>${esc(r.role)}</b>（${r.people.length} 名）: ${r.people.length ? r.people.map(who).join("、") : `<span class="muted">いません</span>`}</span>`).join(""));
     } catch (e) { /* 読めなければ前の表示のまま */ }
   }

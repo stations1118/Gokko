@@ -1,8 +1,8 @@
 // 司令員・信号扱いの出勤（乗務メニュー menu.html・乗務タブレット tablet.html で使う）
 // ・GokkoRoleAttend.guard(role, token, go): その役職の画面を開く前に、出勤していなければ「出勤」のポップを出す。出勤したら go(駅) で開く
 //   信号扱いは駅ごと（同じ駅に何人でもよい）。ポップで扱う駅を選ぶ。出勤していれば、その駅で開く（go に駅 ID を渡す。司令員は空）
-//   駅の代わりに「総合指令所サーバー」を選ぶと、次に区間（人間卒業モードの区間）を選ぶ。go には区間 ID を渡す
-// ・GokkoRoleAttend.href(base, station): 開く画面のアドレス。駅なら base?st=駅、総合指令所サーバーの区間なら区間の画面（tid.html?ctc=区間ID）
+//   駅の代わりに「総合司令所サーバー」を選ぶと、次に区間（人間卒業モードの区間）を選ぶ。go には区間 ID を渡す
+// ・GokkoRoleAttend.href(base, station): 開く画面のアドレス。駅なら base?st=駅、総合司令所サーバーの区間なら区間の画面（tid.html?ctc=区間ID）
 // ・GokkoRoleAttend.panel(el, getToken): 出勤者の欄（役職ごとの名前。信号扱いは駅ごとの枠。自分の名前の横に［退勤］）。10秒ごとに読み直す
 // 乗務の出勤（行路）とは別。サーバーは /api/tid/crew/role-attendance・/api/tid/crew/role-attend
 (function () {
@@ -50,7 +50,7 @@
     if (relay && relay.sections) sectionIds = new Set(relay.sections.map((s) => s.id));
     return j;
   }
-  // 総合指令所サーバーの区間 ID（人間卒業モードの区間。/api/tid/crew/role-attendance の sections から）
+  // 総合司令所サーバーの区間 ID（人間卒業モードの区間。/api/tid/crew/role-attendance の sections から）
   let sectionIds = new Set();
   const href = (base, station) => !station ? base
     : sectionIds.has(station) ? "tid.html?ctc=" + encodeURIComponent(station) : base + "?st=" + encodeURIComponent(station);
@@ -77,7 +77,7 @@
       <div class="ra-msg">${relay ? "出勤する場所を選んで出勤してください。" : "この画面を開く前に出勤してください。"}出勤すると、出勤者の欄に名前が出ます。終わったら出勤者の欄の［退勤］を押してください。</div>
       ${relay ? `<div class="ra-step"><span class="ra-label">出勤する場所</span><div class="ra-stations ra-places">${
           r && r.stations && r.stations.length ? r.stations.map(choice).join("") : `<span class="ra-none">信号制御盤のある駅を読めませんでした</span>`}${
-          sections.length ? `<button type="button" class="ra-central" data-central="1"><span>総合指令所サーバー</span><small>区間の駅の進路を、まとめて画面から取る（人間卒業モード）</small></button>` : ""}</div></div>
+          sections.length ? `<button type="button" class="ra-central" data-central="1"><span>総合司令所サーバー</span><small>区間の駅の進路を、まとめて画面から取る（人間卒業モード）</small></button>` : ""}</div></div>
         <div class="ra-step ra-section-step" hidden><span class="ra-label">区間</span><div class="ra-stations ra-sections">${sections.map(choice).join("")}</div></div>` : ""}
       <div class="ra-err"></div>
       <div class="ra-buttons"><button type="button" class="ra-cancel">やめる</button><button type="button" class="ra-go"${relay ? " disabled" : ""}>出勤して開く</button></div></div>`;
@@ -91,7 +91,7 @@
       goBtn.disabled = !b;
       goBtn.textContent = b ? `${label}で出勤して開く` : "出勤して開く";
     };
-    // 出勤する場所: 駅を選べばその駅で出勤。総合指令所サーバーを選んだら、区間を選ぶまで出勤できない
+    // 出勤する場所: 駅を選べばその駅で出勤。総合司令所サーバーを選んだら、区間を選ぶまで出勤できない
     m.querySelectorAll(".ra-places button").forEach((b) => b.onclick = () => {
       m.querySelectorAll(".ra-places button").forEach((x) => x.classList.toggle("on", x === b));
       if (b.dataset.central) { sectionStep.hidden = false; pick(null); return; }
@@ -99,7 +99,7 @@
       pick(b, b.querySelector("span").textContent);
     });
     m.querySelectorAll(".ra-sections button[data-st]").forEach((b) => b.onclick = () =>
-      pick(b, `総合指令所サーバー（${b.querySelector("span").textContent}）`));
+      pick(b, `総合司令所サーバー（${b.querySelector("span").textContent}）`));
     const close = () => m.remove();
     m.querySelector(".ra-cancel").onclick = close;
     m.addEventListener("click", (ev) => { if (ev.target === m) close(); });
@@ -124,8 +124,8 @@
           ? (r.stations.length ? r.stations.map((s) => `<span class="ra-slot${s.people.length ? "" : " vacant"}"><span class="ra-st">${esc(s.name)}</span>${
               s.people.length ? s.people.map((p) => `<span class="ra-name">${esc(p.name)}</span>${leave(r.role, p)}`).join("") : `<span class="ra-free">空き</span>`}</span>`).join("")
             : `<span class="ra-none">信号制御盤のある駅がありません</span>`)
-            // 総合指令所サーバー: 出勤者のいる区間だけ
-            + (r.sections || []).filter((s) => s.people.length).map((s) => `<span class="ra-slot"><span class="ra-st">総合指令所（${esc(s.name)}）</span>${
+            // 総合司令所サーバー: 出勤者のいる区間だけ
+            + (r.sections || []).filter((s) => s.people.length).map((s) => `<span class="ra-slot"><span class="ra-st">総合司令所（${esc(s.name)}）</span>${
               s.people.map((p) => `<span class="ra-name">${esc(p.name)}</span>${leave(r.role, p)}`).join("")}</span>`).join("")
           : r.people.length ? r.people.map((p) => `<span class="ra-name">${esc(p.name)}</span>${leave(r.role, p)}`).join("<span class='ra-none'>、</span>")
             : `<span class="ra-none">いません</span>`}</div>`).join("")}</div>`;
