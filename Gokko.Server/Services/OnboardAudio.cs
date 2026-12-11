@@ -12,9 +12,16 @@ namespace Gokko.Server.Services;
 /// ・1人が選べるのは、車内・車外・連絡のどれか1つだけ（ゲームの放送操作盤の切替と同じ）。放送を始めたら自分の連絡は切れ、連絡を入れたら自分の放送は止まる
 /// ・車掌は、中継（/crew）で運転士に乗務を許可された人だけを数える（列番を入れただけの人には聞かせない）
 /// ・音声は列車無線と同じ形（40ms ずつの Opus）。サーバーは中身を見ずに中継し、記録しない
+/// ・駅係員（<see cref="StationStaffs"/>）: 運転士・車掌の車内放送・車外放送は、その列車がホームの範囲にいる駅係員にも届ける。
+///   駅係員の放送（<see cref="OnboardChannel.Station"/>）は、ホームの範囲にいる列車の運転士・添乗（先頭が範囲の中）と車掌（最後尾が範囲の中）、
+///   同じ番線を受け持つホームの駅係員に届ける。範囲を出た人にも <see cref="Linger"/> の間は「範囲の外」の印を付けて送り続け、
+///   聞く側が音量をゆっくり下げられるようにする
 /// </summary>
-public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRoster crew, IHubContext<GameHub> hub, ILogger<OnboardAudio> logger)
+public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRoster crew, StationStaffs staffs, IHubContext<GameHub> hub, ILogger<OnboardAudio> logger)
 {
+    /// <summary>範囲を出た人に、範囲の外の印を付けて送り続ける時間（聞く側は約1秒で音量を下げる）。</summary>
+    private static readonly TimeSpan Linger = TimeSpan.FromMilliseconds(1500);
+
     private sealed record Person(string Id, CrewRole Role, string Train, string CrewId, bool Passenger);
 
     /// <summary>送ってよい音声のパケットの数（話す人ごと）。決まった速さより多く送られた分は捨てる。</summary>
@@ -31,6 +38,7 @@ public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRo
     private readonly Dictionary<string, (string Sender, OnboardChannel Channel)> _broadcasts = new(); // 列番 → 流している人と種類
     private readonly Dictionary<string, Budget> _budgets = new();
     private readonly Dictionary<string, string> _phoneMics = new(); // 社員番号 → スマホのマイクを入にしている接続（乗務タブレット）
+    private readonly Dictionary<(string Sender, string To), DateTime> _heard = new(); // ホームと列車の間の音: 最後に範囲の中で届けた時刻
 
     // 宛先を決めるための、列番ごとの顔ぶれ（音声のたびに作り直さない。0.3秒ごとと、変わったときに作り直す）
     private Dictionary<string, Person> _people = new();
@@ -189,42 +197,85 @@ public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRo
         }
     }
 
-    /// <summary>音声の宛先（接続ID）。送ってよくない音声なら空。fromPhone はスマホのマイクから（PC の接続の声として送る）。</summary>
-    public IReadOnlyList<string> Route(string id, OnboardPacket packet, bool fromPhone = false)
+    /// <summary>
+    /// 音声の宛先（接続ID）。Crew は同じ列車の人（ふつうの音）、Near はホームと列車の間で範囲の中にいる人、Leaving は範囲を出たばかりの人。
+    /// 送ってよくない音声なら全部空。fromPhone はスマホのマイクから（PC の接続の声として送る）。
+    /// </summary>
+    public OnboardRouting Route(string id, OnboardPacket packet, bool fromPhone = false)
     {
-        if (packet.Opus is not { Length: > 0 and <= TrainRadioFormat.MaxPacketBytes }) return [];
+        if (packet.Opus is not { Length: > 0 and <= TrainRadioFormat.MaxPacketBytes }) return OnboardRouting.None;
         lock (_gate)
         {
             var people = People();
-            if (!people.TryGetValue(id, out var me) || me.Role == CrewRole.Rider) return [];
-            if (!fromPhone && _phoneMics.ContainsKey(me.CrewId)) return []; // スマホのマイクで話している間は、PC のマイクの声は捨てる
-            var mates = people.Values.Where(p => p.Train == me.Train && p.Id != id);
-            switch (packet.Channel)
+            List<string> crewList, near;
+            if (packet.Channel == OnboardChannel.Station)
             {
-                case OnboardChannel.Inside or OnboardChannel.Outside:
-                    var b = _broadcasts.GetValueOrDefault(me.Train);
-                    if (b.Sender != id || b.Channel != packet.Channel) return [];
-                    break;
-                case OnboardChannel.Intercom:
-                    if (!_intercom.Contains(id)) return [];
-                    // 受ける側は［連絡］を入にしていなくても聞こえる（運転士・車掌と、乗客でない添乗）
-                    mates = mates.Where(p => p.Role != CrewRole.Rider || !p.Passenger);
-                    break;
-                default:
-                    return [];
+                // 駅係員の放送: ホームの範囲にいる列車の運転士・添乗（先頭が範囲の中）と車掌（最後尾が範囲の中）、近くの駅係員
+                if (fromPhone || !staffs.IsBroadcasting(id) || !Spend(id)) return OnboardRouting.None;
+                var trains = staffs.TrainsNear(id);
+                near = new List<string>();
+                foreach (var p in people.Values)
+                    if (trains.FirstOrDefault(t => t.Train == p.Train) is { } t && (p.Role == CrewRole.Conductor ? t.TailIn : t.HeadIn))
+                        near.Add(p.Id);
+                near.AddRange(staffs.StaffNear(id));
+                crewList = new List<string>();
+            }
+            else
+            {
+                if (!people.TryGetValue(id, out var me) || me.Role == CrewRole.Rider) return OnboardRouting.None;
+                if (!fromPhone && _phoneMics.ContainsKey(me.CrewId)) return OnboardRouting.None; // スマホのマイクで話している間は、PC のマイクの声は捨てる
+                var mates = people.Values.Where(p => p.Train == me.Train && p.Id != id);
+                switch (packet.Channel)
+                {
+                    case OnboardChannel.Inside or OnboardChannel.Outside:
+                        var b = _broadcasts.GetValueOrDefault(me.Train);
+                        if (b.Sender != id || b.Channel != packet.Channel) return OnboardRouting.None;
+                        break;
+                    case OnboardChannel.Intercom:
+                        if (!_intercom.Contains(id)) return OnboardRouting.None;
+                        // 受ける側は［連絡］を入にしていなくても聞こえる（運転士・車掌と、乗客でない添乗）
+                        mates = mates.Where(p => p.Role != CrewRole.Rider || !p.Passenger);
+                        break;
+                    default:
+                        return OnboardRouting.None;
+                }
+
+                if (!Spend(id)) return OnboardRouting.None;
+                crewList = mates.Select(p => p.Id).ToList();
+                // 車内放送・車外放送は、その列車がホームの範囲にいる駅係員にも聞こえる
+                near = packet.Channel is OnboardChannel.Inside or OnboardChannel.Outside ? staffs.StaffHearing(me.Train) : new List<string>();
             }
 
-            // 送りすぎ（1秒に 25 パケットを超える分）は捨てる
-            if (!_budgets.TryGetValue(id, out var budget)) _budgets[id] = budget = new Budget();
-            var now = DateTime.UtcNow;
-            budget.Credit = Math.Min(BudgetBurst, budget.Credit + Math.Max(0, (now - budget.CreditAt).TotalSeconds) * TrainRadioFormat.PacketsPerSecond);
-            budget.CreditAt = now;
-            if (budget.Credit < 1) return [];
-            budget.Credit -= 1;
-
             packet.SenderId = id; // なりすましを許さない
-            return mates.Select(p => p.Id).ToList();
+            return new OnboardRouting(crewList, near, Leaving(id, near));
         }
+    }
+
+    /// <summary>送りすぎ（1秒に 25 パケットを超える分）は捨てる。送ってよければ true。</summary>
+    private bool Spend(string id)
+    {
+        if (!_budgets.TryGetValue(id, out var budget)) _budgets[id] = budget = new Budget();
+        var now = DateTime.UtcNow;
+        budget.Credit = Math.Min(BudgetBurst, budget.Credit + Math.Max(0, (now - budget.CreditAt).TotalSeconds) * TrainRadioFormat.PacketsPerSecond);
+        budget.CreditAt = now;
+        if (budget.Credit < 1) return false;
+        budget.Credit -= 1;
+        return true;
+    }
+
+    /// <summary>範囲の中の人を覚え、範囲を出てから <see cref="Linger"/> の間の人を返す（自分のロックの中で呼ぶ）。</summary>
+    private List<string> Leaving(string sender, List<string> near)
+    {
+        var now = DateTime.UtcNow;
+        foreach (var to in near) _heard[(sender, to)] = now;
+        var leaving = new List<string>();
+        foreach (var (key, at) in _heard.ToList())
+        {
+            if (now - at > Linger) _heard.Remove(key);
+            else if (key.Sender == sender && at != now) leaving.Add(key.To);
+        }
+
+        return leaving;
     }
 
     /// <summary>参加者ごとの放送装置の状態（接続ID → 状態）。列番のない人には作らない。</summary>
@@ -257,6 +308,16 @@ public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRo
                     };
             }
 
+            // 駅係員: 自分の放送を流しているかだけ（列車の顔ぶれはない）
+            foreach (var id in staffs.StaffIds())
+            {
+                var on = staffs.IsBroadcasting(id);
+                result[id] = new OnboardState
+                {
+                    SelfId = id, Role = CrewRole.StationStaff, Broadcast = on ? OnboardChannel.Station : OnboardChannel.None, BroadcasterId = on ? id : ""
+                };
+            }
+
             return result;
         }
     }
@@ -274,17 +335,30 @@ public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRo
         }
     }
 
-    /// <summary>音声を届ける。</summary>
-    public async Task SendAudioAsync(IReadOnlyList<string> recipients, OnboardPacket packet)
+    /// <summary>音声を届ける。ホームと列車の間の音は、範囲の中か外かの印を付けて送る。</summary>
+    public async Task SendAudioAsync(OnboardRouting route, OnboardPacket packet)
     {
-        if (recipients.Count == 0) return;
+        if (route.Count == 0) return;
+        OnboardPacket Copy(bool ranged, bool audible) => new() { Channel = packet.Channel, SenderId = packet.SenderId, Opus = packet.Opus, Ranged = ranged, Audible = audible };
         try
         {
-            await hub.Clients.Clients(recipients).SendAsync(Protocol.ReceiveOnboardAudio, packet);
+            var sends = new List<Task>(3);
+            if (route.Crew.Count > 0) sends.Add(hub.Clients.Clients(route.Crew).SendAsync(Protocol.ReceiveOnboardAudio, Copy(false, true)));
+            if (route.Near.Count > 0) sends.Add(hub.Clients.Clients(route.Near).SendAsync(Protocol.ReceiveOnboardAudio, Copy(true, true)));
+            if (route.Leaving.Count > 0) sends.Add(hub.Clients.Clients(route.Leaving).SendAsync(Protocol.ReceiveOnboardAudio, Copy(true, false)));
+            await Task.WhenAll(sends);
         }
         catch (Exception ex)
         {
             logger.LogDebug(ex, "放送装置の音声を送れませんでした");
         }
     }
+}
+
+/// <summary>放送装置の音声の宛先（<see cref="OnboardAudio.Route"/>）。</summary>
+public sealed record OnboardRouting(IReadOnlyList<string> Crew, IReadOnlyList<string> Near, IReadOnlyList<string> Leaving)
+{
+    public static readonly OnboardRouting None = new([], [], []);
+
+    public int Count => Crew.Count + Near.Count + Leaving.Count;
 }

@@ -1923,6 +1923,19 @@ public sealed partial class MainForm : Form
                 report.CarModels = _crewPanel?.CarModels.ToArray() ?? []; // 列車走行位置の編成
                 report.AverageOccupancy = _crewPanel?.AverageOccupancyPercent(); // 列車走行位置の乗車率
             }
+            else if (game.InGame && _role == CrewRole.Conductor && _crewPanel?.AutoDriving == true)
+            {
+                report.CarModels = _crewPanel.CarModels.ToArray(); // 自動運転の車掌: 両数（駅係員の放送の範囲で、最後尾の位置を出す）
+            }
+
+            // 駅係員の放送の範囲: 近づいている駅と、先頭から6両停目までの残り（運転士と、自動運転の車掌）
+            if (game.InGame && _crewPanel?.Platform is { } platform && (_role == CrewRole.Driver || _crewPanel.AutoDriving))
+            {
+                report.PlatformStation = platform.Station;
+                report.PlatformDir = platform.Dir;
+                report.PlatformTrack = platform.Track;
+                report.PlatformRemaining = (float)platform.Remaining;
+            }
             report.Stops = game.Stops;
             report.TraveledDistance = game.TraveledDistance;
             report.NextStationDistance = game.NextStationDistance;

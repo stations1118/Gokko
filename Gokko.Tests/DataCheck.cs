@@ -54,6 +54,55 @@ public static class DataCheck
         return bad == 0 ? 0 : 1;
     }
 
+    /// <summary>
+    /// 駅係員のホームの表（StationPlatforms.csv）。サーバーは回路を停目の表の駅・番線に読み替えるので、
+    /// 回路は「N番線へ」の進路の最後の回路か、停止位置の閉塞信号機の手前の閉塞回路（自動運転列車の距離の表 stops の before）でないといけない。
+    /// </summary>
+    private static void CheckStationPlatforms(string data, HashSet<string> circuits, Action<string, string, string, string> err)
+    {
+        var path = Path.Combine(data, "StationPlatforms.csv");
+        if (!File.Exists(path)) { err("駅係員のホーム", "-", "-", "StationPlatforms.csv がありません"); return; }
+
+        // 番線の回路: 「N番線へ」の進路の最後の回路
+        var trackCircuits = new HashSet<string>();
+        foreach (var il in Load(Path.Combine(data, "Interlockings.json")).GetProperty("interlockings").EnumerateArray())
+        foreach (var r in il.GetProperty("routes").EnumerateArray())
+            if (Regex.IsMatch(Str(r, "to"), @"^\d+番線$") && Arr(r, "circuits") is { Count: > 0 } cs) trackCircuits.Add(cs[^1]);
+
+        // 停留所の閉塞回路: 停止位置の信号機（before）を、その向きの信号機として持つ回路
+        var bySignal = new Dictionary<(string, string), List<string>>();
+        foreach (var tc in Load(Path.Combine(data, "TrackCircuits.json")).GetProperty("trackCircuits").EnumerateArray())
+        foreach (var (prop, dir) in new[] { ("upSignals", "up"), ("downSignals", "down") })
+        foreach (var s in Arr(tc, prop))
+        {
+            if (!bySignal.TryGetValue((dir, s), out var l)) bySignal[(dir, s)] = l = new List<string>();
+            l.Add(Str(tc, "name"));
+        }
+        var ai = Load(Path.Combine(data, "AiTrains.json"));
+        var stopCircuits = new HashSet<string>();
+        foreach (var s in ai.GetProperty("stops").EnumerateArray())
+            if (s.TryGetProperty("before", out _) && bySignal.TryGetValue((Str(s, "dir"), Str(s, "signal")), out var l))
+                stopCircuits.UnionWith(l);
+
+        var names = new HashSet<string>();
+        foreach (var raw in File.ReadAllLines(path))
+        {
+            var line = raw.Trim().TrimStart('\uFEFF');
+            if (line.Length == 0 || line.StartsWith('#') || line.StartsWith("ホーム,", StringComparison.Ordinal)) continue;
+            var cells = line.Split(',');
+            var name = cells[0].Trim();
+            var list = cells.Length >= 2 ? cells[1].Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) : [];
+            if (name.Length == 0 || list.Length == 0) { err("駅係員のホーム", "-", line, "ホームの名前か回路がありません"); continue; }
+            if (!names.Add(name)) err("駅係員のホーム", name, "-", "同じ名前のホームが2つあります");
+            foreach (var c in list)
+            {
+                if (!circuits.Contains(c)) err("駅係員のホーム", name, c, "回路が、回路の一覧（TrackCircuits.json）にありません");
+                else if (!trackCircuits.Contains(c) && !stopCircuits.Contains(c))
+                    err("駅係員のホーム", name, c, "番線の回路（「N番線へ」の進路の最後の回路）でも、停留所の閉塞回路（停止位置の信号機の手前）でもありません");
+            }
+        }
+    }
+
     public static List<Finding> Check(string root)
     {
         var data = Path.Combine(root, "Gokko.Server", "Data");
@@ -109,6 +158,9 @@ public static class DataCheck
                 if (el.ValueKind == JsonValueKind.String && path.EndsWith("fromCircuit") && !circuits.Contains(el.GetString() ?? ""))
                     Err("回路の名前", st, el.GetString() ?? "", $"番線ごとの進路（{path}）の回路が、回路の一覧にありません");
         }
+
+        // ---- 駅係員のホーム（StationPlatforms.csv）: 回路の名前がある・番線の回路か、停留所の閉塞回路か ----
+        CheckStationPlatforms(data, circuits, Err);
 
         // ---- 信号制御盤・電子連動装置 ----
         var panels = new Dictionary<string, (string File, JsonElement Data)>();

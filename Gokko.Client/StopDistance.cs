@@ -82,11 +82,29 @@ public sealed partial class StopDistance
     /// <summary>信号機から出せた停目（駅の並びの番号・番線・その停目の位置を走った距離で）。</summary>
     private (int Index, string Track, double At)? _confirmed;
 
-    public StopDistance(StopTargetTable? table)
+    /// <summary>
+    /// ホームの位置を見るための数え方（駅係員の放送の範囲）: 通過する駅も数え、止まった駅も、走り出してから
+    /// <see cref="_passedBeyond"/> m 過ぎるまで（最後尾が範囲を抜けるまで）はその駅のままにする。
+    /// </summary>
+    private readonly bool _platforms;
+
+    private readonly double _passedBeyond = PassedBeyond;
+
+    public StopDistance(StopTargetTable? table) : this(table, false)
     {
+    }
+
+    /// <param name="platforms">true: 通過駅も数え、過ぎてから passedBeyond m まではその駅の残りを出す（<see cref="SixCarRemaining"/> と組で使う）。</param>
+    public StopDistance(StopTargetTable? table, bool platforms, double passedBeyond = PassedBeyond)
+    {
+        _platforms = platforms;
+        _passedBeyond = passedBeyond;
         foreach (var t in table?.Targets ?? new List<StopTarget>())
             _rows[(t.Dir, t.Station, t.Track)] = t;
     }
+
+    /// <summary>6両停目までの残り（m。r は <see cref="Update"/> の結果。両数の停目までの残りに、両数の停目の位置を足す）。</summary>
+    public double SixCarRemaining(StopDistanceResult r, int cars) => r.Remaining + OffsetFor(r, cars);
 
     /// <summary>表を読む（GET /api/stop-targets）。読めなければ null（そのときもゲームの距離だけで動く）。</summary>
     public static async Task<StopTargetTable?> LoadTableAsync(CancellationToken ct = default)
@@ -123,6 +141,8 @@ public sealed partial class StopDistance
     /// <summary>今の残り距離。ゲームの値が来るたびに呼ぶ。</summary>
     public StopDistanceResult Update(StopDistanceInput x)
     {
+        if (_platforms) return UpdatePlatform(x);
+
         // 止まった駅にまだいる（起点から動いていない）間は、その駅の残りを出し続ける
         if (_doneIndex >= 0 && _doneIndex < x.Stations.Count && _anchorTraveled is { } at && x.Speed < StoppedSpeed && Math.Abs(x.Traveled - at) < 1)
             return Compute(x, _doneIndex);
@@ -150,11 +170,36 @@ public sealed partial class StopDistance
         }
     }
 
-    /// <summary>まだ止まっていない、いちばん手前の停車駅（なければ -1）。</summary>
+    /// <summary>
+    /// ホームの位置（<see cref="_platforms"/>）: 通過駅も含めて、まだ過ぎきっていないいちばん手前の駅の残り。
+    /// 止まったらそこを起点にする（ゲームの距離のずれを駅間だけにするのは止まる駅の数え方と同じ）が、走り出してもすぐ次の駅へは進まない。
+    /// </summary>
+    private StopDistanceResult UpdatePlatform(StopDistanceInput x)
+    {
+        while (true)
+        {
+            var target = NextStop(x.Stations);
+            if (target < 0) return StopDistanceResult.Nothing;
+            var r = Compute(x, target);
+            if (x.Speed < StoppedSpeed && Math.Abs(r.Remaining) <= StoppedWithin && x.Stations[target].Stops)
+            {
+                _anchorScenario = x.Stations[target].TotalLength;
+                _anchorTraveled = x.Traveled;
+            }
+            if (r.Remaining < -_passedBeyond)
+            {
+                _doneIndex = target;
+                continue;
+            }
+            return r;
+        }
+    }
+
+    /// <summary>まだ止まっていない、いちばん手前の停車駅（なければ -1）。ホームの位置を見るときは通過駅も。</summary>
     private int NextStop(IReadOnlyList<GameStop> stations)
     {
         for (var i = _doneIndex + 1; i < stations.Count; i++)
-            if (stations[i].Stops) return i;
+            if (stations[i].Stops || _platforms) return i;
         return -1;
     }
 

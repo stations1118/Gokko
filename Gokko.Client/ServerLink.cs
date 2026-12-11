@@ -333,6 +333,8 @@ public sealed partial class ServerLink
                     Protocol.Join, new JoinRequest { ProtocolVersion = Protocol.Version, Password = password, Mode = Mode, Role = Role, CrewToken = crewToken, Passenger = Passenger }, ct);
                 if (result.Ok && Role == CrewRole.Rider && !result.Onboard)
                     result = new JoinResult { Message = "このサーバーは添乗を扱えません（サーバーが古い版です）" }; // 古いサーバーは、添乗を運転士として数えてしまう
+                if (result.Ok && Role == CrewRole.StationStaff && !result.StationStaff)
+                    result = new JoinResult { Message = "このサーバーは駅係員を扱えません（サーバーが古い版です）" }; // 古いサーバーは、駅係員を運転士として数えてしまう
                 if (!result.Ok)
                 {
                     Status = ServerStatus.Rejected;

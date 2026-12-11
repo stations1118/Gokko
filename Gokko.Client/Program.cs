@@ -100,7 +100,10 @@ internal static class Program
             if (envMode is "shared" or "crossing")
             {
                 mode = envMode == "shared" ? ShareMode.Shared : ShareMode.CrossingOnly;
-                role = Environment.GetEnvironmentVariable("GOKKO_ROLE") switch { "conductor" => CrewRole.Conductor, "rider" => CrewRole.Rider, "dispatcher" => CrewRole.Dispatcher, _ => CrewRole.Driver };
+                role = Environment.GetEnvironmentVariable("GOKKO_ROLE") switch
+                {
+                    "conductor" => CrewRole.Conductor, "rider" => CrewRole.Rider, "dispatcher" => CrewRole.Dispatcher, "staff" => CrewRole.StationStaff, _ => CrewRole.Driver
+                };
                 envMode = null;
             }
             else
@@ -118,6 +121,15 @@ internal static class Program
                 config.Role = role;
                 config.Save();
                 var form = new DispatcherForm(config, crew);
+                Application.Run(form);
+                back = form.ReturnToStart;
+            }
+            else if (role == CrewRole.StationStaff)
+            {
+                // 駅係員: ホームに立つ（在線として数えない。TRAIN CREW には扉とブレーキだけを送る）
+                config.Role = role;
+                config.Save();
+                var form = new StationStaffForm(config, crew);
                 Application.Run(form);
                 back = form.ReturnToStart;
             }

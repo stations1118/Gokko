@@ -288,7 +288,23 @@ public sealed class CrewController
     }
 
     /// <summary>乗る列番（毎周期）。</summary>
-    public void SetTrain(string train) => _crew.SetTrain(train);
+    public void SetTrain(string train)
+    {
+        // 駅係員: 映す列車が替わったら、前の列車の操作は使わない（ドアを前の列車に合わせ直さない）
+        if (_role == CrewRole.StationStaff && train != _staffTrain)
+        {
+            _staffTrain = train;
+            _latestInput = null;
+            Interlocked.Exchange(ref _latestInputMs, 0);
+            Interlocked.Exchange(ref _lastSeq, -1);
+        }
+        _crew.SetTrain(train);
+    }
+
+    private string _staffTrain = "";
+
+    /// <summary>自分のゲームのドアが全部閉まっているか（運転画面の外なら null）。放送の音をこもらせるのに使う。</summary>
+    public bool? DoorsClosed { get; private set; }
 
     // ---- 車掌の乗務の許可（運転士が「車掌乗務を許可」を入れ、申し込みに「はい」と答えると乗れる） ----
 
@@ -502,11 +518,14 @@ public sealed class CrewController
         {
             CarModels = s.CarModels ?? [];
             CarOccupancy = s.CarOccupancy ?? [];
+            DoorsClosed = s.AllClose;
         }
         else
         {
             CarModels = [];
             CarOccupancy = [];
+            Platform = null;
+            DoorsClosed = null;
         }
         if (_role == CrewRole.Driver) DriverTick(s);
         else ConductorTick(s);
@@ -1067,7 +1086,7 @@ public sealed class CrewController
         }
 
         var now = Environment.TickCount64;
-        var rider = _role == CrewRole.Rider; // 添乗: 運転士の操作を映すだけ（ドア・ブザーは送らない）
+        var rider = _role is CrewRole.Rider or CrewRole.StationStaff; // 添乗・駅係員: 運転士の操作を映すだけ（ドア・ブザーは送らない）
 
         // 車掌がゲームの中で（キーや車掌スイッチを直接触って）ドアを扱ったら、すぐ運転士のゲームでも同じにする。
         // 読めるのは「全部閉まった」「開いた」だけなので、閉は閉まりきったとき（左右とも）、開は開いたときに駅の開く側で送る。
@@ -1183,6 +1202,12 @@ public sealed class CrewController
             }
         }
 
+        if (_role == CrewRole.StationStaff)
+        {
+            StaffNotch(input, age, s, now);
+            return;
+        }
+
         if (input != null && age < StaleMs)
         {
             if (_linkBrake) _tci.ForgetSent();
@@ -1231,6 +1256,32 @@ public sealed class CrewController
         }
     }
 
+    /// <summary>
+    /// 駅係員: 自分のゲームの列車は動かさない（力行はいつも 0）。ブレーキは運転士の段をそのまま映す（緩解音・動作音を聞くため）。
+    /// 自分の列車が動き出したら（勾配など）常用最大で止める。映す列車がいない・運転士の操作が届かない間も常用最大。
+    /// </summary>
+    private void StaffNotch(DriverInput? input, long age, TciState s, long now)
+    {
+        var brake = input != null && age < StaleMs ? Math.Clamp(input.Brake, 0, 8) : ServiceMaxBrake;
+        if (s.Speed > 0.5f) brake = Math.Max(brake, ServiceMaxBrake);
+        _tci.SetReverser(0);
+        _tci.SetNotch(0, brake);
+        // ゲームの中でキーやマスコンに触れて、ゲームのノッチが送った値から変わったら送り直す
+        if (s.Power != 0 || s.Brake != brake)
+        {
+            if (_notchMismatchMs == 0) _notchMismatchMs = now;
+            else if (now - _notchMismatchMs > NotchResendMs)
+            {
+                _tci.SetNotch(0, brake, force: true);
+                _notchMismatchMs = 0;
+            }
+        }
+        else
+        {
+            _notchMismatchMs = 0;
+        }
+    }
+
     /// <summary>添乗: 自分のゲームのドアを押す（押したばかりの間は、運転士のドアに合わせ直さない）。</summary>
     private void RiderDoor(string action, long now)
     {
@@ -1243,6 +1294,19 @@ public sealed class CrewController
 
     private AutoDriver? _auto;
     private StopDistance _stopDistance = new(null); // 停目までの残り（運転士の記録・自動運転で使う）
+
+    /// <summary>
+    /// ホームの位置（駅係員の放送の範囲）: 通過する駅も数え、止まった駅は最後尾が範囲を抜けるまで（6両停目の 20m 先＋最大の編成長＋余裕）その駅のまま。
+    /// </summary>
+    private const double PlatformPassedBeyond = 260;
+
+    private StopDistance _platformDistance = new(null, true, PlatformPassedBeyond);
+
+    /// <summary>
+    /// 近づいている（止まっている・過ぎたばかりの）駅と、先頭から6両停目までの残り（m）。運転士と、自動運転の車掌が出す（サーバーへの報告に載せる）。
+    /// 分からなければ null。
+    /// </summary>
+    public (string Station, string Dir, string Track, double Remaining)? Platform { get; private set; }
     private StopTargetTable? _stopTable; // 停目の表（乗務を始めたときにサーバーから読む。読めなければ null。運転士は読めるまで読み直す）
     private bool _stopTableLoading;
     private long _stopTableTriedMs;
@@ -1277,6 +1341,7 @@ public sealed class CrewController
 
         _auto = new AutoDriver { Profiles = _brakeProfiles };
         _stopDistance = new StopDistance(_stopTable);
+        _platformDistance = new StopDistance(_stopTable, true, PlatformPassedBeyond);
         _recorder.Reset();
         _autoBuzzer = true; // 入れた瞬間に鳴っていたブザーでは発車しない
         _autoPower = _autoBrake = int.MinValue;
@@ -1316,6 +1381,7 @@ public sealed class CrewController
         if (table == null) return;
         _stopTable = table;
         _stopDistance = new StopDistance(table);
+        _platformDistance = new StopDistance(table, true, PlatformPassedBeyond);
         _recorder.Reset();
     }
 
@@ -1324,11 +1390,16 @@ public sealed class CrewController
     {
         var stops = GameStops(raw, out var stopsChanged);
         WatchTrainChange(s, raw, stopsChanged);
-        return _stopDistance.Update(new StopDistanceInput(
-            raw.TotalLength, s.Speed, raw.CarStates?.Count ?? 0,
+        var cars = raw.CarStates?.Count ?? 0;
+        var input = new StopDistanceInput(
+            raw.TotalLength, s.Speed, cars,
             stops,
             signals.Select(x => new GameSignal(x.name ?? "", x.phase ?? "", x.distance)).ToList(),
-            _game.Latest?.TrackCircuits ?? []));
+            _game.Latest?.TrackCircuits ?? []);
+        // ホームの位置（駅係員の放送の範囲）: 6両停目までの残り
+        var p = _platformDistance.Update(input);
+        Platform = p.Kind == StopDistanceKind.None || p.Station.Length == 0 ? null : (p.Station, p.Dir, p.Track, _platformDistance.SixCarRemaining(p, cars));
+        return _stopDistance.Update(input);
     }
 
     // 列車が替わったかを見るための、前に見た値
@@ -1362,6 +1433,7 @@ public sealed class CrewController
         if (why != null)
         {
             _stopDistance.Reset();
+            _platformDistance.Reset();
             _recorder.Reset();
             _tci.RequestStations();
             _trainChanged = why;
@@ -1369,6 +1441,7 @@ public sealed class CrewController
         else if (stopsChanged)
         {
             _stopDistance.Reset(); // 新しい一覧が届いた（頼み直した返事）。前の一覧の起点は使えない
+            _platformDistance.Reset();
         }
     }
 
