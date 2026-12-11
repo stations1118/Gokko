@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>マニュアル</title>
+<style>
+  /* どの画面で何ができるかの案内。色は乗務メニュー（menu.html）にそろえる。ログインなしで見られる */
+  :root {
+    --bg: #1b2533; --panel: #22304a; --panel-hover: #2a3a58; --bar: #26354b; --fg: #e8eef6; --muted: #93a3b8; --line: #33445c;
+    --info: #2f6fc0; --ok: #1f8a4c; --warn: #c98400; --accent: #9cc3f5;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 12px; }
+  html, body { margin: 0; }
+  body { background: var(--bg); color: var(--fg); font-family: "Yu Gothic UI", "Meiryo", "Hiragino Sans", sans-serif; font-size: 15px; line-height: 1.75; }
+  a { color: var(--accent); }
+  .layout { display: grid; grid-template-columns: 260px 1fr; gap: 24px; max-width: 1180px; margin: 0 auto; padding: 16px; }
+  /* 目次 */
+  nav { position: sticky; top: 16px; align-self: start; max-height: calc(100vh - 32px); overflow: auto;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+  nav .back { display: block; font-size: 13px; margin-bottom: 8px; text-decoration: none; }
+  nav input { width: 100%; font: inherit; font-size: 14px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); margin-bottom: 8px; }
+  nav ol { list-style: none; margin: 0; padding: 0; }
+  nav li a { display: block; padding: 5px 10px; border-radius: 8px; color: var(--fg); text-decoration: none; font-size: 14px; line-height: 1.5; }
+  nav li a:hover { background: var(--panel-hover); }
+  nav li a.on { background: var(--info); color: #fff; }
+  nav li a .no { display: inline-block; width: 1.8em; color: var(--muted); font-variant-numeric: tabular-nums; }
+  nav li a.on .no { color: #dbe8fb; }
+  nav li[hidden] { display: none; }
+  /* 本文 */
+  main { min-width: 0; }
+  header.top { background: var(--bar); border-radius: 12px; padding: 16px 20px; margin-bottom: 16px; }
+  header.top h1 { margin: 0 0 4px; font-size: 24px; }
+  header.top p { margin: 0; color: var(--muted); font-size: 14px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 4px 22px 18px; margin-bottom: 16px; }
+  section[hidden] { display: none; }
+  h2 { font-size: 21px; margin: 16px 0 8px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+  h2 .no { color: var(--muted); margin-right: 8px; font-variant-numeric: tabular-nums; }
+  h3 { font-size: 17px; margin: 18px 0 4px; }
+  p { margin: 6px 0; }
+  ul, ol.steps { margin: 6px 0; padding-left: 1.4em; }
+  li { margin: 2px 0; }
+  .who { display: inline-block; font-size: 12px; font-weight: 700; border-radius: 4px; padding: 0 7px; margin-left: 6px; background: #3a4b66; color: var(--muted); vertical-align: 2px; }
+  .tip, .warn { border-radius: 8px; padding: 8px 12px; margin: 10px 0; font-size: 14px; }
+  .tip { background: #1f3a5c; border-left: 4px solid var(--info); }
+  .warn { background: #3d3320; border-left: 4px solid var(--warn); }
+  kbd { font-family: "BIZ UDGothic", "Yu Gothic UI", monospace; font-size: 13px; background: #142030; border: 1px solid #4b6280; border-bottom-width: 2px; border-radius: 5px; padding: 0 6px; }
+  .btn { white-space: nowrap; }
+  table { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 14px; }
+  th, td { border: 1px solid var(--line); padding: 5px 9px; text-align: left; vertical-align: top; }
+  th { background: var(--bar); font-weight: 700; white-space: nowrap; }
+  .empty { color: var(--muted); padding: 12px 0; }
+  .empty[hidden] { display: none; }
+  /* 画面の写真（押すと大きく開く） */
+  figure.shot { margin: 10px 0 14px; }
+  figure.shot img { display: block; max-width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--line); cursor: zoom-in; }
+  figure.shot.narrow img { max-width: 340px; width: 100%; }
+  figure.shot figcaption { color: var(--muted); font-size: 13px; margin-top: 4px; }
+  .shots { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: flex-start; }
+  footer { color: var(--muted); font-size: 12px; margin: 8px 0 24px; }
+  nav .toggle { display: none; width: 100%; font: inherit; font-size: 14px; padding: 7px; border-radius: 8px; border: 1px solid var(--line); background: var(--bar); color: var(--fg); cursor: pointer; margin-bottom: 6px; }
+  /* スマホ: 目次は上にたたむ */
+  @media (max-width: 820px) {
+    .layout { grid-template-columns: 1fr; padding: 10px; gap: 12px; }
+    nav { position: static; max-height: none; }
+    nav ol { display: none; }
+    nav.open ol { display: block; }
+    nav .toggle { display: block; }
+    section { padding: 2px 14px 14px; }
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+<nav id="toc">
+  <a class="back" href="menu.html">← 乗務メニューへ</a>
+  <input type="search" id="q" placeholder="ことばで探す（例: 通告券）" autocomplete="off">
+  <button type="button" class="toggle" id="tocToggle">目次を開く</button>
+  <ol id="tocList"></ol>
+</nav>
+
+<main>
+<header class="top">
+  <h1>マニュアル</h1>
+  <p>どの画面で何ができるかをまとめています。左の目次から読みたい章へ飛べます。上の欄にことばを入れると、そのことばが出てくる章だけを出します。写真は押すと大きく開きます（試しに動かしたサーバーで撮ったもので、名前や番号は試験用です）。</p>
+</header>
+
+<section id="start">
+  <h2>はじめに（ログインと乗務メニュー）</h2>
+  <p>入口は<b>乗務メニュー</b>です。ここでログインしておくと、メニューのタイルから開いた画面では入り直さなくて済みます。画面のアドレスを直接開いたときは、勝手に扱われないように、もう一度ログインを求められます。</p>
+  <p>在線位置・ダイヤグラム・列車走行位置・駅の接近案内・通告の履歴・このマニュアルは、ログインなしで見られます。</p>
+
+  <h3>ログインのしかた</h3>
+  <ul>
+    <li><span class="btn">［Discord でログイン］</span>：基本はこちらです。Discord のページで許可すると戻ってきます。</li>
+    <li>はじめての人は、Discord でログインしたあとの画面で「はじめての人」を選び、ユーザー名・入社年度・所属を入れて<span class="btn">［申請する］</span>を押します。勤怠管理の担当者が承認すると使えるようになります。</li>
+    <li>社員番号とパスワードを持っている人は、その画面で入れるとその場で Discord と紐づきます。紐づけると、次からは［Discord でログイン］だけで入れます。</li>
+    <li>移行の期間中は、社員番号（8桁）とパスワードでもログインできます。期限は画面に出ます。紐づけていない人には<span class="btn">［Discord と紐づける］</span>の案内が出ます（<span class="btn">［あとで］</span>で、そのタブを閉じるまで出なくなります）。</li>
+    <li>ログインには、参加の合言葉も要ります。</li>
+  </ul>
+
+  <h3>乗務メニューのタイル</h3>
+  <p>役職によって出るタイルが変わります。</p>
+  <table>
+    <tr><th>タイル</th><th>出る人</th></tr>
+    <tr><td>乗務タブレット・列車無線・車掌盤・交信記録・出勤簿 など</td><td>だれでも（ログインが要る画面はログインを求めます）</td></tr>
+    <tr><td>運転課・スマホでログイン・プロフィールの変更</td><td>ログインしている人</td></tr>
+    <tr><td>信号制御盤</td><td>役職「信号扱い」の人</td></tr>
+    <tr><td>司令用管理画面</td><td>役職「司令員」の人</td></tr>
+    <tr><td>勤怠管理</td><td>役職「司令員」か「管理者」の人</td></tr>
+  </table>
+  <figure class="shot"><a href="manual/menu-tiles.jpg" target="_blank"><img src="manual/menu-tiles.jpg" alt="乗務メニューのタイル（司令員・信号扱い・管理者の役職がある人の例）" loading="lazy"></a><figcaption>乗務メニューのタイル（司令員・信号扱い・管理者の役職がある人の例）</figcaption></figure>
+  <p>メニューの上の「出勤者（司令員・信号扱い）」の欄に、いま出勤している司令員と信号扱いが出ます。自分の名前の横の<span class="btn">［退勤］</span>で退勤できます。</p>
+
+  <h3>スマホでログイン</h3>
+  <p>PC の乗務メニューで<span class="btn">［スマホでログイン］</span>を押すと QR コードが出ます。スマホのカメラで読むと、パスワードなしで同じ社員番号でログインできます。コードは5分で切れ、1回だけ使えます。</p>
+
+  <h3>プロフィールの変更</h3>
+  <p><span class="btn">［プロフィールの変更］</span>で自分のユーザー名を変えられます。社員番号・所属は変わりません。20文字まで。ほかの人と同じ名前と、社員番号と同じ形の名前は使えません。</p>
+</section>
+
+<section id="driver">
+  <h2>運転士として参加する</h2>
+  <p>PC で TRAIN CREW と<b>クライアント</b>（Gokko.Client）を動かして参加します。</p>
+
+  <h3>1. クライアントを起動してログイン</h3>
+  <ol class="steps">
+    <li>クライアントを起動すると「乗務員ログイン」が出ます。<span class="btn">［Discord でログイン］</span>（または社員番号とパスワード）で入ります。「ログインを記憶する」に印を付けると、次からは<span class="btn">［ID:○○ で続ける］</span>で入れます。</li>
+    <li>「接続のモード」で<b>「在線を共有する（集中モード）」</b>を選びます。シナリオを始める前に起動しておいてください。あとで<span class="btn">［モード選択へ］</span>から選び直せます。</li>
+    <li>［設定］画面で合言葉を入れて<span class="btn">［接続］</span>を押します。「● サーバー: 接続済み」「● TRAIN CREW: 接続済み」になれば準備できています。</li>
+  </ol>
+  <table>
+    <tr><th>接続のモード</th><th>使う人</th></tr>
+    <tr><td>特発だけを共有する</td><td>在線は共有せず、特発だけ受け取る</td></tr>
+    <tr><td>在線を共有する（集中モード）</td><td>運転士</td></tr>
+    <tr><td>車掌として乗る（在線共有）</td><td>車掌（<a href="#conductor">車掌として参加する</a>）</td></tr>
+    <tr><td>乗客・添乗（在線共有）</td><td>列車に乗って見る人</td></tr>
+    <tr><td>司令として参加（列車無線）</td><td>司令員（TRAIN CREW なしで参加。<a href="#dispatcher">司令員</a>）</td></tr>
+  </table>
+  <div class="shots">
+  <figure class="shot narrow"><a href="manual/client-mode.jpg" target="_blank"><img src="manual/client-mode.jpg" alt="クライアントの「接続のモード」" loading="lazy"></a><figcaption>クライアントの「接続のモード」</figcaption></figure>
+  <figure class="shot narrow"><a href="manual/client-settings.jpg" target="_blank"><img src="manual/client-settings.jpg" alt="［設定］画面。合言葉を入れて［接続］" loading="lazy"></a><figcaption>［設定］画面。合言葉を入れて［接続］</figcaption></figure>
+  </div>
+
+  <h3>2. 出勤して行路を持つ</h3>
+  <ul>
+    <li>乗務メニューの<b>出勤簿</b>で、空いている行路の<span class="btn">［この行路で出勤］</span>を押します（先着順）。</li>
+    <li>乗務タブレットの<span class="btn">［出勤］</span>を押すと、空いている行路が自動で割り当てられます。</li>
+    <li>司令員が勤怠管理で割り当てることもあります。ほかの人がもう持っていた行路を、あとから持ったときは「臨変」の印が付きます。</li>
+  </ul>
+  <figure class="shot"><a href="manual/shukkinbo.jpg" target="_blank"><img src="manual/shukkinbo.jpg" alt="出勤簿。空いている行路を選んで出勤できる" loading="lazy"></a><figcaption>出勤簿。空いている行路を選んで出勤できる</figcaption></figure>
+
+  <h3>3. 列番を入れて運転する</h3>
+  <ol class="steps">
+    <li>クライアントの［運行設定］画面のテンキーで列車番号を入れて確定します。「臨」「回」「試」は押すたびに頭に付け外し、英字（A・B・C など）は列番の終わりに付けます。「←」で1字、「CLR」で全部消し、「SET」で確定します。空欄のまま確定すると、シナリオの列番を使います。</li>
+    <li>TRAIN CREW で同じ列番のシナリオを始め、運転画面へ進みます。</li>
+    <li>走っている間は、クライアントの［運転士］画面に、この先の駅ごとの「駅／停車／番線／決め方／状態」が出ます。番線は手前の駅を通過するまで選べます（ダイヤ運転中は自動）。</li>
+  </ol>
+  <h3>［運転士］画面のボタン</h3>
+  <div class="shots">
+  <figure class="shot narrow"><a href="manual/client-number.jpg" target="_blank"><img src="manual/client-number.jpg" alt="［運行設定］画面。列番を入れて SET" loading="lazy"></a><figcaption>［運行設定］画面。列番を入れて SET</figcaption></figure>
+  <figure class="shot narrow"><a href="manual/client-driver.jpg" target="_blank"><img src="manual/client-driver.jpg" alt="［運転士］画面。この先の駅と番線・進路の状態" loading="lazy"></a><figcaption>［運転士］画面。この先の駅と番線・進路の状態</figcaption></figure>
+  </div>
+  <ul>
+    <li><span class="btn">［出発要求］</span>：出発信号機の進路を要求します。</li>
+    <li><span class="btn">［継続乗務］</span>：入れたまま運転画面を出ると、在線位置を5分間残します。同じ番線から次のシナリオを始めると、その列番で続けます。</li>
+    <li><span class="btn">［自動車掌］</span>：車掌がいないとき、ドアを自動で扱います（次の「自動ツーマン」）。</li>
+    <li><span class="btn">［確認］</span>：在線の報告を受け付けていないときに出ます。押すと、そのまま続けるかを選べます。</li>
+    <li>上のランプは「サーバー」「ゲーム」「通信」「特発」。「特発」を押すと、作動中の特発の一覧が出ます。</li>
+    <li><kbd>F5</kbd> で防護無線を発報（もう一度 <kbd>F5</kbd> で解除）、<kbd>F6</kbd> で司令を呼び出します（<a href="#radio">列車無線</a>）。</li>
+    <li>［設定］の<span class="btn">［運転士のキー］</span>：ゲームで使っているキーやコントローラーのボタンを登録すると、乗っている車掌のゲームでも同じボタンを押します。</li>
+  </ul>
+
+  <h3 id="autotwoman">自動ツーマン（自動車掌）</h3>
+  <p>車掌がいない列車で、運転士の PC クライアントがドアを自動で扱います。ゲームはワンマンのままです。</p>
+  <ul>
+    <li>入・切は、クライアントの［運転士］画面の<span class="btn">［自動車掌］</span>か、ブラウザの車掌盤の［運転士］画面の「自動ツーマン」<span class="btn">［入／切］</span>で。2つは連動します。</li>
+    <li>止まると、開く側のドアを開けます。運転停車・通過では開けません。終着では開けたままにします。</li>
+    <li>発車時刻が近づき、出発信号が停止でなければ「乗降促進 → 閉 → 全閉 → ブザー（発車合図）」と進みます。乗降が終わるまで待ちます。</li>
+    <li>止まる駅の手前で、ブザーで停車予告をします。</li>
+    <li>運転士が手で扱った駅は運転士に任せます。おかしなとき（停目ずれ・開く側が分からないなど）も「自動車掌: …」で知らせて運転士に任せます。</li>
+    <li>人の車掌が乗っている間は「休んでいます」になります。</li>
+    <li>［設定］の<span class="btn">［ブザー設定］</span>で、「発車合図」「停車予告」の鳴らし方を「－（長く1回）」「・－」「・・」「鳴らさない」から選べます。</li>
+  </ul>
+  <figure class="shot narrow"><a href="manual/conductor-web-driver.jpg" target="_blank"><img src="manual/conductor-web-driver.jpg" alt="ブラウザの車掌盤の［運転士］画面。「自動ツーマン」の入・切と、自動車掌の知らせが出る" loading="lazy"></a><figcaption>ブラウザの車掌盤の［運転士］画面。「自動ツーマン」の入・切と、自動車掌の知らせが出る</figcaption></figure>
+  <h3>運転士のブザーで自動車掌に合図する</h3>
+  <p>0.3秒未満の押し方が「・」、0.3秒以上が「－」です。</p>
+  <table>
+    <tr><th>合図</th><th>意味</th></tr>
+    <tr><td>・・</td><td>待つ（もう一度「・・」で再開）</td></tr>
+    <tr><td>－</td><td>すぐ閉める</td></tr>
+    <tr><td>・・・</td><td>開け直す</td></tr>
+  </table>
+  <h3>ブザー試験</h3>
+  <p>止まっている間に、運転士と自動車掌でブザーをやり取りします。</p>
+  <ol class="steps">
+    <li>運転士が「・・－・・」</li>
+    <li>自動車掌が「・・－・・」を返す</li>
+    <li>運転士が「・」（良好）</li>
+    <li>自動車掌が「・」を返す</li>
+  </ol>
+
+  <h3>4. 退勤する</h3>
+  <p>出勤簿か乗務タブレットの<span class="btn">［退勤］</span>を押します。持っていた行路は外れ、ほかの人が選べるようになります。</p>
+</section>
+
+<section id="tablet">
+  <h2>乗務タブレット</h2>
+  <p>運転士と車掌が乗務中に見る画面です。クライアントの左下の<span class="btn">［タブレット］</span>を押すとクライアントの中の窓で自分の列番が開きます（上に「最前面」<span class="btn">［再読み込み］</span>「－／＋」の拡大縮小）。スマホやタブレットでは乗務メニューの「乗務タブレット」から開けます。</p>
+  <figure class="shot"><a href="manual/tablet.jpg" target="_blank"><img src="manual/tablet.jpg" alt="乗務タブレット。左に次の駅と時刻表、右に行路" loading="lazy"></a><figcaption>乗務タブレット。左に次の駅と時刻表、右に行路</figcaption></figure>
+  <h3>画面に出るもの</h3>
+  <ul>
+    <li><b>上の帯</b>：列番・種別・行先、行路・運行、遅れ（1分以上のとき）、ロープレ時刻、<span class="btn">［通告券］</span>。</li>
+    <li><b>次の駅</b>：駅名・番線、着・発（通過）時刻、進路の状態（進路確定・要求待ちなど）。番線が変わったときは「（所定n番線）」を添えます。</li>
+    <li><b>時刻表</b>：「駅／時／分／秒／番線・記事／実績」。臨時停車・臨時通過・打ち切りは赤で出ます。</li>
+    <li><b>終点のあと</b>：「後運用」の列番（押すとその列車を開く）、列番変更・運休、司令による変更の印。</li>
+    <li><b>行路</b>：行路の名前とハンドルタイム、受け持つ列車の一覧（休憩も含む）。臨変のときは「臨変」の印。</li>
+  </ul>
+  <h3>運転通告券を受け取る</h3>
+  <ol class="steps">
+    <li><span class="btn">［通告券］</span>が点滅したら、まだ受け取っていない券があります。押すと券が開きます。</li>
+    <li>宛先・発行者・発令・受信時間を確かめて<span class="btn">［受領］</span>を押すと「受領済 時刻」になります（ログインが要ります）。</li>
+    <li><span class="btn">［一覧］</span>で新しい順に見られます。「新着」「取消」の印が付きます。</li>
+  </ol>
+  <h3>行路を持っていないとき</h3>
+  <p><span class="btn">［出勤］</span>と「列車を選ぶ」が出ます。列番を入れて<span class="btn">［開く］</span>、走っている列車から選ぶ、行路（運転士・車掌）の空き状況や出勤者を見る、ができます。</p>
+  <p>ほかに、放送装置の小窓（<span class="btn">［車内］［車外］［連絡］［スマホのマイク］</span>）、<span class="btn">［退勤］</span>、<span class="btn">［ログアウト］</span>があります。</p>
+</section>
+
+<section id="conductor">
+  <h2>車掌として参加する</h2>
+  <p>車掌も PC で TRAIN CREW とクライアントを動かします。列車は運転士のノッチで動き、ドアは車掌が扱います。1列車に乗れるのは運転士1人・車掌1人までです。</p>
+  <p>ゲームは<b>運転士のフリー運転</b>で開始します。クライアント・サーバーを通して運転士の操作を反映する仕組みのため、<b>運転に関する機器類の操作はしないでください。</b><br>例）前後切替器、レバーサーなど</p>
+
+  <h3>1. 乗る</h3>
+  <ol class="steps">
+    <li>クライアントの「接続のモード」で<b>「車掌として乗る（在線共有）」</b>を選びます。</li>
+    <li>TRAIN CREW は<b>運転士のフリー運転</b>で、運転士と同じシナリオを始めます。</li>
+    <li>列番を入れて確定すると、その列番の運転士に乗務を申し込みます。</li>
+    <li>運転士が<span class="btn">［車掌乗務を許可］</span>を入れていると「○○さんが、列番 ○○ に車掌として乗務します。よろしいですか？」と出るので、運転士が<span class="btn">［はい］</span>を押せば乗れます。断られたときは、確定し直すともう一度申し込みます。</li>
+  </ol>
+  <figure class="shot"><a href="manual/client-conductor.jpg" target="_blank"><img src="manual/client-conductor.jpg" alt="運転士のクライアントの［車掌］画面。［車掌乗務を許可］はここ" loading="lazy"></a><figcaption>運転士のクライアントの［車掌］画面。［車掌乗務を許可］はここ</figcaption></figure>
+
+  <h3>2. 車掌用操作盤（PC）</h3>
+  <ul>
+    <li>左右の車掌スイッチの絵：上で閉、真ん中で鍵の差し込み・抜き取り、下で開。鍵は1本だけで、差さっている側だけ扱えます。走行中は開けられません。</li>
+    <li><span class="btn">［再開閉］［乗降促進］［ブザー］</span>：押している間だけ効きます。</li>
+    <li><span class="btn">［非常ブレーキ］</span>：押すたびに入・切。「戸閉保安装置」の表示灯（走行／解錠）も出ます。</li>
+    <li><span class="btn">［寄せ］</span>：運転士の列車との位置のずれの詰め方（タイミング優先／距離優先／切）。</li>
+    <li><span class="btn">［自動運転 入／切］</span>：運転士がいない列車でだけ使えます。</li>
+    <li><span class="btn">［キー設定］</span>でキーを変えられます。窓が前になくても効きます。</li>
+  </ul>
+  <table>
+    <tr><th>操作</th><th>既定のキー（上の段の数字）</th></tr>
+    <tr><td>非常ブレーキ</td><td><kbd>2</kbd></td></tr>
+    <tr><td>左 鍵・開・閉</td><td><kbd>3</kbd> <kbd>4</kbd> <kbd>5</kbd></td></tr>
+    <tr><td>右 鍵・開・閉</td><td><kbd>6</kbd> <kbd>7</kbd> <kbd>8</kbd></td></tr>
+    <tr><td>ブザー・乗降促進</td><td><kbd>9</kbd> <kbd>0</kbd></td></tr>
+  </table>
+
+  <h3>3. 放送</h3>
+  <p>クライアントの［車掌］画面の<span class="btn">［車内放送］［車外放送］［連絡］</span>のどれか1つを入にすると、声を出したとき自動で送ります。車内放送は車内のスピーカー風、車外放送はホームの拡声器風、連絡はインターホン風に、同じ列番の人だけに届きます。<span class="btn">［放送装置を開く］</span>で小窓にもできます。運転士に乗務を許可されたあとで使えます。</p>
+
+  <h3>4. ブラウザの車掌盤（スマホ）</h3>
+  <p>乗務メニューの「車掌盤」から開き、PC と同じ社員番号でログインします。PC のクライアントで乗っている間、スマホでドア・ブザーを扱えます。1人1台までで、別のスマホで開くと前のスマホは外れます。</p>
+  <ul>
+    <li><b>［車掌］画面</b>：列番、時計、発車まで／到着まで、次の駅と番線、ドア、速度、停目のバー（「あと ○m」「停目 OK」「行き過ぎ」など）、非常ブレーキ、乗降促進・ブザー、左右の車掌スイッチと再開閉、時刻表（<span class="btn">［全部を出す ▼］</span>）、放送（<span class="btn">［車内］［車外］［連絡］［スマホのマイク］</span>）、列車無線。</li>
+    <li><b>［運転士］画面</b>：運転士がスマホで扱う画面です。「自動ツーマン」の<span class="btn">［入／切］</span>、左右のドア、<span class="btn">［閉］［開］</span>（押すと点滅し、<span class="btn">［設定］</span>で動く。もう一度押すと取り消し）、乗降促進・再開閉・ブザー。</li>
+  </ul>
+  <div class="shots">
+  <figure class="shot narrow"><a href="manual/conductor-web.jpg" target="_blank"><img src="manual/conductor-web.jpg" alt="車掌盤の［車掌］画面" loading="lazy"></a><figcaption>車掌盤の［車掌］画面</figcaption></figure>
+  <figure class="shot narrow"><a href="manual/conductor-web-driver.jpg" target="_blank"><img src="manual/conductor-web-driver.jpg" alt="車掌盤の［運転士］画面" loading="lazy"></a><figcaption>車掌盤の［運転士］画面</figcaption></figure>
+  </div>
+  <div class="tip">スマホのマイク（放送・無線）は、https で開いたときだけ使えます。</div>
+</section>
+
+<section id="radio">
+  <h2>列車無線</h2>
+  <p>共通通話は全員に、個別通話は当人どうしだけに聞こえます。一斉通告は全員に届きます。</p>
+
+  <h3>PC のクライアントで話す</h3>
+  <ul>
+    <li><kbd>F6</kbd>：司令を呼び出します（無線機も開きます）。司令員が応答すると、通話を終えるまでマイクが開きます。<span class="btn">［終了］</span>で終えます。</li>
+    <li>無線機には<span class="btn">［呼出］［共通／個別］［取消／終了］［音の設定］［文字］［最前面に固定］</span>があります。</li>
+    <li><span class="btn">［文字］</span>：ボタンで文を組んで<span class="btn">［送る］</span>。司令員と話しているときは手打ちの文も送れます。</li>
+    <li>「聞き専（声を出さず、ボタンと文字で話す）」も選べます。</li>
+    <li><kbd>F5</kbd>：防護無線の発報・解除。受信範囲にいる間は警報音が鳴ります。</li>
+    <li><span class="btn">［音の設定］</span>：受話音量、無線風の音、入力デバイス、<span class="btn">［マイクのテスト］</span>、エコー除去、感度、ノイズゲート、人ごとの音量。</li>
+    <li><span class="btn">［業務用携帯を開く］</span>：内線電話（<span class="btn">［📞 通話］［終話］［保留］［転送］［電話帳］［再呼］［乗務員］</span>）。</li>
+  </ul>
+  <div class="shots">
+  <figure class="shot narrow"><a href="manual/client-radio.jpg" target="_blank"><img src="manual/client-radio.jpg" alt="クライアントの［列車無線］画面" loading="lazy"></a><figcaption>クライアントの［列車無線］画面</figcaption></figure>
+  <figure class="shot narrow"><a href="manual/client-radioset.jpg" target="_blank"><img src="manual/client-radioset.jpg" alt="無線機の窓" loading="lazy"></a><figcaption>無線機の窓</figcaption></figure>
+  </div>
+
+  <h3>スマホを受話器にする（列車無線）</h3>
+  <ol class="steps">
+    <li>乗務メニューの「列車無線」を開き、PC と同じ社員番号でログインします。</li>
+    <li><span class="btn">［受話器を開く］</span>を押します。運転士・車掌として PC で参加している人だけつながります。</li>
+    <li>つないでいる間は PC のマイクを使わず、声の行き来はスマホでします。<span class="btn">［司令呼出］［終 了］</span>、音量、<span class="btn">［マイク 入］</span>、文字の列車無線、内線電話もここから使えます。</li>
+  </ol>
+  <figure class="shot narrow"><a href="manual/radio.jpg" target="_blank"><img src="manual/radio.jpg" alt="スマホの列車無線（受話器を開く前）" loading="lazy"></a><figcaption>スマホの列車無線（受話器を開く前）</figcaption></figure>
+  <div class="warn">スマホの画面を消したり、ほかのアプリに切り替えたりすると止まります。自動の相手と話すときは声を音声認識で文字にします。端末によっては声が Google に送られます（画面にも書いてあります）。</div>
+
+  <h3>列車無線モニター</h3>
+  <p>共通通話と一斉通告を聞くだけの画面です（話せません）。黄色のボタンで受信を入・切します。</p>
+
+  <h3>列車無線 交信記録</h3>
+  <p>共通通話と一斉通告の録音を聞き返せます（個別通話は録りません）。</p>
+  <figure class="shot"><a href="manual/radio-log.jpg" target="_blank"><img src="manual/radio-log.jpg" alt="列車無線 交信記録" loading="lazy"></a><figcaption>列車無線 交信記録</figcaption></figure>
+  <ul>
+    <li>しぼり込み：日付、ゲーム内時刻（～で範囲）、列番、種類（共通／一斉通告）。<span class="btn">［検索(S)］</span>で探します。</li>
+    <li>再生：⏮ ▶ ■ ⏭（<kbd>Space</kbd> で再生・一時停止）、「無音を詰める」、速さ 1.0〜2.0倍。話した人ごとの波形も出ます。</li>
+    <li>「当時の在線」：再生位置に合わせた在線図を出し、話している列車を黄色の枠で囲みます。</li>
+    <li><b>ゴミ箱</b>：役職「司令員」「管理者」の人は、一覧の行のゴミ箱のアイコンで交信を消せます（はい／いいえで確かめてからゴミ箱へ移します）。ゴミ箱を見る・元に戻す・完全に削除するのは「管理者」だけです。人が話した交信は1週間、自動の司令と自動運転列車だけの交信は1日で完全に消えます。</li>
+  </ul>
+  <p>自動運転列車と自動の司令の声は、前もって作った声の部品をつないで流しています。クレジットは無線の画面の説明（ブラウザは［自動音声］のボタン）に出ます。</p>
+</section>
+
+<section id="dispatcher">
+  <h2>司令員</h2>
+  <p>役職「司令員」の人が、列車の運行を見て整理します。乗務メニューの「司令用管理画面」を押すと出勤のポップが出るので、<span class="btn">［出勤して開く］</span>で出勤してから開きます。司令員が出勤していないときは、サーバーが自動で整理します。</p>
+  <p>無線で乗務員と話すときは、クライアントの「接続のモード」で<b>「司令として参加（列車無線）」</b>を選びます（TRAIN CREW は要りません）。</p>
+
+  <h3>司令用管理画面</h3>
+  <p>左の「☰」メニューで欄を選び、1〜4面に並べて出します。上の帯に詰まり・遅れ・接続・通告の知らせが出て、押すとその欄へ移ります。</p>
+  <figure class="shot"><a href="manual/diasettings.jpg" target="_blank"><img src="manual/diasettings.jpg" alt="司令用管理画面。左の「☰」で欄を選び、並べて出す" loading="lazy"></a><figcaption>司令用管理画面。左の「☰」で欄を選び、並べて出す</figcaption></figure>
+  <table>
+    <tr><th>欄</th><th>できること</th></tr>
+    <tr><td>列車別設定</td><td>駅ごとに停車（所定／臨時停車／臨時通過／打ち切り）、番線変更、<span class="btn">［場内抑止］［出発抑止］［自動開通］</span>、後運用の差し替え</td></tr>
+    <tr><td>出発順序・走行順</td><td>▲▼で順番を入れ替え、<span class="btn">［この順で決定］</span></td></tr>
+    <tr><td>接続待ち</td><td><span class="btn">［接続を切る］／［接続を戻す］</span></td></tr>
+    <tr><td>運転整理の案</td><td>サーバーが出した案を<span class="btn">［この案を入れる］</span></td></tr>
+    <tr><td>通告</td><td>運転整理の通告の下書きを<span class="btn">［発行］</span>か<span class="btn">［発行しない］</span>。乗務員の受領の様子も見られる</td></tr>
+    <tr><td>特発臨</td><td>その場で臨時列車を立てる（元の列車は発駅で打ち切り）</td></tr>
+    <tr><td>手動進路構成</td><td>配線図のボタンか「駅」「進路」で選び<span class="btn">［開通］／［取消］</span>。接近の確かめはしないので注意</td></tr>
+    <tr><td>駅解放切替</td><td>駅ごとに「列車扱い／集中扱い／駅扱い」。人間卒業モードの許可もここ</td></tr>
+    <tr><td>自動運転列車</td><td>遅れた列車を<span class="btn">［消す］</span>、防護無線の解除、「運転再開」「待機」の返事</td></tr>
+    <tr><td>催物用臨時列車・催物用臨停設定</td><td>運転課で承認されたグループを<span class="btn">［適用］／［取消］</span>、催物の臨時停車を追加</td></tr>
+    <tr><td>ロープレ時刻・運転モード</td><td><span class="btn">［この時刻から開始］</span>、<span class="btn">［フリー運転］／［ダイヤ運転］</span></td></tr>
+  </table>
+  <p>ほかに、閉塞信号機強制進行、特発の監視と設定、自動退避設定、在線位置、ダイヤグラム、在線の記録、サーバーの負荷の欄があります。</p>
+</section>
+
+<section id="signal">
+  <h2>信号扱い</h2>
+  <p>役職「信号扱い」の人が、駅の進路を扱います。乗務メニューの「信号制御盤」を押すと出勤のポップが出るので、駅を選んで<span class="btn">［出勤して開く］</span>を押します（同じ駅に何人でも出勤できます）。</p>
+
+  <h3>信号制御盤</h3>
+  <ul>
+    <li>てこは左クリックで左へ、右クリックで右へ倒します。着点ボタン・接近ボタンはクリックで押します。指でも扱えます。</li>
+    <li>解放の鍵はクリックで刺します（ログインが要ります）。刺さっていれば右クリックで R、左クリックで N。</li>
+    <li>進路が取れるのは、司令用管理画面でその駅が「駅扱い」になっていて、鍵が R のときだけです。</li>
+    <li>右上の道具：<span class="btn">［電話］</span>（内線電話）、FAX（その駅あての運転通告書が紙で出てくる）、<span class="btn">［時計］［無線］［ダイヤ］［全体］［＋］［－］［音］</span>、「ほか…」（ほかの画面を小窓で開く）。</li>
+  </ul>
+  <figure class="shot"><a href="manual/relaypanel.jpg" target="_blank"><img src="manual/relaypanel.jpg" alt="信号制御盤（大道寺）" loading="lazy"></a><figcaption>信号制御盤（大道寺）</figcaption></figure>
+
+  <h3 id="graduate">人間卒業モード</h3>
+  <p>ふだんサーバーが自動で取っている進路を、人が在線位置の画面のボタンで全部取るモードです。区間は「館浜〜三郷」（1人のとき）、または「館浜〜大道寺」と「藤江〜三郷」（2人のとき）です。</p>
+  <ol class="steps">
+    <li>信号制御盤の出勤のポップで、駅の代わりに「総合指令所サーバー」を選び、次に区間を選んで出勤します。区間の画面が開きます。</li>
+    <li>画面で<span class="btn">［申請］</span>を押します（取り下げは<span class="btn">［申請を取り下げる］</span>）。</li>
+    <li>司令員が司令用管理画面の「駅解放切替」で許可します。司令員がいないときは申請だけでよく、区間の自動の進路が全部解けたらサーバーが許可して運転通告書を出します。</li>
+    <li>自動の進路が通り終わるまで「切替中」になり、そのあと動きます。</li>
+  </ol>
+  <ul>
+    <li>進路のボタンを押すとその進路を取ります。取り消すときは<span class="btn">［取消］</span>を押してから進路のボタンを押します。赤のボタンが出発・場内、白が入換です。</li>
+    <li>駅扱いの駅は「信号制御盤で扱い中」と出て押せません。</li>
+  </ul>
+</section>
+
+<section id="office">
+  <h2>運転課・勤怠管理</h2>
+
+  <h3>運転課<span class="who">ログインしている人</span></h3>
+  <p>催物用の臨時列車を作って申請する画面です。だれでも作って申請でき、承認・差戻しは役職「運転課課長代理」の人がします。</p>
+  <figure class="shot"><a href="manual/untenka.jpg" target="_blank"><img src="manual/untenka.jpg" alt="運転課の画面（グループがまだないとき）" loading="lazy"></a><figcaption>運転課の画面（グループがまだないとき）</figcaption></figure>
+  <ol class="steps">
+    <li><span class="btn">［新しいグループ］</span>を作ります（例「野球臨」）。</li>
+    <li><span class="btn">［列車を追加］［所定の列車を変更］［所定の列車を運休］［切り離しを追加］［構内入換を追加］</span>で中身を作ります。<span class="btn">［線を引く］［標準運転時分で埋める］［確認］</span>も使えます。</li>
+    <li><span class="btn">［保存］</span>してから<span class="btn">［申請］</span>します（取り下げは<span class="btn">［取り下げ］</span>）。</li>
+    <li>課長代理が<span class="btn">［承認］</span>か<span class="btn">［差戻し］</span>を押します。</li>
+    <li>承認されたグループは、司令員が司令用管理画面の「催物用臨時列車」で適用します。</li>
+  </ol>
+
+  <h3>勤怠管理<span class="who">司令員・管理者</span></h3>
+  <p>出勤しなくても開けます。</p>
+  <figure class="shot"><a href="manual/kintai.jpg" target="_blank"><img src="manual/kintai.jpg" alt="勤怠管理の「行路の割り当て」タブ" loading="lazy"></a><figcaption>勤怠管理の「行路の割り当て」タブ</figcaption></figure>
+  <ul>
+    <li>タブ：「乗務員」「名簿」「行路の割り当て」「列車ごとの担当」「行路のダイヤ」「行路を組む」。</li>
+    <li>行路の割り当て：<span class="btn">［出勤者に自動で割り当てる］［全員の出勤を外す］［割当を外す］</span>。ほかの人がもう持っていた行路を、あとから来た人が持つと「臨変」になります。</li>
+    <li>「乗務員」タブ（管理者だけ）：Discord の申請の<span class="btn">［承認］／［却下］</span>、乗務員の<span class="btn">［編集］［再発行］［紐づけ解除］</span>、役職の付け外し、出勤の<span class="btn">［出勤］／［取消］</span>。</li>
+  </ul>
+</section>
+
+<section id="view">
+  <h2>見るだけの画面</h2>
+  <table>
+    <tr><th>画面</th><th>見られるもの</th></tr>
+    <tr><td>在線位置</td><td>路線のどこに列車がいるか。軌道回路・進路・列番</td></tr>
+    <tr><td>ダイヤグラム</td><td>走っている列車と計画の線（編集はしない）</td></tr>
+    <tr><td>列車走行位置</td><td>お客様向けの列車の位置（上り・下り）と、駅の接近案内・停車駅と到着見込み</td></tr>
+    <tr><td>駅の接近案内</td><td>駅を選ぶと、向かってくる列車の列番・時刻・番線を着く順に出す</td></tr>
+    <tr><td>通告の履歴</td><td>運転整理で出した運転通告券・運転通告書を運転日ごとに。運転日・種類・列車・駅でしぼり込め、受領した人と時刻、取消・訂正の印も出る。3か月残る</td></tr>
+    <tr><td>出勤簿</td><td>行路と運転士・車掌、駅ごとの信号扱い、司令員の一覧。「選べる行路」「運転士が空き」「車掌が空き」などでしぼり込める。ログインしていれば出勤もできる</td></tr>
+  </table>
+  <figure class="shot"><a href="manual/tid.jpg" target="_blank"><img src="manual/tid.jpg" alt="在線位置。赤い線が列車のいるところ、枠に列番" loading="lazy"></a><figcaption>在線位置。赤い線が列車のいるところ、枠に列番</figcaption></figure>
+</section>
+
+<section id="faq">
+  <h2>こんなときは</h2>
+  <h3>画面を開いたらログインを求められた</h3>
+  <p>画面のアドレスを直接開くと、ログインし直しになります。乗務メニューでログインしてから、タイルで開いてください。</p>
+  <h3>司令用管理画面・信号制御盤のタイルが出ない</h3>
+  <p>役職が付いていません。勤怠管理の担当者（管理者）に役職を付けてもらってください。</p>
+  <h3>車掌の申し込みが運転士に届かない</h3>
+  <p>運転士の<span class="btn">［車掌乗務を許可］</span>が入っているか、運転士と車掌で列番が同じかを確かめてください。車掌のゲームは運転士のフリー運転で始めます（運転士で始めていないと「ゲームを運転士モードにしてください」と出ます）。</p>
+  <h3>車掌盤に「PC から届きません」と出る</h3>
+  <p>PC のクライアントで、車掌か運転士として乗っているか確かめてください。スマホと PC は同じ社員番号でログインします。</p>
+  <h3>タブレットの［通告券］が点滅している</h3>
+  <p>まだ受け取っていない運転通告券があります。押して内容を確かめ、<span class="btn">［受領］</span>を押してください。</p>
+  <h3>スマホの無線や放送でマイクが使えない</h3>
+  <p>https で開いているか確かめてください。画面を消したり、ほかのアプリに切り替えたりすると止まります。</p>
+  <h3>通信がおかしい</h3>
+  <p>クライアントの［設定］の<span class="btn">［通信状況］</span>で、項目ごとの状態が色で出ます（緑: よい、橙: 遅れ気味、赤: 途切れている）。</p>
+</section>
+
+<p class="empty" id="empty" hidden>このことばが出てくる章はありません。</p>
+<footer>機能が変わったら、このページも直します。わからないことは司令員か管理者に聞いてください。</footer>
+</main>
+</div>
+
+<script>
+  // 目次は section の h2 から作る。読んでいる章を目次で光らせる。上の欄のことばで章をしぼり込む
+  const sections = [...document.querySelectorAll("main section")];
+  const list = document.getElementById("tocList");
+  const links = new Map();
+  sections.forEach((s, i) => {
+    const h = s.querySelector("h2");
+    const no = document.createElement("span"); no.className = "no"; no.textContent = i + 1;
+    h.prepend(no);
+    const li = document.createElement("li");
+    const a = document.createElement("a");
+    a.href = "#" + s.id;
+    a.innerHTML = `<span class="no">${i + 1}</span>`;
+    a.append(h.childNodes[1].textContent);
+    a.onclick = () => document.getElementById("toc").classList.remove("open");
+    li.append(a); list.append(li);
+    links.set(s.id, a);
+  });
+
+  const seen = new Set();
+  const io = new IntersectionObserver((entries) => {
+    for (const e of entries) { if (e.isIntersecting) seen.add(e.target.id); else seen.delete(e.target.id); }
+    const first = sections.find((s) => seen.has(s.id));
+    for (const [id, a] of links) a.classList.toggle("on", !!first && id === first.id);
+  }, { rootMargin: "0px 0px -70% 0px" });
+  sections.forEach((s) => io.observe(s));
+
+  document.getElementById("tocToggle").onclick = () => {
+    const n = document.getElementById("toc");
+    n.classList.toggle("open");
+    document.getElementById("tocToggle").textContent = n.classList.contains("open") ? "目次を閉じる" : "目次を開く";
+  };
+
+  document.getElementById("q").addEventListener("input", (ev) => {
+    const q = ev.target.value.trim();
+    let shown = 0;
+    for (const s of sections) {
+      const hit = !q || s.textContent.includes(q);
+      s.hidden = !hit;
+      links.get(s.id).parentElement.hidden = !hit;
+      if (hit) shown++;
+    }
+    document.getElementById("empty").hidden = shown > 0;
+  });
+</script>
+</body>
+</html>
