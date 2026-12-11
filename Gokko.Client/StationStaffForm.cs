@@ -45,6 +45,9 @@ public sealed class StationStaffForm : Form
     private bool _stationsLoading;
     private long _stationsTriedMs;
     private long _platformSentMs, _targetSentMs;
+
+    /// <summary>この画面でスイッチを動かして、まだサーバーに届いていない（届くまでは送り直す。届いたあとはサーバーの位置に合わせる＝乗務タブレットで動かした位置）。</summary>
+    private bool _targetDirty;
     private bool _closing;
     private bool _broadcastPending;
     private bool _gameModeApplied;
@@ -157,6 +160,7 @@ public sealed class StationStaffForm : Form
             if (_filling || _stationBox.SelectedItem is not StationItem st) return;
             FillPlatforms(st.Info, "");
             _switch.Target = 0; // 駅を変えたら F1 から（サーバーも F1 に戻す）
+            _targetDirty = false;
         };
         _platformBox.SelectedIndexChanged += (_, _) =>
         {
@@ -165,7 +169,11 @@ public sealed class StationStaffForm : Form
             _config.Save();
             _platformSentMs = 0; // すぐ送る
         };
-        _switch.TargetChanged += _ => _targetSentMs = 0; // すぐ送る
+        _switch.TargetChanged += _ =>
+        {
+            _targetDirty = true;
+            _targetSentMs = 0; // すぐ送る
+        };
 
         _connectButton.FlatAppearance.BorderColor = Accent;
         _connectButton.ForeColor = Accent;
@@ -280,12 +288,18 @@ public sealed class StationStaffForm : Form
         {
             _platformSentMs = now;
             _targetSentMs = 0; // ホームを変えるとサーバーは F1 に戻すので、スイッチの位置も送り直す
+            _targetDirty = true;
             _ = SendAsync(Protocol.SetStationPlatform, want.Id);
         }
-        else if (online && staff is { PlatformId.Length: > 0 } && staff.Target != _switch.Target && now - _targetSentMs > 2000)
+        else if (online && staff is { PlatformId.Length: > 0 } && staff.PlatformId == (_platformBox.SelectedItem as PlatformItem)?.Id)
         {
-            _targetSentMs = now;
-            _ = SendAsync(Protocol.SetStationTarget, _switch.Target);
+            if (staff.Target == _switch.Target) _targetDirty = false;
+            else if (!_targetDirty) _switch.Target = staff.Target; // 乗務タブレットで動かした
+            else if (now - _targetSentMs > 2000)
+            {
+                _targetSentMs = now;
+                _ = SendAsync(Protocol.SetStationTarget, _switch.Target);
+            }
         }
 
         ApplyGameModes();

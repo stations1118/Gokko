@@ -329,13 +329,13 @@ public sealed class StationStaffs(PlayerRegistry players, StationPlatforms platf
         lock (_gate) return _staff.Values.FirstOrDefault(s => s.CrewId == crewId)?.Id;
     }
 
-    /// <summary>担当ホームと放送範囲の表示（乗務タブレットに出す。「館浜 1/2番のりば」「3/4番のりば」など）。</summary>
-    public (string Platform, string Target) Describe(string id)
+    /// <summary>担当ホームと、放送範囲のスイッチ（乗務タブレットに出す。銘板 F1〜F4 と、いまの位置）。ホームを選んでいなければ銘板は空。</summary>
+    public (string Platform, List<StationTargetInfo> Targets, int Target) Describe(string id)
     {
         lock (_gate)
         {
-            if (!_staff.TryGetValue(id, out var s) || platforms.Find(s.PlatformId) is not { } pf || platforms.StationOf(pf) is not { } st) return ("", "");
-            return (pf.Id, StationPlatforms.TargetsOf(st)[s.Target].Name);
+            if (!_staff.TryGetValue(id, out var s) || platforms.Find(s.PlatformId) is not { } pf || platforms.StationOf(pf) is not { } st) return ("", new(), 0);
+            return (pf.Id, StationPlatforms.TargetsOf(st), s.Target);
         }
     }
 

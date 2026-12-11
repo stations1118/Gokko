@@ -150,7 +150,9 @@ public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRo
     {
         if (staffs.IsStaff(id))
         {
-            // 駅係員: 「放送」だけ（押すたびに入・切）
+            // 駅係員: 「放送」（押すたびに入・切）と、放送範囲のスイッチ（"Target0"〜"Target3"）
+            if (action.StartsWith("Target", StringComparison.Ordinal) && int.TryParse(action.AsSpan(6), out var target))
+                return staffs.SetTarget(id, target);
             if (action != "Station") return Result(false, "そのボタンはありません");
             var r = staffs.SetBroadcast(id, !staffs.IsBroadcasting(id));
             _ = PublishAsync();
