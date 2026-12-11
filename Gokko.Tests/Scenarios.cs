@@ -2187,8 +2187,10 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         ]),
 
         // 人間卒業モードと駅扱いの駅: 駅扱い（司令用管理画面で駅扱い、かつ信号制御盤の解放の鍵が R）の駅は、信号制御盤の操作だけが効き、
-        // 人間卒業モードの画面のボタン（op=take・cancel）は断る（2026-12-05 ユーザーの指示）
-        new("人間卒業モードは駅扱いの駅を扱わない", "12:00", 4, "館浜〜大道寺を許可し、大道寺を申請したあと、大道寺を駅扱いにして解放の鍵を R にすると、画面のボタンは断り、信号制御盤のてこは効く。鍵を戻すと画面から扱える",
+        // 人間卒業モードの画面のボタン（op=take・cancel）は断る（2026-12-05 ユーザーの指示）。
+        // 駅扱いになると申請は取り下げ、駅扱いの間は申請を断る。鍵を N に戻すと、倒れたてこは定位・転てつてこは自動へ戻り、
+        // 人間卒業モードではなく自動の進路に戻る（2026-12-11 ユーザーの決定。本番の新野崎で、反位のまま残ったてこの進路が自動の間も出続けた）
+        new("人間卒業モードは駅扱いの駅を扱わない", "12:00", 5, "館浜〜大道寺を許可し、大道寺を申請したあと、大道寺を駅扱いにして解放の鍵を R にすると、申請は取り下げ、画面のボタンと申請は断り、信号制御盤のてこは効く。てこを倒したまま鍵を N に戻すと、てこは定位・転てつてこは自動に戻り、自動の進路に戻る。申請し直すと画面から扱える",
         [
             new(0.2, "司令員を出勤させ、信号扱いの役職を振る（信号扱いには出勤しない）", async d =>
             {
@@ -2210,7 +2212,8 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 await Task.Delay(500);
                 var st = await d.RelayStateAsync("TH65");
                 if (st.GetProperty("graduate").GetProperty("active").GetBoolean()) throw new InvalidOperationException("駅扱いで鍵が R なのに、大道寺の人間卒業モードが動いたままです");
-                d.Log("大道寺を駅扱いにして、解放の鍵を R にした（人間卒業モードは止まる）");
+                if (st.GetProperty("graduate").GetProperty("on").GetBoolean()) throw new InvalidOperationException("駅扱いになったのに、大道寺の人間卒業モードの申請が残っています（鍵を N に戻すと自動ではなく人間卒業モードになる）");
+                d.Log("大道寺を駅扱いにして、解放の鍵を R にした（人間卒業モードは止まり、申請は取り下げ）");
             }),
             new(0.6, "画面のボタンは断り、信号制御盤のてこは効く", async d =>
             {
@@ -2218,14 +2221,19 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 if (take.Ok) throw new InvalidOperationException("駅扱いの大道寺で、人間卒業モードのボタンが通りました");
                 var cancel = await d.RelayOpAsync("TH65", new { op = "cancel", id = "7R" }, adminKey: false);
                 if (cancel.Ok) throw new InvalidOperationException("駅扱いの大道寺で、人間卒業モードの取消が通りました");
+                var apply = await d.RelayOpAsync("TH65", new { op = "graduate", id = "on" }, adminKey: false);
+                if (apply.Ok) throw new InvalidOperationException("駅扱いの大道寺で、人間卒業モードの申請が通りました");
                 var lever = await d.RelayOpAsync("TH65", new { op = "signal", id = "7", dir = "R" }, adminKey: false);
                 if (!lever.Ok) throw new InvalidOperationException($"駅扱いの大道寺で、信号制御盤のてこが断られました: {lever.Message}");
-                await d.RelayOpAsync("TH65", new { op = "signal", id = "7", dir = "L" }, adminKey: false);   // 倒したてこを定位へ戻す（倒した向きと逆に扱う）
+                // てこ 7 を倒したまま着点 X を押して 7R を取り、転てつてこ 41 も反位にしておく（戻さずに鍵を N にする）
+                await d.RelayOpAsync("TH65", new { op = "dest", id = "X" }, adminKey: false);
+                var pt = await d.RelayOpAsync("TH65", new { op = "point", id = "41", dir = "R" }, adminKey: false);
+                if (!pt.Ok) throw new InvalidOperationException($"駅扱いの大道寺で、転てつてこ 41 が断られました: {pt.Message}");
                 var st = await d.RelayStateAsync("TH65");
-                if (st.GetProperty("sig").GetProperty("7").GetString() != "N") throw new InvalidOperationException("信号制御盤のてこ 7 が定位へ戻りません");
-                d.Log($"画面のボタンは断った（{take.Message}）。信号制御盤のてこは倒して戻せた");
+                if (st.GetProperty("sig").GetProperty("7").GetString() != "R") throw new InvalidOperationException("信号制御盤のてこ 7 が倒れません");
+                d.Log($"画面のボタン・申請は断った（{take.Message}／{apply.Message}）。信号制御盤のてこ 7 を倒して 7R を選び、転てつてこ 41 を反位にした");
             }),
-            new(1.0, "鍵を N に戻すと、画面から扱える", async d =>
+            new(1.0, "てこを倒したまま鍵を N に戻すと、てこが戻り、自動の進路に戻る", async d =>
             {
                 foreach (var (id, dir) in new[] { ("turn", "L"), ("remove", "L") })
                 {
@@ -2233,10 +2241,29 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                     if (!k.Ok) throw new InvalidOperationException($"解放の鍵（{id}）が断られました: {k.Message}");
                 }
                 await d.PostAsync("route/station-mode", new { station = "TH65", mode = d.Recall("mode").FirstOrDefault().Station ?? "train" });
-                await GraduateSwitchAsync(d, "TH65", "7R");
-                d.Log("鍵を N に戻して抜き、駅の扱いを元に戻した: 人間卒業モードがまた動く");
+                await Task.Delay(800);
+                var st = await d.RelayStateAsync("TH65");
+                var reversed = st.GetProperty("sig").EnumerateObject().Where(p => p.Value.GetString() != "N").Select(p => p.Name).ToList();
+                if (reversed.Count > 0) throw new InvalidOperationException($"鍵を N に戻したのに、てこ {string.Join("・", reversed)} が倒れたままです（盤の進路が自動の間も出続ける）");
+                var manual = st.GetProperty("ptLever").EnumerateObject().Where(p => p.Value.GetString() != "A").Select(p => p.Name).ToList();
+                if (manual.Count > 0) throw new InvalidOperationException($"鍵を N に戻したのに、転てつてこ {string.Join("・", manual)} が自動に戻っていません");
+                // 7R は解けたか、接近区間に列車がいれば接近鎖錠の時素で解ける途中（timers）。てこが戻っても残ったままなら失敗
+                var timers = st.GetProperty("timers").EnumerateObject().Select(p => p.Name).ToHashSet();
+                if (st.GetProperty("set").EnumerateArray().Any(x => x.GetString() == "7R") && !timers.Contains("7R"))
+                    throw new InvalidOperationException("鍵を N に戻したのに、盤で取った 7R が解けずに残っています");
+                if (st.GetProperty("graduate").GetProperty("on").GetBoolean() || st.GetProperty("graduate").GetProperty("active").GetBoolean())
+                    throw new InvalidOperationException("鍵を N に戻したら、自動ではなく人間卒業モードになりました");
+                if (await d.PanelControlledAsync("TH65")) throw new InvalidOperationException("鍵を N に戻したのに、大道寺が自動の進路から切り離されたままです");
+                d.Log($"鍵を N に戻して抜き、駅の扱いを元に戻した: てこは定位・転てつてこは自動、7R は{(timers.Contains("7R") ? "接近鎖錠の時素で解ける途中" : "解けた")}。自動の進路に戻った");
             }),
-            new(1.2, "許可を取り消し、申請を取り下げる", async d =>
+            new(1.5, "申請し直すと、画面から扱える", async d =>
+            {
+                var r = await d.RelayOpAsync("TH65", new { op = "graduate", id = "on" }, adminKey: false);
+                if (!r.Ok) throw new InvalidOperationException($"鍵を N に戻したあとの申請が断られました: {r.Message}");
+                await GraduateSwitchAsync(d, "TH65", "7R");
+                d.Log("申請し直した: 人間卒業モードがまた動く");
+            }),
+            new(2.5, "許可を取り消し、申請を取り下げる", async d =>
             {
                 await d.PostAsync("route/graduate", new { section = "TH76-TH65", allow = false });
                 await d.RelayOpAsync("TH65", new { op = "graduate", id = "off" }, adminKey: false);

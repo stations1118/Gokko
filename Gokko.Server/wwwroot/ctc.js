@@ -108,8 +108,9 @@
     document.body.appendChild(box);
     login = GokkoLogin.create({ who: $("ctcWho"), panel: box });
     $("ctcApply").onclick = async () => {
-      const on = !section.stations.every((st) => state[st] && state[st].graduate && state[st].graduate.on);
-      for (const st of section.stations) await send(st, "graduate", on ? "on" : "off");
+      // 駅扱いの駅（信号制御盤で扱い中）には申請を送らない。サーバーも断る（鍵を N に戻したら自動の進路に戻るように）
+      const on = !appliedAll();
+      for (const st of section.stations) if (!on || !panelLocal(state[st])) await send(st, "graduate", on ? "on" : "off");
     };
     $("ctcCancel").onclick = () => { cancelArmed = !cancelArmed; showBar(); paint(); };
     const paper = document.createElement("div");
@@ -134,7 +135,7 @@
   function showRelease() {
     const el = $("ctcRelease");
     if (!el) return;
-    const applied = section.stations.every((st) => state[st] && state[st].graduate && state[st].graduate.on);
+    const applied = appliedAll();
     let cls = "", text = "", title = "";
     if (release && release.state === "auto" && release.notice) {
       cls = "ok"; text = `${release.notice.title} 駅扱い開放の許可`; title = "押すと運転通告書を開きます";
@@ -163,8 +164,7 @@
   }
 
   function showBar() {
-    const all = section.stations.map((st) => (state[st] && state[st].graduate) || {});
-    const on = all.length > 0 && all.every((g) => g.on);
+    const on = appliedAll();
     $("ctcApply").textContent = on ? "申請を取り下げる" : "申請";
     $("ctcApply").classList.toggle("on", on);
     $("ctcCancel").classList.toggle("armed", cancelArmed);
@@ -214,6 +214,11 @@
 
   // 駅扱い（司令用管理画面で駅扱い、かつ信号制御盤の解放の鍵が R）: 信号制御盤だけで扱う駅
   const panelLocal = (s) => !!(s && s.adminLocal && s.key && s.key.inserted && s.key.pos === "R");
+  // 区間の駅（駅扱いの駅を除く）が全部申請している。駅扱いの駅は申請できないので数えない
+  const appliedAll = () => {
+    const sts = section.stations.filter((st) => !panelLocal(state[st]));
+    return sts.length > 0 && sts.every((st) => state[st] && state[st].graduate && state[st].graduate.on);
+  };
   // この画面から進路を取れる駅（人間卒業モードが動いている）
   const usable = (st) => !!(state[st] && state[st].graduate && state[st].graduate.active);
 
