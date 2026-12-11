@@ -396,7 +396,9 @@ public sealed class StationStaffForm : Form
             ServerStatus.Rejected => ("× 断られました", Color.Firebrick),
             _ => ("未接続", Muted)
         };
-        var detail = _server.Status == ServerStatus.Connected ? _lastMessage : _server.Message;
+        var detail = _server.Status != ServerStatus.Connected ? _server.Message
+            : _server.Onboard?.PhoneMic == true ? "スマホのマイクで話しています（乗務タブレット）" // PC のマイクは閉じている
+            : _lastMessage;
         if (_detail.Text != detail) _detail.Text = detail;
         _detail.Visible = detail.Length > 0;
 

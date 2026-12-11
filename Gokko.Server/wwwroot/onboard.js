@@ -1,4 +1,4 @@
-// 放送装置（車内放送・車外放送・連絡）の欄。乗務タブレット（tablet.html）の放送装置と同じしくみを、ほかのページから使う形にしたもの。
+// 放送装置（車内放送・車外放送・連絡。駅係員は「放送」1つ）の欄。乗務タブレット（tablet.html）の放送装置と同じしくみを、ほかのページから使う形にしたもの。
 // ・PC のクライアントで運転士・車掌として乗っているときだけ出す（/api/tid/onboard を 1 秒ごとに読む）
 // ・押すたびに入・切（POST /api/tid/onboard）。車内・車外・連絡はどれか1つ（サーバーが切り替える）
 // ・「スマホのマイク」を入にすると、このブラウザのマイクの声を /onboard-phone へ送る（入の間は PC のマイクの放送装置の声は捨てる）。
@@ -46,7 +46,7 @@ window.GokkoOnboard = (() => {
   function mount(root, getToken, opts = {}) {
     root.innerHTML = `
       <div class="ob-head"><b>放送</b><span class="ob-train"></span><span class="ob-other"></span></div>
-      <div class="ob-buttons"><button data-ob="Inside">車内</button><button data-ob="Outside">車外</button><button data-ob="Intercom">連絡</button></div>
+      <div class="ob-buttons"><button data-ob="Inside">車内</button><button data-ob="Outside">車外</button><button data-ob="Intercom">連絡</button><button data-ob="Station" style="display:none">放送</button></div>
       <div class="ob-mic"><button class="ob-micbtn">スマホのマイク</button><div class="ob-meter"><i></i></div></div>
       <div class="ob-msg"></div>`;
     const q = (sel) => root.querySelector(sel);
@@ -60,8 +60,13 @@ window.GokkoOnboard = (() => {
       if (!on) return;
       q(".ob-train").textContent = `${s.train}　${s.role}`;
       q(".ob-other").textContent = s.otherBroadcast || "";
+      // 駅係員は「放送」のボタン1つ
+      q(".ob-buttons").style.gridTemplateColumns = s.staff ? "1fr" : "";
       for (const b of root.querySelectorAll("[data-ob]")) {
-        const k = b.dataset.ob, v = k === "Inside" ? s.inside : k === "Outside" ? s.outside : s.intercom;
+        const k = b.dataset.ob, v = k === "Inside" ? s.inside : k === "Outside" ? s.outside : k === "Station" ? s.station : s.intercom;
+        b.style.display = (k === "Station") === !!s.staff ? "" : "none";
+        b.style.background = k === "Station" && v ? "#dc2626" : "";
+        b.style.color = k === "Station" && v ? "#fff" : "";
         b.className = v ? "on-" + k.toLowerCase() : "";
         b.disabled = busy || (!v && k !== "Intercom" && !!s.otherBroadcast); // ほかの人が放送している間は、放送のボタンは押せない
       }
@@ -99,7 +104,7 @@ window.GokkoOnboard = (() => {
     refresh();
 
     // ---- スマホのマイク ----
-    const channel = () => !state || !state.aboard ? 0 : state.inside ? 1 : state.outside ? 2 : state.intercom ? 3 : 0;
+    const channel = () => !state || !state.aboard ? 0 : state.inside ? 1 : state.outside ? 2 : state.intercom ? 3 : state.station ? 4 : 0;
     function micView() {
       const b = q(".ob-micbtn");
       b.className = "ob-micbtn" + (mic ? " on" : "");

@@ -154,6 +154,11 @@
   #onboard.folded .ob-head { margin-bottom: 0; }
   #onboard .ob-other { color: #fcd34d; }
   #onboard .ob-buttons { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  #onboard .ob-buttons [data-ob="Station"] { display: none; }
+  #onboard.staff .ob-buttons { grid-template-columns: 1fr; }
+  #onboard.staff .ob-buttons [data-ob="Station"] { display: block; }
+  #onboard.staff .ob-buttons [data-ob="Inside"], #onboard.staff .ob-buttons [data-ob="Outside"], #onboard.staff .ob-buttons [data-ob="Intercom"] { display: none; }
+  #onboard button.on-station { background: #dc2626; border-color: #dc2626; color: #fff; }
   #onboard button { font-size: 18px; font-weight: 700; padding: 12px 0; border-radius: 8px; border: 1px solid var(--line); background: #374151; color: var(--fg); cursor: pointer; touch-action: manipulation; }
   #onboard button:disabled { color: #6b7280; }
   /* 押されているボタンは水色（車内・車外・連絡で共通。PC のポップと同じ色） */
@@ -221,7 +226,7 @@
   <div class="ob-head"><b>放送装置</b><span id="ob-train"></span><span id="ob-other" class="ob-other"></span>
     <span class="ob-tools"><a id="ob-toggle-mic">マイクを隠す</a><a id="ob-fold">たたむ</a></span></div>
   <div class="ob-buttons">
-    <button data-ob="Inside">車内</button><button data-ob="Outside">車外</button><button data-ob="Intercom">連絡</button>
+    <button data-ob="Inside">車内</button><button data-ob="Outside">車外</button><button data-ob="Intercom">連絡</button><button data-ob="Station">放送</button>
   </div>
   <div class="ob-mic"><button id="ob-mic">スマホのマイク</button><div id="ob-meter" class="ob-meter"><i></i></div></div>
   <div id="ob-msg" class="ob-msg"></div>
@@ -645,6 +650,7 @@
   });
 
   // 放送装置（車内・車外・連絡）: PC のクライアントで運転士・車掌として乗っているときだけ、画面の下に出す（1秒ごとに読み直す）。
+  // PC のクライアントで駅係員として立っているときは、「放送」のボタン1つと、担当ホーム・放送範囲を出す（スマホのマイクも使える）。
   // 押すたびに入・切。車内・車外・連絡はどれか1つ（サーバーが切り替える）。声は PC のマイクから送る
   const ob = document.getElementById("onboard");
   // マイクの行を隠す・欄をたたむ（このブラウザに覚える。クライアントで声を送っているときなど、ブラウザのマイクを使わない人向け）
@@ -671,10 +677,11 @@
     document.body.classList.toggle("has-onboard", show);
     if (!show) return;
     document.documentElement.style.setProperty("--ob-h", ob.offsetHeight + "px");
+    ob.classList.toggle("staff", !!s.staff); // 駅係員は「放送」のボタン1つ
     document.getElementById("ob-train").textContent = `${s.train}　${s.role}`;
     document.getElementById("ob-other").textContent = s.otherBroadcast || "";
     for (const b of ob.querySelectorAll("[data-ob]")) {
-      const k = b.dataset.ob, on = k === "Inside" ? s.inside : k === "Outside" ? s.outside : s.intercom;
+      const k = b.dataset.ob, on = k === "Inside" ? s.inside : k === "Outside" ? s.outside : k === "Station" ? s.station : s.intercom;
       b.className = on ? "on-" + k.toLowerCase() : "";
       b.disabled = obBusy || (!on && k !== "Intercom" && !!s.otherBroadcast); // ほかの人が放送している間は、放送のボタンは押せない
     }
@@ -722,7 +729,7 @@
   showOnboard = (s) => { obState = s; obShow(s); obMicView(); }; // 状態を覚えておく（送る種類を決めるため）
   function obChannel() {
     const s = obState;
-    return !s || !s.aboard ? 0 : s.inside ? 1 : s.outside ? 2 : s.intercom ? 3 : 0;
+    return !s || !s.aboard ? 0 : s.inside ? 1 : s.outside ? 2 : s.intercom ? 3 : s.station ? 4 : 0;
   }
   function obMicView() {
     const b = document.getElementById("ob-mic");
@@ -838,7 +845,7 @@
     b.disabled = true;
     try {
       if (obMic) { obStopMic(); obMsg("PC のマイクに戻しました"); }
-      else { await obStartMic(); obMsg("スマホのマイクで話します（車内・車外・連絡のどれかを入にして、声を出すと送ります）"); }
+      else { await obStartMic(); obMsg(obState && obState.staff ? "スマホのマイクで話します（放送を入にして、声を出すと送ります）" : "スマホのマイクで話します（車内・車外・連絡のどれかを入にして、声を出すと送ります）"); }
     } catch (e) {
       obMsg((e && e.name === "NotAllowedError") ? "マイクの使用が許可されませんでした。ブラウザの設定で許可してください" : "マイクを開けませんでした: " + (e && e.message || e));
     } finally { b.disabled = false; obMicView(); }
