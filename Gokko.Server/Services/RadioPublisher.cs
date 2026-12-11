@@ -45,7 +45,7 @@ public sealed class RadioPublisher(
     {
         try
         {
-            var views = radio.Views();
+            var views = radio.Views(fresh: true); // 操作のあと: 作り直す（作ったものはほかの配信でも使い回す）
             var sends = views.Select(kv => hub.Clients.Client(kv.Key).SendAsync(Protocol.ReceiveRadioState, kv.Value)).ToList();
             if (!phones.IsEmpty) sends.Add(PublishPhonesAsync(views));
             if (!monitors.IsEmpty) sends.Add(PublishMonitorsAsync());

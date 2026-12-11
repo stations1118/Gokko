@@ -16,8 +16,7 @@ public sealed partial class GameHub(
     DispatcherProtection dispatcherProtection,
     RadioPublisher radioPublisher,
     RadioPhones radioPhones,
-    RadioRecorder radioRecorder,
-    Services.RadioVoice.RadioHeardInbox heardInbox,
+    RadioActions radioActions,
     CrewRelay relay,
     OnboardAudio onboard,
     ServerOptions options,
@@ -283,82 +282,64 @@ public sealed partial class GameHub(
     /// <summary>列車無線の状態を、すぐ全員に送る（配信の0.5秒を待たない）。</summary>
     private Task PublishRadioStateAsync() => radioPublisher.PublishAsync();
 
-    private async Task<TrainRadioResult> RadioAsync(TrainRadioResult result)
-    {
-        await PublishRadioStateAsync();
-        return result;
-    }
+    // 列車無線の操作は RadioActions（スマホの PhoneHub と共通）。ここは「この接続の操作」として渡すだけ
+    private string Me => Context.ConnectionId;
 
     [HubMethodName(Protocol.RequestRadioCall)]
-    public Task<TrainRadioResult> RequestRadioCall() => RadioAsync(trainRadio.RequestCall(Context.ConnectionId));
+    public Task<TrainRadioResult> RequestRadioCall() => radioActions.RequestCall(Me);
 
     [HubMethodName(Protocol.CancelRadioCall)]
-    public Task<TrainRadioResult> CancelRadioCall() => RadioAsync(trainRadio.CancelRequest(Context.ConnectionId));
+    public Task<TrainRadioResult> CancelRadioCall() => radioActions.CancelCall(Me);
 
     [HubMethodName(Protocol.AnswerRadioCall)]
-    public Task<TrainRadioResult> AnswerRadioCall(long requestId, bool privateCall) => RadioAsync(trainRadio.Answer(Context.ConnectionId, requestId, privateCall));
+    public Task<TrainRadioResult> AnswerRadioCall(long requestId, bool privateCall) => radioActions.Answer(Me, requestId, privateCall);
 
     [HubMethodName(Protocol.StartRadioBroadcast)]
-    public Task<TrainRadioResult> StartRadioBroadcast() => RadioAsync(trainRadio.StartBroadcast(Context.ConnectionId));
+    public Task<TrainRadioResult> StartRadioBroadcast() => radioActions.StartBroadcast(Me);
 
     [HubMethodName(Protocol.StartDispatchBroadcast)]
-    public Task<TrainRadioResult> StartDispatchBroadcast() => RadioAsync(trainRadio.StartBroadcast(Context.ConnectionId, dispatchNotice: true));
+    public Task<TrainRadioResult> StartDispatchBroadcast() => radioActions.StartBroadcast(Me, dispatchNotice: true);
 
     [HubMethodName(Protocol.CallRadioTrain)]
-    public Task<TrainRadioResult> CallRadioTrain(string targetId) => RadioAsync(trainRadio.CallTrain(Context.ConnectionId, targetId));
+    public Task<TrainRadioResult> CallRadioTrain(string targetId) => radioActions.CallTrain(Me, targetId);
 
     [HubMethodName(Protocol.AcceptDispatcherCall)]
-    public Task<TrainRadioResult> AcceptDispatcherCall(long offerId) => RadioAsync(trainRadio.AcceptOffer(Context.ConnectionId, offerId));
+    public Task<TrainRadioResult> AcceptDispatcherCall(long offerId) => radioActions.AcceptOffer(Me, offerId);
 
     [HubMethodName(Protocol.RespondRadioBroadcast)]
-    public Task<TrainRadioResult> RespondRadioBroadcast(long callId) => RadioAsync(trainRadio.RespondBroadcast(Context.ConnectionId, callId));
+    public Task<TrainRadioResult> RespondRadioBroadcast(long callId) => radioActions.RespondBroadcast(Me, callId);
 
     [HubMethodName(Protocol.CancelDispatcherCall)]
-    public Task<TrainRadioResult> CancelDispatcherCall(long offerId) => RadioAsync(trainRadio.CancelOffer(Context.ConnectionId, offerId));
+    public Task<TrainRadioResult> CancelDispatcherCall(long offerId) => radioActions.CancelOffer(Me, offerId);
 
     [HubMethodName(Protocol.SelectRadioResponder)]
-    public Task<TrainRadioResult> SelectRadioResponder(long callId, string responder) =>
-        RadioAsync(trainRadio.ChangeMode(Context.ConnectionId, callId, true, responder));
+    public Task<TrainRadioResult> SelectRadioResponder(long callId, string responder) => radioActions.SelectResponder(Me, callId, responder);
 
     [HubMethodName(Protocol.ChangeRadioMode)]
-    public Task<TrainRadioResult> ChangeRadioMode(long callId, bool privateCall) => RadioAsync(trainRadio.ChangeMode(Context.ConnectionId, callId, privateCall));
+    public Task<TrainRadioResult> ChangeRadioMode(long callId, bool privateCall) => radioActions.ChangeMode(Me, callId, privateCall);
 
     [HubMethodName(Protocol.EndRadioCall)]
-    public Task<TrainRadioResult> EndRadioCall(long callId) => RadioAsync(trainRadio.End(Context.ConnectionId, callId));
+    public Task<TrainRadioResult> EndRadioCall(long callId) => radioActions.End(Me, callId);
 
     /// <summary>聞き取りの結果（相手が声の通話で話したひとこと分・報告ボタン）。スマホを受話器にしているあいだは、スマホから届いたものを使う。</summary>
     [HubMethodName(Protocol.SendRadioHeard)]
-    public TrainRadioResult SendRadioHeard(RadioHeard heard, [Microsoft.AspNetCore.Mvc.FromServices] Services.RadioVoice.RadioHeardInbox inbox) =>
-        radioPhones.HasPhone(Context.ConnectionId) ? new TrainRadioResult { Message = "スマホを受話器にしています" } : inbox.Accept(Context.ConnectionId, heard);
+    public TrainRadioResult SendRadioHeard(RadioHeard heard) =>
+        radioPhones.HasPhone(Me) ? new TrainRadioResult { Message = "スマホを受話器にしています" } : radioActions.Heard(Me, heard);
 
     /// <summary>文字の列車無線（ボタンで組んだ文・手打ちの文）。スマホを受話器にしていても PC から送れる。</summary>
     [HubMethodName(Protocol.SendRadioText)]
-    public async Task<TrainRadioResult> SendRadioText(RadioTextSend send, [Microsoft.AspNetCore.Mvc.FromServices] Services.RadioVoice.RadioTextService text)
-    {
-        var r = text.Send(Context.ConnectionId, send);
-        await radioPublisher.PublishAsync();
-        return r;
-    }
+    public Task<TrainRadioResult> SendRadioText(RadioTextSend send) => radioActions.SendText(Me, send);
 
     /// <summary>文字の列車無線の設定（聞き専・声）。</summary>
     [HubMethodName(Protocol.SetRadioTextPrefs)]
-    public async Task<TrainRadioResult> SetRadioTextPrefs(RadioTextPrefs prefs)
-    {
-        if (prefs == null) return new TrainRadioResult { Message = "中身がありません" };
-        trainRadio.SetTextPrefs(Context.ConnectionId, prefs);
-        await radioPublisher.PublishAsync();
-        return new TrainRadioResult { Ok = true };
-    }
+    public Task<TrainRadioResult> SetRadioTextPrefs(RadioTextPrefs prefs) => radioActions.SetTextPrefs(Me, prefs);
 
     [HubMethodName(Protocol.SendRadioAudio)]
     public async Task SendRadioAudio(TrainRadioPacket packet)
     {
         if (packet == null) return;
-        if (radioPhones.HasPhone(Context.ConnectionId)) return; // スマホを受話器にしているあいだは、PC のマイクの音は送らない（声が二重にならないように）
-        var recipients = trainRadio.Route(Context.ConnectionId, packet, out var toMonitors);
-        heardInbox.NoteVoice(Context.ConnectionId); // しゃべっている最中に自動の司令が割り込まないように
-        radioRecorder.Add(toMonitors, packet.SessionId, packet.SenderId, packet.Opus); // 共通通話・一斉通告だけ録る
-        await radioPublisher.SendAudioAsync(recipients, packet, toMonitors);
+        if (radioPhones.HasPhone(Me)) return; // スマホを受話器にしているあいだは、PC のマイクの音は送らない（声が二重にならないように）
+        await radioActions.SendAudio(Me, packet);
     }
 
     // ---- 列車ごとの放送装置（車内放送・車外放送・インターホン） ----
