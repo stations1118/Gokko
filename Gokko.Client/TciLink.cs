@@ -48,6 +48,18 @@ public sealed class TciLink : IDisposable
         }
     }
 
+    /// <summary>
+    /// 停車駅の一覧をすぐ頼み直す。一覧はゲームに頼んだ返事でしか入れ替わらず（シナリオ・列番が変わっても前の列車の一覧が残る）、
+    /// Read は空のときしか頼まないので、列車が替わったときに呼ぶ。
+    /// </summary>
+    public void RequestStations()
+    {
+        if (!_ready) return;
+        _lastStaRequestMs = Environment.TickCount64;
+        try { TrainCrewInput.RequestStaData(); }
+        catch { /* 次に空になったときに頼み直す */ }
+    }
+
     public void Start()
     {
         if (_ready) return;
