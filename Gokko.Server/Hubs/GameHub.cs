@@ -19,6 +19,7 @@ public sealed partial class GameHub(
     RadioActions radioActions,
     CrewRelay relay,
     OnboardAudio onboard,
+    StationStaffs staffs,
     ServerOptions options,
     CrewRoster crew,
     RunCurves runCurves,
@@ -86,6 +87,19 @@ public sealed partial class GameHub(
             return new JoinResult { Ok = true, Crossings = data.Crossings.ToList(), Onboard = true };
         }
 
+        // 駅係員も在線として数えない（ホームに立ち、ホームにいる列車の放送を聞き、自分の放送を流す）
+        if (request.Role == CrewRole.StationStaff)
+        {
+            if (!staffs.IsStaff(Context.ConnectionId))
+            {
+                staffs.Add(Context.ConnectionId, crewId);
+                logger.LogInformation("参加 {ConnectionId} ID:{CrewId}（駅係員）", Context.ConnectionId, crewId);
+            }
+
+            broadcaster.Trigger();
+            return new JoinResult { Ok = true, Crossings = data.Crossings.ToList(), Onboard = true, StationStaff = true };
+        }
+
         var first = !players.IsJoined(Context.ConnectionId);
         if (first)
         {
@@ -109,6 +123,7 @@ public sealed partial class GameHub(
         }
 
         if (trainRadio.IsDispatcher(Context.ConnectionId)) return true; // 司令員の報告は、つながっている合図だけ
+        if (staffs.IsStaff(Context.ConnectionId)) return true; // 駅係員も（在線として数えない）
         if (report == null) return false; // 中身のない報告は受け付けない（下で読む前に。例外で返さない）
 
         if (relay.IsConductor(Context.ConnectionId))
@@ -196,7 +211,7 @@ public sealed partial class GameHub(
     /// 自動運転の車掌は、運転士と同じに在線に数えているので扱える。
     /// </summary>
     private bool NotDriver() =>
-        (relay.IsConductor(Context.ConnectionId) && !players.IsJoined(Context.ConnectionId)) || relay.IsRider(Context.ConnectionId);
+        (relay.IsConductor(Context.ConnectionId) && !players.IsJoined(Context.ConnectionId)) || relay.IsRider(Context.ConnectionId) || staffs.IsStaff(Context.ConnectionId);
 
     [HubMethodName(Protocol.RequestDeparture)]
     public string RequestDeparture()
@@ -253,12 +268,13 @@ public sealed partial class GameHub(
     public override Task OnDisconnectedAsync(Exception? exception)
     {
         var wasRadioMember = trainRadio.IsDispatcher(Context.ConnectionId) || relay.IsConductor(Context.ConnectionId) || relay.IsRider(Context.ConnectionId)
-                             || players.IsJoined(Context.ConnectionId);
+                             || players.IsJoined(Context.ConnectionId) || staffs.IsStaff(Context.ConnectionId);
         dispatcherProtection.Remove(Context.ConnectionId);
         trainRadio.Remove(Context.ConnectionId);
         onboard.Remove(Context.ConnectionId);
         relay.RemoveConductor(Context.ConnectionId);
         relay.RemoveRider(Context.ConnectionId);
+        staffs.Remove(Context.ConnectionId);
         if (players.IsJoined(Context.ConnectionId))
         {
             players.Remove(Context.ConnectionId);
@@ -349,6 +365,43 @@ public sealed partial class GameHub(
 
     [HubMethodName(Protocol.SetIntercom)]
     public TrainRadioResult SetIntercom(bool on) => onboard.SetIntercom(Context.ConnectionId, on);
+
+    /// <summary>駅係員: 担当ホーム（立つホーム）を選ぶ（"" で離れる）。</summary>
+    [HubMethodName(Protocol.SetStationPlatform)]
+    public TrainRadioResult SetStationPlatform(string platformId)
+    {
+        var result = staffs.SetPlatform(Context.ConnectionId, platformId ?? "");
+        _ = onboard.PublishAsync();
+        broadcaster.Trigger();
+        return result;
+    }
+
+    /// <summary>駅係員: 放送範囲（スイッチの位置 0〜3）を選ぶ。</summary>
+    [HubMethodName(Protocol.SetStationTarget)]
+    public TrainRadioResult SetStationTarget(int target)
+    {
+        var result = staffs.SetTarget(Context.ConnectionId, target);
+        broadcaster.Trigger();
+        return result;
+    }
+
+    /// <summary>駅係員: ゲームに映す列車を選ぶ（"" で自動）。</summary>
+    [HubMethodName(Protocol.SetStationMirror)]
+    public TrainRadioResult SetStationMirror(string train)
+    {
+        var result = staffs.SetMirror(Context.ConnectionId, train ?? "");
+        broadcaster.Trigger();
+        return result;
+    }
+
+    /// <summary>駅係員: 放送を流す・止める。</summary>
+    [HubMethodName(Protocol.SetStationBroadcast)]
+    public TrainRadioResult SetStationBroadcast(bool on)
+    {
+        var result = staffs.SetBroadcast(Context.ConnectionId, on);
+        _ = onboard.PublishAsync();
+        return result;
+    }
 
     [HubMethodName(Protocol.SendOnboardAudio)]
     public async Task SendOnboardAudio(OnboardPacket packet)

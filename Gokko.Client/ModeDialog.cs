@@ -13,7 +13,7 @@ public sealed class ModeDialog : Form
     public ModeDialog(ShareMode? current, CrewRole currentRole = CrewRole.Driver, bool canDispatch = false)
     {
         Text = "接続のモード";
-        ClientSize = new Size(480, 720);
+        ClientSize = new Size(480, 840);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent;
@@ -21,7 +21,7 @@ public sealed class ModeDialog : Form
 
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(14) };
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
-        for (var i = 0; i < 5; i++) layout.RowStyles.Add(new RowStyle(SizeType.Percent, 20));
+        for (var i = 0; i < 6; i++) layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / 6));
 
         layout.Controls.Add(new Label
         {
@@ -73,6 +73,10 @@ public sealed class ModeDialog : Form
             ShareMode.Shared, Color.DarkGreen, CrewRole.Conductor));
         layout.Controls.Add(Choice(OnboardTexts.RiderChoiceTitle, OnboardTexts.RiderChoiceBody, // 文言は OnboardTexts.cs
             ShareMode.Shared, Color.MediumPurple, CrewRole.Rider));
+        layout.Controls.Add(Choice("駅係員として立つ",
+            "ホームを選んで立ち、そのホームにいる列車の運転士・車掌の放送を聞き、自分の放送を流します。" +
+            "ゲームは運転士モードで、そのホームに止まるシナリオを始めてください。扉とブレーキは入ってきた列車に合わせて動きます（加速はしません）。",
+            ShareMode.CrossingOnly, Color.Teal, CrewRole.StationStaff));
         layout.Controls.Add(Choice("司令として参加（列車無線）",
             "TRAIN CREW なしで参加し、司令機で運転士・車掌の呼出に応答します。全列車への一斉通告と区間防護も扱えます。",
             ShareMode.CrossingOnly, Color.DarkOrange, CrewRole.Dispatcher));

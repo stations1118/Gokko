@@ -170,7 +170,11 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
     /// <summary>許可した組み合わせ（列番・運転士の社員番号・車掌の社員番号）。</summary>
     private readonly HashSet<(string Train, string Driver, string Conductor)> _approved = new();
 
-    private static string Group(string train, CrewRole role) => $"{role switch { CrewRole.Driver => "d", CrewRole.Rider => "r", _ => "c" }}:{train}";
+    private static string Group(string train, CrewRole role) =>
+        $"{role switch { CrewRole.Driver => "d", CrewRole.Rider => "r", CrewRole.StationStaff => "s", _ => "c" }}:{train}";
+
+    /// <summary>運転士の操作を受け取るだけの役（添乗と駅係員。許可は要らず、何人でもよい）。</summary>
+    private static bool Follower(CrewRole role) => role is CrewRole.Rider or CrewRole.StationStaff;
 
     private readonly object _joinLock = new();
 
@@ -208,7 +212,7 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
             }
             else
             {
-                if (train.Length > 0 && role != CrewRole.Rider && _members.Values.Any(x => x.ConnectionId != connectionId && x.TrainNumber == train && x.Role == role
+                if (train.Length > 0 && !Follower(role) && _members.Values.Any(x => x.ConnectionId != connectionId && x.TrainNumber == train && x.Role == role
                                                                  && !(x.Role == CrewRole.Conductor && x.Approval == ApprovalState.Declined)))
                 {
                     rejected = $"列番 {train} には、もう{(role == CrewRole.Driver ? "運転士" : "車掌")}が乗っています（1列車に運転士1人・車掌1人まで）";
@@ -230,11 +234,12 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
         {
             if (moved)
             {
-                foreach (var r in new[] { CrewRole.Driver, CrewRole.Conductor, CrewRole.Rider })
+                foreach (var r in new[] { CrewRole.Driver, CrewRole.Conductor, CrewRole.Rider, CrewRole.StationStaff })
                     if (oldTrain.Length > 0) await hub.Groups.RemoveFromGroupAsync(connectionId, Group(oldTrain, r));
-                // 運転士と添乗は、すぐ中継のグループに入る（添乗は運転士の操作を受け取るだけ。許可は要らない）
-                if (train.Length > 0 && role is CrewRole.Driver or CrewRole.Rider) await hub.Groups.AddToGroupAsync(connectionId, Group(train, role));
-                logger.LogInformation("乗務 {Role} {Train} ID:{CrewId}（{Id}）", role switch { CrewRole.Driver => "運転士", CrewRole.Rider => "添乗", _ => "車掌" }, train, crewId,
+                // 運転士・添乗・駅係員は、すぐ中継のグループに入る（添乗・駅係員は運転士の操作を受け取るだけ。許可は要らない）
+                if (train.Length > 0 && (role == CrewRole.Driver || Follower(role))) await hub.Groups.AddToGroupAsync(connectionId, Group(train, role));
+                logger.LogInformation("乗務 {Role} {Train} ID:{CrewId}（{Id}）",
+                    role switch { CrewRole.Driver => "運転士", CrewRole.Rider => "添乗", CrewRole.StationStaff => "駅係員", _ => "車掌" }, train, crewId,
                     connectionId[..Math.Min(6, connectionId.Length)]);
             }
 
@@ -419,7 +424,8 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
             train = m.TrainNumber;
         }
 
-        return hub.Clients.Groups(Group(train, CrewRole.Conductor), Group(train, CrewRole.Rider)).SendAsync(CrewProtocol.ReceiveDriverInput, input);
+        return hub.Clients.Groups(Group(train, CrewRole.Conductor), Group(train, CrewRole.Rider), Group(train, CrewRole.StationStaff))
+            .SendAsync(CrewProtocol.ReceiveDriverInput, input);
     }
 
     /// <summary>車掌の操作を、同じ列番の運転士へ送る（許可されていなければ送らない）。</summary>
@@ -434,9 +440,10 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
         }
 
         if (!ConductorInput.Actions.Contains(input.Action ?? "-")) return Task.CompletedTask;
-        // ドアの開け閉めは添乗にも送る（運転士・車掌のゲームと同時にドアを動かす。閉まりきってから合わせると、発車が遅れる）
+        // ドアの開け閉めは添乗・駅係員にも送る（運転士・車掌のゲームと同時にドアを動かす。閉まりきってから合わせると、発車が遅れる）
         if (input.Action is { Length: > 0 } a && (a.StartsWith("DoorOpn") || a.StartsWith("DoorCls")))
-            return hub.Clients.Groups(Group(train, CrewRole.Driver), Group(train, CrewRole.Rider)).SendAsync(CrewProtocol.ReceiveConductorInput, input);
+            return hub.Clients.Groups(Group(train, CrewRole.Driver), Group(train, CrewRole.Rider), Group(train, CrewRole.StationStaff))
+                .SendAsync(CrewProtocol.ReceiveConductorInput, input);
         return hub.Clients.Group(Group(train, CrewRole.Driver)).SendAsync(CrewProtocol.ReceiveConductorInput, input);
     }
 

@@ -78,6 +78,9 @@ builder.Services.AddSingleton<RadioActions>(); // 列車無線の操作の受け
 builder.Services.AddSingleton<RadioActions>(); // 列車無線の操作の受け口（PC の GameHub・スマホの PhoneHub で共通）
 builder.Services.AddSingleton<CrewRelay>();
 builder.Services.AddSingleton<OnboardAudio>(); // 列車ごとの放送装置（車内放送・車外放送・インターホン）
+// 駅係員が立てるホーム（Data/StationPlatforms.csv。番線の回路を停目の表の駅・番線に読み替える）と、駅係員
+builder.Services.AddSingleton(sp => StationPlatforms.Load(dataDir, StopTargets.Build(sp.GetRequiredService<AiTrains>(), stopMarkers, rail)));
+builder.Services.AddSingleton<StationStaffs>();
 builder.Services.AddSingleton<BlockSignals>(); // 信号機の定期解除と、閉塞信号機の強制進行
 builder.Services.AddSingleton<OccupancyLog>(); // 在線の記録（logs/occupancy-*.log）
 builder.Services.AddSingleton(sp => new AiTrains(dataDir, rail, sp.GetRequiredService<PlayerRegistry>(), sp.GetRequiredService<GameClock>(),
@@ -126,6 +129,9 @@ foreach (var n in crossingNotes) app.Logger.LogWarning("{Note}", n);
 app.Logger.LogInformation("踏切の閉塞: {Count}件（CrossingBlocks.csv）", data.CrossingCircuits.Count);
 app.Logger.LogInformation("停止位置目標: 上り {Up}件、下り {Down}件", stopMarkers.Entries.Count(e => e.Dir == Dir.Up), stopMarkers.Entries.Count(e => e.Dir == Dir.Down));
 foreach (var n in stopMarkers.Problems) app.Logger.LogWarning("停止位置目標: {Note}", n);
+var stationPlatforms = app.Services.GetRequiredService<StationPlatforms>();
+app.Logger.LogInformation("駅係員のホーム: {Stations}駅 {Count}件（{File}）", stationPlatforms.Stations.Count, stationPlatforms.All.Count, StationPlatforms.FileName);
+foreach (var n in stationPlatforms.Problems) app.Logger.LogWarning("駅係員のホーム: {Note}", n);
 app.Logger.LogInformation("進路: 駅 {Stations}件（うち扱う駅 {Control}件）、進路 {Routes}件、信号機 {Signals}件、標準運転時分 {RunTimes}区間",
     rail.Stations.Count, rail.ControlStations.Count(), rail.Routes.Count, rail.Signals.Count, rail.RunTimes.Count);
 

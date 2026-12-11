@@ -14,6 +14,9 @@ public static class OnboardEndpoints
 
     public static void MapOnboardEndpoints(this WebApplication app)
     {
+        // 駅係員が立てるホームの一覧（PC のクライアントの駅係員の画面が、参加したときに読む）
+        app.MapGet("/api/station-platforms", (StationStaffs staffs) => Results.Ok(staffs.StationList()));
+
         var g = app.MapGroup("/api/tid/onboard");
 
         // 今の状態（乗っていなければ aboard = false）

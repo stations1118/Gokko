@@ -87,6 +87,9 @@ public sealed class ClientConfig
     /// <summary>添乗: 乗客として乗る（放送だけが聞こえる。インターホン・列車無線・内線電話は聞こえない）。</summary>
     public bool Passenger { get; set; }
 
+    /// <summary>駅係員: 前に立ったホームの ID（次に参加したとき、同じホームに立つ）。</summary>
+    public string StationPlatform { get; set; } = "";
+
     /// <summary>放送装置のポップの位置と大きさ（"x,y,幅,高さ"）。空なら画面の右下に出す。</summary>
     public string OnboardPopupBounds { get; set; } = "";
 
@@ -271,6 +274,9 @@ public sealed class RadioSettings
 
     /// <summary>列車の放送装置: 自分が話した声を、スピーカー越しの音にして自分でも聞く（モニター。音量の確認用）。</summary>
     public bool OnboardMonitor { get; set; }
+
+    /// <summary>駅係員: 自分の放送を、ホームの拡声器の音にして自分でも聞く（モニター）。はじめは入。</summary>
+    public bool StationMonitor { get; set; } = true;
 
     /// <summary>マイクの感度（ブースト。倍率 0.25〜10）。</summary>
     public float MicGain { get; set; } = 1f;

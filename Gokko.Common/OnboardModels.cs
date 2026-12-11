@@ -16,7 +16,12 @@ public enum OnboardChannel
     Outside = 2,
 
     /// <summary>インターホン（運転士と車掌の打ち合わせ。入にしている運転士・車掌と、乗客でない添乗に聞こえる）。</summary>
-    Intercom = 3
+    Intercom = 3,
+
+    /// <summary>
+    /// 駅係員の放送（ホームの拡声器）。放送範囲（スイッチ）のホームの範囲にいる列車の運転士・車掌・添乗と、そのホームに立つ駅係員に聞こえる。
+    /// </summary>
+    Station = 4
 }
 
 /// <summary>放送装置の音声 40ms 分。</summary>
@@ -29,6 +34,24 @@ public sealed class OnboardPacket
 
     /// <summary>Opus のパケット1つ（40ms 分）。</summary>
     public byte[] Opus { get; set; } = [];
+
+    /// <summary>
+    /// ホームと列車の間の音（駅係員の放送と、駅係員が聞く運転士・車掌の放送）。サーバーが入れる。
+    /// 聞く側は、範囲に出入りするときに音量をゆっくり上げ下げし、自分のゲームのドアが閉まっていればこもらせる。
+    /// </summary>
+    public bool Ranged { get; set; }
+
+    /// <summary>
+    /// Ranged の音で、聞く人がいま範囲の中にいるか（サーバーが入れる）。範囲を出た人にも少しの間送り続けるので、
+    /// 聞く側は false が届いたら音量を下げていく。
+    /// </summary>
+    public bool Audible { get; set; } = true;
+
+    /// <summary>駅係員が聞く、担当ホームでない（同じ駅のほかのホームの）列車の放送。聞く側は小さめに流す（サーバーが入れる）。</summary>
+    public bool Far { get; set; }
+
+    /// <summary>駅係員が聞く車内放送で、その列車の扉が閉まっている（聞く側はこもらせる。サーバーが入れる）。</summary>
+    public bool Muffled { get; set; }
 }
 
 /// <summary>同じ列車に乗っている人1人。</summary>
@@ -86,7 +109,7 @@ public sealed class OnboardState
     public List<OnboardMember> Members { get; set; } = new();
 
     /// <summary>自分が話せるか（運転士と、乗務を許可された車掌）。</summary>
-    public bool CanTalk => Role is CrewRole.Driver or CrewRole.Conductor;
+    public bool CanTalk => Role is CrewRole.Driver or CrewRole.Conductor or CrewRole.StationStaff;
 
     /// <summary>
     /// 自分にインターホンの声が届くか。運転士・車掌は、自分の［連絡］が切でも聞こえる（［連絡］は自分の声を送るボタン）。

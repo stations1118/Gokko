@@ -42,6 +42,14 @@ public sealed class PlayerInfo
     public float? CircuitsChangedDistance { get; set; }
     public float CircuitsChangedSpeed { get; set; }
     public float NextStationDistance { get; set; }
+
+    /// <summary>駅係員の放送の範囲を決める位置: 近づいている駅（停目の表の駅名）・方向・番線と、先頭から6両停目までの残り（m）。駅名が空なら分からない。</summary>
+    public string PlatformStation { get; set; } = "";
+    public string PlatformDir { get; set; } = "";
+    public string PlatformTrack { get; set; } = "";
+    public float PlatformRemaining { get; set; }
+    public bool DoorsOpen { get; set; }
+
     public float Speed { get; set; }
     /// <summary>報告された速度（km/h。モードによらずいつも入れる。内線電話で、運転士が止まっているかを見る）。</summary>
     public float ReportedSpeed { get; set; }
@@ -828,6 +836,11 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
                 // 回路が変わった報告の距離（同じ報告の値なので、時計のずれがない）
                 if (circuitsChanged) { p.CircuitsChangedDistance = report.TraveledDistance; p.CircuitsChangedSpeed = report.Speed; }
                 p.NextStationDistance = report.NextStationDistance;
+                p.PlatformStation = report.InGame && report.PlatformStation is { Length: > 0 and <= 32 } ps ? ps : "";
+                p.PlatformDir = report.PlatformDir is "up" or "down" ? report.PlatformDir : "";
+                p.PlatformTrack = report.PlatformTrack is { Length: <= 4 } pt ? pt : "";
+                p.PlatformRemaining = float.IsFinite(report.PlatformRemaining) ? report.PlatformRemaining : 0;
+                p.DoorsOpen = report.DoorsOpen;
                 p.Speed = report.Speed;
                 p.GameRoutes = (report.GameRoutes ?? new List<RouteKey>()).Take(200)
                     .Select(r => (r.Interlocking, r.RouteName)).ToHashSet();

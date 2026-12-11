@@ -314,7 +314,7 @@ public sealed partial class MainForm
 
     private static string ChannelName(OnboardChannel c) => c switch
     {
-        OnboardChannel.Inside => "車内放送", OnboardChannel.Outside => "車外放送", OnboardChannel.Intercom => "連絡", _ => ""
+        OnboardChannel.Inside => "車内放送", OnboardChannel.Outside => "車外放送", OnboardChannel.Intercom => "連絡", OnboardChannel.Station => "駅の放送", _ => ""
     };
 
     private void UpdateOnboard()
@@ -330,6 +330,7 @@ public sealed partial class MainForm
         {
             _onboardAudio.CarModel = seat >= 0 ? models[seat] : "";
             _onboardAudio.Occupancy = seat >= 0 && seat < occupancy.Count ? occupancy[seat] : -1;
+            _onboardAudio.DoorsClosed = _crewPanel?.DoorsClosed == true; // ドアが閉まっていれば、駅係員の放送をこもらせる
         }
         _onboardAudio?.Synchronize(st, online);
 
@@ -357,7 +358,7 @@ public sealed partial class MainForm
             var speaking = _onboardAudio?.Speaking ?? [];
             if (speaking.Count > 0)
                 members += "\n受話中: " + string.Join("、", speaking.Select(k =>
-                    $"{st.Members.FirstOrDefault(m => m.Id == k.Sender)?.Label ?? ""}（{ChannelName(k.Channel)}）"));
+                    $"{st.Members.FirstOrDefault(m => m.Id == k.Sender)?.Label ?? (k.Channel == OnboardChannel.Station ? "駅係員" : "")}（{ChannelName(k.Channel)}）"));
         }
 
         if (_onboardMembers.Text != members) _onboardMembers.Text = members;

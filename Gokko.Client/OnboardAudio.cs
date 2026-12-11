@@ -11,13 +11,33 @@ namespace Gokko.Client;
 ///   放送を流しているあいだは、声は放送として送る（インターホンには送らない）
 /// ・受話: 車内放送は車内のスピーカー、車外放送はホームに響く拡声器、インターホンは電話のような音にして流す。
 ///   音量は放送とインターホンで別（列車無線の受話音量とも別）
+/// ・ホームと列車の間の音（駅係員の放送と、駅係員が聞く運転士・車掌の放送。<see cref="OnboardPacket.Ranged"/>）:
+///   範囲に出入りするときは約1秒かけて音量を上げ下げする。列車の側は、自分のゲームのドアが閉まっている間は駅係員の放送をこもらせる（車内から外の音を聞く）。
+///   駅係員の側は、車内放送を小さめ（<see cref="StaffInsideGain"/>）にし、その列車の扉が閉まっていればこもらせる（サーバーが印を付ける）。
+///   担当ホームでない列車の放送はさらに小さく（<see cref="FarGain"/>）
+/// ・駅係員の放送は、ホームの拡声器の音（<see cref="SpeakerProfile.StationPa"/>。広いホームの響き）
 /// </summary>
-public sealed class OnboardAudio : VoiceAudioBase
+public sealed class OnboardAudio : VoiceAudioBase, ISoundSettingsAudio
 {
     private readonly Dictionary<(string Sender, OnboardChannel Channel), OnboardVoice> _voices = new();
     private volatile OnboardState? _state;
     private volatile OnboardChannel _sendChannel;
     private volatile float _micLevel;
+
+    /// <summary>駅係員が聞く車内放送の音量（車外放送に比べて小さく）。</summary>
+    public const float StaffInsideGain = 0.33f;
+
+    /// <summary>駅係員が聞く、担当ホームでない列車の放送の音量。</summary>
+    public const float FarGain = 0.35f;
+
+    /// <summary>自分のゲームのドアが全部閉まっているか（列車の側で、駅係員の放送をこもらせる。駅係員の画面は入れない）。</summary>
+    public bool DoorsClosed
+    {
+        get => _doorsClosed;
+        set => _doorsClosed = value;
+    }
+
+    private volatile bool _doorsClosed;
 
     /// <summary>送っている先（放送・インターホン。マイクを開いていなければ None）。</summary>
     public OnboardChannel SendChannel => _sendChannel;
@@ -100,8 +120,9 @@ public sealed class OnboardAudio : VoiceAudioBase
                     continue;
                 }
 
-                voice.Gain = (key.Channel == OnboardChannel.Intercom ? intercomGain : broadcastGain) * SpeakerVolume(key.Sender);
+                voice.Gain = VoiceGain(key, voice.Ranged, broadcastGain, intercomGain) * (voice.Far ? FarGain : 1f);
                 voice.Absorb = absorb;
+                voice.Muffled = voice.Ranged && (_doorsClosed || voice.PacketMuffled);
             }
 
         // マイク: 自分が放送を流しているか、インターホンを入にしているとき（話せるのは運転士・車掌だけ）
@@ -110,13 +131,51 @@ public sealed class OnboardAudio : VoiceAudioBase
             : s.BroadcasterId == s.SelfId && s.Broadcast != OnboardChannel.None ? s.Broadcast
             : s.Intercom ? OnboardChannel.Intercom
             : OnboardChannel.None;
-        var open = online && _sendChannel != OnboardChannel.None;
+        var open = online && _sendChannel != OnboardChannel.None || _micTest;
         if (open && _mic == null && Environment.TickCount64 >= _micRetryTick) StartMicrophone("（Windows の設定で、マイクの使用を許可してください）");
         if (!open && _mic != null) StopMicrophone();
         if (!open) _transmitting = false;
     }
 
-    private float SpeakerVolume(string sender)
+    /// <summary>種類ごとの音量 × 人ごとの音量（駅係員が聞く車内放送は小さめ）。</summary>
+    private float VoiceGain((string Sender, OnboardChannel Channel) key, bool ranged, float broadcastGain, float intercomGain) =>
+        (key.Channel == OnboardChannel.Intercom ? intercomGain : broadcastGain) * SenderVolume(key.Sender)
+        * (ranged && key.Channel == OnboardChannel.Inside ? StaffInsideGain : 1f);
+
+    /// <summary>人ごとの音量（社員番号ごと。なければ 1）。音の設定の画面が使う。</summary>
+    public float SpeakerVolume(string key) =>
+        key.Length > 0 && _settings.SpeakerVolumes.TryGetValue(key, out var v) ? Math.Clamp(v, 0, 2) : 1f;
+
+    /// <summary>マイクを開いているか。</summary>
+    public bool MicrophoneOpen => _mic != null;
+
+    /// <summary>マイクの種類（「エコー除去あり」など）。</summary>
+    public string MicKind => _micKind;
+
+    /// <summary>音の設定の画面: 放送していなくてもマイクを開いて、大きさを見る（送らない）。</summary>
+    public bool MicTest
+    {
+        get => _micTest;
+        set => _micTest = value;
+    }
+
+    private volatile bool _micTest;
+    private volatile string _micKind = "";
+
+    /// <summary>エコー除去の入・切を変えたとき: マイクを開き直す。</summary>
+    public void ReopenMicrophone()
+    {
+        StopMicrophone();
+        _micRetryTick = 0;
+    }
+
+    private protected override void OnMicrophoneOpened(IRadioMicrophone mic, string note)
+    {
+        _micKind = mic.Kind;
+        base.OnMicrophoneOpened(mic, note);
+    }
+
+    private float SenderVolume(string sender)
     {
         var key = _state?.Members.FirstOrDefault(m => m.Id == sender)?.Key ?? "";
         return key.Length > 0 && _settings.SpeakerVolumes.TryGetValue(key, out var v) ? Math.Clamp(v, 0, 2) : 1f;
@@ -160,7 +219,8 @@ public sealed class OnboardAudio : VoiceAudioBase
         if (packet == null) return;
         frames.Writer.TryWrite(packet);
         // モニター: 送ったものと同じ（圧縮した）音を、聞く人と同じスピーカー越しの音にして自分でも流す
-        if (_settings.OnboardMonitor) AddVoice((MonitorId, _sendChannel), packet);
+        // 駅係員の放送は、駅係員のモニターの設定（はじめは入）で
+        if (_sendChannel == OnboardChannel.Station ? _settings.StationMonitor : _settings.OnboardMonitor) AddVoice((MonitorId, _sendChannel), packet);
     }
 
     private float _agc = 1f;
@@ -182,14 +242,15 @@ public sealed class OnboardAudio : VoiceAudioBase
         if (_disposed || !_online) return;
         var state = _state;
         if (state == null || packet.Opus is not { Length: > 0 and <= TrainRadioFormat.MaxPacketBytes } || packet.SenderId == state.SelfId) return;
-        if (packet.Channel is not (OnboardChannel.Inside or OnboardChannel.Outside or OnboardChannel.Intercom)) return;
-        if (packet.Channel == OnboardChannel.Intercom && !state.HearsIntercom) return; // 乗客には聞かせない（サーバーも送らない）
-        if (state.Members.All(m => m.Id != packet.SenderId)) return;
+        if (packet.Channel is not (OnboardChannel.Inside or OnboardChannel.Outside or OnboardChannel.Intercom or OnboardChannel.Station)) return;
+        if (packet.Channel == OnboardChannel.Intercom && (!state.HearsIntercom || packet.Ranged)) return; // 乗客には聞かせない（サーバーも送らない）
+        // ホームと列車の間の音は、同じ列車の人でない（駅係員・ホームの範囲にいる列車）。それ以外は同じ列車の人からだけ
+        if (packet.Ranged ? packet.Channel == OnboardChannel.Intercom : packet.Channel == OnboardChannel.Station || state.Members.All(m => m.Id != packet.SenderId)) return;
 
-        AddVoice((packet.SenderId, packet.Channel), packet.Opus);
+        AddVoice((packet.SenderId, packet.Channel), packet.Opus, packet.Ranged, packet.Audible, packet.Far, packet.Muffled);
     }
 
-    private void AddVoice((string Sender, OnboardChannel Channel) key, byte[] opus)
+    private void AddVoice((string Sender, OnboardChannel Channel) key, byte[] opus, bool ranged = false, bool audible = true, bool far = false, bool muffled = false)
     {
         if (key.Channel == OnboardChannel.None) return;
         lock (_gate)
@@ -197,15 +258,29 @@ public sealed class OnboardAudio : VoiceAudioBase
             if (_mixer == null) return;
             if (!_voices.TryGetValue(key, out var voice))
             {
-                voice = new OnboardVoice(key.Channel, SpeakerProfile.Of(_carModel))
+                // 駅係員の放送は、聞く人の列車の形式ではなく、ホームの拡声器の音
+                voice = new OnboardVoice(key.Channel, key.Channel == OnboardChannel.Station ? SpeakerProfile.StationPa : SpeakerProfile.Of(_carModel), ranged)
                 {
-                    Gain = Math.Clamp(key.Channel == OnboardChannel.Intercom ? _settings.IntercomVolume : _settings.BroadcastVolume, 0, 2) * SpeakerVolume(key.Sender),
-                    Absorb = Absorb
+                    Gain = VoiceGain(key, ranged, Math.Clamp(_settings.BroadcastVolume, 0, 2), Math.Clamp(_settings.IntercomVolume, 0, 2)) * (far ? FarGain : 1f),
+                    Absorb = Absorb,
+                    Far = far,
+                    PacketMuffled = muffled,
+                    Muffled = ranged && (_doorsClosed || muffled)
                 };
                 _voices[key] = voice;
                 _mixer.AddMixerInput(voice);
             }
 
+            if (voice.Ranged)
+            {
+                voice.Target = audible ? 1f : 0f;
+                // 範囲の外の印のパケットには、小さめ・こもりの印がないので、前の値のまま
+                if (audible)
+                {
+                    voice.Far = far;
+                    voice.PacketMuffled = muffled;
+                }
+            }
             voice.AddOpus(opus);
         }
     }
@@ -231,6 +306,9 @@ public sealed record SpeakerProfile(string Name, float InsideLow, float InsideHi
     public static readonly SpeakerProfile Standard = new("標準", 200, 5000, 0f, 400, 3200, 2.2f, 1f);
     public static readonly SpeakerProfile Newer = new("新しめの車両", 150, 6500, 0f, 300, 4500, 1.5f, 1.1f);
     public static readonly SpeakerProfile Newest = new("新型車両", 120, 7000, 0f, 250, 5000, 1.2f, 1.15f);
+
+    /// <summary>駅の拡声器（駅係員の放送）。車外放送より帯域を狭く、少し割れた音にし、広いホームの響き（<see cref="Reverb.Station"/>）をかける。</summary>
+    public static readonly SpeakerProfile StationPa = new("駅の拡声器", 0, 0, 0f, 500, 3000, 2.6f, 1.05f);
 
     public static SpeakerProfile Of(string carModel)
     {
@@ -272,6 +350,27 @@ internal sealed class OnboardVoice : ISampleProvider
     /// <summary>種類ごとの音量 × 人ごとの音量。</summary>
     public volatile float Gain = 1f;
 
+    /// <summary>ホームと列車の間の音か（範囲の出入りで音量を上げ下げし、こもらせることがある）。</summary>
+    public bool Ranged { get; }
+
+    /// <summary>Ranged の音の目指す音量（1 範囲の中、0 範囲の外）。約1秒かけて近づける。</summary>
+    public volatile float Target = 1f;
+
+    /// <summary>こもらせるか（自分のゲームのドアが閉まっている・サーバーの印）。約0.3秒かけて切り替える。</summary>
+    public volatile bool Muffled;
+
+    /// <summary>サーバーの「こもらせる」の印（駅係員が聞く車内放送で、その列車の扉が閉まっている）。</summary>
+    public volatile bool PacketMuffled;
+
+    /// <summary>担当ホームでない列車の放送（小さめ）。</summary>
+    public volatile bool Far;
+
+    private const float FadeSeconds = 1f, MuffleSeconds = 0.3f;
+    private float _fade, _muffle;
+
+    // こもった音: 低い音だけ残す（ドア越し・車体越しに聞く外の音）
+    private readonly Biquad _muffleLow1 = Biquad.LowPass(450, Rate), _muffleLow2 = Biquad.LowPass(450, Rate);
+
     /// <summary>車内の音の吸い込み（乗車率から。0 空いている 〜 1 満員）。車内放送の響きだけに効く。</summary>
     public float Absorb
     {
@@ -283,16 +382,19 @@ internal sealed class OnboardVoice : ISampleProvider
 
     public long LastPacketTick { get; private set; } = Environment.TickCount64;
 
-    public OnboardVoice(OnboardChannel channel, SpeakerProfile profile)
+    public OnboardVoice(OnboardChannel channel, SpeakerProfile profile, bool ranged = false)
     {
         _channel = channel;
+        Ranged = ranged;
+        _fade = ranged ? 0f : 1f; // ホームと列車の間の音は、聞こえ始めも 0 から上げる（いきなり大きな音で入らないように）
         var p = profile;
         var oh = Math.Min(p.OutsideHigh, 7500); // 16kHz の音声の上限（8kHz）より下に
         var ih = Math.Min(p.InsideHigh, 7500);
         (_filters, _reverb, _drive, _level) = channel switch
         {
-            OnboardChannel.Outside => (new[] { Biquad.HighPass(p.OutsideLow, Rate), Biquad.HighPass(p.OutsideLow, Rate), Biquad.LowPass(oh, Rate), Biquad.LowPass(oh, Rate) },
-                new Reverb(Reverb.Platform), p.OutsideDrive, p.Level),
+            OnboardChannel.Outside or OnboardChannel.Station =>
+                (new[] { Biquad.HighPass(p.OutsideLow, Rate), Biquad.HighPass(p.OutsideLow, Rate), Biquad.LowPass(oh, Rate), Biquad.LowPass(oh, Rate) },
+                new Reverb(channel == OnboardChannel.Station ? Reverb.Station : Reverb.Platform), p.OutsideDrive, p.Level),
             OnboardChannel.Inside => (new[] { Biquad.HighPass(p.InsideLow, Rate), Biquad.LowPass(ih, Rate) }, new Reverb(Reverb.Car), p.InsideDrive, p.Level),
             _ => (new[] { Biquad.HighPass(300, Rate), Biquad.HighPass(300, Rate), Biquad.LowPass(3400, Rate), Biquad.LowPass(3400, Rate) }, (Reverb?)null, 1.6f, 1f)
         };
@@ -329,7 +431,20 @@ internal sealed class OnboardVoice : ISampleProvider
             foreach (var f in _filters) x = f.Process(x);
             if (drive > 0) x = (float)Math.Tanh(x * drive) / norm * 0.85f; // スピーカーの割れ（古い形式ほど強い）
             x *= _level; // 音圧（新しい形式ほど高い。頭は最後に丸める）
+            var dry = x;
             if (_reverb != null) x = _reverb.Process(x);
+            if (Ranged)
+            {
+                // 範囲の出入り: 約1秒で音量を上げ下げする。ドアが閉まっていれば、低い音だけにして小さくする
+                var target = Target;
+                _fade += Math.Clamp(target - _fade, -1f / (Rate * FadeSeconds), 1f / (Rate * FadeSeconds));
+                var muffleTarget = Muffled ? 1f : 0f;
+                _muffle += Math.Clamp(muffleTarget - _muffle, -1f / (Rate * MuffleSeconds), 1f / (Rate * MuffleSeconds));
+                // こもらせるときは響きを切る（ドア越しに響きだけが残ると耳障り）
+                x = x * (1 - _muffle) + dry * _muffle;
+                var low = _muffleLow2.Process(_muffleLow1.Process(x));
+                x = (x * (1 - _muffle) + low * _muffle * 1.3f) * (1 - 0.35f * _muffle) * _fade;
+            }
             buffer[offset + i] = Math.Clamp(x * gain, -1f, 1f);
         }
 
@@ -344,6 +459,9 @@ internal sealed class Reverb
 
     /// <summary>ホーム: ほどほどの響き（約0.8秒）と、0.18秒後の弱い返り。</summary>
     public static readonly Kind Platform = new([53, 61, 71, 79], 0.66f, 0.40f, 0.22f, 0.95f, 180, 0.12f);
+
+    /// <summary>駅の拡声器: ホームのあちこちのスピーカーから重なって聞こえる、少し長めの響きと、0.22秒後の弱い返り。</summary>
+    public static readonly Kind Station = new([59, 67, 73, 83], 0.64f, 0.45f, 0.16f, 0.95f, 220, 0.08f);
 
     /// <summary>車内: 短い響き（空いているとき。混むほど <see cref="Absorb"/> で短く・こもらせる）。</summary>
     public static readonly Kind Car = new([23, 29, 31, 37], 0.56f, 0.40f, 0.17f, 1f, 0, 0f);

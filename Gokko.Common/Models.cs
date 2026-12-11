@@ -46,6 +46,9 @@ public sealed class JoinResult
     /// 古いサーバーは送ってこない（false）ので、クライアントは添乗をやめ、放送装置を隠す。
     /// </summary>
     public bool Onboard { get; set; }
+
+    /// <summary>サーバーが駅係員を扱えるか。古いサーバーは送ってこない（false）ので、クライアントは駅係員として参加しない。</summary>
+    public bool StationStaff { get; set; }
 }
 
 /// <summary>クライアントからサーバーへ、0.5秒ごとに送る自分の状態。</summary>
@@ -111,6 +114,22 @@ public sealed class ClientReport
 
     /// <summary>自分の通信状況（同じ列番の相手の「通信状況」に出す）。</summary>
     public LinkHealth? Link { get; set; }
+
+    /// <summary>
+    /// 駅係員の放送が聞こえる範囲を決めるための位置: いま近づいている（止まっている・過ぎたばかりの）駅の、停目の表の駅名（ダイヤの駅名）・
+    /// 方向（"up"・"down"）・番線（番線のない駅は ""）と、先頭から6両停目までの残り（m。過ぎていれば負）。
+    /// 止まる駅も通過する駅も入る。分からなければ駅名が空。
+    /// </summary>
+    public string PlatformStation { get; set; } = "";
+
+    public string PlatformDir { get; set; } = "";
+
+    public string PlatformTrack { get; set; } = "";
+
+    public float PlatformRemaining { get; set; }
+
+    /// <summary>扉が開いているか（駅係員の画面の在線と、駅係員が聞く車内放送のこもり方に使う）。運転士と、自動運転の車掌が送る。</summary>
+    public bool DoorsOpen { get; set; }
 }
 
 /// <summary>
@@ -215,6 +234,9 @@ public sealed class ClientState
 
     /// <summary>列車ごとの放送装置の状態（その人から見たもの）。列番がなければ null。</summary>
     public OnboardState? Onboard { get; set; }
+
+    /// <summary>駅係員へ: 立っているホームと、そこにいる列車。ほかの人には null。</summary>
+    public StationStaffState? StationStaff { get; set; }
 
     /// <summary>列車無線の状態（その人から見たもの）。</summary>
     public TrainRadioState? TrainRadio { get; set; }

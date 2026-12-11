@@ -114,6 +114,18 @@ public static class Protocol
     /// <summary>放送装置の音声 40ms 分を送る（応答を待たない）。引数 <see cref="OnboardPacket"/>。</summary>
     public const string SendOnboardAudio = "SendOnboardAudio";
 
+    /// <summary>駅係員: 担当ホーム（立つホーム）を選ぶ。引数はホームの ID（<see cref="StationPlatformInfo.Id"/>。"" で選ばない）、戻り値 <see cref="TrainRadioResult"/>。</summary>
+    public const string SetStationPlatform = "SetStationPlatform";
+
+    /// <summary>駅係員: 放送範囲（スイッチの位置。0〜3 が F1〜F4）を選ぶ。引数 int、戻り値 <see cref="TrainRadioResult"/>。</summary>
+    public const string SetStationTarget = "SetStationTarget";
+
+    /// <summary>駅係員: ゲームに映す列車を選ぶ。引数は列番（"" で自動）、戻り値 <see cref="TrainRadioResult"/>。</summary>
+    public const string SetStationMirror = "SetStationMirror";
+
+    /// <summary>駅係員: 放送を流す・止める。引数 bool、戻り値 <see cref="TrainRadioResult"/>。</summary>
+    public const string SetStationBroadcast = "SetStationBroadcast";
+
     /// <summary>サーバー → クライアント: 放送装置の音声。引数 <see cref="OnboardPacket"/>。</summary>
     public const string ReceiveOnboardAudio = "ReceiveOnboardAudio";
 

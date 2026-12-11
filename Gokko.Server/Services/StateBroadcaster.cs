@@ -39,14 +39,16 @@ public sealed class StateBroadcaster : BackgroundService
     private readonly BlockSignals _blocks;
     private readonly OccupancyLog _occupancy;
     private readonly OnboardAudio _onboard;
+    private readonly StationStaffs _staffs;
     private readonly AiTrains _ai;
     private readonly ServerLoad _load;
 
     public StateBroadcaster(IHubContext<GameHub> hub, PlayerRegistry players, IncidentManager incidents, GameClock clock,
         GameData data, RouteEngine routes, SignalCalculator signals, ServerOptions options, CentralControl central, ProtectionRadio radio,
         CrewRelay crew, TrainRadio trainRadio, DispatcherProtection dispatcherProtection, BlockSignals blocks, OccupancyLog occupancy, OnboardAudio onboard,
-        AiTrains ai, ServerLoad load, ILogger<StateBroadcaster> logger)
+        AiTrains ai, ServerLoad load, StationStaffs staffs, ILogger<StateBroadcaster> logger)
     {
+        _staffs = staffs;
         _ai = ai;
         _load = load;
         _onboard = onboard;
@@ -147,9 +149,10 @@ public sealed class StateBroadcaster : BackgroundService
         var conductors = _crew.Conductors().Where(c => !_players.IsJoined(c.ConnectionId)).ToList(); // 自動運転の車掌は運転士と同じに送る（下の運転士の配信）
         var riders = _crew.Riders();
         var dispatchers = _trainRadio.Dispatchers();
+        var staffIds = _staffs.StaffIds();
         // 接続している人の数: 運転士・車掌・司令員（にぎやかしの列車・継続乗務の在線は数えない）
         var playerCount = players.Count(p => !PlayerRegistry.IsVirtual(p.ConnectionId)) + conductors.Count + dispatchers.Count;
-        if (players.Count == 0 && conductors.Count == 0 && riders.Count == 0 && dispatchers.Count == 0) return 0;
+        if (players.Count == 0 && conductors.Count == 0 && riders.Count == 0 && dispatchers.Count == 0 && staffIds.Count == 0) return 0;
         var radioViews = _trainRadio.Views(); // 列車無線（その人から見た状態）
         var onboardViews = _onboard.Views(); // 列車ごとの放送装置（その人から見た状態）
         var conductorCount = conductors.Where(c => c.TrainNumber.Length > 0).GroupBy(c => c.TrainNumber).ToDictionary(g => g.Key, g => g.Count());
@@ -356,6 +359,14 @@ public sealed class StateBroadcaster : BackgroundService
                     TrainRadio = radioViews.GetValueOrDefault(id), DispatcherProtection = protection, ProtectionSources = sources
                 });
         }
+
+        // 駅係員: 時刻・特発と、立っているホームの状態・放送だけ
+        foreach (var id in staffIds)
+            Send(id, new ClientState
+            {
+                DiaMode = _central.DiaMode, GameTime = gameTime, ActiveCrossings = activeNames, PlayerCount = playerCount,
+                Onboard = onboardViews.GetValueOrDefault(id), StationStaff = _staffs.ViewOf(id)
+            });
 
         RecordParts(prepMs, Ms(loopStarted), signalMs, aiMs, sendCallMs);
         var waitStarted = System.Diagnostics.Stopwatch.GetTimestamp();

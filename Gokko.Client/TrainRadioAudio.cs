@@ -11,7 +11,7 @@ namespace Gokko.Client;
 /// ・受話: 人ごとの音量 × 受話音量。無線風の音（選んだとき）。防護無線の受報中は小さくする
 /// （共同制作者の「列車無線」のパーツをもとに、音の設定を足したもの）
 /// </summary>
-public sealed class TrainRadioAudio : VoiceAudioBase
+public sealed class TrainRadioAudio : VoiceAudioBase, ISoundSettingsAudio
 {
     /// <summary>マイクの感度（ブースト）の上限（10倍 = +20dB）。</summary>
     public const float MaxMicGain = 10f;
