@@ -25,10 +25,10 @@ public sealed class StationStaffForm : Form
     private readonly GameLink _game = new();
     private readonly CrewController _crewPanel;
     private readonly OnboardAudio _audio;
-    private readonly TextBox _passwordBox = new() { UseSystemPasswordChar = true, Width = 160 };
+    private readonly TextBox _passwordBox = new() { UseSystemPasswordChar = true, Width = 140 };
     private readonly Button _connectButton = new() { AutoSize = true, FlatStyle = FlatStyle.Flat, Padding = new Padding(10, 2, 10, 2) };
     private readonly Label _status = new() { AutoSize = true, Margin = new Padding(10, 7, 0, 0) };
-    private readonly Label _detail = new() { AutoSize = true, ForeColor = Muted, MaximumSize = new Size(480, 0) };
+    private readonly Label _detail = new() { AutoSize = true, ForeColor = Muted };
     private readonly ComboBox _stationBox = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
     private readonly ComboBox _platformBox = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
     private readonly StationSwitchPanel _switch = new() { Margin = new Padding(0, 10, 0, 0) };
@@ -37,8 +37,8 @@ public sealed class StationStaffForm : Form
     private readonly Button _soundButton = new() { Text = "音の設定", AutoSize = true, Height = 44, FlatStyle = FlatStyle.Flat, Margin = new Padding(12, 0, 0, 0), Padding = new Padding(10, 0, 10, 0) };
     private readonly ProgressBar _micBar = new() { Height = 6, Maximum = 100, Margin = new Padding(0, 6, 0, 0) };
     private readonly TrackBar _volume = new() { Minimum = 0, Maximum = 200, TickFrequency = 25, Width = 220, AutoSize = false, Height = 30 };
-    private readonly TableLayoutPanel _trainTable = new() { AutoSize = true, ColumnCount = 4, Margin = new Padding(0, 2, 0, 0), Width = 480 };
-    private readonly Label _gameLabel = new() { AutoSize = true, ForeColor = Muted, MaximumSize = new Size(480, 0), Margin = new Padding(0, 8, 0, 0) };
+    private readonly TableLayoutPanel _trainTable = new() { AutoSize = true, ColumnCount = 4, Margin = new Padding(0, 2, 0, 0) };
+    private readonly Label _gameLabel = new() { AutoSize = true, ForeColor = Muted, Margin = new Padding(0, 8, 0, 0) };
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 100 };
     private List<StationInfo> _stations = new();
     private RadioSettingsForm? _settingsForm;
@@ -70,8 +70,6 @@ public sealed class StationStaffForm : Form
         Text = $"特発共有クライアント（駅係員）  ID:{crew.Id}";
         Font = new Font("Yu Gothic UI", 10f);
         BackColor = Back;
-        ClientSize = new Size(540, 760);
-        MinimumSize = new Size(540, 560);
         StartPosition = FormStartPosition.CenterScreen;
         _passwordBox.Text = config.Password;
         if (Environment.GetEnvironmentVariable("GOKKO_PASSWORD") is { } pw) _passwordBox.Text = pw; // 開発用
@@ -114,6 +112,13 @@ public sealed class StationStaffForm : Form
                                  - _soundButton.PreferredSize.Width - _soundButton.Margin.Horizontal - _broadcastButton.Margin.Horizontal;
         _micBar.Width = _switch.Width;
         _stationBox.Width = _platformBox.Width = _switch.Width - 90; // 欄の右端も盤にそろえる（ラベル 84 + 間 6）
+        _trainTable.Width = _switch.Width;
+        _detail.MaximumSize = _gameLabel.MaximumSize = new Size(_switch.Width, 0);
+
+        // 窓の大きさ: 幅は盤（＋左右の余白とスクロールバー）まで縮められる。高さは足りなければスクロールする
+        var width = _switch.Width + page.Padding.Horizontal + SystemInformation.VerticalScrollBarWidth;
+        ClientSize = new Size(width, 760);
+        MinimumSize = new Size(width + (Width - ClientSize.Width), 360);
         page.Controls.Add(talk);
         page.Controls.Add(_micBar);
 
