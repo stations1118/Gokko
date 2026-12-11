@@ -21,6 +21,15 @@ public sealed class RadioLogOptions
 
     /// <summary>ディスクの空きがこれ（MB）を切ったら、録るのを止める（ほかのデータを書けなくしないため）。</summary>
     public int MinFreeMegabytes { get; set; } = 5120;
+
+    /// <summary>交信をゴミ箱に入れられる役職（どれか1つあればよい）。空なら、ログインした人なら誰でも。ゴミ箱を見る・戻す・消すのは役職「管理者」だけ。</summary>
+    public string[] TrashRoles { get; set; } = [CrewRoster.DispatcherRole, CrewRoster.AdminRole];
+
+    /// <summary>ゴミ箱に入れてから完全に消すまでの時間（時間）。人（運転士・車掌・司令員）が話した交信。</summary>
+    public int TrashHumanHours { get; set; } = 7 * 24;
+
+    /// <summary>同じく、自動の司令と自動運転列車だけの交信。</summary>
+    public int TrashAutoHours { get; set; } = 24;
 }
 
 /// <summary>交信1件の目録（Data/RadioLog/日付/ID.json）。聞き返しの画面（radio-log.html）の一覧に出す。</summary>
@@ -49,6 +58,16 @@ public sealed class RadioLogEntry
     public List<RadioLogUtterance> Utterances { get; set; } = new();
     /// <summary>当時の在線の写しの数。</summary>
     public int TidCount { get; set; }
+
+    // ---- ゴミ箱に入れたものだけ（Data/RadioLog/.trash/日付/ID.json） ----
+    public DateTimeOffset? TrashedUtc { get; set; }
+    /// <summary>ゴミ箱に入れた人の社員番号と名前。</summary>
+    public string? TrashedBy { get; set; }
+    public string? TrashedByName { get; set; }
+    /// <summary>完全に消す時刻。</summary>
+    public DateTimeOffset? PurgeUtc { get; set; }
+    /// <summary>人が話した交信か（完全に消すまでの時間を決める）。</summary>
+    public bool? Human { get; set; }
 }
 
 public sealed class RadioLogSpeaker
@@ -57,6 +76,8 @@ public sealed class RadioLogSpeaker
     public string Name { get; set; } = "";
     public string Train { get; set; } = "";
     public bool Dispatcher { get; set; }
+    /// <summary>自動の司令・自動運転列車の声か。この欄がなかったころの記録は、名札（「館浜司令（自動）」「…（自動運転）」）で見分ける。</summary>
+    public bool Auto { get; set; }
 }
 
 /// <summary>発話1つ（話した人の番号・交信の始まりからのミリ秒・長さ）。</summary>
@@ -129,13 +150,18 @@ public sealed class RadioRecorder : BackgroundService
     private readonly object _gate = new();
     private readonly Dictionary<long, Session> _sessions = new();
     private readonly SortedDictionary<string, List<RadioLogEntry>> _index = new(StringComparer.Ordinal); // 日付 → 交信（古い順）
+    private readonly List<RadioLogEntry> _trash = new(); // ゴミ箱（入れた順）
+    private readonly string _trashDir;
     private bool _lowDisk;
+
+    private static readonly string[] Exts = [".rlog", ".json", ".tid.json.gz"];
 
     public RadioRecorder(string dataDir, ServerOptions options, TrainRadio radio, GameClock gameClock, RouteEngine engine, RelayPanels panels,
         TimeProvider clock, IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions> json, ILogger<RadioRecorder> logger)
     {
         _options = options.RadioLog;
         _dir = Path.Combine(dataDir, "RadioLog");
+        _trashDir = Path.Combine(_dir, ".trash"); // 日付の形でないので、目録・古い日の掃除には入らない
         _radio = radio;
         _gameClock = gameClock;
         _engine = engine;
@@ -189,7 +215,7 @@ public sealed class RadioRecorder : BackgroundService
                 speaker = s.Speakers.Count;
                 if (speaker > byte.MaxValue) return;
                 s.SpeakerOf[senderId] = speaker;
-                s.Speakers.Add(new RadioLogSpeaker { Label = info.SpeakerLabel, Name = info.SpeakerName, Train = info.SpeakerTrain, Dispatcher = info.SpeakerIsDispatcher });
+                s.Speakers.Add(new RadioLogSpeaker { Label = info.SpeakerLabel, Name = info.SpeakerName, Train = info.SpeakerTrain, Dispatcher = info.SpeakerIsDispatcher, Auto = info.SpeakerIsAuto });
             }
 
             var ms = (int)(now - s.StartUtc).TotalMilliseconds;
@@ -421,19 +447,18 @@ public sealed class RadioRecorder : BackgroundService
             {
                 var date = Path.GetFileName(dir);
                 if (!IsDate(date)) continue;
-                var list = new List<RadioLogEntry>();
-                foreach (var file in Directory.GetFiles(dir, "*.json"))
-                    try
-                    {
-                        if (JsonSerializer.Deserialize<RadioLogEntry>(File.ReadAllText(file), _json) is { } e && e.Id.Length > 0) list.Add(e);
-                    }
-                    catch
-                    {
-                        // 壊れた目録は飛ばす
-                    }
-
-                _index[date] = list.OrderBy(e => e.StartUtc).ToList();
+                _index[date] = ReadDir(dir, date).OrderBy(e => e.StartUtc).ToList();
             }
+
+            if (Directory.Exists(_trashDir))
+                foreach (var dir in Directory.GetDirectories(_trashDir))
+                {
+                    var date = Path.GetFileName(dir);
+                    if (!IsDate(date)) continue;
+                    _trash.AddRange(ReadDir(dir, date).Where(e => e.TrashedUtc != null));
+                }
+
+            _trash.Sort((a, b) => Nullable.Compare(a.TrashedUtc, b.TrashedUtc));
         }
         catch (Exception e)
         {
@@ -441,18 +466,45 @@ public sealed class RadioRecorder : BackgroundService
         }
     }
 
-    private long TotalBytes()
+    private List<RadioLogEntry> ReadDir(string dir, string date)
     {
-        lock (_gate) return _index.Values.Sum(l => l.Sum(e => e.Bytes));
+        var list = new List<RadioLogEntry>();
+        foreach (var file in Directory.GetFiles(dir, "*.json"))
+            try
+            {
+                if (JsonSerializer.Deserialize<RadioLogEntry>(File.ReadAllText(file), _json) is { } e && IsId(e.Id))
+                {
+                    if (e.Date.Length == 0) e.Date = date;
+                    if (e.Date == date) list.Add(e);
+                }
+            }
+            catch
+            {
+                // 壊れた目録は飛ばす
+            }
+
+        return list;
     }
 
-    /// <summary>残す日数より古い日と、全体の上限を超えた分（古い交信から）を消す。</summary>
+    private long TotalBytes()
+    {
+        lock (_gate) return _index.Values.Sum(l => l.Sum(e => e.Bytes)) + _trash.Sum(e => e.Bytes);
+    }
+
+    private string OldestDate() =>
+        TimeZoneInfo.ConvertTime(_clock.GetUtcNow(), Japan).Date.AddDays(-Math.Max(1, _options.KeepDays) + 1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// 残す日数より古い日と、全体の上限を超えた分（古い交信から）を消す。ゴミ箱は、消す時刻を過ぎたものを消す
+    /// （残す日数とは別。上限を超えたときは、ゴミ箱の古いものから先に消す）。
+    /// </summary>
     private void Prune()
     {
-        var today = TimeZoneInfo.ConvertTime(_clock.GetUtcNow(), Japan).Date;
-        var oldest = today.AddDays(-Math.Max(1, _options.KeepDays) + 1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var now = _clock.GetUtcNow();
+        var oldest = OldestDate();
         var max = (long)_options.MaxMegabytes * 1024 * 1024;
         var remove = new List<RadioLogEntry>();
+        var removeTrash = new List<RadioLogEntry>();
         var removeDays = new List<string>();
         lock (_gate)
         {
@@ -462,7 +514,17 @@ public sealed class RadioRecorder : BackgroundService
                 _index.Remove(date);
             }
 
-            var total = _index.Values.Sum(l => l.Sum(e => e.Bytes));
+            removeTrash.AddRange(_trash.Where(e => e.PurgeUtc is not { } t || t <= now));
+            _trash.RemoveAll(removeTrash.Contains);
+
+            var total = _index.Values.Sum(l => l.Sum(e => e.Bytes)) + _trash.Sum(e => e.Bytes);
+            while (total > max && _trash.Count > 0)
+            {
+                total -= _trash[0].Bytes;
+                removeTrash.Add(_trash[0]);
+                _trash.RemoveAt(0);
+            }
+
             foreach (var (date, list) in _index.ToList())
             {
                 while (total > max && list.Count > 0)
@@ -493,11 +555,12 @@ public sealed class RadioRecorder : BackgroundService
 
         foreach (var date in removeDays)
             try { Directory.Delete(Path.Combine(_dir, date), true); } catch (Exception e) { _logger.LogWarning(e, "古い交信の記録 {Date} を消せませんでした", date); }
-        foreach (var e in remove)
-            foreach (var ext in new[] { ".rlog", ".json", ".tid.json.gz" })
-                try { File.Delete(Path.Combine(_dir, e.Date, e.Id + ext)); } catch { }
+        foreach (var e in remove) DeleteFiles(_dir, e);
+        foreach (var e in removeTrash) DeleteFiles(_trashDir, e);
         if (removeDays.Count > 0 || remove.Count > 0)
             _logger.LogInformation("古い交信の記録を消しました（{Days}日分・{Count}件）", removeDays.Count, remove.Count);
+        if (removeTrash.Count > 0)
+            _logger.LogInformation("ゴミ箱の交信の記録を完全に消しました（{Count}件）", removeTrash.Count);
 
         // 空きが戻っていたら、また録る
         if (_lowDisk && FreeBytes() is { } free && free >= (long)_options.MinFreeMegabytes * 1024 * 1024) _lowDisk = false;
@@ -511,7 +574,7 @@ public sealed class RadioRecorder : BackgroundService
     public List<object> Days()
     {
         lock (_gate)
-            return _index.Reverse().Select(kv => (object)new { date = kv.Key, count = kv.Value.Count, seconds = kv.Value.Sum(e => e.DurationMs) / 1000 }).ToList();
+            return _index.Reverse().Where(kv => kv.Value.Count > 0).Select(kv => (object)new { date = kv.Key, count = kv.Value.Count, seconds = kv.Value.Sum(e => e.DurationMs) / 1000 }).ToList();
     }
 
     public long UsedBytes() => TotalBytes();
@@ -522,13 +585,172 @@ public sealed class RadioRecorder : BackgroundService
         lock (_gate) return _index.TryGetValue(date, out var list) ? list.ToList() : new List<RadioLogEntry>();
     }
 
-    /// <summary>交信のファイルの場所（目録にあるものだけ）。ext は ".rlog" か ".tid.json.gz"。</summary>
-    public string? FileOf(string date, string id, string ext)
+    /// <summary>交信のファイルの場所（目録にあるものだけ）。ext は ".rlog" か ".tid.json.gz"。trash ならゴミ箱の中から。</summary>
+    public string? FileOf(string date, string id, string ext, bool trash = false)
     {
         if (!IsDate(date) || !IsId(id)) return null;
         lock (_gate)
-            if (!_index.TryGetValue(date, out var list) || list.All(e => e.Id != id)) return null;
-        var path = Path.Combine(_dir, date, id + ext);
+            if (trash ? !_trash.Any(e => e.Date == date && e.Id == id) : !_index.TryGetValue(date, out var list) || list.All(e => e.Id != id)) return null;
+        var path = Path.Combine(trash ? _trashDir : _dir, date, id + ext);
         return File.Exists(path) ? path : null;
+    }
+
+    // ---- ゴミ箱（入れる: 役職 TrashRoles の人。見る・戻す・消す: 管理者だけ。決めるのはエンドポイント） ----
+
+    /// <summary>
+    /// 人（運転士・車掌・司令員）が絡む交信か。話した人に、自動の司令・自動運転列車でない人がいるか、通話の司令が人の司令員なら true。
+    /// 自動の司令と自動運転列車だけのやり取りなら false（ゴミ箱で早く消す）。
+    /// </summary>
+    public static bool IsHuman(RadioLogEntry e) =>
+        e.Speakers.Any(s => !IsAuto(s)) || (e.Dispatcher.Length > 0 && e.Dispatcher != TrainRadio.AutoDispatcherLabel);
+
+    private static bool IsAuto(RadioLogSpeaker s) =>
+        s.Auto || s.Label == TrainRadio.AutoDispatcherLabel || s.Label.EndsWith("（自動運転）", StringComparison.Ordinal);
+
+    /// <summary>ゴミ箱の中身（新しく入れたものから）。</summary>
+    public List<RadioLogEntry> TrashList()
+    {
+        lock (_gate) return Enumerable.Reverse(_trash).ToList();
+    }
+
+    public int TrashCount()
+    {
+        lock (_gate) return _trash.Count;
+    }
+
+    /// <summary>交信をゴミ箱に入れる（ファイルを .trash/日付/ へ移して、一覧から外す）。うまくいかなければ理由を返す。</summary>
+    public string? Trash(string date, string id, string crewId, string crewName)
+    {
+        if (!IsDate(date) || !IsId(id)) return "交信の指定が正しくありません";
+        lock (_gate)
+        {
+            if (!_index.TryGetValue(date, out var list) || list.Find(x => x.Id == id) is not { } e) return "その交信はもうありません";
+            var now = _clock.GetUtcNow();
+            var human = IsHuman(e);
+            try
+            {
+                MoveFiles(Path.Combine(_dir, date), Path.Combine(_trashDir, date), id);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "交信の記録 {Date}/{Id} をゴミ箱に入れられませんでした", date, id);
+                return "ゴミ箱に入れられませんでした";
+            }
+
+            list.Remove(e);
+            if (list.Count == 0) _index.Remove(date);
+            e.TrashedUtc = now;
+            e.TrashedBy = crewId;
+            e.TrashedByName = crewName;
+            e.Human = human;
+            e.PurgeUtc = now.AddHours(Math.Max(1, human ? _options.TrashHumanHours : _options.TrashAutoHours));
+            WriteMeta(_trashDir, e);
+            _trash.Add(e);
+            _logger.LogInformation("交信の記録 {Date}/{Id} をゴミ箱に入れました（{Purge:yyyy-MM-dd HH:mm} UTC に完全に消します）", date, id, e.PurgeUtc);
+            return null;
+        }
+    }
+
+    /// <summary>ゴミ箱から元に戻す。</summary>
+    public string? Restore(string date, string id)
+    {
+        if (!IsDate(date) || !IsId(id)) return "交信の指定が正しくありません";
+        lock (_gate)
+        {
+            if (_trash.Find(x => x.Date == date && x.Id == id) is not { } e) return "その交信はゴミ箱にありません";
+            if (string.CompareOrdinal(date, OldestDate()) < 0) return $"残す日数（{_options.KeepDays}日）を過ぎた日の交信なので、戻せません";
+            try
+            {
+                MoveFiles(Path.Combine(_trashDir, date), Path.Combine(_dir, date), id);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "交信の記録 {Date}/{Id} を戻せませんでした", date, id);
+                return "戻せませんでした";
+            }
+
+            _trash.Remove(e);
+            e.TrashedUtc = null;
+            e.TrashedBy = null;
+            e.TrashedByName = null;
+            e.PurgeUtc = null;
+            e.Human = null;
+            WriteMeta(_dir, e);
+            if (!_index.TryGetValue(date, out var list)) _index[date] = list = new List<RadioLogEntry>();
+            list.Add(e);
+            list.Sort((a, b) => a.StartUtc.CompareTo(b.StartUtc));
+            TryDeleteEmpty(Path.Combine(_trashDir, date));
+            return null;
+        }
+    }
+
+    /// <summary>ゴミ箱から完全に消す。</summary>
+    public string? Purge(string date, string id)
+    {
+        if (!IsDate(date) || !IsId(id)) return "交信の指定が正しくありません";
+        RadioLogEntry? e;
+        lock (_gate)
+        {
+            e = _trash.Find(x => x.Date == date && x.Id == id);
+            if (e == null) return "その交信はゴミ箱にありません";
+            _trash.Remove(e);
+        }
+
+        DeleteFiles(_trashDir, e);
+        return null;
+    }
+
+    private static void MoveFiles(string from, string to, string id)
+    {
+        Directory.CreateDirectory(to);
+        var moved = new List<string>();
+        try
+        {
+            foreach (var ext in Exts)
+            {
+                var src = Path.Combine(from, id + ext);
+                if (!File.Exists(src)) continue;
+                File.Move(src, Path.Combine(to, id + ext), true);
+                moved.Add(ext);
+            }
+        }
+        catch
+        {
+            // 途中で失敗したら、移した分を戻す（片方に分かれたままにしない）
+            foreach (var ext in moved)
+                try { File.Move(Path.Combine(to, id + ext), Path.Combine(from, id + ext), true); } catch { }
+            throw;
+        }
+    }
+
+    private void WriteMeta(string root, RadioLogEntry e)
+    {
+        try
+        {
+            File.WriteAllText(Path.Combine(root, e.Date, e.Id + ".json"), JsonSerializer.Serialize(e, _json));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "交信の記録 {Date}/{Id} の目録を書けませんでした", e.Date, e.Id);
+        }
+    }
+
+    private void DeleteFiles(string root, RadioLogEntry e)
+    {
+        foreach (var ext in Exts)
+            try { File.Delete(Path.Combine(root, e.Date, e.Id + ext)); } catch { }
+        // 空になった日のフォルダは、ゴミ箱の側だけ消す（録音の側は、書いている途中の交信とぶつからないよう残す）
+        if (root == _trashDir) TryDeleteEmpty(Path.Combine(root, e.Date));
+    }
+
+    private static void TryDeleteEmpty(string dir)
+    {
+        try
+        {
+            if (Directory.Exists(dir) && !Directory.EnumerateFileSystemEntries(dir).Any()) Directory.Delete(dir);
+        }
+        catch
+        {
+        }
     }
 }
