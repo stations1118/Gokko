@@ -596,6 +596,20 @@ public sealed class RelayStation
             if (now >= m.Until) { _point[p] = m.Target; _moving.Remove(p); Event("pointEnd", p); }
 
         _keyChanged(_keyIn && _keyPos == "R");   // 鍵が R の駅は、自動の進路から切り離す（RouteEngine が見る）
+        // 駅扱い（鍵が R）になったとき・やめたとき（2026-12-11 ユーザーの決定）
+        var keyLocal = KeyLocal();
+        if (keyLocal != _wasKeyLocal)
+        {
+            _wasKeyLocal = keyLocal;
+            if (keyLocal && _gradOn)
+            {
+                // 駅扱いになったら、その駅の人間卒業モードの申請は取り下げる。残すと、鍵を N に戻した瞬間に自動ではなく人間卒業モードになる
+                _gradOn = false; _gradBy = null;
+                Event("graduate", "off");
+                _note($"信号制御盤 {Data.Name}: 駅扱いになったので、人間卒業モードの申請を取り下げました");
+            }
+            else if (!keyLocal) ReturnToAuto();
+        }
         _graduateChanged(_gradOn);   // 人間卒業モードの申請も、鍵と同じく自動の進路から切り離す（許可と両方そろったとき）
         // 切替中: 申請と許可がそろったら、自動進路構成は新しい進路を取らない（CentralControl.IsPanelControlled）。すでに取った自動の進路が
         // 全部なくなる（列車が通り終わる）まで、画面からは扱わせない。なくなったら動作中にする（2026-12-06 ユーザーの指示。司令員がいないときにぶつからないように）
@@ -886,6 +900,18 @@ public sealed class RelayStation
     private bool _gradOn;          // 人間卒業モードの申請が出ている
     private string? _gradBy;       // 申請した人
     private bool _wasGraduate;     // 前の Update で人間卒業モードが動いていた
+    private bool _wasKeyLocal;     // 前の Update で駅扱い（鍵が R）だった
+
+    /// <summary>
+    /// 駅扱いをやめた（鍵を N に戻した・司令用管理画面で駅扱いをやめた）とき: 倒れている発点てこを定位へ、転てつてこを自動へ戻す。
+    /// 盤で取った進路は、てこを戻したのと同じく解ける（接近区間に列車がいれば接近鎖錠の時素のあと）。
+    /// 戻さないと、てこが倒れたままの進路が自動の間もゲームへ出続け、列車が通るたびに開き直す（2026-12-10 本番の新野崎）
+    /// </summary>
+    private void ReturnToAuto()
+    {
+        ReturnLevers();
+        foreach (var p in _ptLever.Where(kv => kv.Value != "A").Select(kv => kv.Key).ToList()) { _ptLever[p] = "A"; Event("lever", "p" + p); }
+    }
 
     /// <summary>倒れている発点てこを全部定位へ戻し、選んで待っている進路を取りやめる（人間卒業モードが止まったとき）。</summary>
     private void ReturnLevers()
@@ -936,14 +962,23 @@ public sealed class RelayStation
         if (KeyLocal()) return $"{Data.Name}は駅扱いで、信号制御盤で扱っています。人間卒業モードの画面からは扱えません";
         var names = id.Split('+');
         if (names.Any(n => !_routes.ContainsKey(n))) return "その進路はありません";
+        var changed = false;
         foreach (var r in names.Select(n => _routes[n]))
         {
-            if (_sig[r.Lever] == r.Side) { _sig[r.Lever] = "N"; Event("lever", "s" + r.Lever); }
-            if (_request.GetValueOrDefault(r.Lever) == r.Name) _request.Remove(r.Lever);
-            _through.Remove(r.Name);
-            if (_set.TryGetValue(r.Name, out var s)) s.Hold = false;   // 総括制御で保っている進路も、てこを戻したのと同じに
+            if (_sig[r.Lever] == r.Side) { _sig[r.Lever] = "N"; Event("lever", "s" + r.Lever); changed = true; }
+            if (_request.GetValueOrDefault(r.Lever) == r.Name) { _request.Remove(r.Lever); changed = true; }
+            if (_through.Remove(r.Name)) changed = true;
+            if (_set.TryGetValue(r.Name, out var s) && s.Hold) { s.Hold = false; changed = true; }   // 総括制御で保っている進路も、てこを戻したのと同じに
         }
-        return null;
+        if (changed) return null;
+        // てこはもう定位で、何も変わらない: 解けない理由を返す（成功にすると記録に「取り消す」と出るのに進路が残り、消えないように見える。2026-12-10 本番の新野崎 3L）
+        foreach (var r in names.Select(n => _routes[n]))
+        {
+            if (!_set.TryGetValue(r.Name, out var s)) continue;
+            if (s.Entered) return $"進路 {r.Name} は列車が中にいるので、列車が通り終わるまで解けません";
+            if (s.ReleaseUntil is { } until) return $"進路 {r.Name} は接近鎖錠の時素で解ける途中です（あと {Math.Max(0, (until - Now() + 999) / 1000)} 秒）";
+        }
+        return $"進路 {id} は取ってありません";
     }
 
     private string? AreaOfLever(string n) => Data.SignalLevers.FirstOrDefault(l => l.N == n)?.Area;
@@ -1280,6 +1315,8 @@ public sealed class RelayStation
                 // 人間卒業モードの申請（on）・取り下げ（off）。動くのは、司令用管理画面で区間の許可も出ているとき
                 var on = id == "on";
                 if (_gradOn == on) return null;
+                // 駅扱いの駅は申請を受けない（鍵を N に戻したら自動の進路に戻る。2026-12-11 ユーザーの決定）
+                if (on && KeyLocal()) return $"{Data.Name}は駅扱いで、信号制御盤で扱っています。人間卒業モードは申請できません（解放の鍵を N に戻すと、自動の進路に戻ります）";
                 _gradOn = on; _gradBy = on ? crewId : null;
                 Event("graduate", on ? "on" : "off");
                 return null;
