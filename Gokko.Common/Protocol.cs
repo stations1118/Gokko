@@ -139,6 +139,12 @@ public static class Protocol
     /// <summary>スマホ → サーバー: 参加する。引数 string（ログインの合い札）、戻り値 <see cref="PhoneJoinResult"/>。</summary>
     public const string PhoneJoin = "Join";
 
+    /// <summary>
+    /// スマホ → サーバー: 文字だけで参加する（マイク・音は使わない。PC のマイクと音はそのまま）。引数・戻り値は <see cref="PhoneJoin"/> と同じ。
+    /// 呼出・終了・文字の列車無線（ボタン・手打ち）・報告ボタンが使える。受話器（<see cref="PhoneJoin"/>）と同時に開いてもよい。
+    /// </summary>
+    public const string PhoneJoinText = "JoinText";
+
     /// <summary>スマホ → サーバー: 司令を呼び出す・取り消す・通話を終える・音声を送る（PC の同じ名前のメソッドと同じ引数）。</summary>
     public const string PhoneRequestCall = RequestRadioCall;
     public const string PhoneCancelCall = CancelRadioCall;

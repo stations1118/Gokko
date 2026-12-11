@@ -6,6 +6,8 @@ namespace Gokko.Server.Services;
 /// ・同じ社員番号で PC が2つ参加しているときは、新しく参加した方に結ぶ
 /// ・同じ社員番号でスマホを2つ開いたときは、新しく開いた方を使う（前のスマホには「つなぎ替えました」と出す）
 /// ・司令員は対象外
+/// ・文字だけのスマホ（マイク・音を使わない）は、受話器とは別に数える。何台でも開け、受話器と入れ替わらず、PC のマイクと音もそのまま
+///   （<see cref="Links"/>・<see cref="HasPhone"/> には入れない。<see cref="PcOf"/> では結ぶ）
 /// 結びつきは覚えず、PC の参加が変わるたびに探し直す（PC が抜ければ、そのまま「参加していません」になる）。
 /// </summary>
 public sealed class RadioPhones(PlayerRegistry players, CrewRelay relay)
@@ -13,6 +15,7 @@ public sealed class RadioPhones(PlayerRegistry players, CrewRelay relay)
     private readonly object _gate = new();
     private readonly Dictionary<string, string> _phones = new(); // スマホの接続ID → 社員番号
     private readonly Dictionary<string, string> _current = new(); // 社員番号 → いま使うスマホの接続ID
+    private readonly HashSet<string> _textOnly = new(); // 文字だけのスマホの接続ID
 
     /// <summary>スマホがひとつもないか（音声の中継で、探す手間を省く）。</summary>
     public bool IsEmpty
@@ -20,12 +23,19 @@ public sealed class RadioPhones(PlayerRegistry players, CrewRelay relay)
         get { lock (_gate) return _phones.Count == 0; }
     }
 
-    /// <summary>スマホを加える。同じ社員番号の前のスマホがあれば、その接続ID を返す。</summary>
-    public string? Add(string phoneId, string crewId)
+    /// <summary>スマホを加える。同じ社員番号の前のスマホ（受話器）があれば、その接続ID を返す。文字だけのスマホは入れ替えない。</summary>
+    public string? Add(string phoneId, string crewId, bool textOnly = false)
     {
         lock (_gate)
         {
             _phones[phoneId] = crewId;
+            if (textOnly)
+            {
+                _textOnly.Add(phoneId);
+                return null;
+            }
+
+            _textOnly.Remove(phoneId);
             var old = _current.GetValueOrDefault(crewId);
             _current[crewId] = phoneId;
             return old != null && old != phoneId ? old : null;
@@ -36,6 +46,7 @@ public sealed class RadioPhones(PlayerRegistry players, CrewRelay relay)
     {
         lock (_gate)
         {
+            _textOnly.Remove(phoneId);
             if (!_phones.Remove(phoneId, out var crewId)) return;
             if (_current.GetValueOrDefault(crewId) == phoneId) _current.Remove(crewId);
         }
@@ -44,6 +55,12 @@ public sealed class RadioPhones(PlayerRegistry players, CrewRelay relay)
     public bool IsPhone(string phoneId)
     {
         lock (_gate) return _phones.ContainsKey(phoneId);
+    }
+
+    /// <summary>文字だけのスマホか。</summary>
+    public bool IsTextOnly(string phoneId)
+    {
+        lock (_gate) return _textOnly.Contains(phoneId);
     }
 
     /// <summary>参加しているスマホ（接続ID → 社員番号）。</summary>
@@ -55,7 +72,7 @@ public sealed class RadioPhones(PlayerRegistry players, CrewRelay relay)
     /// <summary>同じ社員番号のスマホに置き換えられたか。</summary>
     public bool IsReplaced(string phoneId)
     {
-        lock (_gate) return _phones.TryGetValue(phoneId, out var crewId) && _current.GetValueOrDefault(crewId) != phoneId;
+        lock (_gate) return !_textOnly.Contains(phoneId) && _phones.TryGetValue(phoneId, out var crewId) && _current.GetValueOrDefault(crewId) != phoneId;
     }
 
     /// <summary>社員番号ごとの、PC の参加（運転士・車掌）のうち新しいもの。</summary>
@@ -97,11 +114,29 @@ public sealed class RadioPhones(PlayerRegistry players, CrewRelay relay)
         string crewId;
         lock (_gate)
         {
-            if (!_phones.TryGetValue(phoneId, out var id) || _current.GetValueOrDefault(id) != phoneId) return null;
+            if (!_phones.TryGetValue(phoneId, out var id) || (!_textOnly.Contains(phoneId) && _current.GetValueOrDefault(id) != phoneId)) return null;
             crewId = id;
         }
 
         return Pcs().GetValueOrDefault(crewId);
+    }
+
+    /// <summary>スマホごとの、結んでいる PC の接続ID（受話器・文字だけの両方。置き換えられた受話器と、PC が参加していないスマホは入れない）。</summary>
+    public Dictionary<string, string> PcOfPhones()
+    {
+        List<(string Phone, string CrewId)> usable;
+        lock (_gate)
+        {
+            if (_phones.Count == 0) return new();
+            usable = _phones.Where(kv => _textOnly.Contains(kv.Key) || _current.GetValueOrDefault(kv.Value) == kv.Key)
+                .Select(kv => (kv.Key, kv.Value)).ToList();
+        }
+
+        var pcs = Pcs();
+        var result = new Dictionary<string, string>();
+        foreach (var (phone, crewId) in usable)
+            if (pcs.TryGetValue(crewId, out var pc)) result[phone] = pc;
+        return result;
     }
 
     /// <summary>この PC にスマホを結んでいるか（そのあいだ、PC のマイクからの音声は捨てる）。</summary>
