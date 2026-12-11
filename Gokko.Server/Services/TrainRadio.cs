@@ -755,8 +755,25 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
         }
     }
 
-    /// <summary>参加者ごとの列車無線の状態（接続ID → 状態）。</summary>
-    public Dictionary<string, TrainRadioState> Views()
+    /// <summary>
+    /// 参加者ごとの列車無線の状態（接続ID → 状態）。作るのが重い（文を組むボタンに、近い踏切を探す）ので、作ったものを短いあいだ使い回す
+    /// （0.5秒ごとの配信・スマホへの1秒ごとの配信で同じものを使う）。操作のあとの配信は <paramref name="fresh"/> で作り直す。
+    /// 返したものは配る側で書き換えないこと（同じものをほかの配信でも使う）。
+    /// </summary>
+    public Dictionary<string, TrainRadioState> Views(bool fresh = false)
+    {
+        var now = Environment.TickCount64;
+        if (!fresh && _viewsCache is { } c && now - c.Tick < ViewsMaxAgeMs) return c.Views;
+        var views = BuildViews();
+        _viewsCache = new ViewsCache(views, now);
+        return views;
+    }
+
+    private const long ViewsMaxAgeMs = 450; // 0.5秒ごとの配信は毎回作り、そのあいだのスマホ・モニターへの配信は使い回す
+    private sealed record ViewsCache(Dictionary<string, TrainRadioState> Views, long Tick);
+    private volatile ViewsCache? _viewsCache;
+
+    private Dictionary<string, TrainRadioState> BuildViews()
     {
         var views = ViewsLocked();
         // 文を組むボタン・文の頭は、ほかの道具（列車の位置・指示）から作るので、鍵の外で入れる
