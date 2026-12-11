@@ -9,6 +9,8 @@
   ・録っているのは共通通話と一斉通告（通告への応答も）だけ。個別通話は録らない
   ・音は Opus のまま届くので、libopus の WebAssembly で展開し、無線風の音（voicefx.js。100% 固定）をかけて流す。波形も展開した音から描く
   ・当時の在線は、在線位置の画面（tid.html?embed=1&replay=1）を埋め込み、録音のときに残した在線の写しを再生位置に合わせて渡す
+  ・ゴミ箱のアイコンで削除（はい／いいえで確かめてから、ゴミ箱へ移す）。入れられるのはサーバーの設定 RadioLog:TrashRoles の役職の人。
+    ゴミ箱を見る・聞く・元に戻す・完全に削除するのは、役職「管理者」の人だけ。人が話した交信は1週間、自動の司令と自動運転列車だけの交信は1日で完全に消える
   見た目は Windows 7 ごろの事務用アプリ風（灰色の地・青みのガラスの窓枠・グラデーションのボタン）
 -->
 <style>
@@ -85,6 +87,20 @@
   .k-一斉通告 { color: #8a2a00; border-color: #e0a07a; background: #fff1e6; }
   .k-通告応答 { color: #6a4a00; border-color: #d6bf7a; background: #fffbe6; }
   .tag { color: #fff; background: #c42b1c; border-radius: 2px; padding: 0 4px; font-size: 11px; }
+  /* ゴミ箱 */
+  .lv td.act { width: 1%; text-align: right; padding-right: 4px; }
+  .bin { width: 22px; height: 20px; padding: 0; border: 1px solid transparent; border-radius: 3px; background: transparent; box-shadow: none; display: inline-grid; place-items: center; vertical-align: middle; }
+  .bin:hover { border-color: #a9c6e6; background: linear-gradient(#f4f9fe, #dbeafb); }
+  .bin svg { width: 14px; height: 14px; display: block; }
+  .lv td.act button:not(.bin) { min-width: 0; height: 20px; padding: 0 7px; margin-left: 3px; }
+  .trashbar { display: flex; gap: 10px; align-items: center; padding: 5px 10px; background: linear-gradient(#fff8dc, #fbeeb8); border-bottom: 1px solid #d9c27a; color: #5a4300; }
+  .trashbar b { font-weight: normal; color: #6a3c00; }
+  .trashbar button { margin-left: auto; }
+  .k-auto { color: #555; border-color: #bbb; background: #f4f4f4; }
+  .dlg .msg { display: flex; gap: 12px; align-items: flex-start; }
+  .dlg .msg .q { flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; color: #fff; font: bold 20px "Segoe UI", sans-serif;
+    background: radial-gradient(circle at 35% 30%, #8cc2f5, #2f73c2 70%); border: 1px solid #23548d; }
+  .dlg .msg .q.warn { background: radial-gradient(circle at 35% 30%, #f8c46a, #d98a0a 70%); border-color: #9a5f00; }
 
   /* 下: 再生と当時の在線 */
   .detail { background: #f0f0f0; border-bottom: 1px solid #c5d3e3; }
@@ -159,6 +175,7 @@
     <div class="cmdbar">
       <span class="cmd" id="cmdPlay"><i style="background:linear-gradient(#7fd27f,#2f9a2f)"></i>再生</span>
       <span class="cmd" id="cmdReload"><i style="background:linear-gradient(#9fc6ef,#3c7fc9)"></i>最新の情報に更新</span>
+      <span class="cmd" id="cmdTrash" hidden title="ゴミ箱（管理者だけ）"><svg width="14" height="14" viewBox="0 0 16 16"><path d="M3 4h10l-1 11H4z" fill="#dfe6ee" stroke="#5a6a80"/><path d="M2 3.5h12M6 2h4" stroke="#5a6a80" stroke-width="1.4"/><path d="M6.5 6.5v6M9.5 6.5v6" stroke="#5a6a80"/></svg><span id="cmdTrashText">ゴミ箱</span></span>
       <span class="sep"></span>
       <a class="cmd" href="menu.html" data-menu-link style="color:inherit;text-decoration:none"><i style="background:linear-gradient(#f5d77a,#d6a21c)"></i>乗務メニューへ</a>
       <span class="crumb"><span id="who" class="muted"></span><span class="cmd" id="cmdLogin">ログイン</span></span>
@@ -196,8 +213,12 @@
 
       <div class="right">
         <div class="lv">
+          <div class="trashbar" id="trashBar" hidden>
+            <b>ゴミ箱</b><span id="trashNote"></span>
+            <button id="trashBack">記録に戻る</button>
+          </div>
           <table>
-            <thead><tr><th>実時刻</th><th class="sort">ゲーム内</th><th>種類</th><th>列番</th><th>司令員</th><th>長さ</th><th>発話</th></tr></thead>
+            <thead id="listHead"></thead>
             <tbody id="list"></tbody>
           </table>
           <div class="empty" id="listEmpty" hidden></div>
@@ -251,6 +272,17 @@
   </div>
 </div>
 
+<!-- 確かめる小窓（はい／いいえ。誤って押したときのため、はじめは「いいえ」を選んでおく） -->
+<div class="dlgback" id="askBack" hidden>
+  <div class="dlg">
+    <div class="cap"><span class="ico"></span><span class="title" id="askTitle">確認</span></div>
+    <div class="body">
+      <div class="msg"><span class="q" id="askIcon">?</span><div><div id="askText"></div><div class="muted" id="askSub" style="margin-top:6px;white-space:pre-line"></div></div></div>
+      <div class="foot"><button id="askYes">はい(<u>Y</u>)</button><button class="def" id="askNo">いいえ(<u>N</u>)</button></div>
+    </div>
+  </div>
+</div>
+
 <script>
 (() => {
   const { RATE } = GokkoVoice, BIN_MS = 20; // 音の形・Opus の読み込みは共通の voice.js
@@ -280,12 +312,33 @@
     GokkoCrew.logout(); user = ""; token = ""; renderWho(); stopPlay(); showLogin(true);
   };
 
-  async function api(path, type = "json") {
-    const res = await fetch("/api/radio-log" + path, { headers: { "X-Crew-Token": token }, cache: "no-store" });
+  async function api(path, type = "json", method = "GET") {
+    const res = await fetch("/api/radio-log" + path, { method, headers: { "X-Crew-Token": token }, cache: "no-store" });
     if (res.status === 401) { GokkoCrew.clear(); user = ""; token = ""; renderWho(); showLogin(true); throw new Error("ログインしてください"); }
-    if (!res.ok) throw new Error("読み込めませんでした（HTTP " + res.status + "）");
+    if (!res.ok) {
+      const j = await res.json().catch(() => null);
+      throw new Error((j && j.message) || (method === "GET" ? "読み込めませんでした" : "できませんでした") + "（HTTP " + res.status + "）");
+    }
     return type === "json" ? res.json() : res.arrayBuffer();
   }
+
+  // ---- はい／いいえの小窓（はじめは「いいえ」。Esc・N でいいえ、Y ではい） ----
+  let askDone = null;
+  function ask(title, text, sub, warn) {
+    $("askTitle").textContent = title; $("askText").textContent = text; $("askSub").textContent = sub || "";
+    $("askIcon").textContent = warn ? "!" : "?"; $("askIcon").classList.toggle("warn", !!warn);
+    $("askBack").hidden = false;
+    setTimeout(() => $("askNo").focus(), 0);
+    return new Promise((resolve) => { askDone = (v) => { $("askBack").hidden = true; askDone = null; resolve(v); }; });
+  }
+  $("askYes").onclick = () => askDone && askDone(true);
+  $("askNo").onclick = () => askDone && askDone(false);
+  document.addEventListener("keydown", (ev) => {
+    if (!askDone) return;
+    const k = ev.key.toLowerCase();
+    if (k === "escape" || k === "n") { ev.preventDefault(); askDone(false); }
+    else if (k === "y") { ev.preventDefault(); askDone(true); }
+  }, true);
 
   // ---- 時刻 ----
   const toSec = (t) => { if (!t) return null; const p = t.split(":").map(Number); return p[0] * 3600 + p[1] * 60 + (p[2] || 0); };
@@ -300,10 +353,16 @@
 
   // ---- 日付・一覧 ----
   let entries = [], shown = [], cur = null;
+  let canTrash = false, admin = false, trashMode = false, trashHours = { human: 168, auto: 24 };
   async function loadDays() {
     if (!token) { showLogin(true); return; }
     try {
       const d = await api("/days");
+      canTrash = !!d.canTrash; admin = !!d.admin;
+      trashHours = { human: d.trashHumanHours || 168, auto: d.trashAutoHours || 24 };
+      if (!admin && trashMode) setTrashMode(false, true);
+      $("cmdTrash").hidden = !admin;
+      $("cmdTrashText").textContent = d.trashCount ? `ゴミ箱（${d.trashCount}）` : "ゴミ箱";
       const keep = $("day").value;
       $("day").innerHTML = d.days.length
         ? d.days.map((x) => `<option value="${x.date}">${x.date.replace(/-/g, "/")}（${"日月火水木金土"[new Date(x.date + "T00:00:00").getDay()]}）　${x.count}件</option>`).join("")
@@ -320,9 +379,56 @@
   }
 
   async function loadList() {
-    const date = $("day").value;
-    entries = date ? await api("/list?date=" + date) : [];
+    if (trashMode) entries = await api("/trash");
+    else { const date = $("day").value; entries = date ? await api("/list?date=" + date) : []; }
+    if (cur && !entries.some((e) => same(e, cur))) closeDetail();
     renderList();
+  }
+  const same = (a, b) => a && b && a.id === b.id && a.date === b.date;
+
+  // ゴミ箱を見る（管理者だけ）。日付を問わず、入れた新しい順に出す
+  function setTrashMode(on, quiet) {
+    trashMode = on;
+    closeDetail();
+    $("trashBar").hidden = !on;
+    $("cmdTrash").classList.toggle("on", on);
+    $("day").disabled = on;
+    $("trashNote").textContent = `人が話した交信は ${hoursText(trashHours.human)}、自動の司令と自動運転列車だけの交信は ${hoursText(trashHours.auto)}で完全に消えます。`;
+    if (!quiet) loadList().catch((e) => { $("sMsg").textContent = e.message; });
+  }
+  const hoursText = (h) => h % 24 === 0 ? (h / 24 === 7 ? "1週間" : `${h / 24}日`) : `${h}時間`;
+  $("cmdTrash").onclick = () => setTrashMode(!trashMode);
+  $("trashBack").onclick = () => setTrashMode(false);
+
+  function closeDetail() {
+    stopPlay();
+    cur = null; buffer = null; map = null; packets = []; tidSnaps = []; loadSeq++;
+    $("dTitle").textContent = "交信を選んでください"; $("dSub").textContent = "";
+    $("lanes").innerHTML = `<div class="empty">一覧から交信を選ぶと、ここに波形が出ます</div>`;
+    $("utts").innerHTML = ""; $("lcd").textContent = "00:00.0 / 00:00.0";
+  }
+
+  const BIN_SVG = `<svg viewBox="0 0 16 16"><path d="M3 4h10l-1 11H4z" fill="#eef2f6" stroke="#6a7a90"/><path d="M2 3.5h12M6 2h4" stroke="#6a7a90" stroke-width="1.4"/><path d="M6.5 6.5v6M9.5 6.5v6" stroke="#6a7a90"/></svg>`;
+  const jst = (iso) => { if (!iso) return ""; const d = new Date(iso); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
+
+  async function trashEntry(e) {
+    const what = `${e.date.replace(/-/g, "/")} ${e.start}（ゲーム内 ${e.gameStart || "－"}）${e.kind}　${trainsText(e)}`;
+    if (!await ask("削除の確認", "この交信を削除しますか？", what + "\nゴミ箱に移動します。誤って消したときは、管理者が元に戻せます。")) return;
+    try {
+      await api(`/${e.date}/${e.id}/trash`, "json", "POST");
+      $("sMsg").textContent = "ゴミ箱に移動しました";
+      await loadDays();
+    } catch (err) { $("sMsg").textContent = err.message; }
+  }
+  async function restoreEntry(e) {
+    if (!await ask("元に戻す", "この交信を元に戻しますか？", `${e.date.replace(/-/g, "/")} ${e.start}　${e.kind}　${trainsText(e)}`)) return;
+    try { await api(`/trash/${e.date}/${e.id}/restore`, "json", "POST"); $("sMsg").textContent = "元に戻しました"; await loadDays(); }
+    catch (err) { $("sMsg").textContent = err.message; }
+  }
+  async function purgeEntry(e) {
+    if (!await ask("完全に削除", "この交信を完全に削除しますか？", `${e.date.replace(/-/g, "/")} ${e.start}　${e.kind}　${trainsText(e)}\nもう元に戻せません。`, true)) return;
+    try { await api(`/trash/${e.date}/${e.id}`, "json", "DELETE"); $("sMsg").textContent = "完全に削除しました"; await loadDays(); }
+    catch (err) { $("sMsg").textContent = err.message; }
   }
 
   function filtered() {
@@ -345,15 +451,19 @@
   const trainsText = (e) => e.kind === "共通" ? (e.train || "－") : (e.trains.length ? "応答: " + e.trains.join("・") : "－");
 
   function renderList() {
+    if (trashMode) return renderTrash();
+    $("listHead").innerHTML = `<tr><th>実時刻</th><th class="sort">ゲーム内</th><th>種類</th><th>列番</th><th>司令員</th><th>長さ</th><th>発話</th>${canTrash ? "<th></th>" : ""}</tr>`;
+    const cols = canTrash ? 8 : 7;
     shown = filtered().sort((a, b) => (daySec(toSec(a.gameStart)) ?? 1e9) - (daySec(toSec(b.gameStart)) ?? 1e9) || a.startUtc.localeCompare(b.startUtc));
     const rows = [];
     let grp = "";
     shown.forEach((e, i) => {
       const g = hourOf(e);
-      if (g !== grp) { grp = g; rows.push(`<tr class="grp"><td colspan="7">${g}（${shown.filter((x) => hourOf(x) === g).length}）<span></span></td></tr>`); }
-      rows.push(`<tr class="it${cur && cur.id === e.id && cur.date === e.date ? " sel" : ""}" data-i="${i}"><td class="mono">${esc(e.start)}</td><td class="mono">${esc(e.gameStart || "－")}</td>
+      if (g !== grp) { grp = g; rows.push(`<tr class="grp"><td colspan="${cols}">${g}（${shown.filter((x) => hourOf(x) === g).length}）<span></span></td></tr>`); }
+      rows.push(`<tr class="it${same(cur, e) ? " sel" : ""}" data-i="${i}"><td class="mono">${esc(e.start)}</td><td class="mono">${esc(e.gameStart || "－")}</td>
         <td><span class="kind k-${esc(e.kind)}">${esc(e.kind)}</span></td><td>${esc(trainsText(e))}</td><td>${esc(e.dispatcherName || e.dispatcher)}</td>
-        <td class="mono">${mmss(e.durationMs)}</td><td>${e.utterances.length}</td></tr>`);
+        <td class="mono">${mmss(e.durationMs)}</td><td>${e.utterances.length}</td>
+        ${canTrash ? `<td class="act"><button class="bin" data-act="trash" title="削除（ゴミ箱に移動）">${BIN_SVG}</button></td>` : ""}</tr>`);
     });
     $("list").innerHTML = rows.join("");
     $("listEmpty").hidden = shown.length > 0;
@@ -361,7 +471,32 @@
     $("sCount").textContent = `${shown.length} 件`;
     $("sTotal").textContent = "合計 " + longText(Math.round(shown.reduce((a, e) => a + e.durationMs, 0) / 1000));
   }
-  $("list").addEventListener("click", (ev) => { const tr = ev.target.closest("tr.it"); if (tr) open(shown[Number(tr.dataset.i)]); });
+
+  // ゴミ箱の一覧: 入れた新しい順。日付・入れた人・完全に消える時刻と、戻す・完全に削除
+  function renderTrash() {
+    $("listHead").innerHTML = `<tr><th>日付・実時刻</th><th>ゲーム内</th><th>種類</th><th>列番</th><th>削除した人</th><th class="sort">削除</th><th>完全に消える</th><th></th></tr>`;
+    shown = filtered();
+    $("list").innerHTML = shown.map((e, i) => `<tr class="it${same(cur, e) ? " sel" : ""}" data-i="${i}">
+        <td class="mono">${esc(e.date.slice(5).replace("-", "/"))} ${esc(e.start)}</td><td class="mono">${esc(e.gameStart || "－")}</td>
+        <td><span class="kind k-${esc(e.kind)}">${esc(e.kind)}</span>${e.human === false ? ` <span class="kind k-auto" title="自動の司令と自動運転列車だけの交信">自動</span>` : ""}</td>
+        <td>${esc(trainsText(e))}</td>
+        <td title="${e.trashedBy ? "ID:" + esc(e.trashedBy) : ""}">${esc(e.trashedByName || (e.trashedBy ? "ID:" + e.trashedBy : ""))}</td>
+        <td class="mono">${esc(jst(e.trashedUtc))}</td><td class="mono">${esc(jst(e.purgeUtc))}</td>
+        <td class="act"><button data-act="restore">元に戻す</button><button data-act="purge">完全に削除</button></td></tr>`).join("");
+    $("listEmpty").hidden = shown.length > 0;
+    $("listEmpty").textContent = entries.length ? "条件に合う交信がありません" : "ゴミ箱は空です";
+    $("sCount").textContent = `${shown.length} 件`;
+    $("sTotal").textContent = "合計 " + longText(Math.round(shown.reduce((a, e) => a + e.durationMs, 0) / 1000));
+  }
+  $("list").addEventListener("click", (ev) => {
+    const tr = ev.target.closest("tr.it"); if (!tr) return;
+    const e = shown[Number(tr.dataset.i)], act = ev.target.closest("button[data-act]");
+    if (!act) { open(e); return; }
+    ev.stopPropagation();
+    if (act.dataset.act === "trash") trashEntry(e);
+    else if (act.dataset.act === "restore") restoreEntry(e);
+    else if (act.dataset.act === "purge") purgeEntry(e);
+  });
   $("search").onclick = renderList;
   for (const id of ["kCommon", "kBroadcast"]) $(id).onchange = renderList;
   $("train").addEventListener("keydown", (e) => { if (e.key === "Enter") renderList(); });
@@ -434,7 +569,8 @@
     $("utts").innerHTML = "";
     $("lanes").innerHTML = `<div class="empty">読み込んでいます…</div>`;
     try {
-      const [buf, tid] = await Promise.all([api(`/${e.date}/${e.id}/audio`, "bin"), api(`/${e.date}/${e.id}/tid`).catch(() => [])]);
+      const base = (e.trashedUtc ? "/trash/" : "/") + e.date + "/" + e.id; // ゴミ箱の中は管理者だけが聞ける
+      const [buf, tid] = await Promise.all([api(`${base}/audio`, "bin"), api(`${base}/tid`).catch(() => [])]);
       if (seq !== loadSeq) return;
       packets = parse(buf); tidSnaps = Array.isArray(tid) ? tid : [];
       await audio();
@@ -583,7 +719,7 @@
   $("prev").onclick = () => { const t = now() - 800; const s = starts().filter((x) => x < t); seek(s.length ? s[s.length - 1] : 0); };
   $("next").onclick = () => { const t = now() + 50; const s = starts().find((x) => x > t); if (s != null) seek(s); };
   document.addEventListener("keydown", (ev) => {
-    if (ev.key === " " && !ev.target.closest("input, select, button, textarea") && $("loginBack").hidden) { ev.preventDefault(); $("play").click(); }
+    if (ev.key === " " && !ev.target.closest("input, select, button, textarea") && $("loginBack").hidden && $("askBack").hidden) { ev.preventDefault(); $("play").click(); }
   });
 
   function draw() {

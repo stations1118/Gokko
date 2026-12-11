@@ -725,7 +725,7 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
             var kind = call.Caller != null ? "共通" : isDispatcher ? "一斉通告" : "通告応答";
             return new RadioSpeechInfo(kind, isDispatcher, speaker?.Label ?? "", speaker?.Name ?? "", speaker?.Train ?? "",
                 dispatcher?.Label ?? DispatcherLabel(_dispatchers.GetValueOrDefault(call.Dispatcher, "")), dispatcher?.Name ?? "",
-                call.Caller != null ? caller?.Train ?? "" : "");
+                call.Caller != null ? caller?.Train ?? "" : "", IsVoice(speakerId));
         }
     }
 
@@ -820,4 +820,4 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
 
 /// <summary>交信の記録に残す、話した人と通話の中身（<see cref="TrainRadio.SpeechInfo"/>）。</summary>
 public sealed record RadioSpeechInfo(string Kind, bool SpeakerIsDispatcher, string SpeakerLabel, string SpeakerName, string SpeakerTrain,
-    string DispatcherLabel, string DispatcherName, string CallerTrain);
+    string DispatcherLabel, string DispatcherName, string CallerTrain, bool SpeakerIsAuto);
