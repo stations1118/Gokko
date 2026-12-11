@@ -46,6 +46,12 @@
   .qr svg { width: 100%; height: auto; max-width: 280px; }
   .sheet .err { color: #ff8a80; font-size: 13px; }
   .sheet button { font: inherit; padding: 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bar); color: var(--fg); cursor: pointer; }
+  /* プロフィールの変更 */
+  .sheet .field { display: grid; gap: 4px; text-align: left; font-size: 13px; color: var(--muted); }
+  .sheet .field input { font: inherit; font-size: 16px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
+  .sheet .err:empty { display: none; }
+  .sheet .buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .sheet button.go { background: var(--info, #2f6fc0); border-color: #4b7fc4; color: #fff; font-weight: 700; }
   .notice { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 16px; margin-bottom: 12px; }
   .notice[hidden] { display: none; }
   /* ログイン（メニューがログインの元。タイルから開いた画面へ引き継ぐ） */
@@ -237,6 +243,14 @@
     <span class="name">スマホでログイン</span>
     <span class="desc">QR コードを出す。スマホで読むと、パスワードなしで同じ社員番号でログインできる</span>
   </button>
+
+  <button class="tile" type="button" id="profileTile" hidden>
+    <span class="icon" style="background: #5a6b3d">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/></svg>
+    </span>
+    <span class="name">プロフィールの変更</span>
+    <span class="desc">自分のユーザー名を変える。社員番号・所属は変わらない</span>
+  </button>
 </div>
 
 <div class="modal" id="qrModal" hidden>
@@ -249,6 +263,18 @@
   </div>
 </div>
 
+<div class="modal" id="profileModal" hidden>
+  <form class="sheet" id="profileForm">
+    <h2>プロフィールの変更</h2>
+    <div class="muted" id="profileId"></div>
+    <label class="field">ユーザー名<input id="profileName" maxlength="20" autocomplete="nickname"></label>
+    <div class="muted">20文字まで。ほかの人と同じ名前と、社員番号と同じ形の名前は使えません。</div>
+    <div class="err" id="profileErr"></div>
+    <div class="buttons"><button type="button" id="profileClose">やめる</button><button type="submit" class="go" id="profileSave">変える</button></div>
+  </form>
+</div>
+
+
 <footer>ここでログインすると、このメニューのタイルから開いた画面では入り直さなくて済みます。画面のアドレスを直接開いたときは、勝手に扱われないように、もう一度ログインを求めます。ダイヤグラム・在線位置・駅の接近案内は、ログインなしで見られます。</footer>
 
 <script>
@@ -260,6 +286,7 @@
   // 開いた画面は札を合い札に替えて、そのタブの中だけに覚える（crewsession.js）。URL を直接開いたタブには札がないので、ログインを求める
   // スマホで QR コードを読むと #qr=使い捨ての番号 で開くので、その番号でログインして、合い札をこのブラウザに覚える
   let token = "";
+  let myName = ""; // 自分のユーザー名（プロフィールの変更の欄に入れておく）
   const $ = (id) => document.getElementById(id);
   const notice = (text) => { const n = $("notice"); n.textContent = text; n.hidden = !text; };
   const getLs = (k) => { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } };
@@ -277,7 +304,7 @@
     $("logout").hidden = true;
     $("loginBox").hidden = false;
     $("linkBox").hidden = true;
-    for (const t of ["relayTile", "kintaiTile", "diaTile", "untenkaTile", "qrTile"]) $(t).hidden = true;
+    for (const t of ["relayTile", "kintaiTile", "diaTile", "untenkaTile", "qrTile", "profileTile"]) $(t).hidden = true;
     // Discord が使えるサーバーなら［Discord でログイン］を出す。パスワードの期限を過ぎたら、パスワードの欄を隠す
     GokkoCrew.discordConfig().then((c) => {
       $("discordGo").hidden = !c.enabled;
@@ -317,6 +344,8 @@
       $("diaTile").hidden = !roles.includes("司令員");
       $("untenkaTile").hidden = false;
       $("qrTile").hidden = false;
+      $("profileTile").hidden = false;
+      myName = me.name || "";
       showLink(me);
     } catch (e) { $("login").textContent = `ID:${id}（サーバーにつながりません）`; }
   }
@@ -427,6 +456,34 @@
     } catch (e) { box.textContent = ""; err.textContent = e.message; }
   }
   document.getElementById("qrTile").onclick = showQr;
+
+  // プロフィールの変更: ログインしている本人のユーザー名を変える（POST /api/tid/crew/profile）。社員番号・所属・役職は変わらない
+  const closeProfile = () => { $("profileModal").hidden = true; };
+  $("profileTile").onclick = () => {
+    $("profileId").textContent = $("login").textContent.replace(" でログイン中", "");
+    $("profileName").value = myName;
+    $("profileErr").textContent = "";
+    $("profileSave").disabled = false;
+    $("profileModal").hidden = false;
+    $("profileName").focus();
+  };
+  $("profileClose").onclick = closeProfile;
+  $("profileModal").addEventListener("click", (ev) => { if (ev.target === $("profileModal")) closeProfile(); });
+  $("profileModal").addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeProfile(); });
+  $("profileForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const name = $("profileName").value.trim();
+    if (!name) { $("profileErr").textContent = "ユーザー名を入れてください"; return; }
+    if (name === myName) { closeProfile(); return; }
+    $("profileSave").disabled = true;
+    try {
+      const j = await Gokko.post("/api/tid/crew/profile", { name }, { "X-Crew-Token": token });
+      myName = j.name || name;
+      closeProfile();
+      notice(`ユーザー名を「${myName}」に変えました`);
+      redrawAttendees(); // 出勤者の欄の名前も新しくする
+    } catch (e) { $("profileErr").textContent = e.message; $("profileSave").disabled = false; }
+  });
   document.getElementById("qrClose").onclick = () => { document.getElementById("qrModal").hidden = true; clearTimeout(qrTimer); };
 
   // 時計（PC の時刻）
