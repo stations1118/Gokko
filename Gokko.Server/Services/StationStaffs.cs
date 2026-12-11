@@ -316,6 +316,29 @@ public sealed class StationStaffs(PlayerRegistry players, StationPlatforms platf
         lock (_gate) return _staff.TryGetValue(id, out var s) && s.Broadcasting;
     }
 
+    /// <summary>駅係員の社員番号（駅係員でなければ ""）。</summary>
+    public string CrewOf(string id)
+    {
+        lock (_gate) return _staff.TryGetValue(id, out var s) ? s.CrewId : "";
+    }
+
+    /// <summary>社員番号の人が、駅係員として参加している接続（乗務タブレットから扱うため）。なければ null。</summary>
+    public string? ConnectionOfCrew(string crewId)
+    {
+        if (crewId.Length == 0) return null;
+        lock (_gate) return _staff.Values.FirstOrDefault(s => s.CrewId == crewId)?.Id;
+    }
+
+    /// <summary>担当ホームと、放送範囲のスイッチ（乗務タブレットに出す。銘板 F1〜F4 と、いまの位置）。ホームを選んでいなければ銘板は空。</summary>
+    public (string Platform, List<StationTargetInfo> Targets, int Target) Describe(string id)
+    {
+        lock (_gate)
+        {
+            if (!_staff.TryGetValue(id, out var s) || platforms.Find(s.PlatformId) is not { } pf || platforms.StationOf(pf) is not { } st) return ("", new(), 0);
+            return (pf.Id, StationPlatforms.TargetsOf(st), s.Target);
+        }
+    }
+
     /// <summary>ホームごとの、範囲にいる列車（0.25 秒ごとに作り直す）。</summary>
     private Dictionary<string, List<TrainAt>> Zones()
     {

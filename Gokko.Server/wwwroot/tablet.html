@@ -154,6 +154,33 @@
   #onboard.folded .ob-head { margin-bottom: 0; }
   #onboard .ob-other { color: #fcd34d; }
   #onboard .ob-buttons { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  #onboard .ob-buttons [data-ob="Station"] { display: none; }
+  #onboard.staff .ob-buttons { grid-template-columns: 1fr; }
+  #onboard.staff .ob-buttons [data-ob="Station"] { display: block; }
+  #onboard.staff .ob-buttons [data-ob="Inside"], #onboard.staff .ob-buttons [data-ob="Outside"], #onboard.staff .ob-buttons [data-ob="Intercom"] { display: none; }
+  #onboard button.on-station { background: #dc2626; border-color: #dc2626; color: #fff; }
+  /* 駅係員の放送範囲の切り替え盤（PC の画面と同じ）。上が赤・下が黒の地の上を、つまみが上下に滑る。つまみが下なら赤、上なら黒 */
+  #onboard .ob-where { display: none; grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr); gap: 6px 8px; align-items: center; margin-bottom: 6px; font-size: 13px; color: var(--muted); }
+  #onboard.staff .ob-where { display: grid; }
+  #onboard.folded .ob-where { display: none; }
+  #onboard .ob-where select { font-size: 15px; padding: 6px; border-radius: 6px; border: 1px solid var(--line); background: #374151; color: var(--fg); min-width: 0; }
+  #onboard .ob-plate { display: none; background: #26282a; border-radius: 8px; padding: 10px 12px; margin-bottom: 6px; gap: 16px; align-items: center; justify-content: center; color: #eee; }
+  #onboard.staff .ob-plate { display: flex; }
+  #onboard.folded .ob-plate { display: none; }
+  #onboard .ob-sw { width: 36px; height: 66px; background: #2e3032; border: 1px solid #111; border-radius: 3px; position: relative; cursor: pointer; margin-bottom: 8px; touch-action: manipulation; }
+  #onboard .ob-sw:last-child { margin-bottom: 0; }
+  #onboard .ob-sw .bg { position: absolute; left: 4px; right: 4px; top: 4px; height: 12px; background: #e33; }
+  #onboard .ob-sw .lv { position: absolute; left: 3px; width: 28px; height: 42px; background: #4a4c4e; border: 1px solid #1a1a1a; border-radius: 2px; transition: top .15s; box-sizing: border-box;
+    background-image: repeating-linear-gradient(#4a4c4e 0 11px, #2a2a2a 11px 12px, #4a4c4e 12px 16px); background-size: 100% 100%; }
+  #onboard .ob-leg { background: #f4f2ea; color: #222; border-radius: 3px; padding: 6px 8px; font-size: 12px; width: 136px; box-sizing: border-box; }
+  #onboard .ob-leg table { table-layout: fixed; width: 100%; border-collapse: collapse; }
+  #onboard .ob-leg td { text-align: center; padding: 2px 0; vertical-align: top; width: 25%; }
+  #onboard .ob-leg tr.nm td { height: 86px; }
+  #onboard .ob-leg .m { width: 14px; height: 14px; background: #111; margin: 0 auto; position: relative; }
+  #onboard .ob-leg .m.r::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 50%; background: #d22; }
+  #onboard .ob-leg .v { writing-mode: vertical-rl; margin: 2px auto 0; line-height: 1.1; }
+  #onboard .ob-cur { font-size: 13px; color: #ccc; text-align: center; width: 110px; }
+  #onboard .ob-cur b { display: block; font-size: 18px; color: #fff; margin-top: 4px; }
   #onboard button { font-size: 18px; font-weight: 700; padding: 12px 0; border-radius: 8px; border: 1px solid var(--line); background: #374151; color: var(--fg); cursor: pointer; touch-action: manipulation; }
   #onboard button:disabled { color: #6b7280; }
   /* 押されているボタンは水色（車内・車外・連絡で共通。PC のポップと同じ色） */
@@ -220,8 +247,14 @@
 <div id="onboard">
   <div class="ob-head"><b>放送装置</b><span id="ob-train"></span><span id="ob-other" class="ob-other"></span>
     <span class="ob-tools"><a id="ob-toggle-mic">マイクを隠す</a><a id="ob-fold">たたむ</a></span></div>
+  <div class="ob-where"><span>勤務駅</span><select id="ob-station"></select><span>担当ホーム</span><select id="ob-platform"></select></div>
+  <div class="ob-plate">
+    <div><div class="ob-sw" data-sw="0"><div class="bg"></div><div class="lv"></div></div><div class="ob-sw" data-sw="1"><div class="bg"></div><div class="lv"></div></div></div>
+    <div class="ob-leg"><div style="text-align:center;margin-bottom:2px">スイッチ位置</div><table><tbody id="ob-leg"></tbody></table></div>
+    <div class="ob-cur">放送範囲<b id="ob-cur"></b></div>
+  </div>
   <div class="ob-buttons">
-    <button data-ob="Inside">車内</button><button data-ob="Outside">車外</button><button data-ob="Intercom">連絡</button>
+    <button data-ob="Inside">車内</button><button data-ob="Outside">車外</button><button data-ob="Intercom">連絡</button><button data-ob="Station">放送</button>
   </div>
   <div class="ob-mic"><button id="ob-mic">スマホのマイク</button><div id="ob-meter" class="ob-meter"><i></i></div></div>
   <div id="ob-msg" class="ob-msg"></div>
@@ -645,6 +678,7 @@
   });
 
   // 放送装置（車内・車外・連絡）: PC のクライアントで運転士・車掌として乗っているときだけ、画面の下に出す（1秒ごとに読み直す）。
+  // PC のクライアントで駅係員として立っているときは、勤務駅・担当ホーム、放送範囲の切り替え盤（PC と同じ）、「放送」のボタン1つを出す（スマホのマイクも使える）。
   // 押すたびに入・切。車内・車外・連絡はどれか1つ（サーバーが切り替える）。声は PC のマイクから送る
   const ob = document.getElementById("onboard");
   // マイクの行を隠す・欄をたたむ（このブラウザに覚える。クライアントで声を送っているときなど、ブラウザのマイクを使わない人向け）
@@ -671,15 +705,88 @@
     document.body.classList.toggle("has-onboard", show);
     if (!show) return;
     document.documentElement.style.setProperty("--ob-h", ob.offsetHeight + "px");
+    ob.classList.toggle("staff", !!s.staff); // 駅係員は「放送」のボタン1つ
     document.getElementById("ob-train").textContent = `${s.train}　${s.role}`;
     document.getElementById("ob-other").textContent = s.otherBroadcast || "";
     for (const b of ob.querySelectorAll("[data-ob]")) {
-      const k = b.dataset.ob, on = k === "Inside" ? s.inside : k === "Outside" ? s.outside : s.intercom;
+      const k = b.dataset.ob, on = k === "Inside" ? s.inside : k === "Outside" ? s.outside : k === "Station" ? s.station : s.intercom;
       b.className = on ? "on-" + k.toLowerCase() : "";
       b.disabled = obBusy || (!on && k !== "Intercom" && !!s.otherBroadcast); // ほかの人が放送している間は、放送のボタンは押せない
     }
     if (Date.now() > obMsgUntil) document.getElementById("ob-msg").textContent = (s.members || []).join("／");
+    if (s.staff) { obWhere(s.stations || [], s.platformId || ""); obPlate(s.targets || [], s.target || 0); }
   }
+  // 駅係員の勤務駅・担当ホーム（PC の画面と同じ。変えるとサーバーに送り、PC の画面も合わせる）
+  const obStation = document.getElementById("ob-station"), obPlatform = document.getElementById("ob-platform");
+  let obStations = [], obStationsKey = "";
+  function obFillPlatforms(name, select) {
+    const st = obStations.find((x) => x.name === name);
+    obPlatform.innerHTML = (st ? st.platforms : []).map((p) => `<option value="${obEsc(p.id)}">${obEsc(p.name)}</option>`).join("");
+    if (select) obPlatform.value = select;
+  }
+  function obWhere(stations, platformId) {
+    const key = JSON.stringify(stations);
+    if (key !== obStationsKey) {
+      obStationsKey = key; obStations = stations;
+      obStation.innerHTML = '<option value="">（選んでください）</option>' + stations.map((s) => `<option value="${obEsc(s.name)}">${obEsc(s.name)}</option>`).join("");
+    }
+    if (document.activeElement === obStation || document.activeElement === obPlatform) return; // 選んでいる最中は書き換えない
+    const st = stations.find((s) => s.platforms.some((p) => p.id === platformId));
+    obStation.value = st ? st.name : "";
+    obFillPlatforms(st ? st.name : "", platformId);
+  }
+  async function obSendPlatform(id) {
+    if (!id || obBusy) return;
+    obBusy = true; obSeq++;
+    try {
+      const j = await post("/onboard", { action: "Platform:" + id });
+      if (!j.ok && j.message) { document.getElementById("ob-msg").textContent = j.message; obMsgUntil = Date.now() + 4000; }
+      obBusy = false;
+      showOnboard(j.state);
+    } catch (e) {
+      document.getElementById("ob-msg").textContent = e.message;
+      obMsgUntil = Date.now() + 4000;
+    } finally { obBusy = false; }
+  }
+  // 駅を変えたら、その駅の最初のホームに立つ（放送範囲は F1 に戻る）
+  obStation.addEventListener("change", () => { obFillPlatforms(obStation.value); obStation.blur(); obSendPlatform(obPlatform.value); });
+  obPlatform.addEventListener("change", () => { obPlatform.blur(); obSendPlatform(obPlatform.value); });
+  // 駅係員の放送範囲の盤: F1＝赤赤、F2＝黒赤、F3＝赤黒、F4＝黒黒（上が上のスイッチ。位置の数字の 1 の位が上、2 の位が下）
+  const obBlack = (target, sw) => ((target >> sw) & 1) === 1;
+  const obEsc = (x) => String(x).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  let obTarget = 0, obTargetKey = "";
+  function obPlate(targets, target) {
+    obTarget = target;
+    const key = JSON.stringify(targets);
+    if (key !== obTargetKey) {
+      obTargetKey = key;
+      const row = (f) => "<tr>" + [0, 1, 2, 3].map(f).join("") + "</tr>";
+      document.getElementById("ob-leg").innerHTML =
+        row((i) => `<td>F${i + 1}</td>`) +
+        row((i) => `<td><div class="m ${obBlack(i, 0) ? "" : "r"}"></div></td>`) +
+        row((i) => `<td><div class="m ${obBlack(i, 1) ? "" : "r"}"></div></td>`) +
+        row((i) => { const t = targets[i] || {}; return `<td>${t.number ? `<div>${obEsc(t.number)}</div>` : ""}<div class="v">${obEsc(t.text || "")}</div></td>`; }).replace("<tr>", '<tr class="nm">');
+    }
+    document.getElementById("ob-cur").textContent = (targets[target] || {}).name || "―";
+    for (const sw of ob.querySelectorAll("[data-sw]")) sw.querySelector(".lv").style.top = obBlack(target, +sw.dataset.sw) ? "3px" : "20px";
+  }
+  ob.addEventListener("click", async (ev) => {
+    const sw = ev.target.closest("[data-sw]");
+    if (!sw || obBusy || !obState || !obState.staff) return;
+    const target = obTarget ^ (1 << +sw.dataset.sw);
+    obState.target = target;
+    obPlate(obState.targets || [], target); // すぐ動かす（サーバーの返事を待たない）
+    obBusy = true; obSeq++;
+    try {
+      const j = await post("/onboard", { action: "Target" + target });
+      if (!j.ok && j.message) { document.getElementById("ob-msg").textContent = j.message; obMsgUntil = Date.now() + 4000; }
+      obBusy = false;
+      showOnboard(j.state);
+    } catch (e) {
+      document.getElementById("ob-msg").textContent = e.message;
+      obMsgUntil = Date.now() + 4000;
+    } finally { obBusy = false; }
+  });
   // 読み直しは1つずつ（遅いときに重ならないように）。読んでいる間にボタンを押したら、その読みの結果は捨てる（押したあとの状態で上書きしない）
   let obReading = false, obSeq = 0;
   async function refreshOnboard() {
@@ -722,7 +829,7 @@
   showOnboard = (s) => { obState = s; obShow(s); obMicView(); }; // 状態を覚えておく（送る種類を決めるため）
   function obChannel() {
     const s = obState;
-    return !s || !s.aboard ? 0 : s.inside ? 1 : s.outside ? 2 : s.intercom ? 3 : 0;
+    return !s || !s.aboard ? 0 : s.inside ? 1 : s.outside ? 2 : s.intercom ? 3 : s.station ? 4 : 0;
   }
   function obMicView() {
     const b = document.getElementById("ob-mic");
@@ -838,7 +945,7 @@
     b.disabled = true;
     try {
       if (obMic) { obStopMic(); obMsg("PC のマイクに戻しました"); }
-      else { await obStartMic(); obMsg("スマホのマイクで話します（車内・車外・連絡のどれかを入にして、声を出すと送ります）"); }
+      else { await obStartMic(); obMsg(obState && obState.staff ? "スマホのマイクで話します（放送を入にして、声を出すと送ります）" : "スマホのマイクで話します（車内・車外・連絡のどれかを入にして、声を出すと送ります）"); }
     } catch (e) {
       obMsg((e && e.name === "NotAllowedError") ? "マイクの使用が許可されませんでした。ブラウザの設定で許可してください" : "マイクを開けませんでした: " + (e && e.message || e));
     } finally { b.disabled = false; obMicView(); }
