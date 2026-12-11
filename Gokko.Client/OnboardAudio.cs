@@ -431,6 +431,7 @@ internal sealed class OnboardVoice : ISampleProvider
             foreach (var f in _filters) x = f.Process(x);
             if (drive > 0) x = (float)Math.Tanh(x * drive) / norm * 0.85f; // スピーカーの割れ（古い形式ほど強い）
             x *= _level; // 音圧（新しい形式ほど高い。頭は最後に丸める）
+            var dry = x;
             if (_reverb != null) x = _reverb.Process(x);
             if (Ranged)
             {
@@ -439,6 +440,8 @@ internal sealed class OnboardVoice : ISampleProvider
                 _fade += Math.Clamp(target - _fade, -1f / (Rate * FadeSeconds), 1f / (Rate * FadeSeconds));
                 var muffleTarget = Muffled ? 1f : 0f;
                 _muffle += Math.Clamp(muffleTarget - _muffle, -1f / (Rate * MuffleSeconds), 1f / (Rate * MuffleSeconds));
+                // こもらせるときは響きを切る（ドア越しに響きだけが残ると耳障り）
+                x = x * (1 - _muffle) + dry * _muffle;
                 var low = _muffleLow2.Process(_muffleLow1.Process(x));
                 x = (x * (1 - _muffle) + low * _muffle * 1.3f) * (1 - 0.35f * _muffle) * _fade;
             }
@@ -457,8 +460,8 @@ internal sealed class Reverb
     /// <summary>ホーム: ほどほどの響き（約0.8秒）と、0.18秒後の弱い返り。</summary>
     public static readonly Kind Platform = new([53, 61, 71, 79], 0.66f, 0.40f, 0.22f, 0.95f, 180, 0.12f);
 
-    /// <summary>駅の拡声器: ホームのあちこちのスピーカーから重なって聞こえる、長めの響き（約1.2秒）と、0.26秒後の返り。</summary>
-    public static readonly Kind Station = new([59, 67, 73, 83], 0.74f, 0.45f, 0.30f, 0.9f, 260, 0.2f);
+    /// <summary>駅の拡声器: ホームのあちこちのスピーカーから重なって聞こえる、少し長めの響きと、0.22秒後の弱い返り。</summary>
+    public static readonly Kind Station = new([59, 67, 73, 83], 0.64f, 0.45f, 0.16f, 0.95f, 220, 0.08f);
 
     /// <summary>車内: 短い響き（空いているとき。混むほど <see cref="Absorb"/> で短く・こもらせる）。</summary>
     public static readonly Kind Car = new([23, 29, 31, 37], 0.56f, 0.40f, 0.17f, 1f, 0, 0f);

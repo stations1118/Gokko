@@ -35,7 +35,7 @@ public sealed class StationStaffForm : Form
     private readonly Button _broadcastButton = new() { Width = 220, Height = 44, FlatStyle = FlatStyle.Flat, Font = new Font("Yu Gothic UI", 11f, FontStyle.Bold) };
     private readonly CheckBox _monitorBox = new() { Text = "モニター", AutoSize = true, Margin = new Padding(12, 13, 0, 0) };
     private readonly Button _soundButton = new() { Text = "音の設定", AutoSize = true, Height = 44, FlatStyle = FlatStyle.Flat, Margin = new Padding(12, 0, 0, 0), Padding = new Padding(10, 0, 10, 0) };
-    private readonly ProgressBar _micBar = new() { Width = 480, Height = 6, Maximum = 100, Margin = new Padding(0, 6, 0, 0) };
+    private readonly ProgressBar _micBar = new() { Height = 6, Maximum = 100, Margin = new Padding(0, 6, 0, 0) };
     private readonly TrackBar _volume = new() { Minimum = 0, Maximum = 200, TickFrequency = 25, Width = 220, AutoSize = false, Height = 30 };
     private readonly TableLayoutPanel _trainTable = new() { AutoSize = true, ColumnCount = 4, Margin = new Padding(0, 2, 0, 0), Width = 480 };
     private readonly Label _gameLabel = new() { AutoSize = true, ForeColor = Muted, MaximumSize = new Size(480, 0), Margin = new Padding(0, 8, 0, 0) };
@@ -109,6 +109,11 @@ public sealed class StationStaffForm : Form
         talk.Controls.Add(_broadcastButton);
         talk.Controls.Add(_monitorBox);
         talk.Controls.Add(_soundButton);
+        // 幅は盤にそろえる（放送ボタンで合わせ、マイクの大きさのバーも盤と同じ幅）
+        _broadcastButton.Width = _switch.Width - _monitorBox.PreferredSize.Width - _monitorBox.Margin.Horizontal
+                                 - _soundButton.PreferredSize.Width - _soundButton.Margin.Horizontal - _broadcastButton.Margin.Horizontal;
+        _micBar.Width = _switch.Width;
+        _stationBox.Width = _platformBox.Width = _switch.Width - 90; // 欄の右端も盤にそろえる（ラベル 84 + 間 6）
         page.Controls.Add(talk);
         page.Controls.Add(_micBar);
 
