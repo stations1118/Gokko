@@ -160,6 +160,10 @@
   #onboard.staff .ob-buttons [data-ob="Inside"], #onboard.staff .ob-buttons [data-ob="Outside"], #onboard.staff .ob-buttons [data-ob="Intercom"] { display: none; }
   #onboard button.on-station { background: #dc2626; border-color: #dc2626; color: #fff; }
   /* 駅係員の放送範囲の切り替え盤（PC の画面と同じ）。上が赤・下が黒の地の上を、つまみが上下に滑る。つまみが下なら赤、上なら黒 */
+  #onboard .ob-where { display: none; grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr); gap: 6px 8px; align-items: center; margin-bottom: 6px; font-size: 13px; color: var(--muted); }
+  #onboard.staff .ob-where { display: grid; }
+  #onboard.folded .ob-where { display: none; }
+  #onboard .ob-where select { font-size: 15px; padding: 6px; border-radius: 6px; border: 1px solid var(--line); background: #374151; color: var(--fg); min-width: 0; }
   #onboard .ob-plate { display: none; background: #26282a; border-radius: 8px; padding: 10px 12px; margin-bottom: 6px; gap: 16px; align-items: center; justify-content: center; color: #eee; }
   #onboard.staff .ob-plate { display: flex; }
   #onboard.folded .ob-plate { display: none; }
@@ -243,6 +247,7 @@
 <div id="onboard">
   <div class="ob-head"><b>放送装置</b><span id="ob-train"></span><span id="ob-other" class="ob-other"></span>
     <span class="ob-tools"><a id="ob-toggle-mic">マイクを隠す</a><a id="ob-fold">たたむ</a></span></div>
+  <div class="ob-where"><span>勤務駅</span><select id="ob-station"></select><span>担当ホーム</span><select id="ob-platform"></select></div>
   <div class="ob-plate">
     <div><div class="ob-sw" data-sw="0"><div class="bg"></div><div class="lv"></div></div><div class="ob-sw" data-sw="1"><div class="bg"></div><div class="lv"></div></div></div>
     <div class="ob-leg"><div style="text-align:center;margin-bottom:2px">スイッチ位置</div><table><tbody id="ob-leg"></tbody></table></div>
@@ -673,7 +678,7 @@
   });
 
   // 放送装置（車内・車外・連絡）: PC のクライアントで運転士・車掌として乗っているときだけ、画面の下に出す（1秒ごとに読み直す）。
-  // PC のクライアントで駅係員として立っているときは、「放送」のボタン1つと、担当ホーム・放送範囲の切り替え盤（PC と同じ）を出す（スマホのマイクも使える）。
+  // PC のクライアントで駅係員として立っているときは、勤務駅・担当ホーム、放送範囲の切り替え盤（PC と同じ）、「放送」のボタン1つを出す（スマホのマイクも使える）。
   // 押すたびに入・切。車内・車外・連絡はどれか1つ（サーバーが切り替える）。声は PC のマイクから送る
   const ob = document.getElementById("onboard");
   // マイクの行を隠す・欄をたたむ（このブラウザに覚える。クライアントで声を送っているときなど、ブラウザのマイクを使わない人向け）
@@ -709,8 +714,43 @@
       b.disabled = obBusy || (!on && k !== "Intercom" && !!s.otherBroadcast); // ほかの人が放送している間は、放送のボタンは押せない
     }
     if (Date.now() > obMsgUntil) document.getElementById("ob-msg").textContent = (s.members || []).join("／");
-    if (s.staff) obPlate(s.targets || [], s.target || 0);
+    if (s.staff) { obWhere(s.stations || [], s.platformId || ""); obPlate(s.targets || [], s.target || 0); }
   }
+  // 駅係員の勤務駅・担当ホーム（PC の画面と同じ。変えるとサーバーに送り、PC の画面も合わせる）
+  const obStation = document.getElementById("ob-station"), obPlatform = document.getElementById("ob-platform");
+  let obStations = [], obStationsKey = "";
+  function obFillPlatforms(name, select) {
+    const st = obStations.find((x) => x.name === name);
+    obPlatform.innerHTML = (st ? st.platforms : []).map((p) => `<option value="${obEsc(p.id)}">${obEsc(p.name)}</option>`).join("");
+    if (select) obPlatform.value = select;
+  }
+  function obWhere(stations, platformId) {
+    const key = JSON.stringify(stations);
+    if (key !== obStationsKey) {
+      obStationsKey = key; obStations = stations;
+      obStation.innerHTML = '<option value="">（選んでください）</option>' + stations.map((s) => `<option value="${obEsc(s.name)}">${obEsc(s.name)}</option>`).join("");
+    }
+    if (document.activeElement === obStation || document.activeElement === obPlatform) return; // 選んでいる最中は書き換えない
+    const st = stations.find((s) => s.platforms.some((p) => p.id === platformId));
+    obStation.value = st ? st.name : "";
+    obFillPlatforms(st ? st.name : "", platformId);
+  }
+  async function obSendPlatform(id) {
+    if (!id || obBusy) return;
+    obBusy = true; obSeq++;
+    try {
+      const j = await post("/onboard", { action: "Platform:" + id });
+      if (!j.ok && j.message) { document.getElementById("ob-msg").textContent = j.message; obMsgUntil = Date.now() + 4000; }
+      obBusy = false;
+      showOnboard(j.state);
+    } catch (e) {
+      document.getElementById("ob-msg").textContent = e.message;
+      obMsgUntil = Date.now() + 4000;
+    } finally { obBusy = false; }
+  }
+  // 駅を変えたら、その駅の最初のホームに立つ（放送範囲は F1 に戻る）
+  obStation.addEventListener("change", () => { obFillPlatforms(obStation.value); obStation.blur(); obSendPlatform(obPlatform.value); });
+  obPlatform.addEventListener("change", () => { obPlatform.blur(); obSendPlatform(obPlatform.value); });
   // 駅係員の放送範囲の盤: F1＝赤赤、F2＝黒赤、F3＝赤黒、F4＝黒黒（上が上のスイッチ。位置の数字の 1 の位が上、2 の位が下）
   const obBlack = (target, sw) => ((target >> sw) & 1) === 1;
   const obEsc = (x) => String(x).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));

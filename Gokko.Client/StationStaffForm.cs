@@ -48,6 +48,8 @@ public sealed class StationStaffForm : Form
 
     /// <summary>この画面でスイッチを動かして、まだサーバーに届いていない（届くまでは送り直す。届いたあとはサーバーの位置に合わせる＝乗務タブレットで動かした位置）。</summary>
     private bool _targetDirty;
+    // この PC で選んだホームをまだサーバーが知らない（false のときにサーバーのホームが変わったら、乗務タブレットで変えたものとして合わせる）
+    private bool _platformDirty = true;
     private bool _closing;
     private bool _broadcastPending;
     private bool _gameModeApplied;
@@ -168,6 +170,7 @@ public sealed class StationStaffForm : Form
             _config.StationPlatform = item.Id;
             _config.Save();
             _platformSentMs = 0; // すぐ送る
+            _platformDirty = true;
         };
         _switch.TargetChanged += _ =>
         {
@@ -225,7 +228,30 @@ public sealed class StationStaffForm : Form
             _config.StationPlatform = item.Id;
             _config.Save();
             _platformSentMs = 0;
+            _platformDirty = true;
         }
+    }
+
+    /// <summary>乗務タブレットで変えた担当ホームに、勤務駅・担当ホームの欄を合わせる（見つからなければ false）。</summary>
+    private bool AdoptPlatform(string platformId, int target)
+    {
+        var station = _stations.FirstOrDefault(s => s.Platforms.Any(p => p.Id == platformId));
+        if (station == null) return false;
+        _filling = true;
+        try
+        {
+            _stationBox.SelectedItem = _stationBox.Items.Cast<StationItem>().FirstOrDefault(i => i.Info == station);
+        }
+        finally
+        {
+            _filling = false;
+        }
+
+        FillPlatforms(station, platformId);
+        _platformDirty = false;
+        _switch.Target = target;
+        _targetDirty = false;
+        return true;
     }
 
     private void OpenSoundSettings()
@@ -284,7 +310,13 @@ public sealed class StationStaffForm : Form
         if (online && _stations.Count == 0 && !_stationsLoading && now - _stationsTriedMs > 5000) _ = LoadStationsAsync();
 
         // 選んだホーム・スイッチの位置をサーバーに知らせる（つなぎ直したときは、サーバーが忘れているので送り直す）
-        if (online && staff != null && _platformBox.SelectedItem is PlatformItem want && staff.PlatformId != want.Id && now - _platformSentMs > 2000)
+        // 乗務タブレットでホームを変えたときは、こちらの欄をそれに合わせる
+        if (online && staff != null && _platformBox.SelectedItem is PlatformItem cur && staff.PlatformId.Length > 0
+            && staff.PlatformId != cur.Id && !_platformDirty && AdoptPlatform(staff.PlatformId, staff.Target))
+        {
+            // 合わせた（スイッチの位置もサーバーのものにした）
+        }
+        else if (online && staff != null && _platformBox.SelectedItem is PlatformItem want && staff.PlatformId != want.Id && now - _platformSentMs > 2000)
         {
             _platformSentMs = now;
             _targetSentMs = 0; // ホームを変えるとサーバーは F1 に戻すので、スイッチの位置も送り直す
@@ -293,6 +325,7 @@ public sealed class StationStaffForm : Form
         }
         else if (online && staff is { PlatformId.Length: > 0 } && staff.PlatformId == (_platformBox.SelectedItem as PlatformItem)?.Id)
         {
+            _platformDirty = false;
             if (staff.Target == _switch.Target) _targetDirty = false;
             else if (!_targetDirty) _switch.Target = staff.Target; // 乗務タブレットで動かした
             else if (now - _targetSentMs > 2000)

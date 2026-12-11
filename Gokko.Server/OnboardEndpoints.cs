@@ -6,7 +6,7 @@ namespace Gokko.Server;
 /// <summary>
 /// 乗務タブレット（tablet.html。スマホでも）から放送装置を扱う（車内・車外・連絡の入・切）。
 /// ヘッダー X-Crew-Token（ログインの合い札）の人が、PC のクライアントで運転士・車掌として乗っている列車の放送装置を扱う。
-/// PC のクライアントで駅係員として立っている人は、駅係員の放送（「放送」のボタン1つと、放送範囲のスイッチ）を扱う。
+/// PC のクライアントで駅係員として立っている人は、駅係員の放送（勤務駅・担当ホーム、「放送」のボタン1つ、放送範囲のスイッチ）を扱う。
 /// 声は PC のマイクから送るか、スマホのマイク（/onboard-phone）から送る。
 /// </summary>
 public static class OnboardEndpoints
@@ -61,6 +61,8 @@ public static class OnboardEndpoints
                 otherBroadcast = "",
                 targets = targets.Select(t => new { number = t.Number, text = t.Text, name = t.Name }).ToList(),
                 target,
+                platformId = platform,
+                stations = staffs.StationList().Select(s => new { name = s.Name, platforms = s.Platforms.Select(p => new { id = p.Id, name = p.Name }) }),
                 members = new List<string>()
             };
         }
