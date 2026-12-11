@@ -27,7 +27,9 @@ public sealed record DiaNoticeState(string Kind, string? Train, string? Station,
 /// 発行した通告（運転整理の通告。D2 でユーザーと決めた書式）。
 /// Number は通告番号（"261205-01"。運転日〔実際の時刻で4時区切り〕の年2桁・月・日＋その日の通し番）。Kind は "train"（列車ごと。
 /// 運転通告券をその列車へ、運転通告書をかかわる駅へ）か "order"（出発順序・走行順。運転通告書だけ）。
-/// Issued は発令（"2026年12月5日 21:03"。日付は運転日、時刻はロープレ時刻）。発行者はいつも「館浜司令」。
+/// Issued は発令（"2026年12月5日 21:03"。日付は運転日、時刻はロープレ時刻）。
+/// IssuedBy は、司令員（人）が［発行］を押して出した通告の、その司令員の名前（名簿のユーザー名）。自動の司令（サーバー）が出した通告は null で、
+/// 発行者は「館浜司令」（<see cref="IssuerLabel"/>）。前に出した通告（この列がない）も「館浜司令」のまま。
 /// Cancels はこの通告で取り消した通告の番号。CancelledBy は、この通告を取り消した通告の番号（「取消」の印。DB の列から入れる）。
 /// DraftId・Ops は元になった下書きの番号と、運転整理の記録の番号。
 /// </summary>
@@ -35,9 +37,13 @@ public sealed record DiaNotice(
     string Number, string Day, int Seq, DateTime Utc, string GameTime, string Issued, string Kind, string? Train, string Label,
     long DraftId, IReadOnlyList<long> Ops, IReadOnlyList<DiaNoticeLine> Lines, IReadOnlyList<string> Stations,
     IReadOnlyDictionary<string, string> StationNames, IReadOnlyList<string> Cancels, IReadOnlyList<DiaNoticeState> State,
-    string? CancelledBy = null)
+    string? CancelledBy = null, string? IssuedBy = null)
 {
+    /// <summary>自動の司令（サーバー）の発行者の名前。</summary>
     public const string Issuer = "館浜司令";
+
+    /// <summary>券・書・タブレット・履歴に出す発行者: 司令員が出したならその名前、自動なら「館浜司令」。</summary>
+    public string IssuerLabel => string.IsNullOrWhiteSpace(IssuedBy) ? Issuer : IssuedBy;
 
     /// <summary>表記「第 261205-01 号」。</summary>
     public string Title => $"第 {Number} 号";
@@ -202,8 +208,8 @@ public sealed class DiaNotices : BackgroundService
         lock (_lock) return _waiting.ToList();
     }
 
-    /// <summary>待たせている下書きを発行する。なければ null。</summary>
-    public DiaNotice? IssueWaiting(long draftId)
+    /// <summary>待たせている下書きを発行する（司令員が［発行］を押した）。issuedBy はその司令員の名前（分からなければ null で「館浜司令」）。なければ null。</summary>
+    public DiaNotice? IssueWaiting(long draftId, string? issuedBy = null)
     {
         DiaNoticeDrafts.Ready? d;
         lock (_lock)
@@ -211,7 +217,7 @@ public sealed class DiaNotices : BackgroundService
             d = _waiting.FirstOrDefault(w => w.Id == draftId);
             if (d != null) _waiting.Remove(d);
         }
-        return d == null ? null : Issue(d, DateTime.UtcNow);
+        return d == null ? null : Issue(d, DateTime.UtcNow, issuedBy);
     }
 
     /// <summary>待たせている下書きを、発行せずに捨てる（司令員が「発行しない」を選んだ）。なければ false。変更の記録はそのまま残る。</summary>
@@ -234,8 +240,11 @@ public sealed class DiaNotices : BackgroundService
 
     private static bool Issuable(DiaNoticeDrafts.Ready d) => Included(d).Any();
 
-    /// <summary>下書きから通告を作って発行する（番号を振り、DB に残し、取り消した通告に印を付ける）。通告にするものがなければ null。</summary>
-    public DiaNotice? Issue(DiaNoticeDrafts.Ready draft, DateTime now)
+    /// <summary>
+    /// 下書きから通告を作って発行する（番号を振り、DB に残し、取り消した通告に印を付ける）。通告にするものがなければ null。
+    /// issuedBy は司令員が出したときのその名前（自動の司令なら null）。
+    /// </summary>
+    public DiaNotice? Issue(DiaNoticeDrafts.Ready draft, DateTime now, string? issuedBy = null)
     {
         var items = Included(draft).ToList();
         if (items.Count == 0) return null;
@@ -268,7 +277,7 @@ public sealed class DiaNotices : BackgroundService
             var stations = lines.SelectMany(x => x.Stations).Distinct().ToList();
             notice = new DiaNotice(number, day, seq, now, game, IssuedText(day, game), isOrder ? "order" : "train", train,
                 isOrder ? draft.Label : $"{train}列車", draft.Id, draft.Ops, lines, stations,
-                stations.ToDictionary(s => s, StationLabel), cancels, state);
+                stations.ToDictionary(s => s, StationLabel), cancels, state, IssuedBy: string.IsNullOrWhiteSpace(issuedBy) ? null : issuedBy.Trim());
 
             // 保存できなかったら、番号も効いている通告も進めない（同じ番号を2度使わないよう、次は DB から数え直す）
             if (!_log.SaveNotice(notice))
@@ -550,7 +559,7 @@ public sealed class DiaNotices : BackgroundService
     public static object View(DiaNotice n) => new
     {
         number = n.Number, title = n.Title, day = n.Day, seq = n.Seq, at = n.Utc, gameTime = n.GameTime, issued = n.Issued,
-        issuer = DiaNotice.Issuer, kind = n.Kind, train = n.Train, label = n.Label, draftId = n.DraftId, ops = n.Ops,
+        issuer = n.IssuerLabel, issuedBy = n.IssuedBy, kind = n.Kind, train = n.Train, label = n.Label, draftId = n.DraftId, ops = n.Ops,
         cancels = n.Cancels, cancelledBy = n.CancelledBy, cancelled = n.CancelledBy != null,
         lines = n.Lines.Select(l => new { field = l.Field, stations = l.Stations, ticket = l.Ticket, letter = l.Letter, head = l.Head, body = l.Body, note = l.Note }),
         ticket = n.Kind == "train" ? new
@@ -565,7 +574,7 @@ public sealed class DiaNotices : BackgroundService
             return new
             {
                 station = st, stationName = name, to = $"{name} 殿",
-                fax = $"{n.Utc.ToLocalTime():MM/dd} {Hm(n.GameTime)} {DiaNotice.Issuer} → {name} P.1/1",
+                fax = $"{n.Utc.ToLocalTime():MM/dd} {Hm(n.GameTime)} {n.IssuerLabel} → {name} P.1/1",
                 fields = LetterFields.Select(f => new { field = f, lines = mine.Where(l => l.Field == f).Select(l => l.Letter).ToList() }),
                 lines = mine.Select(l => new { field = l.Field, text = l.Letter })
             };

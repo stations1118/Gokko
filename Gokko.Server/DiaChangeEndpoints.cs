@@ -36,12 +36,25 @@ public static class DiaChangeEndpoints
 
         // 発行を待たせている下書き（D6。司令員の出勤中に出た下書きを、司令員が「発行」「発行しない」から選ぶ）。
         // onDuty: 司令員が出勤中か（退勤すると、待っている下書きは数秒で発行される）
-        g.MapGet("/dia-notice-waiting", (DiaNotices notices, CrewRoster crew) =>
-            Results.Ok(new { onDuty = !AutoInstructionRule.MayOverridePerson(crew), waiting = notices.WaitingView() }));
-        g.MapPost("/dia-notice-waiting/{id:long}/issue", (long id, DiaNotices notices) =>
-            notices.IssueWaiting(id) is { } n ? Results.Ok(new { ok = true, notice = DiaNotices.View(n) }) : Results.NotFound(new { message = "その下書きはありません" }));
+        // issuer: いま［発行］を押したら通告に出る発行者（司令員の名前。分からなければ「館浜司令」）
+        g.MapGet("/dia-notice-waiting", (HttpRequest req, DiaNotices notices, CrewRoster crew) =>
+            Results.Ok(new { onDuty = !AutoInstructionRule.MayOverridePerson(crew), issuer = IssuerOf(req, crew) ?? DiaNotice.Issuer, waiting = notices.WaitingView() }));
+        // 司令員が［発行］を押した: 発行者はその司令員の名前（IssuerOf）
+        g.MapPost("/dia-notice-waiting/{id:long}/issue", (long id, HttpRequest req, DiaNotices notices, CrewRoster crew) =>
+            notices.IssueWaiting(id, IssuerOf(req, crew)) is { } n ? Results.Ok(new { ok = true, notice = DiaNotices.View(n) }) : Results.NotFound(new { message = "その下書きはありません" }));
         g.MapPost("/dia-notice-waiting/{id:long}/discard", (long id, DiaNotices notices) =>
             notices.DiscardWaiting(id) ? Results.Ok(new { ok = true }) : Results.NotFound(new { message = "その下書きはありません" }));
+    }
+
+    /// <summary>
+    /// 通告を手で出した司令員の名前（名簿のユーザー名）。ログインの合い札（X-Crew-Token）の人が司令員ならその人。
+    /// 合言葉・管理の鍵で開いた画面（誰か分からない）なら、出勤中の司令員が1人だけのときその人。分からなければ null（発行者は「館浜司令」）。
+    /// </summary>
+    public static string? IssuerOf(HttpRequest req, CrewRoster crew)
+    {
+        if (crew.CrewIdOf(req) is { } id && crew.HasRole(id, CrewRoster.DispatcherRole) && crew.NameOf(id) is { } me) return me;
+        var onDuty = crew.RoleAttendees().FirstOrDefault(r => r.Role == CrewRoster.DispatcherRole).People;
+        return onDuty is { Count: 1 } && !string.IsNullOrWhiteSpace(onDuty[0].Name) ? onDuty[0].Name.Trim() : null;
     }
 
     /// <summary>

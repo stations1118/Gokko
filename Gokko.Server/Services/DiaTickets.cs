@@ -177,7 +177,7 @@ public sealed class DiaTickets : BackgroundService
     /// <summary>タブレットに返す運転通告券の形（受領はその人のもの。なければ null）。</summary>
     public static object TicketView(DiaNotice n, DiaTicketReceipt? mine) => new
     {
-        number = n.Number, title = n.Title, train = n.Train, issued = n.Issued, issuer = DiaNotice.Issuer,
+        number = n.Number, title = n.Title, train = n.Train, issued = n.Issued, issuer = n.IssuerLabel,
         received = Hm(n.GameTime), // 受信時間（発行したロープレ時刻）
         to = $"第{n.Train}列車 運転士",
         lines = n.Lines.Select(l => new { text = l.Ticket, head = l.Head, body = l.Body, note = l.Note }),

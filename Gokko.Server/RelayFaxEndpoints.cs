@@ -85,10 +85,10 @@ public static class RelayFaxEndpoints
         var mine = n.Lines.Where(l => l.Stations.Contains(st)).ToList();
         return new
         {
-            number = n.Number, title = n.Title, day = n.Day, gameTime = n.GameTime, issued = n.Issued, issuer = DiaNotice.Issuer,
+            number = n.Number, title = n.Title, day = n.Day, gameTime = n.GameTime, issued = n.Issued, issuer = n.IssuerLabel,
             kind = n.Kind, train = n.Train, cancels = n.Cancels, cancelledBy = n.CancelledBy, cancelled = n.CancelledBy != null,
             station = st, stationName = name, to = $"{name} 殿",
-            fax = $"{n.Utc.ToLocalTime():MM/dd} {Hm(n.GameTime)} {DiaNotice.Issuer} → {name} P.1/1",
+            fax = $"{n.Utc.ToLocalTime():MM/dd} {Hm(n.GameTime)} {n.IssuerLabel} → {name} P.1/1",
             fields = DiaNotices.LetterFields.Select(f => new { field = f, lines = mine.Where(l => l.Field == f).Select(l => l.Letter).ToList() })
         };
     }

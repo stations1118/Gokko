@@ -850,6 +850,7 @@
     if (!l.body) return `<li>${esc(l.text)}</li>`;
     return `<li>${l.head ? esc(l.head) + " " : ""}<span class="v">${esc(l.body)}</span>${l.note ? ` <span class="n">${esc(l.note)}</span>` : ""}</li>`;
   }
+  let issuer = "館浜司令"; // ［発行］を押したら通告に出る発行者（サーバーが返す。司令員の名前）
   function card(w) {
     const st = (w.stations || []).map((s) => s.stationName).join("・");
     const title = w.kind === "train" ? "運転通告券（見本）" : "運転通告書（見本）";
@@ -860,7 +861,7 @@
       <div class="ticket">
         <div class="t-head"><b>${esc(title)}</b><span>${esc(w.label)}</span><span>下書き ${hm(w.readyAt)}</span></div>
         <ul>${w.lines.map(line).join("")}</ul>
-        <div class="t-to">${to}　発行者 館浜司令　通告番号は発行したときに付きます</div>
+        <div class="t-to">${to}　発行者 ${esc(issuer)}　通告番号は発行したときに付きます</div>
       </div>
       <div class="acts">
         <button class="primary" data-nw-issue="${w.id}">発行</button>
@@ -874,6 +875,7 @@
     let d;
     try { d = await api("GET", "/dia-notice-waiting"); } catch (e) { return; } // 読めないときは、上の接続の表示に任せる
     const n = d.waiting.length;
+    issuer = d.issuer || "館浜司令";
     $("noticeNote").textContent = d.onDuty
       ? "司令員の出勤中は、通告の下書きをここで待たせます。退勤すると、待っている下書きは自動で発行します"
       : "司令員がいないので、通告はサーバーがすぐ発行します";

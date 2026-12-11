@@ -772,6 +772,12 @@ public sealed class CrewRoster
         }
     }
 
+    /// <summary>社員番号の人の名前（名簿のユーザー名）。いない・名前が空なら null。</summary>
+    public string? NameOf(string? id)
+    {
+        lock (_lock) return Find(id)?.Name is { Length: > 0 } n ? n.Trim() : null;
+    }
+
     /// <summary>社員番号（「ID:」付き・全角でもよい）か、ユーザー名で探す。</summary>
     private CrewUser? Find(string? key)
     {

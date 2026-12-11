@@ -22,7 +22,7 @@ public static class StationReleaseEndpoints
                 section = sec.Id, name = sec.Name, state, onDuty = !AutoInstructionRule.MayOverridePerson(crew),
                 notice = notice == null ? null : new
                 {
-                    number = notice.Number, title = notice.Title, issued = notice.Issued, issuer = DiaNotice.Issuer, label = notice.Label,
+                    number = notice.Number, title = notice.Title, issued = notice.Issued, issuer = notice.IssuerLabel, label = notice.Label,
                     lines = notice.Lines.Select(l => l.Letter).ToList()
                 }
             });
