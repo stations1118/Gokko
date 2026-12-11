@@ -69,6 +69,11 @@
   .tbtns button { text-align: left; white-space: normal; padding: 10px 12px; font-weight: normal; }
   .tbtns .grp { color: var(--muted); font-size: 12.5px; margin-top: 6px; }
   .tpreview { background: #0d141b; border-radius: 8px; padding: 8px; min-height: 2.6em; margin: 8px 0; font-size: 14px; }
+  /* 組んだ文・手打ち・送るは、ボタンの欄を下へ送っても画面の下に残す（スマホで押しやすいように） */
+  .tsend { position: sticky; bottom: 0; background: var(--card); padding: 4px 0 calc(4px + env(safe-area-inset-bottom)); margin-top: 4px; border-top: 1px solid var(--line); }
+  /* 文字だけ: マイク・音の欄は出さず、ボタンを大きめに */
+  .textonly .tbtns button { padding: 13px 12px; font-size: 15.5px; }
+  .textonly .tlog { max-height: 34vh; }
   select { font: inherit; padding: 8px; border-radius: 8px; background: #0d141b; color: var(--fg); border: 1px solid var(--line); width: 100%; }
   .menu-link { display: inline-block; margin-bottom: 6px; color: inherit; opacity: .75; text-decoration: none; font-size: 14px; }
   /* スマホの車掌盤（conductor.html）の中に出すときは、見出しと注意書きを省く */
@@ -110,6 +115,14 @@
       <li>自動運転列車・自動の司令と話すときは、あなたの声をブラウザの音声認識で文字にしてサーバーへ送ります（声そのものは今までどおり無線で流れます）。Android の Chrome などでは、文字にするために<b>声が Google に送られます</b>。音声認識が使えない端末では、言うことを選ぶボタンになります。</li>
     </ul>
     <button class="wide" id="startBtn">受話器を開く</button>
+    <hr style="border:0;border-top:1px solid var(--line);margin:16px 0 12px">
+    <div><b>文字だけで使う</b>こともできます。声と音は今までどおり PC で扱い、このスマホからは文字で送ります。</div>
+    <ul class="note">
+      <li>マイクは使いません。PC のマイクと音もそのままです（受話器と同時に開いてもかまいません）。</li>
+      <li>司令呼出・終了と、ボタンで組んだ文・手打ちの文（司令員が相手のとき）を送れます。ボタンで組んだ文は、PC の設定の声で無線にも流れます。</li>
+      <li>送るのは、同じ社員番号で PC のクライアント（またはブラウザの車掌盤）から参加している列車として、です。</li>
+    </ul>
+    <button class="wide sub" id="textOnlyBtn" style="font-weight:600">文字だけで使う</button>
     <div class="error" id="startError"></div>
     <div style="text-align:right"><button class="link" id="logoutBtn">ログアウト</button></div>
   </section>
@@ -126,7 +139,7 @@
       <button id="callBtn" disabled>司令呼出</button>
       <button id="endBtn" disabled>終 了</button>
     </div>
-    <div class="card">
+    <div class="card" id="audioCard">
       <div class="meters">
         <span>送話</span><div class="meter"><i id="micMeter"></i></div>
         <span>受話</span><div class="meter"><i id="rxMeter"></i></div>
@@ -145,9 +158,11 @@
       <div class="muted" id="textCaption">文字の列車無線</div>
       <div class="tlog" id="textLog"></div>
       <div class="tbtns" id="textButtons"></div>
-      <div class="tpreview" id="textPreview"></div>
-      <input type="text" id="textFree" maxlength="120" placeholder="手打ちの文（司令員と話しているときだけ）">
-      <div class="row" style="margin-top:8px"><button class="sub" id="textClear" style="flex:1">消す</button><button id="textSend" style="flex:2">送る</button></div>
+      <div class="tsend">
+        <div class="tpreview" id="textPreview"></div>
+        <input type="text" id="textFree" maxlength="120" placeholder="手打ちの文（司令員と話しているときだけ）" enterkeyhint="send">
+        <div class="row" style="margin-top:8px"><button class="sub" id="textClear" style="flex:1">消す</button><button id="textSend" style="flex:2">送る</button></div>
+      </div>
     </div>
     <div class="card" id="textPrefsBox">
       <label style="display:flex;align-items:center;gap:8px;margin:0;color:var(--fg)"><input type="checkbox" id="listenOnly"> 聞き専（声を出さず、ボタンと文字で話す）</label>
@@ -159,7 +174,7 @@
     <button class="sub" id="extToggle">📱 内線電話（携帯）を開く</button>
     <div id="extBox" class="hidden"></div>
     <button class="sub hidden" id="resumeBtn">音が止まりました。押して再開</button>
-    <ul class="note">
+    <ul class="note" id="audioNote">
       <li>画面を消すと止まります。使う間は開いたままにしてください。</li>
       <li>通話は、PC の無線機（F6）からも操作できます。</li>
     </ul>
@@ -199,7 +214,7 @@
       if (!ok) throw new Error(j.message || "ログインできませんでした");
       setUser(j.id, j.token, "login");
       $("loginPw").value = "";
-      show("startView");
+      if (new URLSearchParams(location.search).get("mode") === "text") startTextOnly(); else show("startView");
     } catch (e) { $("loginError").textContent = e.message; }
   };
   $("loginPw").addEventListener("keydown", (e) => { if (e.key === "Enter") $("loginBtn").click(); });
@@ -212,6 +227,15 @@
   // ---- 音 ----
   let ctx = null, opus = null, encoder = null, stream = null, micNode = null, outGain = null, voiceFx = null;
   let conn = null, status = null, closed = false;
+  // 文字だけ（マイク・音を使わない。/phone に JoinText で入る。PC のマイクと音はそのまま。radio.html?mode=text で開くとすぐ入る）
+  let textOnly = false;
+  function setTextOnly(on) {
+    textOnly = on;
+    document.documentElement.classList.toggle("textonly", on);
+    for (const id of ["audioCard", "textPrefsBox", "extToggle", "audioNote"]) $(id).classList.toggle("hidden", on);
+    if (on) $("extBox").classList.add("hidden");
+    $("closeBtn").textContent = on ? "閉じる" : "受話器を閉じる";
+  }
   let muted = false, gateUntil = 0, micLevel = 0, rxLevel = 0;
   // 話した人の接続ID ごとに展開して流す（voice.js）
   const voices = GokkoVoice.player({
@@ -294,13 +318,13 @@
     conn.on("ReceiveRadioAudio", receive);
     conn.onreconnecting(() => { setLink("wait", "つなぎ直しています…"); });
     conn.onreconnected(() => { join(); });
-    conn.onclose(() => { if (!closed) { setLink("", "切れました。受話器を開き直してください"); status = null; render(); } });
+    conn.onclose(() => { if (!closed) { setLink("", textOnly ? "切れました。閉じて開き直してください" : "切れました。受話器を開き直してください"); status = null; render(); } });
     await conn.start();
     await join();
   }
 
   async function join() {
-    const r = await conn.invoke("Join", token);
+    const r = await conn.invoke(textOnly ? "JoinText" : "Join", token);
     if (!r.ok) {
       closed = true; await conn.stop().catch(() => {});
       stopAudio();
@@ -324,11 +348,12 @@
     status = s;
     const call = myCall();
     lastCallId = call ? call.id : null;
-    if (call && before == null) beep([880, 1320]);
-    if (!call && before != null) beep([660]);
+    if (call && before == null) { beep([880, 1320]); if (textOnly) vibrate([120, 60, 120]); }
+    if (!call && before != null) { beep([660]); if (textOnly) vibrate([200]); }
     render();
   }
 
+  function vibrate(pattern) { try { navigator.vibrate && navigator.vibrate(pattern); } catch (e) {} }
   function setLink(kind, text) { $("linkDot").className = "dot " + kind; $("linkText").textContent = text; }
 
   function render() {
@@ -350,7 +375,7 @@
     $("status").textContent = text;
     $("detail").textContent = detail;
     $("lcd").className = "lcd " + cls;
-    $("micText").textContent = !call ? "MIC CLOSED" : muted ? "マイク 切（送っていません）" : "● MIC OPEN  /  話すと送ります";
+    $("micText").textContent = textOnly ? "文字だけ（声と音は PC のまま）" : !call ? "MIC CLOSED" : muted ? "マイク 切（送っていません）" : "● MIC OPEN  /  話すと送ります";
 
     const busy = !radio;
     const canRespond = !busy && !call && !!broadcastCall();
@@ -404,7 +429,7 @@
 
   function listening() {
     const radio = status && status.linked ? status.radio : null;
-    return !!(radio && radio.listenForVoice && radio.myCall && !muted && !textPrefs.listenOnly);
+    return !!(radio && radio.listenForVoice && radio.myCall && !muted && !textPrefs.listenOnly && !textOnly); // 文字だけのときは PC が聞き取る
   }
 
   function noteOwnVoice(peak) { if (peak >= GATE && rxLevel < 0.05) lastOwnVoice = performance.now(); }
@@ -497,7 +522,7 @@
 
   function syncTextPrefs() {
     const radio = status && status.linked ? status.radio : null;
-    if (!radio || radio.isDispatcher) return;
+    if (!radio || radio.isDispatcher || textOnly) return; // 文字だけのときは PC の設定を使う
     const key = radio.selfId + "|" + textPrefs.listenOnly + "|" + textPrefs.voice;
     if (key === prefsSent) return;
     prefsSent = key;
@@ -525,10 +550,11 @@
     }
     const call = radio ? radio.myCall : null;
     if ((call ? call.id : 0) !== textCallId) textCallId = call ? call.id : 0;
-    const show = !!radio && !radio.isDispatcher && (textWanted || (!!call && (textPrefs.listenOnly || radio.textFallback || (radio.listenForVoice && recognitionBroken))));
+    const show = !!radio && !radio.isDispatcher && (textOnly || textWanted || (!!call && (textPrefs.listenOnly || radio.textFallback || (radio.listenForVoice && recognitionBroken))));
     $("textBox").classList.toggle("hidden", !show);
     if (!show) return;
     $("textCaption").textContent = !call ? "通話の前です。文を組んでおき、司令とつながったら「送る」を押してください" : radio.textFallback ? "業務用携帯電話の代わり: ボタンで文を組んで送ってください"
+      : textOnly ? "ボタンで文を組んで送れます（ボタンの文は PC の設定の声で無線にも流れます）"
       : textPrefs.listenOnly ? "聞き専: ボタンで文を組んで送ると、選んだ声で無線に流れます" : "ボタンで文を組んで送れます（声でも流れます）";
     const lines = call ? call.texts || [] : [];
     const logKey = lines.map((l) => l.id).join("|");
@@ -623,6 +649,7 @@
   $("startBtn").onclick = async () => {
     $("startError").textContent = "";
     $("startBtn").disabled = true;
+    setTextOnly(false);
     try {
       if (!window.isSecureContext) throw new Error("https:// で開いてください（マイクは https でないと使えません）");
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error("このブラウザではマイクを使えません");
@@ -640,15 +667,34 @@
     } finally { $("startBtn").disabled = false; }
   };
 
+  // 文字だけで入る（マイク・音を開かないので、押さなくても入れる）
+  async function startTextOnly() {
+    $("startError").textContent = "";
+    setTextOnly(true);
+    closed = false;
+    show("radioView");
+    render();
+    try { await connect(); } catch (e) {
+      closed = true;
+      if (conn) conn.stop().catch(() => {});
+      setTextOnly(false);
+      show("startView");
+      $("startError").textContent = "つなげませんでした: " + (e && e.message || e);
+    }
+  }
+  $("textOnlyBtn").onclick = () => startTextOnly();
+
   $("closeBtn").onclick = async () => {
     closed = true;
     if (conn) await conn.stop().catch(() => {});
     stopAudio();
     status = null; lastCallId = null;
+    setTextOnly(false);
     show("startView");
   };
 
-  show(token ? "startView" : "loginView");
+  const wantTextOnly = new URLSearchParams(location.search).get("mode") === "text";
+  if (token && wantTextOnly) startTextOnly(); else show(token ? "startView" : "loginView");
 </script>
 <script src="extension/extphone.js"></script>
 <script>

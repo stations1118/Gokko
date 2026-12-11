@@ -81,7 +81,7 @@ public sealed class RadioPublisher(
             var all = phones.Phones();
             if (all.Count == 0) return;
             views ??= radio.Views();
-            var byPhone = phones.Links().ToDictionary(kv => kv.Value, kv => kv.Key); // スマホ → PC
+            var byPhone = phones.PcOfPhones(); // スマホ → PC（受話器・文字だけ）
             await WaitAtMostAsync(Task.WhenAll(all.Keys.Select(phone => phoneHub.Clients.Client(phone).SendAsync(Protocol.ReceivePhoneStatus, StatusOf(phone, byPhone, views)))),
                 StateWait, "スマホへの列車無線の状態");
         }
@@ -96,7 +96,7 @@ public sealed class RadioPublisher(
         if (phones.IsReplaced(phone))
             return new PhoneRadioStatus { Replaced = true, Message = "別のスマホで、同じ社員番号の受話器が開かれました。こちらは切りました" };
         if (!byPhone.TryGetValue(phone, out var pc) || !views.TryGetValue(pc, out var state))
-            return new PhoneRadioStatus { Message = "PC のクライアントで参加していません（運転士・車掌として参加すると、この受話器につながります）" };
+            return new PhoneRadioStatus { Message = phones.IsTextOnly(phone) ? "PC のクライアント（またはブラウザの車掌盤）で運転士・車掌として参加すると、ここから文字で送れます" : "PC のクライアントで参加していません（運転士・車掌として参加すると、この受話器につながります）" };
         return new PhoneRadioStatus { Linked = true, Label = radio.LabelOf(pc), Radio = state };
     }
 
