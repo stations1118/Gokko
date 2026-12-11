@@ -46,6 +46,12 @@ public sealed class StationStaffForm : Form
     private long _lastViewMs;
     private string _lastMessage = "";
 
+    /// <summary>
+    /// 開発用: ゲームを扱わない（GOKKO_STAFF_NO_GAME=1）。1台の PC で運転士と駅係員のクライアントを両方動かして放送を試すとき、
+    /// 駅係員のクライアントが運転士のゲームの扉・ブレーキを扱わないようにする（扉とブレーキの再現は試せない）。
+    /// </summary>
+    private static readonly bool NoGame = Environment.GetEnvironmentVariable("GOKKO_STAFF_NO_GAME") == "1";
+
     /// <summary>［モード選択へ］で閉じたか（閉じたあと、ログインしたまま、モードを選ぶ画面に戻る）。</summary>
     public bool ReturnToStart { get; private set; }
 
@@ -131,7 +137,7 @@ public sealed class StationStaffForm : Form
         _connectButton.Click += async (_, _) => await ToggleConnectionAsync();
         _timer.Tick += (_, _) => OnTick();
         _timer.Start();
-        _game.Start();
+        if (!NoGame) _game.Start();
         Shown += async (_, _) => await ToggleConnectionAsync(); // 起動したらすぐ接続する
         UpdateView();
     }
@@ -151,12 +157,12 @@ public sealed class StationStaffForm : Form
                 _config.Password = _passwordBox.Text;
                 _config.Save();
                 _server.Start(ServerAddress.Current, _config.Password, ShareMode.CrossingOnly, _crew.Token, CrewRole.StationStaff);
-                _crewPanel.Start(ServerAddress.Current, _config.Password, _crew.Token);
+                if (!NoGame) _crewPanel.Start(ServerAddress.Current, _config.Password, _crew.Token);
             }
             else
             {
                 _audio.Suspend();
-                await _crewPanel.StopAsync();
+                if (!NoGame) await _crewPanel.StopAsync();
                 await _server.StopAsync();
             }
         }
@@ -203,6 +209,7 @@ public sealed class StationStaffForm : Form
     /// </summary>
     private async void ApplyGameModes()
     {
+        if (NoGame) return;
         var connected = _game.IsConnected;
         var screen = connected ? _game.Latest?.Screen ?? "" : "";
         var changed = screen != _lastScreen && (screen is "Menu" or "MainGame_Loading" || screen == "MainGame" && _lastScreen is not ("MainGame_Pause" or ""));
@@ -319,7 +326,7 @@ public sealed class StationStaffForm : Form
         _micBar.Value = (int)Math.Clamp(_audio.MicLevel * 100, 0, 100);
 
         var doors = _crewPanel.DoorsClosed;
-        _gameLabel.Text = !_game.IsConnected ? "TRAIN CREW: 未接続（起動すると、つながります）"
+        _gameLabel.Text = NoGame ? "TRAIN CREW: 扱わない（開発用の GOKKO_STAFF_NO_GAME）" : !_game.IsConnected ? "TRAIN CREW: 未接続（起動すると、つながります）"
             : doors == null ? "TRAIN CREW: 運転画面に入ると、扉とブレーキを合わせ始めます"
             : $"TRAIN CREW: 運転画面（ドア {(doors == true ? "閉（放送はこもって聞こえます）" : "開")}）";
     }
@@ -343,10 +350,10 @@ public sealed class StationStaffForm : Form
             {
                 // 切れていてもかまわない
             }
-            await _crewPanel.StopAsync();
+            if (!NoGame) await _crewPanel.StopAsync();
             try
             {
-                if (_game.IsConnected)
+                if (!NoGame && _game.IsConnected)
                 {
                     await _game.SendCommandAsync("mode_req", ["forceoneman_off"]);
                     await _game.SendCommandAsync("mode_request", ["forceoneman_off"]);
