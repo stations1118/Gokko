@@ -133,11 +133,11 @@ public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRo
         return Result(true, on ? "連絡（インターホン）を入にしました（声を出すと、自動で送ります）" : "連絡（インターホン）を切りました");
     }
 
-    /// <summary>社員番号の人が、運転士・車掌として乗っている接続（乗務タブレットから扱うため）。なければ null。</summary>
+    /// <summary>社員番号の人が、運転士・車掌として乗っている接続か、駅係員として立っている接続（乗務タブレットから扱うため）。なければ null。</summary>
     public string? TalkerOf(string crewId)
     {
         lock (_gate)
-            return People(fresh: true).Values.FirstOrDefault(p => p.CrewId == crewId && p.Role != CrewRole.Rider)?.Id;
+            return People(fresh: true).Values.FirstOrDefault(p => p.CrewId == crewId && p.Role != CrewRole.Rider)?.Id ?? staffs.ConnectionOfCrew(crewId);
     }
 
     /// <summary>その人から見た状態（乗っていなければ null）。</summary>
@@ -148,6 +148,15 @@ public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRo
     /// </summary>
     public TrainRadioResult Press(string id, string action)
     {
+        if (staffs.IsStaff(id))
+        {
+            // 駅係員: 「放送」だけ（押すたびに入・切）
+            if (action != "Station") return Result(false, "そのボタンはありません");
+            var r = staffs.SetBroadcast(id, !staffs.IsBroadcasting(id));
+            _ = PublishAsync();
+            return r;
+        }
+
         if (ViewOf(id) is not { } st) return Result(false, "列番を確定して乗務に入ってから操作してください");
         return action switch
         {
@@ -214,7 +223,9 @@ public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRo
             if (packet.Channel == OnboardChannel.Station)
             {
                 // 駅係員の放送: 放送範囲のホームの範囲にいる列車の運転士・添乗（先頭が範囲の中）と車掌（最後尾が範囲の中）、そのホームの駅係員
-                if (fromPhone || !staffs.IsBroadcasting(id) || !Spend(id)) return OnboardRouting.None;
+                if (!staffs.IsBroadcasting(id)) return OnboardRouting.None;
+                if (!fromPhone && _phoneMics.ContainsKey(staffs.CrewOf(id))) return OnboardRouting.None; // スマホのマイクで話している間は、PC のマイクの声は捨てる
+                if (!Spend(id)) return OnboardRouting.None;
                 var (trains, staffList) = staffs.BroadcastTargets(id);
                 near = new List<string>();
                 foreach (var p in people.Values)
@@ -317,13 +328,14 @@ public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRo
                     };
             }
 
-            // 駅係員: 自分の放送を流しているかだけ（列車の顔ぶれはない）
+            // 駅係員: 自分の放送を流しているかと、スマホのマイク（列車の顔ぶれはない）
             foreach (var id in staffs.StaffIds())
             {
                 var on = staffs.IsBroadcasting(id);
                 result[id] = new OnboardState
                 {
-                    SelfId = id, Role = CrewRole.StationStaff, Broadcast = on ? OnboardChannel.Station : OnboardChannel.None, BroadcasterId = on ? id : ""
+                    SelfId = id, Role = CrewRole.StationStaff, Broadcast = on ? OnboardChannel.Station : OnboardChannel.None, BroadcasterId = on ? id : "",
+                    PhoneMic = _phoneMics.ContainsKey(staffs.CrewOf(id))
                 };
             }
 
