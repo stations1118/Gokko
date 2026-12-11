@@ -251,7 +251,7 @@ public sealed class TempTrains
         name = (name ?? "").Trim();
         if (name.Length == 0) return (null, "グループの名前を入れてください", new());
         if (name.Length > 30) return (null, "グループの名前は30文字までにしてください", new());
-        if ((trains?.Count ?? 0) > 100) return (null, "1つのグループの列車は100本までにしてください", new());
+        if ((trains?.Count ?? 0) > 200) return (null, "1つのグループの列車は200本までにしてください", new());
         trains = Normalize(trains ?? new(), overnight);
         var (errors, warnings) = Check(trains, id, overnight);
         if (errors.Count > 0) return (null, string.Join("\n", errors), warnings);
