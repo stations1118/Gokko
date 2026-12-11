@@ -366,12 +366,30 @@ public sealed partial class GameHub(
     [HubMethodName(Protocol.SetIntercom)]
     public TrainRadioResult SetIntercom(bool on) => onboard.SetIntercom(Context.ConnectionId, on);
 
-    /// <summary>駅係員: 立つホームを選ぶ（"" で離れる）。</summary>
+    /// <summary>駅係員: 担当ホーム（立つホーム）を選ぶ（"" で離れる）。</summary>
     [HubMethodName(Protocol.SetStationPlatform)]
     public TrainRadioResult SetStationPlatform(string platformId)
     {
         var result = staffs.SetPlatform(Context.ConnectionId, platformId ?? "");
         _ = onboard.PublishAsync();
+        broadcaster.Trigger();
+        return result;
+    }
+
+    /// <summary>駅係員: 放送範囲（スイッチの位置 0〜3）を選ぶ。</summary>
+    [HubMethodName(Protocol.SetStationTarget)]
+    public TrainRadioResult SetStationTarget(int target)
+    {
+        var result = staffs.SetTarget(Context.ConnectionId, target);
+        broadcaster.Trigger();
+        return result;
+    }
+
+    /// <summary>駅係員: ゲームに映す列車を選ぶ（"" で自動）。</summary>
+    [HubMethodName(Protocol.SetStationMirror)]
+    public TrainRadioResult SetStationMirror(string train)
+    {
+        var result = staffs.SetMirror(Context.ConnectionId, train ?? "");
         broadcaster.Trigger();
         return result;
     }

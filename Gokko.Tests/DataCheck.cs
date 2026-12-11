@@ -85,15 +85,20 @@ public static class DataCheck
                 stopCircuits.UnionWith(l);
 
         var names = new HashSet<string>();
+        var perStation = new Dictionary<string, int>();
         foreach (var raw in File.ReadAllLines(path))
         {
             var line = raw.Trim().TrimStart('\uFEFF');
-            if (line.Length == 0 || line.StartsWith('#') || line.StartsWith("ホーム,", StringComparison.Ordinal)) continue;
+            if (line.Length == 0 || line.StartsWith('#') || line.StartsWith("駅,", StringComparison.Ordinal)) continue;
             var cells = line.Split(',');
-            var name = cells[0].Trim();
-            var list = cells.Length >= 2 ? cells[1].Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) : [];
-            if (name.Length == 0 || list.Length == 0) { err("駅係員のホーム", "-", line, "ホームの名前か回路がありません"); continue; }
+            var name = cells.Length >= 2 ? cells[0].Trim() + " " + cells[1].Trim() : "";
+            var list = cells.Length >= 3 ? cells[2].Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) : [];
+            if (cells.Length < 3 || cells[0].Trim().Length == 0 || cells[1].Trim().Length == 0 || list.Length == 0) { err("駅係員のホーム", "-", line, "駅・ホームの名前か回路がありません"); continue; }
+            if (!Regex.IsMatch(cells[1].Trim(), @"^(\d+(/\d+)?(番線|番のりば)|上り|下り)$")) err("駅係員のホーム", name, "-", "ホームの名前は「1/2番線」「5番のりば」「上り」の形にしてください（スイッチの銘板に書くため）");
             if (!names.Add(name)) err("駅係員のホーム", name, "-", "同じ名前のホームが2つあります");
+            // 放送範囲の切り替えスイッチは F1〜F4 の4つで、F4 は一斉。ホームは駅ごとに3つまで
+            if ((perStation[cells[0].Trim()] = perStation.GetValueOrDefault(cells[0].Trim()) + 1) == 4)
+                err("駅係員のホーム", cells[0].Trim(), "-", "ホームが4つ以上あります（放送範囲のスイッチに入るのは3つまで）");
             foreach (var c in list)
             {
                 if (!circuits.Contains(c)) err("駅係員のホーム", name, c, "回路が、回路の一覧（TrackCircuits.json）にありません");

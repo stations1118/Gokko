@@ -5,9 +5,11 @@ using Gokko.Common;
 namespace Gokko.Client;
 
 /// <summary>
-/// 駅係員として参加したときの元の画面。ホームを選んで立ち、そのホームにいる列車の運転士・車掌の放送を聞き、自分の放送を流す。
-/// ・ゲーム（TRAIN CREW の運転士モード。そのホームに止まるシナリオ）には、入ってきた列車の扉とブレーキだけを送る（加速はさせない。<see cref="CrewController"/>）
-/// ・放送の音は、自分のゲームのドアが閉まっている間はこもらせる（車内から外の音を聞く）
+/// 駅係員として参加したときの元の画面。勤務駅・担当ホーム（立つ場所）・放送範囲（切り替えスイッチ）を別々に選ぶ。
+/// ・担当ホームにいる列車の運転士・車掌の放送が聞こえる（同じ駅のほかのホームの列車は小さめに）
+/// ・自分の放送は、放送範囲のホームにいる列車と、そのホームの駅係員に流れる（コンコースは自分にだけ、一斉は駅の全部のホーム）
+/// ・ゲーム（TRAIN CREW の運転士モード。そのホームに止まるシナリオ）には、映す列車の扉とブレーキだけを送る（加速はさせない。<see cref="CrewController"/>）。
+///   映す列車は自動（サーバーが決める）か、在線の一覧で選ぶ
 /// ・在線として数えない
 /// </summary>
 public sealed class StationStaffForm : Form
@@ -23,28 +25,34 @@ public sealed class StationStaffForm : Form
     private readonly GameLink _game = new();
     private readonly CrewController _crewPanel;
     private readonly OnboardAudio _audio;
-    private readonly TextBox _passwordBox = new() { UseSystemPasswordChar = true, Width = 200 };
-    private readonly Button _connectButton = new() { AutoSize = true, FlatStyle = FlatStyle.Flat, Padding = new Padding(14, 4, 14, 4) };
-    private readonly Label _status = new() { AutoSize = true, Font = new Font("Yu Gothic UI", 11f, FontStyle.Bold) };
-    private readonly Label _detail = new() { AutoSize = true, ForeColor = Muted, MaximumSize = new Size(470, 0) };
-    private readonly ComboBox _platformBox = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260 };
-    private readonly Label _mirror = new() { AutoSize = true, Font = new Font("Yu Gothic UI", 10.5f, FontStyle.Bold), MaximumSize = new Size(470, 0) };
-    private readonly Label _trains = new() { AutoSize = true, MaximumSize = new Size(470, 0), ForeColor = Color.FromArgb(55, 65, 81) };
-    private readonly Label _gameLabel = new() { AutoSize = true, ForeColor = Muted, MaximumSize = new Size(470, 0) };
+    private readonly TextBox _passwordBox = new() { UseSystemPasswordChar = true, Width = 160 };
+    private readonly Button _connectButton = new() { AutoSize = true, FlatStyle = FlatStyle.Flat, Padding = new Padding(10, 2, 10, 2) };
+    private readonly Label _status = new() { AutoSize = true, Margin = new Padding(10, 7, 0, 0) };
+    private readonly Label _detail = new() { AutoSize = true, ForeColor = Muted, MaximumSize = new Size(480, 0) };
+    private readonly ComboBox _stationBox = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
+    private readonly ComboBox _platformBox = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
+    private readonly StationSwitchPanel _switch = new() { Margin = new Padding(0, 10, 0, 0) };
     private readonly Button _broadcastButton = new() { Width = 220, Height = 44, FlatStyle = FlatStyle.Flat, Font = new Font("Yu Gothic UI", 11f, FontStyle.Bold) };
-    private readonly ProgressBar _micBar = new() { Width = 220, Height = 8, Maximum = 100, Margin = new Padding(0, 4, 0, 0) };
-    private readonly TrackBar _volume = new() { Minimum = 0, Maximum = 200, TickFrequency = 25, Width = 220, AutoSize = false, Height = 32 };
+    private readonly CheckBox _monitorBox = new() { Text = "モニター", AutoSize = true, Margin = new Padding(12, 13, 0, 0) };
+    private readonly Button _soundButton = new() { Text = "音の設定", AutoSize = true, Height = 44, FlatStyle = FlatStyle.Flat, Margin = new Padding(12, 0, 0, 0), Padding = new Padding(10, 0, 10, 0) };
+    private readonly ProgressBar _micBar = new() { Width = 480, Height = 6, Maximum = 100, Margin = new Padding(0, 6, 0, 0) };
+    private readonly TrackBar _volume = new() { Minimum = 0, Maximum = 200, TickFrequency = 25, Width = 220, AutoSize = false, Height = 30 };
+    private readonly TableLayoutPanel _trainTable = new() { AutoSize = true, ColumnCount = 4, Margin = new Padding(0, 2, 0, 0), Width = 480 };
+    private readonly Label _gameLabel = new() { AutoSize = true, ForeColor = Muted, MaximumSize = new Size(480, 0), Margin = new Padding(0, 8, 0, 0) };
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 100 };
-    private List<StationPlatformInfo> _platforms = new();
-    private bool _platformsLoading;
-    private long _platformsTriedMs;
-    private long _platformSentMs;
+    private List<StationInfo> _stations = new();
+    private RadioSettingsForm? _settingsForm;
+    private bool _stationsLoading;
+    private long _stationsTriedMs;
+    private long _platformSentMs, _targetSentMs;
     private bool _closing;
     private bool _broadcastPending;
     private bool _gameModeApplied;
+    private bool _filling;
     private string _lastScreen = "";
     private long _lastViewMs;
     private string _lastMessage = "";
+    private string _tableKey = "";
 
     /// <summary>
     /// 開発用: ゲームを扱わない（GOKKO_STAFF_NO_GAME=1）。1台の PC で運転士と駅係員のクライアントを両方動かして放送を試すとき、
@@ -62,8 +70,8 @@ public sealed class StationStaffForm : Form
         Text = $"特発共有クライアント（駅係員）  ID:{crew.Id}";
         Font = new Font("Yu Gothic UI", 10f);
         BackColor = Back;
-        ClientSize = new Size(520, 640);
-        MinimumSize = new Size(480, 520);
+        ClientSize = new Size(540, 760);
+        MinimumSize = new Size(540, 560);
         StartPosition = FormStartPosition.CenterScreen;
         _passwordBox.Text = config.Password;
         if (Environment.GetEnvironmentVariable("GOKKO_PASSWORD") is { } pw) _passwordBox.Text = pw; // 開発用
@@ -72,41 +80,51 @@ public sealed class StationStaffForm : Form
         _crewPanel.Message += m => _lastMessage = m;
         _audio = new OnboardAudio(_server, config.Radio);
 
-        var page = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(20, 16, 20, 16) };
+        var page = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(20, 14, 20, 14) };
         Controls.Add(page);
-        page.Controls.Add(new Label { Text = "駅係員", AutoSize = true, Font = new Font("Yu Gothic UI", 14f, FontStyle.Bold) });
-        page.Controls.Add(new Label
-        {
-            Text = "ホームを選んで立つと、そのホームにいる列車の運転士・車掌の放送が聞こえ、自分の放送がその列車に流れます。" +
-                   "TRAIN CREW は運転士モードで、そのホームに止まるシナリオを始めてください。入ってきた列車の扉とブレーキに合わせて動きます（加速はしません）。",
-            AutoSize = true, MaximumSize = new Size(470, 0), ForeColor = Muted, Margin = new Padding(0, 4, 0, 10)
-        });
 
-        var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 0, 0, 6) };
-        row.Controls.Add(new Label { Text = "合言葉", AutoSize = true, Margin = new Padding(0, 6, 8, 0) });
+        var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 0, 0, 2) };
+        row.Controls.Add(new Label { Text = "合言葉", AutoSize = true, Margin = new Padding(0, 7, 8, 0) });
         row.Controls.Add(_passwordBox);
         row.Controls.Add(_connectButton);
+        row.Controls.Add(_status);
         page.Controls.Add(row);
-        page.Controls.Add(_status);
         page.Controls.Add(_detail);
 
-        var platformRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 14, 0, 4) };
-        platformRow.Controls.Add(new Label { Text = "立つホーム", AutoSize = true, Margin = new Padding(0, 6, 8, 0), Font = new Font("Yu Gothic UI", 10f, FontStyle.Bold) });
-        platformRow.Controls.Add(_platformBox);
-        page.Controls.Add(platformRow);
-        page.Controls.Add(_mirror);
-        page.Controls.Add(_trains);
+        page.Controls.Add(Field("勤務駅", _stationBox, 10));
+        page.Controls.Add(Field("担当ホーム", _platformBox, 4));
+        page.Controls.Add(_switch);
 
-        _broadcastButton.Margin = new Padding(0, 14, 0, 0);
+        var talk = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 12, 0, 0) };
         _broadcastButton.FlatAppearance.BorderColor = Accent;
         _broadcastButton.Click += async (_, _) => await ToggleBroadcastAsync();
-        page.Controls.Add(_broadcastButton);
+        _soundButton.FlatAppearance.BorderColor = Muted;
+        _soundButton.Click += (_, _) => OpenSoundSettings();
+        _monitorBox.Checked = config.Radio.StationMonitor;
+        _monitorBox.CheckedChanged += (_, _) =>
+        {
+            config.Radio.StationMonitor = _monitorBox.Checked;
+            config.Save();
+        };
+        talk.Controls.Add(_broadcastButton);
+        talk.Controls.Add(_monitorBox);
+        talk.Controls.Add(_soundButton);
+        page.Controls.Add(talk);
         page.Controls.Add(_micBar);
 
-        page.Controls.Add(new Label { Text = "放送を聞く音量", AutoSize = true, Margin = new Padding(0, 12, 0, 0) });
+        var volumeRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 8, 0, 0) };
+        volumeRow.Controls.Add(new Label { Text = "受話音量", AutoSize = true, Margin = new Padding(0, 6, 8, 0) });
         _volume.Value = (int)Math.Clamp(config.Radio.BroadcastVolume * 100, 0, 200);
         _volume.ValueChanged += (_, _) => config.Radio.BroadcastVolume = _volume.Value / 100f;
-        page.Controls.Add(_volume);
+        volumeRow.Controls.Add(_volume);
+        page.Controls.Add(volumeRow);
+
+        page.Controls.Add(new Label { Text = "ゲームに映す", AutoSize = true, ForeColor = Muted, Margin = new Padding(0, 10, 0, 0) });
+        _trainTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 28));
+        _trainTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 70));
+        _trainTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 140));
+        _trainTable.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        page.Controls.Add(_trainTable);
         page.Controls.Add(_gameLabel);
 
         // モードを選ぶ画面に戻る（クライアントを起動し直さずに、運転士・車掌などを選び直す）
@@ -124,13 +142,20 @@ public sealed class StationStaffForm : Form
         };
         page.Controls.Add(back);
 
+        _stationBox.SelectedIndexChanged += (_, _) =>
+        {
+            if (_filling || _stationBox.SelectedItem is not StationItem st) return;
+            FillPlatforms(st.Info, "");
+            _switch.Target = 0; // 駅を変えたら F1 から（サーバーも F1 に戻す）
+        };
         _platformBox.SelectedIndexChanged += (_, _) =>
         {
-            if (_platformBox.SelectedItem is not PlatformItem item) return;
+            if (_filling || _platformBox.SelectedItem is not PlatformItem item) return;
             _config.StationPlatform = item.Id;
             _config.Save();
             _platformSentMs = 0; // すぐ送る
         };
+        _switch.TargetChanged += _ => _targetSentMs = 0; // すぐ送る
 
         _connectButton.FlatAppearance.BorderColor = Accent;
         _connectButton.ForeColor = Accent;
@@ -142,9 +167,60 @@ public sealed class StationStaffForm : Form
         UpdateView();
     }
 
+    private static FlowLayoutPanel Field(string label, Control box, int top)
+    {
+        var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, top, 0, 0) };
+        row.Controls.Add(new Label { Text = label, AutoSize = false, Width = 84, Height = 26, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(0, 2, 6, 0) });
+        row.Controls.Add(box);
+        return row;
+    }
+
+    private sealed record StationItem(StationInfo Info)
+    {
+        public override string ToString() => Info.Name;
+    }
+
     private sealed record PlatformItem(string Id, string Name)
     {
         public override string ToString() => Name;
+    }
+
+    /// <summary>担当ホームの欄を、その駅のホームで埋める（selectId のホームを選ぶ。なければ最初のホーム）。</summary>
+    private void FillPlatforms(StationInfo station, string selectId)
+    {
+        _filling = true;
+        try
+        {
+            _platformBox.Items.Clear();
+            foreach (var p in station.Platforms) _platformBox.Items.Add(new PlatformItem(p.Id, p.Name));
+            _platformBox.SelectedItem = _platformBox.Items.Cast<PlatformItem>().FirstOrDefault(p => p.Id == selectId)
+                                        ?? _platformBox.Items.Cast<PlatformItem>().FirstOrDefault();
+            _switch.Targets = station.Targets;
+        }
+        finally
+        {
+            _filling = false;
+        }
+
+        if (_platformBox.SelectedItem is PlatformItem item)
+        {
+            _config.StationPlatform = item.Id;
+            _config.Save();
+            _platformSentMs = 0;
+        }
+    }
+
+    private void OpenSoundSettings()
+    {
+        if (_settingsForm is { IsDisposed: false })
+        {
+            if (!_settingsForm.Visible) _settingsForm.Show(this);
+            _settingsForm.Activate();
+            return;
+        }
+
+        _settingsForm = new RadioSettingsForm(_config.Radio, _audio, _config.Save);
+        _settingsForm.Show(this);
     }
 
     private async Task ToggleConnectionAsync()
@@ -182,19 +258,24 @@ public sealed class StationStaffForm : Form
         // 扉とブレーキを映す列車（サーバーが決める。いなければ ""）
         _crewPanel.SetTrain(staff?.MirrorTrain ?? "");
 
-        // 放送の音: 自分のゲームのドアが閉まっていればこもらせる
-        _audio.DoorsClosed = _crewPanel.DoorsClosed == true;
+        // 放送の音（駅係員の側のこもりは、サーバーが列車の扉を見て印を付ける）
         _audio.CarModel = _crewPanel.CarModels.FirstOrDefault() ?? "";
         _audio.Synchronize(online ? _server.Onboard : null, online);
 
         var now = Environment.TickCount64;
-        if (online && _platforms.Count == 0 && !_platformsLoading && now - _platformsTriedMs > 5000) _ = LoadPlatformsAsync();
+        if (online && _stations.Count == 0 && !_stationsLoading && now - _stationsTriedMs > 5000) _ = LoadStationsAsync();
 
-        // 選んだホームをサーバーに知らせる（つなぎ直したときは、サーバーが忘れているので送り直す）
+        // 選んだホーム・スイッチの位置をサーバーに知らせる（つなぎ直したときは、サーバーが忘れているので送り直す）
         if (online && staff != null && _platformBox.SelectedItem is PlatformItem want && staff.PlatformId != want.Id && now - _platformSentMs > 2000)
         {
             _platformSentMs = now;
-            _ = SendPlatformAsync(want.Id);
+            _targetSentMs = 0; // ホームを変えるとサーバーは F1 に戻すので、スイッチの位置も送り直す
+            _ = SendAsync(Protocol.SetStationPlatform, want.Id);
+        }
+        else if (online && staff is { PlatformId.Length: > 0 } && staff.Target != _switch.Target && now - _targetSentMs > 2000)
+        {
+            _targetSentMs = now;
+            _ = SendAsync(Protocol.SetStationTarget, _switch.Target);
         }
 
         ApplyGameModes();
@@ -233,21 +314,31 @@ public sealed class StationStaffForm : Form
         }
     }
 
-    private async Task LoadPlatformsAsync()
+    private async Task LoadStationsAsync()
     {
-        _platformsLoading = true;
-        _platformsTriedMs = Environment.TickCount64;
+        _stationsLoading = true;
+        _stationsTriedMs = Environment.TickCount64;
         try
         {
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
-            var list = await http.GetFromJsonAsync<List<StationPlatformInfo>>(ServerAddress.Current.TrimEnd('/') + "/api/station-platforms",
+            var list = await http.GetFromJsonAsync<List<StationInfo>>(ServerAddress.Current.TrimEnd('/') + "/api/station-platforms",
                 new JsonSerializerOptions(JsonSerializerDefaults.Web));
             if (list is not { Count: > 0 } || _closing) return;
-            _platforms = list;
-            _platformBox.Items.Clear();
-            foreach (var p in list) _platformBox.Items.Add(new PlatformItem(p.Id, p.Name));
-            var saved = _platformBox.Items.Cast<PlatformItem>().FirstOrDefault(p => p.Id == _config.StationPlatform);
-            if (saved != null) _platformBox.SelectedItem = saved;
+            _stations = list;
+            _filling = true;
+            try
+            {
+                _stationBox.Items.Clear();
+                foreach (var s in list) _stationBox.Items.Add(new StationItem(s));
+                var saved = list.FirstOrDefault(s => s.Platforms.Any(p => p.Id == _config.StationPlatform)) ?? list[0];
+                _stationBox.SelectedItem = _stationBox.Items.Cast<StationItem>().First(i => i.Info == saved);
+            }
+            finally
+            {
+                _filling = false;
+            }
+
+            FillPlatforms(((StationItem)_stationBox.SelectedItem!).Info, _config.StationPlatform);
         }
         catch
         {
@@ -255,13 +346,13 @@ public sealed class StationStaffForm : Form
         }
         finally
         {
-            _platformsLoading = false;
+            _stationsLoading = false;
         }
     }
 
-    private async Task SendPlatformAsync(string id)
+    private async Task SendAsync(string method, object arg)
     {
-        var result = await _server.OnboardCommandAsync(Protocol.SetStationPlatform, id);
+        var result = await _server.OnboardCommandAsync(method, arg);
         if (result.Message.Length > 0) _lastMessage = result.Message;
     }
 
@@ -273,7 +364,7 @@ public sealed class StationStaffForm : Form
         {
             var on = _server.State?.StationStaff?.Broadcasting != true;
             var result = await _server.OnboardCommandAsync(Protocol.SetStationBroadcast, on);
-            _lastMessage = result.Message;
+            if (result.Message.Length > 0) _lastMessage = result.Message;
         }
         finally
         {
@@ -290,48 +381,88 @@ public sealed class StationStaffForm : Form
         var staff = _server.IsJoined ? _server.State?.StationStaff : null;
         (_status.Text, _status.ForeColor) = _server.Status switch
         {
-            ServerStatus.Connected => ("● 接続中（駅係員）", Color.FromArgb(22, 163, 74)),
+            ServerStatus.Connected => ("● 接続中", Color.FromArgb(22, 163, 74)),
             ServerStatus.Connecting => ("○ 接続しています…", Color.DarkGoldenrod),
             ServerStatus.Rejected => ("× 断られました", Color.Firebrick),
             _ => ("未接続", Muted)
         };
-        _detail.Text = _server.Status switch
-        {
-            ServerStatus.Connected => (_server.State?.GameTime is { } t ? $"ロープレ時刻 {t}　" : "") + (_lastMessage.Length > 0 ? _lastMessage : ""),
-            _ => _server.Message
-        };
-
-        if (staff == null || staff.PlatformId.Length == 0)
-        {
-            _mirror.Text = _server.IsJoined ? "ホームを選んでください" : "";
-            _trains.Text = "";
-        }
-        else
-        {
-            var mirror = staff.Trains.FirstOrDefault(t => t.Mirrored);
-            _mirror.Text = mirror != null
-                ? $"扉・ブレーキを合わせている列車: {mirror.TrainNumber}" + (mirror.Track.Length > 0 ? $"（{mirror.Track}番線）" : "")
-                : $"{staff.PlatformName}: いま、範囲に列車はいません";
-            _trains.Text = staff.Trains.Count == 0 ? "" : string.Join("\n", staff.Trains.Select(t =>
-                $"{(t.Mirrored ? "▶" : "　")} {t.TrainNumber}{(t.Track.Length > 0 ? $"  {t.Track}番線" : "")}  先頭 {Meters(t.Head)}・最後尾 {Meters(t.Tail)}"
-                + $"  運転士{(t.HeadInside ? "○" : "×")} 車掌{(t.TailInside ? "○" : "×")}"))
-                + (staff.OtherStaff > 0 ? $"\n同じホームの駅係員 {staff.OtherStaff}人" : "");
-        }
+        var detail = _server.Status == ServerStatus.Connected ? _lastMessage : _server.Message;
+        if (_detail.Text != detail) _detail.Text = detail;
+        _detail.Visible = detail.Length > 0;
 
         var on = staff?.Broadcasting == true;
         _broadcastButton.Enabled = staff is { PlatformId.Length: > 0 } && !_broadcastPending;
-        _broadcastButton.Text = on ? "● 放送中（押して終える）" : "放送する";
+        _broadcastButton.Text = on ? "放送中" : "放送";
         _broadcastButton.BackColor = on ? OnAir : Color.White;
         _broadcastButton.ForeColor = on ? Color.White : Accent;
         _micBar.Value = (int)Math.Clamp(_audio.MicLevel * 100, 0, 100);
+        if (_monitorBox.Checked != _config.Radio.StationMonitor) _monitorBox.Checked = _config.Radio.StationMonitor;
+
+        UpdateTrains(staff);
 
         var doors = _crewPanel.DoorsClosed;
-        _gameLabel.Text = NoGame ? "TRAIN CREW: 扱わない（開発用の GOKKO_STAFF_NO_GAME）" : !_game.IsConnected ? "TRAIN CREW: 未接続（起動すると、つながります）"
-            : doors == null ? "TRAIN CREW: 運転画面に入ると、扉とブレーキを合わせ始めます"
-            : $"TRAIN CREW: 運転画面（ドア {(doors == true ? "閉（放送はこもって聞こえます）" : "開")}）";
+        _gameLabel.Text = NoGame ? "TRAIN CREW: 扱わない（開発用）" : !_game.IsConnected ? "TRAIN CREW: 未接続"
+            : doors == null ? "TRAIN CREW: 運転画面ではありません"
+            : "TRAIN CREW: 運転画面";
     }
 
-    private static string Meters(float m) => m >= 0 ? $"手前 {m:0}m" : $"{-m:0}m 先";
+    /// <summary>在線の一覧: 駅の番線を全部並べ、列車がいる番線に列番と状態を出す。担当ホームの列車は、映す列車に選べる。</summary>
+    private void UpdateTrains(StationStaffState? staff)
+    {
+        var station = _stationBox.SelectedItem is StationItem si ? si.Info : null;
+        var trains = staff != null && station != null && staff.Station == station.Name ? staff.Trains : new List<StationStaffTrain>();
+        var auto = staff == null || staff.MirrorChoice.Length == 0;
+        var rows = new List<(string Track, StationStaffTrain? Train)> { ("", null) };
+        foreach (var track in station?.Tracks ?? [])
+        {
+            var on = trains.Where(t => t.Track == track).ToList();
+            if (on.Count == 0) rows.Add((track, null));
+            else rows.AddRange(on.Select(t => (track, (StationStaffTrain?)t)));
+        }
+
+        static string Status(StationStaffTrain t) => !t.Stopped ? "走行中" : t.DoorsOpen ? "停車中・扉 開" : "停車中・扉 閉";
+        var key = string.Join("|", rows.Select(r => $"{r.Track}/{r.Train?.TrainNumber}/{(r.Train is { } t ? Status(t) + t.Standing + (staff?.MirrorChoice == t.TrainNumber) : "")}")) + auto + staff?.MirrorTrain;
+        if (key == _tableKey) return;
+        _tableKey = key;
+
+        _trainTable.SuspendLayout();
+        _trainTable.Controls.Clear();
+        _trainTable.RowStyles.Clear();
+        _trainTable.RowCount = rows.Count;
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var (track, train) = rows[i];
+            _trainTable.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
+            if (i == 0)
+            {
+                var autoBox = new RadioButton { Text = "自動", AutoSize = true, Checked = auto, Margin = new Padding(4, 4, 0, 0) };
+                autoBox.Click += async (_, _) => await SendAsync(Protocol.SetStationMirror, "");
+                _trainTable.Controls.Add(autoBox, 0, i);
+                _trainTable.SetColumnSpan(autoBox, 4);
+                continue;
+            }
+
+            if (train is { Standing: true })
+            {
+                var pick = new RadioButton { AutoSize = true, Checked = !auto && staff?.MirrorChoice == train.TrainNumber, Margin = new Padding(4, 6, 0, 0) };
+                var number = train.TrainNumber;
+                pick.Click += async (_, _) => await SendAsync(Protocol.SetStationMirror, number);
+                _trainTable.Controls.Add(pick, 0, i);
+            }
+
+            _trainTable.Controls.Add(Cell(track, Color.FromArgb(55, 65, 81)), 1, i);
+            if (train == null) continue;
+            var label = Cell(train.TrainNumber + (train.Mirrored ? "  ▶" : ""), Color.FromArgb(17, 24, 39));
+            label.Font = new Font(Font, FontStyle.Bold);
+            _trainTable.Controls.Add(label, 2, i);
+            _trainTable.Controls.Add(Cell(Status(train), Muted), 3, i);
+        }
+
+        _trainTable.ResumeLayout();
+    }
+
+    private static Label Cell(string text, Color color) =>
+        new() { Text = text, AutoSize = true, ForeColor = color, Margin = new Padding(0, 6, 6, 0) };
 
     protected override async void OnFormClosing(FormClosingEventArgs e)
     {
@@ -365,6 +496,7 @@ public sealed class StationStaffForm : Form
                 // ゲームが閉じていてもかまわない
             }
             _game.Stop();
+            _settingsForm?.Close();
             await _server.StopAsync();
             _audio.Dispose();
             _timer.Dispose();

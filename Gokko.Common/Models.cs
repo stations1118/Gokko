@@ -127,6 +127,9 @@ public sealed class ClientReport
     public string PlatformTrack { get; set; } = "";
 
     public float PlatformRemaining { get; set; }
+
+    /// <summary>扉が開いているか（駅係員の画面の在線と、駅係員が聞く車内放送のこもり方に使う）。運転士と、自動運転の車掌が送る。</summary>
+    public bool DoorsOpen { get; set; }
 }
 
 /// <summary>

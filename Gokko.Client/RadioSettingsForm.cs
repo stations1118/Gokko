@@ -1,5 +1,18 @@
 namespace Gokko.Client;
 
+/// <summary>音の設定の画面が使う、マイクと受話の音（列車無線 <see cref="TrainRadioAudio"/> と、駅係員の画面の放送装置 <see cref="OnboardAudio"/>）。</summary>
+public interface ISoundSettingsAudio
+{
+    float MicLevel { get; }
+    bool Transmitting { get; }
+    bool MicTest { get; set; }
+    string Error { get; }
+    bool MicrophoneOpen { get; }
+    string MicKind { get; }
+    float SpeakerVolume(string key);
+    void ReopenMicrophone();
+}
+
 /// <summary>
 /// 列車無線の音の設定。変えたらすぐ効く（閉じたときに保存する）。
 /// ・受話: 受話音量、無線風の音（入・切と強さ）
@@ -15,7 +28,7 @@ public sealed class RadioSettingsForm : Form
     private static readonly Color Accent = Color.FromArgb(37, 99, 235);
 
     private readonly RadioSettings _settings;
-    private readonly TrainRadioAudio _audio;
+    private readonly ISoundSettingsAudio _audio;
     private readonly Action _save;
     private readonly LevelMeter _meter = new() { Dock = DockStyle.Fill };
     private readonly Label _micState = new() { AutoSize = true, ForeColor = Muted };
@@ -24,7 +37,7 @@ public sealed class RadioSettingsForm : Form
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 50 };
     private string _speakerKey = "";
 
-    public RadioSettingsForm(RadioSettings settings, TrainRadioAudio audio, Action save)
+    public RadioSettingsForm(RadioSettings settings, ISoundSettingsAudio audio, Action save)
     {
         _settings = settings;
         _audio = audio;

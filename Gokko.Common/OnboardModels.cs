@@ -19,7 +19,7 @@ public enum OnboardChannel
     Intercom = 3,
 
     /// <summary>
-    /// 駅係員の放送（ホームの拡声器）。そのホームの範囲にいる列車の運転士・車掌・添乗と、同じ番線を受け持つホームの駅係員に聞こえる。
+    /// 駅係員の放送（ホームの拡声器）。放送範囲（スイッチ）のホームの範囲にいる列車の運転士・車掌・添乗と、そのホームに立つ駅係員に聞こえる。
     /// </summary>
     Station = 4
 }
@@ -46,6 +46,12 @@ public sealed class OnboardPacket
     /// 聞く側は false が届いたら音量を下げていく。
     /// </summary>
     public bool Audible { get; set; } = true;
+
+    /// <summary>駅係員が聞く、担当ホームでない（同じ駅のほかのホームの）列車の放送。聞く側は小さめに流す（サーバーが入れる）。</summary>
+    public bool Far { get; set; }
+
+    /// <summary>駅係員が聞く車内放送で、その列車の扉が閉まっている（聞く側はこもらせる。サーバーが入れる）。</summary>
+    public bool Muffled { get; set; }
 }
 
 /// <summary>同じ列車に乗っている人1人。</summary>

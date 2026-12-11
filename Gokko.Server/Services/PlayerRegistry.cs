@@ -48,6 +48,7 @@ public sealed class PlayerInfo
     public string PlatformDir { get; set; } = "";
     public string PlatformTrack { get; set; } = "";
     public float PlatformRemaining { get; set; }
+    public bool DoorsOpen { get; set; }
 
     public float Speed { get; set; }
     /// <summary>報告された速度（km/h。モードによらずいつも入れる。内線電話で、運転士が止まっているかを見る）。</summary>
@@ -839,6 +840,7 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
                 p.PlatformDir = report.PlatformDir is "up" or "down" ? report.PlatformDir : "";
                 p.PlatformTrack = report.PlatformTrack is { Length: <= 4 } pt ? pt : "";
                 p.PlatformRemaining = float.IsFinite(report.PlatformRemaining) ? report.PlatformRemaining : 0;
+                p.DoorsOpen = report.DoorsOpen;
                 p.Speed = report.Speed;
                 p.GameRoutes = (report.GameRoutes ?? new List<RouteKey>()).Take(200)
                     .Select(r => (r.Interlocking, r.RouteName)).ToHashSet();

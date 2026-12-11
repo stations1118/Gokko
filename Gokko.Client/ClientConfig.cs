@@ -275,6 +275,9 @@ public sealed class RadioSettings
     /// <summary>列車の放送装置: 自分が話した声を、スピーカー越しの音にして自分でも聞く（モニター。音量の確認用）。</summary>
     public bool OnboardMonitor { get; set; }
 
+    /// <summary>駅係員: 自分の放送を、ホームの拡声器の音にして自分でも聞く（モニター）。はじめは入。</summary>
+    public bool StationMonitor { get; set; } = true;
+
     /// <summary>マイクの感度（ブースト。倍率 0.25〜10）。</summary>
     public float MicGain { get; set; } = 1f;
 

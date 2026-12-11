@@ -130,7 +130,7 @@ app.Logger.LogInformation("踏切の閉塞: {Count}件（CrossingBlocks.csv）",
 app.Logger.LogInformation("停止位置目標: 上り {Up}件、下り {Down}件", stopMarkers.Entries.Count(e => e.Dir == Dir.Up), stopMarkers.Entries.Count(e => e.Dir == Dir.Down));
 foreach (var n in stopMarkers.Problems) app.Logger.LogWarning("停止位置目標: {Note}", n);
 var stationPlatforms = app.Services.GetRequiredService<StationPlatforms>();
-app.Logger.LogInformation("駅係員のホーム: {Count}件（{File}）", stationPlatforms.All.Count, StationPlatforms.FileName);
+app.Logger.LogInformation("駅係員のホーム: {Stations}駅 {Count}件（{File}）", stationPlatforms.Stations.Count, stationPlatforms.All.Count, StationPlatforms.FileName);
 foreach (var n in stationPlatforms.Problems) app.Logger.LogWarning("駅係員のホーム: {Note}", n);
 app.Logger.LogInformation("進路: 駅 {Stations}件（うち扱う駅 {Control}件）、進路 {Routes}件、信号機 {Signals}件、標準運転時分 {RunTimes}区間",
     rail.Stations.Count, rail.ControlStations.Count(), rail.Routes.Count, rail.Signals.Count, rail.RunTimes.Count);

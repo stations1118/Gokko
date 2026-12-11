@@ -12,9 +12,10 @@ namespace Gokko.Server.Services;
 /// ・1人が選べるのは、車内・車外・連絡のどれか1つだけ（ゲームの放送操作盤の切替と同じ）。放送を始めたら自分の連絡は切れ、連絡を入れたら自分の放送は止まる
 /// ・車掌は、中継（/crew）で運転士に乗務を許可された人だけを数える（列番を入れただけの人には聞かせない）
 /// ・音声は列車無線と同じ形（40ms ずつの Opus）。サーバーは中身を見ずに中継し、記録しない
-/// ・駅係員（<see cref="StationStaffs"/>）: 運転士・車掌の車内放送・車外放送は、その列車がホームの範囲にいる駅係員にも届ける。
-///   駅係員の放送（<see cref="OnboardChannel.Station"/>）は、ホームの範囲にいる列車の運転士・添乗（先頭が範囲の中）と車掌（最後尾が範囲の中）、
-///   同じ番線を受け持つホームの駅係員に届ける。範囲を出た人にも <see cref="Linger"/> の間は「範囲の外」の印を付けて送り続け、
+/// ・駅係員（<see cref="StationStaffs"/>）: 運転士・車掌の車内放送・車外放送は、その列車が担当ホームの範囲にいる駅係員にも届ける
+///   （同じ駅のほかのホームの範囲なら「小さめ」の印、車内放送で扉が閉まっていれば「こもらせる」の印を付ける）。
+///   駅係員の放送（<see cref="OnboardChannel.Station"/>）は、放送範囲のホームの範囲にいる列車の運転士・添乗（先頭が範囲の中）と車掌（最後尾が範囲の中）、
+///   そのホームに立つ駅係員に届ける。範囲を出た人にも <see cref="Linger"/> の間は「範囲の外」の印を付けて送り続け、
 ///   聞く側が音量をゆっくり下げられるようにする
 /// </summary>
 public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRoster crew, StationStaffs staffs, IHubContext<GameHub> hub, ILogger<OnboardAudio> logger)
@@ -198,7 +199,8 @@ public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRo
     }
 
     /// <summary>
-    /// 音声の宛先（接続ID）。Crew は同じ列車の人（ふつうの音）、Near はホームと列車の間で範囲の中にいる人、Leaving は範囲を出たばかりの人。
+    /// 音声の宛先（接続ID）。Crew は同じ列車の人（ふつうの音）、Near はホームと列車の間で範囲の中にいる人、Far は同じ駅のほかのホームの駅係員（小さめ）、
+    /// Leaving は範囲を出たばかりの人。Muffled は駅係員が聞く車内放送で、その列車の扉が閉まっている。
     /// 送ってよくない音声なら全部空。fromPhone はスマホのマイクから（PC の接続の声として送る）。
     /// </summary>
     public OnboardRouting Route(string id, OnboardPacket packet, bool fromPhone = false)
@@ -207,17 +209,18 @@ public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRo
         lock (_gate)
         {
             var people = People();
-            List<string> crewList, near;
+            List<string> crewList, near, far = new();
+            var muffled = false;
             if (packet.Channel == OnboardChannel.Station)
             {
-                // 駅係員の放送: ホームの範囲にいる列車の運転士・添乗（先頭が範囲の中）と車掌（最後尾が範囲の中）、近くの駅係員
+                // 駅係員の放送: 放送範囲のホームの範囲にいる列車の運転士・添乗（先頭が範囲の中）と車掌（最後尾が範囲の中）、そのホームの駅係員
                 if (fromPhone || !staffs.IsBroadcasting(id) || !Spend(id)) return OnboardRouting.None;
-                var trains = staffs.TrainsNear(id);
+                var (trains, staffList) = staffs.BroadcastTargets(id);
                 near = new List<string>();
                 foreach (var p in people.Values)
                     if (trains.FirstOrDefault(t => t.Train == p.Train) is { } t && (p.Role == CrewRole.Conductor ? t.TailIn : t.HeadIn))
                         near.Add(p.Id);
-                near.AddRange(staffs.StaffNear(id));
+                near.AddRange(staffList);
                 crewList = new List<string>();
             }
             else
@@ -242,12 +245,18 @@ public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRo
 
                 if (!Spend(id)) return OnboardRouting.None;
                 crewList = mates.Select(p => p.Id).ToList();
-                // 車内放送・車外放送は、その列車がホームの範囲にいる駅係員にも聞こえる
-                near = packet.Channel is OnboardChannel.Inside or OnboardChannel.Outside ? staffs.StaffHearing(me.Train) : new List<string>();
+                // 車内放送・車外放送は、その列車がホームの範囲にいる駅係員にも聞こえる（担当ホームでなければ小さめ）。
+                // 車内放送は、扉が閉まっていればこもって聞こえる
+                near = new List<string>();
+                if (packet.Channel is OnboardChannel.Inside or OnboardChannel.Outside)
+                {
+                    (near, far) = staffs.StaffHearing(me.Train);
+                    muffled = packet.Channel == OnboardChannel.Inside && (near.Count > 0 || far.Count > 0) && !staffs.DoorsOpen(me.Train);
+                }
             }
 
             packet.SenderId = id; // なりすましを許さない
-            return new OnboardRouting(crewList, near, Leaving(id, near));
+            return new OnboardRouting(crewList, near, far, Leaving(id, [.. near, .. far]), muffled);
         }
     }
 
@@ -339,12 +348,16 @@ public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRo
     public async Task SendAudioAsync(OnboardRouting route, OnboardPacket packet)
     {
         if (route.Count == 0) return;
-        OnboardPacket Copy(bool ranged, bool audible) => new() { Channel = packet.Channel, SenderId = packet.SenderId, Opus = packet.Opus, Ranged = ranged, Audible = audible };
+        OnboardPacket Copy(bool ranged, bool audible, bool far = false) => new()
+        {
+            Channel = packet.Channel, SenderId = packet.SenderId, Opus = packet.Opus, Ranged = ranged, Audible = audible, Far = far, Muffled = ranged && route.Muffled
+        };
         try
         {
-            var sends = new List<Task>(3);
+            var sends = new List<Task>(4);
             if (route.Crew.Count > 0) sends.Add(hub.Clients.Clients(route.Crew).SendAsync(Protocol.ReceiveOnboardAudio, Copy(false, true)));
             if (route.Near.Count > 0) sends.Add(hub.Clients.Clients(route.Near).SendAsync(Protocol.ReceiveOnboardAudio, Copy(true, true)));
+            if (route.Far.Count > 0) sends.Add(hub.Clients.Clients(route.Far).SendAsync(Protocol.ReceiveOnboardAudio, Copy(true, true, far: true)));
             if (route.Leaving.Count > 0) sends.Add(hub.Clients.Clients(route.Leaving).SendAsync(Protocol.ReceiveOnboardAudio, Copy(true, false)));
             await Task.WhenAll(sends);
         }
@@ -356,9 +369,9 @@ public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRo
 }
 
 /// <summary>放送装置の音声の宛先（<see cref="OnboardAudio.Route"/>）。</summary>
-public sealed record OnboardRouting(IReadOnlyList<string> Crew, IReadOnlyList<string> Near, IReadOnlyList<string> Leaving)
+public sealed record OnboardRouting(IReadOnlyList<string> Crew, IReadOnlyList<string> Near, IReadOnlyList<string> Far, IReadOnlyList<string> Leaving, bool Muffled = false)
 {
-    public static readonly OnboardRouting None = new([], [], []);
+    public static readonly OnboardRouting None = new([], [], [], []);
 
-    public int Count => Crew.Count + Near.Count + Leaving.Count;
+    public int Count => Crew.Count + Near.Count + Far.Count + Leaving.Count;
 }
