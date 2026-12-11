@@ -28,3 +28,6 @@ Gokko.Server/Data/DoorSides.csv
 
 # 列車無線の聞き取りの Vosk の日本語モデル（ふだんはリポジトリの外の out\vosk に置く。ここに置いてもよいが git には上げない）
 Gokko.Client/VoskModel/
+
+# 車内放送（試作）の表と声。サーバーにだけ置く
+Gokko.Server/Data/Announce/

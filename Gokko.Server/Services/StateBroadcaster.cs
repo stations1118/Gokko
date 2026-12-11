@@ -272,6 +272,7 @@ public sealed class StateBroadcaster : BackgroundService
                     if (!ai) state.OtherRoutes = _routes.OtherRoutes(p.ConnectionId);
                     state.Plan = output.Plan;
                     state.DiaDeps = output.DiaDeps;
+                    state.CarAnnounce = output.CarAnnounce;
                     state.CanRequestDeparture = output.CanRequestDeparture;
                     state.DepartureLabel = output.DepartureLabel;
                     state.RouteMessage = output.Message;

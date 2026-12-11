@@ -110,10 +110,68 @@ public sealed class OnboardAudio : VoiceAudioBase
             : s.BroadcasterId == s.SelfId && s.Broadcast != OnboardChannel.None ? s.Broadcast
             : s.Intercom ? OnboardChannel.Intercom
             : OnboardChannel.None;
-        var open = online && _sendChannel != OnboardChannel.None;
+        var open = online && _sendChannel != OnboardChannel.None && !_announcing; // 車内放送（試作）を流している間はマイクを閉じる
         if (open && _mic == null && Environment.TickCount64 >= _micRetryTick) StartMicrophone("（Windows の設定で、マイクの使用を許可してください）");
         if (!open && _mic != null) StopMicrophone();
         if (!open) _transmitting = false;
+    }
+
+    // ---- 車内放送（試作）: 用意した声を、車内放送として流す ----
+
+    private volatile bool _announcing;
+
+    /// <summary>車内放送（試作）を流している。</summary>
+    public bool Announcing => _announcing;
+
+    /// <summary>
+    /// 用意した声（16kHz・モノラル）を車内放送で流す。放送のボタンを入れてから 40ms ずつ送り、終わったら切る。
+    /// ほかの人が放送していて入れられないとき・つながっていないときは、自分にだけ流す（運転士に聞こえるように）。
+    /// 流している間はマイクを閉じる。
+    /// </summary>
+    public async Task PlayAnnouncementAsync(float[] samples, CancellationToken ct = default)
+    {
+        if (_disposed || _announcing || samples.Length == 0) return;
+        _announcing = true;
+        var sent = false;
+        try
+        {
+            EnsureOutput("放送装置の音を出せません: ");
+            var state = _state;
+            var mine = state is { CanTalk: true } && state.BroadcasterId == state.SelfId && state.Broadcast == OnboardChannel.Inside;
+            if (_online && state is { CanTalk: true } && !mine)
+                sent = (await _server.OnboardCommandAsync(Protocol.SetOnboardBroadcast, OnboardChannel.Inside)).Ok;
+            else sent = mine;
+
+            var encoder = RadioCodec.CreateEncoder();
+            var frame = TrainRadioFormat.FrameSamples;
+            var started = Environment.TickCount64;
+            for (var i = 0; i * frame < samples.Length; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var pcm = new short[frame];
+                for (var k = 0; k < frame; k++)
+                {
+                    var j = i * frame + k;
+                    pcm[k] = j < samples.Length ? (short)Math.Clamp(SoftLimit(samples[j]) * 32767f, short.MinValue, short.MaxValue) : (short)0;
+                }
+                var packet = encoder.Encode(pcm);
+                if (packet != null)
+                {
+                    if (sent && _online && _server.HasFreshState)
+                        _ = _server.SendOnboardAudioAsync(new OnboardPacket { Channel = OnboardChannel.Inside, Opus = packet }, ct);
+                    AddVoice((MonitorId, OnboardChannel.Inside), packet); // 自分にも、聞く人と同じスピーカー越しの音で
+                }
+                // 実際の時間に合わせて送る（先に送りすぎると、聞く側でつまる）
+                var wait = started + (i + 1) * TrainRadioFormat.FrameMilliseconds - Environment.TickCount64;
+                if (wait > 0) await Task.Delay((int)wait, ct);
+            }
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            if (sent && !_disposed) await _server.OnboardCommandAsync(Protocol.SetOnboardBroadcast, OnboardChannel.None);
+            _announcing = false;
+        }
     }
 
     private float SpeakerVolume(string sender)

@@ -130,6 +130,9 @@ public sealed partial class MainForm : Form
             _crewPanel.ConductorRequested += r => BeginInvoke(() => ShowConductorRequest(r));
             _crewPanel.RequestCancelled += id => BeginInvoke(() => CancelConductorRequest(id));
             _crewPanel.ApprovalReceived += a => BeginInvoke(() => ShowApproval(a));
+            // 車内放送（試作）: 自動ツーマンの案内を、放送装置の車内放送で流す
+            _crewPanel.Announcer.Play = samples => _onboardAudio?.PlayAnnouncementAsync(samples) ?? Task.CompletedTask;
+            _crewPanel.Announcer.Message = m => BeginInvoke(() => ShowMessage(m));
         }
 
         Text = (_role == CrewRole.Conductor ? "特発共有クライアント（車掌）" : _role == CrewRole.Rider ? "特発共有クライアント（添乗）" : mode == ShareMode.Shared ? "特発共有クライアント（在線共有）" : "特発共有クライアント（特発のみ）") + $"  ID:{crew.Id}";
@@ -1709,7 +1712,7 @@ public sealed partial class MainForm : Form
             _routeMessage.Text = RouteMessageText(state?.RouteMessage) ?? (_diaLock ? "ダイヤ運転中は、番線・進路はダイヤどおりに自動で扱います（列車からは変えられません）"
                 : state?.Plan.Count > 0 ? "番線は、手前の駅を通過するまで選べます" : "この先に、進路を扱う駅はありません");
             UpdatePlan(state?.Plan ?? new List<StationPlanView>());
-            _crewPanel?.SetPlan(state?.Plan ?? new List<StationPlanView>(), state?.DiaMode == true, state?.DiaDeps); // 自動ツーマンの車掌が、臨時停車・発車時刻・出発抑止を見る
+            _crewPanel?.SetPlan(state?.Plan ?? new List<StationPlanView>(), state?.DiaMode == true, state?.DiaDeps, state?.CarAnnounce); // 自動ツーマンの車掌が、臨時停車・発車時刻・出発抑止を見る
             // 出発要求は運転士が出す（車掌でも、自動運転の間はサーバーが運転士と同じに数えているので出せる）
             _departButton.Enabled = state?.CanRequestDeparture == true && (_role == CrewRole.Driver || (_role == CrewRole.Conductor && _crewPanel?.AutoDriving == true));
             _departButton.Text = state?.DepartureLabel ?? "出発要求";

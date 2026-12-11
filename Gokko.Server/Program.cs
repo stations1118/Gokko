@@ -30,6 +30,7 @@ builder.Services.AddSingleton(options.Random); // 管理画面から書き換え
 builder.Services.AddSingleton(data);
 builder.Services.AddSingleton(rail);
 builder.Services.AddSingleton(stopMarkers); // 停止位置目標（将来の車掌単独乗務・自動運転列車の停止位置に使う）
+builder.Services.AddSingleton(sp => new CarAnnounceFiles(dataDir, sp.GetService<ILogger<CarAnnounceFiles>>())); // 車内放送（試作）の表と声（Data/Announce。git には上げない）
 builder.Services.AddSingleton(sp => new DutyRosters(dataDir, rail, sp.GetService<ILogger<DutyRosters>>())); // 行路表（Data/Duties*.csv から勤怠管理で選ぶ。既定は Duties.csv。なければ空）
 builder.Services.AddSingleton(sp => new CrewRoster(dataDir, sp.GetService<ILogger<CrewRoster>>()) { PasswordUntil = options.Discord.PasswordUntil }); // 乗務員と行路の割り当て（Data/Crew.db）
 builder.Services.AddSingleton<DiscordAuth>(); // 乗務員の Discord ログイン
