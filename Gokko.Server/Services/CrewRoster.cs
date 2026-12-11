@@ -1342,6 +1342,27 @@ public sealed class CrewRoster
         }
     }
 
+    /// <summary>
+    /// 本人が自分のユーザー名を変える（乗務メニューの「プロフィールの変更」）。決まりは勤怠管理と同じ（空はだめ・20文字まで・社員番号の形はだめ・ほかの人と同じ名前はだめ）。
+    /// ユーザー名でも人を探す（Find）ので、ほかの人と同じ名前は許さない。変えたら、サーバーの記録に前の名前と新しい名前を残す。うまくいかなければ理由を返す。
+    /// </summary>
+    public string? RenameSelf(string? id, string? name)
+    {
+        lock (_lock)
+        {
+            if (Find(id) is not { } u || u.Id != NormalizeId(id!)) return "ユーザーがいません";
+            var n = (name ?? "").Trim();
+            if (CheckName(n) is { } err) return err;
+            if (u.Name == n) return null;
+            if (_users.Any(x => x != u && string.Equals(x.Name, n, StringComparison.OrdinalIgnoreCase))) return $"{n} はもう使われています";
+            var old = u.Name;
+            u.Name = n;
+            SaveUser(u);
+            _log?.LogInformation("ID:{Id} がユーザー名を変えました（{Old} → {New}）", u.Id, old, n);
+            return null;
+        }
+    }
+
     /// <summary>勤怠管理の画面からパスワードを出し直す（移行のあいだだけ使える。それまでの合い札は使えなくなる）。</summary>
     public (string? Password, string? Error) ResetByAdmin(string? id)
     {

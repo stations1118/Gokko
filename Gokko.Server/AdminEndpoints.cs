@@ -59,6 +59,9 @@ public static class AdminEndpoints
     public sealed record CrewQrRequest(string? Origin);
     public sealed record CrewQrLoginRequest(string? Code);
 
+    /// <summary>プロフィールの変更（本人のユーザー名）。</summary>
+    public sealed record CrewProfileRequest(string? Name);
+
     public sealed record StationModeRequest(string Station, bool Central, string? Mode = null);
     public sealed record GraduateRequest(string? Section, bool Allow);
 
@@ -526,6 +529,13 @@ public static class AdminEndpoints
             var duties = crew.DutiesOf(u.Id).Where(d => rosters.Current.DutyById(d) != null).ToList();
             return Results.Ok(new { id = u.Id, name = u.Name, depot = u.Depot, roles = u.Roles, attended = crew.AttendedAt(u.Id) != null, duties,
                 discordEnabled = l.Enabled, discordLinked = l.Linked, linkUntil = l.Until });
+        });
+        // プロフィールの変更（乗務メニュー）: ログインしている本人が、自分のユーザー名を変える（本物の合い札だけ。クライアントの仮の合い札では変えない）
+        view.MapPost("/crew/profile", (HttpRequest http, CrewProfileRequest req, CrewRoster crew) =>
+        {
+            if (crew.CrewIdOf(http) is not { } id) return CrewAuth.LoginRequired();
+            return crew.RenameSelf(id, req.Name) is { } err ? Results.BadRequest(new { message = err })
+                : Results.Ok(new { ok = true, name = crew.InfoOf(id)?.Name ?? "" });
         });
         view.MapPost("/logout", (HttpRequest http, CrewRoster crew) =>
         {
