@@ -38,7 +38,7 @@ public static class DiaChangeEndpoints
         // onDuty: 司令員が出勤中か（退勤すると、待っている下書きは数秒で発行される）
         // issuer: いま［発行］を押したら通告に出る発行者（司令員の名前。分からなければ「館浜司令」）
         g.MapGet("/dia-notice-waiting", (HttpRequest req, DiaNotices notices, CrewRoster crew) =>
-            Results.Ok(new { onDuty = !AutoInstructionRule.MayOverridePerson(crew), issuer = IssuerOf(req, crew) ?? DiaNotice.Issuer, waiting = notices.WaitingView() }));
+            Results.Ok(new { onDuty = !AutoInstructionRule.MayOverridePerson(crew), issuer = DiaNotice.LabelOf(IssuerOf(req, crew)), waiting = notices.WaitingView() }));
         // 司令員が［発行］を押した: 発行者はその司令員の名前（IssuerOf）
         g.MapPost("/dia-notice-waiting/{id:long}/issue", (long id, HttpRequest req, DiaNotices notices, CrewRoster crew) =>
             notices.IssueWaiting(id, IssuerOf(req, crew)) is { } n ? Results.Ok(new { ok = true, notice = DiaNotices.View(n) }) : Results.NotFound(new { message = "その下書きはありません" }));

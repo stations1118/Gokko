@@ -29,7 +29,7 @@ public sealed record DiaNoticeState(string Kind, string? Train, string? Station,
 /// 運転通告券をその列車へ、運転通告書をかかわる駅へ）か "order"（出発順序・走行順。運転通告書だけ）。
 /// Issued は発令（"2026年12月5日 21:03"。日付は運転日、時刻はロープレ時刻）。
 /// IssuedBy は、司令員（人）が［発行］を押して出した通告の、その司令員の名前（名簿のユーザー名）。自動の司令（サーバー）が出した通告は null で、
-/// 発行者は「館浜司令」（<see cref="IssuerLabel"/>）。前に出した通告（この列がない）も「館浜司令」のまま。
+/// 発行者は「館浜司令」（<see cref="IssuerLabel"/>。司令員なら「館浜司令　茄子」）。前に出した通告（この列がない）も「館浜司令」のまま。
 /// Cancels はこの通告で取り消した通告の番号。CancelledBy は、この通告を取り消した通告の番号（「取消」の印。DB の列から入れる）。
 /// DraftId・Ops は元になった下書きの番号と、運転整理の記録の番号。
 /// </summary>
@@ -42,8 +42,11 @@ public sealed record DiaNotice(
     /// <summary>自動の司令（サーバー）の発行者の名前。</summary>
     public const string Issuer = "館浜司令";
 
-    /// <summary>券・書・タブレット・履歴に出す発行者: 司令員が出したならその名前、自動なら「館浜司令」。</summary>
-    public string IssuerLabel => string.IsNullOrWhiteSpace(IssuedBy) ? Issuer : IssuedBy;
+    /// <summary>券・書・タブレット・履歴に出す発行者: 司令員が出したなら「館浜司令　茄子」（全角の空白で名前を続ける）、自動なら「館浜司令」。</summary>
+    public string IssuerLabel => LabelOf(IssuedBy);
+
+    /// <summary>発行者の表示（name は司令員の名前。null・空なら自動の司令で「館浜司令」だけ）。</summary>
+    public static string LabelOf(string? name) => string.IsNullOrWhiteSpace(name) ? Issuer : $"{Issuer}　{name.Trim()}";
 
     /// <summary>表記「第 261205-01 号」。</summary>
     public string Title => $"第 {Number} 号";
