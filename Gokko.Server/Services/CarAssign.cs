@@ -2,10 +2,10 @@ using System.Text;
 
 namespace Gokko.Server.Services;
 
-/// <summary>編成の1つ分（編成番号が決まらない車両は Set が null。例: 50000系・長野区の車両）。</summary>
+/// <summary>編成の1つ分（編成番号が決まらない車両は Set が null。例: 50000形・長野区の車両）。</summary>
 public sealed record CarPart(string? Set, string Model, int Cars);
 
-/// <summary>1つの運行番号に割り当てた車両。Outcome はルーレットで出たもの（入れ子の表は「代走 → 4000R系 6両固定」のようにつなぐ）。</summary>
+/// <summary>1つの運行番号に割り当てた車両。Outcome はルーレットで出たもの（入れ子の表は「代走 → 4000R形 6両固定」のようにつなぐ）。</summary>
 public sealed record CarAssignment(string Unyo, string Table, string Outcome, IReadOnlyList<CarPart> Parts)
 {
     /// <summary>司令用管理画面で手で決めたもの（ロープレ時刻を設定し直すと、ルーレットの結果に戻る）。</summary>
@@ -13,7 +13,7 @@ public sealed record CarAssignment(string Unyo, string Table, string Outcome, IR
 
     public int Cars => Parts.Sum(p => p.Cars);
 
-    /// <summary>形式と組成（「5300形 4両」「4500形+4300形 2+4両」「4000系 2+4両」）。</summary>
+    /// <summary>形式と組成（「5300形 4両」「4500形+4300形 2+4両」「4000形 2+4両」）。</summary>
     public string Formation
     {
         get
@@ -29,12 +29,10 @@ public sealed record CarAssignment(string Unyo, string Table, string Outcome, IR
     public string Sets => string.Join("+", Parts.Where(p => p.Set != null).Select(p => p.Set));
 
     /// <summary>
-    /// 乗務員に見せる文。編成番号があれば編成番号と両数（「4506F(2)+4310F(4)」。編成番号のない車両は「4000系(4)」）、
-    /// なければ形式と組成（「50000系 6両」「4000系 2+4両」）。
+    /// 乗務員に見せる文。編成番号は両数を付ける（「4506F(2)+4310F(4)」）。編成番号のない車両は形式だけ（「50000形」「4500形+5320形」）。
+    /// 編成番号のない形式は両数が1つに決まっているので、司令員・乗務員には形式だけで伝わる。
     /// </summary>
-    public string Text => Parts.Any(p => p.Set != null)
-        ? string.Join("+", Parts.Select(p => $"{p.Set ?? p.Model}({p.Cars})"))
-        : Formation;
+    public string Text => string.Join("+", Parts.Select(p => p.Set != null ? $"{p.Set}({p.Cars})" : p.Model));
 }
 
 /// <summary>
@@ -124,8 +122,54 @@ public sealed class CarAssign
     }
 
     /// <summary>
+    /// 手で差し替えるときの候補（司令用管理画面の選ぶ窓）。編成の表の編成（どの運行で走行中か）と、ルーレットの表に書いた編成番号のない車両（[4000R形 6両] など）。
+    /// </summary>
+    public (IReadOnlyList<(string Pool, CarPart Part, string? UsedBy)> Sets, IReadOnlyList<CarPart> Literals) Catalog()
+    {
+        lock (_lock)
+        {
+            Refresh();
+            var used = new Dictionary<string, string>();
+            foreach (var a in _byUnyo.Keys.Union(_manual.Keys).Select(u => _manual.GetValueOrDefault(u) ?? _byUnyo[u]).OrderBy(a => a.Unyo, Gokko.Common.Unyo.Comparer))
+                foreach (var p in a.Parts.Where(p => p.Set != null))
+                    used.TryAdd(p.Set!, a.Unyo);
+            var sets = _tables.Sets.SelectMany(kv => kv.Value.Select(p => (kv.Key, p, used.GetValueOrDefault(p.Set!)))).ToList();
+            return (sets, Literals());
+        }
+    }
+
+    /// <summary>
+    /// その表（分類）が、編成番号のある車両だけを出すか（[形式 N両] にたどり着かない）。江般などは編成番号のある車両だけなので、
+    /// 手で決めるときも編成番号のない車両（長野区の 4300形 など）は入れない。
+    /// </summary>
+    public bool NumberedOnly(string table)
+    {
+        lock (_lock)
+        {
+            Refresh();
+            return NumberedOnly(_tables, table, 0);
+        }
+    }
+
+    private static bool NumberedOnly(Tables t, string name, int depth)
+    {
+        if (depth > 10 || t.Sets.ContainsKey(name)) return true;
+        if (!t.Rules.TryGetValue(name, out var outcomes)) return false; // 表にない（手で決めた運行など）: 何でも入れてよい
+        return outcomes.All(o => o.Body.Trim().StartsWith("余り(")
+            || o.Body.Split('+').Select(x => x.Trim()).All(x => !(x.StartsWith('[') && x.EndsWith(']')) && NumberedOnly(t, x, depth + 1)));
+    }
+
+    /// <summary>ルーレットの表に書いた編成番号のない車両（[4000R形 6両] など。両数・形式の順）。</summary>
+    private List<CarPart> Literals() =>
+        _tables.Rules.Values.SelectMany(l => l).SelectMany(o => o.Body.Split('+'))
+            .Select(x => x.Trim()).Where(x => x.StartsWith('[') && x.EndsWith(']'))
+            .Select(x => x[1..^1].Trim()).Distinct()
+            .Select(x => { var sp = x.LastIndexOf(' '); return sp > 0 && int.TryParse(x[(sp + 1)..].TrimEnd('両'), out var n) ? new CarPart(null, x[..sp].Trim(), n) : null; })
+            .OfType<CarPart>().OrderBy(p => p.Cars).ThenBy(p => p.Model, StringComparer.Ordinal).ToList();
+
+    /// <summary>
     /// 司令用管理画面で、その運行の車両を手で決める。text は「4506F+4310F」のように編成番号を + でつなぐ（両数は編成の表から）。
-    /// 編成番号のない車両は「4000系 6両」「[4000R系 2両]+[4000R系 4両]」。空なら手で決めたのを取り消して、ルーレットの結果に戻す。
+    /// 編成番号のない車両は形式だけ（「50000形」。両数はルーレットの表の [50000形 6両] から）か「4000形 6両」。空なら手で決めたのを取り消して、ルーレットの結果に戻す。
     /// 返すのは、だめなときの理由（よければ null）。
     /// </summary>
     public string? SetManual(string? unyo, string? text)
@@ -137,6 +181,7 @@ public sealed class CarAssign
             if (string.IsNullOrWhiteSpace(text)) { _manual.Remove(u); return null; }
             if (!_byUnyo.ContainsKey(u) && !_rail.BaseDia.Values.Any(d => d.Unyo == u)) return $"運行{u} は時刻表にない運行番号です";
             var sets = _tables.Sets.Values.SelectMany(l => l).ToDictionary(p => p.Set!, StringComparer.OrdinalIgnoreCase);
+            var literals = Literals();
             var parts = new List<CarPart>();
             foreach (var raw in text.Normalize(NormalizationForm.FormKC).Split('+'))
             {
@@ -145,15 +190,20 @@ public sealed class CarAssign
                 // 「4506F(2)」のように両数を付けて書いてもよい（両数は編成の表の値を使う）
                 var bare = System.Text.RegularExpressions.Regex.Replace(item, @"\(\d+\)$", "").Trim();
                 if (sets.TryGetValue(bare, out var set)) { parts.Add(set); continue; }
+                // 形式だけ（「50000形」）: ルーレットの表にある、その形式の編成番号のない車両
+                if (literals.FirstOrDefault(p => p.Model == bare) is { } lit) { parts.Add(lit); continue; }
                 var sp = item.LastIndexOf(' ');
                 if (sp > 0 && int.TryParse(item[(sp + 1)..].TrimEnd('両'), out var n) && n is >= 1 and <= 10)
                 {
                     parts.Add(new CarPart(null, item[..sp].Trim(), n));
                     continue;
                 }
-                return $"「{item}」は編成の表にない編成番号です（編成番号のない車両は「4000系 6両」のように書きます）";
+                return $"「{item}」は編成の表にない編成番号です（編成番号のない車両は「50000形」のように形式で書きます）";
             }
             if (parts.Count == 0) return "編成番号を入れてください";
+            var table = _byUnyo.TryGetValue(u, out var was) ? was.Table : "手で決めた";
+            if (parts.Any(p => p.Set == null) && NumberedOnly(_tables, table, 0))
+                return $"{table} には編成番号のある車両しか入れられません（{string.Join("・", parts.Where(p => p.Set == null).Select(p => p.Model))}）";
             // ほかの運行に出している編成は使わない（先に、その運行を別の編成に変える）
             var busy = parts.Where(p => p.Set != null).Select(p => p.Set!).Distinct()
                 .Select(set => (Set: set, Unyos: _byUnyo.Keys.Union(_manual.Keys).Where(o => o != u)
@@ -162,7 +212,6 @@ public sealed class CarAssign
                 .Where(x => x.Unyos.Count > 0)
                 .Select(x => $"{x.Set} は {string.Join("・", x.Unyos.Select(o => "運行" + o))} で走行中です").ToList();
             if (busy.Count > 0) return string.Join("。", busy);
-            var table = _byUnyo.TryGetValue(u, out var was) ? was.Table : "手で決めた";
             _manual[u] = new CarAssignment(u, table, "手で決めた", parts) { Manual = true };
             return null;
         }
@@ -269,7 +318,7 @@ public sealed class CarAssign
             return parts;
         }
 
-        /// <summary>「4000系 6両」→ 編成番号のない車両。</summary>
+        /// <summary>「4000形 6両」→ 編成番号のない車両。</summary>
         private static CarPart? Literal(string text)
         {
             var t = text.Trim();

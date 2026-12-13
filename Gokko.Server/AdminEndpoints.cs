@@ -306,11 +306,18 @@ public static class AdminEndpoints
         dia.MapGet("/cars", (CarAssign cars) =>
         {
             var (list, problems, decided, gameTime) = cars.All();
+            var (sets, literals) = cars.Catalog();
             return Results.Ok(new
             {
                 decidedUtc = decided, gameTime, problems,
-                rows = list.Select(a => new { unyo = a.Unyo, table = a.Table, outcome = a.Outcome, formation = a.Parts.Count > 0 ? a.Formation : "", sets = a.Sets, cars = a.Cars, text = a.Parts.Count > 0 ? a.Text : "", manual = a.Manual,
-                    parts = a.Parts.Select(p => p.Set ?? $"{p.Model} {p.Cars}両") }) // 編成ごとの入力の枠に入れる値（編成番号のない車両は「4000系 6両」）
+                // 差し替えの候補: 編成（どの運行で走行中か）と、編成番号のない車両
+                catalog = new
+                {
+                    sets = sets.Select(s => new { pool = s.Pool, set = s.Part.Set, model = s.Part.Model, cars = s.Part.Cars, usedBy = s.UsedBy }),
+                    literals = literals.Select(p => new { value = p.Model, model = p.Model, cars = p.Cars })
+                },
+                rows = list.Select(a => new { unyo = a.Unyo, table = a.Table, outcome = a.Outcome, formation = a.Parts.Count > 0 ? a.Formation : "", sets = a.Sets, cars = a.Cars, text = a.Parts.Count > 0 ? a.Text : "", manual = a.Manual, numbered = cars.NumberedOnly(a.Table),
+                    parts = a.Parts.Select(p => p.Set ?? p.Model) }) // 編成ごとの入力の枠に入れる値（編成番号のない車両は「4000形 6両」）
             });
         });
         // 車両を手で決める（司令用管理画面）。text が空なら手で決めたのを取り消す。ロープレ時刻を設定し直すと、ルーレットの結果に戻る
