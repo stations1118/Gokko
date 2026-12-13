@@ -989,11 +989,15 @@
       const j = await api("GET");
       data = j;
       const probs = j.problems || [];
+      // 6両を超える運行（手で足したときなど）。一覧の上にまとめて警告する
+      const over = j.rows.filter((r) => r.cars > 6);
       const html = (probs.length ? `<div style="color:#c62828;margin-bottom:6px"><b>表のおかしな所:</b> ${probs.map(esc).join("　")}</div>` : "")
+        + (over.length ? `<div style="color:#c62828;margin-bottom:6px"><b>⚠ 6両を超えています:</b> ${over.map((r) => `運行${esc(r.unyo)}（${r.cars}両）`).join("　")}</div>` : "")
         + (j.rows.length === 0 ? `<div class="muted">割り当てた運行はありません</div>`
-          : `<table style="font-size:12px"><tr class="muted" style="white-space:nowrap"><td>運行</td><td>形式・組成</td><td>編成番号</td><td>分類</td></tr>${j.rows.map((r) => `<tr>
+          : `<table style="font-size:12px"><tr class="muted" style="white-space:nowrap"><td>運行</td><td>形式・組成</td><td>両数</td><td>編成番号</td><td>分類</td></tr>${j.rows.map((r) => `<tr>
               <td style="white-space:nowrap"><b>運行${esc(r.unyo)}</b></td>
               <td>${r.formation ? esc(r.formation) : `<span style="color:#c62828">${esc(r.outcome)}</span>`}</td>
+              <td style="white-space:nowrap;text-align:right">${!r.cars ? "" : r.cars > 6 ? `<b style="color:#c62828" title="6両を超えています">⚠ ${r.cars}両</b>` : `${r.cars}両`}</td>
               <td style="white-space:nowrap">${(r.parts || []).map((p, i) =>
                   `<button data-car-unyo="${esc(r.unyo)}" data-car-part="${i}" title="押すと差し替える車両を選べます" style="min-width:5.5em">${esc(p)}</button>`).join(" ")}
                 <button data-car-unyo="${esc(r.unyo)}" data-car-part="-1" title="枠を足す（併結する車両を選ぶ）">＋</button>
@@ -1027,15 +1031,20 @@
     const parts = row.parts || [];
     const cur = index >= 0 ? parts[index] : null;
     const want = cur ? carsOf(cur) : 2;
+    // 選んだあとの両数（6両を超えるものは、枠を橙にして知らせる。選ぶことはできる）
+    const base = (row.cars || 0) - (cur ? carsOf(cur) : 0);
+    const after = (v) => base + carsOf(v);
     const sizes = [...new Set(data.catalog.sets.map((x) => x.cars))].sort((a, b) => (a === want ? -1 : b === want ? 1 : a - b));
-    const item = (value, label, sub, busy) => `<button data-pick="${esc(value)}" ${busy ? `disabled title="${esc(busy)}" style="opacity:.4;margin:2px"` : `style="margin:2px"`}>${esc(label)}${sub ? `<span class="muted" style="font-size:10px"> ${esc(sub)}</span>` : ""}</button>`;
+    const item = (value, label, sub, busy) => `<button data-pick="${esc(value)}" ${busy ? `disabled title="${esc(busy)}" style="opacity:.4;margin:2px"`
+      : after(value) > 6 ? `title="選ぶと ${after(value)}両になります（6両を超えます）" style="margin:2px;border-color:#e08a00;color:#b36b00"` : `style="margin:2px"`}>${esc(label)}${sub ? `<span class="muted" style="font-size:10px"> ${esc(sub)}</span>` : ""}</button>`;
     let html = `<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><b>運行${esc(unyo)}</b>
-      <span class="muted">${cur ? `「${esc(cur)}」を差し替える車両を選ぶ` : "足す車両を選ぶ"}</span><span style="flex:1"></span><button data-pick-close>×</button></div>`;
+      <span class="muted">${cur ? `「${esc(cur)}」を差し替える車両を選ぶ` : "足す車両を選ぶ"}（いま ${row.cars || 0}両。橙は選ぶと6両を超えます）</span><span style="flex:1"></span><button data-pick-close>×</button></div>`;
     for (const n of sizes) {
       html += `<div style="margin-top:6px"><b>${n}両の編成</b></div><div>` + data.catalog.sets.filter((x) => x.cars === n).map((x) =>
         item(x.set, x.set, x.model, x.usedBy === unyo ? (x.set === cur ? "いま選んでいる編成です" : "この運行で使っています") : x.usedBy ? `運行${x.usedBy} で走行中です` : "")).join("") + `</div>`;
     }
-    if (data.catalog.literals.length)
+    // 編成番号のある車両だけの分類（江般など）には、編成番号のない車両を出さない
+    if (data.catalog.literals.length && !row.numbered)
       html += `<div style="margin-top:6px"><b>編成番号のない車両</b></div><div>` + data.catalog.literals.map((x) => item(x.value, x.value, "", x.value === cur ? "いま選んでいる車両です" : "")).join("") + `</div>`;
     if (cur && parts.length > 1) html += `<div style="margin-top:8px"><button data-pick-remove>この枠を外す</button></div>`;
     picker.innerHTML = html;

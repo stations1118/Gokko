@@ -316,7 +316,7 @@ public static class AdminEndpoints
                     sets = sets.Select(s => new { pool = s.Pool, set = s.Part.Set, model = s.Part.Model, cars = s.Part.Cars, usedBy = s.UsedBy }),
                     literals = literals.Select(p => new { value = p.Model, model = p.Model, cars = p.Cars })
                 },
-                rows = list.Select(a => new { unyo = a.Unyo, table = a.Table, outcome = a.Outcome, formation = a.Parts.Count > 0 ? a.Formation : "", sets = a.Sets, cars = a.Cars, text = a.Parts.Count > 0 ? a.Text : "", manual = a.Manual,
+                rows = list.Select(a => new { unyo = a.Unyo, table = a.Table, outcome = a.Outcome, formation = a.Parts.Count > 0 ? a.Formation : "", sets = a.Sets, cars = a.Cars, text = a.Parts.Count > 0 ? a.Text : "", manual = a.Manual, numbered = cars.NumberedOnly(a.Table),
                     parts = a.Parts.Select(p => p.Set ?? p.Model) }) // 編成ごとの入力の枠に入れる値（編成番号のない車両は「4000形 6両」）
             });
         });

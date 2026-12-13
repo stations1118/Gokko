@@ -138,6 +138,27 @@ public sealed class CarAssign
         }
     }
 
+    /// <summary>
+    /// その表（分類）が、編成番号のある車両だけを出すか（[形式 N両] にたどり着かない）。江般などは編成番号のある車両だけなので、
+    /// 手で決めるときも編成番号のない車両（長野区の 4300形 など）は入れない。
+    /// </summary>
+    public bool NumberedOnly(string table)
+    {
+        lock (_lock)
+        {
+            Refresh();
+            return NumberedOnly(_tables, table, 0);
+        }
+    }
+
+    private static bool NumberedOnly(Tables t, string name, int depth)
+    {
+        if (depth > 10 || t.Sets.ContainsKey(name)) return true;
+        if (!t.Rules.TryGetValue(name, out var outcomes)) return false; // 表にない（手で決めた運行など）: 何でも入れてよい
+        return outcomes.All(o => o.Body.Trim().StartsWith("余り(")
+            || o.Body.Split('+').Select(x => x.Trim()).All(x => !(x.StartsWith('[') && x.EndsWith(']')) && NumberedOnly(t, x, depth + 1)));
+    }
+
     /// <summary>ルーレットの表に書いた編成番号のない車両（[4000R形 6両] など。両数・形式の順）。</summary>
     private List<CarPart> Literals() =>
         _tables.Rules.Values.SelectMany(l => l).SelectMany(o => o.Body.Split('+'))
@@ -180,6 +201,9 @@ public sealed class CarAssign
                 return $"「{item}」は編成の表にない編成番号です（編成番号のない車両は「50000形」のように形式で書きます）";
             }
             if (parts.Count == 0) return "編成番号を入れてください";
+            var table = _byUnyo.TryGetValue(u, out var was) ? was.Table : "手で決めた";
+            if (parts.Any(p => p.Set == null) && NumberedOnly(_tables, table, 0))
+                return $"{table} には編成番号のある車両しか入れられません（{string.Join("・", parts.Where(p => p.Set == null).Select(p => p.Model))}）";
             // ほかの運行に出している編成は使わない（先に、その運行を別の編成に変える）
             var busy = parts.Where(p => p.Set != null).Select(p => p.Set!).Distinct()
                 .Select(set => (Set: set, Unyos: _byUnyo.Keys.Union(_manual.Keys).Where(o => o != u)
@@ -188,7 +212,6 @@ public sealed class CarAssign
                 .Where(x => x.Unyos.Count > 0)
                 .Select(x => $"{x.Set} は {string.Join("・", x.Unyos.Select(o => "運行" + o))} で走行中です").ToList();
             if (busy.Count > 0) return string.Join("。", busy);
-            var table = _byUnyo.TryGetValue(u, out var was) ? was.Table : "手で決めた";
             _manual[u] = new CarAssignment(u, table, "手で決めた", parts) { Manual = true };
             return null;
         }
