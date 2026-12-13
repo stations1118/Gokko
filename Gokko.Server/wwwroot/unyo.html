@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>運用表</title>
+<style>
+  /* 運用表: 運行番号ごとの車両を札で並べる（乗務メニューのタイルから開く）。色は乗務メニューにそろえる */
+  :root { --bg: #1b2533; --panel: #22304a; --bar: #26354b; --fg: #e8eef6; --muted: #93a3b8; --line: #33445c; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background: var(--bg); color: var(--fg); font-family: "Yu Gothic UI", "Meiryo", "Hiragino Sans", sans-serif;
+    font-size: 14px; line-height: 1.5; padding: 16px; max-width: 1100px; margin: 0 auto;
+  }
+  .header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; background: var(--bar); border-radius: 10px; padding: 10px 16px; margin-bottom: 16px; }
+  .header h1 { margin: 0; font-size: 20px; }
+  .header a { color: var(--muted); text-decoration: none; }
+  .spacer { flex: 1; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
+  .group { grid-column: 1 / -1; color: var(--muted); font-size: 13px; border-bottom: 1px solid var(--line); margin-top: 10px; padding-bottom: 2px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-left: 6px solid var(--kind, #607089); border-radius: 10px; padding: 8px 12px; }
+  .card .unyo { font-size: 18px; font-weight: bold; }
+  .card .sets { font-size: 15px; margin-top: 2px; word-break: break-all; }
+  .card .formation { color: var(--muted); font-size: 12px; }
+  input { background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
+</style>
+</head>
+<body>
+<div class="header">
+  <a href="menu.html">← 乗務メニュー</a>
+  <h1>運用表</h1>
+  <span class="muted" id="note"></span>
+  <span class="spacer"></span>
+  <input id="filter" placeholder="運行番号・編成番号で絞る" size="22">
+</div>
+<div id="list" class="grid"><span class="muted">読み込み中…</span></div>
+<script src="common.js"></script>
+<script>
+  // 運行番号ごとの車両（/api/tid/cars。ログインなしで見られる）。ロープレ時刻を設定し直すたびにサーバーが決め直すので、30秒ごとに読み直す
+  (() => {
+    const esc = Gokko.esc;
+    const box = document.getElementById("list");
+    const filter = document.getElementById("filter");
+    let rows = [];
+    // 札の左の色: 編成番号のある車両は形式の番台で、ないもの（50000系・長野区・地下鉄）は別の色
+    const kind = (r) => /50000/.test(r.formation) ? "#c62828" : /地下鉄/.test(r.formation) ? "#2e8b57"
+      : /4000/.test(r.formation) || !/F\(/.test(r.text) ? "#7b3fb5" : "#1e88f0";
+    // S・T の運行は、サーバーが下にまとめて並べている。まとまりの頭に見出しを付ける
+    const suffix = (u) => String(u).replace(/^\d+/, "");
+    const groupName = { S: "S の運行（地下鉄の車両）", T: "T の運行（長野区の車両）" };
+    const group = (r, prev) => {
+      const k = suffix(r.unyo);
+      return k && (!prev || suffix(prev.unyo) !== k) ? `<div class="group">${esc(groupName[k] || k + " の運行")}</div>` : "";
+    };
+    function draw() {
+      const q = filter.value.trim().toUpperCase();
+      const shown = rows.filter((r) => !q || ("運行" + r.unyo + " " + r.text + " " + r.formation).toUpperCase().includes(q));
+      box.innerHTML = shown.length === 0 ? `<span class="muted">${rows.length === 0 ? "まだ決まっていません" : "当てはまる運行はありません"}</span>`
+        : shown.map((r, i) => group(r, shown[i - 1]) + `<div class="card" style="--kind:${kind(r)}">
+            <div class="unyo">運行${esc(r.unyo)}</div>
+            <div class="sets">${esc(r.text)}</div>
+            ${r.text !== r.formation ? `<div class="formation">${esc(r.formation)}</div>` : ""}</div>`).join("");
+    }
+    async function load() {
+      try {
+        const j = await (await fetch("/api/tid/cars", { cache: "no-store" })).json();
+        rows = j.rows;
+        document.getElementById("note").textContent = `${rows.length}運行${j.gameTime ? `・ロープレ時刻 ${j.gameTime} に決めた割り当て` : ""}`;
+        draw();
+      } catch (e) { box.innerHTML = `<span class="muted">読み込めませんでした</span>`; }
+    }
+    filter.addEventListener("input", draw);
+    load();
+    setInterval(load, 30000);
+  })();
+</script>
+</body>
+</html>

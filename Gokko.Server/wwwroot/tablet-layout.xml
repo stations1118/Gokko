@@ -19,7 +19,7 @@
     StatusBar    接続の状態と最終更新
     Notices      運転通告券の札（券があるときだけ。受領していない券があれば点滅し、押すと券を出す）
   Bind で使える値
-    train.number  train.type  train.label  train.dest  train.unyo  duty.id  duty.handle  delay  gameTime  crew.id（ログインした乗務員の社員番号）
+    train.number  train.type  train.label  train.dest  train.unyo  train.cars（運行に割り当てた車両。4506F(2)+4310F(4)・50000系 6両 など）  duty.id  duty.handle  delay  gameTime  crew.id（ログインした乗務員の社員番号）
 -->
 <Tablet FontSize="13">
   <Header>
@@ -28,6 +28,7 @@
     <Text Bind="train.dest" Suffix="行" />
     <Text Bind="duty.id" Prefix="行路 " Style="Muted" />
     <Text Bind="train.unyo" Prefix="運行 " Style="Muted" />
+    <Text Bind="train.cars" Prefix="車両 " Style="Muted" />
     <Text Bind="crew.id" Prefix="ID:" Style="Muted" />
     <Spacer />
     <Notices />

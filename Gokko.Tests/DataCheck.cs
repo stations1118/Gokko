@@ -55,6 +55,67 @@ public static class DataCheck
     }
 
     /// <summary>
+    /// 車両の割り当ての表（サーバーの CarAssign が読む）。編成番号が重ならない・両数が1〜10・ルーレットの中身と運行番号の表の名前がある・
+    /// 時刻表の運行番号が、どれも CarUnyo.csv のどれかの行に当てはまる（当てはまらない運行は、乗務員に車両を見せられない）。
+    /// </summary>
+    private static void CheckCarAssign(string data, Action<string, string, string, string> err)
+    {
+        List<string[]> Rows(string name)
+        {
+            var path = Path.Combine(data, name);
+            if (!File.Exists(path)) { err("車両の割り当て", "-", name, "ファイルがありません"); return []; }
+            return File.ReadAllLines(path).Skip(1).Where(l => l.Trim().Length > 0).Select(l => l.Split(',').Select(c => c.Trim()).ToArray()).ToList();
+        }
+
+        var pools = new HashSet<string>();
+        var sets = new HashSet<string>();
+        foreach (var r in Rows("CarSets.csv"))
+        {
+            if (r.Length < 4 || !int.TryParse(r[3], out var n) || n is < 1 or > 10) { err("車両の割り当て", "-", string.Join(",", r), "CarSets.csv: 両数が1〜10の数字ではありません"); continue; }
+            if (!sets.Add(r[1])) err("車両の割り当て", "-", r[1], "CarSets.csv: 編成番号が2回書いてあります");
+            pools.Add(r[0]);
+        }
+        var rules = Rows("CarRules.csv");
+        var tables = new HashSet<string>(pools.Concat(rules.Where(r => r.Length >= 4).Select(r => r[0])));
+        foreach (var r in rules)
+        {
+            if (r.Length < 4 || !int.TryParse(r[2], out var w) || w < 1) { err("車両の割り当て", "-", string.Join(",", r), "CarRules.csv: 割合が1以上の数字ではありません"); continue; }
+            if (r[3].StartsWith("余り("))
+            {
+                // 余り(組成|使ってよい編成の表) の表の名前
+                var bar = r[3].IndexOf('|');
+                if (bar >= 0)
+                    foreach (var pool in r[3][(bar + 1)..].TrimEnd(')').Split('+').Select(x => x.Trim()).Where(x => x.Length > 0 && !pools.Contains(x)))
+                        err("車両の割り当て", "-", r[0], $"CarRules.csv: 余りの「{pool}」という編成の表がありません");
+                continue;
+            }
+            foreach (var item in r[3].Split('+').Select(x => x.Trim()))
+                if (!(item.StartsWith('[') && item.EndsWith(']')) && !tables.Contains(item))
+                    err("車両の割り当て", "-", r[0], $"CarRules.csv: 中身の「{item}」という表がありません");
+        }
+        var unyoRows = Rows("CarUnyo.csv").Where(r => r.Length >= 2).ToList();
+        foreach (var r in unyoRows.Where(r => !tables.Contains(r[1])))
+            err("車両の割り当て", "-", r[0], $"CarUnyo.csv: 表「{r[1]}」がありません");
+
+        static bool Matches(string pattern, string unyo)
+        {
+            var p = pattern.Normalize(System.Text.NormalizationForm.FormKC).Trim().ToUpperInvariant().Replace(" ", "");
+            if (p.StartsWith('*')) return p.Length > 1 && unyo.EndsWith(p[1..]) && Gokko.Common.Unyo.NumberOf(unyo)?.ToString() != unyo;
+            var range = p.Split('〜', '~', '-');
+            if (range.Length == 2 && int.TryParse(range[0], out var from) && int.TryParse(range[1], out var to))
+                return Gokko.Common.Unyo.NumberOf(unyo) is { } n && n.ToString() == unyo && n >= from && n <= to;
+            return Gokko.Common.Unyo.Normalize(p) == unyo;
+        }
+
+        var unyos = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var t in Load(Path.Combine(data, "Timetable.json")).GetProperty("trains").EnumerateArray())
+            if (t.TryGetProperty("unyo", out var u) && u.ValueKind is JsonValueKind.Number or JsonValueKind.String && Gokko.Common.Unyo.Normalize(u.ToString()) is { } un)
+                unyos.Add(un);
+        foreach (var u in unyos.Where(u => !unyoRows.Any(r => Matches(r[0], u))))
+            err("車両の割り当て", "-", "運行" + u, "CarUnyo.csv のどの行にも当てはまりません（車両を割り当てられません）");
+    }
+
+    /// <summary>
     /// 駅係員のホームの表（StationPlatforms.csv）。サーバーは回路を停目の表の駅・番線に読み替えるので、
     /// 回路は「N番線へ」の進路の最後の回路か、停止位置の閉塞信号機の手前の閉塞回路（自動運転列車の距離の表 stops の before）でないといけない。
     /// </summary>
@@ -166,6 +227,9 @@ public static class DataCheck
 
         // ---- 駅係員のホーム（StationPlatforms.csv）: 回路の名前がある・番線の回路か、停留所の閉塞回路か ----
         CheckStationPlatforms(data, circuits, Err);
+
+        // ---- 車両の割り当て（CarSets.csv・CarRules.csv・CarUnyo.csv）: 表の名前がある・時刻表のどの運行にも回す表がある ----
+        CheckCarAssign(data, Err);
 
         // ---- 信号制御盤・電子連動装置 ----
         var panels = new Dictionary<string, (string File, JsonElement Data)>();
