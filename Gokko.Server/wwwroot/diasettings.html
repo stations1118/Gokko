@@ -992,11 +992,12 @@
       // 6両を超える運行（手で足したときなど）。一覧の上にまとめて警告する
       const over = j.rows.filter((r) => r.cars > 6);
       const html = (probs.length ? `<div style="color:#c62828;margin-bottom:6px"><b>表のおかしな所:</b> ${probs.map(esc).join("　")}</div>` : "")
+        + (j.rows.some((r) => r.limit) ? `<div style="color:#c62828;margin-bottom:6px"><b>⚠ 運用制限に合いません:</b> ${j.rows.filter((r) => r.limit).map((r) => `運行${esc(r.unyo)}（${esc(r.limit)}）`).join("　")}</div>` : "")
         + (over.length ? `<div style="color:#c62828;margin-bottom:6px"><b>⚠ 6両を超えています:</b> ${over.map((r) => `運行${esc(r.unyo)}（${r.cars}両）`).join("　")}</div>` : "")
         + (j.rows.length === 0 ? `<div class="muted">割り当てた運行はありません</div>`
           : `<table style="font-size:12px"><tr class="muted" style="white-space:nowrap"><td>運行</td><td>形式・組成</td><td>両数</td><td>編成番号</td><td>分類</td></tr>${j.rows.map((r) => `<tr>
               <td style="white-space:nowrap"><b>運行${esc(r.unyo)}</b></td>
-              <td>${r.formation ? esc(r.formation) : `<span style="color:#c62828">${esc(r.outcome)}</span>`}</td>
+              <td${r.limit ? ` style="color:#c62828" title="${esc(r.limit)}"` : ""}>${r.limit ? "⚠ " : ""}${r.formation ? esc(r.formation) : `<span style="color:#c62828">${esc(r.outcome)}</span>`}</td>
               <td style="white-space:nowrap;text-align:right">${!r.cars ? "" : r.cars > 6 ? `<b style="color:#c62828" title="6両を超えています">⚠ ${r.cars}両</b>` : `${r.cars}両`}</td>
               <td style="white-space:nowrap">${(r.parts || []).map((p, i) =>
                   `<button data-car-unyo="${esc(r.unyo)}" data-car-part="${i}" title="押すと差し替える車両を選べます" style="min-width:5.5em">${esc(p)}</button>`).join(" ")}

@@ -69,11 +69,13 @@ public static class DataCheck
 
         var pools = new HashSet<string>();
         var sets = new HashSet<string>();
+        var models = new HashSet<string>(); // 形式（使える形式に書いてよい名前）
         foreach (var r in Rows("CarSets.csv"))
         {
             if (r.Length < 4 || !int.TryParse(r[3], out var n) || n is < 1 or > 10) { err("車両の割り当て", "-", string.Join(",", r), "CarSets.csv: 両数が1〜10の数字ではありません"); continue; }
             if (!sets.Add(r[1])) err("車両の割り当て", "-", r[1], "CarSets.csv: 編成番号が2回書いてあります");
             pools.Add(r[0]);
+            models.Add(r[2]);
         }
         var rules = Rows("CarRules.csv");
         var tables = new HashSet<string>(pools.Concat(rules.Where(r => r.Length >= 4).Select(r => r[0])));
@@ -90,12 +92,17 @@ public static class DataCheck
                 continue;
             }
             foreach (var item in r[3].Split('+').Select(x => x.Trim()))
-                if (!(item.StartsWith('[') && item.EndsWith(']')) && !tables.Contains(item))
+                if (item.StartsWith('[') && item.EndsWith(']')) { var sp = item.LastIndexOf(' '); if (sp > 1) models.Add(item[1..sp].Trim()); }
+                else if (!tables.Contains(item))
                     err("車両の割り当て", "-", r[0], $"CarRules.csv: 中身の「{item}」という表がありません");
         }
         var unyoRows = Rows("CarUnyo.csv").Where(r => r.Length >= 2).ToList();
         foreach (var r in unyoRows.Where(r => !tables.Contains(r[1])))
             err("車両の割り当て", "-", r[0], $"CarUnyo.csv: 表「{r[1]}」がありません");
+        // 使える形式（3列目）は、編成の表かルーレットの表にある形式
+        foreach (var r in unyoRows.Where(r => r.Length >= 3))
+            foreach (var m in r[2].Split('・', '/', '／', ' ').Select(x => x.Trim()).Where(x => x.Length > 0 && !models.Contains(x)))
+                err("車両の割り当て", "-", r[0], $"CarUnyo.csv: 使える形式の「{m}」という形式がありません");
 
         static bool Matches(string pattern, string unyo)
         {
