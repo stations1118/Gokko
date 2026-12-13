@@ -44,7 +44,7 @@ public sealed record CarAssignment(string Unyo, string Table, string Outcome, IR
 ///     編成の表の名前（その表から1本）／ルーレットの表の名前（その表を回す）／[形式 N両]（編成番号のない車両）／
 ///     余り(3/4/2+2/…|江原2連+江原4連)（ほかの運行が使わなかった編成で、どれかの組成を組む。| のあとは使ってよい編成の表。試運転用）。
 ///   出たものの編成が足りなければ、その出るものを外して回し直す（全部だめなら「車両が足りません」）。
-/// ・Data/CarUnyo.csv: 運行番号ごとに回す表。見出し「運行番号」「表」。運行番号は 24・2〜28（範囲。アルファベットのない運行だけ）・*T（T の付く運行）。
+/// ・Data/CarUnyo.csv: 運行番号ごとに回す表。見出し「運行番号」「表」「使える形式」（空なら何でも。「5600形」「4500形・5500形」。手で決めたときの警告に使う）。運行番号は 24・2〜28（範囲。アルファベットのない運行だけ）・*T（T の付く運行）。
 ///   上の行から順に回す（上の行ほど先に編成を取る）。1つの運行は、最初に当てはまった行だけ。どの行にもない運行は割り当てない。
 /// 表はロープレ時刻を設定し直すたびに読み直す（書き換えたら、サーバーを再起動しなくても次の設定から効く）。
 /// </summary>
@@ -104,18 +104,26 @@ public sealed class CarAssign
 
     /// <summary>
     /// 運用制限に合わない所（手で決めたときに出ることがある。ルーレットは表のとおりに選ぶので出ない）。
-    /// ・4800形 は2両単独では走れない（ほかの車両と併結する）
-    /// ・運行40〜46 は 5600形（2ドア車）の2両だけ
+    /// ・CarUnyo.csv の「使える形式」があれば、その形式だけ（運行40〜46 の大道寺〜新大路は 5600形 だけ、など）
     /// ・2+4 の6両のとき、2両は 4500形か 5500形
     /// </summary>
-    public static string? Limit(CarAssignment a)
+    public string? Limit(CarAssignment a)
     {
-        var p = a.Parts;
-        if (p.Count == 0) return null;
-        if (p.Count == 1 && p[0].Model == "4800形")
-            return "4800形 は2両単独では走れません（ほかの車両と併結します）";
-        if (Gokko.Common.Unyo.NumberOf(a.Unyo) is >= 40 and <= 46 && Suffix(a.Unyo) == "" && !(p.Count == 1 && p[0].Model == "5600形"))
-            return "運行40〜46 は 5600形 の2両だけです";
+        if (a.Parts.Count == 0) return null;
+        List<string>? allowed;
+        lock (_lock)
+        {
+            Refresh();
+            allowed = _tables.Unyo.FirstOrDefault(x => Matches(x.Pattern, a.Unyo)).Models;
+        }
+        if (allowed is { Count: > 0 } && a.Parts.FirstOrDefault(p => !allowed.Contains(p.Model)) is { } bad)
+            return $"運行{a.Unyo} に使える形式は {string.Join("・", allowed)} だけです（{bad.Set ?? bad.Model} は {bad.Model}）";
+        return FormationLimit(a.Parts);
+    }
+
+    /// <summary>組成の運用制限（運行番号によらない）。2+4 の6両のとき、2両は 4500形か 5500形。</summary>
+    internal static string? FormationLimit(IReadOnlyList<CarPart> p)
+    {
         if (p.Count == 2 && p.Sum(x => x.Cars) == 6 && p.FirstOrDefault(x => x.Cars == 2) is { } two && two.Model is not ("4500形" or "5500形"))
             return $"6両（2+4）の2両は 4500形か 5500形 です（{two.Set ?? two.Model} は {two.Model}）";
         return null;
@@ -242,7 +250,7 @@ public sealed class CarAssign
         var draw = new Draw(tables, random);
         var result = new Dictionary<string, CarAssignment>();
         var sorted = unyos.Distinct().OrderBy(u => u, Gokko.Common.Unyo.Comparer).ToList();
-        foreach (var (pattern, table) in tables.Unyo)
+        foreach (var (pattern, table, _) in tables.Unyo)
         {
             foreach (var unyo in sorted.Where(u => !result.ContainsKey(u) && Matches(pattern, u)))
             {
@@ -371,8 +379,8 @@ public sealed class CarAssign
                     if (pools.Count == 0 || Take(pools[0], len) is not { } part) break;
                     parts.Add(part);
                 }
-                // 余りでも運用制限は守る（5600形を2+4の2両にしない・4800形は単独にしない）
-                if (parts.Count == lengths.Count && Limit(new CarAssignment("", "", "", parts)) == null) return parts;
+                // 余りでも運用制限は守る（2+4 の2両は 4500形か 5500形）
+                if (parts.Count == lengths.Count && FormationLimit(parts) == null) return parts;
                 Restore(mark);
             }
             return null;
@@ -406,7 +414,7 @@ public sealed class CarAssign
     {
         public Dictionary<string, List<CarPart>> Sets { get; } = new();
         public Dictionary<string, List<(string Name, int Weight, string Body)>> Rules { get; } = new();
-        public List<(string Pattern, string Table)> Unyo { get; } = [];
+        public List<(string Pattern, string Table, List<string>? Models)> Unyo { get; } = [];
         public List<string> Problems { get; } = [];
 
         public static Tables Load(string dataDir)
@@ -428,11 +436,12 @@ public sealed class CarAssign
                 if (!t.Rules.TryGetValue(c[0], out var list)) t.Rules[c[0]] = list = [];
                 list.Add((c[1].Length > 0 ? c[1] : c[3], w, c[3]));
             }
-            foreach (var (row, c) in Read(dataDir, UnyoFile, ["運行番号", "表"], t.Problems))
+            foreach (var (row, c) in Read(dataDir, UnyoFile, ["運行番号", "表", "使える形式"], t.Problems))
             {
                 if (c[0].Length == 0 || c[1].Length == 0) { t.Problems.Add($"{UnyoFile} {row}行目: 運行番号か表が空です（読みません）"); continue; }
                 if (!t.Sets.ContainsKey(c[1]) && !t.Rules.ContainsKey(c[1])) t.Problems.Add($"{UnyoFile} {row}行目: 表「{c[1]}」がありません");
-                t.Unyo.Add((c[0], c[1]));
+                var models = c[2].Split('・', '/', '／', ' ').Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
+                t.Unyo.Add((c[0], c[1], models.Count > 0 ? models : null));
             }
             return t;
         }
