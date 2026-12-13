@@ -80,7 +80,15 @@ public static class DataCheck
         foreach (var r in rules)
         {
             if (r.Length < 4 || !int.TryParse(r[2], out var w) || w < 1) { err("車両の割り当て", "-", string.Join(",", r), "CarRules.csv: 割合が1以上の数字ではありません"); continue; }
-            if (r[3].StartsWith("余り(")) continue;
+            if (r[3].StartsWith("余り("))
+            {
+                // 余り(組成|使ってよい編成の表) の表の名前
+                var bar = r[3].IndexOf('|');
+                if (bar >= 0)
+                    foreach (var pool in r[3][(bar + 1)..].TrimEnd(')').Split('+').Select(x => x.Trim()).Where(x => x.Length > 0 && !pools.Contains(x)))
+                        err("車両の割り当て", "-", r[0], $"CarRules.csv: 余りの「{pool}」という編成の表がありません");
+                continue;
+            }
             foreach (var item in r[3].Split('+').Select(x => x.Trim()))
                 if (!(item.StartsWith('[') && item.EndsWith(']')) && !tables.Contains(item))
                     err("車両の割り当て", "-", r[0], $"CarRules.csv: 中身の「{item}」という表がありません");

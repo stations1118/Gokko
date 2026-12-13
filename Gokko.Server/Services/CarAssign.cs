@@ -44,7 +44,7 @@ public sealed record CarAssignment(string Unyo, string Table, string Outcome, IR
 /// ・Data/CarSets.csv: 編成の表。見出し「表」「編成番号」「形式」「両数」。表の名前（江原2連 など）ごとに、持っている編成を並べる。
 /// ・Data/CarRules.csv: 組成のルーレット。見出し「表」「出るもの」「割合」「中身」。中身は + でつなぐ。つなぐものは
 ///     編成の表の名前（その表から1本）／ルーレットの表の名前（その表を回す）／[形式 N両]（編成番号のない車両）／
-///     余り(3/4/2+2/…)（ほかの運行が使わなかった編成で、どれかの組成を組む。試運転用）。
+///     余り(3/4/2+2/…|江原2連+江原4連)（ほかの運行が使わなかった編成で、どれかの組成を組む。| のあとは使ってよい編成の表。試運転用）。
 ///   出たものの編成が足りなければ、その出るものを外して回し直す（全部だめなら「車両が足りません」）。
 /// ・Data/CarUnyo.csv: 運行番号ごとに回す表。見出し「運行番号」「表」。運行番号は 24・2〜28（範囲。アルファベットのない運行だけ）・*T（T の付く運行）。
 ///   上の行から順に回す（上の行ほど先に編成を取る）。1つの運行は、最初に当てはまった行だけ。どの行にもない運行は割り当てない。
@@ -279,9 +279,16 @@ public sealed class CarAssign
             return int.TryParse(cars, out var n) && n is >= 1 and <= 10 ? new CarPart(null, t[..sp].Trim(), n) : null;
         }
 
-        /// <summary>余った編成で、並べた組成のどれか（ランダムな順に試す）を組む。</summary>
-        private List<CarPart>? Leftover(string options)
+        /// <summary>
+        /// 余った編成で、並べた組成のどれか（ランダムな順に試す）を組む。「3/4/2+2|江原2連+江原4連」のように | のあとに編成の表を書くと、その表の編成だけを使う。
+        /// </summary>
+        private List<CarPart>? Leftover(string text)
         {
+            var bar = text.IndexOf('|');
+            var options = bar < 0 ? text : text[..bar];
+            var only = bar < 0 ? null : text[(bar + 1)..].Split('+').Select(x => x.Trim()).Where(x => x.Length > 0).ToHashSet();
+            foreach (var name in only ?? [])
+                if (!tables.Sets.ContainsKey(name)) Note($"余り(…|{name}): 「{name}」という編成の表がありません");
             var comps = options.Split('/', '／').Select(s => s.Trim()).Where(s => s.Length > 0).OrderBy(_ => random.Next()).ToList();
             foreach (var comp in comps)
             {
@@ -291,7 +298,7 @@ public sealed class CarAssign
                 var parts = new List<CarPart>();
                 foreach (var len in lengths)
                 {
-                    var pools = _left.Where(kv => kv.Value.Any(p => p.Cars == len)).Select(kv => kv.Key).OrderBy(_ => random.Next()).ToList();
+                    var pools = _left.Where(kv => (only == null || only.Contains(kv.Key)) && kv.Value.Any(p => p.Cars == len)).Select(kv => kv.Key).OrderBy(_ => random.Next()).ToList();
                     if (pools.Count == 0 || Take(pools[0], len) is not { } part) break;
                     parts.Add(part);
                 }
