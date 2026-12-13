@@ -754,7 +754,7 @@ public sealed partial class MainForm : Form
         var note = new Label { Text = $"停車予告は、止まる駅の停目の {AutoConductor.NoticeDistance:0}m 手前で1回鳴らします。", AutoSize = true, ForeColor = Mon.Dim, Margin = new Padding(0, 8, 0, 0) };
         table.Controls.Add(note);
         table.SetColumnSpan(note, 2);
-        void Save(object? _, EventArgs __) => crew.SetAutoConductorStyle(_config.AutoConductorPersona, names[depart.SelectedIndex], names[stop.SelectedIndex]);
+        void Save(object? _, EventArgs __) => crew.SetAutoConductorStyle(names[depart.SelectedIndex], names[stop.SelectedIndex]);
         depart.SelectedIndexChanged += Save;
         stop.SelectedIndexChanged += Save;
         var host = new Panel { BackColor = Mon.Screen };
@@ -1649,7 +1649,8 @@ public sealed partial class MainForm : Form
         if (_serverLamp.LampColor != Ng && LampRank(_linkLamp.LampColor) > LampRank(_serverLamp.LampColor)) _serverLamp.LampColor = _linkLamp.LampColor;
         SetLamp(_gameLamp, _gameLabel);
         var sending = state?.ProtectionRadioSending == true;
-        var info = $"現在地　{state?.Position ?? "不明"}" + (_crewPanel?.Summary ?? "") + (sending ? "　◆防護無線 発報中（F5 で解除）" : "");
+        _crewPanel?.SetConductorPersona(state?.ConductorPersona); // 自動車掌の性格（サーバーが行路ごとに決めたもの）
+        var info =$"現在地　{state?.Position ?? "不明"}" + (_crewPanel?.Summary ?? "") + (sending ? "　◆防護無線 発報中（F5 で解除）" : "");
         SetText(_infoLabel, info);
         _infoLabel.ForeColor = sending ? Mon.Red : Mon.Text;
         if (_tips.GetToolTip(_infoLabel) != info) _tips.SetToolTip(_infoLabel, info);

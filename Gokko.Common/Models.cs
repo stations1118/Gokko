@@ -223,6 +223,12 @@ public sealed class ClientState
     /// <summary>参加している人数。</summary>
     public int PlayerCount { get; set; }
 
+    /// <summary>
+    /// 運転士へ: 自動ツーマンの車掌の性格（"Basic"・"Slow"・"Fast"）。サーバーが行路ごと（行路表になければ運行番号・列番ごと）に決め、
+    /// ロープレ時刻を設定し直すたびに決め直す。列番がなければ null。
+    /// </summary>
+    public string? ConductorPersona { get; set; }
+
     /// <summary>運転士へ: 自分の列車に乗っている車掌の人数。</summary>
     public int Conductors { get; set; }
 

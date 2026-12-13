@@ -42,12 +42,14 @@ public sealed class StateBroadcaster : BackgroundService
     private readonly StationStaffs _staffs;
     private readonly AiTrains _ai;
     private readonly ServerLoad _load;
+    private readonly ConductorPersonas _personas;
 
     public StateBroadcaster(IHubContext<GameHub> hub, PlayerRegistry players, IncidentManager incidents, GameClock clock,
         GameData data, RouteEngine routes, SignalCalculator signals, ServerOptions options, CentralControl central, ProtectionRadio radio,
         CrewRelay crew, TrainRadio trainRadio, DispatcherProtection dispatcherProtection, BlockSignals blocks, OccupancyLog occupancy, OnboardAudio onboard,
-        AiTrains ai, ServerLoad load, StationStaffs staffs, ILogger<StateBroadcaster> logger)
+        AiTrains ai, ServerLoad load, StationStaffs staffs, ConductorPersonas personas, ILogger<StateBroadcaster> logger)
     {
+        _personas = personas;
         _staffs = staffs;
         _ai = ai;
         _load = load;
@@ -238,7 +240,8 @@ public sealed class StateBroadcaster : BackgroundService
                     .Where(i => _data.IsNear(i.Crossing, p.TrackCircuits, p.Zones))
                     .Select(i => new IncidentView { Crossing = i.Crossing, Reason = i.Reason, StartedGameTime = i.StartedGameTime })
                     .ToList(),
-                PlayerCount = playerCount
+                PlayerCount = playerCount,
+                ConductorPersona = ai ? null : _personas.Of(p.TrainNumber)
             };
 
             if (p.Mode == ShareMode.Shared)

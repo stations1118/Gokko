@@ -766,7 +766,13 @@ public sealed class CrewController
     public string AutoTwomanNote => !_config.AutoTwoman ? "切" : _conductorResting ? "車掌が乗っているので休んでいます" : _conductor.Note;
 
 
-    private bool _rollPersona = true; // ランダムの性格を、次に乗ったときに決め直す
+    private ConductorPersona _serverPersona = ConductorPersona.Basic; // サーバーが行路ごとに決めた性格（届くまでは基本）
+
+    /// <summary>サーバーから届いた自動車掌の性格（行路ごとに固定・ロープレ時刻の再設定で決め直し）。null・知らない値なら今のまま。</summary>
+    public void SetConductorPersona(string? persona)
+    {
+        if (Enum.TryParse<ConductorPersona>(persona, out var p)) _serverPersona = p;
+    }
 
     /// <summary>自動ツーマンを入れる・切る（運転士の一任）。</summary>
     public void SetAutoTwoman(bool on)
@@ -778,19 +784,16 @@ public sealed class CrewController
         Message?.Invoke(on ? "自動ツーマンを入れました（車掌がいなければ、ドアを自動で扱います）" : "自動ツーマンを切りました");
     }
 
-    /// <summary>自動車掌の性格・ブザーを変える。</summary>
-    public void SetAutoConductorStyle(string persona, string departBuzzer, string stopBuzzer)
+    /// <summary>自動車掌のブザーを変える。</summary>
+    public void SetAutoConductorStyle(string departBuzzer, string stopBuzzer)
     {
-        _config.AutoConductorPersona = persona;
         _config.AutoConductorDepartBuzzer = departBuzzer;
         _config.AutoConductorStopBuzzer = stopBuzzer;
         _config.Save();
-        _rollPersona = true;
     }
 
     private void StopConductor()
     {
-        _rollPersona = true;
         _conductor.Stop();
         if (_joukou && _panel == null) DriverJoukou(false);
         if (_conductorBuzzerOn) { _tci.SetButton("Buzzer", false); _conductorBuzzerOn = false; }
@@ -854,12 +857,8 @@ public sealed class CrewController
         }
         if (resting) return;
 
-        // 性格: ランダムなら乗るたびに決める（設定で決めてあればそれ）
-        if (_rollPersona)
-        {
-            _rollPersona = false;
-            _conductor.Persona = (ConductorPersona)Random.Shared.Next(3); // 性格は乗るたびにランダム
-        }
+        // 性格: サーバーが行路ごとに決めたもの（ロープレ時刻を設定し直すまで変わらない）
+        _conductor.Persona = _serverPersona;
         _conductor.DepartBuzzer = Enum.TryParse<ConductorBuzzer>(_config.AutoConductorDepartBuzzer, out var b) ? b : ConductorBuzzer.Long;
         _conductor.StopBuzzer = Enum.TryParse<ConductorBuzzer>(_config.AutoConductorStopBuzzer, out var sb) ? sb : ConductorBuzzer.ShortShort;
 
