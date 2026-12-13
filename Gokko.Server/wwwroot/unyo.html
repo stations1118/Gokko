@@ -44,7 +44,7 @@
     const box = document.getElementById("list");
     const filter = document.getElementById("filter");
     let rows = [];
-    // 札の左の色: 編成番号のある車両は形式の番台で、ないもの（50000系・長野区・地下鉄）は別の色
+    // 札の左の色: 編成番号のある車両は形式の番台で、ないもの（50000形・長野区・地下鉄）は別の色
     const kind = (r) => /50000/.test(r.formation) ? "#c62828" : /地下鉄/.test(r.formation) ? "#2e8b57"
       : /4000/.test(r.formation) || !/F\(/.test(r.text) ? "#7b3fb5" : "#1e88f0";
     // S・T の運行は、サーバーが下にまとめて並べている。まとまりの頭に見出しを付ける
@@ -61,7 +61,7 @@
         : shown.map((r, i) => group(r, shown[i - 1]) + `<div class="card" style="--kind:${kind(r)}">
             <div class="unyo">運行${esc(r.unyo)}</div>
             <div class="sets">${esc(r.text)}</div>
-            ${r.text !== r.formation ? `<div class="formation">${esc(r.formation)}</div>` : ""}</div>`).join("");
+            ${/F\(/.test(r.text) ? `<div class="formation">${esc(r.formation)}</div>` : ""}</div>`).join("");
     }
     async function load() {
       try {
