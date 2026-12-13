@@ -257,6 +257,7 @@
   </section>
   <section id="carAssignSec" data-group="運行" data-title="車両の割り当て">
     <h2>車両の割り当て <span id="carAssignNote" class="muted"></span></h2>
+    <div class="muted" style="font-size:12px;margin-bottom:6px">編成番号の欄に「4506F+4310F」のように書いて［決める］を押すと、その運行の車両を手で決められます（編成番号のない車両は「4000系 6両」）。空にして［決める］で元に戻します。ロープレ時刻を設定し直すと、ルーレットで決め直します。</div>
     <div id="carAssign" class="muted">読み込み中…</div>
   </section>
   <section id="blockSec" data-group="進路・信号" data-title="閉塞信号機強制進行">
@@ -959,28 +960,52 @@
   const $ = (id) => document.getElementById(id);
   const esc = Gokko.esc;
   let last = "";
+  async function api(method, body) {
+    let key = "";
+    try { key = localStorage.getItem("gokkoDiaKey") || ""; } catch (e) {}
+    const token = GokkoCrew.token();
+    const { res, json } = await Gokko.request("/api/dia/cars", { method, headers: { "X-Dia-Key": key, ...(token ? { "X-Crew-Token": token } : {}) }, body });
+    const j = json || {};
+    if (res.status === 401 && window.gokkoDiaLoginError) throw window.gokkoDiaLoginError(j);
+    if (!res.ok) throw new Error(Gokko.errorText(j, res));
+    return j;
+  }
   async function load() {
+    // 書いている途中の欄があれば、書き換えない
+    if (document.activeElement && document.activeElement.dataset && document.activeElement.dataset.carUnyo) return;
     try {
-      let key = "";
-      try { key = localStorage.getItem("gokkoDiaKey") || ""; } catch (e) {}
-      const token = GokkoCrew.token();
-      const { res, json } = await Gokko.request("/api/dia/cars", { method: "GET", headers: { "X-Dia-Key": key, ...(token ? { "X-Crew-Token": token } : {}) } });
-      const j = json || {};
-      if (res.status === 401 && window.gokkoDiaLoginError) throw window.gokkoDiaLoginError(j);
-      if (!res.ok) throw new Error(Gokko.errorText(j, res));
+      const j = await api("GET");
       const probs = j.problems || [];
       const html = (probs.length ? `<div style="color:#c62828;margin-bottom:6px"><b>表のおかしな所:</b> ${probs.map(esc).join("　")}</div>` : "")
         + (j.rows.length === 0 ? `<div class="muted">割り当てた運行はありません</div>`
           : `<table style="font-size:12px"><tr class="muted"><td>運行</td><td>形式・組成</td><td>編成番号</td><td>表 → 出たもの</td></tr>${j.rows.map((r) => `<tr>
               <td style="white-space:nowrap"><b>運行${esc(r.unyo)}</b></td>
               <td>${r.formation ? esc(r.formation) : `<span style="color:#c62828">${esc(r.outcome)}</span>`}</td>
-              <td>${esc(r.sets)}</td>
-              <td class="muted">${esc(r.table)}${r.formation ? " → " + esc(r.outcome) : ""}</td></tr>`).join("")}</table>`);
+              <td style="white-space:nowrap"><input data-car-unyo="${esc(r.unyo)}" value="${esc(r.sets || (r.formation && !r.sets ? r.formation : ""))}" size="16">
+                <button data-car-set="${esc(r.unyo)}">決める</button></td>
+              <td class="muted">${r.manual ? `<b style="color:#1565c0">手で決めた</b>` : esc(r.table) + (r.formation ? " → " + esc(r.outcome) : "")}</td></tr>`).join("")}</table>`);
       if (html !== last) { $("carAssign").innerHTML = html; last = html; }
       $("carAssign").className = "";
       $("carAssignNote").textContent = j.gameTime ? `（ロープレ時刻 ${j.gameTime} に決めました。設定し直すと決め直します）` : "（ロープレ時刻を設定し直すと決め直します）";
     } catch (e) { $("carAssign").textContent = e.message; $("carAssign").className = "muted"; last = ""; }
   }
+  $("carAssign").addEventListener("click", async (ev) => {
+    const unyo = ev.target.dataset && ev.target.dataset.carSet;
+    if (!unyo) return;
+    const input = $("carAssign").querySelector(`input[data-car-unyo="${CSS.escape(unyo)}"]`);
+    try {
+      await api("POST", { unyo, text: input ? input.value : "" });
+      last = "";
+      input && input.blur();
+      load();
+    } catch (e) { alert(e.message); }
+  });
+  $("carAssign").addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && ev.target.dataset && ev.target.dataset.carUnyo) {
+      const b = $("carAssign").querySelector(`button[data-car-set="${CSS.escape(ev.target.dataset.carUnyo)}"]`);
+      b && b.click();
+    }
+  });
   load();
   setInterval(load, 10000);
 })();

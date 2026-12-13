@@ -71,6 +71,10 @@
   /* 司令員・信号扱いの出勤者（roleattend.js） */
   .attendees { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 16px; margin-bottom: 16px; }
   .attendees h2 { margin: 0 0 6px; font-size: 13px; color: var(--muted); }
+  .unyo summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+  .unyo-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 2px 16px; margin-top: 8px; font-size: 13px; }
+  .unyo-list div { display: flex; gap: 8px; border-bottom: 1px solid var(--line); padding: 2px 0; }
+  .unyo-list b { min-width: 4.5em; }
   /* Discord ログイン */
   .loginbox button.discord, .linkbox button { background: #5865f2; border-color: #5865f2; }
   .loginbox .discord { grid-column: 1 / -1; }
@@ -268,6 +272,31 @@
     <span class="desc">自分のユーザー名を変える。社員番号・所属は変わらない</span>
   </button>
 </div>
+
+<section class="attendees unyo">
+  <details>
+    <summary>運用表（運行番号と車両） <span id="unyoNote"></span></summary>
+    <div id="unyoList" class="unyo-list"><span class="muted">読み込み中…</span></div>
+  </details>
+</section>
+<script>
+  // 運用表: 運行番号ごとの車両（/api/tid/cars）。ロープレ時刻を設定し直すたびにサーバーが決め直す。開いている間だけ30秒ごとに読み直す
+  (() => {
+    const box = document.getElementById("unyoList");
+    const details = box.closest("details");
+    async function load() {
+      try {
+        const j = await (await fetch("/api/tid/cars", { cache: "no-store" })).json();
+        box.innerHTML = j.rows.length === 0 ? `<span class="muted">まだ決まっていません</span>`
+          : j.rows.map((r) => `<div><b>運行${Gokko.esc(r.unyo)}</b><span>${Gokko.esc(r.text)}</span></div>`).join("");
+        document.getElementById("unyoNote").textContent = `（${j.rows.length}運行）`;
+      } catch (e) { box.innerHTML = `<span class="muted">読み込めませんでした</span>`; }
+    }
+    details.addEventListener("toggle", () => details.open && load());
+    load();
+    setInterval(() => details.open && load(), 30000);
+  })();
+</script>
 
 <div class="modal" id="qrModal" hidden>
   <div class="sheet">

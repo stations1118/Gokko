@@ -17,6 +17,7 @@ public static class AdminEndpoints
 
     /// <summary>Hour: 時だけの簡易設定（0〜23）。分・秒は今の日本時間のまま、時だけをずらした時刻にする。</summary>
     public sealed record ClockRequest(string? Time, bool? Running, bool? Clear, double? Speed, int? Hour = null);
+    public sealed record CarManualRequest(string? Unyo, string? Text); // 車両の割り当てを手で決める（司令用管理画面）
 
     /// <param name="Kind">抑止の種類（"arrive" 場内・"depart" 出発。省くと両方）。</param>
     public sealed record TrainStationRequest(string Train, string Station, int? Track, bool? Hold, string? Kind);
@@ -308,8 +309,15 @@ public static class AdminEndpoints
             return Results.Ok(new
             {
                 decidedUtc = decided, gameTime, problems,
-                rows = list.Select(a => new { unyo = a.Unyo, table = a.Table, outcome = a.Outcome, formation = a.Parts.Count > 0 ? a.Formation : "", sets = a.Sets, cars = a.Cars })
+                rows = list.Select(a => new { unyo = a.Unyo, table = a.Table, outcome = a.Outcome, formation = a.Parts.Count > 0 ? a.Formation : "", sets = a.Sets, cars = a.Cars, text = a.Parts.Count > 0 ? a.Text : "", manual = a.Manual })
             });
+        });
+        // 車両を手で決める（司令用管理画面）。text が空なら手で決めたのを取り消す。ロープレ時刻を設定し直すと、ルーレットの結果に戻る
+        dia.MapPost("/cars", (CarManualRequest req, CarAssign cars, IncidentManager incidents) =>
+        {
+            if (cars.SetManual(req.Unyo, req.Text) is { } err) return Results.BadRequest(new { message = err });
+            incidents.Note(string.IsNullOrWhiteSpace(req.Text) ? $"車両の割り当て: 運行{req.Unyo} を元に戻す" : $"車両の割り当て: 運行{req.Unyo} を {req.Text.Trim()} にする");
+            return Results.Ok(new { ok = true });
         });
         app.MapUntenkaEndpoints(dia); // 運転課（催物用の臨時列車）。適用・取消は司令用管理画面から
 
@@ -382,6 +390,13 @@ public static class AdminEndpoints
 
         // 在線位置の画面（tid.html）。見るだけで、操作はできない。合言葉なしで誰でも見られる
         var view = app.MapGroup("/api/tid");
+
+        // 運用表（乗務メニュー）: 運行番号ごとの車両。ログインなしで見られる（編成番号・形式だけで、人の情報は出さない）
+        view.MapGet("/cars", (CarAssign cars) =>
+        {
+            var (list, _, _, gameTime) = cars.All();
+            return Results.Ok(new { gameTime, rows = list.Where(a => a.Parts.Count > 0).Select(a => new { unyo = a.Unyo, text = a.Text, formation = a.Formation }) });
+        });
 
         // 乗務タブレット（tablet.html）: スタフの並びの時刻表・次の駅・進路の状態・行路
         // ヘッダー X-Crew-Token（ログインの合い札）があれば、その人の行路を出す。train がなければ、その人の行路の、いま乗る列車

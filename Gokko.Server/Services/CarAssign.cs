@@ -8,6 +8,9 @@ public sealed record CarPart(string? Set, string Model, int Cars);
 /// <summary>1つの運行番号に割り当てた車両。Outcome はルーレットで出たもの（入れ子の表は「代走 → 4000R系 6両固定」のようにつなぐ）。</summary>
 public sealed record CarAssignment(string Unyo, string Table, string Outcome, IReadOnlyList<CarPart> Parts)
 {
+    /// <summary>司令用管理画面で手で決めたもの（ロープレ時刻を設定し直すと、ルーレットの結果に戻る）。</summary>
+    public bool Manual { get; init; }
+
     public int Cars => Parts.Sum(p => p.Cars);
 
     /// <summary>形式と組成（「5300形 4両」「4500形+4300形 2+4両」「4000系 2+4両」）。</summary>
@@ -25,8 +28,13 @@ public sealed record CarAssignment(string Unyo, string Table, string Outcome, IR
     /// <summary>編成番号（「4506F+4310F」）。編成番号のない車両だけなら空。</summary>
     public string Sets => string.Join("+", Parts.Where(p => p.Set != null).Select(p => p.Set));
 
-    /// <summary>乗務員に見せる文（「4500形+4300形 2+4両（4506F+4310F）」）。</summary>
-    public string Text => Sets.Length > 0 ? $"{Formation}（{Sets}）" : Formation;
+    /// <summary>
+    /// 乗務員に見せる文。編成番号があれば編成番号と両数（「4506F(2)+4310F(4)」。編成番号のない車両は「4000系(4)」）、
+    /// なければ形式と組成（「50000系 6両」「4000系 2+4両」）。
+    /// </summary>
+    public string Text => Parts.Any(p => p.Set != null)
+        ? string.Join("+", Parts.Select(p => $"{p.Set ?? p.Model}({p.Cars})"))
+        : Formation;
 }
 
 /// <summary>
@@ -55,6 +63,8 @@ public sealed class CarAssign
     private readonly object _lock = new();
     private int _generation = int.MinValue;
     private Dictionary<string, CarAssignment> _byUnyo = new();
+    private readonly Dictionary<string, CarAssignment> _manual = new(); // 司令用管理画面で手で決めたもの（運行番号 → 割り当て）
+    private Tables _tables = new();
     private List<string> _problems = [];
     private DateTime _decidedUtc;
     private string? _decidedGameTime;
@@ -74,7 +84,7 @@ public sealed class CarAssign
         lock (_lock)
         {
             Refresh();
-            return _byUnyo.GetValueOrDefault(u);
+            return _manual.GetValueOrDefault(u) ?? _byUnyo.GetValueOrDefault(u);
         }
     }
 
@@ -84,7 +94,12 @@ public sealed class CarAssign
         lock (_lock)
         {
             Refresh();
-            return (_byUnyo.Values.OrderBy(a => a.Unyo, Gokko.Common.Unyo.Comparer).ToList(), _problems, _decidedUtc, _decidedGameTime);
+            var list = _byUnyo.Keys.Union(_manual.Keys).Select(u => _manual.GetValueOrDefault(u) ?? _byUnyo[u])
+                .OrderBy(a => a.Unyo, Gokko.Common.Unyo.Comparer).ToList();
+            // 手で決めたせいで、同じ編成を2つの運行に出しているとき
+            var twice = list.SelectMany(a => a.Parts.Where(p => p.Set != null).Select(p => (p.Set!, a.Unyo))).GroupBy(x => x.Item1).Where(g => g.Count() > 1)
+                .Select(g => $"{g.Key} を {string.Join("・", g.Select(x => "運行" + x.Unyo))} に出しています");
+            return (list, [.. _problems, .. twice], _decidedUtc, _decidedGameTime);
         }
     }
 
@@ -94,13 +109,51 @@ public sealed class CarAssign
         if (generation == _generation) return;
         _generation = generation;
         var unyos = _rail.BaseDia.Values.Select(d => d.Unyo).OfType<string>().Distinct().ToList();
-        var tables = Tables.Load(_dataDir);
+        var tables = _tables = Tables.Load(_dataDir);
+        _manual.Clear();
         (_byUnyo, var problems) = Decide(tables, unyos, Random.Shared);
         _problems = [.. tables.Problems, .. problems];
         _decidedUtc = DateTime.UtcNow;
         _decidedGameTime = _clock.NowText;
         _log?.LogInformation("車両の割り当てを決めました: {Count}運行{Problems}", _byUnyo.Count,
             _problems.Count > 0 ? "（" + string.Join("／", _problems) + "）" : "");
+    }
+
+    /// <summary>
+    /// 司令用管理画面で、その運行の車両を手で決める。text は「4506F+4310F」のように編成番号を + でつなぐ（両数は編成の表から）。
+    /// 編成番号のない車両は「4000系 6両」「[4000R系 2両]+[4000R系 4両]」。空なら手で決めたのを取り消して、ルーレットの結果に戻す。
+    /// 返すのは、だめなときの理由（よければ null）。
+    /// </summary>
+    public string? SetManual(string? unyo, string? text)
+    {
+        if (Gokko.Common.Unyo.Normalize(unyo) is not { } u) return "運行番号を入れてください";
+        lock (_lock)
+        {
+            Refresh();
+            if (string.IsNullOrWhiteSpace(text)) { _manual.Remove(u); return null; }
+            if (!_byUnyo.ContainsKey(u) && !_rail.BaseDia.Values.Any(d => d.Unyo == u)) return $"運行{u} は時刻表にない運行番号です";
+            var sets = _tables.Sets.Values.SelectMany(l => l).ToDictionary(p => p.Set!, StringComparer.OrdinalIgnoreCase);
+            var parts = new List<CarPart>();
+            foreach (var raw in text.Normalize(NormalizationForm.FormKC).Split('+'))
+            {
+                var item = raw.Trim().Trim('[', ']').Trim();
+                if (item.Length == 0) continue;
+                // 「4506F(2)」のように両数を付けて書いてもよい（両数は編成の表の値を使う）
+                var bare = System.Text.RegularExpressions.Regex.Replace(item, @"\(\d+\)$", "").Trim();
+                if (sets.TryGetValue(bare, out var set)) { parts.Add(set); continue; }
+                var sp = item.LastIndexOf(' ');
+                if (sp > 0 && int.TryParse(item[(sp + 1)..].TrimEnd('両'), out var n) && n is >= 1 and <= 10)
+                {
+                    parts.Add(new CarPart(null, item[..sp].Trim(), n));
+                    continue;
+                }
+                return $"「{item}」は編成の表にない編成番号です（編成番号のない車両は「4000系 6両」のように書きます）";
+            }
+            if (parts.Count == 0) return "編成番号を入れてください";
+            var table = _byUnyo.TryGetValue(u, out var was) ? was.Table : "手で決めた";
+            _manual[u] = new CarAssignment(u, table, "手で決めた", parts) { Manual = true };
+            return null;
+        }
     }
 
     /// <summary>割り当てを決める（試験からも呼べるように、表と乱数を渡す）。</summary>
