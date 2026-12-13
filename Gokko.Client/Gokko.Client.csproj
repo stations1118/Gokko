@@ -63,6 +63,13 @@
     <ProjectReference Include="..\Gokko.Common\Gokko.Common.csproj" />
   </ItemGroup>
 
+  <!-- 配る版の名前（YYMMDD_NN）。リリースのときだけ -p:GokkoRelease=261214_01 のように渡す。
+       渡すと exe に埋め込まれ、起動時に GitHub のリリース（タグ GokkoClientYYMMDD_NN）と比べて自動更新する。
+       渡さない手元のビルドは、更新を見に行かない。exe の名前は日付を付けず GokkoClient.exe のまま配る -->
+  <ItemGroup Condition="'$(GokkoRelease)' != ''">
+    <AssemblyMetadata Include="GokkoRelease" Value="$(GokkoRelease)" />
+  </ItemGroup>
+
   <!-- 列車無線の聞き取りの Vosk の日本語モデル（vosk-model-small-ja-0.22、Apache 2.0）。git には上げない。
        置き場所は、リポジトリの外の out\vosk（声の部品の out\voice と同じ。作業用フォルダーからも上へたどって見つける）。
        -p:VoskModelDir=… で別の場所も指定できる。Gokko.Client\VoskModel に置いてもよい（.gitignore 済み）。

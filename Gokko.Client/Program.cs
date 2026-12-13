@@ -66,6 +66,9 @@ internal static class Program
 
         // 接続のモードは起動時に選ぶ（元の画面の［モード選択へ］で、ログインしたまま選び直せる）。
         // 在線共有なら、シナリオを始める前に他列車を消す必要があるため、TRAIN CREW につながった時点ですぐ設定する
+        // 新しい版があれば、ログインの前に聞いて入れ替える（入れ替えて起動し直したら、この exe は終わる）
+        if (ClientUpdate.Run()) return;
+
         var config = ClientConfig.Load();
         if (ClientConfig.LoadMessage.Length > 0)
             MessageBox.Show(ClientConfig.LoadMessage, "Gokko（設定）", MessageBoxButtons.OK, MessageBoxIcon.Warning);
