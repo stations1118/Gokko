@@ -11,6 +11,10 @@ public sealed class GameClock
     private DateTime _setUtc;
     private bool _running;
     private double _speed = 1;
+    private int _generation;
+
+    /// <summary>ロープレ時刻を設定・解除した回数（一時停止・再開・速さでは増えない）。自動車掌の性格の割り当てを決め直す合図に使う。</summary>
+    public int Generation => Volatile.Read(ref _generation);
 
     /// <summary>
     /// 進む速さ（1 = 実時間と同じ）。早回しのシミュレーションのときだけ変える（管理画面の API で。本番は 1 のまま）。
@@ -36,6 +40,7 @@ public sealed class GameClock
             _base = time;
             _setUtc = DateTime.UtcNow;
             _running = running;
+            _generation++;
         }
     }
 
@@ -53,7 +58,7 @@ public sealed class GameClock
 
     public void Clear()
     {
-        lock (_lock) _base = null;
+        lock (_lock) { _base = null; _generation++; }
     }
 
     public bool IsRunning

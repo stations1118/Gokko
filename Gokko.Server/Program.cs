@@ -35,6 +35,7 @@ builder.Services.AddSingleton(sp => new CrewRoster(dataDir, sp.GetService<ILogge
 builder.Services.AddSingleton<DiscordAuth>(); // 乗務員の Discord ログイン
 builder.Services.AddSingleton<PlayerRegistry>();
 builder.Services.AddSingleton<GameClock>();
+builder.Services.AddSingleton<ConductorPersonas>(); // 自動ツーマンの車掌の性格（行路ごとに固定・ロープレ時刻の再設定で決め直す）
 builder.Services.AddSingleton<IncidentManager>();
 builder.Services.AddSingleton<RunTimeModel>();
 builder.Services.AddSingleton<SignalCalculator>();
