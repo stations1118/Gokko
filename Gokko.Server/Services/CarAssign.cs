@@ -102,6 +102,25 @@ public sealed class CarAssign
         }
     }
 
+    /// <summary>
+    /// 運用制限に合わない所（手で決めたときに出ることがある。ルーレットは表のとおりに選ぶので出ない）。
+    /// ・4800形 は2両単独では走れない。4800形どうしの2+2（4両）だけ
+    /// ・運行40〜46 は 5600形（2ドア車）の2両だけ
+    /// ・2+4 の6両のとき、2両は 4500形か 5500形
+    /// </summary>
+    public static string? Limit(CarAssignment a)
+    {
+        var p = a.Parts;
+        if (p.Count == 0) return null;
+        if (p.Any(x => x.Model == "4800形") && !(p.Count == 2 && p.All(x => x.Model == "4800形")))
+            return "4800形 は 4800形どうしの2+2（4両）でしか走れません";
+        if (Gokko.Common.Unyo.NumberOf(a.Unyo) is >= 40 and <= 46 && Suffix(a.Unyo) == "" && !(p.Count == 1 && p[0].Model == "5600形"))
+            return "運行40〜46 は 5600形 の2両だけです";
+        if (p.Count == 2 && p.Sum(x => x.Cars) == 6 && p.FirstOrDefault(x => x.Cars == 2) is { } two && two.Model is not ("4500形" or "5500形"))
+            return $"6両（2+4）の2両は 4500形か 5500形 です（{two.Set ?? two.Model} は {two.Model}）";
+        return null;
+    }
+
     /// <summary>運行番号の英字の部分（"24S" → "S"。英字がなければ ""）。</summary>
     private static string Suffix(string unyo) => Gokko.Common.Unyo.NumberOf(unyo) is { } n ? unyo[n.ToString().Length..] : unyo;
 
@@ -339,7 +358,8 @@ public sealed class CarAssign
             foreach (var name in only ?? [])
                 if (!tables.Sets.ContainsKey(name)) Note($"余り(…|{name}): 「{name}」という編成の表がありません");
             var comps = options.Split('/', '／').Select(s => s.Trim()).Where(s => s.Length > 0).OrderBy(_ => random.Next()).ToList();
-            foreach (var comp in comps)
+            // 運用制限で断ることがあるので、選ぶ表を変えて何度か試す
+            foreach (var comp in Enumerable.Repeat(comps, 8).SelectMany(c => c))
             {
                 var lengths = comp.Split('+').Select(s => int.TryParse(s.Trim(), out var n) ? n : 0).ToList();
                 if (lengths.Any(n => n <= 0)) { Note($"余り({options}): 「{comp}」が両数の形ではありません"); continue; }
@@ -351,7 +371,8 @@ public sealed class CarAssign
                     if (pools.Count == 0 || Take(pools[0], len) is not { } part) break;
                     parts.Add(part);
                 }
-                if (parts.Count == lengths.Count) return parts;
+                // 余りでも運用制限は守る（5600形を2+4の2両にしない・4800形は4800形どうしの2+2だけ）
+                if (parts.Count == lengths.Count && Limit(new CarAssignment("", "", "", parts)) == null) return parts;
                 Restore(mark);
             }
             return null;
