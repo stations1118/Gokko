@@ -309,7 +309,8 @@ public static class AdminEndpoints
             return Results.Ok(new
             {
                 decidedUtc = decided, gameTime, problems,
-                rows = list.Select(a => new { unyo = a.Unyo, table = a.Table, outcome = a.Outcome, formation = a.Parts.Count > 0 ? a.Formation : "", sets = a.Sets, cars = a.Cars, text = a.Parts.Count > 0 ? a.Text : "", manual = a.Manual })
+                rows = list.Select(a => new { unyo = a.Unyo, table = a.Table, outcome = a.Outcome, formation = a.Parts.Count > 0 ? a.Formation : "", sets = a.Sets, cars = a.Cars, text = a.Parts.Count > 0 ? a.Text : "", manual = a.Manual,
+                    parts = a.Parts.Select(p => p.Set ?? $"{p.Model} {p.Cars}両") }) // 編成ごとの入力の枠に入れる値（編成番号のない車両は「4000系 6両」）
             });
         });
         // 車両を手で決める（司令用管理画面）。text が空なら手で決めたのを取り消す。ロープレ時刻を設定し直すと、ルーレットの結果に戻る
