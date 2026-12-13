@@ -104,7 +104,7 @@ public sealed class CarAssign
 
     /// <summary>
     /// 運用制限に合わない所（手で決めたときに出ることがある。ルーレットは表のとおりに選ぶので出ない）。
-    /// ・4800形 は2両単独では走れない。4800形どうしの2+2（4両）だけ
+    /// ・4800形 は2両単独では走れない（ほかの車両と併結する）
     /// ・運行40〜46 は 5600形（2ドア車）の2両だけ
     /// ・2+4 の6両のとき、2両は 4500形か 5500形
     /// </summary>
@@ -112,8 +112,8 @@ public sealed class CarAssign
     {
         var p = a.Parts;
         if (p.Count == 0) return null;
-        if (p.Any(x => x.Model == "4800形") && !(p.Count == 2 && p.All(x => x.Model == "4800形")))
-            return "4800形 は 4800形どうしの2+2（4両）でしか走れません";
+        if (p.Count == 1 && p[0].Model == "4800形")
+            return "4800形 は2両単独では走れません（ほかの車両と併結します）";
         if (Gokko.Common.Unyo.NumberOf(a.Unyo) is >= 40 and <= 46 && Suffix(a.Unyo) == "" && !(p.Count == 1 && p[0].Model == "5600形"))
             return "運行40〜46 は 5600形 の2両だけです";
         if (p.Count == 2 && p.Sum(x => x.Cars) == 6 && p.FirstOrDefault(x => x.Cars == 2) is { } two && two.Model is not ("4500形" or "5500形"))
@@ -371,7 +371,7 @@ public sealed class CarAssign
                     if (pools.Count == 0 || Take(pools[0], len) is not { } part) break;
                     parts.Add(part);
                 }
-                // 余りでも運用制限は守る（5600形を2+4の2両にしない・4800形は4800形どうしの2+2だけ）
+                // 余りでも運用制限は守る（5600形を2+4の2両にしない・4800形は単独にしない）
                 if (parts.Count == lengths.Count && Limit(new CarAssignment("", "", "", parts)) == null) return parts;
                 Restore(mark);
             }
