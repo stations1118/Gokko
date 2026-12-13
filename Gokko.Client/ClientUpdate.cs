@@ -30,8 +30,8 @@ internal static class ClientUpdate
     internal static string Current { get; } =
         typeof(ClientUpdate).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == "GokkoRelease")?.Value ?? "";
 
-    /// <summary>窓の題名の後ろに付ける版（手元のビルドなら空）。</summary>
-    internal static string TitleSuffix => Current.Length > 0 ? $"  版:{Current}" : "";
+    /// <summary>ログインの画面に出す版（例: ver261214_01）。手元のビルドなら空。</summary>
+    internal static string VersionText => Current.Length > 0 ? "ver" + Current : "";
 
     private static string UpdateDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Gokko", "update");
 

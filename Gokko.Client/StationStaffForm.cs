@@ -72,7 +72,7 @@ public sealed class StationStaffForm : Form
     {
         _config = config;
         _crew = crew;
-        Text = $"特発共有クライアント（駅係員）  ID:{crew.Id}" + ClientUpdate.TitleSuffix;
+        Text = $"特発共有クライアント（駅係員）  ID:{crew.Id}";
         Font = new Font("Yu Gothic UI", 10f);
         BackColor = Back;
         StartPosition = FormStartPosition.CenterScreen;

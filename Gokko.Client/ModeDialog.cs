@@ -12,7 +12,7 @@ public sealed class ModeDialog : Form
 
     public ModeDialog(ShareMode? current, CrewRole currentRole = CrewRole.Driver, bool canDispatch = false)
     {
-        Text = "接続のモード" + ClientUpdate.TitleSuffix;
+        Text = "接続のモード";
         ClientSize = new Size(480, 840);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = false;

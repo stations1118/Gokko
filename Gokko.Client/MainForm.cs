@@ -132,7 +132,7 @@ public sealed partial class MainForm : Form
             _crewPanel.ApprovalReceived += a => BeginInvoke(() => ShowApproval(a));
         }
 
-        Text = (_role == CrewRole.Conductor ? "特発共有クライアント（車掌）" : _role == CrewRole.Rider ? "特発共有クライアント（添乗）" : mode == ShareMode.Shared ? "特発共有クライアント（在線共有）" : "特発共有クライアント（特発のみ）") + $"  ID:{crew.Id}" + ClientUpdate.TitleSuffix;
+        Text = (_role == CrewRole.Conductor ? "特発共有クライアント（車掌）" : _role == CrewRole.Rider ? "特発共有クライアント（添乗）" : mode == ShareMode.Shared ? "特発共有クライアント（在線共有）" : "特発共有クライアント（特発のみ）") + $"  ID:{crew.Id}";
         // 運転台のモニターのような横長の1画面（中身はスクロールせず、全部この中に収める）
         ClientSize = new Size(660, 480);
         MinimumSize = SizeFromClientSize(new Size(660, 480));

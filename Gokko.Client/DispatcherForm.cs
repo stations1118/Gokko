@@ -31,7 +31,7 @@ public sealed class DispatcherForm : Form
     {
         _config = config;
         _crew = crew;
-        Text = $"特発共有クライアント（司令）  ID:{crew.Id}" + ClientUpdate.TitleSuffix;
+        Text = $"特発共有クライアント（司令）  ID:{crew.Id}";
         Font = new Font("Yu Gothic UI", 10f);
         BackColor = Back;
         ClientSize = new Size(460, 400);

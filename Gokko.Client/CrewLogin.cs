@@ -199,7 +199,16 @@ internal sealed class LoginDialog : CrewDialogBase
         Row("社員番号", _id);
         Row("パスワード", _password);
         Wide(Buttons(login));
-        Row("", _remember);
+        // ［ログインを記憶する］の右の空いているところに、このクライアントの版（ver261214_01 など。手元のビルドは出さない）
+        var rememberRow = new TableLayoutPanel { ColumnCount = 2, RowCount = 1, AutoSize = true, Margin = Padding.Empty };
+        rememberRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        rememberRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        rememberRow.Controls.Add(_remember, 0, 0);
+        rememberRow.Controls.Add(new Label
+        {
+            Text = ClientUpdate.VersionText, AutoSize = true, ForeColor = SystemColors.GrayText, Anchor = AnchorStyles.Right, Margin = new Padding(0, 4, 0, 0)
+        }, 1, 0);
+        Row("", rememberRow);
         Wide(Message);
         AcceptButton = discord;
         FormClosed += (_, _) => _cancel.Cancel();
