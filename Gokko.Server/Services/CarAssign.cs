@@ -39,7 +39,8 @@ public sealed record CarAssignment(string Unyo, string Table, string Outcome, IR
 /// 運行番号ごとの車両の割り当て（形式・組成・編成番号）。ロープレ時刻を設定し直すたびに（GameClock.Generation が変わったら）決め直す。
 /// 決め方はルーレットと同じ: 運行番号ごとに表を回し、出た組成の編成を、編成の表から1本ずつ選ぶ。一度選んだ編成は、その日はほかの運行に出さない。
 ///
-/// ・Data/CarSets.csv: 編成の表。見出し「表」「編成番号」「形式」「両数」。表の名前（江原2連 など）ごとに、持っている編成を並べる。
+/// ・Data/CarSets.csv: 編成の表。見出し「表」「編成番号」「形式」「両数」「入れる分類」。表の名前（江原2連 など）ごとに、持っている編成を並べる。
+///   入れる分類は、その編成が入ってよい分類（CarUnyo.csv の表。「46-4・56-2・試運転」。空なら縛りなし。手で決めたときの警告に使う）。
 /// ・Data/CarRules.csv: 組成のルーレット。見出し「表」「出るもの」「割合」「中身」。中身は + でつなぐ。つなぐものは
 ///     編成の表の名前（その表から1本）／ルーレットの表の名前（その表を回す）／[形式 N両]（編成番号のない車両）／
 ///     余り(3/4/2+2/…|江原2連+江原4連)（ほかの運行が使わなかった編成で、どれかの組成を組む。| のあとは使ってよい編成の表。試運転用）。
@@ -111,11 +112,18 @@ public sealed class CarAssign
     {
         if (a.Parts.Count == 0) return null;
         List<string>? allowed;
+        (CarPart Part, List<string> Tables)? outside;
         lock (_lock)
         {
             Refresh();
             allowed = _tables.Unyo.FirstOrDefault(x => Matches(x.Pattern, a.Unyo)).Models;
+            // 編成の入れる分類（急行系は江急の運行だけ）。分類は、ルーレットでその運行に回す表
+            var table = _tables.Unyo.FirstOrDefault(x => Matches(x.Pattern, a.Unyo)).Table;
+            outside = a.Parts.Where(p => p.Set != null && _tables.SetTables.TryGetValue(p.Set, out var l) && table != null && !l.Contains(table))
+                .Select(p => ((CarPart, List<string>)?)(p, _tables.SetTables[p.Set!])).FirstOrDefault();
         }
+        if (outside is { } o)
+            return $"{o.Part.Set}（{o.Part.Model}）は {string.Join("・", o.Tables)} の運行にしか入れません";
         if (allowed is { Count: > 0 } && a.Parts.FirstOrDefault(p => !allowed.Contains(p.Model)) is { } bad)
             return $"運行{a.Unyo} に使える形式は {string.Join("・", allowed)} だけです（{bad.Set ?? bad.Model} は {bad.Model}）";
         return FormationLimit(a.Parts);
@@ -413,6 +421,8 @@ public sealed class CarAssign
     internal sealed class Tables
     {
         public Dictionary<string, List<CarPart>> Sets { get; } = new();
+        /// <summary>編成ごとの入れる分類（急行系の 4800形・5600形 は 46-4・56-2・試運転 だけ、など）。書いていない編成は縛りなし。</summary>
+        public Dictionary<string, List<string>> SetTables { get; } = new();
         public Dictionary<string, List<(string Name, int Weight, string Body)>> Rules { get; } = new();
         public List<(string Pattern, string Table, List<string>? Models)> Unyo { get; } = [];
         public List<string> Problems { get; } = [];
@@ -420,13 +430,15 @@ public sealed class CarAssign
         public static Tables Load(string dataDir)
         {
             var t = new Tables();
-            foreach (var (row, c) in Read(dataDir, SetsFile, ["表", "編成番号", "形式", "両数"], t.Problems))
+            foreach (var (row, c) in Read(dataDir, SetsFile, ["表", "編成番号", "形式", "両数", "入れる分類"], t.Problems))
             {
                 if (!int.TryParse(c[3], out var n) || n is < 1 or > 10) { t.Problems.Add($"{SetsFile} {row}行目: 両数「{c[3]}」が1〜10の数字ではありません（読みません）"); continue; }
                 if (c[0].Length == 0 || c[1].Length == 0) { t.Problems.Add($"{SetsFile} {row}行目: 表か編成番号が空です（読みません）"); continue; }
                 if (t.Sets.Values.Any(l => l.Any(p => p.Set == c[1]))) { t.Problems.Add($"{SetsFile} {row}行目: 編成 {c[1]} が2回書いてあります（読みません）"); continue; }
                 if (!t.Sets.TryGetValue(c[0], out var list)) t.Sets[c[0]] = list = [];
                 list.Add(new CarPart(c[1], c[2].Length > 0 ? c[2] : "形式不明", n));
+                var only = c[4].Split('・', '/', '／', ' ').Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
+                if (only.Count > 0) t.SetTables[c[1]] = only;
             }
             foreach (var (row, c) in Read(dataDir, RulesFile, ["表", "出るもの", "割合", "中身"], t.Problems))
             {

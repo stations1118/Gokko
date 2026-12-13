@@ -97,6 +97,11 @@ public static class DataCheck
                     err("車両の割り当て", "-", r[0], $"CarRules.csv: 中身の「{item}」という表がありません");
         }
         var unyoRows = Rows("CarUnyo.csv").Where(r => r.Length >= 2).ToList();
+        // 入れる分類（CarSets.csv の5列目）は、CarUnyo.csv で運行に回している表
+        var unyoTables = unyoRows.Select(r => r[1]).ToHashSet();
+        foreach (var r in Rows("CarSets.csv").Where(r => r.Length >= 5))
+            foreach (var t in r[4].Split('・', '/', '／', ' ').Select(x => x.Trim()).Where(x => x.Length > 0 && !unyoTables.Contains(x)))
+                err("車両の割り当て", "-", r[1], $"CarSets.csv: 入れる分類の「{t}」は CarUnyo.csv で運行に回している表ではありません");
         foreach (var r in unyoRows.Where(r => !tables.Contains(r[1])))
             err("車両の割り当て", "-", r[0], $"CarUnyo.csv: 表「{r[1]}」がありません");
         // 使える形式（3列目）は、編成の表かルーレットの表にある形式
