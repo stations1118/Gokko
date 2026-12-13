@@ -255,6 +255,10 @@
     <h2>催物用臨時列車</h2>
     <div id="tempTrains" class="muted">読み込み中…</div>
   </section>
+  <section id="carAssignSec" data-group="運行" data-title="車両の割り当て">
+    <h2>車両の割り当て <span id="carAssignNote" class="muted"></span></h2>
+    <div id="carAssign" class="muted">読み込み中…</div>
+  </section>
   <section id="blockSec" data-group="進路・信号" data-title="閉塞信号機強制進行">
     <div id="blockSignals"></div>
   </section>
@@ -946,6 +950,39 @@
   $("saveKey").addEventListener("click", () => load());
   load();
   setInterval(load, 5000); // ほかの司令員が変えた設定も出す
+})();
+</script>
+<script>
+// 車両の割り当て: 運行番号ごとの形式・組成・編成番号（/api/dia/cars）。ロープレ時刻を設定し直すたびにサーバーが決め直す。
+// 決め方の表は Data/CarSets.csv（編成）・CarRules.csv（組成のルーレット）・CarUnyo.csv（運行番号ごとに回す表）
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const esc = Gokko.esc;
+  let last = "";
+  async function load() {
+    try {
+      let key = "";
+      try { key = localStorage.getItem("gokkoDiaKey") || ""; } catch (e) {}
+      const token = GokkoCrew.token();
+      const { res, json } = await Gokko.request("/api/dia/cars", { method: "GET", headers: { "X-Dia-Key": key, ...(token ? { "X-Crew-Token": token } : {}) } });
+      const j = json || {};
+      if (res.status === 401 && window.gokkoDiaLoginError) throw window.gokkoDiaLoginError(j);
+      if (!res.ok) throw new Error(Gokko.errorText(j, res));
+      const probs = j.problems || [];
+      const html = (probs.length ? `<div style="color:#c62828;margin-bottom:6px"><b>表のおかしな所:</b> ${probs.map(esc).join("　")}</div>` : "")
+        + (j.rows.length === 0 ? `<div class="muted">割り当てた運行はありません</div>`
+          : `<table style="font-size:12px"><tr class="muted"><td>運行</td><td>形式・組成</td><td>編成番号</td><td>表 → 出たもの</td></tr>${j.rows.map((r) => `<tr>
+              <td style="white-space:nowrap"><b>運行${esc(r.unyo)}</b></td>
+              <td>${r.formation ? esc(r.formation) : `<span style="color:#c62828">${esc(r.outcome)}</span>`}</td>
+              <td>${esc(r.sets)}</td>
+              <td class="muted">${esc(r.table)}${r.formation ? " → " + esc(r.outcome) : ""}</td></tr>`).join("")}</table>`);
+      if (html !== last) { $("carAssign").innerHTML = html; last = html; }
+      $("carAssign").className = "";
+      $("carAssignNote").textContent = j.gameTime ? `（ロープレ時刻 ${j.gameTime} に決めました。設定し直すと決め直します）` : "（ロープレ時刻を設定し直すと決め直します）";
+    } catch (e) { $("carAssign").textContent = e.message; $("carAssign").className = "muted"; last = ""; }
+  }
+  load();
+  setInterval(load, 10000);
 })();
 </script>
 <script src="dia-ticket-receipts.js"></script>

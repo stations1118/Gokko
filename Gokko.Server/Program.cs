@@ -36,6 +36,7 @@ builder.Services.AddSingleton<DiscordAuth>(); // 乗務員の Discord ログイ�
 builder.Services.AddSingleton<PlayerRegistry>();
 builder.Services.AddSingleton<GameClock>();
 builder.Services.AddSingleton<ConductorPersonas>(); // 自動ツーマンの車掌の性格（行路ごとに固定・ロープレ時刻の再設定で決め直す）
+builder.Services.AddSingleton(sp => new CarAssign(sp.GetRequiredService<GameClock>(), sp.GetRequiredService<RailData>(), dataDir, sp.GetService<ILogger<CarAssign>>())); // 運行番号ごとの車両の割り当て（Data/CarSets.csv・CarRules.csv・CarUnyo.csv。ロープレ時刻の再設定で決め直す）
 builder.Services.AddSingleton<IncidentManager>();
 builder.Services.AddSingleton<RunTimeModel>();
 builder.Services.AddSingleton<SignalCalculator>();

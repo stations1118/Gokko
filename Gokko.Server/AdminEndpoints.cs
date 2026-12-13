@@ -301,6 +301,16 @@ public static class AdminEndpoints
         MapDiagramControls(admin);
         MapDiagramControls(dia);
         dia.MapPost("/clock", SetClock);
+        // 運行番号ごとの車両の割り当て（司令用管理画面の一覧）。ロープレ時刻を設定し直すたびに決め直す
+        dia.MapGet("/cars", (CarAssign cars) =>
+        {
+            var (list, problems, decided, gameTime) = cars.All();
+            return Results.Ok(new
+            {
+                decidedUtc = decided, gameTime, problems,
+                rows = list.Select(a => new { unyo = a.Unyo, table = a.Table, outcome = a.Outcome, formation = a.Parts.Count > 0 ? a.Formation : "", sets = a.Sets, cars = a.Cars })
+            });
+        });
         app.MapUntenkaEndpoints(dia); // 運転課（催物用の臨時列車）。適用・取消は司令用管理画面から
 
         // 司令員（勤怠管理で役職「司令員」を振った乗務員）がログインして使う。ヘッダー X-Crew-Token にログインの合い札（タブレットと同じログイン）。
@@ -375,7 +385,7 @@ public static class AdminEndpoints
 
         // 乗務タブレット（tablet.html）: スタフの並びの時刻表・次の駅・進路の状態・行路
         // ヘッダー X-Crew-Token（ログインの合い札）があれば、その人の行路を出す。train がなければ、その人の行路の、いま乗る列車
-        view.MapGet("/tablet", (HttpRequest http, string? train, RouteEngine engine, DutyRosters rosters, CrewRoster crew, PlayerRegistry players, TokuhatsuRinji rinji) =>
+        view.MapGet("/tablet", (HttpRequest http, string? train, RouteEngine engine, DutyRosters rosters, CrewRoster crew, PlayerRegistry players, TokuhatsuRinji rinji, CarAssign cars) =>
         {
             var roster = rosters.Current;
             var token = http.CrewToken();
@@ -399,6 +409,8 @@ public static class AdminEndpoints
             node["extras"] = System.Text.Json.JsonSerializer.SerializeToNode(id == null ? new List<string>() : crew.ExtrasOf(id));
             node["attended"] = id != null && crew.AttendedAt(id) != null;
             node["rinji"] = System.Text.Json.JsonSerializer.SerializeToNode(rinji.TabletNotice(t), WebJson); // この列車から立てた特発臨（列番を入れ直してもらう）
+            // この運行に割り当てた車両（形式・組成・編成番号）。ロープレ時刻を設定し直すたびに決め直す
+            node["cars"] = cars.Of(node["unyo"]?.ToString()) is { Parts.Count: > 0 } ca ? ca.Text : null;
             return Results.Ok(node);
         });
         // 出勤（タブレットの［出勤］）: 行路がなければ、空いている行路をランダムに1つ割り当てる（所属を見る。前回と同じ行路は避ける）

@@ -1,0 +1,319 @@
+using System.Text;
+
+namespace Gokko.Server.Services;
+
+/// <summary>編成の1つ分（編成番号が決まらない車両は Set が null。例: 50000系・長野区の車両）。</summary>
+public sealed record CarPart(string? Set, string Model, int Cars);
+
+/// <summary>1つの運行番号に割り当てた車両。Outcome はルーレットで出たもの（入れ子の表は「代走 → 4000R系 6両固定」のようにつなぐ）。</summary>
+public sealed record CarAssignment(string Unyo, string Table, string Outcome, IReadOnlyList<CarPart> Parts)
+{
+    public int Cars => Parts.Sum(p => p.Cars);
+
+    /// <summary>形式と組成（「5300形 4両」「4500形+4300形 2+4両」「4000系 2+4両」）。</summary>
+    public string Formation
+    {
+        get
+        {
+            var models = Parts.Select(p => p.Model).ToList();
+            var cars = string.Join("+", Parts.Select(p => p.Cars));
+            var model = models.Distinct().Count() == 1 ? models[0] : string.Join("+", models);
+            return $"{model} {cars}両";
+        }
+    }
+
+    /// <summary>編成番号（「4506F+4310F」）。編成番号のない車両だけなら空。</summary>
+    public string Sets => string.Join("+", Parts.Where(p => p.Set != null).Select(p => p.Set));
+
+    /// <summary>乗務員に見せる文（「4500形+4300形 2+4両（4506F+4310F）」）。</summary>
+    public string Text => Sets.Length > 0 ? $"{Formation}（{Sets}）" : Formation;
+}
+
+/// <summary>
+/// 運行番号ごとの車両の割り当て（形式・組成・編成番号）。ロープレ時刻を設定し直すたびに（GameClock.Generation が変わったら）決め直す。
+/// 決め方はルーレットと同じ: 運行番号ごとに表を回し、出た組成の編成を、編成の表から1本ずつ選ぶ。一度選んだ編成は、その日はほかの運行に出さない。
+///
+/// ・Data/CarSets.csv: 編成の表。見出し「表」「編成番号」「形式」「両数」。表の名前（江原2連 など）ごとに、持っている編成を並べる。
+/// ・Data/CarRules.csv: 組成のルーレット。見出し「表」「出るもの」「割合」「中身」。中身は + でつなぐ。つなぐものは
+///     編成の表の名前（その表から1本）／ルーレットの表の名前（その表を回す）／[形式 N両]（編成番号のない車両）／
+///     余り(3/4/2+2/…)（ほかの運行が使わなかった編成で、どれかの組成を組む。試運転用）。
+///   出たものの編成が足りなければ、その出るものを外して回し直す（全部だめなら「車両が足りません」）。
+/// ・Data/CarUnyo.csv: 運行番号ごとに回す表。見出し「運行番号」「表」。運行番号は 24・2〜28（範囲。アルファベットのない運行だけ）・*T（T の付く運行）。
+///   上の行から順に回す（上の行ほど先に編成を取る）。1つの運行は、最初に当てはまった行だけ。どの行にもない運行は割り当てない。
+/// 表はロープレ時刻を設定し直すたびに読み直す（書き換えたら、サーバーを再起動しなくても次の設定から効く）。
+/// </summary>
+public sealed class CarAssign
+{
+    public const string SetsFile = "CarSets.csv";
+    public const string RulesFile = "CarRules.csv";
+    public const string UnyoFile = "CarUnyo.csv";
+
+    private readonly GameClock _clock;
+    private readonly RailData _rail;
+    private readonly string _dataDir;
+    private readonly ILogger<CarAssign>? _log;
+    private readonly object _lock = new();
+    private int _generation = int.MinValue;
+    private Dictionary<string, CarAssignment> _byUnyo = new();
+    private List<string> _problems = [];
+    private DateTime _decidedUtc;
+    private string? _decidedGameTime;
+
+    public CarAssign(GameClock clock, RailData rail, string dataDir, ILogger<CarAssign>? log = null)
+    {
+        _clock = clock;
+        _rail = rail;
+        _dataDir = dataDir;
+        _log = log;
+    }
+
+    /// <summary>その運行番号の割り当て（表にない運行・運行番号がなければ null）。</summary>
+    public CarAssignment? Of(string? unyo)
+    {
+        if (Gokko.Common.Unyo.Normalize(unyo) is not { } u) return null;
+        lock (_lock)
+        {
+            Refresh();
+            return _byUnyo.GetValueOrDefault(u);
+        }
+    }
+
+    /// <summary>全部の割り当て（運行番号の順）と、表のおかしな所、決めたとき。</summary>
+    public (IReadOnlyList<CarAssignment> List, IReadOnlyList<string> Problems, DateTime DecidedUtc, string? GameTime) All()
+    {
+        lock (_lock)
+        {
+            Refresh();
+            return (_byUnyo.Values.OrderBy(a => a.Unyo, Gokko.Common.Unyo.Comparer).ToList(), _problems, _decidedUtc, _decidedGameTime);
+        }
+    }
+
+    private void Refresh()
+    {
+        var generation = _clock.Generation;
+        if (generation == _generation) return;
+        _generation = generation;
+        var unyos = _rail.BaseDia.Values.Select(d => d.Unyo).OfType<string>().Distinct().ToList();
+        var tables = Tables.Load(_dataDir);
+        (_byUnyo, var problems) = Decide(tables, unyos, Random.Shared);
+        _problems = [.. tables.Problems, .. problems];
+        _decidedUtc = DateTime.UtcNow;
+        _decidedGameTime = _clock.NowText;
+        _log?.LogInformation("車両の割り当てを決めました: {Count}運行{Problems}", _byUnyo.Count,
+            _problems.Count > 0 ? "（" + string.Join("／", _problems) + "）" : "");
+    }
+
+    /// <summary>割り当てを決める（試験からも呼べるように、表と乱数を渡す）。</summary>
+    internal static (Dictionary<string, CarAssignment> ByUnyo, List<string> Problems) Decide(Tables tables, IEnumerable<string> unyos, Random random)
+    {
+        var draw = new Draw(tables, random);
+        var result = new Dictionary<string, CarAssignment>();
+        var sorted = unyos.Distinct().OrderBy(u => u, Gokko.Common.Unyo.Comparer).ToList();
+        foreach (var (pattern, table) in tables.Unyo)
+        {
+            foreach (var unyo in sorted.Where(u => !result.ContainsKey(u) && Matches(pattern, u)))
+            {
+                var path = new List<string>();
+                if (draw.Table(table, path) is { } parts)
+                    result[unyo] = new CarAssignment(unyo, table, string.Join(" → ", path), parts);
+                else
+                {
+                    result[unyo] = new CarAssignment(unyo, table, "車両が足りません", []);
+                    draw.Problems.Add($"運行{unyo}: 表「{table}」の車両が足りません");
+                }
+            }
+        }
+
+        return (result, draw.Problems);
+    }
+
+    /// <summary>運行番号の書き方（24・2〜28・*T）に当てはまるか。</summary>
+    internal static bool Matches(string pattern, string unyo)
+    {
+        var p = pattern.Normalize(NormalizationForm.FormKC).Trim().ToUpperInvariant().Replace(" ", "");
+        if (p.StartsWith('*')) return p.Length > 1 && unyo.EndsWith(p[1..]) && Gokko.Common.Unyo.NumberOf(unyo)?.ToString() != unyo;
+        var range = p.Split('〜', '~', '-');
+        if (range.Length == 2 && int.TryParse(range[0], out var from) && int.TryParse(range[1], out var to))
+            return Gokko.Common.Unyo.NumberOf(unyo) is { } n && n.ToString() == unyo && n >= from && n <= to;
+        return Gokko.Common.Unyo.Normalize(p) == unyo;
+    }
+
+    /// <summary>ルーレットを回す（編成を取った順に覚えておき、だめなら戻す）。</summary>
+    private sealed class Draw(Tables tables, Random random)
+    {
+        private readonly Dictionary<string, List<CarPart>> _left = tables.Sets.ToDictionary(kv => kv.Key, kv => kv.Value.ToList());
+        private readonly List<(string Pool, CarPart Part)> _taken = [];
+        public List<string> Problems { get; } = [];
+
+        /// <summary>表（ルーレットか編成の表）を回す。出せなければ null（取った編成は戻してある）。</summary>
+        public List<CarPart>? Table(string name, List<string> path, int depth = 0)
+        {
+            if (depth > 10) { Note($"表「{name}」: 入れ子が深すぎます（表が自分を回していませんか）"); return null; }
+            if (tables.Sets.ContainsKey(name)) return Take(name) is { } one ? [one] : null;
+            if (!tables.Rules.TryGetValue(name, out var outcomes)) { Note($"表「{name}」がありません"); return null; }
+            var left = outcomes.ToList();
+            while (left.Count > 0)
+            {
+                var pick = Weighted(left);
+                var mark = _taken.Count;
+                var sub = new List<string>();
+                if (Body(pick.Body, sub, depth) is { } parts)
+                {
+                    path.Add(pick.Name);
+                    path.AddRange(sub);
+                    return parts;
+                }
+                Restore(mark);
+                left.Remove(pick);
+            }
+            return null;
+        }
+
+        private (string Name, int Weight, string Body) Weighted(List<(string Name, int Weight, string Body)> list)
+        {
+            var total = list.Sum(x => x.Weight);
+            var r = random.Next(total);
+            foreach (var x in list)
+            {
+                if (r < x.Weight) return x;
+                r -= x.Weight;
+            }
+            return list[^1];
+        }
+
+        private List<CarPart>? Body(string body, List<string> path, int depth)
+        {
+            var b = body.Trim();
+            if (b.StartsWith("余り(") && b.EndsWith(')')) return Leftover(b[3..^1]);
+            var items = b.Split('+').Select(s => s.Trim()).Where(s => s.Length > 0).ToList();
+            var parts = new List<CarPart>();
+            foreach (var item in items)
+            {
+                if (item.StartsWith('[') && item.EndsWith(']'))
+                {
+                    if (Literal(item[1..^1]) is not { } lit) { Note($"「{item}」は [形式 N両] の形ではありません"); return null; }
+                    parts.Add(lit);
+                    continue;
+                }
+                if (Table(item, path, depth + 1) is not { } got) return null;
+                parts.AddRange(got);
+            }
+            // 同じ編成の表から2本以上つなぐときは、編成番号の小さい方を前に（48 と 56 が出たら 48+56）
+            if (items.Count > 1 && items.Distinct().Count() == 1 && tables.Sets.ContainsKey(items[0]))
+                parts = parts.OrderBy(p => p.Set, StringComparer.Ordinal).ToList();
+            return parts;
+        }
+
+        /// <summary>「4000系 6両」→ 編成番号のない車両。</summary>
+        private static CarPart? Literal(string text)
+        {
+            var t = text.Trim();
+            var sp = t.LastIndexOf(' ');
+            if (sp <= 0) return null;
+            var cars = t[(sp + 1)..].TrimEnd('両');
+            return int.TryParse(cars, out var n) && n is >= 1 and <= 10 ? new CarPart(null, t[..sp].Trim(), n) : null;
+        }
+
+        /// <summary>余った編成で、並べた組成のどれか（ランダムな順に試す）を組む。</summary>
+        private List<CarPart>? Leftover(string options)
+        {
+            var comps = options.Split('/', '／').Select(s => s.Trim()).Where(s => s.Length > 0).OrderBy(_ => random.Next()).ToList();
+            foreach (var comp in comps)
+            {
+                var lengths = comp.Split('+').Select(s => int.TryParse(s.Trim(), out var n) ? n : 0).ToList();
+                if (lengths.Any(n => n <= 0)) { Note($"余り({options}): 「{comp}」が両数の形ではありません"); continue; }
+                var mark = _taken.Count;
+                var parts = new List<CarPart>();
+                foreach (var len in lengths)
+                {
+                    var pools = _left.Where(kv => kv.Value.Any(p => p.Cars == len)).Select(kv => kv.Key).OrderBy(_ => random.Next()).ToList();
+                    if (pools.Count == 0 || Take(pools[0], len) is not { } part) break;
+                    parts.Add(part);
+                }
+                if (parts.Count == lengths.Count) return parts;
+                Restore(mark);
+            }
+            return null;
+        }
+
+        private CarPart? Take(string pool, int? cars = null)
+        {
+            var list = _left[pool];
+            var can = list.Where(p => cars == null || p.Cars == cars).ToList();
+            if (can.Count == 0) return null;
+            var part = can[random.Next(can.Count)];
+            list.Remove(part);
+            _taken.Add((pool, part));
+            return part;
+        }
+
+        private void Restore(int mark)
+        {
+            for (var i = _taken.Count - 1; i >= mark; i--) _left[_taken[i].Pool].Add(_taken[i].Part);
+            _taken.RemoveRange(mark, _taken.Count - mark);
+        }
+
+        private void Note(string text)
+        {
+            if (!Problems.Contains(text)) Problems.Add(text);
+        }
+    }
+
+    /// <summary>3つの表（読めなかった所は Problems に残す）。</summary>
+    internal sealed class Tables
+    {
+        public Dictionary<string, List<CarPart>> Sets { get; } = new();
+        public Dictionary<string, List<(string Name, int Weight, string Body)>> Rules { get; } = new();
+        public List<(string Pattern, string Table)> Unyo { get; } = [];
+        public List<string> Problems { get; } = [];
+
+        public static Tables Load(string dataDir)
+        {
+            var t = new Tables();
+            foreach (var (row, c) in Read(dataDir, SetsFile, ["表", "編成番号", "形式", "両数"], t.Problems))
+            {
+                if (!int.TryParse(c[3], out var n) || n is < 1 or > 10) { t.Problems.Add($"{SetsFile} {row}行目: 両数「{c[3]}」が1〜10の数字ではありません（読みません）"); continue; }
+                if (c[0].Length == 0 || c[1].Length == 0) { t.Problems.Add($"{SetsFile} {row}行目: 表か編成番号が空です（読みません）"); continue; }
+                if (t.Sets.Values.Any(l => l.Any(p => p.Set == c[1]))) { t.Problems.Add($"{SetsFile} {row}行目: 編成 {c[1]} が2回書いてあります（読みません）"); continue; }
+                if (!t.Sets.TryGetValue(c[0], out var list)) t.Sets[c[0]] = list = [];
+                list.Add(new CarPart(c[1], c[2].Length > 0 ? c[2] : "形式不明", n));
+            }
+            foreach (var (row, c) in Read(dataDir, RulesFile, ["表", "出るもの", "割合", "中身"], t.Problems))
+            {
+                if (!int.TryParse(c[2], out var w) || w < 1) { t.Problems.Add($"{RulesFile} {row}行目: 割合「{c[2]}」が1以上の数字ではありません（読みません）"); continue; }
+                if (c[0].Length == 0 || c[3].Length == 0) { t.Problems.Add($"{RulesFile} {row}行目: 表か中身が空です（読みません）"); continue; }
+                if (t.Sets.ContainsKey(c[0])) { t.Problems.Add($"{RulesFile} {row}行目: 表「{c[0]}」は編成の表と同じ名前です（読みません）"); continue; }
+                if (!t.Rules.TryGetValue(c[0], out var list)) t.Rules[c[0]] = list = [];
+                list.Add((c[1].Length > 0 ? c[1] : c[3], w, c[3]));
+            }
+            foreach (var (row, c) in Read(dataDir, UnyoFile, ["運行番号", "表"], t.Problems))
+            {
+                if (c[0].Length == 0 || c[1].Length == 0) { t.Problems.Add($"{UnyoFile} {row}行目: 運行番号か表が空です（読みません）"); continue; }
+                if (!t.Sets.ContainsKey(c[1]) && !t.Rules.ContainsKey(c[1])) t.Problems.Add($"{UnyoFile} {row}行目: 表「{c[1]}」がありません");
+                t.Unyo.Add((c[0], c[1]));
+            }
+            return t;
+        }
+
+        /// <summary>見出しの名前で列を探し、(行番号, 列の値) を返す。ファイルがない・見出しがなければ Problems に残して空。</summary>
+        private static IEnumerable<(int Row, string[] Cells)> Read(string dataDir, string name, string[] heads, List<string> problems)
+        {
+            var path = Path.Combine(dataDir, name);
+            if (!File.Exists(path)) { problems.Add($"{name} がありません"); return []; }
+            List<List<string>> rows;
+            try { rows = UnyoCars.ParseCsv(File.ReadAllText(path, Encoding.UTF8)); }
+            catch (Exception ex) { problems.Add($"{name} を読めませんでした（{ex.Message}）"); return []; }
+            var head = rows.Count == 0 ? [] : rows[0].Select(h => h.Trim().TrimStart('﻿')).ToList();
+            var cols = heads.Select(h => head.IndexOf(h)).ToArray();
+            if (cols.Any(c => c < 0)) { problems.Add($"{name} の1行目に「{string.Join("」「", heads)}」の見出しがありません"); return []; }
+            var list = new List<(int, string[])>();
+            for (var i = 1; i < rows.Count; i++)
+            {
+                var r = rows[i];
+                if (r.All(x => x.Trim().Length == 0)) continue;
+                list.Add((i + 1, cols.Select(c => c < r.Count ? r[c].Trim() : "").ToArray()));
+            }
+            return list;
+        }
+    }
+}
