@@ -94,14 +94,18 @@ public sealed class CarAssign
         lock (_lock)
         {
             Refresh();
+            // 並びは運行番号の順。S・T など英字の付く運行（地下鉄・長野区の車両）は、英字ごとに下へまとめる
             var list = _byUnyo.Keys.Union(_manual.Keys).Select(u => _manual.GetValueOrDefault(u) ?? _byUnyo[u])
-                .OrderBy(a => a.Unyo, Gokko.Common.Unyo.Comparer).ToList();
-            // 手で決めたせいで、同じ編成を2つの運行に出しているとき
+                .OrderBy(a => Suffix(a.Unyo), StringComparer.Ordinal).ThenBy(a => a.Unyo, Gokko.Common.Unyo.Comparer).ToList();
+            // 同じ編成を2つの運行に出しているとき（手で決めるときに断るので、ふつうは出ない。念のため）
             var twice = list.SelectMany(a => a.Parts.Where(p => p.Set != null).Select(p => (p.Set!, a.Unyo))).GroupBy(x => x.Item1).Where(g => g.Count() > 1)
-                .Select(g => $"{g.Key} を {string.Join("・", g.Select(x => "運行" + x.Unyo))} に出しています");
+                .Select(g => $"{g.Key} は {string.Join("・", g.Select(x => "運行" + x.Unyo))} で走行中です");
             return (list, [.. _problems, .. twice], _decidedUtc, _decidedGameTime);
         }
     }
+
+    /// <summary>運行番号の英字の部分（"24S" → "S"。英字がなければ ""）。</summary>
+    private static string Suffix(string unyo) => Gokko.Common.Unyo.NumberOf(unyo) is { } n ? unyo[n.ToString().Length..] : unyo;
 
     private void Refresh()
     {
@@ -150,6 +154,14 @@ public sealed class CarAssign
                 return $"「{item}」は編成の表にない編成番号です（編成番号のない車両は「4000系 6両」のように書きます）";
             }
             if (parts.Count == 0) return "編成番号を入れてください";
+            // ほかの運行に出している編成は使わない（先に、その運行を別の編成に変える）
+            var busy = parts.Where(p => p.Set != null).Select(p => p.Set!).Distinct()
+                .Select(set => (Set: set, Unyos: _byUnyo.Keys.Union(_manual.Keys).Where(o => o != u)
+                    .Where(o => (_manual.GetValueOrDefault(o) ?? _byUnyo[o]).Parts.Any(x => x.Set == set))
+                    .OrderBy(o => o, Gokko.Common.Unyo.Comparer).ToList()))
+                .Where(x => x.Unyos.Count > 0)
+                .Select(x => $"{x.Set} は {string.Join("・", x.Unyos.Select(o => "運行" + o))} で走行中です").ToList();
+            if (busy.Count > 0) return string.Join("。", busy);
             var table = _byUnyo.TryGetValue(u, out var was) ? was.Table : "手で決めた";
             _manual[u] = new CarAssignment(u, table, "手で決めた", parts) { Manual = true };
             return null;
