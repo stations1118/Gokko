@@ -300,6 +300,11 @@
     <h2>自動退避設定</h2>
     <div id="passing"></div>
   </section>
+  <section id="restartSec" data-group="サーバー設定" data-title="サーバーの再起動">
+    <h2>サーバーの再起動</h2>
+    <p class="muted" style="margin:0 0 8px">サーバーの調子がおかしいとき、とりあえず入れ直して戻らないか試すためのものです。保存すべきものを書き出してから終わり、すぐに起動し直します。押せるのは役職「管理者」の人だけです。</p>
+    <div class="row"><button id="restartOpen" class="danger">サーバーを再起動…</button><span id="restartNote" class="muted"></span></div>
+  </section>
   <section id="loadSec" data-group="ログ" data-title="サーバーの負荷">
     <h2>サーバーの負荷 <span id="loadNote" class="muted"></span></h2>
     <div id="loadTiles" class="load-tiles"></div>
@@ -311,6 +316,76 @@
   </section>
 </main>
 </div>
+<dialog id="restartDialog" class="rs-dialog">
+  <h3>本当に再起動しますか？</h3>
+  <p id="restartMsg"></p>
+  <p class="muted">保存すべきもの（乗務員・運転整理の記録・催物用臨時列車・列車無線の記録など）を書き出してから終わります。起動し直すまで、少しのあいだこの画面も使えません。</p>
+  <p id="restartErr" class="ng"></p>
+  <div class="rs-btns"><button id="restartCancel">やめる</button><button id="restartGo" class="danger">再起動する</button></div>
+</dialog>
+<style>
+  .rs-dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 20px 22px; max-width: 440px; box-shadow: 0 12px 40px rgba(0,0,0,.25); }
+  .rs-dialog::backdrop { background: rgba(0,0,0,.4); }
+  .rs-dialog h3 { margin: 0 0 10px; font-size: 18px; }
+  .rs-dialog p { margin: 0 0 10px; line-height: 1.6; }
+  .rs-dialog p:empty { display: none; }
+  .rs-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+  .rs-btns button { padding: 6px 16px; }
+</style>
+<script>
+  // サーバーの再起動（管理者だけ。/api/crewadmin/server/restart。乗務メニューからログインした合い札で確かめる）
+  (() => {
+    const $ = (id) => document.getElementById(id);
+    const dlg = $("restartDialog"), note = $("restartNote");
+    const headers = () => { const t = GokkoCrew.token(); return t ? { "X-Crew-Token": t } : {}; };
+    const call = (method) => Gokko.request("/api/crewadmin/server/restart", { method, headers: headers() });
+    // 断られたときの文。管理者でない・ログインしていないときは、どうすれば押せるかを書く
+    const denied = (json, res) => res.status === 401 ? "管理者の役職の人が、乗務メニューでログインしてから開いてください"
+      : res.status === 403 ? (Gokko.errorText(json, res) + "。再起動は役職「管理者」の人だけができます") : Gokko.errorText(json, res);
+
+    $("restartOpen").onclick = async () => {
+      note.textContent = "";
+      let r;
+      try { r = await call("GET"); } catch (e) { note.textContent = "サーバーにつながりません"; return; }
+      if (!r.res.ok) { note.textContent = denied(r.json, r.res); return; }
+      const d = r.json;
+      $("restartErr").textContent = "";
+      $("restartMsg").textContent = d.players > 0
+        ? `参加中の ${d.players} 人がいったん切れます（つなぎ直せば戻れます）。`
+        : "いま参加中の人はいません。";
+      $("restartGo").disabled = !d.canRestart;
+      if (!d.canRestart) $("restartErr").textContent = d.message;
+      dlg.showModal();
+    };
+    $("restartCancel").onclick = () => dlg.close();
+    $("restartGo").onclick = async () => {
+      $("restartGo").disabled = true;
+      let r;
+      try { r = await call("POST"); } catch (e) { r = null; }
+      if (!r || !r.res.ok) {
+        $("restartErr").textContent = r ? denied(r.json, r.res) : "サーバーにつながりません";
+        $("restartGo").disabled = false;
+        return;
+      }
+      dlg.close();
+      waitBack();
+    };
+    // 止まったのを見てから、戻るのを待つ。戻ったら読み直す
+    async function waitBack() {
+      const started = Date.now();
+      let wentDown = false;
+      note.textContent = "再起動しています…";
+      for (;;) {
+        await new Promise((ok) => setTimeout(ok, 2000));
+        let up = false;
+        try { up = (await fetch("/healthz", { cache: "no-store" })).ok; } catch (e) {}
+        if (!up) wentDown = true;
+        if (up && (wentDown || Date.now() - started > 15000)) { note.textContent = "戻りました。読み直します…"; location.reload(); return; }
+        if (Date.now() - started > 180000) { note.textContent = "3分たっても戻りません。サーバーの様子（journal）を見てください"; return; }
+      }
+    }
+  })();
+</script>
 <script src="dialayout.js"></script>
 
 <script src="gameclock.js"></script>
