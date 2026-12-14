@@ -36,20 +36,23 @@ public sealed record CarAssignment(string Unyo, string Table, string Outcome, IR
 }
 
 /// <summary>
-/// 運行番号ごとの車両の割り当て（形式・組成・編成番号）。ロープレ時刻を設定し直すたびに（GameClock.Generation が変わったら）決め直す。
-/// 決め方はルーレットと同じ: 運行番号ごとに表を回し、出た組成の編成を、編成の表から1本ずつ選ぶ。一度選んだ編成は、その日はほかの運行に出さない。
+/// 運行番号ごとの車両の割り当て（形式・組成・編成番号）。日をまたいで輪のとおりにつなぐ（CarAssign.Days.cs）。
+/// ロープレ時刻を2時間より前へ戻すと次の日にする（同じ日なら、手で決めたものも含めてそのまま）。
+/// 車庫から出す編成の決め方はルーレット: 運行番号ごとに表を回し、出た組成の編成を、編成の表から1本ずつ選ぶ（走行キロの少ない編成から）。一度選んだ編成は、その日はほかの運行に出さない。
 ///
 /// ・Data/CarSets.csv: 編成の表。見出し「表」「編成番号」「形式」「両数」「入れる分類」。表の名前（江原2連 など）ごとに、持っている編成を並べる。
 ///   入れる分類は、その編成が入ってよい分類（CarUnyo.csv の表。「46-4・56-2・試運転」。空なら縛りなし。手で決めたときの警告に使う）。
-/// ・Data/CarRules.csv: 組成のルーレット。見出し「表」「出るもの」「割合」「中身」。中身は + でつなぐ。つなぐものは
+/// ・Data/CarRules.csv: 組成のルーレット。見出し「表」「出るもの」「割合」「中身」。割合は数字（大きいほど出やすい）・「優先」（出せるならいつもこれ）・0（ほかが全部だめなときだけ。上の行から順に）。
+///   中身は + でつなぐ。つなぐものは
 ///     編成の表の名前（その表から1本）／ルーレットの表の名前（その表を回す）／[形式 N両]（編成番号のない車両）／
 ///     余り(3/4/2+2/…|江原2連+江原4連)（ほかの運行が使わなかった編成で、どれかの組成を組む。| のあとは使ってよい編成の表。試運転用）。
 ///   出たものの編成が足りなければ、その出るものを外して回し直す（全部だめなら「車両が足りません」）。
 /// ・Data/CarUnyo.csv: 運行番号ごとに回す表。見出し「運行番号」「表」「使える形式」（空なら何でも。「5600形」「4500形・5500形」。手で決めたときの警告に使う）。運行番号は 24・2〜28（範囲。アルファベットのない運行だけ）・*T（T の付く運行）。
 ///   上の行から順に回す（上の行ほど先に編成を取る）。1つの運行は、最初に当てはまった行だけ。どの行にもない運行は割り当てない。
 /// 表はロープレ時刻を設定し直すたびに読み直す（書き換えたら、サーバーを再起動しなくても次の設定から効く）。
+/// 日をまたぐ運用の表（CarCycle.csv・CarInspect.csv・CarSpare.csv）と、日ごとの記録（CarDays.json）は CarAssign.Days.cs。
 /// </summary>
-public sealed class CarAssign
+public sealed partial class CarAssign
 {
     public const string SetsFile = "CarSets.csv";
     public const string RulesFile = "CarRules.csv";
@@ -62,7 +65,7 @@ public sealed class CarAssign
     private readonly object _lock = new();
     private int _generation = int.MinValue;
     private Dictionary<string, CarAssignment> _byUnyo = new();
-    private readonly Dictionary<string, CarAssignment> _manual = new(); // 司令用管理画面で手で決めたもの（運行番号 → 割り当て）
+    private Dictionary<string, CarAssignment> _manual = new(); // 司令用管理画面で手で決めたもの（運行番号 → 割り当て）
     private Tables _tables = new();
     private List<string> _problems = [];
     private DateTime _decidedUtc;
@@ -74,6 +77,8 @@ public sealed class CarAssign
         _rail = rail;
         _dataDir = dataDir;
         _log = log;
+        _clock.Changed += OnClockChanged;
+        _timer = new Timer(_ => Tick(), null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
     }
 
     /// <summary>その運行番号の割り当て（表にない運行・運行番号がなければ null）。</summary>
@@ -83,6 +88,7 @@ public sealed class CarAssign
         lock (_lock)
         {
             Refresh();
+            EnsureExtra();
             return _manual.GetValueOrDefault(u) ?? _byUnyo.GetValueOrDefault(u);
         }
     }
@@ -93,11 +99,13 @@ public sealed class CarAssign
         lock (_lock)
         {
             Refresh();
-            // 並びは運行番号の順。S・T など英字の付く運行（地下鉄・長野区の車両）は、英字ごとに下へまとめる
-            var list = _byUnyo.Keys.Union(_manual.Keys).Select(u => _manual.GetValueOrDefault(u) ?? _byUnyo[u])
+            EnsureExtra();
+            // 並びは運行番号の順。S・T など英字の付く運行（地下鉄・長野区の車両）は、英字ごとに下へまとめる。取り消した臨時列車の運行は出さない
+            var live = LiveUnyos();
+            var list = _byUnyo.Keys.Union(_manual.Keys).Where(live.Contains).Select(u => _manual.GetValueOrDefault(u) ?? _byUnyo[u])
                 .OrderBy(a => Suffix(a.Unyo), StringComparer.Ordinal).ThenBy(a => a.Unyo, Gokko.Common.Unyo.Comparer).ToList();
-            // 同じ編成を2つの運行に出しているとき（手で決めるときに断るので、ふつうは出ない。念のため）
-            var twice = list.SelectMany(a => a.Parts.Where(p => p.Set != null).Select(p => (p.Set!, a.Unyo))).GroupBy(x => x.Item1).Where(g => g.Count() > 1)
+            // 同じ編成を2つの運行に出しているとき（手で決めるときに断るので、ふつうは出ない。念のため）。前運用でつながる臨時列車は同じ編成でよい
+            var twice = list.Where(a => !a.Outcome.StartsWith(FromPrevious)).SelectMany(a => a.Parts.Where(p => p.Set != null).Select(p => (p.Set!, a.Unyo))).GroupBy(x => x.Item1).Where(g => g.Count() > 1)
                 .Select(g => $"{g.Key} は {string.Join("・", g.Select(x => "運行" + x.Unyo))} で走行中です");
             return (list, [.. _problems, .. twice], _decidedUtc, _decidedGameTime);
         }
@@ -122,6 +130,8 @@ public sealed class CarAssign
             outside = a.Parts.Where(p => p.Set != null && _tables.SetTables.TryGetValue(p.Set, out var l) && table != null && !l.Contains(table))
                 .Select(p => ((CarPart, List<string>)?)(p, _tables.SetTables[p.Set!])).FirstOrDefault();
         }
+        if (a.Parts.FirstOrDefault(p => p.Set != null && OutText(p.Set) != null) is { } off)
+            return $"{off.Set} は{OutText(off.Set!)}です";
         if (outside is { } o)
             return $"{o.Part.Set}（{o.Part.Model}）は {string.Join("・", o.Tables)} の運行にしか入れません";
         if (allowed is { Count: > 0 } && a.Parts.FirstOrDefault(p => !allowed.Contains(p.Model)) is { } bad)
@@ -140,22 +150,6 @@ public sealed class CarAssign
     /// <summary>運行番号の英字の部分（"24S" → "S"。英字がなければ ""）。</summary>
     private static string Suffix(string unyo) => Gokko.Common.Unyo.NumberOf(unyo) is { } n ? unyo[n.ToString().Length..] : unyo;
 
-    private void Refresh()
-    {
-        var generation = _clock.Generation;
-        if (generation == _generation) return;
-        _generation = generation;
-        var unyos = _rail.BaseDia.Values.Select(d => d.Unyo).OfType<string>().Distinct().ToList();
-        var tables = _tables = Tables.Load(_dataDir);
-        _manual.Clear();
-        (_byUnyo, var problems) = Decide(tables, unyos, Random.Shared);
-        _problems = [.. tables.Problems, .. problems];
-        _decidedUtc = DateTime.UtcNow;
-        _decidedGameTime = _clock.NowText;
-        _log?.LogInformation("車両の割り当てを決めました: {Count}運行{Problems}", _byUnyo.Count,
-            _problems.Count > 0 ? "（" + string.Join("／", _problems) + "）" : "");
-    }
-
     /// <summary>
     /// 手で差し替えるときの候補（司令用管理画面の選ぶ窓）。編成の表の編成（どの運行で走行中か）と、ルーレットの表に書いた編成番号のない車両（[4000R形 6両] など）。
     /// </summary>
@@ -164,8 +158,10 @@ public sealed class CarAssign
         lock (_lock)
         {
             Refresh();
+            EnsureExtra();
             var used = new Dictionary<string, string>();
-            foreach (var a in _byUnyo.Keys.Union(_manual.Keys).Select(u => _manual.GetValueOrDefault(u) ?? _byUnyo[u]).OrderBy(a => a.Unyo, Gokko.Common.Unyo.Comparer))
+            var live = LiveUnyos();
+            foreach (var a in _byUnyo.Keys.Union(_manual.Keys).Where(live.Contains).Select(u => _manual.GetValueOrDefault(u) ?? _byUnyo[u]).OrderBy(a => a.Unyo, Gokko.Common.Unyo.Comparer))
                 foreach (var p in a.Parts.Where(p => p.Set != null))
                     used.TryAdd(p.Set!, a.Unyo);
             var sets = _tables.Sets.SelectMany(kv => kv.Value.Select(p => (kv.Key, p, used.GetValueOrDefault(p.Set!)))).ToList();
@@ -213,8 +209,9 @@ public sealed class CarAssign
         lock (_lock)
         {
             Refresh();
-            if (string.IsNullOrWhiteSpace(text)) { _manual.Remove(u); return null; }
-            if (!_byUnyo.ContainsKey(u) && !_rail.BaseDia.Values.Any(d => d.Unyo == u)) return $"運行{u} は時刻表にない運行番号です";
+            EnsureExtra();
+            if (string.IsNullOrWhiteSpace(text)) { _manual.Remove(u); SaveManual(); return null; }
+            if (!_byUnyo.ContainsKey(u) && !LiveUnyos().Contains(u)) return $"運行{u} は時刻表にない運行番号です";
             var sets = _tables.Sets.Values.SelectMany(l => l).ToDictionary(p => p.Set!, StringComparer.OrdinalIgnoreCase);
             var literals = Literals();
             var parts = new List<CarPart>();
@@ -240,22 +237,25 @@ public sealed class CarAssign
             if (parts.Any(p => p.Set == null) && NumberedOnly(_tables, table, 0))
                 return $"{table} には編成番号のある車両しか入れられません（{string.Join("・", parts.Where(p => p.Set == null).Select(p => p.Model))}）";
             // ほかの運行に出している編成は使わない（先に、その運行を別の編成に変える）
+            var live = LiveUnyos();
             var busy = parts.Where(p => p.Set != null).Select(p => p.Set!).Distinct()
-                .Select(set => (Set: set, Unyos: _byUnyo.Keys.Union(_manual.Keys).Where(o => o != u)
+                .Select(set => (Set: set, Unyos: _byUnyo.Keys.Union(_manual.Keys).Where(o => o != u && live.Contains(o))
                     .Where(o => (_manual.GetValueOrDefault(o) ?? _byUnyo[o]).Parts.Any(x => x.Set == set))
                     .OrderBy(o => o, Gokko.Common.Unyo.Comparer).ToList()))
                 .Where(x => x.Unyos.Count > 0)
                 .Select(x => $"{x.Set} は {string.Join("・", x.Unyos.Select(o => "運行" + o))} で走行中です").ToList();
             if (busy.Count > 0) return string.Join("。", busy);
             _manual[u] = new CarAssignment(u, table, "手で決めた", parts) { Manual = true };
+            SaveManual();
             return null;
         }
     }
 
     /// <summary>割り当てを決める（試験からも呼べるように、表と乱数を渡す）。</summary>
-    internal static (Dictionary<string, CarAssignment> ByUnyo, List<string> Problems) Decide(Tables tables, IEnumerable<string> unyos, Random random)
+    internal static (Dictionary<string, CarAssignment> ByUnyo, List<string> Problems) Decide(Tables tables, IEnumerable<string> unyos, Random random,
+        ISet<string>? unavailable = null, Func<string, double>? km = null)
     {
-        var draw = new Draw(tables, random);
+        var draw = new Draw(tables, random, unavailable, km);
         var result = new Dictionary<string, CarAssignment>();
         var sorted = unyos.Distinct().OrderBy(u => u, Gokko.Common.Unyo.Comparer).ToList();
         foreach (var (pattern, table, _) in tables.Unyo)
@@ -276,6 +276,9 @@ public sealed class CarAssign
         return (result, draw.Problems);
     }
 
+    /// <summary>CarRules.csv の割合の「優先」（出せるならいつもこれ）。</summary>
+    internal const int Prefer = -1;
+
     /// <summary>運行番号の書き方（24・2〜28・*T）に当てはまるか。</summary>
     internal static bool Matches(string pattern, string unyo)
     {
@@ -287,10 +290,10 @@ public sealed class CarAssign
         return Gokko.Common.Unyo.Normalize(p) == unyo;
     }
 
-    /// <summary>ルーレットを回す（編成を取った順に覚えておき、だめなら戻す）。</summary>
-    private sealed class Draw(Tables tables, Random random)
+    /// <summary>ルーレットを回す（編成を取った順に覚えておき、だめなら戻す）。unavailable の編成は使わない。km があれば、走行キロの少ない編成から取る。</summary>
+    private sealed class Draw(Tables tables, Random random, ISet<string>? unavailable = null, Func<string, double>? km = null)
     {
-        private readonly Dictionary<string, List<CarPart>> _left = tables.Sets.ToDictionary(kv => kv.Key, kv => kv.Value.ToList());
+        private readonly Dictionary<string, List<CarPart>> _left = tables.Sets.ToDictionary(kv => kv.Key, kv => kv.Value.Where(p => unavailable == null || !unavailable.Contains(p.Set!)).ToList());
         private readonly List<(string Pool, CarPart Part)> _taken = [];
         public List<string> Problems { get; } = [];
 
@@ -303,7 +306,7 @@ public sealed class CarAssign
             var left = outcomes.ToList();
             while (left.Count > 0)
             {
-                var pick = Weighted(left);
+                var pick = Pick(left);
                 var mark = _taken.Count;
                 var sub = new List<string>();
                 if (Body(pick.Body, sub, depth) is { } parts)
@@ -316,6 +319,16 @@ public sealed class CarAssign
                 left.Remove(pick);
             }
             return null;
+        }
+
+        /// <summary>出すものを選ぶ。「優先」があればそれ（いくつかあればどれか）、なければ割合で、割合 0 はほかが全部だめなときだけ（上の行から順に）。</summary>
+        private (string Name, int Weight, string Body) Pick(List<(string Name, int Weight, string Body)> list)
+        {
+            var first = list.Where(x => x.Weight == Prefer).ToList();
+            if (first.Count > 0) return first[random.Next(first.Count)];
+            var weighted = list.Where(x => x.Weight > 0).ToList();
+            if (weighted.Count > 0) return Weighted(weighted);
+            return list[0];
         }
 
         private (string Name, int Weight, string Body) Weighted(List<(string Name, int Weight, string Body)> list)
@@ -399,7 +412,8 @@ public sealed class CarAssign
             var list = _left[pool];
             var can = list.Where(p => cars == null || p.Cars == cars).ToList();
             if (can.Count == 0) return null;
-            var part = can[random.Next(can.Count)];
+            // 走行キロが分かれば、いちばん少ない編成（同じなら、どれか）
+            var part = km == null ? can[random.Next(can.Count)] : can.OrderBy(p => km(p.Set!)).ThenBy(_ => random.Next()).First();
             list.Remove(part);
             _taken.Add((pool, part));
             return part;
@@ -442,7 +456,8 @@ public sealed class CarAssign
             }
             foreach (var (row, c) in Read(dataDir, RulesFile, ["表", "出るもの", "割合", "中身"], t.Problems))
             {
-                if (!int.TryParse(c[2], out var w) || w < 1) { t.Problems.Add($"{RulesFile} {row}行目: 割合「{c[2]}」が1以上の数字ではありません（読みません）"); continue; }
+                var w = c[2] == "優先" ? Prefer : int.TryParse(c[2], out var n) && n >= 0 ? n : -2;
+                if (w == -2) { t.Problems.Add($"{RulesFile} {row}行目: 割合「{c[2]}」が0以上の数字か「優先」ではありません（読みません）"); continue; }
                 if (c[0].Length == 0 || c[3].Length == 0) { t.Problems.Add($"{RulesFile} {row}行目: 表か中身が空です（読みません）"); continue; }
                 if (t.Sets.ContainsKey(c[0])) { t.Problems.Add($"{RulesFile} {row}行目: 表「{c[0]}」は編成の表と同じ名前です（読みません）"); continue; }
                 if (!t.Rules.TryGetValue(c[0], out var list)) t.Rules[c[0]] = list = [];
@@ -459,7 +474,7 @@ public sealed class CarAssign
         }
 
         /// <summary>見出しの名前で列を探し、(行番号, 列の値) を返す。ファイルがない・見出しがなければ Problems に残して空。</summary>
-        private static IEnumerable<(int Row, string[] Cells)> Read(string dataDir, string name, string[] heads, List<string> problems)
+        internal static IEnumerable<(int Row, string[] Cells)> Read(string dataDir, string name, string[] heads, List<string> problems)
         {
             var path = Path.Combine(dataDir, name);
             if (!File.Exists(path)) { problems.Add($"{name} がありません"); return []; }

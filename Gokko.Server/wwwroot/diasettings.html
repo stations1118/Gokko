@@ -257,9 +257,12 @@
   </section>
   <section id="carAssignSec" data-group="運行" data-title="車両の割り当て">
     <h2>車両の割り当て</h2>
-    <div class="muted" style="font-size:12px;margin-bottom:6px">編成番号の枠を押すと、差し替える車両を選べます（同じ両数の編成が先。走行中の編成は灰色で選べません。両数や形式の違う車両・編成番号のない車両も選べます）。［＋］で車両を足し、選ぶ窓の［この枠を外す］で外します。［戻す］でルーレットの結果に戻します。ロープレ時刻を設定し直すと、ルーレットで決め直します。</div>
+    <div class="muted" style="font-size:12px;margin-bottom:6px">編成番号の枠を押すと、差し替える車両を選べます（同じ両数の編成が先。走行中の編成は灰色で選べません。両数や形式の違う車両・編成番号のない車両も選べます）。［＋］で車両を足し、選ぶ窓の［この枠を外す］で外します。［戻す］で手で決める前に戻します。<br>日をまたいで輪のとおりにつなぎます: ロープレ時刻を2時間より前へ戻す（20時→6時など）と次の日になり、運行 N の編成は翌日の運行へ入ります。交換点（今夜 車庫で交換）の夜だけ、編成を江ノ原検車区に戻して、走行キロの少ない編成を出し直します。車庫に戻った編成は、日が来れば検査に入ります。</div>
+    <div id="carDay" style="margin-bottom:6px"></div>
     <div id="carAssignError" style="color:#c62828;font-weight:bold;margin-bottom:6px" hidden></div>
     <div id="carAssign" class="muted">読み込み中…</div>
+    <details id="carFleetBox" style="margin-top:8px"><summary>編成の様子（走行キロ・検査・修繕）</summary><div id="carFleet" class="muted">読み込み中…</div></details>
+    <details id="carLogBox" style="margin-top:4px"><summary>入場・出場の記録</summary><div id="carLog" class="muted"></div></details>
   </section>
   <section id="blockSec" data-group="進路・信号" data-title="閉塞信号機強制進行">
     <div id="blockSignals"></div>
@@ -1046,17 +1049,17 @@
 })();
 </script>
 <script>
-// 車両の割り当て: 運行番号ごとの形式・組成・編成番号（/api/dia/cars）。ロープレ時刻を設定し直すたびにサーバーが決め直す。
+// 車両の割り当て: 運行番号ごとの形式・組成・編成番号（/api/dia/cars）。日をまたいで輪のとおりにサーバーがつなぐ。
 // 決め方の表は Data/CarSets.csv（編成）・CarRules.csv（組成のルーレット）・CarUnyo.csv（運行番号ごとに回す表）
 (() => {
   const $ = (id) => document.getElementById(id);
   const esc = Gokko.esc;
   let last = "";
-  async function api(method, body) {
+  async function api(method, body, path = "/api/dia/cars") {
     let key = "";
     try { key = localStorage.getItem("gokkoDiaKey") || ""; } catch (e) {}
     const token = GokkoCrew.token();
-    const { res, json } = await Gokko.request("/api/dia/cars", { method, headers: { "X-Dia-Key": key, ...(token ? { "X-Crew-Token": token } : {}) }, body });
+    const { res, json } = await Gokko.request(path, { method, headers: { "X-Dia-Key": key, ...(token ? { "X-Crew-Token": token } : {}) }, body });
     const j = json || {};
     if (res.status === 401 && window.gokkoDiaLoginError) throw window.gokkoDiaLoginError(j);
     if (!res.ok) throw new Error(Gokko.errorText(j, res));
@@ -1086,16 +1089,35 @@
         + (j.rows.some((r) => r.limit) ? `<div style="color:#c62828;margin-bottom:6px"><b>⚠ 運用制限に合いません:</b> ${j.rows.filter((r) => r.limit).map((r) => `運行${esc(r.unyo)}（${esc(r.limit)}）`).join("　")}</div>` : "")
         + (over.length ? `<div style="color:#c62828;margin-bottom:6px"><b>⚠ 6両を超えています:</b> ${over.map((r) => `運行${esc(r.unyo)}（${r.cars}両）`).join("　")}</div>` : "")
         + (j.rows.length === 0 ? `<div class="muted">割り当てた運行はありません</div>`
-          : `<table style="font-size:12px"><tr class="muted" style="white-space:nowrap"><td>運行</td><td>形式・組成</td><td>両数</td><td>編成番号</td><td>分類</td></tr>${j.rows.map((r) => `<tr>
+          : `<table style="font-size:12px"><tr class="muted" style="white-space:nowrap"><td>運行</td><td>形式・組成</td><td>両数</td><td>編成番号</td><td>分類</td><td>前の日から</td><td>今夜</td></tr>${j.rows.map((r) => `<tr>
               <td style="white-space:nowrap"><b>運行${esc(r.unyo)}</b></td>
               <td${r.limit ? ` style="color:#c62828" title="${esc(r.limit)}"` : ""}>${r.limit ? "⚠ " : ""}${r.formation ? esc(r.formation) : `<span style="color:#c62828">${esc(r.outcome)}</span>`}</td>
               <td style="white-space:nowrap;text-align:right">${!r.cars ? "" : r.cars > 6 ? `<b style="color:#c62828" title="6両を超えています">⚠ ${r.cars}両</b>` : `${r.cars}両`}</td>
               <td style="white-space:nowrap">${(r.parts || []).map((p, i) =>
                   `<button data-car-unyo="${esc(r.unyo)}" data-car-part="${i}" title="押すと差し替える車両を選べます" style="min-width:5.5em">${esc(p)}</button>`).join(" ")}
                 <button data-car-unyo="${esc(r.unyo)}" data-car-part="-1" title="枠を足す（併結する車両を選ぶ）">＋</button>
-                ${r.manual ? `<button data-car-reset="${esc(r.unyo)}" title="ルーレットの結果に戻す">戻す</button>` : ""}</td>
-              <td class="muted" style="white-space:nowrap${r.manual ? ";color:#1565c0;font-weight:bold" : ""}"${r.manual ? ` title="手で決めた"` : ""}>${esc(r.table)}</td></tr>`).join("")}</table>`);
+                ${r.manual ? `<button data-car-reset="${esc(r.unyo)}" title="手で決める前に戻す">戻す</button>` : ""}</td>
+              <td class="muted" style="white-space:nowrap${r.manual ? ";color:#1565c0;font-weight:bold" : ""}"${r.manual ? ` title="手で決めた"` : ""}>${esc(r.table)}</td>
+              <td class="muted" style="white-space:nowrap">${esc(r.from || "")}</td>
+              <td style="white-space:nowrap">${r.exchange ? `<b style="color:#e08a00" title="今夜は江ノ原検車区に戻し、翌日の運行${esc(r.next)}には車庫から出し直します">車庫で交換</b>` : r.next ? `<span class="muted">→ 運行${esc(r.next)}</span>` : ""}</td></tr>`).join("")}</table>`);
       if (html !== last) { $("carAssign").innerHTML = html; last = html; }
+      // 何日目・試運転
+      const dayHtml = `<b>${j.day}日目</b>　<span class="muted">試運転: ${j.trials && j.trials.length ? j.trials.map((u) => "運行" + esc(u)).join("・") + "（検査明け）" : "走らない日（運休）"}</span>
+        　<button data-car-day="next" title="ロープレ時刻を戻さずに、次の日にします">次の日へ</button>
+        <button data-car-day="reset" title="走行キロ・検査の予定も決め直して、1日目から始めます">1日目からやり直す</button>`;
+      if ($("carDay").innerHTML !== dayHtml) $("carDay").innerHTML = dayHtml;
+      // 編成の様子
+      const fleet = j.fleet || [];
+      const fh = `<table style="font-size:12px"><tr class="muted" style="white-space:nowrap"><td>編成</td><td>形式</td><td>両数</td><td>いま</td><td>走行キロ</td><td>月検査から</td><td>次の大きな検査</td><td></td></tr>${fleet.map((f) => `<tr${f.out ? ` style="color:#888"` : ""}>
+          <td style="white-space:nowrap"><b>${esc(f.set)}</b></td><td style="white-space:nowrap">${esc(f.model)}</td><td style="text-align:right">${f.cars}両</td>
+          <td style="white-space:nowrap">${f.out ? `<b style="color:${f.repair ? "#c62828" : "#1565c0"}">${esc(f.where)}</b>` : esc(f.where)}</td>
+          <td style="text-align:right;white-space:nowrap">${Math.round(f.km).toLocaleString()} km</td>
+          <td style="text-align:right;white-space:nowrap">${f.sinceMonthly}日</td>
+          <td style="white-space:nowrap">${esc(f.nextMajor)}（${f.majorIn <= 0 ? "次に車庫へ戻ったら" : `あと${f.majorIn}日`}）</td>
+          <td style="white-space:nowrap">${f.repair ? `<button data-car-repair="${esc(f.set)}" data-days="0">修繕を取り消す</button>` : f.out ? "" : `<button data-car-repair="${esc(f.set)}" data-days="ask" title="車両故障など。今日から決めた日数のあいだ車庫から出しません（走っている運行は、手で差し替えてください）">修繕へ</button>`}</td></tr>`).join("")}</table>`;
+      if ($("carFleet").dataset.html !== fh) { $("carFleet").innerHTML = fh; $("carFleet").dataset.html = fh; $("carFleet").className = ""; }
+      const lh = (j.log || []).map((x) => `<div>${esc(x)}</div>`).join("") || `<span class="muted">まだありません</span>`;
+      if ($("carLog").innerHTML !== lh) { $("carLog").innerHTML = lh; $("carLog").className = ""; }
       $("carAssign").className = "";
     } catch (e) { $("carAssign").textContent = e.message; $("carAssign").className = "muted"; last = ""; }
   }
@@ -1156,6 +1178,30 @@
     const below = r.bottom + 4;
     picker.style.top = (below + picker.offsetHeight > innerHeight - 8 ? Math.max(4, r.top - picker.offsetHeight - 4) : below) + "px";
   }
+  // ［次の日へ］［1日目からやり直す］・修繕
+  document.getElementById("carAssignSec").addEventListener("click", async (ev) => {
+    const b = ev.target.closest("button");
+    if (!b || (!b.dataset.carDay && !b.dataset.carRepair)) return;
+    const errBox = $("carAssignError");
+    try {
+      if (b.dataset.carDay === "next" && !confirm("次の日にしますか？（輪のとおりに編成を移し、交換点の運行は車庫から出し直します）")) return;
+      if (b.dataset.carDay === "reset" && !confirm("1日目からやり直しますか？（走行キロ・検査の予定・手で決めたものも決め直します）")) return;
+      if (b.dataset.carDay) await api("POST", { action: b.dataset.carDay }, "/api/dia/cars/day");
+      if (b.dataset.carRepair) {
+        let days = Number(b.dataset.days);
+        if (b.dataset.days === "ask") {
+          const v = prompt(`${b.dataset.carRepair} を何日のあいだ修繕しますか？（車庫から出しません）`, "2");
+          if (v == null) return;
+          days = Number(v);
+          if (!(days >= 1)) throw new Error("日数は1以上の数字で入れてください");
+        }
+        await api("POST", { set: b.dataset.carRepair, days }, "/api/dia/cars/repair");
+      }
+      errBox.hidden = true;
+      last = "";
+      load();
+    } catch (e) { errBox.textContent = e.message; errBox.hidden = false; }
+  });
   $("carAssign").addEventListener("click", (ev) => {
     const b = ev.target.closest("button");
     if (!b || !data) return;

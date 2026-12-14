@@ -16,6 +16,9 @@ public sealed class GameClock
     /// <summary>ロープレ時刻を設定・解除した回数（一時停止・再開・速さでは増えない）。自動車掌の性格の割り当てを決め直す合図に使う。</summary>
     public int Generation => Volatile.Read(ref _generation);
 
+    /// <summary>ロープレ時刻を設定・解除したとき（ロックの外で呼ぶ）。車両の割り当てが、日をまたいだかを見るのに使う。</summary>
+    public event Action? Changed;
+
     /// <summary>
     /// 進む速さ（1 = 実時間と同じ）。早回しのシミュレーションのときだけ変える（管理画面の API で。本番は 1 のまま）。
     /// </summary>
@@ -42,6 +45,7 @@ public sealed class GameClock
             _running = running;
             _generation++;
         }
+        Changed?.Invoke();
     }
 
     /// <summary>時刻を保ったまま、進める・止めるを切り替える。</summary>
@@ -59,6 +63,7 @@ public sealed class GameClock
     public void Clear()
     {
         lock (_lock) { _base = null; _generation++; }
+        Changed?.Invoke();
     }
 
     public bool IsRunning

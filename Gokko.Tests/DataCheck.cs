@@ -81,7 +81,7 @@ public static class DataCheck
         var tables = new HashSet<string>(pools.Concat(rules.Where(r => r.Length >= 4).Select(r => r[0])));
         foreach (var r in rules)
         {
-            if (r.Length < 4 || !int.TryParse(r[2], out var w) || w < 1) { err("車両の割り当て", "-", string.Join(",", r), "CarRules.csv: 割合が1以上の数字ではありません"); continue; }
+            if (r.Length < 4 || r[2] != "優先" && !(int.TryParse(r[2], out var w) && w >= 0)) { err("車両の割り当て", "-", string.Join(",", r), "CarRules.csv: 割合が0以上の数字か「優先」ではありません"); continue; }
             if (r[3].StartsWith("余り("))
             {
                 // 余り(組成|使ってよい編成の表) の表の名前
@@ -125,6 +125,31 @@ public static class DataCheck
                 unyos.Add(un);
         foreach (var u in unyos.Where(u => !unyoRows.Any(r => Matches(r[0], u))))
             err("車両の割り当て", "-", "運行" + u, "CarUnyo.csv のどの行にも当てはまりません（車両を割り当てられません）");
+
+        // 運用の輪（CarCycle.csv）: 翌日の運行が表にあり、時刻表にもある。輪はどれも閉じていて、交換点（○）がちょうど1つ
+        var cycleRows = Rows("CarCycle.csv").Skip(0).ToList();
+        var head = File.ReadLines(Path.Combine(data, "CarCycle.csv")).First().TrimStart('\uFEFF').Split(',');
+        int ci(string h) => Array.IndexOf(head, h);
+        var (cu, cn, cx) = (ci("運行番号"), ci("翌日の運行"), ci("交換点"));
+        if (cu < 0 || cn < 0 || cx < 0) { err("車両の割り当て", "-", "CarCycle.csv", "見出しに「運行番号」「翌日の運行」「交換点」がありません"); return; }
+        var next = cycleRows.Where(r => r.Length > Math.Max(cn, cx) && r[cn].Length > 0).ToDictionary(r => r[cu], r => (Next: r[cn], Ex: r[cx].Length > 0));
+        foreach (var (u, (n, _)) in next)
+        {
+            if (!next.ContainsKey(n)) err("車両の割り当て", "-", "運行" + u, $"CarCycle.csv: 翌日の運行 {n} の行がない（輪が閉じていません）");
+            if (!unyos.Contains(u)) err("車両の割り当て", "-", "運行" + u, "CarCycle.csv: 時刻表にない運行です");
+        }
+        if (next.Values.GroupBy(v => v.Next).FirstOrDefault(g => g.Count() > 1) is { } two)
+            err("車両の割り当て", "-", "運行" + two.Key, "CarCycle.csv: 2つの運行から翌日に入ります");
+        var seenRing = new HashSet<string>();
+        foreach (var start in next.Keys)
+        {
+            if (seenRing.Contains(start)) continue;
+            var ring = new List<string>();
+            for (var u = start; u != null && next.ContainsKey(u) && !ring.Contains(u); u = next[u].Next) ring.Add(u);
+            seenRing.UnionWith(ring);
+            var ex = ring.Count(u => next[u].Ex);
+            if (ex != 1) err("車両の割り当て", "-", "運行" + string.Join("→", ring), $"CarCycle.csv: 輪の交換点（○）が {ex} 個です（1つにします）");
+        }
     }
 
     /// <summary>
