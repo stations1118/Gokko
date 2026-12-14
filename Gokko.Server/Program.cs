@@ -240,6 +240,7 @@ app.MapHub<ExtensionHub>(ExtensionProtocol.HubPath);
 app.MapHub<OnboardPhoneHub>(OnboardPhoneHub.Path); // 乗務タブレット（スマホ）のマイクで放送装置に話す
 app.MapHub<ConductorPhoneHub>(ConductorPhoneProtocol.HubPath); // スマホの車掌盤（タッチでドア扱い）
 app.MapAdminEndpoints(options);
+app.MapServerRestart(options); // サーバーの再起動（司令用管理画面。管理者だけ。systemd に起こし直してもらう）
 app.MapDiscordEndpoints(options);
 app.MapExtensionEndpoints(options);
 app.MapOnboardEndpoints(); // 乗務タブレット（スマホ）から放送装置を扱う

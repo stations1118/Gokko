@@ -265,6 +265,21 @@ public static class AdminEndpoints
         return await next(ctx);
     }
 
+    /// <summary>管理キー（ヘッダー X-Admin-Key）か、役職「管理者」の人のログインの合い札（X-Crew-Token）を確かめる。
+    /// /api/crewadmin（勤怠管理の乗務員タブ）と、サーバーの再起動（ServerRestartEndpoints.cs）に付ける。</summary>
+    internal static async ValueTask<object?> RequireCrewAdmin(ServerOptions options, EndpointFilterInvocationContext ctx, EndpointFilterDelegate next)
+    {
+        if (!string.IsNullOrEmpty(options.AdminKey) && SameKey(ctx.HttpContext.Request.Headers["X-Admin-Key"].ToString(), options.AdminKey))
+            return await next(ctx);
+        var crew = ctx.HttpContext.RequestServices.GetRequiredService<CrewRoster>();
+        var token = ctx.HttpContext.Request.CrewToken();
+        if (crew.UserOfToken(token) is not { } id)
+            return CrewAuth.LoginExpired(token);
+        if (!crew.HasRole(id, CrewRoster.AdminRole))
+            return Results.Json(new { message = $"ID:{id} には管理者の役職がありません" }, statusCode: 403);
+        return await next(ctx);
+    }
+
     /// <summary>信号制御盤のある駅（盤のデータが入っている駅だけ。路線の順）。信号扱いの出勤の駅の枠に使う。並びは /api/relay/stations と同じ。</summary>
     private static List<(string Id, string Name)> RelayStations(RelayPanels panels, RailData rail, GameData data)
     {
@@ -708,18 +723,7 @@ public static class AdminEndpoints
 
         // 乗務員の管理（勤怠管理の乗務員タブ: 登録・編集・パスワード・申請・役職・出勤の付け外し）。
         // /api/admin（管理キー）と、/api/crewadmin（管理キーか、役職「管理者」の人のログインの合い札 X-Crew-Token）の両方に置く
-        var crewAdmin = app.MapGroup("/api/crewadmin").AddEndpointFilter(async (ctx, next) =>
-        {
-            if (!string.IsNullOrEmpty(options.AdminKey) && SameKey(ctx.HttpContext.Request.Headers["X-Admin-Key"].ToString(), options.AdminKey))
-                return await next(ctx);
-            var crew = ctx.HttpContext.RequestServices.GetRequiredService<CrewRoster>();
-            var token = ctx.HttpContext.Request.CrewToken();
-            if (crew.UserOfToken(token) is not { } id)
-                return CrewAuth.LoginExpired(token);
-            if (!crew.HasRole(id, CrewRoster.AdminRole))
-                return Results.Json(new { message = $"ID:{id} には管理者の役職がありません" }, statusCode: 403);
-            return await next(ctx);
-        });
+        var crewAdmin = app.MapGroup("/api/crewadmin").AddEndpointFilter((ctx, next) => RequireCrewAdmin(options, ctx, next));
         MapCrewAdmin(admin);
         MapCrewAdmin(crewAdmin);
         // 行路を組む（列車を選んで、ほかの行路・新しい行路へ移す。行路名を変える。Data/Duties.{名前}.csv に書いて読む。管理キーと司令員）
