@@ -18,6 +18,8 @@ public static class AdminEndpoints
     /// <summary>Hour: 時だけの簡易設定（0〜23）。分・秒は今の日本時間のまま、時だけをずらした時刻にする。</summary>
     public sealed record ClockRequest(string? Time, bool? Running, bool? Clear, double? Speed, int? Hour = null);
     public sealed record CarManualRequest(string? Unyo, string? Text); // 車両の割り当てを手で決める（司令用管理画面）
+    public sealed record CarDayRequest(string? Action); // 車両の割り当ての日（next・reset）
+    public sealed record CarRepairRequest(string? Set, int Days); // 編成の修繕（日数。0 で取り消し）
 
     /// <param name="Kind">抑止の種類（"arrive" 場内・"depart" 出発。省くと両方）。</param>
     public sealed record TrainStationRequest(string Train, string Station, int? Track, bool? Hold, string? Kind);
@@ -317,14 +319,18 @@ public static class AdminEndpoints
         MapDiagramControls(admin);
         MapDiagramControls(dia);
         dia.MapPost("/clock", SetClock);
-        // 運行番号ごとの車両の割り当て（司令用管理画面の一覧）。ロープレ時刻を設定し直すたびに決め直す
+        // 運行番号ごとの車両の割り当て（司令用管理画面の一覧）。日をまたいで輪のとおりにつなぐ
         dia.MapGet("/cars", (CarAssign cars) =>
         {
             var (list, problems, decided, gameTime) = cars.All();
             var (sets, literals) = cars.Catalog();
+            var (day, trials, setViews, log, links) = cars.Days();
             return Results.Ok(new
             {
                 decidedUtc = decided, gameTime, problems,
+                // 日をまたぐ運用: 何日目・その日の試運転・編成ごとの様子（走行キロ・検査）・入場出場の記録
+                day, trials, log,
+                fleet = setViews.Select(v => new { set = v.Set, pool = v.Pool, model = v.Model, cars = v.Cars, km = v.Km, where = v.Where, sinceMonthly = v.SinceMonthly, nextMajor = v.NextMajor, majorIn = v.MajorIn, @out = v.Out, repair = v.Repair }),
                 // 差し替えの候補: 編成（どの運行で走行中か）と、編成番号のない車両
                 catalog = new
                 {
@@ -332,14 +338,33 @@ public static class AdminEndpoints
                     literals = literals.Select(p => new { value = p.Model, model = p.Model, cars = p.Cars })
                 },
                 rows = list.Select(a => new { unyo = a.Unyo, table = a.Table, outcome = a.Outcome, formation = a.Parts.Count > 0 ? a.Formation : "", sets = a.Sets, cars = a.Cars, text = a.Parts.Count > 0 ? a.Text : "", manual = a.Manual, limit = cars.Limit(a), numbered = cars.NumberedOnly(a.Table),
-                    parts = a.Parts.Select(p => p.Set ?? p.Model) }) // 編成ごとの入力の枠に入れる値（編成番号のない車両は「4000形 6両」）
+                    parts = a.Parts.Select(p => p.Set ?? p.Model), // 編成ごとの入力の枠に入れる値（編成番号のない車両は「4000形 6両」）
+                    from = links.TryGetValue(a.Unyo, out var l) ? l.From : "", exchange = l.Exchange, next = l.Next }) // 前の日からのつながり・今夜 車庫で交換するか・翌日の運行
             });
         });
-        // 車両を手で決める（司令用管理画面）。text が空なら手で決めたのを取り消す。ロープレ時刻を設定し直すと、ルーレットの結果に戻る
+        // 車両を手で決める（司令用管理画面）。text が空なら手で決めたのを取り消す。次の日は、手で決めた車両から輪のとおりにつなぐ
         dia.MapPost("/cars", (CarManualRequest req, CarAssign cars, IncidentManager incidents) =>
         {
             if (cars.SetManual(req.Unyo, req.Text) is { } err) return Results.BadRequest(new { message = err });
             incidents.Note(string.IsNullOrWhiteSpace(req.Text) ? $"車両の割り当て: 運行{req.Unyo} を元に戻す" : $"車両の割り当て: 運行{req.Unyo} を {req.Text.Trim()} にする");
+            return Results.Ok(new { ok = true });
+        });
+        // 日をまたぐ運用: ［次の日へ］［1日目からやり直す］（ふだんは、ロープレ時刻を2時間より前へ戻すと次の日）
+        dia.MapPost("/cars/day", (CarDayRequest req, CarAssign cars, IncidentManager incidents) =>
+        {
+            switch (req.Action)
+            {
+                case "next": cars.NextDay(); incidents.Note("車両の割り当て: 次の日にする"); break;
+                case "reset": cars.ResetDays(); incidents.Note("車両の割り当て: 1日目からやり直す"); break;
+                default: return Results.BadRequest(new { message = "action は next か reset です" });
+            }
+            return Results.Ok(new { ok = true });
+        });
+        // 修繕（車両故障など）: その編成を days 日のあいだ車庫から出さない（0 で取り消し）
+        dia.MapPost("/cars/repair", (CarRepairRequest req, CarAssign cars, IncidentManager incidents) =>
+        {
+            if (cars.SetRepair(req.Set, req.Days) is { } err) return Results.BadRequest(new { message = err });
+            incidents.Note(req.Days > 0 ? $"車両の割り当て: {req.Set} を修繕（{req.Days}日）" : $"車両の割り当て: {req.Set} の修繕を取り消す");
             return Results.Ok(new { ok = true });
         });
         app.MapUntenkaEndpoints(dia); // 運転課（催物用の臨時列車）。適用・取消は司令用管理画面から
