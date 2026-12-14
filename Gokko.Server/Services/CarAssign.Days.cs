@@ -12,7 +12,8 @@ namespace Gokko.Server.Services;
 ///   代わりの組成（CarRules.csv の割合 0。ブツ4・ブツ6・長野区の代走）で走った運行は、交換点でなくても車庫で夜を越すときに戻し、ふだんの組成に戻す。
 ///   車庫から出す編成は、CarRules.csv のルーレットで組成を決め、走行キロのいちばん少ない編成から取る。
 /// ・Data/CarInspect.csv: 検査。見出し「検査」「周期（日）」「抜ける日数」「前倒し（日）」。ゲームの1日に合わせて周期を縮めてある。
-///   車庫に戻った編成（と車庫で休んでいる編成）は、月検査から「周期−前倒し」日たっていれば月検査に、重要部検査・全般検査の日を過ぎていればそちらに入る。
+///   検査は、次の日に車庫から出す運行を埋めたあと、車庫に残った編成のうち日が来ているもの（月検査から「周期−前倒し」日・重要部検査・全般検査の予定の日）を入場させる。
+///   周期を過ぎた編成（月検査は周期、重要部・全般検査は予定の日から前倒しの幅だけ過ぎたもの）は、運用に出さずに、車庫で夜を越すときに必ず入場させる。
 ///   重要部検査と全般検査は交互に、重要部検査の周期ごとに来る。全般検査・重要部検査が終わった日は、その編成で試運転（どれか1運行）を走らせる。
 ///   試運転は、検査明けの編成がない日は走らせない（司令が試運転を選べば、余った車両で走る）。
 /// ・Data/CarSpare.csv: 最低予備。見出し「表」「最低予備」。臨時列車には、車庫に残る編成がこの本数を下回るときは自動で入れない（手で決める）。
@@ -94,6 +95,10 @@ public sealed partial class CarAssign
         };
         public Dictionary<string, int> Spare { get; } = new();
         public List<string> Problems { get; } = [];
+        /// <summary>いちばん長い輪の日数（特急の14日など）。</summary>
+        public int LongestRing { get; private set; } = 1;
+        /// <summary>運行ごとの輪の日数（交換点から次に車庫へ戻るまで）。</summary>
+        public Dictionary<string, int> RingLength { get; } = new();
 
         public static DayTables Load(string dataDir)
         {
@@ -104,6 +109,13 @@ public sealed partial class CarAssign
                 var next = Gokko.Common.Unyo.Normalize(c[2]) ?? "";
                 double.TryParse(c[4], out var km);
                 t.Cycle[u] = new CycleRow(u, c[1], next, c[3].Length > 0, km, c[5].Contains("江原検") || c[5].Contains("車庫"));
+            }
+            foreach (var start in t.Cycle.Values.Where(r => r.Next.Length > 0))
+            {
+                var n = 1;
+                for (var u = start.Next; u != start.Unyo && n < 100 && t.Cycle.TryGetValue(u, out var r) && r.Next.Length > 0; u = r.Next) n++;
+                t.LongestRing = Math.Max(t.LongestRing, n);
+                t.RingLength[start.Unyo] = n;
             }
             foreach (var r in t.Cycle.Values.Where(r => r.Next.Length > 0 && !t.Cycle.ContainsKey(r.Next)))
                 t.Problems.Add($"{CycleFile}: 運行{r.Unyo} の翌日の運行 {r.Next} が表にありません");
@@ -183,6 +195,7 @@ public sealed partial class CarAssign
         else if (now is { } n && TimeSpan.TryParse(_state.LastGameTime, out var last) && n < last - TimeSpan.FromHours(2))
             Advance(problems);
         Fixup(problems);
+        InspectLeftover();
         if (now is { } t) _state.LastGameTime = t.ToString(@"hh\:mm\:ss");
         Build();
         Save();
@@ -200,6 +213,7 @@ public sealed partial class CarAssign
             var problems = new List<string>();
             Advance(problems);
             Fixup(problems);
+            InspectLeftover();
             Build();
             Save();
             _problems = [.. _tables.Problems, .. _day.Problems, .. problems];
@@ -259,6 +273,7 @@ public sealed partial class CarAssign
     {
         var st = _state!;
         var newDay = st.Day + 1;
+        _returnLap.Clear();
         var random = Random.Shared;
         var eff = Effective();
         // 走行キロ（その日に走った運行の目安を、編成ごとに足す。併結の 30・32 は、併結の分も入れてある）
@@ -272,8 +287,15 @@ public sealed partial class CarAssign
         var used = new HashSet<string>();
         foreach (var (u, parts) in eff.OrderBy(kv => kv.Key, Gokko.Common.Unyo.Comparer))
         {
-            if (!_day.Cycle.TryGetValue(u, out var c) || c.Next.Length == 0 || c.Exchange || parts.Count == 0) continue;
+            if (!_day.Cycle.TryGetValue(u, out var c) || c.Next.Length == 0 || parts.Count == 0) continue;
+            if (c.Exchange)
+            {
+                // 交換点で車庫に戻る編成: 次にこの輪を1周するあいだに月検査の周期を過ぎるなら、いま入場させる（日が来ている扱い）
+                foreach (var p in parts.Where(p => p.Set != null)) _returnLap[p.Set!] = _day.RingLength.GetValueOrDefault(u, 1);
+                continue;
+            }
             if (c.DepotNight && IsFallback(u)) continue; // 代わりの組成は、車庫に戻ったら入れ替える
+            if (c.DepotNight && parts.Any(p => p.Set != null && Must(p.Set, newDay))) continue; // 検査の周期を過ぎた編成は、車庫で夜を越すときに入場させる
             if (parts.Any(p => p.Set != null && (used.Contains(p.Set) || S(p.Set).OutUntil > newDay))) continue;
             next[c.Next] = new DayRun { Parts = Tokens(parts), Outcome = (_manual.GetValueOrDefault(u) ?? _byUnyo.GetValueOrDefault(u))?.Outcome ?? "", From = $"運行{u} から" };
             used.UnionWith(parts.Where(p => p.Set != null).Select(p => p.Set!));
@@ -286,37 +308,11 @@ public sealed partial class CarAssign
             Note($"{newDay}日目: {id} が{s.OutReason}から戻る", newDay);
             s.OutUntil = 0; s.OutReason = null;
         }
-        // 車庫にいる編成の検査（同じ表から1日に入れる本数は、重要部・全般検査は1本、月検査は6本に1本まで）
-        var pools = _tables.Sets.SelectMany(kv => kv.Value.Select(p => (Pool: kv.Key, p.Set))).Where(x => x.Set != null).ToDictionary(x => x.Set!, x => x.Pool);
-        var depot = pools.Keys.Where(id => !used.Contains(id) && S(id).OutUntil == 0 && !done.Contains(id)).ToList();
-        var majorRule = _day.Inspect.GetValueOrDefault(Major) ?? new(200, 2, 0);
-        var started = new Dictionary<string, int>();
-        foreach (var id in depot.Where(id => S(id).MajorDay <= newDay).OrderBy(id => S(id).MajorDay).ToList())
-        {
-            if (started.GetValueOrDefault(pools[id] + "#major") >= 1) continue;
-            started[pools[id] + "#major"] = 1;
-            var s = S(id);
-            var rule = _day.Inspect.GetValueOrDefault(s.MajorKind) ?? majorRule;
-            s.OutUntil = newDay + Math.Max(1, rule.Out);
-            s.OutReason = s.MajorKind;
-            s.MonthlyDay = newDay;
-            s.MajorDay = newDay + majorRule.Period;
-            s.MajorKind = s.MajorKind == Major ? Overhaul : Major;
-            Note($"{newDay}日目: {id} が{s.OutReason}に入場（{rule.Out}日）", newDay);
-            depot.Remove(id);
-        }
-        if (_day.Inspect.GetValueOrDefault(Monthly) is { } mr)
-            foreach (var id in depot.Where(id => newDay - S(id).MonthlyDay >= mr.Period - mr.Early).OrderBy(id => S(id).MonthlyDay).ToList())
-            {
-                var pool = pools[id];
-                var limit = Math.Max(1, (int)Math.Ceiling(_tables.Sets[pool].Count / 6.0));
-                if (started.GetValueOrDefault(pool) >= limit) continue;
-                started[pool] = started.GetValueOrDefault(pool) + 1;
-                var s = S(id);
-                s.OutUntil = newDay + Math.Max(1, mr.Out);
-                s.OutReason = Monthly;
-                s.MonthlyDay = newDay;
-            }
+        // 検査: 周期を過ぎた編成（前倒しの幅を使い切ったもの）だけ、ここで必ず入場させる。日が来ているだけの編成は、
+        // 次の日に車庫から出す運行を埋めたあと（InspectLeftover）、車庫に残ったものから入場させる（出庫が足りなくならないように）
+        _inspectDay = newDay;
+        _started = new();
+        StartInspections(newDay, used.Concat(done), must: true);
         // 試運転: 重要部・全般検査の出場の日だけ、その編成で、どれか1運行を走らせる（試運転に入れる編成だけ。特急の 50000形 などは入れない）
         var trialUnyos = _rail.TrialUnyos();
         st.TrialsOn = [];
@@ -337,6 +333,76 @@ public sealed partial class CarAssign
         _pendingTrials = st.TrialsOn.ToList();
         Note($"{newDay}日目", newDay);
         _log?.LogInformation("車両の割り当て: {Day}日目にしました（試運転 {Trials}）", newDay, st.TrialsOn.Count > 0 ? string.Join("・", st.TrialsOn) : "なし");
+    }
+
+    private int _inspectDay; // 日が来ているだけの編成を入場させる日（InspectLeftover。0 ならなし）
+    private readonly Dictionary<string, int> _returnLap = new(); // 交換点で車庫に戻った編成 → その輪の日数（月検査の前倒しの幅に使う）
+    private Dictionary<string, int> _started = new(); // その日に入場させた本数（表ごと。重要部・全般検査は 表#major）
+
+    /// <summary>重要部・全般検査か月検査の日が来ているか（前倒しの幅に入ったか）。</summary>
+    private bool Due(string id, int day)
+    {
+        var s = S(id);
+        var mr = _day.Inspect.GetValueOrDefault(Monthly);
+        return s.MajorDay <= day || mr != null && day - s.MonthlyDay >= mr.Period - Math.Max(mr.Early, _returnLap.GetValueOrDefault(id));
+    }
+
+    /// <summary>検査の周期を過ぎたか（月検査は周期、重要部・全般検査は予定の日から月検査の前倒しの幅だけ過ぎたら、もう待てない）。</summary>
+    private bool Must(string id, int day)
+    {
+        var s = S(id);
+        var mr = _day.Inspect.GetValueOrDefault(Monthly);
+        return s.MajorDay + (mr?.Early ?? 0) <= day || mr != null && day - s.MonthlyDay >= mr.Period;
+    }
+
+    /// <summary>
+    /// 車庫にいる編成（busy・検査中のものを除く）を、検査に入場させる。must なら周期を過ぎたものだけ（本数の上限なし）、
+    /// そうでなければ日が来ているもの（同じ表から1日に入れる本数は、重要部・全般検査は1本、月検査は6本に1本まで）。
+    /// </summary>
+    private void StartInspections(int day, IEnumerable<string> busy, bool must)
+    {
+        var busySet = busy.ToHashSet();
+        var pools = _tables.Sets.SelectMany(kv => kv.Value.Select(p => (Pool: kv.Key, p.Set))).Where(x => x.Set != null).ToDictionary(x => x.Set!, x => x.Pool);
+        var depot = pools.Keys.Where(id => !busySet.Contains(id) && S(id).OutUntil == 0 && (must ? Must(id, day) : Due(id, day))).ToList();
+        var majorRule = _day.Inspect.GetValueOrDefault(Major) ?? new(200, 2, 0);
+        foreach (var id in depot.Where(id => S(id).MajorDay <= day).OrderBy(id => S(id).MajorDay).ToList())
+        {
+            var key = pools[id] + "#major";
+            if (!must && _started.GetValueOrDefault(key) >= 1) continue;
+            _started[key] = _started.GetValueOrDefault(key) + 1;
+            var s = S(id);
+            var rule = _day.Inspect.GetValueOrDefault(s.MajorKind) ?? majorRule;
+            s.OutUntil = day + Math.Max(1, rule.Out);
+            s.OutReason = s.MajorKind;
+            s.MonthlyDay = day;
+            s.MajorDay = day + majorRule.Period;
+            s.MajorKind = s.MajorKind == Major ? Overhaul : Major;
+            Note($"{day}日目: {id} が{s.OutReason}に入場（{rule.Out}日）", day);
+            depot.Remove(id);
+        }
+        if (_day.Inspect.GetValueOrDefault(Monthly) is not { } mr) return;
+        foreach (var id in depot.Where(id => S(id).OutUntil == 0 && (must || Due(id, day))).OrderBy(id => S(id).MonthlyDay))
+        {
+            var pool = pools[id];
+            var limit = Math.Max(1, (int)Math.Ceiling(_tables.Sets[pool].Count / 6.0));
+            if (!must && _started.GetValueOrDefault(pool) >= limit) continue;
+            _started[pool] = _started.GetValueOrDefault(pool) + 1;
+            var s = S(id);
+            s.OutUntil = day + Math.Max(1, mr.Out);
+            s.OutReason = Monthly;
+            s.MonthlyDay = day;
+        }
+    }
+
+    /// <summary>次の日の運行を埋めたあと: 車庫に残った編成のうち、検査の日が来ているものを入場させる（_lock の中で。Fixup のあと）。</summary>
+    private void InspectLeftover()
+    {
+        var st = _state!;
+        if (_inspectDay != st.Day) return;
+        _inspectDay = 0;
+        var busy = st.Today.Values.SelectMany(r => r.Parts).Concat(st.Manual.Values.SelectMany(m => m));
+        StartInspections(st.Day, busy, must: false);
+        _returnLap.Clear();
     }
 
     /// <summary>その日の割り当てに足りない所を埋める（1日目・表を変えたとき・交換点の次の日）。輪の運行は車庫から、ほかはルーレットで。</summary>
@@ -368,7 +434,12 @@ public sealed partial class CarAssign
         var ring = unyos.Where(u => _day.Cycle.TryGetValue(u, out var c) && c.Next.Length > 0 && !st.Today.ContainsKey(u)).ToList();
         if (ring.Count > 0)
         {
-            var (got, probs) = Decide(_tables, ring, random, unavailable, id => S(id).Km);
+            // 検査の日が来ている編成は、ほかに出せる編成がないときだけ使う（車庫に残れば、その日に入場する）。
+            // 次に車庫へ戻る前（いちばん長い輪の日数のうち）に月検査の周期を過ぎてしまう編成も、後回しにする
+            var mr = _day.Inspect.GetValueOrDefault(Monthly);
+            var lap = _day.LongestRing;
+            var (got, probs) = Decide(_tables, ring, random, unavailable, id =>
+                S(id).Km + (Due(id, st.Day) ? 1e9 : mr != null && st.Day - S(id).MonthlyDay + lap >= mr.Period ? 1e6 : 0));
             problems.AddRange(probs);
             foreach (var (u, a) in got)
             {
