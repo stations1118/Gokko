@@ -17,7 +17,7 @@ public sealed class ExtensionHub(ExtensionExchange exchange, ExtensionPublisher 
     public async Task<ExtensionResult> Join(string? token, string? kind, string? station)
     {
         if (crew.InfoOf(crew.UserOfToken(token)) is not { } me)
-            return new ExtensionResult { Message = "ログインが切れました。社員番号とパスワードでログインし直してください" };
+            return new ExtensionResult { Message = "ログインが切れました。ログインし直してください" };
 
         if (kind == "station")
         {

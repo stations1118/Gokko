@@ -2048,7 +2048,7 @@ public sealed partial class MainForm : Form
         Shown += (_, _) =>
         {
             if (_radioHotKeyRegistered && !_trainRadioHotKeyRegistered)
-                ShowMessage("列車無線の F6 キーを登録できません。F6 を使う他のアプリを閉じるか、無線機の［司令呼出］を押してください");
+                ShowMessage("列車無線の F6 キーを登録できません。F6 を使う他のアプリを閉じるか、無線機の［呼出］を押してください");
         };
     }
 

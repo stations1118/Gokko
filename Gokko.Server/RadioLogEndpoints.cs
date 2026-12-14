@@ -17,7 +17,7 @@ public static class RadioLogEndpoints
         {
             var crew = ctx.HttpContext.RequestServices.GetRequiredService<CrewRoster>();
             if (crew.CrewIdOf(ctx.HttpContext.Request) is not { } id)
-                return Results.Json(new { message = "ログインが切れました。社員番号とパスワードでログインし直してください" }, statusCode: 401);
+                return Results.Json(new { message = "ログインが切れました。ログインし直してください" }, statusCode: 401);
             ctx.HttpContext.Items[CrewIdKey] = id;
             return await next(ctx);
         });

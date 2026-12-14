@@ -145,7 +145,7 @@
           Discord の名前は、承認・却下したら消します（名簿には残しません）。</div>
         <div class="list" id="apps"></div>
       </fieldset>
-      <fieldset><legend>乗務員の登録（移行のあいだだけ）</legend>
+      <fieldset id="pwRegister" hidden><legend>乗務員の登録（移行のあいだだけ）</legend>
         <div class="note">ユーザー名・入社年度・所属を入れて［登録］を押すと、社員番号とパスワードを自動で発行します。本人に伝えてください（パスワードでのログインの期限まで使えます。本人はログインしたら Discord と紐づけます）。<br>
           社員番号を決めてある人は、社員番号の欄に入れてください（空欄なら入社年度から自動で振ります）。</div>
         <div class="row">ユーザー名: <input id="newUser" type="text" maxlength="20" size="16">
@@ -155,7 +155,7 @@
           <button id="addUser">登録</button></div>
       </fieldset>
       <fieldset><legend>乗務員の一覧</legend>
-        <div class="note">ログイン欄の「Discord」は Discord と紐づけ済み、「パスワード」はまだの人です。パスワードを忘れた人は［再発行］を押すか、本人に Discord で申請してもらってください（社員番号を入れて申請すると、その人に紐づきます）。<br>
+        <div class="note">ログイン欄の「Discord」は Discord と紐づけ済み、「パスワード」はまだの人です。パスワードを忘れた人は<span class="pwOpen" hidden>［再発行］を押すか、</span>本人に Discord で申請してもらってください（社員番号を入れて申請すると、その人に紐づきます）。<br>
           Discord アカウントを作り直した人は［紐づけ解除］を押し、新しい Discord で申請し直してもらってください。<br>
           社員番号・ユーザー名・入社年度・所属を直すときは［編集］を押してください。</div>
         <div class="list" id="users"></div>
@@ -242,6 +242,9 @@
 
 <script src="gameclock.js"></script>
 <script>
+  // パスワードでのログインがまだ使えるか（Discord がないサーバー・期限の前）。終わっていれば false
+  let pwOpen = true;
+  GokkoCrew.discordConfig().then((c) => { pwOpen = !(c.enabled && c.passwordClosed); if (data) draw(); });
   const $ = (id) => document.getElementById(id);
   let key = "";
   try { key = sessionStorage.getItem("gokkoAdminKey") || ""; } catch (e) {}
@@ -366,6 +369,9 @@
     document.querySelector('.tab[data-tab="edit"]').hidden = !dutyEdit;
     if ((!full && tab === "users") || (!dutyEdit && tab === "edit")) { tab = "duties"; showTab(); }
     const users = data.users;
+    // パスワードでのログインが終わったサーバーでは、パスワードを発行する［登録］と［再発行］を出さない
+    $("pwRegister").hidden = !pwOpen;
+    document.querySelectorAll(".pwOpen").forEach((e) => e.hidden = !pwOpen);
     const dutyIndex = new Map(data.duties.map((d, i) => [d.view.id, i])); // 行路の並び（サーバーが決めた順: グループごと・番号順）
     const missing = data.missing || []; // 割り当ててあるのに、いまの行路表にない行路番号
     const missingSet = new Set(missing.map((m) => m.duty));
@@ -387,7 +393,7 @@
         <td>${[u.discord ? "Discord" : "", u.hasPassword ? `<span class="ng">パスワード</span>` : ""].filter(Boolean).join("・") || `<span class="muted">なし</span>`}</td>
         <td>${u.online ? `<span class="run">ログイン中</span> <span class="mono">${esc(u.train || "")}</span>` : `<span class="muted">${u.last ? "最終 " + t(u.last) : "－"}</span>`}</td>
         <td>${u.created ? new Date(u.created).toLocaleDateString("ja-JP") : ""}</td>
-        <td><button class="small" data-edit="${esc(u.id)}">編集</button> <button class="small" data-reset="${esc(u.id)}">再発行</button>${u.discord ? ` <button class="small" data-unlink="${esc(u.id)}">紐づけ解除</button>` : ""} <button class="small" data-del="${esc(u.id)}">削除</button></td></tr>`).join("")}</table>`);
+        <td><button class="small" data-edit="${esc(u.id)}">編集</button> ${pwOpen ? `<button class="small" data-reset="${esc(u.id)}">再発行</button>` : ""}${u.discord ? ` <button class="small" data-unlink="${esc(u.id)}">紐づけ解除</button>` : ""} <button class="small" data-del="${esc(u.id)}">削除</button></td></tr>`).join("")}</table>`);
 
     // 名簿（勤怠管理の鍵でも見られる。社員番号・ユーザー名・入社年度・所属・担当行路だけ）
     const qId = $("rosterId").value.trim().replace(/^ID:?/i, ""), qName = $("rosterName").value.trim().toLowerCase();
