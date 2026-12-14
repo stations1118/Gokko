@@ -18,7 +18,7 @@ public sealed class RadioMonitorHub(RadioMonitors monitors, RadioPublisher publi
     public async Task<RadioMonitorJoinResult> Join(string? token)
     {
         if (crew.InfoOf(crew.UserOfToken(token)) is not { } me)
-            return new RadioMonitorJoinResult(false, "ログインが切れました。社員番号とパスワードでログインし直してください", "", "");
+            return new RadioMonitorJoinResult(false, "ログインが切れました。ログインし直してください", "", "");
         await Groups.AddToGroupAsync(Context.ConnectionId, Group);
         monitors.Add(Context.ConnectionId, me.Id);
         logger.LogInformation("列車無線のモニター {ConnectionId} ID:{CrewId}", Context.ConnectionId, me.Id);

@@ -23,7 +23,7 @@ public sealed class PhoneHub(RadioPhones phones, RadioActions actions, RadioPubl
     private async Task<PhoneJoinResult> JoinAsync(string? token, bool textOnly)
     {
         if (crew.InfoOf(crew.UserOfToken(token)) is not { } me)
-            return new PhoneJoinResult { Message = "ログインが切れました。社員番号とパスワードでログインし直してください" };
+            return new PhoneJoinResult { Message = "ログインが切れました。ログインし直してください" };
         var old = phones.Add(Context.ConnectionId, me.Id, textOnly);
         logger.LogInformation("スマホの{Kind} {ConnectionId} ID:{CrewId}{Old}", textOnly ? "文字の列車無線" : "受話器", Context.ConnectionId, me.Id, old != null ? "（前のスマホと入れ替え）" : "");
         await publisher.PublishAsync(); // PC の無線機に「スマホ」と出す。スマホにも今の状態を送る

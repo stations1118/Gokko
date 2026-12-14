@@ -16,7 +16,7 @@ public sealed class ConductorPhoneHub(ConductorPhones phones, CrewRelay relay, C
     public async Task<PhoneJoinResult> Join(string? token)
     {
         if (crew.InfoOf(crew.UserOfToken(token)) is not { } me)
-            return new PhoneJoinResult { Message = "ログインが切れました。社員番号とパスワードでログインし直してください" };
+            return new PhoneJoinResult { Message = "ログインが切れました。ログインし直してください" };
         var old = phones.Add(Context.ConnectionId, me.Id);
         if (old != null) await Clients.Client(old).SendAsync(ConductorPhoneProtocol.ReceiveReplaced);
         logger.LogInformation("スマホの車掌盤 {ConnectionId} ID:{CrewId}{Old}", Context.ConnectionId, me.Id, old != null ? "（前のスマホと入れ替え）" : "");
