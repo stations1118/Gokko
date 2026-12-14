@@ -159,6 +159,20 @@ public sealed class ProtectionRadio(GameData data, PlayerRegistry players, Incid
             }).ToList();
     }
 
+    /// <summary>人（運転士）が発報した分だけの一覧（司令用管理画面の強制解除用。自動運転列車の発報は別の欄で扱う）。</summary>
+    public List<object> ManualView()
+    {
+        lock (_lock)
+            return _active.Values.Where(t => !IsAuto(t.Id)).OrderBy(t => t.StartedUtc).Select(t => (object)new
+            {
+                id = t.Id,
+                train = t.Train,
+                at = data.Line.ZoneLabel(t.Center),
+                range = RangeLabel(t),
+                started = t.StartedUtc
+            }).ToList();
+    }
+
     /// <summary>司令員へ配る、発報の一覧（発報した時点の場所のまま。古い順）。</summary>
     public List<Gokko.Common.ProtectionSource> Sources()
     {
