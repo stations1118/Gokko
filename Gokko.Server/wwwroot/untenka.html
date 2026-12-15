@@ -1446,10 +1446,6 @@
       P.push(`<line x1="${L.x(t)}" x2="${L.x(t)}" y1="${TOP - 6}" y2="${L.height - 18}" stroke="#5f6773" stroke-width="${m === 0 || m === 30 ? 1.8 : five ? 1 : 0.6}"/>`);
       if (m % every === 0) P.push(`<text x="${L.x(t)}" y="${L.height - 4}" text-anchor="middle" font-size="10" fill="#9aa3ae">${fmt(t).slice(0, 5)}</text>`);
     }
-    // 1日の境（翌3時）。ここから右は、左端の3時台と同じもの
-    P.push(`<rect x="${L.x(DAY0 + DAY)}" y="${TOP - 6}" width="${L.x(DAY1) - L.x(DAY0 + DAY)}" height="${L.height - 18 - TOP + 6}" fill="#4fc3f7" opacity="0.06"><title>翌日の3時台（左端と同じ）</title></rect>`,
-      `<line x1="${L.x(DAY0 + DAY)}" x2="${L.x(DAY0 + DAY)}" y1="${TOP - 6}" y2="${L.height - 18}" stroke="#4fc3f7" stroke-width="1.6" stroke-dasharray="6 4"/>`,
-      `<text x="${L.x(DAY0 + DAY) + 4}" y="${TOP - 8}" font-size="10" fill="#4fc3f7">翌日（左端と同じ）</text>`);
     // 所定の列車: 薄く。関係する列車は少し濃く。運行は折返でつなぐ
     const byNo = new Map(shownPlan.map((p) => [p.name, p]));
     const faint = [], strong = [];
