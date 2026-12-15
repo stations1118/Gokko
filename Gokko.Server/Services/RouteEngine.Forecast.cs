@@ -60,12 +60,13 @@ public sealed partial class RouteEngine
         // もう走った列車・発車時刻を EdgeLateSeconds 過ぎた列車は出さない
         var now = NowSec();
         var taken = 0;
-        foreach (var (p, t) in EdgeTrains())
+        // 一覧は作り置きなので、夜と朝のつなぎ目では、今に近い日の時刻に直して並べ直す（4時前に、4時過ぎの列車を前の朝の列車と見ないように）
+        foreach (var (p, t) in EdgeTrains().Select(x => (x.P, T: NearNow(x.T))).OrderBy(x => x.T))
         {
             if (taken >= EdgeScheduled) break;
             if (t < now - EdgeLateSeconds) continue;
             if (running.Contains(p.Train) || list.Any(x => x.Train == p.Train)) continue;
-            if (_seenAt.TryGetValue(p.Train, out var seen) && seen <= now + 1 && now - seen < 6 * 3600) continue;
+            if (_seenAt.TryGetValue(p.Train, out var seenAt) && NearNow(seenAt) is var seen && seen <= now + 1 && now - seen < 6 * 3600) continue;
             list.Add(p);
             taken++;
         }
@@ -117,7 +118,7 @@ public sealed partial class RouteEngine
         var stop = p.Dia.Stops.FirstOrDefault(x => x.StationId == stationId);
         if (stop == null) return null;
         var arr = StopArr(p.Dia, stop); // 催物用臨停設定の臨時停車は、通過時刻の少し前に着く
-        return depart ? DiaTime.DaySec(stop.Dep) ?? DiaTime.DaySec(arr) : DiaTime.DaySec(arr) ?? DiaTime.DaySec(stop.Dep);
+        return depart ? NearSec(stop.Dep) ?? NearSec(arr) : NearSec(arr) ?? NearSec(stop.Dep);
     }
 
     /// <summary>

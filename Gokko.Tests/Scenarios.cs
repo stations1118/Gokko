@@ -40,6 +40,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         list.Add(GroupSwap());
         list.Add(FromTrackChanged());
         list.Add(GroupCutContinue());
+        list.Add(AcrossFour());
         list.Add(CrossingProtect(false));
         list.Add(CrossingProtect(true));
         list.Add(KintaiRoles());
@@ -400,6 +401,75 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         if (bad.Count > 0)
             throw new InvalidOperationException($"運転課のグループの運休・差し替えが通告になっています: {string.Join(" / ", bad.Select(n => $"第{n.Number}号 {n.Train} {string.Join("・", n.Ticket)}"))}");
         d.Log($"運転課のグループの運休・差し替え（{string.Join("・", trains)}）は下書きまでで、通告は出ていない（通告は全部で {notices.Count}件）");
+    }
+
+    /// <summary>
+    /// 終夜運転の列車が、運転日の切り替わり（4時）をまたいでも、発車の順が逆にならない。館浜の別の番線から 3:57 と 4:03 に出る上りを走らせる。
+    /// 4時前を「27:57」、4時過ぎを「4:03」とじかに比べると、発車の順が逆になり、4時ちょうどに見込みの線が飛ぶ（決まり「見込みの線が飛ぶ」で出る）。
+    /// </summary>
+    private static Scenario AcrossFour()
+    {
+        const string first = "臨398", second = "臨498";
+        string? token = null, groupId = null;
+        static string? S(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        static double Sec(string? t) => Rules.TryParseTime(t ?? "", out var s) ? s : -1;
+        static string Hms(double s) => $"{(int)(s / 3600) % 24:00}:{(int)(s / 60) % 60:00}:{(int)s % 60:00}";
+        var steps = new List<Step>
+        {
+            new(0.2, "館浜を 3:57 に出る 臨398 と、別の番線を 4:03 に出る 臨498 のグループを適用する", async d =>
+            {
+                token = await d.CrewTokenAsync("試験の運転課", "運転課課長代理", "司令員");
+                var plan = await d.CrewCallAsync(token, HttpMethod.Get, "/api/untenka/plan", null);
+                var bas = await d.CrewCallAsync(token, HttpMethod.Get, "/api/untenka/base", null);
+                string Id(string name) => S(bas.GetProperty("stations").EnumerateArray().First(x => S(x, "name") == name), "id")!;
+                var (from, to) = (Id("館浜"), Id("日野森"));
+                List<JsonElement> Ss(JsonElement t) => t.GetProperty("stops").EnumerateArray().ToList();
+                // 館浜から日野森まで走る所定の普通を、館浜の番線の違う2本
+                var srcs = plan.GetProperty("trains").EnumerateArray().Where(t => !t.GetProperty("trial").GetBoolean() && S(t, "type") == "普通" && Ss(t) is var s
+                        && S(s[0], "st") == from && s.FindIndex(x => S(x, "st") == to) > 0 && s[0].GetProperty("track").ValueKind == JsonValueKind.Number)
+                    .GroupBy(t => Ss(t)[0].GetProperty("track").GetInt32()).Select(g => g.First()).Take(2).ToList();
+                if (srcs.Count < 2) throw new InvalidOperationException("館浜の別の番線から日野森へ走る所定の普通が2本ありません（場面の前提が変わった）");
+                object Train(JsonElement src, string number, string unyo, double dep)
+                {
+                    var ss = Ss(src);
+                    ss = ss.Take(ss.FindIndex(x => S(x, "st") == to) + 1).ToList();
+                    var shift = dep - Sec(S(ss[0], "dep"));
+                    string? T(string? t) => t == null ? null : Hms(Sec(t) + shift + 86400);
+                    return new { number, type = "普通", unyo, label = "", dest = "", cars = 4, turnHow = "なし", turnNext = "", turnVia = "", from = "", @base = false,
+                        stops = ss.Select((s, i) => new { st = S(s, "st"), stop = i == 0 || i == ss.Count - 1 ? "停" : S(s, "stop"), arr = i == 0 ? null : T(S(s, "arr") ?? S(s, "dep")),
+                            dep = i == ss.Count - 1 ? null : T(S(s, "dep") ?? S(s, "arr")), track = s.GetProperty("track").ValueKind == JsonValueKind.Number ? s.GetProperty("track").GetInt32() : (int?)null }).ToList() };
+                }
+                var trains = new[] { Train(srcs[0], first, "90", 3 * 3600 + 57 * 60), Train(srcs[1], second, "91", 4 * 3600 + 3 * 60) };
+                var chk = await d.CrewCallAsync(token, HttpMethod.Post, "/api/untenka/check", new { trains });
+                var errs = chk.GetProperty("errors").EnumerateArray().Select(x => x.GetString()!).ToList();
+                if (errs.Count > 0) throw new InvalidOperationException($"確かめで誤り: {string.Join(" / ", errs)}");
+                groupId = S(await d.CrewCallAsync(token, HttpMethod.Post, "/api/untenka/groups", new { name = "試験の4時またぎ", trains, overnight = true }), "id");
+                await d.CrewCallAsync(token, HttpMethod.Post, "/api/untenka/act", new { id = groupId, action = "submit" });
+                await d.CrewCallAsync(token, HttpMethod.Post, "/api/untenka/act", new { id = groupId, action = "approve" });
+                await d.CrewCallAsync(token, HttpMethod.Post, "/api/dia/temptrains", new { id = groupId, action = "apply" });
+            }),
+        };
+        // 臨時列車の発は決まり「早発」の記録に入らないので、一覧の状態で走り出したのを見る
+        var left = new Dictionary<string, double>();
+        for (var t = 5.0; t <= 24; t += 0.5)
+        {
+            var at = t;
+            steps.Add(new(at, "臨398・臨498 が館浜を出るのを見る", async d =>
+            {
+                foreach (var (train, status) in await d.AiStatusesAsync())
+                    if (train is first or second && status.StartsWith("走行中", StringComparison.Ordinal) && left.TryAdd(train, at)) d.Log($"{train} が走り出した（始めてから {at}分）");
+            }));
+        }
+        steps.Add(new(24.2, "臨398 も 臨498 も、館浜を遅れずに出た", async d =>
+        {
+            foreach (var (train, due) in new[] { (first, 7), (second, 13) }) // 3:50 から 3:57・4:03 まで
+                if (!left.TryGetValue(train, out var at)) throw new InvalidOperationException($"{train} が館浜を出ていません: {await d.AiStatusAsync(train)}");
+                else if (at < due - 0.5 || at > due + 1.5)
+                    throw new InvalidOperationException($"{train} が館浜を、始めてから {at}分で出ました（ダイヤは {due}分）。4時またぎで、後の列車を待っていないか見てください");
+            await d.CrewCallAsync(token!, HttpMethod.Post, "/api/dia/temptrains", new { id = groupId, action = "cancel" });
+        }));
+        return new Scenario("4時をまたぐ終夜の発車の順", "03:50", 25,
+            "館浜の別の番線から 3:57 と 4:03 に出る上りの臨時列車が、どちらも遅れずに、時刻の順で出る。4時ちょうどに、見込みの線が飛ばない", steps);
     }
 
     /// <summary>
