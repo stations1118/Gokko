@@ -429,13 +429,25 @@ public sealed partial class AiTrains : BackgroundService
 
     private void CoverChain(DiaTrain? d, HashSet<string> covered)
     {
+        // 最初の列車の発車から先へ進んだ時間。1周して翌日の列車（同じ列番）に戻る所で止める: 終夜運転で、最後の列車から最初の列車へつなぐと、
+        // 続きが輪になる。止めないと、出現前の2本がお互いを「もう1本の続き」として消し合い、どちらも出なくなる
+        static TimeSpan? DepOf(DiaTrain x) => x.Stops.Select(s => DiaTime.TimeOfDay(s.Dep ?? s.Arr)).FirstOrDefault(t => t != null);
+        var total = 0.0;
+        var last = d != null ? DepOf(d) : null;
         for (var k = 0; k < 10 && d != null; k++)
         {
             if (_rail.DiaOf("解" + d.Number) is { } split && covered.Add(split.Number)) CoverChain(split, covered);
             var nextNo = d.Next?.Number ?? (_rail.Turns.TurnOf(d) is { Kind: "折返", Number: { Length: > 0 } tn } ? tn : null);
             if (nextNo == null) break;
+            var nd = _rail.DiaOf(nextNo);
+            if (nd != null && DepOf(nd) is { } dep)
+            {
+                if (last is { } l) total += ((dep - l).TotalSeconds % DiaTime.Day + DiaTime.Day) % DiaTime.Day;
+                if (total > 20 * 3600) break;
+                last = dep;
+            }
             covered.Add(RailData.NormalizeTrain(nextNo));
-            d = _rail.DiaOf(nextNo);
+            d = nd;
         }
     }
 

@@ -127,7 +127,7 @@
     <div id="editor" hidden>
       <fieldset><legend>グループの内容</legend>
         <div class="row">名前: <input id="gName" type="text" maxlength="30" size="18">
-          <label title="終電から始発までの間に走らせる列車を作ります。4時〜6時の時刻を翌朝として扱い、翌6時までのスジを引けます。留置になる所定の列車を前運用にしたり、翌朝の所定の列車（始発）を後運用にしたりできます"><input type="checkbox" id="gOvernight"> 終夜（翌6時まで）</label>
+          <label title="終電から始発までの間に走らせる列車を作ります。1日は3時〜翌3時の1周で、27時を過ぎた分は翌朝の3時として左側（朝）に入ります。2日・3日続けて走らせるときは、同じ1周をくり返します。留置になる所定の列車を前運用にしたり、翌朝の所定の列車（始発）を後運用にしたりできます"><input type="checkbox" id="gOvernight"> 終夜</label>
           <span id="gStatus"></span> <span id="gApplied"></span> <span class="muted" id="gOwner"></span></div>
         <div class="row" id="gCommentRow" hidden><span class="muted">ひとこと:</span> <span id="gComment"></span></div>
         <div class="row">
@@ -267,20 +267,46 @@
   const stById = {};
 
   // ---- 時刻 ----
+  const half = (t) => String(t || "").trim().replace(/[０-９：]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+  const hourOf = (t) => parseInt(half(t), 10);
   function sec(t) {
-    const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(String(t || "").trim().replace(/[０-９：]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)));
+    const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(half(t));
     if (!m) return null;
-    let v = +m[1] * 3600 + +m[2] * 60 + (+m[3] || 0);
-    if (v < dayStart()) v += 86400;
-    return v;
+    if (+m[1] > 47 || +m[2] > 59 || +(m[3] || 0) > 59) return null;
+    const v = (+m[1] * 3600 + +m[2] * 60 + (+m[3] || 0)) % DAY; // 「27:30」「29:00」と打っても 3:30・5:00
+    return v < DAY_START ? v + DAY : v;
   }
-  // 運転日の始まり: ふだんは4時（4時前は翌日）、終夜のグループは6時（4時〜6時も翌朝）
-  const dayStart = () => (cur && cur.overnight ? 6 : 4) * 3600;
+  // 1日は3時〜26時台の1周（3・4・…・24・25・26）。27時を過ぎた分は、翌朝の3時として朝の側に入る。
+  // 3時をまたぐ前後は、near（同じ列車の中）と after（つなぎ）で見る。サーバー（TempTrains.cs の Next・After・AutoNext）と同じ決まり
+  const DAY = 86400, DAY_START = 3 * 3600;
+  const mod = (v) => ((v % DAY) + DAY) % DAY;
+  const fold = (v) => mod(v - DAY_START) + DAY_START; // 3時〜26時台の値にする
+  // 同じ列車の中で、時刻 prev に続く時刻 v（3時をまたいだら24時間を足して続ける。prev より少し前なら、そのまま前の時刻）
+  function near(prev, v) {
+    if (prev == null || v == null) return v;
+    const gap = mod(v - prev);
+    return prev + (gap <= DAY / 2 ? gap : gap - DAY);
+  }
+  // 列車の駅ごとの着・発（3時をまたいでも続けた秒）
+  function runTimes(stops) {
+    let last = null;
+    const next = (v) => { v = near(last, v); if (v != null) last = v; return v; };
+    return stops.map((s) => { const arr = next(sec(s.arr)), dep = next(sec(s.dep)); return { arr, dep }; });
+  }
+  // つなぎの前（from。着）から見た、あとの時刻 v（発）。3時をまたぐつなぎは翌日の時刻にする。前後がおかしければ v のまま（from より前）。
+  // 翌日とみなすのは、ふだんは6時間後まで、終夜は21時間後まで
+  function oldDay(v) { v = mod(v); return v < (cur && cur.overnight ? 6 : 4) * 3600 ? v + DAY : v; } // 前の区切り（ふだんは4時、終夜は6時）。自動の折り返しの並びに使う
+  function after(from, v) {
+    if (from == null || v == null || v >= from) return v;
+    return v + DAY - from <= (cur && cur.overnight ? 21 : 6) * 3600 || oldDay(v) >= oldDay(from) ? v + DAY : v;
+  }
   function fmt(v) {
-    v = Math.round(v) % 86400;
+    v = mod(Math.round(v));
     const p = (n) => String(n).padStart(2, "0");
     return `${p(Math.floor(v / 3600))}:${p(Math.floor(v / 60) % 60)}:${p(v % 60)}`;
   }
+  // 手で打った「27:30」「24:10」のような書き方は、3:30・0:10 に直す（24時より前の時刻・読めない文字はそのまま）
+  const typed = (t) => { const s = t.trim(), v = sec(s); return v != null && hourOf(s) >= 24 ? short(fmt(v)) : s; };
   const short = (t) => (t ? String(t).replace(/:00$/, "") : "");
   const shortH = (t) => esc(short(t)); // HTML に書くとき（時刻は手で打った文字なので、ほかの欄と同じく esc する）
 
@@ -349,7 +375,6 @@
     $("gName").disabled = !ed;
     $("gOvernight").checked = !!cur.overnight;
     $("gOvernight").disabled = !ed;
-    reshapePlan();
     $("gStatus").innerHTML = `<span class="st st-${esc(cur.status)}">${esc(cur.status)}</span>`;
     $("gApplied").innerHTML = cur.applied ? '<span class="applied">適用中</span>' : "";
     $("gOwner").textContent = cur.id ? `作成 ${cur.ownerName || cur.owner}${cur.approvedBy ? `・承認 ID:${cur.approvedBy}` : ""}` : "（まだ保存していません）";
@@ -409,12 +434,12 @@
       if (q.name === n || gone.has(q.name)) continue;
       const k = q.stops.findIndex((s, i) => i > 0 && s.st === st && (i === q.stops.length - 1 || s.stop === "停"));
       if (k < 0) continue;
-      const t = sec(q.stops[k].arr || q.stops[k].dep);
-      if (dep != null && t != null && t <= dep && dep - t < 3 * 3600) out.push({ n: q.name, t, gap: dep - t, end: k === q.stops.length - 1 });
+      const t = sec(q.stops[k].arr || q.stops[k].dep), gap = dep != null && t != null ? mod(dep - t) : null;
+      if (gap != null && gap < 3 * 3600) out.push({ n: q.name, t, gap, end: k === q.stops.length - 1 });
     }
     for (const t of cur.trains) {
       const l = !t.base && t.number && t.stops.length ? t.stops[t.stops.length - 1] : null;
-      if (l && l.st === st) { const tt = sec(l.arr || l.dep) ?? 0; out.push({ n: t.number, t: tt, gap: dep != null ? dep - tt : 0, end: true, temp: true }); }
+      if (l && l.st === st) { const tt = sec(l.arr || l.dep) ?? 0; out.push({ n: t.number, t: tt, gap: dep != null ? after(tt, dep) - tt : 0, end: true, temp: true }); }
     }
     return out.sort((a, b) => b.t - a.t);
   }
@@ -633,12 +658,12 @@
     }).join("");
     $("yDel").disabled = yard.steps.length <= 1;
     // 後運用: この駅から出る、このグループの列車（着いたあとに出るもの）
-    const lastT = yard.steps[yard.steps.length - 1].time;
-    const cands = cur.trains.filter((x) => x !== t && x.number && x.stops.length >= 2 && x.stops[0].st === yard.st && (sec(x.stops[0].dep) ?? 0) >= yard.arr)
-      .sort((a, b) => (sec(a.stops[0].dep) ?? 0) - (sec(b.stops[0].dep) ?? 0));
+    const lastT = yard.steps[yard.steps.length - 1].time, depAt = (x) => after(yard.arr, sec(x.stops[0].dep)) ?? 0;
+    const cands = cur.trains.filter((x) => x !== t && x.number && x.stops.length >= 2 && x.stops[0].st === yard.st && depAt(x) >= yard.arr)
+      .sort((a, b) => depAt(a) - depAt(b));
     const keep = $("yNext").value;
     $("yNext").innerHTML = `<option value="">（なし。最後の番線で止めておく）</option>` + cands.map((x) =>
-      `<option value="${esc(x.number)}" ${x.number === keep ? "selected" : ""}>${esc(x.number)} ${shortH(x.stops[0].dep)}発 ${esc(x.dest || stById[x.stops[x.stops.length - 1].st]?.name || "")}行${(sec(x.stops[0].dep) ?? 0) < lastT ? "（入換より前に出る）" : ""}</option>`).join("");
+      `<option value="${esc(x.number)}" ${x.number === keep ? "selected" : ""}>${esc(x.number)} ${shortH(x.stops[0].dep)}発 ${esc(x.dest || stById[x.stops[x.stops.length - 1].st]?.name || "")}行${depAt(x) < lastT ? "（入換より前に出る）" : ""}</option>`).join("");
   }
   $("ySteps").onchange = (ev) => {
     const i = ev.target.dataset.y, it = ev.target.dataset.yt;
@@ -655,7 +680,7 @@
     if (it != null) {
       const v = sec(ev.target.value.trim());
       if (v == null) alert("時刻の形が違います（例 10:05）");
-      else yard.steps[+it].time = v;
+      else yard.steps[+it].time = near(+it ? yard.steps[+it - 1].time : yard.arr, v);
     }
     drawYard();
   };
@@ -763,12 +788,12 @@
     const first = t.stops[0], dep = first && sec(first.dep);
     if (!first || /^[解連]/.test(t.number || "")) return [];
     const at = (x) => x.stops.find((s) => s.st === first.st);
-    const when = (x) => sec(at(x).arr || at(x).dep) ?? 0;
+    const ago = (x) => (dep == null ? -(sec(at(x).arr || at(x).dep) ?? 0) : mod(dep - (sec(at(x).arr || at(x).dep) ?? 0))); // 着いてから、この列車が出るまで
     // 発駅に停車し（そこから出る列車は除く）、この列車が出る前の3時間以内に着く列車。近い順に20本まで
     const ok = (x) => x !== t && x.number && !/^[解連]/.test(x.number) && x.turnHow !== "連結" && at(x) && at(x).stop === "停" && at(x) !== x.stops[0]
-      && (dep == null || (when(x) <= dep && when(x) >= dep - 3 * 3600));
+      && (dep == null || ago(x) <= 3 * 3600);
     const mine = cur.trains.filter(ok), names = new Set(mine.map((x) => x.number));
-    return [...mine, ...basePartners().filter((x) => !names.has(x.number) && ok(x))].sort((a, b) => when(b) - when(a)).slice(0, 20);
+    return [...mine, ...basePartners().filter((x) => !names.has(x.number) && ok(x))].sort((a, b) => ago(a) - ago(b)).slice(0, 20);
   }
   function drawPrev(t) {
     const splits = splitCandidates(t), sp = splitOf(t), spParent = sp ? sp.number.slice(1) : "", cuts = cutCandidates(t);
@@ -811,7 +836,7 @@
         const last = ps === p.stops[p.stops.length - 1];
         let dep = last ? (sec(ps.arr || ps.dep) ?? 0) + 120 : (sec(ps.dep || ps.arr) ?? 0) + 60;
         const tdep = sec(t.stops[0].dep);
-        if (tdep != null) dep = Math.min(dep, tdep);
+        if (tdep != null) dep = Math.min(dep, near(dep, tdep));
         const sp = other || { unyo: t.unyo, number, type: "回送", label: "", dest: "", cars: 0, turnVia: "", turnTime: null, stops: [] };
         Object.assign(sp, { turnHow: "発", turnNext: t.number, stops: [{ st: ps.st, stop: "停", arr: null, dep: fmt(dep), track: ps.track ?? null }] });
         if (!other) cur.trains.splice(cur.trains.indexOf(t), 0, sp);
@@ -848,7 +873,7 @@
       // 連結できる番線（手前で止まってから、入換信号機で番線へ入れる番線）に着く列車だけ
       const canCouple = (x) => { const r = stById[end.st]?.rules?.[dirOf(x)], tk = at(x).track; return !r || tk == null || (r.couple || []).includes(tk); };
       const ok = (x) => x !== t && at(x) && at(x).stop === "停" && x.stops[x.stops.length - 1] !== at(x) && canCouple(x);
-      const when = (x) => sec(at(x).arr || at(x).dep) ?? 0, ready = sec(end.arr || end.dep);
+      const ready = sec(end.arr || end.dep), when = (x) => after(ready, sec(at(x).arr || at(x).dep)) ?? 0;
       const mineC = cur.trains.filter(ok).sort((a, b) => when(a) - when(b));
       const baseC = basePartners().filter((x) => ok(x) && (ready == null || when(x) >= ready)).sort((a, b) => when(a) - when(b)).slice(0, 40);
       const keep = t.turnNext && !mineC.some((x) => x.number === t.turnNext) && !baseC.some((x) => x.number === t.turnNext) && basePartners().find((x) => x.number === t.turnNext);
@@ -856,7 +881,7 @@
     }
     const arr = sec(end.arr || end.dep), d = dirOf(t), same = t.turnHow === "種別変更";
     // 構内入換（1駅だけで発の時刻がない列車）は、着の時刻（入換で番線に入る時刻）で比べる
-    const dep0 = (x) => sec(x.stops[0].dep || (x.stops.length === 1 ? x.stops[0].arr : null)) ?? 0;
+    const dep0 = (x) => after(arr, sec(x.stops[0].dep || (x.stops.length === 1 ? x.stops[0].arr : null))) ?? 0;
     const okNext = (x) => x !== t && x.stops[0] && x.stops[0].st === end.st && (arr == null || dep0(x) >= arr)
         && (!d || !dirOf(x) || t.turnHow === "入換" || /^解/.test(t.number || "") || (dirOf(x) === d) === same); // 切り離した車両は、どちらの向きにも出られる
     const mineN = cur.trains.filter(okNext).sort((a, b) => dep0(a) - dep0(b));
@@ -942,6 +967,7 @@
   for (const [id, key] of [["tTurnHow", "turnHow"], ["tTurnNext", "turnNext"], ["tTurnVia", "turnVia"], ["tTurnTime", "turnTime"]]) {
     $(id).onchange = () => {
       const t = cur.trains[curTrain];
+      if (key === "turnTime") $(id).value = typed($(id).value);
       t[key] = $(id).value.trim() || (key === "turnTime" ? null : "");
       // 番線を移る入換（"@5"）: 入換の線は空にし、後運用の発車の番線をその番線にする
       if (key === "turnVia" && t.turnVia.startsWith("@")) {
@@ -1110,7 +1136,7 @@
   field("tDest", "dest", (v) => v.trim());
   $("tDep").onchange = () => {
     const t = cur.trains[curTrain];
-    if (t.stops[0]) { t.stops[0].dep = $("tDep").value.trim(); dirty = true; manual.delete(t); autoFill(t); autoNumber(t); drawHint(t); drawStops(t); drawTrains(); }
+    if (t.stops[0]) { t.stops[0].dep = $("tDep").value = typed($("tDep").value); dirty = true; manual.delete(t); autoFill(t); autoNumber(t); drawHint(t); drawStops(t); drawTrains(); }
   };
 
   // 発駅〜終点の駅を並べる（今の停車・時刻は、同じ駅なら残す）
@@ -1203,7 +1229,7 @@
       drawStops(t);
     } else if (k === "track") s.track = el.value === "" ? null : +el.value;
     else {
-      s[k] = el.value.trim() || null;
+      s[k] = (el.value = typed(el.value)) || null;
       if (+el.dataset.i === 0 && k === "dep") { $("tDep").value = el.value; manual.delete(t); autoFill(t); autoNumber(t); drawHint(t); }
       else manual.add(t);
     }
@@ -1223,20 +1249,10 @@
   let diaTimer = 0;
 
   // 列車の点（ゾーン・時刻）と、駅ごとの着・発・停車・番線
-  // 運転日の始まり（終夜で6時）が変わったら、所定の線の形を作り直す
-  let planStart = null;
-  function reshapePlan() {
-    if (!plan || planStart === dayStart()) return;
-    planStart = dayStart();
-    for (const p of plan) p.sh = shape(p.stops);
-  }
   function shape(stops) {
-    const pts = [], st = new Map();
-    let last = null;
-    // 運転日の始まりをまたぐ列車（終夜で、5時台に出て6時を過ぎる所定の列車など）は、続けて翌日の時刻にする
-    const day = (v) => { if (v != null && last != null && v < last - 12 * 3600) v += 86400; if (v != null) last = v; return v; };
-    for (const s of stops) {
-      const a = day(sec(s.arr)), d = day(sec(s.dep));
+    const pts = [], st = new Map(), times = runTimes(stops); // 3時をまたぐ列車は、続けて翌日の時刻にする
+    for (const [i, s] of stops.entries()) {
+      const { arr: a, dep: d } = times[i];
       if (a == null && d == null) continue;
       const track = s.track ?? null;
       if (a != null) pts.push({ z: s.y, t: a, track });
@@ -1245,6 +1261,8 @@
     }
     return { pts, st };
   }
+  // 線の形を dt 秒ずらしたもの（翌日・前の日に走る同じ列車）
+  const shifted = (sh, dt) => (dt ? { pts: sh.pts.map((p) => ({ ...p, t: p.t + dt })), st: new Map([...sh.st].map(([z, s]) => [z, { ...s, arr: s.arr + dt, dep: s.dep + dt }])) } : sh);
   const zoneOf = (id) => stById[id]?.zone;
   const nameAt = (z) => base.stations.find((s) => s.zone === z)?.name || "";
 
@@ -1266,10 +1284,14 @@
     const out = [];
     const dirMe = Math.sign(me.sh.pts[me.sh.pts.length - 1].z - me.sh.pts[0].z);
     const zs = [...me.sh.st.keys()];
-    for (const o of others) {
-      if (o.sh.pts.length < 2) continue;
-      const oT0 = o.sh.pts[0].t, oT1 = o.sh.pts[o.sh.pts.length - 1].t;
-      if (oT1 < me.sh.pts[0].t - 600 || oT0 > me.sh.pts[me.sh.pts.length - 1].t + 600) continue;
+    const mT0 = me.sh.pts[0].t - 600, mT1 = me.sh.pts[me.sh.pts.length - 1].t + 600;
+    for (const o0 of others) {
+      if (o0.sh.pts.length < 2) continue;
+      // 3時をまたぐ列車とは、翌日・前の日にずらして時刻の重なる方で比べる
+      const oT0 = o0.sh.pts[0].t, oT1 = o0.sh.pts[o0.sh.pts.length - 1].t;
+      const dt = [0, DAY, -DAY].find((x) => oT1 + x >= mT0 && oT0 + x <= mT1);
+      if (dt == null) continue;
+      const o = dt ? { ...o0, sh: shifted(o0.sh, dt) } : o0;
       const dirO = Math.sign(o.sh.pts[o.sh.pts.length - 1].z - o.sh.pts[0].z);
       const why = [];
       if (dirO === dirMe) {
@@ -1310,9 +1332,13 @@
     return out;
   }
 
-  // ---- 描き方は運転整理用のダイヤグラム（diapanel.js）に合わせる: 4時〜27時を横に並べ、駅名の列は左に固定。詳細表示は番線ごとの段 ----
-  // 図の時刻の範囲: ふだんは4時〜27時、終夜は6時〜30時（翌6時）。layout で決め直す
-  let DAY0 = 4 * 3600, DAY1 = 27 * 3600;
+  // ---- 描き方は運転整理用のダイヤグラム（diapanel.js）に合わせる: 3時〜翌4時を横に並べ、駅名の列は左に固定。詳細表示は番線ごとの段 ----
+  // 図の時刻の範囲: 3時〜翌4時（28時）。3時台は左端と右端の両方に出す（3時をまたぐ列車を続けて見られるように）
+  const DAY0 = DAY_START, DAY1 = DAY_START + DAY + 3600;
+  // 図に出す位置: その時刻の幅（t0〜t1）が図に入る、24時間ずつのずらし（翌朝に入る分は左端にも、朝の3時台は右端にも）
+  const copies = (t0, t1) => [0, -DAY, DAY].filter((d) => t1 + d >= DAY0 && t0 + d <= DAY1);
+  const ring = (t0, t1, html) => (html ? copies(t0, t1).map((d) => (d ? `<g transform="translate(${d / 60 * dv.minPx},0)">${html}</g>` : html)).join("") : "");
+  const ringPts = (pts, html) => ring(pts[0].t, pts[pts.length - 1].t, html);
   const SNAP = 15, TOP = 18, BOTTOM = 22, RIGHT = 10;
   let dv = { split: false, minPx: 6, stationPx: 24, trackPx: 13 };
   try { dv = { ...dv, ...JSON.parse(localStorage.getItem("gokkoUntenkaDia") || "{}") }; } catch (e) {}
@@ -1354,8 +1380,6 @@
       const a = band[zones[i - 1]], c = band[zones[i]];
       return a.bottom + (z - zones[i - 1]) / (zones[i] - zones[i - 1]) * (c.top - a.bottom);
     };
-    DAY0 = dayStart();
-    DAY1 = cur && cur.overnight ? 30 * 3600 : 27 * 3600;
     const x = (t) => left + (t - DAY0) / 60 * dv.minPx;
     return { band, left, height, y: yOf, x, t: (px) => DAY0 + (px - left) / dv.minPx * 60, w: x(DAY1) + RIGHT };
   }
@@ -1422,6 +1446,10 @@
       P.push(`<line x1="${L.x(t)}" x2="${L.x(t)}" y1="${TOP - 6}" y2="${L.height - 18}" stroke="#5f6773" stroke-width="${m === 0 || m === 30 ? 1.8 : five ? 1 : 0.6}"/>`);
       if (m % every === 0) P.push(`<text x="${L.x(t)}" y="${L.height - 4}" text-anchor="middle" font-size="10" fill="#9aa3ae">${fmt(t).slice(0, 5)}</text>`);
     }
+    // 1日の境（翌3時）。ここから右は、左端の3時台と同じもの
+    P.push(`<rect x="${L.x(DAY0 + DAY)}" y="${TOP - 6}" width="${L.x(DAY1) - L.x(DAY0 + DAY)}" height="${L.height - 18 - TOP + 6}" fill="#4fc3f7" opacity="0.06"><title>翌日の3時台（左端と同じ）</title></rect>`,
+      `<line x1="${L.x(DAY0 + DAY)}" x2="${L.x(DAY0 + DAY)}" y1="${TOP - 6}" y2="${L.height - 18}" stroke="#4fc3f7" stroke-width="1.6" stroke-dasharray="6 4"/>`,
+      `<text x="${L.x(DAY0 + DAY) + 4}" y="${TOP - 8}" font-size="10" fill="#4fc3f7">翌日（左端と同じ）</text>`);
     // 所定の列車: 薄く。関係する列車は少し濃く。運行は折返でつなぐ
     const byNo = new Map(shownPlan.map((p) => [p.name, p]));
     const faint = [], strong = [];
@@ -1432,7 +1460,7 @@
       if (!b || vk == null || vk === b.track || a.z !== b.z) continue;
       const key = `${a.z}:${vk}`, t = Math.max(a.t + 60, viaFree.get(key) ?? -Infinity);
       enterAt.set(p.name, t);
-      viaFree.set(key, Math.max(t + 60, sec(p.shunt.time) ?? b.t - 120) + 60); // 出る番線へ移り終えたら、引上線は空く
+      viaFree.set(key, Math.max(t + 60, near(a.t, sec(p.shunt.time) ?? b.t - 120)) + 60); // 出る番線へ移り終えたら、引上線は空く
     }
     // 運休（このグループで運休になる列車）: 運休の区間を赤い点線で描く。打ち切りの列車・運休の列車へは、折返の線を引かない
     const cancelBy = new Map(cancelView.map((c) => [c.number, c]));
@@ -1445,14 +1473,14 @@
         const pts = p.sh.pts, z = zoneOf(cx.at);
         const i1 = cx.kind === "全" ? 0 : pts.findIndex((q) => q.z === z), i2 = pts.map((q) => q.z).lastIndexOf(z);
         const [keep, gone] = cx.kind === "全" || i1 < 0 ? [[], pts] : cx.kind === "先" ? [pts.slice(0, i1 + 1), pts.slice(i1)] : [pts.slice(i2), pts.slice(0, i2 + 1)];
-        if (keep.length >= 2) strong.push(`<polyline points="${ptsStr(L, keep)}" fill="none" stroke="${color}" stroke-width="1.3"><title>${esc(p.name)} ${esc(cx.text)}</title></polyline>`);
+        if (keep.length >= 2) strong.push(ringPts(keep, `<polyline points="${ptsStr(L, keep)}" fill="none" stroke="${color}" stroke-width="1.3"><title>${esc(p.name)} ${esc(cx.text)}</title></polyline>`));
         if (gone.length >= 2) {
-          strong.push(`<polyline points="${ptsStr(L, gone)}" fill="none" stroke="#ff6b6b" stroke-width="1.6" stroke-dasharray="5 3"><title>${esc(p.name)} ${esc(cx.text)}</title></polyline>`);
-          strong.push(`<text ${labelAt(L, gone, 3)} font-size="9" fill="#ff6b6b">${esc(p.name)} 運休</text>`);
+          strong.push(ringPts(gone, `<polyline points="${ptsStr(L, gone)}" fill="none" stroke="#ff6b6b" stroke-width="1.6" stroke-dasharray="5 3"><title>${esc(p.name)} ${esc(cx.text)}</title></polyline>`));
+          strong.push(ringPts(gone, `<text ${labelAt(L, gone, 3)} font-size="9" fill="#ff6b6b">${esc(p.name)} 運休</text>`));
         }
         if (cx.kind === "差替" && keep.length) {
           // 差し替え: 車両を回す列車から、差し替える駅でこの列車へつなぐ（水色）
-          strong.push(`<text ${labelAt(L, keep, 3)} font-size="9" fill="#4fc3f7">${esc(p.name)}（${esc(cx.swapFrom || "")} の車両）</text>`);
+          strong.push(ringPts(keep, `<text ${labelAt(L, keep, 3)} font-size="9" fill="#4fc3f7">${esc(p.name)}（${esc(cx.swapFrom || "")} の車両）</text>`));
           const mp = byNo.get(cx.swapFrom), mm = !mp && mine.find((m) => m.t.number === cx.swapFrom);
           const mpts = mp ? mp.sh.pts : mm ? mm.sh.pts : null;
           const j = mpts ? (mm ? mpts.length - 1 : mpts.map((q) => q.z).lastIndexOf(z >= 0 && cx.at ? z : keep[0].z)) : -1;
@@ -1467,10 +1495,10 @@
         if (nx && nx.sh.pts.length && !turnGone(p.turn)) strong.push(link(L, p.sh.pts[p.sh.pts.length - 1], nx.sh.pts[0], color, 1.1, null));
         continue;
       }
-      if (p.over) out.push(`<polyline points="${ptsStr(L, p.orig.pts)}" fill="none" stroke="${color}" stroke-width="1" stroke-dasharray="2 3"><title>${esc(p.name)}（変える前）</title></polyline>`);
+      if (p.over) out.push(ringPts(p.orig.pts, `<polyline points="${ptsStr(L, p.orig.pts)}" fill="none" stroke="${color}" stroke-width="1" stroke-dasharray="2 3"><title>${esc(p.name)}（変える前）</title></polyline>`));
       else {
-        out.push(`<polyline points="${ptsStr(L, p.sh.pts)}" fill="none" stroke="${color}" stroke-width="${rel.has(p.name) ? 1.3 : 1.1}"/>`);
-        out.push(`<text ${labelAt(L, p.sh.pts, 3)} font-size="9" fill="${color}">${esc(p.name)}</text>`);
+        out.push(ringPts(p.sh.pts, `<polyline points="${ptsStr(L, p.sh.pts)}" fill="none" stroke="${color}" stroke-width="${rel.has(p.name) ? 1.3 : 1.1}"/>`
+          + `<text ${labelAt(L, p.sh.pts, 3)} font-size="9" fill="${color}">${esc(p.name)}</text>`));
       }
       const nx = p.turn && !turnGone(p.turn) && byNo.get(p.turn);
       if (nx && nx.sh.pts.length) {
@@ -1489,14 +1517,18 @@
     // 後運用: 手で決めたもの（そのまま折返・入換して折返）、自動なら同じ運行番号の次の列車、「折り返さない」ならつながない
     const byUnyo = new Map();
     for (const m of mine) { if (m.t.base) continue; if (!byUnyo.has(m.unyo)) byUnyo.set(m.unyo, []); byUnyo.get(m.unyo).push(m); }
-    for (const list of byUnyo.values()) list.sort((a, b) => a.sh.pts[0].t - b.sh.pts[0].t);
+    for (const list of byUnyo.values()) list.sort((a, b) => oldDay(a.sh.pts[0].t) - oldDay(b.sh.pts[0].t));
     const mineHasPrev = new Set(), mineHasNext = new Set();
     for (const m of mine) {
       if (m.t.base) continue;
       const how = m.t.turnHow || "";
       let nx = null;
       if (how === "発" || how === "入換" || how === "種別変更") nx = mine.find((x) => x !== m && x.t.number && x.t.number === m.t.turnNext);
-      else if (how === "") { const list = byUnyo.get(m.unyo); nx = list[list.indexOf(m) + 1] || null; }
+      else if (how === "") { const list = byUnyo.get(m.unyo); nx = list[list.indexOf(m) + 1] || null;
+        // いちばん最後の列車は、着いてから3時間以内に同じ駅から出るなら、最初の列車へつなぐ（1周して翌日も続けて走る。サーバーの AutoNext と同じ）
+        const f = list[0], e = m.sh.pts[m.sh.pts.length - 1];
+        if (!nx && f !== m && f.sh.pts[0].z === e.z && mod(f.sh.pts[0].t - e.t) <= 3 * 3600) nx = f;
+      }
       // 後運用が所定の列車（終夜の翌朝の始発）・増結車の連結も、そこで終わりではない
       if (nx || ((how === "発" || how === "入換" || how === "連結") && m.t.turnNext)) mineHasNext.add(m);
       if (!nx) continue;
@@ -1516,17 +1548,18 @@
     for (const m of mine) {
       if (m.t.turnHow !== "連結") continue;
       const p = mine.find((x) => x !== m && x.t.number && x.t.number === m.t.turnNext) || byNo.get(m.t.turnNext), a = m.sh.pts[m.sh.pts.length - 1];
-      const pt = p && timeAt(p.sh, a.z, true);
+      let pt = p && timeAt(p.sh, a.z, true);
+      if (pt != null) pt = after(fold(a.t), fold(pt)) + a.t - fold(a.t);
       if (pt == null || pt < a.t) continue;
-      mineP.push(`<polyline points="${L.x(a.t)},${L.y(a.z, a.track)} ${L.x(pt)},${L.y(a.z, a.track)}" fill="none" stroke="${DC[m.type] || "#a0a0a0"}" stroke-width="1.6" stroke-dasharray="2 3"/>`);
+      mineP.push(ring(a.t, pt, `<polyline points="${L.x(a.t)},${L.y(a.z, a.track)} ${L.x(pt)},${L.y(a.z, a.track)}" fill="none" stroke="${DC[m.type] || "#a0a0a0"}" stroke-width="1.6" stroke-dasharray="2 3"/>`));
       const pi = p.sh.pts.findIndex((q) => q.z === a.z);
       coupleAt.push({ pt: { t: pt, z: a.z, track: a.track }, color: DC[m.type] || "#a0a0a0", adj: pi > 0 ? p.sh.pts[pi - 1] : null }); // 三角は、連結する列車の来た向きを向く
     }
     const ed = editable();
     for (const m of mine) {
       const color = DC[m.type] || "#e6e8eb", sel = m.i === curTrain;
-      if (m.sh.pts.length >= 2) mineP.push(`<polyline points="${ptsStr(L, m.sh.pts)}" fill="none" stroke="${color}" stroke-width="${sel ? 2.4 : 1.6}"/>`);
-      mineP.push(`<text ${labelAt(L, m.sh.pts, 5)} font-size="11" font-weight="600" fill="${color}" paint-order="stroke" stroke="#2b2f36" stroke-width="3">${esc(m.name)}</text>`);
+      if (m.sh.pts.length >= 2) mineP.push(ringPts(m.sh.pts, `<polyline points="${ptsStr(L, m.sh.pts)}" fill="none" stroke="${color}" stroke-width="${sel ? 2.4 : 1.6}"/>`));
+      mineP.push(ringPts(m.sh.pts, `<text ${labelAt(L, m.sh.pts, 5)} font-size="11" font-weight="600" fill="${color}" paint-order="stroke" stroke="#2b2f36" stroke-width="3">${esc(m.name)}</text>`));
     }
     P.push(`<g clip-path="url(#dgClip)" pointer-events="none">${mineP.join("")}</g>`);
     // 入庫（運用の終わり）は△、出庫（運用の始まり）は〇、連結（終点でほかの列車に連結）は▼
@@ -1540,14 +1573,14 @@
       const tip = kind === "out" ? "出庫" : kind === "in" ? "入庫" : "連結";
       if (kind === "out") {
         const r = 6, cy = below ? y + r : y - r;
-        inout.push(`<circle cx="${x.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r}" fill="none" stroke="${color}" stroke-width="1.5" opacity="${op}"><title>${tip}</title></circle>`);
+        inout.push(ring(pt.t, pt.t, `<circle cx="${x.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r}" fill="none" stroke="${color}" stroke-width="1.5" opacity="${op}"><title>${tip}</title></circle>`));
         return;
       }
       const h = 12, w = 7, far = below ? y + h : y - h; // 線の端（y）と、反対の辺（far）
       const tri = (apexY, baseY) => `M${x.toFixed(1)},${apexY.toFixed(1)} L${(x + w).toFixed(1)},${baseY.toFixed(1)} L${(x - w).toFixed(1)},${baseY.toFixed(1)} Z`;
       // 入庫・連結とも、頂点を線の端に置き、線の来た向きを向ける（上から来たら△▲、下から来たら▽▼）
       const d = tri(y, far);
-      inout.push(`<path d="${d}" fill="${kind === "in" ? "none" : color}" stroke="${color}" stroke-width="1.5" stroke-linejoin="round" opacity="${op}"><title>${tip}</title></path>`);
+      inout.push(ring(pt.t, pt.t, `<path d="${d}" fill="${kind === "in" ? "none" : color}" stroke="${color}" stroke-width="1.5" stroke-linejoin="round" opacity="${op}"><title>${tip}</title></path>`));
     };
     // 所定の列車: 前の列車がない（その列車になる列車がない）なら出庫、終点のあとがなければ入庫。このグループの臨時列車につないだもの（前運用・後運用）は除く
     const planPrev = new Set(shownPlan.map((p) => p.turn).filter((n) => n));
@@ -1586,16 +1619,17 @@
     // ◆（このグループの列車の駅ごと）。途中の停車駅は着（左半分）と発（右半分）に分ける（離せば長く停車できる）。
     // 通過駅・発駅は発の◆、終点は着の◆
     for (const m of mine) {
+      const times = runTimes(m.t.stops);
       m.t.stops.forEach((s, si) => {
+        const { arr: ta, dep: td } = times[si];
         const z = zoneOf(s.st), first = si === 0, last = si === m.t.stops.length - 1;
         if (z == null) return;
-        const marks = last && !first ? [{ k: "a", tm: sec(s.arr || s.dep), shape: "full" }]
-          : s.stop === "停" && !first ? [{ k: "a", tm: sec(s.arr || s.dep), shape: "left" }, { k: "d", tm: sec(s.dep), shape: "right" }]
-          : [{ k: "d", tm: sec(s.dep || s.arr), shape: "full" }];
+        const marks = last && !first ? [{ k: "a", tm: ta ?? td, shape: "full" }]
+          : s.stop === "停" && !first ? [{ k: "a", tm: ta ?? td, shape: "left" }, { k: "d", tm: td, shape: "right" }]
+          : [{ k: "d", tm: td ?? ta, shape: "full" }];
         const y = L.y(z, s.track), stopFill = s.stop === "停";
-        for (const mk of marks) {
-          if (mk.tm == null) continue;
-          const x = L.x(mk.tm);
+        for (const mk of marks) for (const off of mk.tm == null ? [] : copies(mk.tm, mk.tm)) {
+          const x = L.x(mk.tm + off); // 3時台の◆は、左端と右端の両方に出す（どちらでも動かせる）
           const what = mk.k === "a" ? "着" : s.stop === "停" ? "発" : "通過";
           const tip = `${m.name} ${stById[s.st]?.name}: ${s.stop === "停" ? "停車" : "通過"}${s.track != null ? ` ${s.track}番線` : ""} ${fmt(mk.tm)}${what}`
             + (ed ? (mk.k === "a" && !last ? "　横にずらすと着の時刻（停車時間が変わる）" : "　横にずらすと時刻（この先もまとめて。Shift でこの駅だけ）")
@@ -1625,12 +1659,20 @@
     const want = cur.id ?? "new";
     if (scrolledFor !== want) {
       scrolledFor = want;
-      const first = mine.length ? Math.min(...mine.map((m) => m.sh.pts[0].t)) - 15 * 60 : 10 * 3600;
+      const first = mine.length ? firstOf(mine) - 15 * 60 : 10 * 3600;
       box.scrollLeft = Math.max(0, L.x(first) - L.left);
     } else box.scrollLeft = keep;
     $("relations").innerHTML = !mine.length ? "" : lines.length
       ? lines.map((l) => `<li><b class="mono">${esc(l.me)}</b> × <span class="mono" style="color:${TYPE_COLORS[l.o.type] || "#000"}">${esc(l.o.name)}</span>（${esc(l.o.type)}）: ${esc(l.w)}</li>`).join("")
       : `<li class="muted">関係する列車はありません</li>`;
+  }
+
+  // グループを開いたときに見せる時刻: 1周の中で、列車のいちばん長く空く所のあとに出る列車（終夜なら、朝の3時台でなく夜の最初の列車）
+  function firstOf(mine) {
+    const ts = mine.map((m) => fold(m.sh.pts[0].t)).sort((a, b) => a - b);
+    let best = ts[0], gap = ts[0] + DAY - ts[ts.length - 1];
+    for (let i = 1; i < ts.length; i++) if (ts[i] - ts[i - 1] > gap) { gap = ts[i] - ts[i - 1]; best = ts[i]; }
+    return best;
   }
 
   // 列番の置き場所: 線の傾きに沿って斜めに。最初の斜めの所（駅を出てから次の駅まで）の始まりに置く。止まっているだけの線（1駅だけ）は水平
@@ -1649,8 +1691,12 @@
   // 入換（shunt）なら、着いて1分ほどで引上線などの段（詳細表示で段があれば）へ入り、入換の時刻に発車の番線へ移る
   // （入換の時刻は、引上線から発車の番線へ動き出す時刻。そのまま番線を移るだけの入換は、入換の時刻に移る）
   function link(L, a, b, color, width, shunt) {
+    // 3時をまたぐつなぎは、翌日の時刻まで引く（図では右端から左端へ続く）
+    b = { ...b, t: after(fold(a.t), fold(b.t)) + a.t - fold(a.t) };
     if (b.t < a.t) return "";
-    if (a.z !== b.z) return `<line x1="${L.x(a.t)}" y1="${L.y(a.z, a.track)}" x2="${L.x(b.t)}" y2="${L.y(b.z, b.track)}" stroke="${color}" stroke-width="${width}" stroke-dasharray="3 3"/>`;
+    if (shunt) shunt = { ...shunt, t: near(a.t, shunt.t) };
+    const line = (html) => ring(a.t, b.t, html);
+    if (a.z !== b.z) return line(`<line x1="${L.x(a.t)}" y1="${L.y(a.z, a.track)}" x2="${L.x(b.t)}" y2="${L.y(b.z, b.track)}" stroke="${color}" stroke-width="${width}" stroke-dasharray="3 3"/>`);
     const ya = L.y(a.z, a.track), yb = L.y(b.z, b.track);
     let pts;
     if (shunt) {
@@ -1672,7 +1718,7 @@
         }
       }
     } else pts = [[a.t, ya], [Math.max(a.t, b.t - 60), ya], [b.t, yb]];
-    return `<polyline points="${pts.map(([t, y]) => `${L.x(t).toFixed(1)},${y.toFixed(1)}`).join(" ")}" fill="none" stroke="${color}" stroke-width="${width}"${shunt ? ` stroke-dasharray="6 2"` : ""}><title>${shunt ? `入換（${esc(shunt.label || "")}）` : "折返"}</title></polyline>`;
+    return line(`<polyline points="${pts.map(([t, y]) => `${L.x(t).toFixed(1)},${y.toFixed(1)}`).join(" ")}" fill="none" stroke="${color}" stroke-width="${width}"${shunt ? ` stroke-dasharray="6 2"` : ""}><title>${shunt ? `入換（${esc(shunt.label || "")}）` : "折返"}</title></polyline>`);
   }
 
   function svgPoint(ev) {
@@ -1772,11 +1818,12 @@
     // 駅と駅の間は、所定の最速タイム（なければ SNAP 秒）より短くしない（走る時間が0の縦の線や、ありえない速さにならないように）。
     // 隣り合う駅の最速は、止まる列車（各駅停車）のものしかないことが多いので、どちらかを通過するなら SNAP 秒だけにする（どの種別でも。速すぎは確かめで止まる駅どうしの区間で知らせる）
     const runMin = (a, b) => Math.max(SNAP, (a && b && a.stop === "停" && b.stop === "停" && minRuns.get(`${a.st}>${b.st}`)) || 0);
-    const prevT = p ? Math.max(sec(p.arr) ?? -Infinity, sec(p.dep) ?? -Infinity) + runMin(p, s) : null;
+    const times = runTimes(st), pt = times[si - 1], nt = times[si + 1]; // 3時をまたぐ列車も続けた時刻で比べる
+    const prevT = p ? Math.max(pt.arr ?? -Infinity, pt.dep ?? -Infinity) + runMin(p, s) : null;
     // 次の駅に時刻がまだないときは、次の駅で止めない（前は null から引いて、ずらせる幅が負の数になっていた）
-    const nextAt = n ? sec(n.arr) ?? sec(n.dep) : null;
+    const nextAt = n ? nt.arr ?? nt.dep : null;
     const nextT = nextAt != null ? nextAt - runMin(s, n) : null;
-    const arr = sec(s.arr), dep = sec(s.dep);
+    const { arr, dep } = times[si];
     if (k === "a") {
       const b = arr ?? dep;
       return { min: prevT != null ? prevT - b : -Infinity, max: !last && dep != null ? dep - b : Infinity };
@@ -1794,7 +1841,7 @@
       if (s.track == null) s.track = defTrack(s.st, dir, "停");
       fixTracks(t);
     } else {
-      const d = sec(s.dep) - sec(s.arr || s.dep);
+      const d = mod(sec(s.dep) - sec(s.arr || s.dep));
       s.stop = "通"; s.dep = s.arr || s.dep; s.arr = null;
       if (d) for (let j = si + 1; j < st.length; j++) { for (const k of ["arr", "dep"]) if (st[j][k]) st[j][k] = fmt(sec(st[j][k]) - d); }
     }
@@ -1945,7 +1992,6 @@
       planCouples = j.couples || [];
       minRuns = new Map((j.minRuns || []).map((x) => [`${x.from}>${x.to}`, x.sec]));
       plan = j.trains.map((t) => ({ name: t.train, type: t.type, turn: t.turn, couple: t.couple || null, prev: !!t.prev, unyo: t.unyo, stay: !!t.stay, shunt: t.shunt, trial: !!t.trial, stops: t.stops, sh: shape(t.stops) }));
-      planStart = dayStart();
       if (cur && curTrain >= 0 && cur.trains[curTrain]) drawPrev(cur.trains[curTrain]);
       if (cur && curTrain >= 0 && cur.trains[curTrain]) drawTurn(cur.trains[curTrain]); // 連結・切り離しの相手に所定の列車を出す
       drawCancels(); // 運休の行の所定の時刻
@@ -1964,14 +2010,14 @@
   // 時刻を入れていない通過駅は、前後の時刻のある駅を結ぶ線がその駅を通る時刻（駅の位置で割り振る。15秒単位）を入れる。入れた駅の数を返す
   function fillPassTimes(t) {
     let n = 0;
-    const timeOf = (s, first) => (first ? sec(s.arr) ?? sec(s.dep) : sec(s.dep) ?? sec(s.arr));
+    const timeOf = (i, first) => { const x = runTimes(t.stops)[i]; return first ? x.arr ?? x.dep : x.dep ?? x.arr; }; // 3時をまたいでも続けた時刻
     t.stops.forEach((s, i) => {
       if (s.stop !== "通" || sec(s.dep) != null) return;
       let p = i - 1, q = i + 1;
-      while (p >= 0 && timeOf(t.stops[p], false) == null) p--;
-      while (q < t.stops.length && timeOf(t.stops[q], true) == null) q++;
+      while (p >= 0 && timeOf(p, false) == null) p--;
+      while (q < t.stops.length && timeOf(q, true) == null) q++;
       if (p < 0 || q >= t.stops.length) return;
-      const ta = timeOf(t.stops[p], false), tb = timeOf(t.stops[q], true);
+      const ta = timeOf(p, false), tb = timeOf(q, true);
       const za = zoneOf(t.stops[p].st), zb = zoneOf(t.stops[q].st), z = zoneOf(s.st);
       if (za == null || zb == null || z == null || za === zb || tb < ta) return;
       s.dep = fmt(snap(ta + (tb - ta) * (z - za) / (zb - za)));
