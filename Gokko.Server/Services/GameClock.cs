@@ -48,6 +48,22 @@ public sealed class GameClock
         Changed?.Invoke();
     }
 
+    /// <summary>
+    /// 再起動の前の時刻に戻す。時刻を設定し直したのではなく続きなので、<see cref="Changed"/> は呼ばない
+    /// （0時をまたいで再起動したときに、車両の割り当てが次の日へ進まないように）。
+    /// </summary>
+    public void Resume(TimeSpan time, bool running, double speed)
+    {
+        lock (_lock)
+        {
+            _base = time;
+            _setUtc = DateTime.UtcNow;
+            _running = running;
+            _speed = Math.Clamp(speed, 0.1, 20);
+            _generation++;
+        }
+    }
+
     /// <summary>時刻を保ったまま、進める・止めるを切り替える。</summary>
     public void SetRunning(bool running)
     {

@@ -247,7 +247,7 @@ app.MapHub<ExtensionHub>(ExtensionProtocol.HubPath);
 app.MapHub<OnboardPhoneHub>(OnboardPhoneHub.Path); // 乗務タブレット（スマホ）のマイクで放送装置に話す
 app.MapHub<ConductorPhoneHub>(ConductorPhoneProtocol.HubPath); // スマホの車掌盤（タッチでドア扱い）
 app.MapAdminEndpoints(options);
-app.MapServerRestart(options); // サーバーの再起動（司令用管理画面。管理者だけ。systemd に起こし直してもらう）
+app.MapServerRestart(options, dataDir); // サーバーの再起動（司令用管理画面。管理者だけ。systemd に起こし直してもらう）
 app.MapDiscordEndpoints(options);
 app.MapExtensionEndpoints(options);
 app.MapOnboardEndpoints(); // 乗務タブレット（スマホ）から放送装置を扱う
@@ -269,5 +269,7 @@ app.Services.GetRequiredService<RouteEngine>().RinjiPendingAt = (train, station)
 rinji.AiCars = rinjiAi.CarsNow; // 元の列車から立てた特発臨は、元の列車の両数を引き継ぐ
 rinji.Changed += message => incidentLog.Note(message);
 rinji.Removed += numbers => rinjiAi.RemoveNumbers(numbers);
+
+app.RestoreAfterRestart(dataDir); // 司令用管理画面から再起動したときは、前のロープレ時刻・運転モードに戻す（Data/RestartState.json）
 
 app.Run();
