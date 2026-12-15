@@ -31,10 +31,21 @@ internal static class DiaTime
     /// <summary>ダイヤの時刻の文字 → 運転日の秒（4時前は翌日）。読めなければ null。</summary>
     public static double? DaySec(string? text) => Sec(text) is { } v ? DaySec(v) : null;
 
+    /// <summary>0時からの秒（0〜24時未満）にする。負の値（前の日の時刻）も。</summary>
+    public static double Mod(double sec) => (sec % Day + Day) % Day;
+
+    /// <summary>
+    /// 夜と朝のつなぎ目で、運転日の秒 sec を、今（運転日の秒 now）から見た近いほうの日の時刻にする。終夜運転の列車が4時をまたぐので、
+    /// 0時〜4時に見た朝の時刻（12時より前）は翌日へ（＋24時間）、4時〜8時に見た夜の時刻（20時より後）は前の日へ（−24時間）。
+    /// ほかの時間はそのまま（昼の比べは変えない）。こうすると、3:58 と 4:02 の前後が、4時の前でも後でも正しく比べられる
+    /// </summary>
+    public static double NearNight(double sec, double now) =>
+        now >= Day && sec < Day / 2 ? sec + Day : now < DayStart + 4 * 3600 && sec >= 20 * 3600 ? sec - Day : sec;
+
     /// <summary>秒 → "HH:mm:ss"（24時以降は 0時からの時刻で書く）。</summary>
     public static string Format(double sec)
     {
-        var t = (int)Math.Round(sec);
+        var t = (int)Mod(Math.Round(sec));
         return $"{t / 3600 % 24:00}:{t / 60 % 60:00}:{t % 60:00}";
     }
 

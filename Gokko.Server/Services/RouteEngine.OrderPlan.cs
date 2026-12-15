@@ -52,7 +52,7 @@ public sealed partial class RouteEngine
         var stop = run.Dia?.Stops.FirstOrDefault(x => x.StationId == stationId);
         if (stop == null) return null;
         var arr = StopArr(run.Dia!, stop); // 催物用臨停設定の臨時停車は、通過時刻の少し前に着く
-        return depart ? DiaTime.DaySec(stop.Dep) ?? DiaTime.DaySec(arr) : DiaTime.DaySec(arr) ?? DiaTime.DaySec(stop.Dep);
+        return depart ? NearSec(stop.Dep) ?? NearSec(arr) : NearSec(arr) ?? NearSec(stop.Dep);
     }
 
     /// <summary>
@@ -168,7 +168,7 @@ public sealed partial class RouteEngine
                 var shuntIn = present.Where(x => x.S.IsStart && x.S.ShuntFrom != null && x.S.Shunt != GroupState.Requested).ToList();
                 present = present.Except(shuntIn).ToList();
                 double ShuntAt((TrainRun R, StationRun S, double A, double D, int? Track, bool Ends) x) =>
-                    x.R.Dia != null && DiaShuntTimes.TryGetValue(x.R.Dia.Number, out var st) ? Math.Min(st, x.D) : x.D - 120;
+                    x.R.Dia != null && ShuntSec(x.R.Dia.Number) is { } st ? Math.Min(st, x.D) : x.D - 120;
                 // 番線に入る順: もう着いている列車 → 手前から着く列車（着く順）と、入換で入る列車（入換の時刻）を時刻で合わせる
                 var sequence = present.Select(x => (X: x, Kind: 0)).ToList();
                 var pendingShunt = new Queue<(TrainRun R, StationRun S, double A, double D, int? Track, bool Ends)>(shuntIn.OrderBy(ShuntAt));

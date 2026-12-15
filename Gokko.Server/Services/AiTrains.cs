@@ -105,7 +105,23 @@ public sealed partial class AiTrains : BackgroundService
     // ---- 自動運転列車アリ/ナシ（アリなら、ダイヤの列車を時刻に合わせて自動で出す） ----
     private bool _enabled;
     private readonly HashSet<string> _errorLogged = new(); // 例外を記録した列車（同じ列車で何度も書かない）
-    private readonly HashSet<string> _spawned = new(); // 自動で出した・続けて走った列番（同じ列車を二度出さない）
+    /// <summary>
+    /// 自動で出した・続けて走った列番 → そのロープレ時刻（同じ列車を二度出さない）。12時間たったら忘れる（ForgetOld）: 終夜運転で日をまたいで
+    /// 続けて走らせると、次の日も同じ列番の列車を出すため（忘れないと、2日目は自動運転列車が1本も出なかった）
+    /// </summary>
+    private readonly Dictionary<string, TimeSpan> _spawned = new();
+
+    /// <summary>出した・続けて走った列番を覚える（_lock の中で）。</summary>
+    private void NoteSpawned(string number) => _spawned[RailData.NormalizeTrain(number)] = _clock.Now ?? TimeSpan.Zero;
+
+    /// <summary>
+    /// 覚えてから12時間たった列番を忘れる（_lock の中で。周期ごとに呼ぶので、12時間を過ぎた所で「これから先の時刻」に見える）。
+    /// ロープレ時刻を飛ばした・戻したときは、周期の側で全部忘れる。時計の細かい合わせ直しで消さないように、1時間の余裕をみる
+    /// </summary>
+    private static void ForgetOld(Dictionary<string, TimeSpan> seen, TimeSpan now)
+    {
+        foreach (var number in seen.Where(x => DiaTime.Wrap(now - x.Value) < -TimeSpan.FromHours(1)).Select(x => x.Key).ToList()) seen.Remove(number);
+    }
     private HashSet<string> _userTrains = new();       // ユーザーの列車（出勤した行路の列車・入力した列番）
     private HashSet<string> _userInGame = new();       // 運転画面に出ているユーザーの列番
     private DateTime _lastSpawnUtc;
@@ -468,7 +484,7 @@ public sealed partial class AiTrains : BackgroundService
                 removed.Add(t.Shown ?? t.Number);
             }
             // 選び直したら、時刻の範囲の中ならもう一度出せるように
-            _spawned.RemoveWhere(n => n.StartsWith("試"));
+            foreach (var n in _spawned.Keys.Where(n => n.StartsWith("試")).ToList()) _spawned.Remove(n);
         }
 
         var message = on.Count == 0 ? "試運転: なし（1本も出しません）" : $"試運転: 運行 {string.Join("・", on)} を走らせます";
@@ -587,7 +603,7 @@ public sealed partial class AiTrains : BackgroundService
             train.Status = $"{st.Name} {track}番線で発車待ち";
             UpdateInfo(train);
             _trains[train.Id] = train;
-            _spawned.Add(number);
+            NoteSpawned(number);
             _log.Note($"にぎやかし: {number}（{cars}両）を {st.Name} {track}番線に出しました" + (takesOver != null ? "（継続乗務の在線を引き継ぎ）" : auto ? "（自動）" : ""));
             return (true, $"{number} を {st.Name} {track}番線に出しました");
         }
@@ -611,7 +627,7 @@ public sealed partial class AiTrains : BackgroundService
         {
             gone = _trains.Where(x => set.Contains(x.Value.Number)).Select(x => x.Key).ToList();
             foreach (var id in gone) _trains.Remove(id);
-            _spawned.ExceptWith(set);
+            foreach (var n in set) _spawned.Remove(n);
         }
         if (gone.Count > 0) _log.Note($"にぎやかし: 臨時列車の取消で {gone.Count}本を消しました");
     }
@@ -1370,7 +1386,7 @@ public sealed partial class AiTrains : BackgroundService
 
         var i = nd.Stops.FindIndex(s => s.StationId == here.StationId);
         var old = t.Number;
-        _spawned.Add(RailData.NormalizeTrain(number));
+        NoteSpawned(number);
         t.Number = number;
         t.Dia = nd;
         (t.CutStation, t.CutRest, t.CutWasStop) = (null, null, false);
@@ -1609,7 +1625,7 @@ public sealed partial class AiTrains : BackgroundService
     /// </summary>
     private void Become(Train t, string number, DiaTrain nd, Dir dir, StationDef st, int track, string platform, int i, TimeSpan? depFallback, DateTime utcNow)
     {
-        _spawned.Add(RailData.NormalizeTrain(number));
+        NoteSpawned(number);
         t.Number = number;
         t.Dia = nd;
         t.Dir = dir;
@@ -1673,7 +1689,7 @@ public sealed partial class AiTrains : BackgroundService
         }
 
         t.Dia = nd;
-        _spawned.Add(RailData.NormalizeTrain(nd.Number));
+        NoteSpawned(nd.Number);
         t.Info.Stops = StopInfos(t.Plan);
         t.PlanVersion = null; // 時刻表にない駅の臨時停車を足し直す
         t.Shown = $"{t.Number} → {nd.Number}";
@@ -2462,7 +2478,7 @@ public sealed partial class AiTrains : BackgroundService
             train.Status = here >= 0 ? $"{train.Plan[here].Name} に停車中" : "停止";
             UpdateInfo(train);
             _trains[train.Id] = train;
-            _spawned.Add(number);
+            NoteSpawned(number);
             _log.Note($"にぎやかし: 継続乗務 {number} の在線を、自動運転の列車として {where} から走らせます");
             return (true, $"{number} を {where} から走らせます", false);
         }
@@ -2515,6 +2531,8 @@ public sealed partial class AiTrains : BackgroundService
             }
             else if (_catchUpAt is { } cuOld && DiaTime.Wrap(n - cuOld) >= CatchUpWindow) _catchUpAt = null;
             _lastGame = n;
+            ForgetOld(_spawned, n);
+            ForgetOld(_heldSeen, n);
 
             // 走っている列車が、このあと続けて・折り返して走る列番
             // 切り離す列車（解874 など）と、その先の列番（回933）も、元の列車（874）が走っていれば出さない（切り離したときに出る）
@@ -2542,7 +2560,7 @@ public sealed partial class AiTrains : BackgroundService
                 var standing = standIn.ContainsKey(number);
                 var standInDia = IsStandInDia(dia, number);
                 if (standInDia && !standing && users.Contains(number) && snapshot.Any(p => p.InGame && !PlayerRegistry.IsVirtual(p.ConnectionId) && RailData.NormalizeTrain(p.CountedTrainNumber) == number)) continue;
-                if (_spawned.Contains(number) || users.Contains(number) && !standInDia || covered.Contains(number) || runningNumbers.Contains(number)) continue;
+                if (_spawned.ContainsKey(number) || users.Contains(number) && !standInDia || covered.Contains(number) || runningNumbers.Contains(number)) continue;
                 if (LaterPartActive(dia, activeNow)) continue;
                 if (Rinji?.IsConversion(number) == true) continue; // 特発臨は出さない（元の列車が発駅で列番を変えて走る。出庫の特発臨は、ふつうの出庫と同じく出す）
                 if (_rail.IsIdleTrial(dia)) continue; // 選ばれていない運行番号の試運転は走らない
