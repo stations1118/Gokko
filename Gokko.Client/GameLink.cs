@@ -117,6 +117,18 @@ public sealed class GameLink
         return SendCommandAsync("SetEmergencyLight", [crossingName, on ? "true" : "false"]);
     }
 
+    /// <summary>
+    /// 在線共有の間の、ゲームの ATS と館浜の過走の扱いをそろえる（シナリオを読み込むときに決まるので、メニュー・読み込み画面でも送る）。
+    /// ・頭打ち照査（freemax112）: 運転士だけ入れる。車掌・添乗・駅係員は、運転士との距離を詰めるのに 110km/h を超えることがあるので入れない
+    ///   （前に運転士をしたときの指定が残らないよう off を送る。off はこの指定をやめるだけで、ゲームの設定が有効なら照査は残る）
+    /// ・館浜で過走したとき、停止位置へ自動で戻さない（noreturn）: 全員
+    /// </summary>
+    public Task SetRunRulesAsync(bool driver) =>
+        SendCommandAsync("mode_request", [driver ? "freemax112_on" : "freemax112_off", "noreturn_on"]);
+
+    /// <summary><see cref="SetRunRulesAsync"/> の指定をやめる（ゲームの設定どおりに戻す）。</summary>
+    public Task ClearRunRulesAsync() => SendCommandAsync("mode_request", ["freemax112_off", "noreturn_off"]);
+
     /// <summary>任意のコマンドを送る。未接続なら例外。</summary>
     public Task SendCommandAsync(string command, string[] args)
     {
