@@ -851,6 +851,28 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 d.Log($"特発臨 9684C: {await d.TokuhatsuAsync(new() { ["train"] = "1684C", ["station"] = "TH67", ["number"] = "9684C", ["type"] = "準急", ["dest"] = "TH65", ["linkTurn"] = true })}");
                 await Expect(d, "9684C", "1785C");
             }),
+            new(14.7, "特発臨 9684C の運行は、車両部の画面で灰色になり、車両部からは編成を変えられない（司令が優先）", async d =>
+            {
+                var token = await d.CrewTokenAsync("試験の車両部", "車両部");
+                var boxes = await d.CrewOnlyCallAsync(token, HttpMethod.Get, "/api/sharyo/boxes", null);
+                var unyo = boxes.GetProperty("unyos").EnumerateArray()
+                    .FirstOrDefault(u => u.GetProperty("trains").EnumerateArray().Any(t => t.GetProperty("number").GetString() == "9684C"));
+                if (unyo.ValueKind != JsonValueKind.Object) throw new InvalidOperationException("箱ダイヤに 9684C の入った運行がありません");
+                var u = unyo.GetProperty("unyo").GetString()!;
+                if (!unyo.GetProperty("trains").EnumerateArray().Any(t => t.GetProperty("number").GetString() == "9684C" && t.GetProperty("rinji").GetBoolean()))
+                    throw new InvalidOperationException($"箱ダイヤの運行{u} の 9684C に、特発臨の印（rinji）が付いていません（画面で灰色になりません）");
+                var sets = unyo.GetProperty("sets").GetString();
+                var text = string.IsNullOrEmpty(sets) ? "4601F" : sets;
+                try
+                {
+                    await d.CrewOnlyCallAsync(token, HttpMethod.Post, "/api/sharyo/cars", new { unyo = u, text });
+                    throw new InvalidOperationException($"特発臨の運行{u} の編成を、車両部から変えられてしまいました");
+                }
+                catch (InvalidOperationException e) when (e.Message.Contains("特発臨です"))
+                {
+                    d.Log($"運行{u}（9684C）: 車両部からの変更は断られた: {e.Message}");
+                }
+            }),
             new(15, "9684C の後運用を 1787C にする", d => Turn(d, "9684C", "1787C")),
             new(15.5, "特発臨 9684C を取り消す", d => Cancel(d, "9684C")),
             new(16, "後運用が時刻表どおりに戻り、記録に2件（司令員の差し替えは1件）", d => AllBack(d, "9684C", 2, 1))
