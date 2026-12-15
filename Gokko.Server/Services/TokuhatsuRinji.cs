@@ -81,13 +81,19 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
     /// 発駅。Train は元の列車（出庫・解放なら空）、Track は止まっている番線（走っている列車・出庫は null）、Depot は出庫の車庫、
     /// SplitFrom は解放する元の列車（Track はその列車が発駅に着く番線）。
     /// </summary>
-    private sealed record From(string Train, StationDef Station, int? Track, string? Depot, string? SplitFrom = null);
+    private sealed record From(string Train, StationDef Station, int? Track, string? Depot, string? SplitFrom = null)
+    {
+        /// <summary>線区の外の車庫（長野区）からの出庫。発駅は三郷で、そこから線区に入る（三郷は通過でもよい）。</summary>
+        public bool Outside => Depot == CarAssign.NaganoDepot;
+        /// <summary>発駅の名前（江原検 など車庫の名前。線区の外の車庫なら、線区に入る駅の名前）。</summary>
+        public string Name => Depot == null || Outside ? Station.Name : Depot;
+    }
 
     /// <summary>自動運転の列車の両数（列番 → 両数。走っていなければ null）。Program.cs で AiTrains につなぐ。</summary>
     public Func<string, int?>? AiCars { get; set; }
 
     /// <summary>出庫に充てる編成を確かめ、両数を返す（Program.cs で CarAssign につなぐ）。</summary>
-    public Func<IReadOnlyList<string>, (List<string>? Parts, int Cars, string? Error)>? CheckSets { get; set; }
+    public Func<string, IReadOnlyList<string>, (List<string>? Parts, int Cars, string? Error)>? CheckSets { get; set; }
 
     public event Action<string>? Changed;
 
@@ -238,7 +244,7 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
                 couple = e.Couple,
                 cars = e.Dia.Cars,
                 sets = e.Sets,
-                station = e.Depot ?? rail.Line.StationName(e.StationId),
+                station = e.Dia.Stops[0].Name,
                 track = e.Track,
                 dest = e.Dia.Dest,
                 dep = e.Dia.Stops[0].Dep,
@@ -310,10 +316,10 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
             var id = ids[i];
             var first = i == 0;
             var last = i == ids.Count - 1;
-            var stop = first || last || stopAt.Contains(id);
+            var stop = first && !f.Outside || last || stopAt.Contains(id);
             if (first)
             {
-                stops.Add(new StopSpec(id, "停", null, Hms(t), startTrack));
+                stops.Add(new StopSpec(id, stop ? "停" : "通", null, Hms(t), startTrack));
                 continue;
             }
 
@@ -339,7 +345,8 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
             depot = f.Depot,
             split = f.SplitFrom,
             station = f.Station.Id,
-            stationName = f.Depot ?? f.Station.Name,
+            stationName = f.Name,
+            outside = f.Outside, // 線区の外の車庫から（発駅の三郷は、停車か通過かを選べる）
             track = startTrack,
             arriving = f.Track == null && f.Depot == null && f.SplitFrom == null, // まだ発駅に着いていない（その番線に入れる）
             cars = f.Depot != null ? r.Cars ?? 6 : f.SplitFrom != null ? r.Cars ?? 2 : CarsOf(f.Train),
@@ -349,7 +356,7 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
             type,
             stops = stops.Select((s, i) => new
             {
-                st = s.St, name = i == 0 && f.Depot != null ? f.Depot : rail.Line.StationName(s.St), stop = s.Stop, arr = s.Arr, dep = s.Dep, track = s.Track,
+                st = s.St, name = i == 0 && f.Depot != null ? f.Name : rail.Line.StationName(s.St), stop = s.Stop, arr = s.Arr, dep = s.Dep, track = s.Track,
                 control = rail.Stations.TryGetValue(s.St, out var sd) && sd.RouteControl
             })
         }, null);
@@ -391,7 +398,7 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
         List<string> sets = [];
         if (f.Depot != null && r.Sets is { Count: > 0 } want && CheckSets != null)
         {
-            var (parts, n, bad) = CheckSets(want);
+            var (parts, n, bad) = CheckSets(f.Depot, want);
             if (parts == null) return bad;
             sets = parts;
             cars = n;
@@ -416,8 +423,8 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
             var s = stops[i];
             var first = i == 0;
             var last = i == stops.Count - 1;
-            var name = first && f.Depot != null ? f.Depot : rail.Line.StationName(s.St);
-            var stop = first || last || s.Stop == "停" ? "停" : "通";
+            var name = first && f.Depot != null ? f.Name : rail.Line.StationName(s.St);
+            var stop = first && !f.Outside || last || s.Stop == "停" ? "停" : "通";
             var arr = first || stop == "通" ? null : NormTime(s.Arr);
             var dep = last ? null : NormTime(s.Dep);
             if (!first && stop == "停" && s.Arr is { Length: > 0 } && arr == null || !last && s.Dep is { Length: > 0 } && dep == null)
@@ -502,7 +509,7 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
 
         if (f.Depot != null)
         {
-            Changed?.Invoke($"特発臨: {number}（{type}・{(sets.Count > 0 ? string.Join("+", sets) + "・" : "")}{cars}両）{f.Depot} {startTrack}番線から出庫 {dia.Stops[0].Dep}発 → {dia.Dest} {dia.Stops[^1].Arr}着{coupleNote}");
+            Changed?.Invoke($"特発臨: {number}（{type}・{(sets.Count > 0 ? string.Join("+", sets.Select(x => x.Split(' ')[0])) + "・" : "")}{cars}両）{f.Depot}{(f.Outside ? $"（{f.Station.Name}" : "")} {startTrack}番線から{(f.Outside ? "）" : "")}出庫 {dia.Stops[0].Dep}発 → {dia.Dest} {dia.Stops[^1].Arr}着{coupleNote}");
             return null;
         }
         if (f.SplitFrom != null)
@@ -674,7 +681,7 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
     private (int? Track, string? Error, bool SetTrack) StartTrack(From f, Dir dir)
     {
         var depart = f.Station.Routes[dir].Depart;
-        var name = f.Depot ?? f.Station.Name;
+        var name = f.Name;
         string NoTrack(IEnumerable<int> tracks, string who)
         {
             var can = depart.Keys.OrderBy(x => x).ToList();
@@ -723,6 +730,7 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
     /// <summary>
     /// 出庫できる車庫: 所定のダイヤで、進路を扱う駅の中の、駅とは別の名前の所から出る列車（江原検 = 江ノ原信号場の 10〜13番線 など）。
     /// 名前ごとに、時刻表で使っている番線をまとめる。
+    /// 長野区（新長野公園の近く）は線区の外なので、線区に入る三郷から出す。番線は、時刻表で三郷に入ってくる下りの列車が使う番線。
     /// </summary>
     public List<(string Name, StationDef Station, List<int> Tracks)> Depots()
     {
@@ -731,7 +739,17 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
             .Where(s => s?.StationId is { } id && s.Track != null && rail.Stations.TryGetValue(id, out var st) && st.RouteControl && s.Name != st.Name)
             .GroupBy(s => (s!.Name, Id: s.StationId!))
             .Select(g => (g.Key.Name, rail.Stations[g.Key.Id], g.Select(s => s!.Track!.Value).Distinct().OrderBy(x => x).ToList()))
+            .Concat(NaganoDepot())
             .OrderBy(x => rail.Line.ZoneOfStation(x.Item2.Id)).ToList();
+    }
+
+    private IEnumerable<(string Name, StationDef Station, List<int> Tracks)> NaganoDepot()
+    {
+        const string entry = "TH57"; // 三郷（線区の新大路方の端）
+        if (!rail.Stations.TryGetValue(entry, out var st)) yield break;
+        var tracks = rail.BaseDia.Values.Where(d => RouteEngine.TrainInfo(d.Number)?.Dir == Dir.Down)
+            .Select(d => d.Stops.FirstOrDefault(s => s.StationId == entry)?.Track).OfType<int>().Distinct().OrderBy(x => x).ToList();
+        if (tracks.Count > 0) yield return (CarAssign.NaganoDepot, st, tracks);
     }
     private List<(string Name, StationDef Station, List<int> Tracks)>? _depots;
 

@@ -29,6 +29,7 @@ window.GokkoRinji = (() => {
       `<option value="${esc(s.id)}" ${s.id === pick ? "selected" : ""}>${esc(s.name)}${hz == null ? "" : s.zone > hz ? "（下り）" : "（上り）"}</option>`)).join("");
   }
 
+  const setNames = (sets) => (sets || []).map((s) => s.replace(/ \d+両$/, "")).join("+"); // 編成番号のない車両は「4300形 4両」→「4300形」
   const startTrack = (plan) => plan.track != null ? `${plan.track}番線` : "着いた番線";
   const fromLabel = (plan) => plan.depot ? `出庫（${plan.depot}・${(plan.sets || []).length ? `${plan.sets.join("+")}・${plan.cars}両` : "編成を選んでください"}）`
     : plan.split ? `解放（${plan.split} から${plan.cars}両を切り離す）` : `${plan.train}${plan.cars ? `（${plan.cars}両）` : ""}`;
@@ -41,7 +42,7 @@ window.GokkoRinji = (() => {
       <div style="overflow-x:auto"><table>
       <tr class="muted"><td>駅</td><td>停車</td><td>着</td><td>発・通過</td><td>番線</td></tr>
       ${plan.stops.map((s, i) => {
-        const fixed = i === 0 || i === n - 1;
+        const fixed = i === 0 && !plan.outside || i === n - 1; // 長野区からの出庫は、三郷を通過にもできる
         return `<tr data-${a}i="${i}"><td>${esc(s.name)}</td>
           <td><label><input type="checkbox" data-${a}stop ${s.stop === "停" ? "checked" : ""} ${fixed ? "disabled" : ""}> ${s.stop === "停" ? "停" : "通"}</label></td>
           <td>${i === 0 || s.stop !== "停" ? "" : `<input data-${a}arr size="8" value="${esc(s.arr || "")}">`}</td>
@@ -87,8 +88,8 @@ window.GokkoRinji = (() => {
     ? `${plan.split} が ${plan.stationName} ${plan.track}番線に着いたら${plan.cars}両を切り離し、${number}（${plan.type}）として ${plan.stops[0].dep} に ${plan.stops[plan.stops.length - 1].name} へ向けて出します。`
       + `${plan.split} は残りの両数で先へ進みます。`
     : plan.depot
-    ? `${plan.depot} の ${plan.track}番線から ${number}（${plan.type}・${(plan.sets || []).join("+")}・${plan.cars}両）を出庫させ、${plan.stops[0].dep} に ${plan.stops[plan.stops.length - 1].name} へ向けて出します。`
-      + "自動運転の列車は、発車時刻の少し前に車庫の番線に出ます。ユーザーが運転するなら、その列番を入れてもらってください。"
+    ? `${plan.outside ? `${plan.depot}（${plan.stationName} ${plan.track}番線から入る）` : `${plan.depot} の ${plan.track}番線`}から ${number}（${plan.type}・${(plan.sets || []).join("+")}・${plan.cars}両）を出庫させ、${plan.stops[0].dep} に ${plan.stops[plan.stops.length - 1].name} へ向けて出します。`
+      + (plan.outside ? `自動運転の列車は、時刻の少し前に ${plan.stationName} に現れます。` : "自動運転の列車は、発車時刻の少し前に車庫の番線に出ます。") + "ユーザーが運転するなら、その列番を入れてもらってください。"
     : `${plan.train} は ${plan.stationName} で打ち切りになり、${number}（${plan.type}）として ${plan.stops[0].dep} に ${plan.stops[plan.stops.length - 1].name} へ向けて出ます。`
     + (plan.arriving ? `${plan.train} が ${plan.stationName} に着いて止まったら変わります。` : "")
     + (user ? "ユーザーの列車なので、運転士に列番の入れ直しを伝えてください。" : "");
@@ -120,7 +121,7 @@ window.GokkoRinji = (() => {
       ${help ? `<div class="muted" style="margin-top:6px">走っている列車から、止まっている駅か、これから通る駅を発駅にして立てます。時刻は標準運転時分から引いた案です（表で直せます）。途中駅・終点の番線は空けておくと、自動進路構成が決めます。
         立てると、元の列車は発駅で打ち切りになり、元の列車の後運用は時刻表どおりに残ります（「元の列車の後運用につなぐ」を選ぶと、特発臨の終点からつなぎます）。
         自動運転の列車は、発駅に着いて止まったら特発臨の列番に変わって走ります（番線は着いた番線）。ユーザーの列車は、タブレットに特発臨が出るので、運転士に列番を入れ直してもらってください。
-        元の列車の代わりに「出庫」を選ぶと、車庫にいる編成を選んで出せます（両数は編成で決まります）。元の列車から立てたときは、元の列車の両数を引き継ぎます。
+        元の列車の代わりに「出庫」を選ぶと、車庫にいる編成を選んで出せます（両数は編成で決まります）。長野区は線区の外なので、三郷から線区に入ります。元の列車から立てたときは、元の列車の両数を引き継ぎます。
         「解放」を選ぶと、走っている列車がこの先で停車する駅で、両数を決めて切り離し、切り離した車両を特発臨として出します（「解」＋元の列番の車両が特発臨に変わります）。
         「終点のあと」で「連結」を選ぶと、終点にあとから着く列車に増結します（終点に着いたら、増結車「連」＋その列番に変わって待ちます）。
         ダイヤグラムの◆の窓で「打ち切り」を選んでも、その駅から立てられます。ロープレ時刻を設定するか、サーバーを再起動すると消えます。</div>` : ""}`;
@@ -202,15 +203,18 @@ window.GokkoRinji = (() => {
         : x.usedBy ? (x.usedBy.startsWith("特発臨") ? `${x.usedBy} に充てています` : `運行${x.usedBy} で走行中です`) : "";
       const item = (value, n, sub, busy) => `<button data-pick="${esc(value)}" data-n="${n}" ${busy ? `disabled title="${esc(busy)}" style="opacity:.4;margin:2px"`
         : base + n > 6 ? `title="選ぶと ${base + n}両になります（6両を超えます）" style="margin:2px;border-color:#e08a00;color:#b36b00"` : `style="margin:2px"`}>${esc(value)}${sub ? `<span class="muted" style="font-size:10px"> ${esc(sub)}</span>` : ""}</button>`;
-      const sizes = [...new Set(cars.catalog.sets.map((x) => x.cars))].sort((a, b) => (a === want ? -1 : b === want ? 1 : a - b));
+      const nagano = form.depot === "長野区" ? cars.catalog.nagano : null; // 長野区からは、長野区の車両だけ
+      const literals = (nagano || cars.catalog).literals;
+      const sets = nagano ? cars.catalog.sets.filter((x) => nagano.pools.includes(x.pool)) : cars.catalog.sets;
+      const sizes = [...new Set(sets.map((x) => x.cars))].sort((a, b) => (a === want ? -1 : b === want ? 1 : a - b));
       // 車庫にいて選べる編成を先に並べる
       pop.innerHTML = `<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><b>${esc(form.depot)}から出庫</b>
           <span class="muted">${cur ? `「${esc(cur.set)}」を差し替える編成を選ぶ` : form.sets.length ? "足す編成を選ぶ" : "充当する編成を選ぶ"}（いま ${setCars()}両。灰色は使用中・検査中、橙は6両を超えます）</span><span style="flex:1"></span><button data-pop-close>×</button></div>`
         + sizes.map((n) => {
-          const list = cars.catalog.sets.filter((x) => x.cars === n).map((x) => ({ x, busy: why(x) })).sort((a, b) => !!a.busy - !!b.busy);
+          const list = sets.filter((x) => x.cars === n).map((x) => ({ x, busy: why(x) })).sort((a, b) => !!a.busy - !!b.busy);
           return `<div style="margin-top:6px"><b>${n}両の編成</b> <span class="muted">空き ${list.filter((v) => !v.busy).length}本</span></div><div>${list.map((v) => item(v.x.set, n, v.x.model, v.busy)).join("")}</div>`;
         }).join("")
-        + (cars.catalog.literals.length ? `<div style="margin-top:6px"><b>編成番号のない車両</b></div><div>${cars.catalog.literals.map((x) => item(x.value, x.cars, `${x.cars}両`, "")).join("")}</div>` : "")
+        + (literals.length ? `<div style="margin-top:6px"><b>編成番号のない車両</b></div><div>${literals.map((x) => item(x.value, x.cars, `${x.cars}両`, "")).join("")}</div>` : "")
         + (cur ? `<div style="margin-top:8px"><button data-pop-remove>この枠を外す</button></div>` : "");
       pop.hidden = false;
       pop.onclick = (ev) => {
@@ -236,7 +240,7 @@ window.GokkoRinji = (() => {
     function drawList() {
       const html = data.list.length === 0 ? `<div class="muted">立てた特発臨はありません</div>`
         : `<table><tr class="muted"><td>列番</td><td>種別</td><td>元の列車</td><td>発</td><td>行先</td><td>後運用</td><td>状態</td><td></td></tr>${data.list.map((r) => `
-          <tr><td><b>${esc(r.number)}</b></td><td>${esc(r.type)}</td><td>${esc(r.from)}${r.depot ? `<br><b>${(r.sets || []).length ? `${esc(r.sets.join("+"))}・` : ""}${r.cars}両</b>` : ""}</td>
+          <tr><td><b>${esc(r.number)}</b></td><td>${esc(r.type)}</td><td>${esc(r.from)}${r.depot ? `<br><b>${(r.sets || []).length ? `${esc(setNames(r.sets))}・` : ""}${r.cars}両</b>` : ""}</td>
             <td>${esc(r.station)} ${r.track != null ? `${r.track}番線` : "（着いた番線）"} ${esc(r.dep)}</td><td>${esc(r.dest)} ${esc(r.arr)}着</td>
             <td>${r.couple ? `連結 ${esc(r.couple)}` : r.turn ? esc(r.turn) : `<span class="muted">なし</span>`}</td>
             <td>${r.started ? `<span class="ok">${r.depot ? "出庫しました" : r.split ? "切り離して走り出しました" : "列番を変えて走り出しました"}</span>`
