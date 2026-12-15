@@ -21,6 +21,32 @@ public static class AdminEndpoints
     public sealed record CarDayRequest(string? Action); // 車両の割り当ての日（next・reset）
     public sealed record CarRepairRequest(string? Set, int Days); // 編成の修繕（日数。0 で取り消し）
 
+    /// <summary>運行番号ごとの車両の割り当て（司令用管理画面・車両部の画面の一覧）。日をまたいで輪のとおりにつなぐ。</summary>
+    internal static object CarsView(CarAssign cars)
+    {
+        var (list, problems, decided, gameTime) = cars.All();
+        var (sets, literals) = cars.Catalog();
+        var (day, trials, setViews, log, links) = cars.Days();
+        var by = cars.ManualByAll();
+        return new
+        {
+            decidedUtc = decided, gameTime, problems,
+            // 日をまたぐ運用: 何日目・その日の試運転・編成ごとの様子（走行キロ・検査）・入場出場の記録
+            day, trials, log,
+            fleet = setViews.Select(v => new { set = v.Set, pool = v.Pool, model = v.Model, cars = v.Cars, km = v.Km, where = v.Where, sinceMonthly = v.SinceMonthly, nextMajor = v.NextMajor, majorIn = v.MajorIn, @out = v.Out, repair = v.Repair, early = v.Early, plan = v.Plan }),
+            // 差し替えの候補: 編成（どの運行で走行中か）と、編成番号のない車両
+            catalog = new
+            {
+                sets = sets.Select(s => new { pool = s.Pool, set = s.Part.Set, model = s.Part.Model, cars = s.Part.Cars, usedBy = s.UsedBy }),
+                literals = literals.Select(p => new { value = p.Model, model = p.Model, cars = p.Cars })
+            },
+            rows = list.Select(a => new { unyo = a.Unyo, table = a.Table, outcome = a.Outcome, formation = a.Parts.Count > 0 ? a.Formation : "", sets = a.Sets, cars = a.Cars, text = a.Parts.Count > 0 ? a.Text : "", manual = a.Manual, limit = cars.Limit(a), numbered = cars.NumberedOnly(a.Table),
+                parts = a.Parts.Select(p => p.Set ?? p.Model), // 編成ごとの入力の枠に入れる値（編成番号のない車両は「4000形 6両」）
+                manualBy = a.Manual ? by.GetValueOrDefault(a.Unyo, CarAssign.ByDispatcher) : "", // 手で決めたのは誰か（司令・車両部）
+                from = links.TryGetValue(a.Unyo, out var l) ? l.From : "", exchange = l.Exchange, next = l.Next }) // 前の日からのつながり・今夜 車庫で交換するか・翌日の運行
+        };
+    }
+
     /// <param name="Kind">抑止の種類（"arrive" 場内・"depart" 出発。省くと両方）。</param>
     public sealed record TrainStationRequest(string Train, string Station, int? Track, bool? Hold, string? Kind);
 
@@ -320,28 +346,7 @@ public static class AdminEndpoints
         MapDiagramControls(dia);
         dia.MapPost("/clock", SetClock);
         // 運行番号ごとの車両の割り当て（司令用管理画面の一覧）。日をまたいで輪のとおりにつなぐ
-        dia.MapGet("/cars", (CarAssign cars) =>
-        {
-            var (list, problems, decided, gameTime) = cars.All();
-            var (sets, literals) = cars.Catalog();
-            var (day, trials, setViews, log, links) = cars.Days();
-            return Results.Ok(new
-            {
-                decidedUtc = decided, gameTime, problems,
-                // 日をまたぐ運用: 何日目・その日の試運転・編成ごとの様子（走行キロ・検査）・入場出場の記録
-                day, trials, log,
-                fleet = setViews.Select(v => new { set = v.Set, pool = v.Pool, model = v.Model, cars = v.Cars, km = v.Km, where = v.Where, sinceMonthly = v.SinceMonthly, nextMajor = v.NextMajor, majorIn = v.MajorIn, @out = v.Out, repair = v.Repair }),
-                // 差し替えの候補: 編成（どの運行で走行中か）と、編成番号のない車両
-                catalog = new
-                {
-                    sets = sets.Select(s => new { pool = s.Pool, set = s.Part.Set, model = s.Part.Model, cars = s.Part.Cars, usedBy = s.UsedBy }),
-                    literals = literals.Select(p => new { value = p.Model, model = p.Model, cars = p.Cars })
-                },
-                rows = list.Select(a => new { unyo = a.Unyo, table = a.Table, outcome = a.Outcome, formation = a.Parts.Count > 0 ? a.Formation : "", sets = a.Sets, cars = a.Cars, text = a.Parts.Count > 0 ? a.Text : "", manual = a.Manual, limit = cars.Limit(a), numbered = cars.NumberedOnly(a.Table),
-                    parts = a.Parts.Select(p => p.Set ?? p.Model), // 編成ごとの入力の枠に入れる値（編成番号のない車両は「4000形 6両」）
-                    from = links.TryGetValue(a.Unyo, out var l) ? l.From : "", exchange = l.Exchange, next = l.Next }) // 前の日からのつながり・今夜 車庫で交換するか・翌日の運行
-            });
-        });
+        dia.MapGet("/cars", (CarAssign cars) => Results.Ok(CarsView(cars)));
         // 車両を手で決める（司令用管理画面）。text が空なら手で決めたのを取り消す。次の日は、手で決めた車両から輪のとおりにつなぐ
         dia.MapPost("/cars", (CarManualRequest req, CarAssign cars, IncidentManager incidents) =>
         {
@@ -367,6 +372,7 @@ public static class AdminEndpoints
             incidents.Note(req.Days > 0 ? $"車両の割り当て: {req.Set} を修繕（{req.Days}日）" : $"車両の割り当て: {req.Set} の修繕を取り消す");
             return Results.Ok(new { ok = true });
         });
+        app.MapSharyoEndpoints(); // 車両部（車両の割り当て・検査・次の日の計画・箱ダイヤ）
         app.MapUntenkaEndpoints(dia); // 運転課（催物用の臨時列車）。適用・取消は司令用管理画面から
 
         // 司令員（勤怠管理で役職「司令員」を振った乗務員）がログインして使う。ヘッダー X-Crew-Token にログインの合い札（タブレットと同じログイン）。
