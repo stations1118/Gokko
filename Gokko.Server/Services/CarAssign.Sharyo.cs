@@ -65,7 +65,7 @@ public sealed partial class CarAssign
             Refresh();
             EnsureExtra();
             var st = _state!;
-            var eff = Effective();
+            var eff = Night();
             var rows = new List<TomorrowRow>();
             foreach (var c in _day.Cycle.Values.Where(c => c.Next.Length > 0).OrderBy(c => c.Next, Gokko.Common.Unyo.Comparer))
             {
@@ -114,7 +114,7 @@ public sealed partial class CarAssign
             }
             if (ids.Count == 0) return "編成番号を入れてください";
             if (ids.Distinct().Count() != ids.Count) return "同じ編成を2回入れています";
-            var eff = Effective();
+            var eff = Night();
             foreach (var id in ids)
             {
                 var s = S(id);

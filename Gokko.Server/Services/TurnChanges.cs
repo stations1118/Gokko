@@ -95,7 +95,8 @@ public sealed class TurnChanges(RailData rail)
         if (depth < 60 && (Pred().TryGetValue(number, out var p) || NextPred().TryGetValue(number, out p)) && rail.Dia.TryGetValue(p, out var pd))
         {
             var pu = Unyo(p, depth + 1);
-            if (_over.ContainsKey(p) || pu != pd.Unyo) return pu;
+            // 前の列車に運行番号がなければ（出庫の特発臨からつないだ所定の列車）、自分の運行番号のまま
+            if (_over.ContainsKey(p) || pu != pd.Unyo) return pu ?? d.Unyo;
         }
         return d.Unyo;
     }

@@ -139,7 +139,7 @@ public static class SharyoEndpoints
         var unyos = lists.OrderBy(kv => kv.Key, Gokko.Common.Unyo.Comparer).Select(kv => new
         {
             unyo = kv.Key,
-            sets = assigned.GetValueOrDefault(kv.Key) is { Parts.Count: > 0 } a ? a.Text : "",
+            sets = assigned.GetValueOrDefault(kv.Key) is { Parts.Count: > 0 } a ? a.Text + (a.Later.Length > 0 ? " → " + a.Later : "") : "",
             outFrom = heads[kv.Key].Out, // 出庫・最初に出る所（江原検・駒野 など）
             inTo = heads[kv.Key].In,
             trains = kv.Value.Select(t => new

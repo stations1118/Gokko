@@ -55,6 +55,8 @@ public sealed partial class CarAssign
         public Dictionary<string, List<string>> Plan { get; set; } = new();
         public Dictionary<string, SetState> Sets { get; set; } = new();
         public List<string> TrialsOn { get; set; } = new();
+        /// <summary>出庫の特発臨に充てた編成（CarAssign.Rinji.cs）。次の日になったら消す。</summary>
+        public List<RinjiCars> Rinji { get; set; } = new();
         /// <summary>入場・出場などの記録（新しいものが後ろ。古いものは消す）。</summary>
         public List<string> Log { get; set; } = new();
     }
@@ -233,6 +235,7 @@ public sealed partial class CarAssign
         lock (_lock)
         {
             Refresh();
+            EndRinji(_state!);
             _state = new DayState { LastGameTime = _clock.Now?.ToString(@"hh\:mm\:ss"), TrialsOn = [] };
             var problems = new List<string>();
             Fixup(problems);
@@ -281,13 +284,10 @@ public sealed partial class CarAssign
         var newDay = st.Day + 1;
         _returnLap.Clear();
         var random = Random.Shared;
-        var eff = Effective();
         // 走行キロ（その日に走った運行の目安を、編成ごとに足す。併結の 30・32 は、併結の分も入れてある）
-        foreach (var (u, parts) in eff)
-        {
-            var km = _day.Cycle.GetValueOrDefault(u)?.Km ?? 0;
-            foreach (var p in parts.Where(p => p.Set != null)) S(p.Set!).Km += km;
-        }
+        AddKm();
+        var eff = Night(); // 特発臨で入れ替えた運行は、入れ替えたあとの編成をつなぐ（外した編成は車庫に戻っている）
+        var swaps = Swaps();
         // 輪のとおりにつなぐ（交換点の夜・修繕中の編成があるときは、車庫に戻す）
         var next = new Dictionary<string, DayRun>();
         var used = new HashSet<string>();
@@ -300,10 +300,10 @@ public sealed partial class CarAssign
                 foreach (var p in parts.Where(p => p.Set != null)) _returnLap[p.Set!] = _day.RingLength.GetValueOrDefault(u, 1);
                 continue;
             }
-            if (c.DepotNight && IsFallback(u)) continue; // 代わりの組成は、車庫に戻ったら入れ替える
+            if (c.DepotNight && !swaps.ContainsKey(u) && IsFallback(u)) continue; // 代わりの組成は、車庫に戻ったら入れ替える
             if (c.DepotNight && parts.Any(p => p.Set != null && Must(p.Set, newDay))) continue; // 検査の周期を過ぎた編成は、車庫で夜を越すときに入場させる
             if (parts.Any(p => p.Set != null && (used.Contains(p.Set) || S(p.Set).OutUntil > newDay))) continue;
-            next[c.Next] = new DayRun { Parts = Tokens(parts), Outcome = (_manual.GetValueOrDefault(u) ?? _byUnyo.GetValueOrDefault(u))?.Outcome ?? "", From = $"運行{u} から" };
+            next[c.Next] = new DayRun { Parts = Tokens(parts), Outcome = swaps.TryGetValue(u, out var sw) ? $"{RinjiPrefix}{sw.Number} で交換" : (_manual.GetValueOrDefault(u) ?? _byUnyo.GetValueOrDefault(u))?.Outcome ?? "", From = $"運行{u} から" };
             used.UnionWith(parts.Where(p => p.Set != null).Select(p => p.Set!));
         }
         // 車両部の計画: 車庫で夜を越す運行に、決めた編成を出す（輪から来るはずだった編成は車庫に残り、計画の編成が走るはずだった運行は空きにして埋める）
@@ -349,6 +349,7 @@ public sealed partial class CarAssign
         st.Today = next;
         st.Manual.Clear();
         st.ManualBy.Clear();
+        EndRinji(st);
         st.Day = newDay;
         _manual = new();
         _pendingTrials = st.TrialsOn.ToList();
@@ -535,7 +536,7 @@ public sealed partial class CarAssign
             : _rail.Dia.Values.Where(d => d.Unyo != null && !_rail.BaseDia.ContainsKey(d.Number) && !RailData.IsTrial(d))
                 .GroupBy(d => d.Unyo!).Where(g => !st.Today.ContainsKey(g.Key) && !_manual.ContainsKey(g.Key) && !_rail.BaseDia.Values.Any(b => b.Unyo == g.Key)).ToList();
         if (trials.Count == 0 && extra.Count == 0) return;
-        var busy = Effective().Values.SelectMany(p => p).Where(p => p.Set != null).Select(p => p.Set!)
+        var busy = Effective().Values.SelectMany(p => p).Where(p => p.Set != null).Select(p => p.Set!).Concat(st.Rinji.SelectMany(r => r.Parts))
             .Concat(st.Sets.Where(kv => kv.Value.OutUntil > 0).Select(kv => kv.Key)).ToHashSet();
         foreach (var u in trials)
         {
@@ -678,7 +679,7 @@ public sealed partial class CarAssign
     // ---- 司令用管理画面に出すもの ----
 
     /// <summary>編成ごとの今の様子。</summary>
-    public sealed record SetView(string Set, string Pool, string Model, int Cars, double Km, string Where, int SinceMonthly, string NextMajor, int MajorIn, bool Out, bool Repair, string Early = "", string Plan = "");
+    public sealed record SetView(string Set, string Pool, string Model, int Cars, double Km, string Where, int SinceMonthly, string NextMajor, int MajorIn, bool Out, bool Repair, string Early = "", string Plan = "", bool Tonight = false);
 
     /// <summary>何日目・試運転・編成ごとの様子・記録・運行ごとの前の日からのつながりと今夜の交換。</summary>
     public (int Day, IReadOnlyList<string> Trials, IReadOnlyList<SetView> Sets, IReadOnlyList<string> Log, IReadOnlyDictionary<string, (string From, bool Exchange, string Next)> Links) Days()
@@ -692,13 +693,20 @@ public sealed partial class CarAssign
             var live = LiveUnyos();
             foreach (var (u, parts) in Effective().Where(kv => live.Contains(kv.Key)).OrderBy(kv => kv.Key, Gokko.Common.Unyo.Comparer))
                 foreach (var p in parts.Where(p => p.Set != null)) where.TryAdd(p.Set!, "運行" + u);
+            foreach (var r in st.Rinji)
+                foreach (var id in r.Parts) where.TryAdd(id, r.Unyo != null ? $"運行{r.Unyo}（{r.From} から）" : RinjiPrefix + r.Number);
+            // 今夜 車庫にいるか（夜に走っている運行がないか、その運行が車庫で夜を越す）
+            var night = new Dictionary<string, string>();
+            foreach (var (u, parts) in Night().Where(kv => live.Contains(kv.Key)))
+                foreach (var p in parts.Where(p => p.Set != null)) night.TryAdd(p.Set!, u);
             var sets = _tables.Sets.SelectMany(kv => kv.Value.Where(p => p.Set != null).Select(p =>
             {
                 var s = S(p.Set!);
                 var out_ = OutText(p.Set!);
                 return new SetView(p.Set!, kv.Key, p.Model, p.Cars, Math.Round(s.Km), out_ ?? where.GetValueOrDefault(p.Set!) ?? Depot,
                     st.Day - s.MonthlyDay, s.MajorKind, s.MajorDay - st.Day, out_ != null, s.OutReason == Repair && out_ != null, s.Early ?? "",
-                    st.Plan.FirstOrDefault(kv => kv.Value.Contains(p.Set!)).Key is { } pu ? "運行" + pu : "");
+                    st.Plan.FirstOrDefault(kv => kv.Value.Contains(p.Set!)).Key is { } pu ? "運行" + pu : "",
+                    out_ == null && (!night.TryGetValue(p.Set!, out var nu) || _day.Cycle.GetValueOrDefault(nu) is { } nc && (nc.Exchange || nc.DepotNight)));
             })).ToList();
             var links = new Dictionary<string, (string, bool, string)>();
             foreach (var u in _byUnyo.Keys.Union(_manual.Keys))

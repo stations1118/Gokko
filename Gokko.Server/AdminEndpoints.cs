@@ -33,7 +33,7 @@ public static class AdminEndpoints
             decidedUtc = decided, gameTime, problems,
             // 日をまたぐ運用: 何日目・その日の試運転・編成ごとの様子（走行キロ・検査）・入場出場の記録
             day, trials, log,
-            fleet = setViews.Select(v => new { set = v.Set, pool = v.Pool, model = v.Model, cars = v.Cars, km = v.Km, where = v.Where, sinceMonthly = v.SinceMonthly, nextMajor = v.NextMajor, majorIn = v.MajorIn, @out = v.Out, repair = v.Repair, early = v.Early, plan = v.Plan }),
+            fleet = setViews.Select(v => new { set = v.Set, pool = v.Pool, model = v.Model, cars = v.Cars, km = v.Km, where = v.Where, sinceMonthly = v.SinceMonthly, nextMajor = v.NextMajor, majorIn = v.MajorIn, @out = v.Out, repair = v.Repair, early = v.Early, plan = v.Plan, tonight = v.Tonight }),
             // 差し替えの候補: 編成（どの運行で走行中か）と、編成番号のない車両
             catalog = new
             {
@@ -41,6 +41,7 @@ public static class AdminEndpoints
                 literals = literals.Select(p => new { value = p.Model, model = p.Model, cars = p.Cars })
             },
             rows = list.Select(a => new { unyo = a.Unyo, table = a.Table, outcome = a.Outcome, formation = a.Parts.Count > 0 ? a.Formation : "", sets = a.Sets, cars = a.Cars, text = a.Parts.Count > 0 ? a.Text : "", manual = a.Manual, limit = cars.Limit(a), numbered = cars.NumberedOnly(a.Table),
+                later = a.Later, // 特発臨で途中から入れ替えた編成
                 parts = a.Parts.Select(p => p.Set ?? p.Model), // 編成ごとの入力の枠に入れる値（編成番号のない車両は「4000形 6両」）
                 manualBy = a.Manual ? by.GetValueOrDefault(a.Unyo, CarAssign.ByDispatcher) : "", // 手で決めたのは誰か（司令・車両部）
                 from = links.TryGetValue(a.Unyo, out var l) ? l.From : "", exchange = l.Exchange, next = l.Next }) // 前の日からのつながり・今夜 車庫で交換するか・翌日の運行
@@ -452,7 +453,7 @@ public static class AdminEndpoints
         view.MapGet("/cars", (CarAssign cars) =>
         {
             var (list, _, _, gameTime) = cars.All();
-            return Results.Ok(new { gameTime, rows = list.Where(a => a.Parts.Count > 0).Select(a => new { unyo = a.Unyo, text = a.Text, formation = a.Formation }) });
+            return Results.Ok(new { gameTime, rows = list.Where(a => a.Parts.Count > 0).Select(a => new { unyo = a.Unyo, text = a.Text, formation = a.Formation, later = a.Later }) });
         });
 
         // 乗務タブレット（tablet.html）: スタフの並びの時刻表・次の駅・進路の状態・行路
@@ -482,7 +483,7 @@ public static class AdminEndpoints
             node["attended"] = id != null && crew.AttendedAt(id) != null;
             node["rinji"] = System.Text.Json.JsonSerializer.SerializeToNode(rinji.TabletNotice(t), WebJson); // この列車から立てた特発臨（列番を入れ直してもらう）
             // この運行に割り当てた車両（形式・組成・編成番号）。ロープレ時刻を設定し直すたびに決め直す
-            node["cars"] = cars.Of(node["unyo"]?.ToString()) is { Parts.Count: > 0 } ca ? ca.Text : null;
+            node["cars"] = cars.OfTrain(t, node["unyo"]?.ToString()) is { Parts.Count: > 0 } ca ? ca.Text : null;
             return Results.Ok(node);
         });
         // 出勤（タブレットの［出勤］）: 行路がなければ、空いている行路をランダムに1つ割り当てる（所属を見る。前回と同じ行路は避ける）

@@ -269,6 +269,13 @@ app.Services.GetRequiredService<RouteEngine>().RinjiPendingAt = (train, station)
 rinji.AiCars = rinjiAi.CarsNow; // 元の列車から立てた特発臨は、元の列車の両数を引き継ぐ
 rinji.Changed += message => incidentLog.Note(message);
 rinji.Removed += numbers => rinjiAi.RemoveNumbers(numbers);
+// 出庫の特発臨に充てた編成: 立てた・取り消した・後運用を差し替えたら、車両の割り当てに伝える（つながった運行は、そこから特発臨の編成で走る）
+var rinjiCars = app.Services.GetRequiredService<CarAssign>();
+rinji.CheckSets = rinjiCars.CheckRinji;
+app.Services.GetRequiredService<PlayerRegistry>().DifferentCars = rinjiCars.DifferentCars;
+rinji.Cleared += rinjiCars.ClearRinji;
+rinji.Changed += _ => rinjiCars.SyncRinji(rinji.DepotCars());
+rail.Turns.Changed += _ => rinjiCars.SyncRinji(rinji.DepotCars());
 
 app.RestoreAfterRestart(dataDir); // 司令用管理画面から再起動したときは、前のロープレ時刻・運転モードに戻す（Data/RestartState.json）
 

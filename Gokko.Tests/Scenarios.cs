@@ -880,6 +880,32 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             new(4.5, "特発臨 9686 を取り消す", d => Cancel(d, "9686")),
             new(5, "1684C の差し替えも一緒に戻り、時刻表どおり", d => AllBack(d, "9686", 2, 2, "（同じ列車を動かしていたので一緒に戻す）")),
 
+            // 車両の交換: 編成を充てた出庫の特発臨 9688 を 1785C（運行84）につなぐと、運行84 は 1785C から特発臨の編成になる。使用中の編成は充てられない。取り消すと元に戻る
+            new(5.5, "出庫の特発臨 9688 に編成を充てて 1785C につなぐと、1785C から編成が替わる。取り消すと戻る", async d =>
+            {
+                var token = await d.CrewTokenAsync("試験の車両部（特発臨の編成）", "車両部");
+                async Task<JsonElement> Cars() => await d.CrewOnlyCallAsync(token, HttpMethod.Get, "/api/sharyo/cars", null);
+                async Task<string> Later() => (await Cars()).GetProperty("rows").EnumerateArray().First(r => r.GetProperty("unyo").GetString() == "84").GetProperty("later").GetString() ?? "";
+                var sets = (await Cars()).GetProperty("catalog").GetProperty("sets").EnumerateArray()
+                    .Select(x => (Set: x.GetProperty("set").GetString()!, Used: x.GetProperty("usedBy").ValueKind == JsonValueKind.String)).ToList();
+                var out_ = (await Cars()).GetProperty("fleet").EnumerateArray().Where(f => f.GetProperty("out").GetBoolean()).Select(f => f.GetProperty("set").GetString()).ToHashSet();
+                var free = sets.First(x => !x.Used && !out_.Contains(x.Set)).Set;
+                var busy = sets.First(x => x.Used).Set;
+                var refused = false;
+                try { await d.TokuhatsuAsync(new(Depot("9688")) { ["sets"] = new[] { busy } }); }
+                catch (Exception e) when (e.Message.Contains("走行中です")) { refused = true; }
+                if (!refused) throw new InvalidOperationException($"走行中の {busy} を、特発臨に充てられてしまいました");
+                await d.TokuhatsuAsync(new(Depot("9688")) { ["sets"] = new[] { free } });
+                if (await Later() is { Length: > 0 } early) throw new InvalidOperationException($"つなぐ前から運行84 の編成が替わっています（{early}）");
+                await Turn(d, "9688", "1785C");
+                var later = await Later();
+                if (!later.StartsWith("1785C から ") || !later.Contains(free)) throw new InvalidOperationException($"運行84 が 1785C から {free} になっていません（{later}）");
+                d.Log($"運行84: {later}");
+                await Cancel(d, "9688");
+                if (await Later() is { Length: > 0 } left) throw new InvalidOperationException($"特発臨 9688 を取り消しても、運行84 の編成の交換が残っています（{left}）");
+            }),
+            new(5.8, "特発臨 9688 の差し替えも戻り、時刻表どおり", d => AllBack(d, "9688", 1, 1)),
+
             // ③ 走っている 1684C を新野崎で特発臨 9684C に切り替え「後運用につなぐ」で 1785C につなぐ。司令員が 1787C に差し替えて取り消す。
             // 特発臨がつないだ差し替えには「（司令員の差し替え）」が付かない
             new(14.5, "走っている 1684C から、新野崎で特発臨 9684C を立てて後運用につなぐ", async d =>

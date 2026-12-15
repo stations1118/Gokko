@@ -53,6 +53,8 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
         public string? From { get; init; }
         /// <summary>出庫させた車庫（江原検 など）。元の列車から立てたときは null。</summary>
         public string? Depot { get; init; }
+        /// <summary>出庫に充てた編成（編成番号か「形式 N両」。決めていなければ空）。</summary>
+        public List<string> Sets { get; init; } = [];
         /// <summary>元の列車の発駅の番線を、特発臨の向きへ出られる番線に指定した（取消で外す）。</summary>
         public bool TrackSet { get; set; }
         public required string StationId { get; init; }
@@ -70,9 +72,10 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
     /// <summary>立てる・案を引くときの入力。Stops があれば、それをそのまま立てる。なければ Dest・Dep・StopAt から案を引く。</summary>
     /// Station は発駅（元の列車が止まっている駅か、これから通る駅）。なければ、止まっている駅か、次の駅。
     /// Depot は出庫させる車庫（江原検 など。Train の代わり）、Cars は出庫・解放の両数。
+    /// Sets は出庫に充てる編成（編成番号。両数はここから決まるので、Cars は見ない）。
     /// Split は解放する元の列車（Train の代わり。Station で切り離す）、Couple は終点で連結する列車（列番は「連」＋その列番、種別は回送になる）。
     public sealed record Request(string? Train, string? Station, string? Number, string? Type, string? Dest, string? Dep, List<string>? StopAt, List<StopSpec>? Stops, bool LinkTurn,
-        string? Depot = null, int? Cars = null, string? Split = null, string? Couple = null);
+        string? Depot = null, int? Cars = null, string? Split = null, string? Couple = null, List<string>? Sets = null);
 
     /// <summary>
     /// 発駅。Train は元の列車（出庫・解放なら空）、Track は止まっている番線（走っている列車・出庫は null）、Depot は出庫の車庫、
@@ -83,7 +86,13 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
     /// <summary>自動運転の列車の両数（列番 → 両数。走っていなければ null）。Program.cs で AiTrains につなぐ。</summary>
     public Func<string, int?>? AiCars { get; set; }
 
+    /// <summary>出庫に充てる編成を確かめ、両数を返す（Program.cs で CarAssign につなぐ）。</summary>
+    public Func<IReadOnlyList<string>, (List<string>? Parts, int Cars, string? Error)>? CheckSets { get; set; }
+
     public event Action<string>? Changed;
+
+    /// <summary>すべて取り消した（ロープレ時刻の設定）。</summary>
+    public event Action? Cleared;
 
     /// <summary>取り消した特発臨のうち、もう走り出していた列番（自動運転の列車を消すため）。</summary>
     public event Action<IReadOnlyCollection<string>>? Removed;
@@ -228,6 +237,7 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
                 split = e.SplitFrom,
                 couple = e.Couple,
                 cars = e.Dia.Cars,
+                sets = e.Sets,
                 station = e.Depot ?? rail.Line.StationName(e.StationId),
                 track = e.Track,
                 dest = e.Dia.Dest,
@@ -378,7 +388,16 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
         var (startTrack, de, setTrack) = StartTrack(f, info.Dir);
         if (de != null) return de;
         int? cars;
-        if (f.Depot != null || f.SplitFrom != null)
+        List<string> sets = [];
+        if (f.Depot != null && r.Sets is { Count: > 0 } want && CheckSets != null)
+        {
+            var (parts, n, bad) = CheckSets(want);
+            if (parts == null) return bad;
+            sets = parts;
+            cars = n;
+            if (cars > 10) return $"{cars}両になります（10両までにしてください）";
+        }
+        else if (f.Depot != null || f.SplitFrom != null)
         {
             cars = r.Cars ?? (f.Depot != null ? 6 : 2);
             if (cars is < 1 or > 10) return "両数は1〜10両にしてください";
@@ -470,7 +489,7 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
             _entries.Add(new Entry
             {
                 Dia = dia, From = f.Depot == null && f.SplitFrom == null ? f.Train : null, Depot = f.Depot, StationId = f.Station.Id,
-                Track = startTrack, TrackSet = setTrack, SplitDia = splitDia, SplitFrom = f.SplitFrom, Couple = couple, CoupleDia = coupleDia
+                Track = startTrack, TrackSet = setTrack, Sets = sets, SplitDia = splitDia, SplitFrom = f.SplitFrom, Couple = couple, CoupleDia = coupleDia
             });
             var skipped = ApplyLayer();
             if (skipped.Contains(number) || splitNumber != null && skipped.Contains(splitNumber) || coupleNumber != null && skipped.Contains(coupleNumber))
@@ -483,7 +502,7 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
 
         if (f.Depot != null)
         {
-            Changed?.Invoke($"特発臨: {number}（{type}・{cars}両）{f.Depot} {startTrack}番線から出庫 {dia.Stops[0].Dep}発 → {dia.Dest} {dia.Stops[^1].Arr}着{coupleNote}");
+            Changed?.Invoke($"特発臨: {number}（{type}・{(sets.Count > 0 ? string.Join("+", sets) + "・" : "")}{cars}両）{f.Depot} {startTrack}番線から出庫 {dia.Stops[0].Dep}発 → {dia.Dest} {dia.Stops[^1].Arr}着{coupleNote}");
             return null;
         }
         if (f.SplitFrom != null)
@@ -560,13 +579,38 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
         lock (_lock)
         {
             n = _entries.Count;
-            if (n == 0) return 0;
             started = _entries.Where(e => e.Started).SelectMany(e => e.Trains().Select(d => d.Number)).ToList();
             _entries.Clear();
             ApplyLayer();
         }
         if (started.Count > 0) Removed?.Invoke(started);
+        Cleared?.Invoke();
         return n;
+    }
+
+    /// <summary>編成を充てた出庫の特発臨と、そこから後運用・列番の読み替え・次の特発臨をたどった列車（CarAssign に渡す）。</summary>
+    public List<CarAssign.RinjiCars> DepotCars()
+    {
+        List<(string Number, List<string> Sets)> depots;
+        Dictionary<string, string> into; // 元の列車 → その列車から立てた特発臨
+        lock (_lock)
+        {
+            depots = _entries.Where(e => e.Sets.Count > 0).Select(e => (e.Dia.Number, e.Sets)).ToList();
+            into = _entries.Where(e => e.From != null).GroupBy(e => e.From!).ToDictionary(g => g.Key, g => g.Last().Dia.Number);
+        }
+        return depots.Select(x =>
+        {
+            var trains = new List<string>();
+            DiaTrain? first = null; // つながった所定の列車
+            for (var no = x.Number; no is { Length: > 0 } && !trains.Contains(no) && trains.Count < 200;)
+            {
+                trains.Add(no);
+                if (rail.DiaOf(no) is not { } d) break;
+                if (first == null && d.Unyo != null && rail.BaseDia.ContainsKey(no)) first = d;
+                no = into.GetValueOrDefault(no) ?? d.Next?.Number ?? (rail.Turns.TurnOf(d) is { Kind: "折返", Number: { } t } ? t : null);
+            }
+            return new CarAssign.RinjiCars { Number = x.Number, Parts = x.Sets.ToList(), Trains = trains, Unyo = first?.Unyo, From = first?.Number };
+        }).ToList();
     }
 
     // _lock の中で呼ぶ

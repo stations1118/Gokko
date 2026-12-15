@@ -313,6 +313,9 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
     public static bool IsIgnorable(string? reason) =>
         reason != null && (reason.StartsWith(WarpPrefix, StringComparison.Ordinal) || reason.StartsWith(HandoverPrefix, StringComparison.Ordinal));
 
+    /// <summary>同じ運番でも別の編成で走る2つの列番か（特発臨で車両を交換した運行。Program.cs で CarAssign につなぐ）。</summary>
+    public Func<string, string, bool>? DifferentCars { get; set; }
+
     /// <summary>列番の運番（列番の付け方から求めた運行番号）。解・連の列車など、読めなければ null。</summary>
     private string? UnyoOf(string number)
     {
@@ -337,7 +340,7 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
             if (q == p || IsVirtual(q.ConnectionId) || !q.InGame || q.TrackCircuits.Count == 0 || q.AppearReason != null) continue;
             var other = NormalizeTrainNumber(q.CountedTrainNumber);
             if (other.Length == 0) continue;
-            if (other == mine || unyo != null && UnyoOf(other) == unyo)
+            if (other == mine || unyo != null && UnyoOf(other) == unyo && DifferentCars?.Invoke(mine, other) != true)
                 return $"{HandoverPrefix}{other} をほかの運転士がまだ動かしています（運番 {unyo ?? mine}。前の運転士が運転画面を出てから、同じ番線で始めてください）";
         }
         return null;
@@ -722,7 +725,7 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
             var mineNumber = NormalizeTrainNumber(number);
             // フリー運転は、同じシナリオの列番で何人も走るので見ない
             var sameUnyo = !central.DiaMode ? new List<Ghost>() : _ghosts.Values.Where(g => g.Info.ShuntMove != ShuntMoveState.Parked
-                                                     && (NormalizeTrainNumber(g.Info.TrainNumber) == mineNumber || unyo != null && UnyoOf(g.Info.TrainNumber) == unyo)).ToList();
+                                                     && (NormalizeTrainNumber(g.Info.TrainNumber) == mineNumber || unyo != null && UnyoOf(g.Info.TrainNumber) == unyo && DifferentCars?.Invoke(mineNumber, g.Info.TrainNumber) != true)).ToList();
             if (sameUnyo.Count > 0)
             {
                 if (!p.IgnoreWarp)
