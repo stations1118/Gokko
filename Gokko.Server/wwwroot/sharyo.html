@@ -85,7 +85,14 @@
   .pkhead { display: flex; gap: 6px; align-items: center; margin-bottom: 4px; }
   .pkgroup { margin-top: 6px; font-weight: bold; }
   button.pk { min-width: 0; margin: 2px; height: 22px; padding: 0 6px; }
-  button.pk.over { color: #b36b00; }
+  button.pk:not(:disabled) { background: #f4f4f4; }
+  button.pk.over:not(:disabled) { background: #ffe9c4; color: #8a4a00; }
+  /* 選べない車両は、浮き出さない平らな灰色。この運行に入っている車両は紺 */
+  button.pk:disabled { background: none; box-shadow: none; text-shadow: none; color: #6a6a6a; }
+  button.pk:disabled .muted { color: inherit; }
+  button.pk.mine:disabled { background: #000080; color: #fff; }
+  .pkkey { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: center; }
+  .pkkey i { display: inline-block; width: 12px; height: 12px; margin-right: 3px; vertical-align: -2px; border: 1px solid #808080; }
   button.part { min-width: 5.5em; height: 21px; }
   .split { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 10px; align-items: start; }
   @media (max-width: 860px) { .split { grid-template-columns: 1fr; } }
@@ -260,9 +267,10 @@
     const sizes = [...new Set(cars.catalog.sets.map((x) => x.cars))].sort((a, b) => (a === want ? -1 : b === want ? 1 : a - b));
     const item = (value, label, sub, busy) => {
       const over = base + carsOf(value) > 6;
-      return `<button class="pk${over ? " over" : ""}" data-pick="${esc(value)}" ${busy ? `disabled title="${esc(busy)}"` : over ? `title="選ぶと ${base + carsOf(value)}両になります（6両を超えます）"` : ""}>${esc(label)}${sub ? `<span class="muted"> ${esc(sub)}</span>` : ""}</button>`;
+      return `<button class="pk${over ? " over" : ""}${busy && parts.includes(value) ? " mine" : ""}" data-pick="${esc(value)}" ${busy ? `disabled title="${esc(busy)}"` : over ? `title="選ぶと ${base + carsOf(value)}両になります（6両を超えます）"` : ""}>${esc(label)}${sub ? `<span class="muted"> ${esc(sub)}</span>` : ""}</button>`;
     };
-    let html = `<div class="pkhead"><b>${esc(title)}</b> <span class="muted">${cur ? `「${esc(cur)}」を差し替える車両を選ぶ` : "足す車両を選ぶ"}（いま ${total}両。橙は6両を超えます）</span><span style="flex:1"></span><button class="small" data-pick-close>×</button></div>`;
+    let html = `<div class="pkhead"><b>${esc(title)}</b> <span class="muted">${cur ? `「${esc(cur)}」を差し替える車両を選ぶ` : "足す車両を選ぶ"}（いま ${total}両）</span><span style="flex:1"></span><button class="small" data-pick-close>×</button></div>
+      <div class="pkkey"><span><i style="background:#f4f4f4"></i>選べる</span><span><i style="background:#ffe9c4"></i>選べる（6両を超える）</span><span><i style="background:#000080"></i>この運行の車両</span><span style="color:#6a6a6a"><i></i>使用中・検査中など（選べない）</span></div>`;
     for (const n of sizes)
       html += `<div class="pkgroup">${n}両の編成</div><div>` + cars.catalog.sets.filter((x) => x.cars === n).map((x) => item(x.set, x.set, x.model, x.set === cur ? "いま選んでいる編成です" : why(x))).join("") + `</div>`;
     if (literals && cars.catalog.literals.length)
