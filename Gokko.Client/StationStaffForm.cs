@@ -342,7 +342,8 @@ public sealed class StationStaffForm : Form
     }
 
     /// <summary>
-    /// ゲームの設定: ワンマン（扉を自分のクライアントから扱えるように）と、他列車の非表示（ゲームの列車がホームに入ってこないように）。
+    /// ゲームの設定: ワンマン（扉を自分のクライアントから扱えるように）と、他列車の非表示（ゲームの列車がホームに入ってこないように）、
+    /// 頭打ち照査なし・館浜の過走を戻さない（運転士の列車に付いていくので、車掌と同じ）。
     /// ゲームにつながったとき・シナリオを読み込んだときに送る。
     /// </summary>
     private async void ApplyGameModes()
@@ -364,6 +365,7 @@ public sealed class StationStaffForm : Form
             await _game.SendCommandAsync("mode_req", ["forceoneman_on"]);
             await _game.SendCommandAsync("mode_request", ["forceoneman_on"]);
             await _game.SendCommandAsync("mode_req", ["hide_other"]);
+            await _game.SetRunRulesAsync(driver: false);
         }
         catch
         {
@@ -548,6 +550,7 @@ public sealed class StationStaffForm : Form
                     await _game.SendCommandAsync("mode_req", ["forceoneman_off"]);
                     await _game.SendCommandAsync("mode_request", ["forceoneman_off"]);
                     await _game.SendCommandAsync("mode_req", ["show_other"]);
+                    await _game.ClearRunRulesAsync();
                 }
             }
             catch

@@ -1074,10 +1074,25 @@ public sealed class CrewController
 
     // ---- 車掌 ----
 
+    private bool _speedCheckTold; // 頭打ち照査の案内を出した（運転画面に入り直すまで、もう出さない）
+
+    /// <summary>
+    /// 車掌・添乗のゲームで頭打ち照査が効いていたら（110km/h の区間で、ATS の速度が 110 のまま。効いていなければ 3000 など）、ゲームの設定を無効にするよう知らせる。
+    /// ゲームの設定が有効だと、こちらから外せず、110km/h を超えて運転士との距離を詰められない。
+    /// </summary>
+    private void WarnSpeedCheck(TciState s)
+    {
+        if (_speedCheckTold || AutoDriving || s.Speed < 5 || s.SpeedLimit < 110 || s.AtsSpeed is not (>= 110 and <= 112)) return;
+        _speedCheckTold = true;
+        Message?.Invoke("ゲームの設定「フリーモードの頭打ち照査」を無効にしてください（有効だと、運転士の列車に追いつけないことがあります）");
+    }
+
     private void ConductorTick(TciState? s)
     {
+        if (s != null && s.InGame) WarnSpeedCheck(s);
         if (s == null || !s.InGame)
         {
+            _speedCheckTold = false;
             _ownAllClose = null;
             CloseLog();
             _fromConductor.Clear(); // 運転画面の外で届いた車掌のドアの操作は、あとで押さない

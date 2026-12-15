@@ -1027,7 +1027,7 @@ public sealed partial class MainForm : Form
     }
 
     /// <summary>
-    /// 在線共有モードの間は、「他列車の非表示」と「進路の手動」を常に入れる
+    /// 在線共有モードの間は、「他列車の非表示」と「進路の手動」、頭打ち照査（運転士だけ）と館浜の過走を戻さない指定を常に入れる
     /// （TRAIN CREW に接続したとき、メニュー・読み込み画面に入ったとき、読み込みが終わって運転画面に入ったときに送る）。
     /// </summary>
     private async Task ApplyGameModesAsync(GameState? game, bool connected)
@@ -1072,6 +1072,7 @@ public sealed partial class MainForm : Form
 
             if (shared && (_modeApplied != ShareMode.Shared || screenChanged || reconnected))
             {
+                await _game.SetRunRulesAsync(_role == CrewRole.Driver);
                 await _game.SendCommandAsync("mode_req", ["hide_other"]);
                 await _game.SendCommandAsync("mode_req", ["route_manual"]);
                 _modeApplied = ShareMode.Shared;
@@ -1106,7 +1107,7 @@ public sealed partial class MainForm : Form
         await _game.SendCommandAsync("mode_request", [arg]);
     }
 
-    /// <summary>在線共有モードで変えたゲームの設定を元に戻す（進路・信号・他列車の表示・進路の自動）。</summary>
+    /// <summary>在線共有モードで変えたゲームの設定を元に戻す（進路・信号・他列車の表示・進路の自動・頭打ち照査・館浜の過走）。</summary>
     private async Task LeaveGameModesAsync()
     {
         await ClearSharedStateAsync();
@@ -1117,6 +1118,7 @@ public sealed partial class MainForm : Form
             {
                 await _game.SendCommandAsync("mode_req", ["route_auto"]);
                 await _game.SendCommandAsync("mode_req", ["show_other"]);
+                await _game.ClearRunRulesAsync();
             }
         }
         catch
