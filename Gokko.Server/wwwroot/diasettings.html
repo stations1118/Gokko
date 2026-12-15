@@ -257,8 +257,6 @@
   </section>
   <section id="carAssignSec" data-group="運行" data-title="車両の割り当て">
     <h2>車両の割り当て</h2>
-    <div class="muted" style="font-size:12px;margin-bottom:6px">編成番号の枠を押すと、差し替える車両を選べます（同じ両数の編成が先。走行中の編成は灰色で選べません。両数や形式の違う車両・編成番号のない車両も選べます）。［＋］で車両を足し、選ぶ窓の［この枠を外す］で外します。［戻す］で手で決める前に戻します。<br>日をまたいで輪のとおりにつなぎます: ロープレ時刻を2時間より前へ戻す（20時→6時など）と次の日になり、運行 N の編成は翌日の運行へ入ります。交換点（今夜 車庫で交換）の夜だけ、編成を江ノ原検車区に戻して、走行キロの少ない編成を出し直します。車庫に戻った編成は、日が来れば検査に入ります。</div>
-    <div id="carDay" style="margin-bottom:6px"></div>
     <div id="carAssignError" style="color:#c62828;font-weight:bold;margin-bottom:6px" hidden></div>
     <div id="carAssign" class="muted">読み込み中…</div>
     <details id="carFleetBox" style="margin-top:8px"><summary>編成の様子（走行キロ・検査・修繕）</summary><div id="carFleet" class="muted">読み込み中…</div></details>
@@ -1101,11 +1099,6 @@
               <td class="muted" style="white-space:nowrap">${esc(r.from || "")}</td>
               <td style="white-space:nowrap">${r.exchange ? `<b style="color:#e08a00" title="今夜は江ノ原検車区に戻し、翌日の運行${esc(r.next)}には車庫から出し直します">車庫で交換</b>` : r.next ? `<span class="muted">→ 運行${esc(r.next)}</span>` : ""}</td></tr>`).join("")}</table>`);
       if (html !== last) { $("carAssign").innerHTML = html; last = html; }
-      // 何日目・試運転
-      const dayHtml = `<b>${j.day}日目</b>　<span class="muted">試運転: ${j.trials && j.trials.length ? j.trials.map((u) => "運行" + esc(u)).join("・") + "（検査明け）" : "走らない日（運休）"}</span>
-        　<button data-car-day="next" title="ロープレ時刻を戻さずに、次の日にします">次の日へ</button>
-        <button data-car-day="reset" title="走行キロ・検査の予定も決め直して、1日目から始めます">1日目からやり直す</button>`;
-      if ($("carDay").innerHTML !== dayHtml) $("carDay").innerHTML = dayHtml;
       // 編成の様子
       const fleet = j.fleet || [];
       const fh = `<table style="font-size:12px"><tr class="muted" style="white-space:nowrap"><td>編成</td><td>形式</td><td>両数</td><td>いま</td><td>走行キロ</td><td>月検査から</td><td>次の大きな検査</td><td></td></tr>${fleet.map((f) => `<tr${f.out ? ` style="color:#888"` : ""}>
@@ -1178,25 +1171,20 @@
     const below = r.bottom + 4;
     picker.style.top = (below + picker.offsetHeight > innerHeight - 8 ? Math.max(4, r.top - picker.offsetHeight - 4) : below) + "px";
   }
-  // ［次の日へ］［1日目からやり直す］・修繕
+  // 修繕
   document.getElementById("carAssignSec").addEventListener("click", async (ev) => {
     const b = ev.target.closest("button");
-    if (!b || (!b.dataset.carDay && !b.dataset.carRepair)) return;
+    if (!b || !b.dataset.carRepair) return;
     const errBox = $("carAssignError");
     try {
-      if (b.dataset.carDay === "next" && !confirm("次の日にしますか？（輪のとおりに編成を移し、交換点の運行は車庫から出し直します）")) return;
-      if (b.dataset.carDay === "reset" && !confirm("1日目からやり直しますか？（走行キロ・検査の予定・手で決めたものも決め直します）")) return;
-      if (b.dataset.carDay) await api("POST", { action: b.dataset.carDay }, "/api/dia/cars/day");
-      if (b.dataset.carRepair) {
-        let days = Number(b.dataset.days);
-        if (b.dataset.days === "ask") {
-          const v = prompt(`${b.dataset.carRepair} を何日のあいだ修繕しますか？（車庫から出しません）`, "2");
-          if (v == null) return;
-          days = Number(v);
-          if (!(days >= 1)) throw new Error("日数は1以上の数字で入れてください");
-        }
-        await api("POST", { set: b.dataset.carRepair, days }, "/api/dia/cars/repair");
+      let days = Number(b.dataset.days);
+      if (b.dataset.days === "ask") {
+        const v = prompt(`${b.dataset.carRepair} を何日のあいだ修繕しますか？（車庫から出しません）`, "2");
+        if (v == null) return;
+        days = Number(v);
+        if (!(days >= 1)) throw new Error("日数は1以上の数字で入れてください");
       }
+      await api("POST", { set: b.dataset.carRepair, days }, "/api/dia/cars/repair");
       errBox.hidden = true;
       last = "";
       load();
