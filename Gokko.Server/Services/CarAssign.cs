@@ -203,14 +203,17 @@ public sealed partial class CarAssign
     /// 編成番号のない車両は形式だけ（「50000形」。両数はルーレットの表の [50000形 6両] から）か「4000形 6両」。空なら手で決めたのを取り消して、ルーレットの結果に戻す。
     /// 返すのは、だめなときの理由（よければ null）。
     /// </summary>
-    public string? SetManual(string? unyo, string? text)
+    public string? SetManual(string? unyo, string? text, string by = ByDispatcher)
     {
         if (Gokko.Common.Unyo.Normalize(unyo) is not { } u) return "運行番号を入れてください";
         lock (_lock)
         {
             Refresh();
             EnsureExtra();
-            if (string.IsNullOrWhiteSpace(text)) { _manual.Remove(u); SaveManual(); return null; }
+            // 司令が手で決めたもの（特発臨など）は、司令が優先。車両部の画面からは変えられない
+            if (by != ByDispatcher && _state!.ManualBy.GetValueOrDefault(u) == ByDispatcher)
+                return $"運行{u} は司令が決めた車両です。変えるときは司令に頼んでください";
+            if (string.IsNullOrWhiteSpace(text)) { _manual.Remove(u); _state!.ManualBy.Remove(u); SaveManual(); return null; }
             if (!_byUnyo.ContainsKey(u) && !LiveUnyos().Contains(u)) return $"運行{u} は時刻表にない運行番号です";
             var sets = _tables.Sets.Values.SelectMany(l => l).ToDictionary(p => p.Set!, StringComparer.OrdinalIgnoreCase);
             var literals = Literals();
@@ -245,7 +248,8 @@ public sealed partial class CarAssign
                 .Where(x => x.Unyos.Count > 0)
                 .Select(x => $"{x.Set} は {string.Join("・", x.Unyos.Select(o => "運行" + o))} で走行中です").ToList();
             if (busy.Count > 0) return string.Join("。", busy);
-            _manual[u] = new CarAssignment(u, table, "手で決めた", parts) { Manual = true };
+            _manual[u] = new CarAssignment(u, table, by == ByDispatcher ? "手で決めた" : $"{by}が決めた", parts) { Manual = true };
+            _state!.ManualBy[u] = by;
             SaveManual();
             return null;
         }

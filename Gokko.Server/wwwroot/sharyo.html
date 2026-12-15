@@ -1,0 +1,518 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>車両部</title>
+<!--
+  車両部: 編成ごとの検査の予定・運用の入り方を見て、車両の割り当てを扱う（/api/sharyo。乗務タブレットと同じログイン。役職「車両部」の人だけ）。
+  ・今日の割り当て: 運行番号ごとの車両を差し替える（司令用管理画面の「手で決める」と同じ）。司令が決めた運行と特発臨は、司令が優先（変えられない）
+  ・編成: 走行キロ・月検査からの日数・次の大きな検査。検査を早める・修繕
+  ・次の日の計画: 車庫で夜を越す運行の次の日に、どの編成を出すか（車庫に余っている編成を、交換点でない日に輪へ入れられる）
+  ・箱ダイヤ: 運行番号ごとに、どの列番に入り、どの駅からどの駅まで走るか
+  見た目は運転課（untenka.html）と同じ、昔の Windows の事務用アプリ風
+-->
+<style>
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; height: 100%; }
+  body { background: #c0c0c0; color: #000; font: 12px/1.4 "MS UI Gothic", "Meiryo UI", Tahoma, sans-serif; display: flex; flex-direction: column; }
+  .titlebar { background: linear-gradient(90deg, #000080, #1084d0); color: #fff; font: bold 13px Tahoma, "MS UI Gothic", sans-serif;
+    padding: 4px 6px; display: flex; align-items: center; gap: 6px; }
+  .titlebar .icon { width: 16px; height: 16px; background: #c0c0c0; display: inline-grid; place-items: center; color: #000080; font-size: 10px;
+    box-shadow: inset -1px -1px #404040, inset 1px 1px #fff; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 4px 8px; border-bottom: 1px solid #808080; box-shadow: 0 1px #fff; }
+  .toolbar .sep { width: 1px; align-self: stretch; background: #808080; box-shadow: 1px 0 #fff; margin: 0 2px; }
+  .content { flex: 1; padding: 8px 10px; overflow: auto; }
+  input[type=text], input:not([type]), input[type=password], select {
+    font: inherit; background: #fff; border: none; padding: 2px 3px; border-radius: 0; height: 21px;
+    box-shadow: inset 1px 1px #808080, inset -1px -1px #fff, inset 2px 2px #404040, inset -2px -2px #dfdfdf; }
+  input:disabled, select:disabled { background: #e0e0e0; color: #555; }
+  button { font: inherit; color: #000; min-width: 75px; height: 24px; padding: 0 10px; border: none; border-radius: 0; background: #c0c0c0; cursor: default;
+    box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #fff, inset -2px -2px #808080, inset 2px 2px #dfdfdf; }
+  button:focus-visible { outline: 1px dotted #000; outline-offset: -5px; }
+  button:active:not(:disabled) { box-shadow: inset -1px -1px #fff, inset 1px 1px #0a0a0a, inset -2px -2px #dfdfdf, inset 2px 2px #808080; padding: 1px 9px 0 11px; }
+  button:disabled { color: #808080; text-shadow: 1px 1px #fff; }
+  button.small { min-width: 0; height: 20px; padding: 0 6px; font-size: 11px; }
+  .tabs { display: flex; gap: 2px; padding-left: 4px; position: relative; top: 1px; }
+  .tab { padding: 3px 12px; border: 1px solid #919b9c; border-bottom: none; background: linear-gradient(#fff, #ecebe5); border-radius: 3px 3px 0 0; cursor: default; }
+  .tab.on { background: #fcfcfe; border-top: 2px solid #ffc83c; padding-bottom: 5px; position: relative; top: -2px; }
+  .sheet { border: 1px solid #919b9c; background: #fcfcfe; padding: 10px; min-height: 380px; }
+  fieldset { border: 2px groove #f4f4f4; padding: 6px 10px 10px; margin: 4px 0 12px; min-width: 0; }
+  legend { color: #000; padding: 0 3px; }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0; }
+  .note { color: #202020; margin: 2px 0 6px; }
+  .list { border: none; background: #fff; overflow: auto; max-height: 62vh; box-shadow: inset 1px 1px #808080, inset -1px -1px #fff, inset 2px 2px #404040, inset -2px -2px #dfdfdf; padding: 2px; }
+  table { border-collapse: collapse; width: 100%; }
+  th { position: sticky; top: 0; z-index: 1; font-weight: normal; text-align: left; white-space: nowrap; padding: 2px 6px; background: #c0c0c0;
+    box-shadow: inset -1px -1px #404040, inset 1px 1px #fff, inset -2px -2px #808080; }
+  td { padding: 2px 6px; border-bottom: 1px solid #eee; white-space: nowrap; vertical-align: middle; }
+  tr.pick:hover td { background: #e8e8f4; }
+  tr.sel td, tr.sel:hover td { background: #000080; color: #fff; }
+  tr.sel td .muted { color: #dde; }
+  tr.off td { color: #808080; }
+  tr.group td { background: #e4e4e4; font-weight: bold; }
+  .mono { font-family: "MS Gothic", "Courier New", monospace; }
+  .num { text-align: right; font-family: "MS Gothic", "Courier New", monospace; }
+  .muted { color: #4a4a4a; }
+  .ng { color: #c00000; }
+  .warn { color: #8a5a00; }
+  .ok { color: #006000; }
+  .tag { display: inline-block; padding: 0 4px; border: 1px solid; font-size: 11px; }
+  .tag-司令 { color: #a00000; border-color: #a00000; background: #fbe6e6; }
+  .tag-車両部 { color: #00468c; border-color: #00468c; background: #e3ecf8; }
+  .tag-計画 { color: #006000; border-color: #006000; background: #e4f4e4; }
+  .tag-検査 { color: #8a5a00; border-color: #8a5a00; background: #fff4d8; }
+  /* 月検査までの日数の棒（周期30日） */
+  .bar { display: inline-block; width: 70px; height: 9px; background: #fff; vertical-align: middle; box-shadow: inset 1px 1px #808080, inset -1px -1px #fff; position: relative; }
+  .bar i { position: absolute; left: 1px; top: 1px; bottom: 1px; background: #3a7a3a; }
+  .bar i.due { background: #c08000; }
+  .bar i.over { background: #c00000; }
+  .chip { display: inline-block; margin: 2px; padding: 1px 6px; background: #c0c0c0; box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #fff, inset -2px -2px #808080; cursor: default; }
+  .chip:active { box-shadow: inset 1px 1px #0a0a0a, inset -1px -1px #fff; }
+  .chip.due { color: #8a5a00; }
+  .chip.planned { outline: 2px solid #3a7a3a; }
+  .box svg { display: block; }
+  /* 反映していない変更 */
+  .draftbar { background: #ffffe1; border: 1px solid #808080; padding: 4px 8px; margin-bottom: 6px; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
+  .draftbar ul { margin: 0; padding: 0 0 0 16px; flex-basis: 100%; }
+  tr.dirty td { background: #fff7c8; }
+  th.fit { width: 1%; }
+  button.part.dirty { background: #f4e48c; }
+  /* 車両を選ぶ窓 */
+  .picker { position: fixed; z-index: 50; max-width: min(560px, 94vw); max-height: 70vh; overflow: auto; background: #c0c0c0; padding: 8px 10px;
+    box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #fff, inset -2px -2px #808080, inset 2px 2px #dfdfdf, 2px 2px 6px rgba(0, 0, 0, .4); }
+  .pkhead { display: flex; gap: 6px; align-items: center; margin-bottom: 4px; }
+  .pkgroup { margin-top: 6px; font-weight: bold; }
+  button.pk { min-width: 0; margin: 2px; height: 22px; padding: 0 6px; }
+  button.pk.over { color: #b36b00; }
+  button.part { min-width: 5.5em; height: 21px; }
+  .split { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 10px; align-items: start; }
+  @media (max-width: 860px) { .split { grid-template-columns: 1fr; } }
+  /* 箱ダイヤ */
+  .box { background: #fff; margin-bottom: 10px; box-shadow: inset 1px 1px #808080, inset -1px -1px #fff, inset 2px 2px #404040, inset -2px -2px #dfdfdf; padding: 2px; overflow-x: auto; }
+  .boxhead { background: #000080; color: #fff; padding: 2px 6px; font-weight: bold; display: flex; gap: 12px; }
+  .boxhead span { font-weight: normal; }
+  svg text { font-family: "MS UI Gothic", "Meiryo UI", sans-serif; }
+  .statusbar { display: flex; gap: 2px; padding: 2px; border-top: 1px solid #fff; background: #c0c0c0; }
+  .statusbar span { padding: 1px 6px; box-shadow: inset 1px 1px #808080, inset -1px -1px #fff; }
+  .statusbar span.grow { flex: 1; }
+  #login { display: none; position: fixed; right: 10px; top: 60px; z-index: 5; background: #c0c0c0; padding: 10px 12px; max-width: 92vw;
+    box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #fff, inset -2px -2px #808080, inset 2px 2px #dfdfdf, 2px 2px 6px rgba(0, 0, 0, .4); }
+  #login.open { display: block; }
+  #login input { margin: 0 6px 0 2px; }
+  #loginMsg { color: #c00000; margin: 6px 0 0; }
+</style>
+<script src="common.js"></script>
+<script src="menulink.js"></script>
+<script src="crewsession.js"></script>
+</head>
+<body>
+<div class="titlebar"><span class="icon">車</span>車両部 － 車両運用</div>
+<div class="toolbar">
+  <button id="who">ログイン</button>
+  <span class="sep"></span>
+  <button id="reload">最新の情報に更新</button>
+  <span class="sep"></span>
+  <a href="manual.html#sharyo" target="_blank">使い方</a>
+  <span class="sep"></span>
+  <a href="menu.html" data-menu-link>乗務メニューへ</a>
+</div>
+<div id="login">
+  <span id="pwPart">社員番号 <input id="loginId" autocomplete="username" inputmode="numeric" size="10">
+  パスワード <input id="loginPw" type="password" autocomplete="current-password" size="10">
+  <button id="loginGo">ログイン</button></span> <button id="loginClose">閉じる</button>
+  <p id="loginMsg"></p>
+</div>
+
+<div class="content">
+  <div class="draftbar" id="draftBar" hidden>
+    <b id="draftHead"></b>
+    <button id="draftApply">反映</button>
+    <button id="draftDiscard">変更を捨てる</button>
+    <ul id="draftList"></ul>
+  </div>
+  <div class="tabs" id="tabs">
+    <div class="tab on" data-tab="today">当日運用</div>
+    <div class="tab" data-tab="fleet">編成管理</div>
+    <div class="tab" data-tab="plan">翌日計画</div>
+    <div class="tab" data-tab="box">箱ダイヤ</div>
+    <div class="tab" data-tab="log">履歴</div>
+  </div>
+  <div class="sheet">
+    <div data-page="today">
+      <ul class="ng" id="problems" style="margin:2px 0 6px"></ul>
+      <div class="list"><table><thead><tr><th class="fit">運行</th><th class="fit">編成</th><th class="fit">分類</th><th>注意</th><th class="fit">前日</th><th class="fit">翌日</th></tr></thead><tbody id="todayRows"></tbody></table></div>
+    </div>
+    <div data-page="fleet" hidden>
+      <div class="row">
+        分類: <select id="poolFilter"><option value="">すべて</option></select>
+        <label><input type="checkbox" id="dueOnly"> 検査が近い編成だけ</label>
+        <span class="muted" id="fleetCount"></span>
+      </div>
+      <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>運用</th><th class="num">走行キロ</th><th>月検査から</th><th>次の大きな検査</th><th>検査を早める</th><th>修繕</th></tr></thead><tbody id="fleetRows"></tbody></table></div>
+    </div>
+    <div data-page="plan" hidden>
+      <fieldset><legend>車庫内の編成</legend>
+        <div id="idleSets">－</div>
+      </fieldset>
+      <div class="list"><table><thead><tr><th>運行</th><th>運行計画</th><th>計画</th></tr></thead><tbody id="planRows"></tbody></table></div>
+    </div>
+    <div data-page="box" hidden>
+      <div class="split">
+        <div>
+          <div class="row"><label><input type="checkbox" id="boxAll"> すべて並べる</label></div>
+          <div class="list" style="max-height:66vh"><table><thead><tr><th>運行</th><th>編成</th></tr></thead><tbody id="boxList"></tbody></table></div>
+        </div>
+        <div>
+          <div id="boxes"></div>
+        </div>
+      </div>
+    </div>
+    <div data-page="log" hidden>
+      <div class="list"><table><tbody id="logRows"></tbody></table></div>
+    </div>
+  </div>
+</div>
+<div class="statusbar"><span class="grow" id="status">読み込み中…</span><span id="count"></span></div>
+
+<script src="crewlogin.js"></script>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const esc = Gokko.esc;
+  const status = (t) => { $("status").textContent = t; };
+  const login = GokkoLogin.create({ who: $("who"), panel: $("login"), onLogin: () => start(), onLogout: () => start() });
+
+  async function api(method, path, body) {
+    const { res, json } = await Gokko.request("/api/sharyo" + path, { method, headers: { "X-Crew-Token": login.token() }, body });
+    const j = json || {};
+    if (res.status === 401) { login.show(j.message); throw new Error(j.message || "ログインしてください"); }
+    if (!res.ok) throw new Error(j.message || `エラー（${res.status}）`);
+    return j;
+  }
+
+  let cars = null, tomorrow = null, boxes = null, tab = "today", boxSel = "";
+
+  // ---- 反映していない変更（運転課と同じく、ブラウザに保存しておき、［反映］でまとめてサーバーへ送る） ----
+  // op: { key, kind: car|plan|early|repair, unyo|set, text|kind|days, label }。同じ key は後のもので置き換える
+  const draftKey = () => "gokkoSharyoDraft:" + (GokkoCrew.id() || "");
+  let draft = [];
+  const loadDraft = () => { try { draft = JSON.parse(localStorage.getItem(draftKey()) || "[]"); } catch (e) { draft = []; } };
+  const saveDraft = () => { try { draft.length ? localStorage.setItem(draftKey(), JSON.stringify(draft)) : localStorage.removeItem(draftKey()); } catch (e) {} };
+  const opOf = (key) => draft.find((o) => o.key === key);
+  function stage(op, same) {
+    draft = draft.filter((o) => o.key !== op.key);
+    if (!same) draft.push(op); // サーバーと同じに戻したなら、変更を消す
+    saveDraft();
+    drawAll();
+  }
+  function drawDraft() {
+    $("draftBar").hidden = draft.length === 0;
+    $("draftHead").textContent = `反映していない変更が ${draft.length}件 あります（このブラウザに保存しています）`;
+    $("draftList").innerHTML = draft.map((o) => `<li>${esc(o.label)} <button class="small" data-undo="${esc(o.key)}">やめる</button></li>`).join("");
+  }
+  $("draftList").onclick = (ev) => { const b = ev.target.closest("[data-undo]"); if (b) stage({ key: b.dataset.undo }, true); };
+  $("draftDiscard").onclick = () => { if (confirm("反映していない変更をすべて捨てますか？")) { draft = []; saveDraft(); drawAll(); } };
+  $("draftApply").onclick = async () => {
+    // 修繕・検査を先に、当日運用、翌日計画の順に送る。だめだったものは残す
+    const order = { repair: 0, early: 1, car: 2, plan: 3 };
+    const ops = [...draft].sort((a, b) => order[a.kind] - order[b.kind]);
+    const errors = [];
+    for (const o of ops) {
+      const path = { car: "/cars", plan: "/cars/plan", early: "/cars/early", repair: "/cars/repair" }[o.kind];
+      const body = o.kind === "car" || o.kind === "plan" ? { unyo: o.unyo, text: o.text } : o.kind === "early" ? { set: o.set, kind: o.early } : { set: o.set, days: o.days };
+      try { await api("POST", path, body); draft = draft.filter((x) => x.key !== o.key); }
+      catch (e) { errors.push(`${o.label}: ${e.message}`); }
+    }
+    saveDraft();
+    await load();
+    if (errors.length) { status(`反映できなかった変更があります（${errors.length}件）`); alert("反映できなかった変更があります。\n" + errors.join("\n")); }
+    else status("反映しました");
+  };
+  const rinjiUnyos = () => new Set((boxes?.unyos || []).filter((u) => u.trains.some((t) => t.rinji)).map((u) => u.unyo));
+
+  // ---- タブ ----
+  function showTab(t) {
+    tab = t.dataset.tab;
+    for (const x of document.querySelectorAll(".tab")) x.classList.toggle("on", x === t);
+    for (const p of document.querySelectorAll("[data-page]")) p.hidden = p.dataset.page !== tab;
+  }
+  $("tabs").onclick = (ev) => { const t = ev.target.closest(".tab"); if (t) showTab(t); };
+  // ?tab=box&unyo=62 で、そのタブ・その運行の箱ダイヤを開く
+  const q = new URLSearchParams(location.search);
+  if (q.get("unyo")) boxSel = q.get("unyo");
+  { const t = document.querySelector(`.tab[data-tab="${CSS.escape(q.get("tab") || "")}"]`); if (t) showTab(t); }
+
+  // ---- 車両を選ぶ窓（司令用管理画面と同じ選び方: 同じ両数の編成を先に。走行中・検査中の編成は選べない） ----
+  const picker = document.createElement("div");
+  picker.className = "picker";
+  picker.hidden = true;
+  document.body.appendChild(picker);
+  const carsOf = (v) => (cars.catalog.sets.find((x) => x.set === v) || cars.catalog.literals.find((x) => x.value === v) || {}).cars || 0;
+  function closePicker() { picker.hidden = true; picker.innerHTML = ""; }
+  // title: 見出し。parts: いまの枠。index: 差し替える枠（-1 なら足す）。why(set): 選べない理由（選べるなら ""）。literals: 編成番号のない車両も出すか
+  function openPicker(btn, { title, parts, index, why, literals, send }) {
+    const cur = index >= 0 ? parts[index] : null;
+    const total = parts.reduce((n, p) => n + carsOf(p), 0);
+    const base = total - (cur ? carsOf(cur) : 0);
+    const want = cur ? carsOf(cur) : 2;
+    const sizes = [...new Set(cars.catalog.sets.map((x) => x.cars))].sort((a, b) => (a === want ? -1 : b === want ? 1 : a - b));
+    const item = (value, label, sub, busy) => {
+      const over = base + carsOf(value) > 6;
+      return `<button class="pk${over ? " over" : ""}" data-pick="${esc(value)}" ${busy ? `disabled title="${esc(busy)}"` : over ? `title="選ぶと ${base + carsOf(value)}両になります（6両を超えます）"` : ""}>${esc(label)}${sub ? `<span class="muted"> ${esc(sub)}</span>` : ""}</button>`;
+    };
+    let html = `<div class="pkhead"><b>${esc(title)}</b> <span class="muted">${cur ? `「${esc(cur)}」を差し替える車両を選ぶ` : "足す車両を選ぶ"}（いま ${total}両。橙は6両を超えます）</span><span style="flex:1"></span><button class="small" data-pick-close>×</button></div>`;
+    for (const n of sizes)
+      html += `<div class="pkgroup">${n}両の編成</div><div>` + cars.catalog.sets.filter((x) => x.cars === n).map((x) => item(x.set, x.set, x.model, x.set === cur ? "いま選んでいる編成です" : why(x))).join("") + `</div>`;
+    if (literals && cars.catalog.literals.length)
+      html += `<div class="pkgroup">編成番号のない車両</div><div>` + cars.catalog.literals.map((x) => item(x.value, x.value, "", x.value === cur ? "いま選んでいる車両です" : "")).join("") + `</div>`;
+    if (cur && parts.length > 1) html += `<div style="margin-top:8px"><button data-pick-remove>この枠を外す</button></div>`;
+    picker.innerHTML = html;
+    picker.hidden = false;
+    picker.onclick = (ev) => {
+      const b = ev.target.closest("button");
+      if (!b || b.disabled) return;
+      if (b.hasAttribute("data-pick-close")) return closePicker();
+      if (b.hasAttribute("data-pick-remove")) { closePicker(); return send(parts.filter((_, i) => i !== index)); }
+      const v = b.dataset.pick; if (v == null) return;
+      closePicker();
+      send(index >= 0 ? parts.map((p, i) => (i === index ? v : p)) : [...parts, v]);
+    };
+    const r = btn.getBoundingClientRect();
+    picker.style.left = Math.max(4, Math.min(r.left, innerWidth - picker.offsetWidth - 8)) + "px";
+    const below = r.bottom + 4;
+    picker.style.top = (below + picker.offsetHeight > innerHeight - 8 ? Math.max(4, r.top - picker.offsetHeight - 4) : below) + "px";
+  }
+  document.addEventListener("mousedown", (ev) => { if (!picker.hidden && !picker.contains(ev.target) && !ev.target.closest?.("[data-pk]")) closePicker(); });
+  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !picker.hidden) closePicker(); });
+  const fleetOf = (set) => cars.fleet.find((f) => f.set === set);
+  // 当日運用の編成（変更を入れた形）
+  const carOp = (unyo) => opOf("car:" + unyo);
+  const partsOf = (r) => { const o = carOp(r.unyo); return o && o.text ? o.text.split("+") : r.parts || []; };
+  // 編成 → 走っている運行（変更を入れた形）
+  function usedMap() {
+    const m = {};
+    for (const r of cars.rows) for (const p of partsOf(r)) if (!m[p]) m[p] = r.unyo;
+    return m;
+  }
+  const partButtons = (key, parts, dirty) => parts.map((p, i) => `<button class="part${dirty ? " dirty" : ""}" data-pk="${esc(key)}" data-i="${i}" title="押すと差し替える車両を選べます">${esc(p)}</button>`).join(" ")
+    + ` <button class="small" data-pk="${esc(key)}" data-i="-1" title="枠を足す（併結する車両を選ぶ）">＋</button>`;
+
+  // ---- 当日運用 ----
+  function drawToday() {
+    $("problems").innerHTML = (cars.problems || []).map((p) => `<li>${esc(p)}</li>`).join("");
+    const rinji = rinjiUnyos();
+    $("todayRows").innerHTML = cars.rows.map((r) => {
+      const locked = r.manualBy === "司令" || rinji.has(r.unyo);
+      const o = carOp(r.unyo);
+      const next = r.exchange ? "車庫で交換" : r.next ? "運行" + esc(r.next) : "";
+      const prev = esc(String(r.from || "").replace(/ から$/, ""));
+      const cell = locked ? `<span class="mono">${esc(r.text || "－")}</span> <span class="muted">（${rinji.has(r.unyo) ? "特発臨は司令が決めます" : "司令が決めました"}）</span>`
+        : o && !o.text ? `<span class="muted">自動の割り当てに戻す</span>`
+        : partButtons("t:" + r.unyo, partsOf(r), !!o) + ((r.manual || o) ? ` <button class="small" data-reset="${esc(r.unyo)}" title="手で決める前に戻す">戻す</button>` : "");
+      return `<tr class="${locked ? "off" : ""} ${o ? "dirty" : ""}"><td><b>${esc(r.unyo)}</b></td><td>${cell}</td><td>${esc(r.table)}</td>
+        <td class="warn">${esc(r.limit || "")}</td><td class="muted">${prev}</td><td>${next}</td></tr>`;
+    }).join("");
+  }
+  $("todayRows").onclick = (ev) => {
+    const b = ev.target.closest("button"); if (!b) return;
+    if (b.dataset.reset) {
+      const r = cars.rows.find((x) => x.unyo === b.dataset.reset);
+      // 手で決めたものは「自動に戻す」を変更に入れる。まだ反映していない変更なら、その変更をやめるだけ
+      return stage({ key: "car:" + r.unyo, kind: "car", unyo: r.unyo, text: "", label: `運行${r.unyo} を自動の割り当てに戻す` }, !r.manual);
+    }
+    if (!b.dataset.pk) return;
+    const unyo = b.dataset.pk.slice(2), row = cars.rows.find((r) => r.unyo === unyo);
+    const used = usedMap();
+    openPicker(b, {
+      title: "運行" + unyo, parts: partsOf(row), index: +b.dataset.i, literals: !row.numbered,
+      why: (x) => used[x.set] === unyo ? "この運行で使っています" : used[x.set] ? `運行${used[x.set]} で走行中です` : fleetOf(x.set)?.out ? fleetOf(x.set).where : "",
+      send: (parts) => stage({ key: "car:" + unyo, kind: "car", unyo, text: parts.join("+"), label: `運行${unyo} を ${parts.join("+") || "（なし）"} にする` },
+        parts.join("+") === (row.parts || []).join("+")),
+    });
+  };
+
+  // ---- 編成 ----
+  function drawFleet() {
+    const pools = [...new Set(cars.fleet.map((f) => f.pool))];
+    const sel = $("poolFilter").value;
+    $("poolFilter").innerHTML = `<option value="">すべて</option>` + pools.map((p) => `<option ${p === sel ? "selected" : ""}>${esc(p)}</option>`).join("");
+    const dueOnly = $("dueOnly").checked;
+    let pool = "", n = 0;
+    const rows = [];
+    for (const f0 of cars.fleet) {
+      if (sel && f0.pool !== sel) continue;
+      // 変更を入れた形（検査を早める・修繕）
+      const eo = opOf("early:" + f0.set), ro = opOf("repair:" + f0.set);
+      const f = { ...f0, early: eo ? eo.early : f0.early, repair: ro ? ro.days > 0 : f0.repair, out: ro ? ro.days > 0 || (f0.out && !f0.repair) : f0.out };
+      const dirty = !!(eo || ro);
+      const near = f.sinceMonthly >= 24 || f.majorIn <= 7 || f.early;
+      if (dueOnly && !near) continue;
+      if (f.pool !== pool) { pool = f.pool; rows.push(`<tr class="group"><td colspan="9">${esc(pool)}</td></tr>`); }
+      n++;
+      const w = Math.min(68, Math.round(f.sinceMonthly / 30 * 68));
+      const cls = f.sinceMonthly >= 30 ? "over" : f.sinceMonthly >= 24 ? "due" : "";
+      const kinds = ["月検査", f.nextMajor];
+      const early = f.out ? `<span class="muted">－</span>`
+        : f.early ? `<span class="tag tag-検査">${esc(f.early)}</span> <button class="small" data-early-clear="${esc(f.set)}">取り消す</button>`
+        : `<select data-early="${esc(f.set)}"><option value="">－</option>${kinds.map((k) => `<option>${esc(k)}</option>`).join("")}</select>`;
+      const repair = f.repair ? `<button class="small" data-repair-clear="${esc(f.set)}">修繕を取り消す</button>` : f.out ? "" : `<button class="small" data-repair="${esc(f.set)}">修繕へ</button>`;
+      rows.push(`<tr class="${f.out ? "off" : ""} ${dirty ? "dirty" : ""}"><td><b>${esc(f.set)}</b>${f.plan ? ` <span class="tag tag-計画">計画 ${esc(f.plan)}</span>` : ""}</td><td>${esc(f.model)}</td><td class="num">${f.cars}</td>
+        <td>${ro ? (ro.days > 0 ? `修繕へ（${ro.days}日）` : "修繕を取り消す") : esc(f.where)}</td><td class="num">${Number(f.km).toLocaleString()}</td>
+        <td><span class="bar"><i class="${cls}" style="width:${w}px"></i></span> ${f.sinceMonthly}日</td>
+        <td>${esc(f.nextMajor)} ${f.majorIn <= 0 ? '<span class="warn">（日が来ています）</span>' : `あと${f.majorIn}日`}</td>
+        <td>${early}</td><td>${repair}</td></tr>`);
+    }
+    $("fleetRows").innerHTML = rows.join("");
+    $("fleetCount").textContent = `${n}本`;
+  }
+  $("poolFilter").onchange = drawFleet;
+  $("dueOnly").onchange = drawFleet;
+  $("fleetRows").onchange = (ev) => {
+    const s = ev.target.closest("select[data-early]"); if (!s || !s.value) return;
+    stage({ key: "early:" + s.dataset.early, kind: "early", set: s.dataset.early, early: s.value, label: `${s.dataset.early} の${s.value}を早める` }, false);
+  };
+  $("fleetRows").onclick = (ev) => {
+    const b = ev.target.closest("button"); if (!b) return;
+    const set = b.dataset.earlyClear || b.dataset.repairClear || b.dataset.repair;
+    const f = fleetOf(set);
+    if (b.dataset.earlyClear) stage({ key: "early:" + set, kind: "early", set, early: "", label: `${set} の検査を早めるのを取り消す` }, !f.early);
+    else if (b.dataset.repairClear) stage({ key: "repair:" + set, kind: "repair", set, days: 0, label: `${set} の修繕を取り消す` }, !f.repair);
+    else if (b.dataset.repair) {
+      const d = prompt(`${set} を何日 修繕に入れますか？（当日の運用はそのまま。差し替えは当日運用で）`, "3");
+      if (d && +d > 0) stage({ key: "repair:" + set, kind: "repair", set, days: +d, label: `${set} を修繕へ（${+d}日）` }, false);
+    }
+  };
+
+  // ---- 次の日の計画 ----
+  let idleSets = new Set();
+  const planOf = (t) => { const o = opOf("plan:" + t.unyo); return o ? (o.text ? o.text.split("+") : []) : t.plan ? t.plan.split("+") : []; };
+  function drawPlan() {
+    // 今夜 車庫にいる編成: 今日走っていない（検査・修繕中でない）か、今日の運行が今夜 車庫で夜を越す
+    const depotNight = new Set(cars.rows.filter((r) => r.exchange || tomorrow.rows.some((t) => t.from === "運行" + r.unyo && t.canPlan)).map((r) => r.unyo));
+    const planned = new Set(tomorrow.rows.flatMap((t) => planOf(t)));
+    const idle = cars.fleet.filter((f) => !f.out && !f.early && (f.where === "江ノ原検車区" || (f.where.startsWith("運行") && depotNight.has(f.where.slice(2)))));
+    idleSets = new Set(idle.map((f) => f.set));
+    $("idleSets").innerHTML = idle.length ? idle.map((f) => `<span class="chip ${f.sinceMonthly >= 24 ? "due" : ""} ${planned.has(f.set) ? "planned" : ""}" title="${esc(f.model)} ${f.cars}両・${esc(f.where)}・月検査から${f.sinceMonthly}日">${esc(f.set)}<span class="muted">（${f.cars}・${f.where === "江ノ原検車区" ? "休み" : esc(f.where)}）</span></span>`).join("") : "なし";
+    $("planRows").innerHTML = tomorrow.rows.map((t) => {
+      const parts = planOf(t);
+      return `<tr class="${t.canPlan ? "" : "off"} ${opOf("plan:" + t.unyo) ? "dirty" : ""}" title="${esc(t.why)}">
+      <td><b>${esc(t.unyo)}</b></td><td class="mono">${esc(t.carry)}</td>
+      <td>${!t.canPlan ? `<span class="muted">車庫を通らない</span>`
+        : parts.length ? partButtons("p:" + t.unyo, parts, !!opOf("plan:" + t.unyo)) + ` <button class="small" data-plan-clear="${esc(t.unyo)}">取り消す</button>`
+        : `<button class="small" data-pk="p:${esc(t.unyo)}" data-i="-1" title="次の日に出す編成を選ぶ">編成を選ぶ</button>`}</td></tr>`;
+    }).join("");
+  }
+  $("planRows").onclick = (ev) => {
+    const b = ev.target.closest("button"); if (!b) return;
+    if (b.dataset.planClear) {
+      const t = tomorrow.rows.find((x) => x.unyo === b.dataset.planClear);
+      return stage({ key: "plan:" + t.unyo, kind: "plan", unyo: t.unyo, text: "", label: `運行${t.unyo} の翌日計画を取り消す` }, !t.plan);
+    }
+    if (!b.dataset.pk) return;
+    const unyo = b.dataset.pk.slice(2), row = tomorrow.rows.find((t) => t.unyo === unyo);
+    const parts = planOf(row);
+    const other = (set) => tomorrow.rows.find((t) => t.unyo !== unyo && planOf(t).includes(set));
+    openPicker(b, {
+      title: "翌日の運行" + unyo, parts, index: +b.dataset.i, literals: false,
+      why: (x) => { const o = other(x.set); if (o) return `運行${o.unyo} の計画に入れています`; if (parts.includes(x.set)) return "この計画に入れています";
+        const f = fleetOf(x.set); return idleSets.has(x.set) ? "" : f?.out || f?.early ? (f.early ? f.early + "を早めています" : f.where) : `${f?.where || ""} で走っていて、今夜は車庫に戻りません`; },
+      send: (ps) => stage({ key: "plan:" + unyo, kind: "plan", unyo, text: ps.join("+"), label: ps.length ? `運行${unyo} の翌日を ${ps.join("+")} にする` : `運行${unyo} の翌日計画を取り消す` },
+        ps.join("+") === (row.plan || "")),
+    });
+  };
+
+  // ---- 箱ダイヤ ----
+  // 線を運行ごとの箱に並べる: 線の上に列番、線の左右の端の外に発車・到着の時刻（番線）。折返は終点の駅で縦につなぐ。
+  // ○は出庫、△は入庫・留置。連結している間は二重線（相手の運行番号を書く）
+  const TYPE_COLORS = { "普通": "#000", "準急": "#1e6fd9", "区急": "#18a33a", "急行": "#f08a00", "快急": "#b04fd0", "特急": "#d62828", "回送": "#888" };
+  const typeColor = (t) => TYPE_COLORS[t.type] || (/特急/.test(t.type) ? TYPE_COLORS["特急"] : "#000");
+  const hm = (t) => String(t || "").replace(":", "").replace(/^0/, ""); // 07:52 → 752
+  const tr_ = (n) => (n != null ? `(${n})` : "");
+  const BL = 110, CW = 66, RH = 26;
+  function boxHead() {
+    const st = boxes.stations, W = BL + CW * st.length + 40;
+    const out = [`<svg width="${W}" height="30" viewBox="0 0 ${W} 30" xmlns="http://www.w3.org/2000/svg"><rect width="${W}" height="30" fill="#fff"/>`];
+    st.forEach((s, i) => {
+      const cx = BL + CW * i + CW / 2;
+      // 駅名は縦書き風に2段（長い名前を詰める）
+      const name = s.name.length > 4 ? [s.name.slice(0, Math.ceil(s.name.length / 2)), s.name.slice(Math.ceil(s.name.length / 2))] : [s.name];
+      name.forEach((n, k) => out.push(`<text x="${cx}" y="${name.length > 1 ? 12 + k * 13 : 19}" font-size="12" text-anchor="middle" fill="${s.outside ? "#707070" : "#000"}">${esc(n)}</text>`));
+    });
+    out.push(`<line x1="0" y1="29.5" x2="${W}" y2="29.5" stroke="#000"/><line x1="${BL - 6}" y1="0" x2="${BL - 6}" y2="30" stroke="#000"/></svg>`);
+    return out.join("");
+  }
+  function boxSvg(u) {
+    const st = boxes.stations;
+    const col = Object.fromEntries(st.map((s, i) => [s.id, i]));
+    const W = BL + CW * st.length + 40, H = RH * u.trains.length + 30;
+    const x = (id) => BL + CW * col[id] + CW / 2;
+    const HALO = 'paint-order="stroke" stroke="#fff" stroke-width="3" stroke-linejoin="round"';
+    const out = [`<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg"><rect width="${W}" height="${H}" fill="#fff"/>`];
+    st.forEach((s, i) => out.push(`<line x1="${BL + CW * i + CW / 2}" y1="0" x2="${BL + CW * i + CW / 2}" y2="${H}" stroke="#eee"/>`));
+    // 左の欄: 運行番号と車両
+    out.push(`<line x1="${BL - 6}" y1="0" x2="${BL - 6}" y2="${H}" stroke="#000"/><text x="8" y="${H / 2 - 3}" font-size="15" font-weight="bold">運行${esc(u.unyo)}</text>`);
+    out.push(`<text x="8" y="${H / 2 + 13}" font-size="10" fill="#333">${esc(u.sets || "－")}</text>`);
+    const texts = [];
+    let prev = null;
+    u.trains.forEach((t, i) => {
+      const y = 16 + RH * i, c = typeColor(t), x1 = x(t.from), x2 = x(t.to), right = x1 <= x2;
+      const two = !!t.coupledTo || (t.with && t.with.length > 0);
+      if (prev) { // 折返: 前の終点から縦に下ろして、この列車の始発へ
+        const px = x(prev.t.to);
+        out.push(`<path d="M${px} ${prev.y} L${px} ${y}${px !== x1 ? ` L${x1} ${y}` : ""}" stroke="${t.coupledTo || prev.t.coupledTo ? "#999" : c}" stroke-width="1.6" fill="none" ${t.coupledTo || prev.t.coupledTo ? 'stroke-dasharray="3 2"' : ""}/>`);
+      }
+      if (x1 === x2) out.push(`<rect x="${x1 - 3}" y="${y - 3}" width="6" height="6" fill="${c}"/>`);
+      else if (two) out.push(`<line x1="${x1}" y1="${y - 2}" x2="${x2}" y2="${y - 2}" stroke="${c}" stroke-width="1.4"/><line x1="${x1}" y1="${y + 2}" x2="${x2}" y2="${y + 2}" stroke="${c}" stroke-width="1.4"/>`);
+      else out.push(`<line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" stroke="${c}" stroke-width="2" ${t.trial ? 'stroke-dasharray="6 3"' : ""}/>`);
+      // 行先が路線の外（大手橋 など）なら、終点の先へ点線を伸ばす
+      const beyond = t.dest && t.dest !== t.toName && !boxes.stations.some((s) => s.name === t.dest);
+      if (beyond) out.push(`<line x1="${x2}" y1="${y}" x2="${x2 + (right ? 18 : -18)}" y2="${y}" stroke="${c}" stroke-width="1.4" stroke-dasharray="3 2"/>`);
+      // 列番（線の上の真ん中）。連結中は相手の運行番号も
+      const mid = (x1 + x2) / 2;
+      const num = t.coupledTo ? `${t.number}（運行${t.coupledTo}に連結）` : t.with && t.with.length ? `${t.number}＋運行${t.with.join("・")}` : t.number;
+      texts.push(`<text x="${mid}" y="${y - 5}" font-size="11" font-weight="bold" text-anchor="middle" fill="${c}" ${HALO}>${esc(num)}</text>`);
+      // 時刻: 始発の外側に発車、終点の外側に到着（番線）
+      const depName = boxes.stations[col[t.from]].name !== t.fromName ? t.fromName : "";
+      const arrName = (boxes.stations[col[t.to]].name !== t.toName ? t.toName : "") + (beyond ? "→" + t.dest : "");
+      texts.push(`<text x="${x1 + (right ? -6 : 6) - (i === 0 ? (right ? 8 : -8) : 0)}" y="${y + 4}" font-size="10" text-anchor="${right ? "end" : "start"}" ${HALO}>${esc(depName)}${esc(hm(t.dep))}${esc(tr_(t.depTrack))}</text>`);
+      if (x1 !== x2) texts.push(`<text x="${x2 + (right ? 6 + (beyond ? 18 : 0) : -6 - (beyond ? 18 : 0))}" y="${y + 4}" font-size="10" text-anchor="${right ? "start" : "end"}" ${HALO}>${esc(hm(t.arr))}${esc(tr_(t.arrTrack))}${esc(arrName)}</text>`);
+      if (i === 0) out.push(`<circle cx="${x1}" cy="${y}" r="4.5" fill="#fff" stroke="#000" stroke-width="1.4"/>`);
+      if (i === u.trains.length - 1) out.push(`<path d="M${x2} ${y - 1} l-5 9 h10 z" fill="#fff" stroke="#000" stroke-width="1.4"/>`);
+      prev = { t, y };
+    });
+    out.push(`<line x1="0" y1="${H - 0.5}" x2="${W}" y2="${H - 0.5}" stroke="#000"/>`, ...texts, `</svg>`);
+    return out.join("");
+  }
+  function drawBoxes() {
+    if (!boxes) return;
+    if (!boxSel && boxes.unyos.length) boxSel = boxes.unyos[0].unyo;
+    $("boxList").innerHTML = boxes.unyos.map((u) => `<tr class="pick ${u.unyo === boxSel ? "sel" : ""}" data-box="${esc(u.unyo)}"><td><b>${esc(u.unyo)}</b></td><td class="mono">${esc(u.sets || "－")}</td></tr>`).join("");
+    const list = $("boxAll").checked ? boxes.unyos : boxes.unyos.filter((u) => u.unyo === boxSel);
+    $("boxes").innerHTML = `<div class="box">${boxHead()}${list.map((u) => `<div title="出庫: ${esc(u.outFrom)}・入庫・留置: ${esc(u.inTo)}">${boxSvg(u)}</div>`).join("")}</div>`;
+  }
+  $("boxList").onclick = (ev) => { const tr = ev.target.closest("tr[data-box]"); if (!tr) return; boxSel = tr.dataset.box; drawBoxes(); };
+  $("boxAll").onchange = drawBoxes;
+
+  // ---- 全体 ----
+  function drawLog() { $("logRows").innerHTML = (cars.log || []).map((l) => `<tr><td>${esc(l)}</td></tr>`).join(""); }
+  function drawAll() { if (!cars) return; drawDraft(); drawToday(); drawFleet(); drawPlan(); drawBoxes(); drawLog(); }
+  async function load() {
+    [cars, tomorrow, boxes] = await Promise.all([api("GET", "/cars"), api("GET", "/tomorrow"), api("GET", "/boxes")]);
+    loadDraft();
+    drawAll();
+    $("count").textContent = `運行 ${cars.rows.length}・編成 ${cars.fleet.length}`;
+    status(`更新 ${new Date().toLocaleTimeString()}`);
+  }
+  $("reload").onclick = () => start();
+
+  async function start() {
+    if (!login.token()) { status("ログインしてください（乗務タブレットと同じ社員番号・パスワード。役職「車両部」の人だけ）"); login.show(""); return; }
+    try { await load(); } catch (e) { status(e.message); }
+  }
+  start();
+})();
+</script>
+</body>
+</html>
