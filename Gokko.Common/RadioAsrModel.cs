@@ -30,7 +30,7 @@ public sealed class RadioAsrManifest
     public static IEnumerable<string> Hotwords() =>
         RadioStations.All.Select(s => s.Name)
             .Concat(["館浜司令", "運転再開", "防護無線", "発報", "復位", "抑止", "待機", "支障", "停車中", "走行中", "列車", "運転士", "車掌",
-                     "番線", "踏切", "特発動作", "非常停車", "停止位置", "安全を確認", "復帰扱い", "了解しました", "感銘不明瞭"])
+                     "番線", "踏切", "特発動作", "非常停車", "停止位置", "安全を確認", "復帰扱い", "了解しました", "感明不明瞭"])
             .Distinct()
             .Select(w => string.Join(' ', w.EnumerateRunes().Select(r => r.ToString())));
 }

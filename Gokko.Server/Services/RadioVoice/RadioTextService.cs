@@ -102,7 +102,7 @@ public sealed class RadioTextService
         if (protecting) list.Add(new("d-protect-off", "指示", "防護無線を復位してください。", RadioPhrases.ProtectOff, ["S_PROTECT_RESET"]));
         else list.Add(new("d-protect-on", "指示", "防護無線を発報してください。", RadioPhrases.ProtectOn, []));
         list.Add(new("d-confirm", "返事", "内容その通り。", RadioPhrases.Confirm, ["S_CORRECT"], true));
-        list.Add(new("d-again", "返事", "感銘不明瞭でした。もう一度どうぞ。", RadioPhrases.Again, ["S_AGAIN"], true));
+        list.Add(new("d-again", "返事", "感明不明瞭でした。もう一度どうぞ。", RadioPhrases.Again, ["S_AGAIN"], true));
         list.Add(new("d-end", "返事", "以上こちらは館浜司令、おわり。", RadioPhrases.End, ["S_END"], true));
         return list;
     }
