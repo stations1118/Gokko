@@ -843,7 +843,7 @@
         return out;
       }
       return {
-        stations, band, gaps, left, w, height, now, t0, t1, y: yOf, bend, minPx: c.minPx, day, gameMs, runMs, nearMs, copies, dayMs,
+        stations, band, gaps, left, w, height, now, t0, t1, y: yOf, bend, minPx: c.minPx, day, gameMs, runMs, nearMs, copies,
         fit: !day && !view.split && isDefault(view.n, DEFAULTS.n), // 通常表示を元のままにしているときは、画面の幅に合わせる
         x: (t) => left + (new Date(t).getTime() - t0) / 60000 * minPx,
         t: (x) => t0 + (x - left) / minPx * 60000
@@ -1200,12 +1200,6 @@
       // 今の線は毎秒動くので、比べる中身には入れず、あとで線の位置だけ書き換える（終日表示の大きな図を毎秒作り直さないように）
       // 今が3時台なら、右端の3時台にも引く
       const nowAt = L.copies(L.now, L.now);
-      if (L.day) {
-        const xd = L.x(L.t0 + L.dayMs);
-        parts.push(`<rect x="${xd}" y="${TOP - 6}" width="${L.w - RIGHT - xd}" height="${L.height - 18 - TOP + 6}" fill="#4fc3f7" opacity="0.06" pointer-events="none"/>`,
-          `<line x1="${xd}" x2="${xd}" y1="${TOP - 6}" y2="${L.height - 18}" stroke="#4fc3f7" stroke-width="1.6" stroke-dasharray="6 4"/>`,
-          `<text x="${xd + 4}" y="${TOP - 8}" font-size="10" fill="#4fc3f7">翌日（左端と同じ）</text>`);
-      }
       for (const o of nowAt) parts.push(`<line data-now="${o}" x1="0" x2="0" y1="${TOP - 10}" y2="${L.height - 18}" stroke="var(--danger)" stroke-width="1.2"/>`);
       // 時刻表だけのときは、走っている列車がいないものとして、全部の列車の計画の線を引く。進路の順番のときは、順番どおりに並べ直した線
       const simple = simpleOn() || orderOn();
