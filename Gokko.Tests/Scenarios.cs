@@ -906,6 +906,26 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             }),
             new(5.8, "特発臨 9688 の差し替えも戻り、時刻表どおり", d => AllBack(d, "9688", 1, 1)),
 
+            // 長野区からの出庫: 発駅は三郷（回送なので通過）。江ノ原検車区の編成は充てられない
+            new(6.2, "長野区から出庫の特発臨 臨回9691 を、長野区の車両で立てる。時刻の少し前に三郷から走り出す", async d =>
+            {
+                Dictionary<string, object?> Nagano(string set) => new()
+                {
+                    ["number"] = "臨回9691", ["type"] = "回送", ["dest"] = "TH65", ["dep"] = "16:37", ["depot"] = "長野区", ["linkTurn"] = false, ["sets"] = new[] { set }
+                };
+                var refused = false;
+                try { await d.TokuhatsuAsync(Nagano("5318F")); }
+                catch (Exception e) when (e.Message.Contains("長野区からは出せません")) { refused = true; }
+                if (!refused) throw new InvalidOperationException("江ノ原検車区の 5318F を、長野区からの出庫に充てられてしまいました");
+                d.Log($"特発臨 臨回9691: {await d.TokuhatsuAsync(Nagano("4300形"))}");
+            }),
+            new(8, "臨回9691 が三郷から走り出している。取り消すと消える", async d =>
+            {
+                var where = await d.AiWhereAsync("臨回9691") ?? throw new InvalidOperationException("臨回9691 が三郷に出ていません");
+                d.Log($"臨回9691: {where}");
+                await Cancel(d, "臨回9691");
+            }),
+
             // ③ 走っている 1684C を新野崎で特発臨 9684C に切り替え「後運用につなぐ」で 1785C につなぐ。司令員が 1787C に差し替えて取り消す。
             // 特発臨がつないだ差し替えには「（司令員の差し替え）」が付かない
             new(14.5, "走っている 1684C から、新野崎で特発臨 9684C を立てて後運用につなぐ", async d =>

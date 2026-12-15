@@ -301,6 +301,7 @@ public sealed partial class CarAssign
                 continue;
             }
             if (c.DepotNight && !swaps.ContainsKey(u) && IsFallback(u)) continue; // 代わりの組成は、車庫に戻ったら入れ替える
+            if (c.DepotNight && swaps.ContainsKey(u) && parts.Any(p => p.Set == null)) continue; // 特発臨で入れた長野区の車両も、車庫に戻ったら入れ替える
             if (c.DepotNight && parts.Any(p => p.Set != null && Must(p.Set, newDay))) continue; // 検査の周期を過ぎた編成は、車庫で夜を越すときに入場させる
             if (parts.Any(p => p.Set != null && (used.Contains(p.Set) || S(p.Set).OutUntil > newDay))) continue;
             next[c.Next] = new DayRun { Parts = Tokens(parts), Outcome = swaps.TryGetValue(u, out var sw) ? $"{RinjiPrefix}{sw.Number} で交換" : (_manual.GetValueOrDefault(u) ?? _byUnyo.GetValueOrDefault(u))?.Outcome ?? "", From = $"運行{u} から" };

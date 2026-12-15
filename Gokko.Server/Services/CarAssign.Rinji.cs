@@ -63,22 +63,48 @@ public sealed partial class CarAssign
         st.Rinji.Clear();
     }
 
-    /// <summary>特発臨に充てる編成を確かめる（「4321F」「4506F」「4310F」。編成番号のない車両は形式）。走行中・検査中・ほかの特発臨の編成は断る。</summary>
-    public (List<string>? Parts, int Cars, string? Error) CheckRinji(IReadOnlyList<string> items)
+    /// <summary>長野区（新長野公園の近くの車庫。線区の外）。出庫の特発臨には、長野区の車両（表「長般-6」に書いた車両）を充てる。</summary>
+    public const string NaganoDepot = "長野区";
+    private const string NaganoTable = "長般-6";
+
+    /// <summary>長野区から出せる車両: 編成番号のあるもの（表「長野6連」など）の分類と、編成番号のないもの（両数・形式の順）。</summary>
+    public (IReadOnlyList<string> Pools, IReadOnlyList<CarPart> Literals) NaganoCars()
+    {
+        lock (_lock)
+        {
+            Refresh();
+            var names = new HashSet<string>();
+            void Walk(string table)
+            {
+                if (!_tables.Rules.TryGetValue(table, out var list)) return;
+                foreach (var x in list.SelectMany(o => o.Body.Split('+')).Select(x => x.Trim()))
+                    if (names.Add(x)) Walk(x);
+            }
+            Walk(NaganoTable);
+            return (names.Where(_tables.Sets.ContainsKey).ToList(), Literals().Where(p => names.Contains($"[{p.Model} {p.Cars}両]")).ToList());
+        }
+    }
+
+    /// <summary>特発臨に充てる編成を確かめる（depot は出庫する車庫。「4321F」「4506F」「4310F」。編成番号のない車両は形式）。走行中・検査中・ほかの特発臨の編成は断る。</summary>
+    public (List<string>? Parts, int Cars, string? Error) CheckRinji(string depot, IReadOnlyList<string> items)
     {
         lock (_lock)
         {
             Refresh();
             EnsureExtra();
             var sets = AllSets().ToDictionary(p => p.Set!, StringComparer.OrdinalIgnoreCase);
-            var literals = Literals();
+            var nagano = depot == NaganoDepot;
+            var (pools, literals) = nagano ? NaganoCars() : ([], Literals());
+            var own = pools.SelectMany(t => _tables.Sets[t]).Select(p => p.Set!).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var parts = new List<CarPart>();
             foreach (var raw in items)
             {
                 var item = (raw ?? "").Normalize(NormalizationForm.FormKC).Trim();
                 if (item.Length == 0) continue;
+                if (nagano && sets.ContainsKey(item) && !own.Contains(item)) return (null, 0, $"{item} は{Depot}の編成なので、{NaganoDepot}からは出せません（{NaganoDepot}の車両を選んでください）");
                 if (sets.TryGetValue(item, out var p)) parts.Add(p);
                 else if (literals.FirstOrDefault(l => l.Model == item) is { } lit) parts.Add(lit);
+                else if (nagano) return (null, 0, $"「{item}」は{NaganoDepot}の車両にありません");
                 else return (null, 0, $"「{item}」は編成の表にない編成番号です");
             }
             if (parts.Count == 0) return (null, 0, "充当する編成を選んでください");

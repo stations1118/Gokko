@@ -26,6 +26,7 @@ public static class AdminEndpoints
     {
         var (list, problems, decided, gameTime) = cars.All();
         var (sets, literals) = cars.Catalog();
+        var nagano = cars.NaganoCars();
         var (day, trials, setViews, log, links) = cars.Days();
         var by = cars.ManualByAll();
         return new
@@ -38,7 +39,8 @@ public static class AdminEndpoints
             catalog = new
             {
                 sets = sets.Select(s => new { pool = s.Pool, set = s.Part.Set, model = s.Part.Model, cars = s.Part.Cars, usedBy = s.UsedBy }),
-                literals = literals.Select(p => new { value = p.Model, model = p.Model, cars = p.Cars })
+                literals = literals.Select(p => new { value = p.Model, model = p.Model, cars = p.Cars }),
+                nagano = new { pools = nagano.Pools, literals = nagano.Literals.Select(p => new { value = p.Model, model = p.Model, cars = p.Cars }) } // 長野区から出庫する特発臨に充てる車両
             },
             rows = list.Select(a => new { unyo = a.Unyo, table = a.Table, outcome = a.Outcome, formation = a.Parts.Count > 0 ? a.Formation : "", sets = a.Sets, cars = a.Cars, text = a.Parts.Count > 0 ? a.Text : "", manual = a.Manual, limit = cars.Limit(a), numbered = cars.NumberedOnly(a.Table),
                 later = a.Later, // 特発臨で途中から入れ替えた編成
