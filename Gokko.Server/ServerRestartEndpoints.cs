@@ -9,6 +9,7 @@ namespace Gokko.Server;
 /// サーバーは自分で終わるだけで、起こし直すのは systemd（Restart=on-failure か always）。
 /// 終わり方は普段の止め方（systemctl stop の SIGTERM）と同じ StopApplication なので、乗務員の DB・TempTrains.json・
 /// DiaChanges.db・無線の記録などは、いつもどおり片づけてから終わる。systemd が起こし直すように、終了コードは 0 でない値にする。
+/// 再起動の前のロープレ時刻・運転モードは控えておき、起動したときに自動で元に戻す（RestartState）。
 /// systemd の下で動いていない（手元の Windows など）ときは、止めると起こし直す人がいないので、断って案内だけ返す。
 /// </summary>
 public static class ServerRestartEndpoints
@@ -25,7 +26,7 @@ public static class ServerRestartEndpoints
     private const string NotSystemd =
         "このサーバーは systemd のサービスとして動いていないため、ここからは再起動できません（止めると起こし直す人がいません）。サーバーの窓・プロセスを閉じて、手で起動し直してください";
 
-    public static void MapServerRestart(this WebApplication app, ServerOptions options)
+    public static void MapServerRestart(this WebApplication app, ServerOptions options, string dataDir)
     {
         var g = app.MapGroup("/api/crewadmin/server").AddEndpointFilter((ctx, next) => AdminEndpoints.RequireCrewAdmin(options, ctx, next));
 
@@ -39,6 +40,7 @@ public static class ServerRestartEndpoints
         }));
 
         g.MapPost("/restart", (HttpContext http, PlayerRegistry players, CrewRoster crew, IncidentManager incidents,
+            GameClock clock, CentralControl central, AiTrains ai, RandomOptions random,
             IHostApplicationLifetime lifetime, ILoggerFactory loggers) =>
         {
             var log = loggers.CreateLogger("Gokko.Server.ServerRestart");
@@ -56,6 +58,22 @@ public static class ServerRestartEndpoints
             log.LogWarning("サーバーの再起動: {Who} が司令用管理画面から再起動しました（参加中 {Players} 人）。いったん終わって、systemd に起こし直してもらいます", who, count);
             incidents.Note($"サーバーの再起動: {who} が再起動しました（参加中 {count} 人）");
 
+            // 起動し直したときに元に戻すための控え。書けなくても再起動はする（トラブルのときに押すものなので）
+            var kept = true;
+            try
+            {
+                new RestartState
+                {
+                    SavedUtc = DateTime.UtcNow, GameTime = clock.Now?.ToString("c"), Running = clock.IsRunning, Speed = clock.Speed,
+                    DiaMode = central.DiaMode, AiTrains = ai.Enabled, RandomTokuhatsu = random.Enabled
+                }.Save(dataDir);
+            }
+            catch (Exception ex)
+            {
+                kept = false;
+                log.LogWarning(ex, "サーバーの再起動: ロープレ時刻と運転モードを控えられませんでした（起動し直しても元に戻りません）");
+            }
+
             // 答えを返してから止める（すぐ止めると、押した画面に答えが届かない）
             Environment.ExitCode = RestartExitCode;
             _ = Task.Run(async () =>
@@ -63,8 +81,27 @@ public static class ServerRestartEndpoints
                 await Task.Delay(TimeSpan.FromSeconds(1));
                 lifetime.StopApplication();
             });
-            return Results.Ok(new { ok = true, players = count, message = "再起動します。しばらくしてから開き直してください" });
+            return Results.Ok(new { ok = true, players = count, message = "再起動します。しばらくしてから開き直してください" + (kept ? "" : "（ロープレ時刻と運転モードは控えられなかったので、入れ直してください）") });
         });
+    }
+
+    /// <summary>起動したとき、再起動の前のロープレ時刻・運転モードに戻す（司令用管理画面から再起動したときだけ）。</summary>
+    public static void RestoreAfterRestart(this WebApplication app, string dataDir)
+    {
+        var now = DateTime.UtcNow;
+        var state = RestartState.Take(dataDir, now, out var note);
+        if (note != null) app.Logger.LogWarning("{Note}", note);
+        if (state == null) return;
+
+        var s = app.Services;
+        var clock = s.GetRequiredService<GameClock>();
+        if (state.GameTimeAt(now) is { } t) clock.Resume(t, state.Running, state.Speed);
+        s.GetRequiredService<CentralControl>().SetDiaMode(state.DiaMode);
+        s.GetRequiredService<AiTrains>().SetEnabled(state.AiTrains);
+        s.GetRequiredService<RandomOptions>().Enabled = state.RandomTokuhatsu;
+        static string OnOff(bool on) => on ? "入" : "切";
+        s.GetRequiredService<IncidentManager>().Note($"サーバーの再起動: 前の状態に戻しました（ロープレ時刻 {clock.NowText ?? "なし"}{(clock.NowText != null && !clock.IsRunning ? "・停止中" : "")}、"
+            + $"{(state.DiaMode ? "ダイヤ運転" : "フリー運転")}、自動運転列車 {OnOff(state.AiTrains)}、ランダム特発 {OnOff(state.RandomTokuhatsu)}）");
     }
 
     private static string WhoOf(HttpContext http, CrewRoster crew)
