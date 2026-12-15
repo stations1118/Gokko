@@ -61,8 +61,8 @@ public sealed class TempTrains
         /// <summary>司令用管理画面で「走らせない」にした運行番号（適用しても、この運行番号の列車は出さない）。</summary>
         public List<string> OffUnyo { get; set; } = new();
         /// <summary>
-        /// 終夜運転（終電から始発までの間に走らせる）。4時〜6時の時刻を翌朝（28時〜30時）として扱い、翌6時までのスジを引ける。
-        /// 後運用に翌朝の所定の列車（始発）を選べる。
+        /// 終夜運転（終電から始発までの間に走らせる）。1日は3時〜翌3時の1周で、3時をまたぐつなぎ（2:50 着 → 3:10 発）は翌朝のこととして扱う。
+        /// 2日・3日続けて走らせるときは、同じ1周をくり返す。前運用に留置になる所定の列車、後運用に翌朝の所定の列車（始発）を選べる。
         /// </summary>
         public bool Overnight { get; set; }
         public List<TrainSpec> Trains { get; set; } = new();
@@ -252,7 +252,7 @@ public sealed class TempTrains
         if (name.Length == 0) return (null, "グループの名前を入れてください", new());
         if (name.Length > 30) return (null, "グループの名前は30文字までにしてください", new());
         if ((trains?.Count ?? 0) > 200) return (null, "1つのグループの列車は200本までにしてください", new());
-        trains = Normalize(trains ?? new(), overnight);
+        trains = Normalize(trains ?? new());
         var (errors, warnings) = Check(trains, id, overnight);
         if (errors.Count > 0) return (null, string.Join("\n", errors), warnings);
         lock (_lock)
@@ -564,25 +564,68 @@ public sealed class TempTrains
         var m = TimeRe.Match(s.Normalize(System.Text.NormalizationForm.FormKC).Trim());
         if (!m.Success) return null;
         int h = int.Parse(m.Groups[1].Value), mi = int.Parse(m.Groups[2].Value), se = m.Groups[3].Success ? int.Parse(m.Groups[3].Value) : 0;
-        if (h > 29 || mi > 59 || se > 59) return null; // 終夜運転は翌6時（30時）の手前まで
+        if (h > 47 || mi > 59 || se > 59) return null; // 27:30・29:00 のような書き方も読む（3:30・5:00 にする）
         return $"{h % 24:00}:{mi:00}:{se:00}";
     }
 
-    /// <summary>運転日の秒（4時前は翌日）。</summary>
-    private static double? DaySec(string? s) => DaySecAt(s, false);
+    // 臨時列車の1日は3時〜26時台の1周（3・4・…・24・25・26）。27時を過ぎた分は、翌朝の3時として朝の側に入る。
+    // 3時をまたぐ前後は、下の Next（同じ列車の中）と After（つなぎ）で見る。画面（untenka.html）の sec・near・after も同じ決まり。
+    // 進路・自動運転列車の側の運転日（DiaTime。4時で切り替わる）とは別。ダイヤに重ねる時刻は "HH:mm:ss"（0時〜23時台）なので、食い違わない
+    private const double Day = 86400, DayStart = 3 * 3600;
 
-    /// <summary>運転日の秒。ふだんは4時前、終夜運転（overnight）は6時前を翌日（24時以降）とする。</summary>
-    private static double? DaySecAt(string? s, bool overnight)
+    /// <summary>運転日の秒（3時前は翌日。24時以降として数える）。</summary>
+    private static double? DaySec(string? s)
     {
         if (NormTime(s) is not { } t) return null;
         var p = t.Split(':');
         var v = int.Parse(p[0]) * 3600 + int.Parse(p[1]) * 60 + int.Parse(p[2]);
-        return v < (overnight ? 6 : 4) * 3600 ? v + 86400 : v;
+        return v < DayStart ? v + Day : v;
     }
 
-    private List<TrainSpec> Normalize(List<TrainSpec> trains, bool overnight = false)
+    /// <summary>同じ列車の中で、時刻 prev の次の時刻 v（3時をまたいだら 24時間を足して続ける）。prev より前（12時間より離れている）なら null。</summary>
+    private static double? Next(double prev, double v)
     {
-        double? DaySec(string? s) => DaySecAt(s, overnight);
+        var gap = ((v - prev) % Day + Day) % Day;
+        return gap <= Day / 2 ? prev + gap : null;
+    }
+
+    /// <summary>
+    /// つなぎの前（from。着）から見た、あとの時刻 v（発）。3時をまたぐつなぎは翌日の時刻（24時間を足す）にする。前後がおかしければ v のまま（from より前）。
+    /// 翌日とみなすのは、ふだんは6時間後まで、終夜は21時間後まで。運転日を4時（終夜は6時）で区切っていたころに作ったつなぎは、間が長くてもそのまま通す
+    /// </summary>
+    private static double? After(double? from, double? v, bool overnight)
+    {
+        if (from is not { } a || v is not { } b || b >= a) return v;
+        return b + Day - a <= (overnight ? 21 : 6) * 3600 || OldDay(b, overnight) >= OldDay(a, overnight) ? b + Day : v;
+    }
+
+    /// <summary>前の区切り（ふだんは4時、終夜は6時）での運転日の秒。自動の折り返しの並びと、前に作ったグループのつなぎを保つのに使う。</summary>
+    private static double OldDay(double sec, bool overnight)
+    {
+        var v = sec % Day;
+        return v < (overnight ? 6 : 4) * 3600 ? v + Day : v;
+    }
+
+    /// <summary>
+    /// 自動の折り返しの相手（終点のあとが「自動」のとき）: 同じ運行番号の並び（ordered。前の区切りでの発車の順）で次の列車。
+    /// いちばん最後の列車は、着いてから3時間以内に出るなら、最初の列車へつなぐ（1周して翌日も続けて走る・区切りの時刻をまたいで続く）。
+    /// 3時間より長く空くものはつながない（翌朝に終わる列車が、その日の夜の列車へ折り返さないように）
+    /// </summary>
+    private static TrainSpec? AutoNext(List<TrainSpec> ordered, int i)
+    {
+        if (i + 1 < ordered.Count) return ordered[i + 1];
+        if (i == 0 || ordered[i].Stops.Count == 0 || ordered[0].Stops.Count == 0) return null;
+        var (a, b) = (ordered[i].Stops[^1], ordered[0].Stops[0]);
+        if (DaySec(a.Arr ?? a.Dep) is not { } arr || DaySec(b.Dep ?? b.Arr) is not { } dep) return null;
+        return Next(arr, dep) is { } next && next - arr <= 3 * 3600 ? ordered[0] : null;
+    }
+
+    /// <summary>自動の折り返しの並び（同じ運行番号の臨時列車を、前の区切りでの発車の順に）。</summary>
+    private static List<TrainSpec> UnyoOrder(IEnumerable<TrainSpec> sameUnyo, bool overnight) =>
+        sameUnyo.OrderBy(t => DaySec(t.Stops.FirstOrDefault()?.Dep ?? t.Stops.FirstOrDefault()?.Arr) is { } v ? OldDay(v, overnight) : 0).ToList();
+
+    private List<TrainSpec> Normalize(List<TrainSpec> trains)
+    {
         foreach (var t in trains)
         {
             t.Number = RailData.NormalizeTrain(t.Number);
@@ -755,7 +798,7 @@ public sealed class TempTrains
             if (temp.Stops.Count == 0 || temp.Stops[^1].St != at) return $"{n}: 臨時列車 {m} は{sName}で終わる列車ではありません（{sName}を終点にしてください）";
             if (temp.TurnHow is not ("" or "なし")) return $"{n}: 臨時列車 {m} は終点のあとが決まっています（「自動」か「なし」にしてください）";
             if (temp.TurnHow == "" && trains.Any(x => x != temp && !x.IsCancel && !x.Base && x.Unyo == temp.Unyo && x.Stops.Count > 0 && x.Stops[0].St == at
-                    && (DaySec(x.Stops[0].Dep) ?? 0) >= (DaySec(temp.Stops[^1].Arr ?? temp.Stops[^1].Dep) ?? 0)))
+                    && DaySec(temp.Stops[^1].Arr ?? temp.Stops[^1].Dep) is var ta && (After(ta, DaySec(x.Stops[0].Dep), false) ?? 0) >= (ta ?? 0)))
                 return $"{n}: 臨時列車 {m} は、同じ運行番号の次の臨時列車へ折り返します（終点のあとを「なし」にしてください）";
             arr = DaySec(temp.Stops[^1].Arr ?? temp.Stops[^1].Dep);
         }
@@ -774,6 +817,7 @@ public sealed class TempTrains
                 PutCancel(map, f, new CancelInfo(CancelInfo.All, null, m, groupName, To: n));
         }
         else return $"{n}: 車両を回す {m} が、所定の時刻表にもこのグループにもありません";
+        depS = After(arr, depS, false);
         if (arr != null && depS != null && arr > depS) return $"{n}: {m} が{sName}に着くのは、{n} の発車より後です";
         // 差し替えた列車と、その後の運行（運行番号でつながって運休になっていた列車）は走る
         map[n] = new CancelInfo(CancelInfo.Swap, at, null, groupName, From: m);
@@ -881,7 +925,7 @@ public sealed class TempTrains
     /// <summary>
     /// 所定の列車の変更を確かめる: 所定の列車があり、駅の並び（路線の駅）が所定と同じで、時刻の形と順、停車する駅の番線（所定で番線のある駅）、入れる番線。
     /// </summary>
-    private void CheckBase(TrainSpec t, List<string> errors, List<string> warnings, Func<string?, double?> DaySec)
+    private void CheckBase(TrainSpec t, List<string> errors, List<string> warnings)
     {
         var n = t.Number;
         if (FindTrain(n, new()) is not { } b) { errors.Add($"{n}: 所定の時刻表にない列番です（所定の列車の変更）"); return; }
@@ -902,9 +946,10 @@ public sealed class TempTrains
             if (last ? s.Arr == null && s.Dep == null : s.Dep == null && bs.Dep != null) { errors.Add($"{n} {name}: {(last ? "着" : s.Stop == "停" ? "発" : "通過")}の時刻を入れてください"); continue; }
             foreach (var v in new[] { DaySec(s.Arr), DaySec(s.Dep) })
             {
-                if (v == null) continue;
-                if (prev != null && v < prev) { errors.Add($"{n} {name}: 前の駅より早い時刻になっています"); break; }
-                prev = v;
+                if (v is not { } v1) continue;
+                var t1 = prev is { } p1 ? Next(p1, v1) : v1; // 3時をまたいだら翌日の時刻として続ける
+                if (t1 == null) { errors.Add($"{n} {name}: 前の駅より早い時刻になっています"); break; }
+                prev = t1;
             }
             if (_rail.Stations.TryGetValue(s.St, out var st) && st.RouteControl)
             {
@@ -914,7 +959,7 @@ public sealed class TempTrains
                     errors.Add($"{n} {name}: {(d == Dir.Down ? "下り" : "上り")}は{tk}番線に入れません");
             }
         }
-        TooFast(t, DaySec, warnings);
+        TooFast(t, warnings);
     }
 
     private Dictionary<(string From, string To, bool Stops), double>? _minSpans;
@@ -957,13 +1002,14 @@ public sealed class TempTrains
     /// 速すぎる区間を知らせる: 止まる駅（発駅・終点も）から次の止まる駅までの時間を、所定の同じ区間の最速（両方に止まる列車。なければどの列車でも）と比べる。
     /// 通過駅の時刻（線が通る時刻を割り振ったものなど）は比べない。種別は見ない（通過する列車は、途中を通過する所定の列車と比べることになる）
     /// </summary>
-    private void TooFast(TrainSpec t, Func<string?, double?> daySec, List<string> warnings)
+    private void TooFast(TrainSpec t, List<string> warnings)
     {
         var idx = Enumerable.Range(0, t.Stops.Count).Where(i => i == 0 || i == t.Stops.Count - 1 || t.Stops[i].Stop == "停").ToList();
         for (var k = 1; k < idx.Count; k++)
         {
             var a = t.Stops[idx[k - 1]]; var b = t.Stops[idx[k]];
-            if (daySec(a.Dep ?? a.Arr) is not { } ta || daySec(b.Arr ?? b.Dep) is not { } tb) continue;
+            if (DaySec(a.Dep ?? a.Arr) is not { } ta || DaySec(b.Arr ?? b.Dep) is not { } tbDay) continue;
+            var tb = Next(ta, tbDay) ?? tbDay; // 3時をまたぐ列車は続けて数える
             if (!MinSpans.TryGetValue((a.St, b.St, true), out var min) && !MinSpans.TryGetValue((a.St, b.St, false), out min)) continue;
             if (tb - ta < min) warnings.Add($"{t.Number} {StationName(a.St)}→{StationName(b.St)}: {tb - ta:0}秒は、所定の最速（{min:0}秒）より短いです");
         }
@@ -1003,7 +1049,6 @@ public sealed class TempTrains
     /// </summary>
     public (List<string> Errors, List<string> Warnings) Check(List<TrainSpec> trains, string? groupId, bool overnight = false)
     {
-        double? DaySec(string? s) => DaySecAt(s, overnight);
         var errors = new List<string>();
         var warnings = new List<string>();
         var downUp = DownIncreasing();
@@ -1015,7 +1060,7 @@ public sealed class TempTrains
             if (n.Length == 0) { errors.Add("列番が空の列車があります"); continue; }
             if (!seen.Add(n)) errors.Add($"{n}: 同じ列番が2本あります");
             if (t.IsCancel) { CheckCancel(t, errors); continue; }
-            if (t.Base) { CheckBase(t, errors, warnings, DaySec); continue; }
+            if (t.Base) { CheckBase(t, errors, warnings); continue; }
             if (_rail.BaseDia.ContainsKey(n)) errors.Add($"{n}: 所定の時刻表にある列番です");
             if (t.Unyo.Length == 0) errors.Add($"{n}: 運行番号を入れてください（24・24S など）");
             if (!types.Contains(t.Type)) { errors.Add($"{n}: 種別を選んでください"); continue; }
@@ -1056,9 +1101,10 @@ public sealed class TempTrains
                 if (last ? s.Arr == null && s.Dep == null : s.Dep == null) { errors.Add($"{n} {name}: {(last ? "着" : s.Stop == "停" ? "発" : "通過")}の時刻を入れてください"); continue; }
                 foreach (var v in new[] { DaySec(s.Arr), DaySec(s.Dep) })
                 {
-                    if (v == null) continue;
-                    if (prev != null && v < prev) { errors.Add($"{n} {name}: 前の駅より早い時刻になっています"); break; }
-                    prev = v;
+                    if (v is not { } v1) continue;
+                    var t1 = prev is { } p1 ? Next(p1, v1) : v1; // 3時をまたいだら翌日の時刻として続ける
+                    if (t1 == null) { errors.Add($"{n} {name}: 前の駅より早い時刻になっています"); break; }
+                    prev = t1;
                 }
                 if (_rail.Stations.TryGetValue(s.St, out var st) && st.RouteControl && s.Stop == "停" && s.Track == null && !first)
                     errors.Add($"{n} {name}: 停車する駅の番線を入れてください");
@@ -1071,7 +1117,7 @@ public sealed class TempTrains
             }
 
             // 止まる駅どうしの区間が、所定の同じ区間の最速より短ければ知らせる（通過駅ごとには比べない）
-            TooFast(t, DaySec, warnings);
+            TooFast(t, warnings);
 
             // 解放（列番が「解」＋元の列車の列番。時刻表の 解2076C と同じ）: 発駅で元の列車から切り離して出る。
             // 元の列車がこのグループにあれば、その駅に停車し、同じ番線で、元の列車が着いたあとに出るか
@@ -1087,7 +1133,7 @@ public sealed class TempTrains
                 {
                     if (first.Track != null && ss.Track != null && first.Track != ss.Track)
                         errors.Add($"{n}: {src.Number} は{fname} {ss.Track}番線に着きます。切り離した車両も {ss.Track}番線から出してください");
-                    if (DaySec(first.Dep) is { } cd && DaySec(ss.Arr ?? ss.Dep) is { } sa && cd < sa)
+                    if (DaySec(ss.Arr ?? ss.Dep) is { } sa && After(sa, DaySec(first.Dep), overnight) is { } cd && cd < sa)
                         errors.Add($"{n}: {src.Number} が{fname}に着くより前に出ることになっています");
                     if (t.Cars > 0 && src.Cars > 0 && t.Cars >= src.Cars)
                         errors.Add($"{n}: 切り離す両数（{t.Cars}両）が、{src.Number} の両数（{src.Cars}両）以上です");
@@ -1113,7 +1159,7 @@ public sealed class TempTrains
                     var arrTrack = FromArrivalTrack(t.From, first.St, trains, fl);
                     if (arrTrack != null && first.Track != null && arrTrack != first.Track)
                         errors.Add($"{n}: {t.From} は{fname} {arrTrack}番線に着きます{(arrTrack != fl.Track ? "（番線を変えたあと）" : "")}。この列車も {arrTrack}番線から出してください");
-                    if (DaySec(fl.Arr ?? fl.Dep) is { } fa && DaySec(first.Dep) is { } fdp && fdp < fa)
+                    if (DaySec(fl.Arr ?? fl.Dep) is { } fa && After(fa, DaySec(first.Dep), overnight) is { } fdp && fdp < fa)
                         errors.Add($"{n}: 所定の {t.From} が{fname}に着くより前に出ることになっています");
                     if (trains.Any(x => x != t && !x.IsCancel && x.From == t.From)) errors.Add($"{n}: 所定の {t.From} は、ほかの列車の前運用にもなっています");
                     if (cut && trains.Any(x => x.Cancel == CancelInfo.Swap && x.SwapFrom == t.From))
@@ -1144,7 +1190,7 @@ public sealed class TempTrains
                         errors.Add($"{n}: {endName} {ptk}番線は、{(pinfo.Dir == Dir.Down ? "下り" : "上り")}の列車が番線へ入る入換信号機がないので、連結できません"
                             + (okTracks.Count > 0 ? $"（{endName}で連結できる番線: {string.Join("・", okTracks)}番線）" : $"（{endName}では{(pinfo.Dir == Dir.Down ? "下り" : "上り")}の列車に連結できません）"));
                     }
-                    double? ready = DaySec(end.Arr ?? end.Dep), parr = DaySec(ps.Arr ?? ps.Dep);
+                    double? ready = DaySec(end.Arr ?? end.Dep), parr = After(ready, DaySec(ps.Arr ?? ps.Dep), overnight);
                     if (ready != null && parr != null && parr < ready) errors.Add($"{n}: {parent.Number} が{endName}に着くのは、増結車が番線に入るより前です（増結車が先に入って待ちます）");
                     if (trains.Count(x => x != t && x.TurnHow == "連結" && x.TurnNext == parent.Number) > 0) errors.Add($"{n}: {parent.Number} には、ほかの増結車も連結します");
                     if (t.Cars > 0 && parent.Cars > 0 && t.Cars + parent.Cars > 10) errors.Add($"{n}: 連結すると {t.Cars + parent.Cars}両になります（10両まで）");
@@ -1169,8 +1215,10 @@ public sealed class TempTrains
                     if (trains.Count(x => x != t && x.TurnHow is "発" or "入換" or "種別変更" && x.TurnNext == next.Number) > 0)
                         errors.Add($"{n}: 後運用 {next.Number} は、ほかの列車の後運用にもなっています");
                     // 構内入換（1駅だけの列車）は、着の時刻（入換で番線に入る時刻）を発車の代わりにする
-                    double? arr = DaySec(end.Arr ?? end.Dep), dep = DaySec(next.Stops[0].Dep ?? (next.Stops.Count == 1 ? next.Stops[0].Arr : null));
+                    double? arr = DaySec(end.Arr ?? end.Dep), dep = After(arr, DaySec(next.Stops[0].Dep ?? (next.Stops.Count == 1 ? next.Stops[0].Arr : null)), overnight);
                     if (arr != null && dep != null && dep < arr) errors.Add($"{n}: 後運用 {next.Number} の発車が、{endName}に着くより前です");
+                    else if (arr is { } a0 && dep is { } d0 && d0 >= Day + DayStart && d0 - a0 > Day / 2)
+                        warnings.Add($"{n}: 後運用 {next.Number} は、{endName}に着いてから {(int)((d0 - a0) / 3600)}時間後の、翌日の発車とみなします");
                     if (t.TurnHow == "種別変更")
                     {
                         // 種別変更: 同じ向きに、着いた番線からそのまま続けて走る（折り返さない）
@@ -1181,7 +1229,7 @@ public sealed class TempTrains
                     }
                     if (t.TurnHow == "入換")
                     {
-                        var tt = DaySec(t.TurnTime);
+                        var tt = After(arr, DaySec(t.TurnTime), overnight);
                         if (t.TurnTime != null && tt == null) errors.Add($"{n}: 入換の時刻の形が違います（例 10:05）");
                         else if (tt != null && arr != null && dep != null && (tt < arr || tt > dep)) errors.Add($"{n}: 入換の時刻は、着いてから後運用の発車までの間にしてください");
                         if (trainDir is { } td2 && _rail.Stations.TryGetValue(end.St, out var es) && es.RouteControl)
@@ -1286,7 +1334,6 @@ public sealed class TempTrains
     /// <summary>手で決めた終点のあと（発・入換）。自動・なし・後運用がないときは null。</summary>
     private DiaTurn? TurnOf(TrainSpec t, List<TrainSpec> trains, bool overnight)
     {
-        double? DaySec(string? s) => DaySecAt(s, overnight);
         // 終夜運転なら、後運用は翌朝の所定の列車でもよい
         if (t.TurnHow is not ("発" or "入換") || (trains.FirstOrDefault(x => x.Number == t.TurnNext) ?? (overnight ? FindTrain(t.TurnNext, trains) : null)) is not { } next
             || next.Stops.Count == 0) return null;
@@ -1309,7 +1356,6 @@ public sealed class TempTrains
     /// </summary>
     private (List<DiaTrain> Extra, List<DiaTrain> Replace) Build(List<TrainSpec> trains, bool overnight)
     {
-        double? DaySec(string? s) => DaySecAt(s, overnight);
         var list = new List<DiaTrain>();
         var replace = new List<DiaTrain>();
         // 所定の列車の変更: その所定の列車を、変えた時刻・番線・停車に差し替える（臨時列車としては足さない）
@@ -1319,7 +1365,7 @@ public sealed class TempTrains
         var byUnyo = trains.Where(t => !t.Base && t.Unyo.Length > 0).GroupBy(t => t.Unyo).ToList();
         foreach (var g in byUnyo)
         {
-            var ordered = g.OrderBy(t => DaySec(t.Stops.FirstOrDefault()?.Dep ?? t.Stops.FirstOrDefault()?.Arr) ?? 0).ToList();
+            var ordered = UnyoOrder(g, overnight);
             for (var i = 0; i < ordered.Count; i++)
             {
                 var t = ordered[i];
@@ -1342,8 +1388,8 @@ public sealed class TempTrains
                 // 増結車: 時刻表の 連777 と同じく、終点（待つ駅）で後運用の列車に「併結」する
                 else if (t.TurnHow == "連結" && t.TurnNext.Length > 0)
                     d.Turn = new DiaTurn("併結", t.TurnNext, NormTime(FindTrain(t.TurnNext, trains)?.Stops.FirstOrDefault(s => s.St == last)?.Dep), null);
-                else d.Turn = TurnOf(t, trains, overnight) ?? (t.TurnHow.Length == 0 && i + 1 < ordered.Count && ordered[i + 1].Stops.FirstOrDefault() is { } nf && nf.St == last
-                    ? new DiaTurn("折返", ordered[i + 1].Number, NormTime(nf.Dep), "発") : null);
+                else d.Turn = TurnOf(t, trains, overnight) ?? (t.TurnHow.Length == 0 && AutoNext(ordered, i) is { } an && an.Stops.FirstOrDefault() is { } nf && nf.St == last
+                    ? new DiaTurn("折返", an.Number, NormTime(nf.Dep), "発") : null);
                 list.Add(d);
                 // 打ち切りにした列車からなら、つなぎは運休の側（打ち切りの駅で、この列車として続ける）で入れる
                 if (t.From.Length > 0 && t.Stops.Count > 0 && CutFromOf(t, trains) == null && _rail.BaseDia.TryGetValue(t.From, out var fd))

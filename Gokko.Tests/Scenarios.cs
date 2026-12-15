@@ -333,7 +333,44 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             d.Log($"時分を6割に縮めたとき: 速すぎの知らせ {fast.Count}件（{string.Join(" / ", fast.Take(2))}）");
             if (fast.Count == 0) throw new InvalidOperationException("時分を6割に縮めても「所定の最速より短い」と出ません");
         }));
-        return new Scenario("運転課の確かめ（前運用の番線・通過する列車の時分）", "23:00", 2,
+        steps.Add(new(0.6, "終夜の列車は、3時・6時・7時をまたいでも作れ、つなげる（時刻は3時〜翌3時の1周）。前後のおかしい時刻は断る", async d =>
+        {
+            var token = await d.CrewTokenAsync("試験の運転課3", "運転課課長代理");
+            var plan = await d.CrewCallAsync(token, HttpMethod.Get, "/api/untenka/plan", null);
+            // 折り返しでつながる所定の普通の組（X → Y。Y は X の発駅へ戻る）を、時刻だけずらして使う
+            var all = plan.GetProperty("trains").EnumerateArray().Where(t => !t.GetProperty("trial").GetBoolean()).ToList();
+            List<JsonElement> Ss(JsonElement t) => t.GetProperty("stops").EnumerateArray().ToList();
+            string Ends(JsonElement s) => S(s, "st") + ":" + s.GetProperty("track");
+            var (x, y) = all.Where(t => S(t, "type") == "普通").Select(t => (X: t, Y: all.FirstOrDefault(n => S(n, "train") == S(t, "turn"))))
+                .First(p => p.Y.ValueKind == JsonValueKind.Object && S(p.Y, "type") == "普通" && Ends(Ss(p.X)[^1]) == Ends(Ss(p.Y)[0])
+                    && S(Ss(p.X)[0], "st") == S(Ss(p.Y)[^1], "st") && Sec(S(Ss(p.X)[^1], "arr")) - Sec(S(Ss(p.X)[0], "dep")) is > 1500 and < 5400);
+            object Train(JsonElement src, string number, double dep, string how, string next)
+            {
+                var ss = Ss(src);
+                var shift = dep - Sec(S(ss[0], "dep"));
+                string? T(string? t) => t == null ? null : Hms((Sec(t) + shift + 86400) % 86400);
+                return new { number, type = "普通", unyo = "90", label = "", dest = "", cars = 4, turnHow = how, turnNext = next, turnVia = "", from = "", @base = false,
+                    stops = ss.Select((s, i) => new { st = S(s, "st"), stop = i == 0 || i == ss.Count - 1 ? "停" : S(s, "stop"), arr = i == 0 ? null : T(S(s, "arr")),
+                        dep = i == ss.Count - 1 ? null : T(S(s, "dep") ?? S(s, "arr")), track = s.GetProperty("track").ValueKind == JsonValueKind.Number ? s.GetProperty("track").GetInt32() : (int?)null }).ToList() };
+            }
+            async Task<List<string>> Errors(double dep, double dep2, bool overnight)
+            {
+                int nx = int.Parse(new string(S(x, "train")!.Where(char.IsDigit).ToArray())) % 2, ny = 1 - nx;
+                var chk = await d.CrewCallAsync(token, HttpMethod.Post, "/api/untenka/check",
+                    new { trains = new[] { Train(x, $"臨{190 + nx}", dep, "発", $"臨{390 + ny}"), Train(y, $"臨{390 + ny}", dep2, "なし", "") }, overnight });
+                return chk.GetProperty("errors").EnumerateArray().Select(e => e.GetString()!).Where(e => e.Contains("前の駅より早い") || e.Contains("着くより前")).ToList(); // 番線の誤りは、ここでは見ない
+            }
+            var run = Sec(S(Ss(x)[^1], "arr")) - Sec(S(Ss(x)[0], "dep"));
+            // 境の5分前に着いて5分後に折り返す・境をまたいで走り15分後に着く
+            foreach (var edge in new[] { 3, 4, 6, 7 })
+                foreach (var arr in new[] { edge * 3600 - 300, edge * 3600 + 900 })
+                    foreach (var overnight in new[] { true, false })
+                        if (await Errors((arr - run + 86400) % 86400, arr + 600, overnight) is { Count: > 0 } bad)
+                            throw new InvalidOperationException($"{edge}時をまたぐ{(overnight ? "終夜" : "ふだん")}の列車が断られます: {string.Join(" / ", bad.Take(3))}");
+            if ((await Errors(10 * 3600, 10 * 3600 + run - 600, true)).Count == 0) throw new InvalidOperationException("着くより前に出る後運用が、断られません");
+            d.Log("3時・4時・6時・7時をまたぐ列車とつなぎに、誤りは出ませんでした");
+        }));
+        return new Scenario("運転課の確かめ（前運用の番線・通過する列車の時分・終夜の時刻）", "23:00", 2,
             "赤山町1番線で留置になる 2351 を3番線に変え（グループの中の変更・司令用管理画面の番線変更）、その車両で 臨2351 を3番線から出せる。"
             + "種別ごとに所定の列車と同じ時分の臨時列車（通過駅は割り振り）を作ると「所定の最速より短い」と出ず、6割に縮めれば出る", steps);
     }
