@@ -1094,7 +1094,8 @@
               <td style="white-space:nowrap">${(r.parts || []).map((p, i) =>
                   `<button data-car-unyo="${esc(r.unyo)}" data-car-part="${i}" title="押すと差し替える車両を選べます" style="min-width:5.5em">${esc(p)}</button>`).join(" ")}
                 <button data-car-unyo="${esc(r.unyo)}" data-car-part="-1" title="枠を足す（併結する車両を選ぶ）">＋</button>
-                ${r.manual ? `<button data-car-reset="${esc(r.unyo)}" title="手で決める前に戻す">戻す</button>` : ""}</td>
+                ${r.manual ? `<button data-car-reset="${esc(r.unyo)}" title="手で決める前に戻す">戻す</button>` : ""}
+                ${r.later ? `<div title="特発臨で車両を交換します">→ <b>${esc(r.later)}</b></div>` : ""}</td>
               <td class="muted" style="white-space:nowrap${r.manual ? ";color:#1565c0;font-weight:bold" : ""}"${r.manual ? ` title="手で決めた"` : ""}>${esc(r.table)}</td>
               <td class="muted" style="white-space:nowrap">${esc(r.from || "")}</td>
               <td style="white-space:nowrap">${r.exchange ? `<b style="color:#e08a00" title="今夜は江ノ原検車区に戻し、翌日の運行${esc(r.next)}には車庫から出し直します">車庫で交換</b>` : r.next ? `<span class="muted">→ 運行${esc(r.next)}</span>` : ""}</td></tr>`).join("")}</table>`);
@@ -1148,7 +1149,7 @@
       <span class="muted">${cur ? `「${esc(cur)}」を差し替える車両を選ぶ` : "足す車両を選ぶ"}（いま ${row.cars || 0}両。橙は選ぶと6両を超えます）</span><span style="flex:1"></span><button data-pick-close>×</button></div>`;
     for (const n of sizes) {
       html += `<div style="margin-top:6px"><b>${n}両の編成</b></div><div>` + data.catalog.sets.filter((x) => x.cars === n).map((x) =>
-        item(x.set, x.set, x.model, x.usedBy === unyo ? (x.set === cur ? "いま選んでいる編成です" : "この運行で使っています") : x.usedBy ? `運行${x.usedBy} で走行中です` : "")).join("") + `</div>`;
+        item(x.set, x.set, x.model, x.usedBy === unyo ? (x.set === cur ? "いま選んでいる編成です" : "この運行で使っています") : x.usedBy ? (x.usedBy.startsWith("特発臨") ? `${x.usedBy} に充てています` : `運行${x.usedBy} で走行中です`) : "")).join("") + `</div>`;
     }
     // 編成番号のある車両だけの分類（江般など）には、編成番号のない車両を出さない
     if (data.catalog.literals.length && !row.numbered)

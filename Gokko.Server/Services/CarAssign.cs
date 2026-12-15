@@ -11,6 +11,9 @@ public sealed record CarAssignment(string Unyo, string Table, string Outcome, IR
     /// <summary>司令用管理画面で手で決めたもの（ロープレ時刻を設定し直すと、ルーレットの結果に戻る）。</summary>
     public bool Manual { get; init; }
 
+    /// <summary>特発臨で途中から編成を入れ替えた運行の、入れ替えたあとの車両（「1561 から 4321F(4)」）。なければ空。</summary>
+    public string Later { get; init; } = "";
+
     public int Cars => Parts.Sum(p => p.Cars);
 
     /// <summary>形式と組成（「5300形 4両」「4500形+4300形 2+4両」「4000形 2+4両」）。</summary>
@@ -102,7 +105,7 @@ public sealed partial class CarAssign
             EnsureExtra();
             // 並びは運行番号の順。S・T など英字の付く運行（地下鉄・長野区の車両）は、英字ごとに下へまとめる。取り消した臨時列車の運行は出さない
             var live = LiveUnyos();
-            var list = _byUnyo.Keys.Union(_manual.Keys).Where(live.Contains).Select(u => _manual.GetValueOrDefault(u) ?? _byUnyo[u])
+            var list = _byUnyo.Keys.Union(_manual.Keys).Where(live.Contains).Select(u => WithLater(_manual.GetValueOrDefault(u) ?? _byUnyo[u]))
                 .OrderBy(a => Suffix(a.Unyo), StringComparer.Ordinal).ThenBy(a => a.Unyo, Gokko.Common.Unyo.Comparer).ToList();
             // 同じ編成を2つの運行に出しているとき（手で決めるときに断るので、ふつうは出ない。念のため）。前運用でつながる臨時列車は同じ編成でよい
             var twice = list.Where(a => !a.Outcome.StartsWith(FromPrevious)).SelectMany(a => a.Parts.Where(p => p.Set != null).Select(p => (p.Set!, a.Unyo))).GroupBy(x => x.Item1).Where(g => g.Count() > 1)
@@ -159,11 +162,7 @@ public sealed partial class CarAssign
         {
             Refresh();
             EnsureExtra();
-            var used = new Dictionary<string, string>();
-            var live = LiveUnyos();
-            foreach (var a in _byUnyo.Keys.Union(_manual.Keys).Where(live.Contains).Select(u => _manual.GetValueOrDefault(u) ?? _byUnyo[u]).OrderBy(a => a.Unyo, Gokko.Common.Unyo.Comparer))
-                foreach (var p in a.Parts.Where(p => p.Set != null))
-                    used.TryAdd(p.Set!, a.Unyo);
+            var used = UsedBy();
             var sets = _tables.Sets.SelectMany(kv => kv.Value.Select(p => (kv.Key, p, used.GetValueOrDefault(p.Set!)))).ToList();
             return (sets, Literals());
         }
@@ -248,6 +247,8 @@ public sealed partial class CarAssign
                 .Where(x => x.Unyos.Count > 0)
                 .Select(x => $"{x.Set} は {string.Join("・", x.Unyos.Select(o => "運行" + o))} で走行中です").ToList();
             if (busy.Count > 0) return string.Join("。", busy);
+            if (_state!.Rinji.SelectMany(r => r.Parts.Select(id => (Set: id, r.Number))).FirstOrDefault(x => parts.Any(p => p.Set == x.Set)) is { Set: not null } rc)
+                return $"{rc.Set} は特発臨 {rc.Number} に充てています";
             _manual[u] = new CarAssignment(u, table, by == ByDispatcher ? "手で決めた" : $"{by}が決めた", parts) { Manual = true };
             _state!.ManualBy[u] = by;
             SaveManual();

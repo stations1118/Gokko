@@ -1,0 +1,188 @@
+using System.Text;
+
+namespace Gokko.Server.Services;
+
+/// <summary>
+/// 出庫の特発臨に充てた編成。
+/// ・特発臨は運行番号を持たないので、編成を特発臨に持たせる。後運用をたどって所定の列車につながったら、その運行は、そこから先を特発臨の編成で走る
+///   （1460 を新野崎で打ち切り、江原検から 回1561 を出して 1561 につなぐと、運行60 は 1561 から新しい編成になる）
+/// ・それより前の列車と、車庫へ戻す特発臨（回1460 など、元の列車から立てたもの）は、朝からの編成のまま
+/// ・次の日へは、夜に走っている編成（特発臨の編成）を輪へつなぐ。入れ替えて外した編成は車庫に戻る
+/// ・ロープレ時刻を設定すると特発臨が消えるので、次の日にしたあとで消す。サーバーの再起動では残す（CarDays.json）
+/// </summary>
+public sealed partial class CarAssign
+{
+    /// <summary>出庫の特発臨と充てた編成。Trains は、特発臨から後運用をたどった列番（特発臨が先頭）。Unyo・From は、つながった所定の運行と、そこで最初に走る列番。</summary>
+    public sealed class RinjiCars
+    {
+        public string Number { get; set; } = "";
+        public List<string> Parts { get; set; } = new();
+        public List<string> Trains { get; set; } = new();
+        public string? Unyo { get; set; }
+        public string? From { get; set; }
+    }
+
+    private readonly HashSet<string> _rinjiSeen = new();  // この起動で受け取った特発臨（取り消されたら外す。再起動の前のものは外さない）
+    private readonly HashSet<string> _rinjiEnded = new(); // 前の日に使い終わった特発臨（［次の日へ］のあとも一覧に残っているもの）
+
+    /// <summary>特発臨を立てた・取り消した・後運用を差し替えたとき: 出庫の特発臨の一覧を受け取る。</summary>
+    public void SyncRinji(IReadOnlyList<RinjiCars> live)
+    {
+        lock (_lock)
+        {
+            Refresh();
+            var st = _state!;
+            live = live.Where(r => !_rinjiEnded.Contains(r.Number)).ToList();
+            static string Key(IEnumerable<RinjiCars> l) => string.Join("/", l.Select(r => $"{r.Number}:{string.Join("+", r.Parts)}:{r.Unyo}:{r.From}:{string.Join(",", r.Trains)}"));
+            var before = Key(st.Rinji);
+            st.Rinji.RemoveAll(r => _rinjiSeen.Contains(r.Number) || live.Any(l => l.Number == r.Number));
+            st.Rinji.AddRange(live);
+            _rinjiSeen.UnionWith(live.Select(r => r.Number));
+            if (Key(st.Rinji) != before) Save();
+        }
+    }
+
+    /// <summary>特発臨をすべて消したとき（ロープレ時刻の設定）。次の日にするなら、先に次の日へつないでから消す。</summary>
+    public void ClearRinji()
+    {
+        lock (_lock)
+        {
+            Refresh();
+            _rinjiSeen.Clear();
+            _rinjiEnded.Clear();
+            if (_state!.Rinji.Count == 0) return;
+            _state.Rinji.Clear();
+            Save();
+        }
+    }
+
+    // 次の日にした・1日目からやり直した: その日の特発臨は使い終わった（_lock の中で）
+    private void EndRinji(DayState st)
+    {
+        _rinjiEnded.UnionWith(_rinjiSeen);
+        st.Rinji.Clear();
+    }
+
+    /// <summary>特発臨に充てる編成を確かめる（「4321F」「4506F」「4310F」。編成番号のない車両は形式）。走行中・検査中・ほかの特発臨の編成は断る。</summary>
+    public (List<string>? Parts, int Cars, string? Error) CheckRinji(IReadOnlyList<string> items)
+    {
+        lock (_lock)
+        {
+            Refresh();
+            EnsureExtra();
+            var sets = AllSets().ToDictionary(p => p.Set!, StringComparer.OrdinalIgnoreCase);
+            var literals = Literals();
+            var parts = new List<CarPart>();
+            foreach (var raw in items)
+            {
+                var item = (raw ?? "").Normalize(NormalizationForm.FormKC).Trim();
+                if (item.Length == 0) continue;
+                if (sets.TryGetValue(item, out var p)) parts.Add(p);
+                else if (literals.FirstOrDefault(l => l.Model == item) is { } lit) parts.Add(lit);
+                else return (null, 0, $"「{item}」は編成の表にない編成番号です");
+            }
+            if (parts.Count == 0) return (null, 0, "充当する編成を選んでください");
+            var ids = parts.Where(p => p.Set != null).Select(p => p.Set!).ToList();
+            if (ids.Distinct().Count() != ids.Count) return (null, 0, "同じ編成を2回入れています");
+            var used = UsedBy();
+            foreach (var id in ids)
+            {
+                if (OutText(id) is { } o) return (null, 0, $"{id} は{o}です");
+                if (used.TryGetValue(id, out var by)) return (null, 0, by.StartsWith(RinjiPrefix) ? $"{id} は{by} に充てています" : $"{id} は運行{by} で走行中です");
+            }
+            return (Tokens(parts), parts.Sum(p => p.Cars), null);
+        }
+    }
+
+    private const string RinjiPrefix = "特発臨 ";
+
+    // 使っている編成 → 運行番号か「特発臨 列番」（_lock の中で）
+    private Dictionary<string, string> UsedBy()
+    {
+        var used = new Dictionary<string, string>();
+        var live = LiveUnyos();
+        foreach (var a in _byUnyo.Keys.Union(_manual.Keys).Where(live.Contains).Select(u => _manual.GetValueOrDefault(u) ?? _byUnyo[u]).OrderBy(a => a.Unyo, Gokko.Common.Unyo.Comparer))
+            foreach (var p in a.Parts.Where(p => p.Set != null))
+                used.TryAdd(p.Set!, a.Unyo);
+        foreach (var r in _state!.Rinji)
+            foreach (var id in r.Parts) used.TryAdd(id, RinjiPrefix + r.Number);
+        return used;
+    }
+
+    // 運行 → その日の終わりに走っている特発臨の編成（同じ運行を2回入れ替えたら、あとの列車のもの。_lock の中で）
+    private Dictionary<string, RinjiCars> Swaps() => _state!.Rinji.Where(r => r.Unyo != null && r.From != null)
+        .GroupBy(r => r.Unyo!).ToDictionary(g => g.Key, g => g.OrderBy(r => DepOf(r.From!)).Last());
+
+    // 列車の発車時刻（分。0時すぎは前の日の続きなので後ろに並べる）
+    private int DepOf(string number)
+    {
+        var d = _rail.BaseDia.GetValueOrDefault(number) ?? _rail.DiaOf(number);
+        var first = d?.Stops.FirstOrDefault();
+        if (!TimeSpan.TryParse(first?.Dep ?? first?.Arr, out var t)) return 0;
+        return (int)t.TotalMinutes + (t.TotalHours < 3 ? 1440 : 0);
+    }
+
+    /// <summary>その日の終わりの、運行ごとの車両（特発臨で入れ替えた運行は、入れ替えたあとの編成。次の日へつなぐもの）。</summary>
+    private Dictionary<string, List<CarPart>> Night()
+    {
+        var d = Effective();
+        foreach (var (u, r) in Swaps())
+            if (d.ContainsKey(u) && Parse(r.Parts) is { Count: > 0 } parts) d[u] = parts;
+        return d;
+    }
+
+    // その日に走ったキロを、編成に足す。入れ替えた運行は、所定の列車の本数で分ける（_lock の中で）
+    private void AddKm()
+    {
+        var swaps = _state!.Rinji.Where(r => r.Unyo != null && r.From != null).GroupBy(r => r.Unyo!)
+            .ToDictionary(g => g.Key, g => g.OrderBy(r => DepOf(r.From!)).ToList());
+        foreach (var (u, first) in Effective())
+        {
+            var km = _day.Cycle.GetValueOrDefault(u)?.Km ?? 0;
+            if (km <= 0) continue;
+            var legs = new List<(List<CarPart> Parts, int From)> { (first, int.MinValue) };
+            foreach (var r in swaps.GetValueOrDefault(u) ?? [])
+                if (Parse(r.Parts) is { Count: > 0 } p) legs.Add((p, DepOf(r.From!)));
+            var deps = legs.Count == 1 ? [] : _rail.BaseDia.Values.Where(t => t.Unyo == u).Select(t => DepOf(t.Number)).ToList();
+            for (var i = 0; i < legs.Count; i++)
+            {
+                var to = i + 1 < legs.Count ? legs[i + 1].From : int.MaxValue;
+                var share = deps.Count == 0 ? i == 0 ? 1.0 : 0 : deps.Count(x => x >= legs[i].From && x < to) / (double)deps.Count;
+                foreach (var p in legs[i].Parts.Where(p => p.Set != null)) S(p.Set!).Km += km * share;
+            }
+        }
+    }
+
+    /// <summary>列車に充てている車両: 出庫の特発臨と、その後運用の列車なら特発臨の編成、ほかは運行番号の割り当て。</summary>
+    public CarAssignment? OfTrain(string? number, string? unyo)
+    {
+        var n = RailData.NormalizeTrain(number);
+        lock (_lock)
+        {
+            Refresh();
+            if (n.Length > 0 && _state!.Rinji.FirstOrDefault(r => r.Trains.Contains(n)) is { } r && Parse(r.Parts) is { Count: > 0 } parts)
+                return new CarAssignment(r.Unyo ?? "", "特発臨", RinjiPrefix + r.Number, parts);
+        }
+        return Of(unyo);
+    }
+
+    /// <summary>同じ運番でも別の編成か（片方だけが、出庫の特発臨の編成で走る列車）。車両を交換した運行で、前の列車がまだ残っていても次を始められるように。</summary>
+    public bool DifferentCars(string a, string b)
+    {
+        lock (_lock)
+        {
+            if (_state == null || _state.Rinji.Count == 0) return false;
+            string? Of(string n) => _state.Rinji.FirstOrDefault(r => r.Trains.Contains(RailData.NormalizeTrain(n)))?.Number;
+            return Of(a) != Of(b);
+        }
+    }
+
+    // 特発臨で入れ替えた運行に、入れ替えたあとの編成の文を付ける（_lock の中で）
+    private CarAssignment WithLater(CarAssignment a)
+    {
+        var later = _state!.Rinji.Where(r => r.Unyo == a.Unyo && r.From != null).OrderBy(r => DepOf(r.From!))
+            .Select(r => (r, Parts: Parse(r.Parts))).Where(x => x.Parts is { Count: > 0 })
+            .Select(x => $"{x.r.From} から {new CarAssignment("", "", "", x.Parts!).Text}").ToList();
+        return later.Count == 0 ? a : a with { Later = string.Join("、", later) };
+    }
+}
