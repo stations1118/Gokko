@@ -7,8 +7,8 @@
   { "reason": "直前横断があった", "seconds": "10~30", "weight": 10 },
   { "reason": "障害物検知装置が動作した", "seconds": "5~60", "weight": 7 },
   { "reason": "踏切支障報知装置（非常ボタン）が扱われた", "seconds": "120~180", "weight": 6 },
-  { "reason": "踏切内で自動車が立ち往生している", "seconds": 360, "weight": 2, "protect": true },
+  { "reason": "踏切内で自動車が立ち往生している", "seconds": 360, "weight": 0.1, "protect": true },
   { "reason": "遮断かんが折損している", "seconds": 360, "weight": 0.1 },
   { "reason": "踏切内に自転車が転倒している", "seconds": 360, "weight": 0.2 },
-  { "reason": "踏切内に歩行者が取り残されている", "seconds": 360, "weight": 0.3 }
+  { "reason": "踏切内に歩行者が取り残されている", "seconds": 360, "weight": 0.2 }
 ]
