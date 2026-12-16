@@ -4893,6 +4893,45 @@ public sealed partial class RouteEngine
     }
 
     /// <summary>
+    /// 駅係員のゲームに設定する進路と、停止に押さえる信号機。circuits は勤務駅のホームの回路（ゲームの自分の列車は、そのどこかに止まったまま）。
+    /// ・進路: 勤務駅の前後2駅の、開通している進路（どの列車のものも・人が取ったものも）。在線のある参加者に写す <see cref="OtherRoutes"/> と違い、
+    ///   自分の列車が走らないので、自分の進路と取り違えることはなく、列選もその列車の種別で出す
+    /// ・停止に押さえる信号機: 勤務駅のホームが接近鎖錠の区間に入る進路（おもに出発）の信号機で、今は開通していないもの。
+    ///   列車が出ていって進路がなくなっても、駅係員のゲームでは自分の列車がホームに残っているので取り消しが断られ、進行のまま残ることがあるため
+    /// </summary>
+    public (List<RouteCommand> Routes, List<string> Stops) StationRoutes(IReadOnlyCollection<string> circuits)
+    {
+        var zones = _data.Line.ZonesOf(circuits);
+        if (zones.Count == 0) return (new(), new());
+        bool Near(int zone) => zone >= 0 && zones.Any(z => Math.Abs(z - zone) <= MirrorZones);
+        var interlocks = _data.ControlStations.Where(s => Near(_data.Line.ZoneOfStation(s.Id))).Select(s => s.Interlock).ToHashSet();
+
+        var routes = new List<RouteCommand>();
+        lock (_lock)
+        {
+            foreach (var m in _mirror.Where(m => Near(m.Zone))) Add(m.Route, _runs.GetValueOrDefault(m.Conn));
+            foreach (var p in _central.PanelRoutes().Where(p => interlocks.Contains(p.Interlocking))) Add(p, RunByTrain(p.TrainNumber));
+        }
+
+        var open = routes.Select(r => (r.Interlocking, r.RouteName)).ToHashSet();
+        var openSignals = open.Select(k => _data.Routes.GetValueOrDefault(k)?.Signal ?? "").ToHashSet();
+        var stops = _data.Routes.Values
+            .Where(d => d.Signal.Length > 0 && !openSignals.Contains(d.Signal) && d.Approach.Any(circuits.Contains))
+            .Select(d => d.Signal).Distinct().ToList();
+        return (routes, stops);
+
+        void Add(RouteCommand r, TrainRun? owner)
+        {
+            if (routes.Any(x => x.Interlocking == r.Interlocking && x.RouteName == r.RouteName)) return;
+            routes.Add(r.UseTrainType && owner != null ? new RouteCommand
+            {
+                Id = r.Id, Interlocking = r.Interlocking, RouteName = r.RouteName, Indicator = owner.Indicator,
+                UseTrainType = true, TrainNumber = r.TrainNumber, StopType = r.StopType
+            } : r);
+        }
+    }
+
+    /// <summary>
     /// 受け取る列車が、その進路の接近鎖錠の区間にいる、またはこれから通るか（写さない進路）。
     /// 同じ向きで後ろを走る列車（後続）に、先行列車の場内・通過の進路を写すと、先行列車が進路に入って写すのをやめたとき、
     /// 後続のゲームでは後続が接近鎖錠の区間にいるので、DeleteRoute2 で取り消せずに残る。残った進路が後続自身の進路と競合して、
