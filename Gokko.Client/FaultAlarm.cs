@@ -53,7 +53,7 @@ internal sealed class FaultAlarm : IDisposable
 
     public void Dispose() => Stop();
 
-    /// <summary>ピッ・ピッ・ピッ（高め）と間をあける、1.2秒の繰り返し。</summary>
+    /// <summary>高い音から低い音へ下がって間をあける、約1秒の繰り返し。防護無線の警報音（1500Hz の断続音）と紛れないよう、低めの2音にする。</summary>
     private static byte[] MakePattern()
     {
         static byte[] Tone(double hz, double seconds, double volume)
@@ -64,7 +64,8 @@ internal sealed class FaultAlarm : IDisposable
             for (var i = 0; i < n; i++)
             {
                 var env = Math.Min(1.0, Math.Min(i, n - 1 - i) / (double)fade);
-                var v = (short)(Math.Sin(2 * Math.PI * hz * i / Rate) * volume * env * short.MaxValue);
+                var a = 2 * Math.PI * hz * i / Rate;
+                var v = (short)((Math.Sin(a) + 0.2 * Math.Sin(2 * a)) / 1.2 * volume * env * short.MaxValue);
                 bytes[2 * i] = (byte)v;
                 bytes[2 * i + 1] = (byte)(v >> 8);
             }
@@ -73,7 +74,7 @@ internal sealed class FaultAlarm : IDisposable
         }
 
         static byte[] Silence(double seconds) => new byte[(int)(Rate * seconds) * 2];
-        return new[] { Tone(1500, 0.16, 0.3), Silence(0.07), Tone(1500, 0.16, 0.3), Silence(0.07), Tone(1500, 0.16, 0.3), Silence(0.58) }.SelectMany(p => p).ToArray();
+        return new[] { Tone(1000, 0.18, 0.35), Tone(750, 0.30, 0.35), Silence(0.50) }.SelectMany(p => p).ToArray();
     }
 
     /// <summary>1周分の音を、止めるまで繰り返す。</summary>
