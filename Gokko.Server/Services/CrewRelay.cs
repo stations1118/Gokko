@@ -471,7 +471,8 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
             TrainNumber = train,
             Drivers = list.Count(x => x.Role == CrewRole.Driver),
             Conductors = list.Count(x => x.Role == CrewRole.Conductor && x.Approval == ApprovalState.Approved),
-            Riders = list.Count(x => x.Role == CrewRole.Rider)
+            Riders = list.Count(x => Follower(x.Role)), // 駅係員も数える（運転士のクライアントは、車掌か添乗がいるときだけ操作を送るので、数えないと駅係員に届かない）
+            StationStaff = list.Count(x => x.Role == CrewRole.StationStaff)
         };
     }
 
