@@ -11,6 +11,18 @@ public static class RadioLogEndpoints
 {
     private const string CrewIdKey = "RadioLogCrewId";
 
+    /// <summary>交信の記録を止めている間は、画面・API・マニュアルの絵（道に radio-log を含むもの）を、無いものとして返す。静的ファイルより前に置く。</summary>
+    public static void UseRadioLogSwitch(this WebApplication app, RadioLogOptions options)
+    {
+        if (options.Enabled) return;
+        app.Use((ctx, next) =>
+        {
+            if (ctx.Request.Path.Value?.Contains("radio-log", StringComparison.OrdinalIgnoreCase) != true) return next(ctx);
+            ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+            return Task.CompletedTask;
+        });
+    }
+
     public static void MapRadioLogEndpoints(this WebApplication app)
     {
         var log = app.MapGroup("/api/radio-log").AddEndpointFilter(async (ctx, next) =>
