@@ -1337,6 +1337,8 @@ public sealed partial class RouteEngine
                 turn = runDia != null && _data.Turns.TurnOf(runDia) is { } tn
                     ? new { kind = tn.Kind, number = tn.Number, time = tn.Time, how = tn.How, via = tn.Via, inPlace = TurnsInPlace(runDia) || _data.StaysOnTrack(runDia) ? runDia.Stops[^1].Track : null, changed = _data.Turns.IsChanged(runDia.Number), original = dia.Turn?.Number }
                     : null,
+                // 前の列車（折り返し前の列車など）の着時刻・着番線。スタフの始発駅の「着」の行に出す
+                prev = PreviousTrainView(runDia ?? dia),
                 // 運休（臨時列車のグループの運休）: 文（「運休」「浜園から先 運休」など）と中身
                 cancel = cancel == null ? null : new { text = CancelLabel(cancel, cancelNo), kind = cancel.Kind, station = cancel.StationId is { } cst ? _data.Line.StationName(cst) : null, by = cancel.By },
                 stops,
