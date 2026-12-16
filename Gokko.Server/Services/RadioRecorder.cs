@@ -11,10 +11,13 @@ namespace Gokko.Server.Services;
 public sealed class RadioLogOptions
 {
     /// <summary>
-    /// 交信の記録を使うか。今は止めている（既定は false）。false の間は、録らない・画面と API を閉じる（404）・残っている録音は消さずに置いておく。
+    /// 交信の記録を使うか。今は止めている（既定は false）。false の間は、録らない・音声は聞かせない・残っている録音は消さずに置いておく（一覧を見せるかは ListOnly）。
     /// また使うときは、環境変数 Gokko__RadioLog__Enabled=true（または appsettings）を入れて再起動する。乗務メニューの項目はひとりでに戻る（マニュアルの説明は消してあるので、書き戻す）。
     /// </summary>
     public bool Enabled { get; set; }
+
+    /// <summary>止めている間（Enabled = false）も、今までの交信の一覧（時刻・列番・司令員・長さ）だけは見せるか。false なら画面と API を閉じる（404）。</summary>
+    public bool ListOnly { get; set; } = true;
 
     /// <summary>残す日数。これより古い日は消す。</summary>
     public int KeepDays { get; set; } = 30;
@@ -172,7 +175,7 @@ public sealed class RadioRecorder : BackgroundService
         _clock = clock;
         _json = json.Value.SerializerOptions;
         _logger = logger;
-        if (_options.Enabled) LoadIndex();
+        if (_options.Enabled || _options.ListOnly) LoadIndex();
     }
 
     public RadioLogOptions Options => _options;

@@ -231,7 +231,7 @@ app.Use(async (ctx, next) =>
 // 司令員の操作（画面の GET 以外）を覚える。30分操作がなければ自動で退勤（CrewRoster.DispatcherIdleLimit）
 app.UseDispatcherActivity(crewRoster);
 
-app.UseRadioLogSwitch(options.RadioLog); // 交信の記録を止めている間は、radio-log.html と API を 404 にする
+app.UseRadioLogSwitch(options.RadioLog); // 交信の記録を止めていて、一覧も見せないときは、radio-log.html と API を 404 にする
 
 // 管理画面・ダイヤグラムの画面は、差し替えたらすぐ反映されるように、毎回確かめさせる（古い diapanel.js が残らないように）
 app.UseStaticFiles(new StaticFileOptions
@@ -258,7 +258,7 @@ app.MapNoticeHistory(); // 通告の履歴（notice-history.html。誰でも見�
 app.MapRelayPanelEndpoints();
 app.MapRelayFax(); // 信号制御盤の FAX に、その駅あての運転通告書を届ける
 app.MapStationRelease(); // 人間卒業モードの画面に、駅扱いの開放の様子と許可の通告を返す
-app.MapRadioLogEndpoints(); // 列車無線の交信の記録（radio-log.html）
+app.MapRadioLogEndpoints(options.RadioLog); // 列車無線の交信の記録（radio-log.html）
 app.MapLineFiles(dataDir); // 線路のデータ（Data/Line の CSV。ログインした乗務員だけ）
 app.Services.GetRequiredService<RelayPanels>(); // 起動時に駅のデータを読む（誤りをすぐ記録に出す）
 
