@@ -14,6 +14,7 @@ namespace Gokko.Server.Services;
 //  ・進路てこ式（藤江など。着点ボタンがない駅）: 進路の dest を書かない。てこを倒すだけで、その向きの進路を構成する（12 を R で 12R、L で 12L）
 //  ・接近区間に列車がいるときに戻すと、時素（進路の approachTime 秒）が過ぎてから解ける。時素の間に列車が進路に入ったら進路区分鎖錠に移る
 //  ・進路区分鎖錠: 列車が進路に入ってから戻すと、列車が通り終わった区分から解ける。列車がいる区分と、その先の区分は鎖錠したまま
+//    列車が入ったあとに戻したてこ（着点ボタン式）を倒し直しても、前の進路は生き返らない。着点ボタンを押した次の進路が、要る回路と転てつ器が解けしだい開通する
 //  ・保留鎖錠は入れない
 //  ・一斉停止: 全部の信号が停止になる。進路は残る
 
@@ -194,6 +195,7 @@ public sealed class RelayStation
         public long GoAfter;   // 現示時素: この時刻を過ぎてから進行にする（ゲームで開通を確かめたら、そこから数え直す）
         public bool Seen;      // ゲームで開通したのを確かめた（現示時素をそこから数えた）
         public long[] OccSince = [];   // 区分に列車が入った時刻（時間解錠に使う。0 = まだ）
+        public bool Spent;             // 列車が入ったあとにてこを戻した進路（着点ボタン式だけ）。てこを倒し直しても生き返らず、通り終わった区分から解けるのを待つだけ
         public bool Hold;              // 総括制御で開通させた進路: てこが定位でも、列車が入るまで保つ
     }
 
@@ -244,8 +246,9 @@ public sealed class RelayStation
     private readonly SectionClaims _claims;
 
     public RelayStation(RelayStationData data, string dataJson, Func<bool> adminLocal, Action<bool>? keyChanged = null, Func<(string, string), Dir?>? sectionDir = null, Action<string>? note = null, SectionClaims? claims = null,
-        Func<string, string>? indicatorOf = null, Func<bool>? graduateAllowed = null, Action<bool>? graduateChanged = null)
+        Func<string, string>? indicatorOf = null, Func<bool>? graduateAllowed = null, Action<bool>? graduateChanged = null, Func<long>? clock = null)
     {
+        _clock = clock ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         _indicatorOf = indicatorOf ?? (_ => "");
         _graduateAllowed = graduateAllowed ?? (() => false);
         _graduateChanged = graduateChanged ?? (_ => { });
@@ -274,14 +277,16 @@ public sealed class RelayStation
         lock (_lock) Update(Now());
     }
 
-    private static long Now() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+    private readonly Func<long> _clock;   // 時計（ミリ秒）。試験（Gokko.Tests の RelayCheck）は、自分で進める時計を渡す
+    private long Now() => _clock();
 
     /// <summary>状態が変わったときに終わる Task（待つ前に取ってから状態を読む）。</summary>
     public Task Changed { get { lock (_lock) return _changed.Task; } }
 
     // ---- 連動 ----
 
-    private bool Back(RelayRoute r) => _sig.GetValueOrDefault(r.Lever, "N") != r.Side && !(_set.TryGetValue(r.Name, out var s) && s.Hold);
+    /// <summary>進路のてこが戻っているか。戻して通り終わりを待っている進路（Spent）は、てこを倒し直しても戻ったまま（倒し直したてこは、次の進路のもの）。</summary>
+    private bool Back(RelayRoute r) => _set.TryGetValue(r.Name, out var s) && s.Spent || _sig.GetValueOrDefault(r.Lever, "N") != r.Side && s?.Hold != true;
     private bool GroupLive(RelayRoute r, SetRoute s, int i) => !(s.Entered && Back(r) && (s.Passed[i] || TimedOut(r, s, i)));
 
     // 着点の区分（最後の区分）は、時素の書いていない進路でも、列車が入って DestReleaseSec たてば解ける（てこを戻していれば）。
@@ -390,9 +395,11 @@ public sealed class RelayStation
         foreach (var r in Data.Routes)
         {
             // 盤で取った進路はゲームの一覧を待たない。自動の進路は、ゲームの一覧に出てから。転てつ器の転換中は、まだ点けない
-            if ((!_set.ContainsKey(r.Name) && !InGame(r)) || r.Points.Keys.Any(_moving.ContainsKey)) continue;
+            // （通り終わりを待っている進路の転てつ器が動くのは、その区分が解けて次の進路が転換させるとき。残りの区分の灯は消さない）
+            var taken = _set.TryGetValue(r.Name, out var s);
+            if (!taken && !InGame(r) || s?.Spent != true && r.Points.Keys.Any(_moving.ContainsKey)) continue;
             IEnumerable<string> cs;
-            if (_set.TryGetValue(r.Name, out var s)) cs = s.Entered ? LiveCircuits(r, s) : r.Circuits;
+            if (s != null) cs = s.Entered ? LiveCircuits(r, s) : r.Circuits;
             else
             {
                 var from = _autoFrom.GetValueOrDefault(r.Name, -1);
@@ -427,7 +434,12 @@ public sealed class RelayStation
         return false;
     }
 
-    private bool LeverHasRoute(string lever) => _set.Keys.Any(n => _routes[n].Lever == lever);
+    /// <summary>
+    /// このてこの進路があるか。あるうちは、同じてこの次の進路を選ばない。通り終わりを待っているだけの進路（Spent）は数えない:
+    /// 次の進路を選んで待てるようにし、要る回路と転てつ器が解けたら（CanSet）、前の進路の着点の区分が残っていても開通させる。
+    /// このとき _set には同じてこの進路が2つ並ぶ（前の進路は残りの区分の鎖錠だけ。信号もゲームへの進路も出さない）
+    /// </summary>
+    private bool LeverHasRoute(string lever) => _set.Any(kv => _routes[kv.Key].Lever == lever && !kv.Value.Spent);
 
     /// <summary>方向てこが、この進路の向きと合っているか（駅扱いのときだけ見る）。</summary>
     private bool DirectionOk(RelayRoute r)
@@ -482,6 +494,7 @@ public sealed class RelayStation
     private bool CanSet(RelayRoute r)
     {
         if (!DirectionOk(r) || !SectionOk(r)) return false;
+        if (_set.ContainsKey(r.Name)) return false;   // 同じ進路の前の列車がまだ通り終わっていない（Spent）
         foreach (var (p, need) in r.Points) if (_point[p] != need || _moving.ContainsKey(p)) return false;
         if (r.Circuits.Any(c => _occ.Contains(c) || UsedByOther(c, r))) return false;
         return !StoppedBy(r);
@@ -674,9 +687,14 @@ public sealed class RelayStation
             var occG = r.Groups.Select(g => g.Any(_occ.Contains)).ToArray();
             if (!s.Entered && occG.Any(o => o))
             {
+                // 接近鎖錠の時素の間に入った（てこを倒し直していても、取り直していない）進路は、てこを戻したのと同じ
+                if (s.ReleaseUntil != null && !r.ByLever) s.Spent = true;
                 s.Entered = true; s.ReleaseUntil = null; s.Hold = false;
                 if (Data.AutoCancel && _sig.GetValueOrDefault(r.Lever) == r.Side) { _sig[r.Lever] = "N"; Event("lever", "s" + r.Lever); }
             }
+            // 列車が入ったあとにてこを戻したら、倒し直しても生き返らせない（館浜で 5LC の列車のあとに 5LA を取ろうとすると、前の 5LC が生き返って
+            // 5LA を選べなかった。2026-12-16）。進路てこ式は着点で選び分けないので、もとのとおり倒し直すと続く
+            if (s.Entered && !r.ByLever && Back(r)) s.Spent = true;
             for (var i = 0; i < occG.Length; i++)
             {
                 if (occG[i]) { s.WasOcc[i] = true; if (s.OccSince[i] == 0) s.OccSince[i] = now; }
@@ -945,7 +963,7 @@ public sealed class RelayStation
             if (opposite != null) return $"進路 {opposite} が取ってあります。先に取り消してください";
         }
         if (_sig[r.Lever] != r.Side) { _sig[r.Lever] = r.Side; _revAt[r.Lever] = Now(); Event("lever", "s" + r.Lever); }
-        if (_set.TryGetValue(r.Name, out var s))
+        if (_set.TryGetValue(r.Name, out var s) && !s.Spent)
         {
             // 取り直し: 接近鎖錠の時素の間なら、すぐ進路が戻る
             if (s.ReleaseUntil != null) { s.ReleaseUntil = null; Event("route", r.Name); }
@@ -999,6 +1017,7 @@ public sealed class RelayStation
         route = LitCircuits().Distinct().OrderBy(c => c).ToList(),
         lit = LitRoutes().Select(x => new { r = x.Route, c = x.Circuits }).ToList(),   // 白く点ける進路ごとの回路（灯の側は進路の points で決める）
         set = _set.Keys.OrderBy(n => n).ToList(),
+        spent = _set.Where(kv => kv.Value.Spent).Select(kv => kv.Key).OrderBy(n => n).ToList(),   // そのうち、てこを戻して列車の通り終わりを待っているだけの進路（同じてこで次の進路を選べる）
         go = GoRoutes().ToList(),   // 信号表示灯（信号が開いている進路）
         notInGame = _notInGame,   // 盤で取ったのに、列車が近づいてもゲームの一覧に載らない進路（転てつ不良の灯・信号表示灯の点滅）
         game = _gameRoutes.Select(r => r.RouteName).ToList(),   // 全員のゲームに送っている進路
@@ -1245,7 +1264,7 @@ public sealed class RelayStation
                 var first = Data.Routes.Where(r => r.Through.ContainsKey(id) && _sig[r.Lever] == r.Side)
                     .OrderByDescending(r => _revAt.GetValueOrDefault(r.Lever)).FirstOrDefault();
                 if (first == null) return null;
-                if (!_set.ContainsKey(first.Name))
+                if (!_set.TryGetValue(first.Name, out var fs) || fs.Spent)
                 {
                     if (LeverHasRoute(first.Lever)) return null;   // 同じてこの別の進路がある
                     _request[first.Lever] = first.Name;
