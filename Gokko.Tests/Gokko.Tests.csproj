@@ -24,6 +24,8 @@
     <!-- ゲームをつないだ列車の代わり（FakePlayer）が、クライアントと同じハブに報告を送るため -->
     <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="8.0.11" />
     <ProjectReference Include="..\Gokko.Common\Gokko.Common.csproj" />
+    <!-- 信号制御盤の鎖錠（RelayPanels.cs の RelayStation）を、サーバーを起動せずに動かして確かめるため（RelayCheck.cs） -->
+    <ProjectReference Include="..\Gokko.Server\Gokko.Server.csproj" />
   </ItemGroup>
 
 </Project>

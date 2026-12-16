@@ -1,0 +1,326 @@
+using System.Text.Json;
+using Gokko.Server.Services;
+
+namespace Gokko.Tests;
+
+/// <summary>
+/// 信号制御盤の鎖錠の決まり。サーバーの RelayStation（RelayPanels.cs）に本物の駅データを読ませ、時計と在線を自分で進めて、
+/// てこ・着点ボタンを扱う。サーバーは起動しない（1秒かからない）。--data と、既定の走らせる試験の初めに見る。
+///
+/// 決まりの中心は、同じてこで列車を続けて入れる場面（本番 2026-12-16 の館浜: 5LC の列車が着点に入ったあと、てこ 5 を倒し直して
+/// 着点 A を押しても 5LA が取れず、前の 5LC が生き返った）。時刻は本番の記録の秒どおり。
+/// </summary>
+public static class RelayCheck
+{
+    public static int Run(string root)
+    {
+        var bad = new List<string>();
+        var count = 0;
+        foreach (var (name, body) in Cases(root))
+        {
+            count++;
+            try { body(); }
+            catch (Exception e) { bad.Add($"{name}: {e.Message}"); }
+        }
+        Console.WriteLine($"信号制御盤の鎖錠: {(bad.Count == 0 ? $"合格（{count}つの場面）" : $"不合格 {bad.Count}件（{count}つの場面のうち）")}");
+        foreach (var b in bad) Console.WriteLine($"  ✗ {b}");
+        return bad.Count == 0 ? 0 : 1;
+    }
+
+    private static IEnumerable<(string, Action)> Cases(string root)
+    {
+        Board Open(string station, bool graduate = false, string screen = "relaypanel") => new(root, station, graduate, screen);
+        const string near = "下り7T";   // 館浜の接近区間
+
+        // ---- 続けての入線（本番の3つ） ----
+        yield return ("館浜 5LC → 5LA（1283C のあとに 回1213A）", () =>
+        {
+            var b = Open("TH76");
+            b.Lever("5", "L"); b.Dest("C"); b.Until("5LC", 10);
+            b.Run("TH76_27T 下り7T", 9, "TH76_24T TH76_27T 下り7T", 1);
+            b.Lever("5", "N");
+            b.Run("TH76_24T TH76_27T", 9, "TH76_24T", 2, "TH76_21ロT TH76_24T", 8, "TH76_21イT TH76_21ロT TH76_24T", 4,
+                "TH76_21イT TH76_21ロT TH76_5LCT", 11, "TH76_21イT TH76_5LCT", 15, "TH76_5LCT", 2);
+            b.Lever("5", "L"); b.Dest("A");   // 着点に入ってから28秒
+            b.Until("5LA", 5, never: "5LC");   // 転てつ器の転換 4 秒
+            b.Need(b.Set.Contains("5LA") && b.Game.SequenceEqual(["5LA"]), $"全員のゲームに送る進路は 5LA だけ（いま {string.Join("・", b.Game)}）");
+        });
+        yield return ("館浜 5LD → 5LB（1165 のあとに 1121A。着点に入りきる前に着点ボタンを押し、待って開通する）", () =>
+        {
+            var b = Open("TH76");
+            b.Lever("5", "L"); b.Dest("D"); b.Until("5LD", 10);
+            b.Run("TH76_27T 下り7T", 6, "TH76_27T", 3, "TH76_24T TH76_27T", 7);
+            b.Lever("5", "N");
+            b.Run("TH76_24T", 6, "TH76_21ロT TH76_24T", 6);
+            b.Lever("5", "L"); b.Occ("TH76_21ロT TH76_5LDT"); b.Wait(1); b.Dest("B");
+            b.Need(b.Request("5") == "5LB", "5LB を選んで待つ"); b.NotOpen("5LD");
+            b.Until("5LB", 9, never: "5LD");
+        });
+        yield return ("館浜 5LB → 5LC（1121A のあとに 1283C）", () =>
+        {
+            var b = Open("TH76");
+            b.Lever("5", "L"); b.Dest("B"); b.Until("5LB", 10);
+            b.Run("TH76_27T 下り7T", 10, "TH76_26イT TH76_27T", 4, "TH76_25T TH76_26イT TH76_27T", 5, "TH76_23T TH76_25T TH76_26イT", 6, "TH76_23T TH76_25T TH76_5LBT", 4, "TH76_23T TH76_5LBT", 9, "TH76_5LBT", 1);
+            b.Lever("5", "N"); b.Wait(3); b.Lever("5", "L"); b.Wait(3); b.Dest("C");
+            b.Until("5LC", 5, never: "5LB");
+        });
+
+        // ---- 続けて取るときの鎖錠 ----
+        yield return ("館浜: 先行列車がまだ途中の区分にいるうちは、選んだまま待ち、転てつ器を動かさない", () =>
+        {
+            var b = Open("TH76");
+            b.Lever("5", "L"); b.Dest("C"); b.Until("5LC", 10);
+            b.Run("TH76_27T 下り7T", 5, "TH76_24T TH76_27T", 2);
+            b.Lever("5", "N"); b.Wait(1); b.Lever("5", "L"); b.Dest("A");
+            b.Wait(60);
+            b.Need(b.Request("5") == "5LA" && !b.Set.Contains("5LA") && b.Set.Contains("5LC"), "5LA は選んだまま、5LC は鎖錠のまま");
+            b.Need(b.Point("27") == "R" && b.Point("24") == "N" && b.Point("21") == "R", "5LC の転てつ器は動かない");
+            b.NotOpen("5LC", "5LA");
+            b.Run("TH76_24T TH76_21ロT", 3);
+            b.Need(b.Point("27") == "R" && b.Lit("TH76_21イT", "TH76_5LCT"), "通り終わった 27 が転換している間も、列車の先の 21イT・5LCT の白い灯は消えない");
+            b.Run("TH76_21ロT TH76_21イT", 3, "TH76_21イT TH76_5LCT", 1);
+            b.Until("5LA", 5, never: "5LC");
+            b.Need(b.Set.Contains("5LC") && b.Point("21") == "R", "5LC は着点の区分が残り、列車のいる 21 は動かない");
+            b.Run("TH76_5LCT", 32);
+            b.Need(b.Set.SequenceEqual(["5LA"]), "着点に入って30秒を過ぎたら 5LC は解ける");
+        });
+        yield return ("館浜: 同じ番線へ続けて取ると、列車がいる間は選んだまま待ち、出たら新しく開通する", () =>
+        {
+            var b = Open("TH76");
+            b.Lever("5", "L"); b.Dest("C"); b.Until("5LC", 10);
+            b.Run("TH76_27T", 2, "TH76_24T", 2, "TH76_21ロT", 2, "TH76_21イT TH76_5LCT", 2);
+            b.Lever("5", "N"); b.Occ("TH76_5LCT"); b.Wait(2); b.Lever("5", "L"); b.Dest("C"); b.Wait(60);
+            b.NotOpen("5LC"); b.Need(b.Request("5") == "5LC", "5LC を選んだまま待つ");
+            b.Occ(""); b.Until("5LC", 1);
+        });
+        yield return ("館浜 5LD → 5LC: 5LD の回路にない 21 は、5LD が解ける（着点に入って30秒）まで動かさず、そのあと転換して開通する", () =>
+        {
+            var b = Open("TH76");
+            b.Lever("5", "L"); b.Dest("D"); b.Until("5LD", 10);
+            b.Run("TH76_27T", 2, "TH76_24T", 2, "TH76_21ロT", 2, "TH76_5LDT", 2);
+            b.Lever("5", "N"); b.Wait(1); b.Lever("5", "L"); b.Dest("C"); b.Wait(20);
+            b.Need(b.Point("21") == "N" && b.Request("5") == "5LC", "21 は定位のまま、5LC を選んで待つ");
+            b.Until("5LC", 15, never: "5LD");
+        });
+        yield return ("館浜: 選んで待っている進路は、てこを戻すと取りやめる", () =>
+        {
+            var b = Open("TH76");
+            b.Lever("5", "L"); b.Dest("C"); b.Until("5LC", 10);
+            b.Run("TH76_27T", 2, "TH76_24T", 2);
+            b.Lever("5", "N"); b.Lever("5", "L"); b.Dest("A"); b.Need(b.Request("5") == "5LA", "5LA を選ぶ");
+            b.Lever("5", "N"); b.Run("TH76_21ロT", 2, "TH76_21イT", 2, "TH76_5LCT", 40);
+            b.Need(b.Set.Count == 0 && b.Request("5") == "", "どの進路も残らない");
+        });
+
+        // ---- 変えていない決まり ----
+        yield return ("館浜: てこを倒したまま列車が全部通り抜けたら、信号はまた進行になる", () =>
+        {
+            var b = Open("TH76");
+            b.Lever("5", "L"); b.Dest("C"); b.Until("5LC", 10);
+            b.Run("TH76_27T", 2, "TH76_24T", 2, "TH76_21ロT", 2, "TH76_21イT", 2, "TH76_5LCT", 60);
+            b.NotOpen("5LC"); b.Need(b.Set.Contains("5LC"), "列車がいる間は残る");
+            b.Dest("A"); b.Wait(1); b.Need(b.Request("5") == "", "てこを戻していない進路があるうちは、別の着点を選べない");
+            b.Occ(""); b.Until("5LC", 1);
+        });
+        yield return ("館浜: 接近鎖錠の時素の間は、倒し直しただけでは戻らず、同じ着点ボタンで戻る（取り直し）", () =>
+        {
+            var b = Open("TH76");
+            b.Lever("5", "L"); b.Dest("C"); b.Until("5LC", 10);
+            b.Occ(near); b.Lever("5", "N"); b.Wait(5); b.Lever("5", "L"); b.Wait(5);
+            b.NotOpen("5LC"); b.Need(b.Timer("5LC"), "時素の間");
+            b.Dest("A"); b.Wait(1); b.NotOpen("5LC", "5LA"); b.Need(b.Request("5") == "" && b.Timer("5LC"), "別の着点ボタンでは、何も変わらない");
+            b.Dest("C"); b.Wait(0.2); b.Need(b.Go("5LC") && !b.Timer("5LC"), "同じ着点ボタンですぐ戻る");
+            b.Lever("5", "N"); b.Wait(59); b.Need(b.Set.Contains("5LC"), "60秒たつまでは解けない");
+            b.Wait(2); b.Need(b.Set.Count == 0, "60秒で解ける");
+        });
+        yield return ("館浜: 接近鎖錠の時素の間にてこを倒し直し、取り直さないまま列車が入った進路も、生き返らない", () =>
+        {
+            var b = Open("TH76");
+            b.Lever("5", "L"); b.Dest("C"); b.Until("5LC", 10);
+            b.Occ(near); b.Lever("5", "N"); b.Wait(5); b.Lever("5", "L"); b.Wait(5);
+            b.Run("TH76_27T", 2, "TH76_24T", 2, "TH76_21ロT", 2, "TH76_21イT", 2, "TH76_5LCT", 2);
+            b.Dest("A"); b.Until("5LA", 5, never: "5LC");
+        });
+        yield return ("館浜: 着点の区分は、てこを戻して30秒で解ける。その前は解けない", () =>
+        {
+            var b = Open("TH76");
+            b.Lever("5", "L"); b.Dest("C"); b.Until("5LC", 10);
+            b.Run("TH76_27T", 2, "TH76_24T", 2, "TH76_21ロT", 2, "TH76_21イT", 2); b.Lever("5", "N"); b.Occ("TH76_5LCT");
+            b.Wait(29); b.Need(b.Set.Contains("5LC"), "29秒ではまだ解けない"); b.Wait(2); b.Need(b.Set.Count == 0, "30秒で解ける");
+        });
+        yield return ("新野崎 25LC: 着点 SC でも取れ、ゲームの 21L も送る。引上線に戻る列車に続けて 25LD が取れる", () =>
+        {
+            var b = Open("TH67");
+            b.Occ("TH67_23RT"); b.Lever("25", "L"); b.Dest("SC"); b.Until("25LC", 10);
+            b.Need(b.Game.OrderBy(x => x).SequenceEqual(["21L", "25LC"]), $"ゲームへ 25LC と 21L（いま {string.Join("・", b.Game)}）");
+            b.Run("TH67_36ロT", 2, "TH67_36イT", 2, "TH67_35ロT", 2, "TH67_35イT", 2, "TH67_34T", 2, "TH67_4LT", 2);
+            b.Lever("25", "N"); b.Wait(1); b.Lever("25", "L"); b.Dest("SD"); b.Until("25LD", 5, never: "25LC");
+            b.Need(b.Game.OrderBy(x => x).SequenceEqual(["22L", "25LD"]), $"ゲームへ 25LD と 22L だけ（いま {string.Join("・", b.Game)}）");
+        });
+        yield return ("大道寺の総括制御: 第一場内のてこを戻しても 2R は残り、2 のてこを倒して戻すと解ける", () =>
+        {
+            var b = Open("TH65");
+            b.Lever("1", "R"); b.Dest("1"); b.Until("1RA", 10); b.Need(b.Go("2R"), "2R もいっしょに開通");
+            b.Lever("1", "N"); b.Wait(1); b.Need(b.Set.SequenceEqual(["2R"]) && b.Go("2R"), "1 のてこを戻しても 2R は残る");
+            b.Lever("2", "R"); b.Wait(1); b.Need(b.Go("2R"), "2 のてこを倒すと、ふつうの進路");
+            b.Lever("2", "N"); b.Wait(1); b.Need(b.Set.Count == 0, "2 のてこを戻すと解ける");
+        });
+        yield return ("大道寺の総括制御: 先行列車が1番線にいるうちに続けて取ると、両方とも待ち、出たら 2R と 1RA が開通する", () =>
+        {
+            var b = Open("TH65");
+            b.Lever("1", "R"); b.Dest("1"); b.Until("1RA", 10);
+            b.Run("TH65_1RT", 2); b.Lever("1", "N"); b.Run("TH65_1RT TH65_41T", 2, "TH65_41T TH65_2RT", 2, "TH65_2RT", 2);
+            b.Lever("1", "R"); b.Dest("1"); b.Wait(5); b.NotOpen("2R"); b.Need(b.Game.Count == 0, "1番線に列車がいる間は、1RA もゲームへ送らない");
+            b.Wait(60); b.NotOpen("2R"); b.Need(b.Game.Count == 0, "30秒を過ぎても同じ");
+            b.Occ(""); b.Until("2R", 1); b.Need(b.Go("1RA") && b.Game.SequenceEqual(["2R", "1RA"]), "2R が先、1RA が後");
+        });
+        yield return ("藤江（進路てこ式）: 列車が入ったあとにてこを戻して倒し直すと、もとのとおり進路が続き、通り抜けたら進行になる", () =>
+        {
+            var b = Open("TH64");
+            b.Lever("12", "R"); b.Until("12R", 10);
+            b.Run("TH64_21T", 2); b.Lever("12", "N"); b.Wait(2); b.Lever("12", "R"); b.Run("TH64_12LT", 60);
+            b.NotOpen("12R"); b.Need(b.Set.SequenceEqual(["12R"]) && b.Request("12") == "", "進路は残ったまま");
+            b.Occ(""); b.Until("12R", 1);
+            b.Occ("DF1T"); b.Lever("12", "N"); b.Wait(3); b.NotOpen("12R"); b.Lever("12", "R"); b.Wait(0.2); b.Need(b.Go("12R"), "時素の間に倒し直すと、すぐ戻る");
+        });
+        yield return ("江ノ原信号場（電子連動装置）: 列車が入るとてこは自動で戻り、続けて次の進路が取れる", () =>
+        {
+            var b = Open("TH66S", screen: "denshirendo");
+            var r = b.Data.Routes.First(x => x.Name == "1RA"); var r2 = b.Data.Routes.First(x => x.Name == "1RB");
+            b.Lever(r.Lever, r.Side); b.Dest(r.Dest!); b.Until("1RA", 10);
+            foreach (var g in r.Groups) { b.Occ(string.Join(' ', g)); b.Wait(2); }
+            b.Need(b.Sig(r.Lever) == "N", "てこは定位に戻っている");
+            b.Lever(r.Lever, r.Side); b.Dest(r2.Dest!); b.Need(b.Request(r.Lever) == "1RB" || b.Set.Contains("1RB"), "1RB を選べる");
+            b.Until("1RB", 40, never: "1RA");
+        });
+        yield return ("館浜の人間卒業モード: 取る・取り消すは前と同じ。前の進路が解けるまで、同じ信号機の別の進路は断る", () =>
+        {
+            var b = Open("TH76", graduate: true);
+            b.Op("take", "5LC"); b.Until("5LC", 10);
+            b.Need(b.TryOp("take", "5LA")?.Contains("先に取り消して") == true, "取ってある間は断る");
+            b.Run("TH76_27T", 2, "TH76_24T", 2, "TH76_21ロT", 2, "TH76_21イT", 2, "TH76_5LCT", 2);
+            b.Op("cancel", "5LC"); b.Wait(1);
+            b.Need(b.TryOp("cancel", "5LC")?.Contains("列車が中にいる") == true, "取り消しても、列車がいる間は残る");
+            b.Need(b.TryOp("take", "5LA")?.Contains("先に取り消して") == true, "残っている間は断る");
+            b.Wait(30); b.Op("take", "5LA"); b.Until("5LA", 5);
+            b.Op("cancel", "5LA"); b.Wait(1); b.Need(b.Set.Count == 0, "列車がいなければ、取り消すとすぐ解ける");
+        });
+
+        // ---- 着点ボタン式の全部の駅: 同じてこ・同じ向きの2つの進路を、続けて取る ----
+        foreach (var screen in new[] { "relaypanel", "denshirendo" })
+        foreach (var file in Directory.GetFiles(Path.Combine(root, "Gokko.Server", "wwwroot", screen, "stations"), "*.json").OrderBy(f => f))
+        {
+            var id = Path.GetFileNameWithoutExtension(file);
+            yield return ($"{screen} {id}: 同じてこで続けて取る全部の組み合わせ", () =>
+            {
+                var routes = Open(id, screen: screen).Data.Routes;
+                foreach (var r1 in routes.Where(r => !r.ByLever))
+                foreach (var r2 in routes.Where(r => !r.ByLever && r.Lever == r1.Lever && r.Side == r1.Side))
+                {
+                    var b = Open(id, screen: screen);
+                    var what = $"{r1.Name} → {r2.Name}";
+                    b.Directions(r1);
+                    b.Lever(r1.Lever, r1.Side); b.Dest(r1.Dest!); b.Until(r1.Name, 40, what: what);   // 踏切の現示時素のある進路（津崎の 2L）は、その分だけ信号が遅く開く
+                    if (b.Data.AutoCancel) b.Occ(string.Join(' ', r1.Groups[0]));
+                    for (var i = 0; i < r1.Groups.Count; i++)
+                    {
+                        b.Occ(string.Join(' ', r1.Groups.Skip(i).Take(2).SelectMany(g => g))); b.Wait(1);
+                        if (i == 0) { b.Lever(r1.Lever, "N"); b.Wait(1); b.Lever(r1.Lever, r1.Side); b.Dest(r2.Dest!); b.Need(b.Request(r1.Lever) == r2.Name, $"{what}: {r2.Name} を選んで待つ"); }
+                        b.Occ(string.Join(' ', r1.Groups[i])); b.Wait(1);
+                        b.SafeFollow(r1, r2, what);
+                    }
+                    for (var i = 0; i < 40; i++) { b.Wait(1); b.SafeFollow(r1, r2, what); }
+                    if (!b.Go(r2.Name)) b.Occ("");   // 着点の回路が同じ（同じ番線・行き先だけ違う）なら、列車が出てから
+                    b.Until(r2.Name, 40, never: r1.Name == r2.Name ? null : r1.Name, what: what);
+                }
+            });
+        }
+    }
+
+    /// <summary>1駅の盤と、自分で進める時計・在線。ゲームの進路の一覧には、盤が送った進路がそのまま載るとみなす。</summary>
+    private sealed class Board
+    {
+        private long _now = 1_000_000;
+        private readonly RelayStation _s;
+        private HashSet<string> _occ = new();
+        private JsonElement _state;
+        public RelayStationData Data => _s.Data;
+
+        public Board(string root, string station, bool graduate, string screen)
+        {
+            var text = File.ReadAllText(Path.Combine(root, "Gokko.Server", "wwwroot", screen, "stations", station + ".json"));
+            var data = JsonSerializer.Deserialize<RelayStationData>(text, new JsonSerializerOptions
+                { PropertyNameCaseInsensitive = true, ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true })!;
+            _s = new RelayStation(data, text, () => !graduate, graduateAllowed: () => graduate, clock: () => _now);
+            if (graduate) Op("graduate", "on");
+            else { Op("key", "insert"); Op("key", "turn", "R"); }
+            Wait(0.2);
+        }
+
+        public string? TryOp(string op, string id, string? dir = null) { var e = _s.Operate(op, id, dir, true, null); Read(); return e; }
+        public void Op(string op, string id, string? dir = null) { if (TryOp(op, id, dir) is { } e) throw new InvalidOperationException($"{op} {id} が断られました: {e}"); }
+        public void Lever(string n, string to)
+        {
+            if (Sig(n) != to) Op("signal", n, to != "N" ? to : Sig(n) == "L" ? "R" : "L");
+            Need(Sig(n) == to, $"てこ {n} が {to} にならない（いま {Sig(n)}）");
+        }
+        public void Dest(string id) => Op("dest", id);
+        /// <summary>この進路の向きに方向てこを合わせる（その向きの方向てこのある駅だけ）。</summary>
+        public void Directions(RelayRoute r)
+        {
+            foreach (var d in Data.Directions)
+                if (d.Out.Contains(r.Name) || d.In.Contains(r.Name)) Op("direction", d.N, d.Out.Contains(r.Name) ? "R" : "L");
+            Wait(0.2);
+        }
+
+        public void Occ(string circuits) { _occ = circuits.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(); Tick(); }
+        private void Tick()
+        {
+            _s.Tick(_occ, _s.GameRoutes.Select(r => $"{r.Interlocking}/{r.RouteName}").ToHashSet());
+            Read();
+        }
+        public void Wait(double sec) { for (var i = 0; i < Math.Round(sec * 5); i++) { _now += 200; Tick(); } }
+        /// <summary>在線と、その在線でいる秒数を順に。</summary>
+        public void Run(params object[] steps) { for (var i = 0; i < steps.Length; i += 2) { Occ((string)steps[i]); Wait(Convert.ToDouble(steps[i + 1])); } }
+
+        private void Read() => _state = JsonDocument.Parse(_s.Read(long.MaxValue).Json).RootElement.GetProperty("state");
+        private List<string> List(string key) => _state.GetProperty(key).EnumerateArray().Select(x => x.GetString()!).ToList();
+        public List<string> Set => List("set");
+        public List<string> Game => List("game");
+        public bool Go(string route) => List("go").Contains(route);
+        public string Sig(string lever) => _state.GetProperty("sig").GetProperty(lever).GetString()!;
+        public string Request(string lever) => _state.GetProperty("req").TryGetProperty(lever, out var r) ? r.GetString()! : "";
+        public string Point(string p) => _state.GetProperty("point").GetProperty(p).GetString()!;
+        public bool Lit(params string[] circuits) => circuits.All(List("route").Contains);
+        public bool Timer(string route) => _state.GetProperty("timers").TryGetProperty(route, out _);
+
+        public void Need(bool ok, string what) { if (!ok) throw new InvalidOperationException(what); }
+        /// <summary>信号が開いていない・選んでもいない・ゲームへ送っていない。</summary>
+        public void NotOpen(params string[] routes)
+        {
+            foreach (var r in routes) Need(!Go(r) && !Game.Contains(r), $"{r} が開いている");
+        }
+        /// <summary>sec 秒以内に route の信号が開く。それまで never は一度も開かず、選ばれもしない。</summary>
+        public void Until(string route, double sec, string? never = null, string? what = null)
+        {
+            for (var t = 0.0; ; t += 0.2)
+            {
+                if (never != null) Need(!Go(never) && !Game.Contains(never) && _state.GetProperty("req").EnumerateObject().All(x => x.Value.GetString() != never), $"{what}前の進路 {never} が要求されている");
+                if (Go(route)) return;
+                if (t >= sec) throw new InvalidOperationException($"{(what != null ? what + ": " : "")}{route} が {sec}秒で開通しない（取っている進路 {string.Join("・", Set)}、選んで待っている進路 {_state.GetProperty("req")}）");
+                Wait(0.2);
+            }
+        }
+
+        /// <summary>続けて取った進路 r2 が、列車のいる回路・前の進路 r1 の残っている回路・向きの違う転てつ器の上にできていない。r1 は生き返っていない。</summary>
+        public void SafeFollow(RelayRoute r1, RelayRoute r2, string what)
+        {
+            if (r1.Name != r2.Name) Need(!Go(r1.Name) && !Game.Contains(r1.Name), $"{what}: {r1.Name} が生き返った");
+            if (!Go(r2.Name)) return;
+            Need(!r2.Circuits.Any(_occ.Contains), $"{what}: 列車のいる回路に {r2.Name} ができた");
+            Need(r2.Points.All(p => Point(p.Key) == p.Value), $"{what}: 転てつ器の向きが違うのに {r2.Name} ができた");
+            var at = r1.Groups.FindIndex(g => g.Any(_occ.Contains));
+            Need(at < 0 || r1.Name == r2.Name || !r1.Groups.Skip(at + 1).SelectMany(g => g).Any(r2.Circuits.Contains), $"{what}: 列車がこれから通る回路に {r2.Name} ができた");
+        }
+    }
+}
