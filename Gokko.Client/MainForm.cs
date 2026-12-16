@@ -106,10 +106,7 @@ public sealed partial class MainForm : Form
     private bool _closing;
     private bool _wasGameConnected;
     private string _lastScreen = "";
-    private bool _inScenario; // シナリオ中（運転画面・一時停止・読み込み）。ゲームとの接続が切れても、メニューなどを見るまでは true のまま
-    private DateTime? _gameLostAt; // ゲームとの接続が切れた時刻（つながっていれば null）
-    private bool _lostRestarted; // 切れている間に、見張りで張り直したか
-    private DateTime _nextGameWatch = DateTime.MinValue; // 見張りで次につなぎ直してよい時刻
+    private readonly GameWatch _gameWatch = new(); // ゲームの途切れの見張り
     private ShareMode? _modeApplied; // ゲームに送ったモード（他列車の表示・進路の手動）
     private DateTime _messageUntil = DateTime.MinValue;
     private string _planKey = "";
@@ -142,6 +139,7 @@ public sealed partial class MainForm : Form
         _passwordBox.Text = _config.Password;
         _trainBox.Text = _config.TrainNumber;
         _confirmedTrain = _config.TrainNumber.Trim();
+        _clock = new RoleplayClockWindow(_config, _server);
 
         _connectButton.Click += async (_, _) => await ToggleConnectionAsync();
         _gameButton.Click += async (_, _) => await ToggleGameAsync();
@@ -229,7 +227,7 @@ public sealed partial class MainForm : Form
         StartOnboard();
         _game.Start();
         UpdateView(null);
-        if (_config.ClockOpen) Shown += (_, _) => ShowClock(); // 前に開いていたら、ロープレ時計も開く
+        if (_config.ClockOpen) Shown += (_, _) => _clock.Show(); // 前に開いていたら、ロープレ時計も開く
 
         // 開発用: 環境変数 GOKKO_AUTOCONNECT=1 なら、起動時にそのまま接続する（GOKKO_PASSWORD。モードは GOKKO_MODE）
         if (Environment.GetEnvironmentVariable("GOKKO_AUTOCONNECT") == "1")
@@ -1172,7 +1170,7 @@ public sealed partial class MainForm : Form
         _routes.Reset();
         _signals.Reset();
         _otherRoutes.Reset();
-        _gameLostAt = null;
+        _gameWatch.Restarted();
         _game.Restart();
     }
 
@@ -1181,40 +1179,6 @@ public sealed partial class MainForm : Form
     {
         if (!_gameButton.Enabled) return; // 切る・つなぐ処理の途中
         _gameButton.Text = _game.IsConnected ? "ゲーム切断" : "ゲーム接続";
-    }
-
-    /// <summary>
-    /// シナリオ中の見張り: ゲームとの接続が切れたまま（10秒）か、つながっているのにデータが来ない（10秒）なら、自動でつなぎ直す。
-    /// 手で「ゲーム切断」を押したあとは、つなぎ直さない。
-    /// </summary>
-    private void WatchGame(GameState? game, bool connected)
-    {
-        if (connected && game != null)
-        {
-            if (game.Screen is "MainGame" or "MainGame_Pause" or "MainGame_Loading") _inScenario = true;
-            else if (game.Screen.Length > 0) _inScenario = false; // メニュー・タイトル・結果画面など
-        }
-
-        if (connected)
-        {
-            _gameLostAt = null;
-            _lostRestarted = false;
-        }
-        else _gameLostAt ??= DateTime.UtcNow;
-
-        if (!_inScenario || _game.Stopped || DateTime.UtcNow < _nextGameWatch) return;
-        // 切れたままのときは、1回だけ張り直す（そのあとも 3秒おきに自動でつなぎに行く。ゲームを閉じたときに、知らせを出し続けないように）
-        var lost = !connected && !_lostRestarted && DateTime.UtcNow - _gameLostAt > TimeSpan.FromSeconds(10);
-        // 運転画面では 0.1 秒おきに届く。読み込み中は数秒あくことがあるので、見ない
-        var silent = connected && game?.Screen != "MainGame_Loading" && _game.SecondsSinceData > 10;
-        if (!lost && !silent) return;
-
-        _nextGameWatch = DateTime.UtcNow.AddSeconds(15); // つなぎ直しの途中で、また張り直さないように
-        RestartGame();
-        if (lost) _lostRestarted = true;
-        ShowMessage(silent
-            ? "TRAIN CREW からデータが届かないため、つなぎ直します"
-            : "TRAIN CREW との接続が切れていたため、つなぎ直します");
     }
 
     /// <summary>［ブラウザメニュー］: 乗務メニュー（menu.html）を、ふつうのブラウザで開く（クライアントのログインのまま）。</summary>
@@ -1232,36 +1196,13 @@ public sealed partial class MainForm : Form
     }
 
     private TabletForm? _tabletForm;
-    private RoleplayClockForm? _clockForm;
-    private bool _closingClock; // メイン画面を閉じるので時計も閉じる（開いていたことは覚えたまま）
+    private readonly RoleplayClockWindow _clock;
 
     /// <summary>［ロープレ時計］: 開いていなければ開き、開いていれば閉じる。</summary>
     private void ToggleClock()
     {
-        if (_clockForm is { IsDisposed: false })
-        {
-            _clockForm.Close();
-            return;
-        }
-
-        ShowClock();
-        ShowMessage("ロープレ時計を開きました（つかんで移動・右下の角で大きさ・右クリックで最前面の入・切）");
-    }
-
-    private void ShowClock()
-    {
-        if (_clockForm is { IsDisposed: false }) { _clockForm.BringUp(); return; }
-        _clockForm = new RoleplayClockForm(_config, () => _server.HasFreshState, () => _server.State?.GameTime);
-        _clockForm.FormClosed += (_, _) =>
-        {
-            _clockForm = null;
-            if (_closingClock) return;
-            _config.ClockOpen = false;
-            _config.Save();
-        };
-        _clockForm.Show();
-        _config.ClockOpen = true;
-        _config.Save();
+        if (_clock.Toggle())
+            ShowMessage("ロープレ時計を開きました（つかんで移動・右下の角で大きさ・右クリックで最前面の入・切）");
     }
 
     // クライアントのログインの合い札は、合言葉を入れてサーバーに接続できるまでは「仮」で、タブレット・メニューでは使えない。
@@ -1376,7 +1317,11 @@ public sealed partial class MainForm : Form
             if (shared && _server.IsJoined && trainNumber.Length > 0 && trainNumber != _checkedTrain && !_checking)
                 _ = CheckTrainAsync(trainNumber, quietWhenFound: true);
 
-            WatchGame(game, gameConnected);
+            if (_gameWatch.Check(_game) is { } lost)
+            {
+                RestartGame();
+                ShowMessage(lost);
+            }
             await ApplyGameModesAsync(game, gameConnected);
 
             // ゲームの状態をサーバーへ（応答は待たない）
@@ -1734,7 +1679,7 @@ public sealed partial class MainForm : Form
 
         // ダイヤ運転中は継続乗務を常に入（ボタンは押せない）。フリー運転に戻ったら、元の入・切に戻す
         var dia = shared && state?.DiaMode == true;
-        _ = SyncGameClockAsync(dia, state?.GameTime);
+        _ = _gameClock.TickAsync(_game, dia, state?.GameTime);
         if (dia != _diaShown)
         {
             _diaShown = dia;
@@ -1767,66 +1712,7 @@ public sealed partial class MainForm : Form
     private bool _diaShown;
     private bool _diaLock; // ダイヤ運転中（番線を選べない）
     private bool _continueBefore;
-    private bool _clockOn;            // ゲームの実時間モードをオンにしてある
-    private int? _clockSentOffset;    // 最後に送った補正（秒。0〜86399）。null なら次に送り直す
-
-    /// <summary>
-    /// ダイヤ運転中は、ゲームの時計をロープレ時刻に合わせる（実時間モード ＋ 時刻の補正 = ロープレ時刻 − このPCの今の時刻。0〜24時間のプラスで送る）。
-    /// 補正が、最後に送った値から2秒以上ずれたとき（管理画面で時刻を変えたときなど）・ゲームにつなぎ直したときに送り直す。
-    /// ロープレ時刻は秒で切り捨てて届くので、計算した補正は毎回1秒ほどの幅でぶれる。少しのずれで送り直すと、
-    /// そのたびにゲームの時計が1秒戻ったり進んだりする（24秒→25秒→24秒…）ので、小さいずれでは送らない。
-    /// フリー運転に戻ったら実時間モードを外す。コマンドは mode_request と mode_req の両方で送る
-    /// </summary>
-    private async Task SyncGameClockAsync(bool dia, string? gameTime)
-    {
-        if (!_game.IsConnected) { _clockOn = false; _clockSentOffset = null; return; }
-        if (!(dia && TimeSpan.TryParse(gameTime, out var roleplay)))
-        {
-            if (!_clockOn) return;
-            _clockOn = false;
-            _clockSentOffset = null;
-            try
-            {
-                await _game.SendCommandAsync("mode_req", ["realtimemode_off"]);
-                await _game.SendCommandAsync("mode_request", ["realtimemode_off"]);
-            }
-            catch
-            {
-                _clockOn = true; // 次の周期で送り直す
-            }
-            return;
-        }
-
-        // 補正はいつもプラス（0〜24時間）で送る。マイナスで送ると、ゲームの時計が日付を戻る向きにまたいで、
-        // 「-10時」のような表示になる（例: 実際は0時、ロープレは13時台 → −11時間ではなく +13時間で送る）。
-        // 届いた時刻は秒で切り捨てなので、本当の時刻はそこから1秒の間のどこか。真ん中（+0.5秒）で見込む
-        var offset = roleplay + TimeSpan.FromSeconds(0.5) - DateTime.Now.TimeOfDay;
-        var total = (int)Math.Round(offset.TotalSeconds) % 86400;
-        if (total < 0) total += 86400;
-        if (_clockOn && _clockSentOffset is { } sent)
-        {
-            var diff = Math.Abs(total - sent);
-            if (Math.Min(diff, 86400 - diff) < 2) return; // 0時をまたいだ差で比べる（23:59:59 と 0:00:00 は1秒差）
-        }
-
-        var turnOn = !_clockOn;
-        _clockOn = true;
-        _clockSentOffset = total;
-        try
-        {
-            if (turnOn)
-            {
-                await _game.SendCommandAsync("mode_req", ["realtimemode_on"]);
-                await _game.SendCommandAsync("mode_request", ["realtimemode_on"]);
-            }
-            await _game.SendCommandAsync("realtime_offset", [(total / 3600).ToString(), (total / 60 % 60).ToString(), (total % 60).ToString()]);
-        }
-        catch
-        {
-            _clockOn = false; // 次の周期で送り直す
-            _clockSentOffset = null;
-        }
-    }
+    private readonly GameClockSync _gameClock = new();
 
     private static void IgnoreWheel(object? sender, MouseEventArgs e)
     {
@@ -2227,8 +2113,7 @@ public sealed partial class MainForm : Form
                 _backButton.Enabled = _connectButton.Enabled = false;
                 _radioAudioTimer.Stop();
                 _tabletForm?.Close(); // 乗務タブレットの窓も閉じる（位置と大きさを覚える）
-                _closingClock = true;
-                _clockForm?.Close(); // ロープレ時計も閉じる（位置と大きさを覚え、開いていたことも覚えたまま）
+                _clock.CloseWithOwner(); // ロープレ時計も閉じる（位置と大きさを覚え、開いていたことも覚えたまま）
                 _radioAudio?.Update(false);
             });
             Step("列車無線", () => _voiceConsole?.Shutdown());

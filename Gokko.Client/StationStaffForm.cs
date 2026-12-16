@@ -11,6 +11,7 @@ namespace Gokko.Client;
 /// ・ゲーム（TRAIN CREW の運転士モード。そのホームに止まるシナリオ）には、映す列車の扉とブレーキを送る（加速はさせない。<see cref="CrewController"/>）。
 ///   映す列車は自動（サーバーが決める）か、在線の一覧で選ぶ
 /// ・ゲームの進路は手動にし、サーバーの特発と、勤務駅のまわりの進路・信号（映す列車がいなくても）を入れる
+/// ・ダイヤ運転中は、ゲームの時計をロープレ時刻に合わせる
 /// ・在線として数えない
 /// </summary>
 public sealed class StationStaffForm : Form
@@ -29,6 +30,8 @@ public sealed class StationStaffForm : Form
     private readonly TextBox _passwordBox = new() { UseSystemPasswordChar = true, Width = 140 };
     private readonly Button _connectButton = new() { AutoSize = true, FlatStyle = FlatStyle.Flat, Padding = new Padding(10, 2, 10, 2) };
     private readonly Label _status = new() { AutoSize = true, Margin = new Padding(10, 7, 0, 0) };
+    private readonly Label _clockLabel = new() { AutoSize = true, Font = new Font("Yu Gothic UI", 14f, FontStyle.Bold) };
+    private readonly Button _clockButton = new() { Text = "デジタル時計", AutoSize = true, FlatStyle = FlatStyle.Flat, ForeColor = Muted, Margin = new Padding(14, 0, 0, 0), Padding = new Padding(8, 0, 8, 0) };
     private readonly Label _detail = new() { AutoSize = true, ForeColor = Muted };
     private readonly ComboBox _stationBox = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
     private readonly ComboBox _platformBox = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
@@ -61,6 +64,9 @@ public sealed class StationStaffForm : Form
     private readonly EmergencyLightSync _lights = new();
     private readonly OtherRouteApplier _otherRoutes = new();
     private readonly SignalApplier _signals = new();
+    private readonly GameClockSync _gameClock = new();
+    private readonly GameWatch _gameWatch = new();
+    private readonly RoleplayClockWindow _clock;
     private IReadOnlyList<string>? _syncedCrossings;
     private bool _filling;
     private string _lastScreen = "";
@@ -91,6 +97,7 @@ public sealed class StationStaffForm : Form
         _crewPanel = new CrewController(CrewRole.StationStaff, _game, config);
         _crewPanel.Message += m => _lastMessage = m;
         _audio = new OnboardAudio(_server, config.Radio);
+        _clock = new RoleplayClockWindow(config, _server);
 
         var page = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(20, 14, 20, 14) };
         Controls.Add(page);
@@ -102,6 +109,14 @@ public sealed class StationStaffForm : Form
         row.Controls.Add(_status);
         page.Controls.Add(row);
         page.Controls.Add(_detail);
+
+        // ロープレ時刻と、別の小さいウィンドウの時計（運転士・車掌の画面と同じもの）
+        var clockRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 6, 0, 0) };
+        _clockButton.FlatAppearance.BorderColor = Muted;
+        _clockButton.Click += (_, _) => _clock.Toggle();
+        clockRow.Controls.Add(_clockLabel);
+        clockRow.Controls.Add(_clockButton);
+        page.Controls.Add(clockRow);
 
         page.Controls.Add(Field("勤務駅", _stationBox, 10));
         page.Controls.Add(Field("担当ホーム", _platformBox, 4));
@@ -194,6 +209,7 @@ public sealed class StationStaffForm : Form
         _timer.Start();
         if (!NoGame) _game.Start();
         Shown += async (_, _) => await ToggleConnectionAsync(); // 起動したらすぐ接続する
+        if (config.ClockOpen) Shown += (_, _) => _clock.Show(); // 前に開いていたら、時計も開く
         UpdateView();
     }
 
@@ -366,8 +382,17 @@ public sealed class StationStaffForm : Form
         _syncing = true;
         try
         {
+            if (_gameWatch.Check(_game) is { } lost)
+            {
+                RestartGame();
+                _lastMessage = lost;
+                return;
+            }
+
             await ApplyGameModesAsync();
             var state = _server.State;
+            // サーバーが途切れている間は、今の合わせ方を続ける（届いた時刻が古いまま、合わせ直さない）
+            if (_server.IsJoined && _server.HasFreshState) await _gameClock.TickAsync(_game, state?.DiaMode == true, state?.GameTime);
             if (!ReferenceEquals(_syncedCrossings, _server.Crossings))
             {
                 _syncedCrossings = _server.Crossings;
@@ -390,19 +415,30 @@ public sealed class StationStaffForm : Form
         }
     }
 
+    /// <summary>ゲームとの接続を、いちから張り直す。送った記録は捨てて、次の周期から設定・時刻・特発・進路・信号を全部送り直す。</summary>
+    private void RestartGame()
+    {
+        _gameModeApplied = false; // 進路・信号の記録は、設定を送り直すときに捨てる（ApplyGameModesAsync）
+        _syncedCrossings = null;
+        _gameClock.Reset();
+        _gameWatch.Restarted();
+        _game.Restart();
+    }
+
     /// <summary>ゲームへ送っている途中の回が終わるのを待つ（戻したあとに、前の回の続きが送られないように）。</summary>
     private async Task WaitSyncAsync()
     {
         while (_syncing) await Task.Delay(20);
     }
 
-    /// <summary>自分のゲームに入れた特発・進路・信号を戻す（サーバーから抜けたとき・画面を閉じるとき）。</summary>
+    /// <summary>自分のゲームに入れた特発・進路・信号・時計を戻す（サーバーから抜けたとき・画面を閉じるとき）。</summary>
     private async Task ClearSharedStateAsync()
     {
         if (NoGame) return;
         await _lights.ClearAllAsync(_game);
         await _otherRoutes.ClearAllAsync(_game);
         await _signals.ClearAllAsync(_game);
+        await _gameClock.StopAsync(_game);
     }
 
     /// <summary>
@@ -524,6 +560,9 @@ public sealed class StationStaffForm : Form
         if (_detail.Text != detail) _detail.Text = detail;
         _detail.Visible = detail.Length > 0;
 
+        var time = $"時刻　{(_server.HasFreshState ? _server.State?.GameTime : null) ?? "--:--:--"}";
+        if (_clockLabel.Text != time) _clockLabel.Text = time;
+
         var on = staff?.Broadcasting == true;
         _broadcastButton.Enabled = staff is { PlatformId.Length: > 0 } && !_broadcastPending;
         _broadcastButton.Text = on ? "放送中" : "放送";
@@ -606,6 +645,7 @@ public sealed class StationStaffForm : Form
             e.Cancel = true;
             _closing = true;
             _timer.Stop();
+            _clock.CloseWithOwner();
             _config.Save();
             _audio.Suspend();
             try
