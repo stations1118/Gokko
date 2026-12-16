@@ -339,6 +339,15 @@ public sealed class StationStaffs(PlayerRegistry players, StationPlatforms platf
         }
     }
 
+    /// <summary>勤務駅の全部のホームの回路（ホームを選んでいなければ空）。駅係員のゲームに入れる進路・信号の範囲を決める。</summary>
+    public IReadOnlyCollection<string> StationCircuits(string id)
+    {
+        lock (_gate)
+            return _staff.TryGetValue(id, out var s) && platforms.StationOf(platforms.Find(s.PlatformId)) is { } st
+                ? st.Platforms.SelectMany(p => p.Circuits).ToHashSet()
+                : Array.Empty<string>();
+    }
+
     /// <summary>ホームごとの、範囲にいる列車（0.25 秒ごとに作り直す）。</summary>
     private Dictionary<string, List<TrainAt>> Zones()
     {

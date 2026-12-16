@@ -363,13 +363,27 @@ public sealed class StateBroadcaster : BackgroundService
                 });
         }
 
-        // 駅係員: 時刻・特発と、立っているホームの状態・放送だけ
+        // 駅係員: 時刻・特発と、立っているホームの状態・放送、勤務駅のまわりの進路・信号。
+        // 自分の列車は在線に数えないので、在線共有の全部の列車の在線で信号を落とし、どの列車の進路も「ほかの列車の進路」として送る
         foreach (var id in staffIds)
+        {
+            var signalStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+            var (routes, stops) = _routes.StationRoutes(_staffs.StationCircuits(id));
+            var signals = _signals.Calculate(occupancy.All, routes.Select(r => (r.Interlocking, r.RouteName)).ToHashSet());
+            foreach (var name in leverStops.Concat(stops))
+            {
+                signals.RemoveAll(s => s.Name == name);
+                signals.Add(new SignalCommand { Name = name, Phase = "R" });
+            }
+
+            _blocks.Apply(signals, forced, sweep);
+            signalMs += Ms(signalStarted);
             Send(id, new ClientState
             {
                 DiaMode = _central.DiaMode, GameTime = gameTime, ActiveCrossings = activeNames, PlayerCount = playerCount,
-                Onboard = onboardViews.GetValueOrDefault(id), StationStaff = _staffs.ViewOf(id)
+                Onboard = onboardViews.GetValueOrDefault(id), StationStaff = _staffs.ViewOf(id), OtherRoutes = routes, Signals = signals
             });
+        }
 
         RecordParts(prepMs, Ms(loopStarted), signalMs, aiMs, sendCallMs);
         var waitStarted = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -385,6 +399,10 @@ public sealed class StateBroadcaster : BackgroundService
     private sealed class Occupancy
     {
         private readonly HashSet<string> _all = new();
+
+        /// <summary>どれかの列車がいる回路の全部（書き換えないこと）。</summary>
+        public IReadOnlySet<string> All => _all;
+
         private readonly Dictionary<string, int> _count = new(); // 回路 → そこにいる列車の数
         private readonly Dictionary<string, Dictionary<string, int>> _byGroup = new(); // 同じ列車のまとまり → 回路 → そのまとまりの列車の数
 
