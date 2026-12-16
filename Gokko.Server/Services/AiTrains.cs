@@ -517,6 +517,7 @@ public sealed partial class AiTrains : BackgroundService
         // 自動進路構成が要求している進路の回路（ゲームにはまだ開いていない進路も。RouteEngine のロックを取るので、自分のロックの外で集める）。
         // 引き継ぐ在線・切り離した車両は、元の列車の進路の上に出るので見ない
         var reserved = takesOver == null && !number.StartsWith("解") ? _routes.ReservedCircuits() : new HashSet<string>();
+        var ownRoutes = takesOver != null ? _routes.OwnRoutes(takesOver.ConnectionId) : new(); // これも自分のロックの外で
 
         lock (_lock)
         {
@@ -601,6 +602,7 @@ public sealed partial class AiTrains : BackgroundService
                 Stops = StopInfos(train.Plan)
             };
             train.Status = $"{st.Name} {track}番線で発車待ち";
+            train.PanelRoutes.UnionWith(train.Info.GameRoutes.Where(k => !ownRoutes.Contains(k)));
             UpdateInfo(train);
             _trains[train.Id] = train;
             NoteSpawned(number);
@@ -2403,6 +2405,7 @@ public sealed partial class AiTrains : BackgroundService
             return (ok, message, true);
         }
 
+        var ownRoutes = _routes.OwnRoutes(info.ConnectionId); // 自分のロックの外で
         lock (_lock)
         {
             if (_trains.Values.Any(t => t.Number == number)) return (false, $"{number} はもう走っています", false);
@@ -2474,6 +2477,7 @@ public sealed partial class AiTrains : BackgroundService
                 train.ArrivedUtc = DateTime.UtcNow.AddSeconds(-MinDwellSeconds);
             }
 
+            train.PanelRoutes.UnionWith(train.Info.GameRoutes.Where(k => !ownRoutes.Contains(k)));
             var where = _rail.Line.DescribeZones(info.Zones) ?? string.Join(" ", info.TrackCircuits);
             train.Status = here >= 0 ? $"{train.Plan[here].Name} に停車中" : "停止";
             UpdateInfo(train);
@@ -3173,7 +3177,10 @@ public sealed partial class AiTrains : BackgroundService
         public bool Blocked { get; set; }
         public string? EndSignal { get; set; }
         public HashSet<string> RedSignals { get; set; } = new();
-        /// <summary>信号制御盤から写した進路（Info.GameRoutes のうち、盤の一覧から入れたもの）。</summary>
+        /// <summary>
+        /// 信号制御盤から写した進路（Info.GameRoutes のうち、盤の一覧から入れたもの）。引き継いだ在線が持っていた、自分のものでない進路も入れる
+        /// （盤の一覧になければ、次に SyncPanelRoutes が消す。入れないと、誰も消さないまま残る）
+        /// </summary>
         public HashSet<(string Interlock, string Route)> PanelRoutes { get; } = new();
         /// <summary>
         /// 最後尾が抜けて解いた進路のうち、進路の判断がまだ送ってくるもの（送らなくなったら外す）。

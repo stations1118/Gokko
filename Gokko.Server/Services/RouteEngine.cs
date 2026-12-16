@@ -1179,6 +1179,21 @@ public sealed partial class RouteEngine
                     MoveRun(owner, g.ConnectionId, "継続乗務の在線へ移す", now);
             }
 
+            // 残した在線が持つのは、その列車の進路だけ。ほかの列車・信号制御盤の進路を写したものは外す。在線を残した人のゲームはもうなく、
+            // 取り消しを送っても消えないので、持たせておくと「ゲームに開通している進路」としていつまでも残り、信号制御盤のラインライトが
+            // てこを戻しても消えず、転てつ器もふさいだままになる（本番 2026-12-16 の駒野 8R）
+            foreach (var g in snapshot.Where(p => p.ConnectionId.StartsWith(PlayerRegistry.GhostPrefix)))
+            {
+                if (!_runs.TryGetValue(g.ConnectionId, out var gr)) continue;
+                var own = OwnKeys(gr);
+                var copied = g.GameRoutes.Where(k => !own.Contains(k)
+                    && !(_data.Routes.TryGetValue(k, out var d) && d.Circuits.Any(g.TrackCircuits.Contains))).ToList(); // 踏んでいる進路は残す（引き継ぐ列車が、どの信号機を過ぎたかを見る）
+                if (copied.Count == 0) continue;
+                g.GameRoutes.ExceptWith(copied);
+                _players.ForgetGhostRoutes(g.ConnectionId, copied);
+                RouteLogLine(now, $"残した在線から、ゲームに写していた進路を外す: {g.TrainNumber} {string.Join(" ", copied.Select(k => $"{k.Interlock} {k.Route}"))}");
+            }
+
             // 引き継ぎ: 継続乗務の在線を、ほかの列車（自動運転の列車）が同じ列番で引き継いだら、その列車（進路・駅の状態）を移す
             foreach (var p in snapshot.Where(p => p.TakesOver != null && !_runs.ContainsKey(p.ConnectionId)))
             {
@@ -1474,6 +1489,15 @@ public sealed partial class RouteEngine
         lock (_lock)
             return _runs.Values.SelectMany(r => r.Requests.Where(q => !q.Released && q.CancelledUtc == null).SelectMany(q => LiveCircuits(r, q))).ToHashSet();
     }
+
+    /// <summary>その列車の進路（要求中・開通中。ほかの列車・信号制御盤の進路をゲームに写したものは入らない）。</summary>
+    public HashSet<(string Interlock, string Route)> OwnRoutes(string connId)
+    {
+        lock (_lock) return _runs.TryGetValue(connId, out var run) ? OwnKeys(run) : new();
+    }
+
+    private static HashSet<(string Interlock, string Route)> OwnKeys(TrainRun run) =>
+        run.Requests.Where(r => !r.Released).Select(r => (r.Def.Interlock, r.Def.Name)).ToHashSet();
 
     /// <summary>列車（進路・駅の状態）を別の接続IDへ移す（継続乗務）。</summary>
     private void MoveRun(string from, string to, string why, DateTime now)
