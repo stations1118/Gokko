@@ -11,7 +11,7 @@ public static class RadioLogEndpoints
 {
     private const string CrewIdKey = "RadioLogCrewId";
 
-    /// <summary>交信の記録を止めている間は、画面・API・マニュアルの絵（道に radio-log を含むもの）を、無いものとして返す。静的ファイルより前に置く。</summary>
+    /// <summary>交信の記録を止めている間は、画面・API（道に radio-log を含むもの）を、無いものとして返す。静的ファイルより前に置く。</summary>
     public static void UseRadioLogSwitch(this WebApplication app, RadioLogOptions options)
     {
         if (options.Enabled) return;
