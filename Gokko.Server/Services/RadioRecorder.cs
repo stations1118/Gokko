@@ -10,8 +10,11 @@ namespace Gokko.Server.Services;
 /// <summary>交信の記録（列車無線の録音）の設定。appsettings の "Gokko:RadioLog"。</summary>
 public sealed class RadioLogOptions
 {
-    /// <summary>録るか。false にすると、再起動から録らない（聞き返しの画面は、残っている分を出す）。</summary>
-    public bool Enabled { get; set; } = true;
+    /// <summary>
+    /// 交信の記録を使うか。今は止めている（既定は false）。false の間は、録らない・画面と API を閉じる（404）・残っている録音は消さずに置いておく。
+    /// また使うときは、環境変数 Gokko__RadioLog__Enabled=true（または appsettings）を入れて再起動する。乗務メニューとマニュアルの項目もひとりでに戻る。
+    /// </summary>
+    public bool Enabled { get; set; }
 
     /// <summary>残す日数。これより古い日は消す。</summary>
     public int KeepDays { get; set; } = 30;
@@ -169,7 +172,7 @@ public sealed class RadioRecorder : BackgroundService
         _clock = clock;
         _json = json.Value.SerializerOptions;
         _logger = logger;
-        LoadIndex();
+        if (_options.Enabled) LoadIndex();
     }
 
     public RadioLogOptions Options => _options;
@@ -263,6 +266,12 @@ public sealed class RadioRecorder : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (!_options.Enabled)
+        {
+            _logger.LogInformation("列車無線の交信の記録は止めています（Gokko:RadioLog:Enabled）");
+            return;
+        }
+
         await Task.Run(Prune, stoppingToken);
         var lastPrune = _clock.GetUtcNow();
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));

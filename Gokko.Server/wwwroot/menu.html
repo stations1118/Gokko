@@ -164,7 +164,7 @@
     <span class="desc">共通通話と一斉通告を聞くだけ（話せない）。スマホでも聞ける</span>
   </a>
 
-  <a class="tile" href="radio-log.html" data-handoff>
+  <a class="tile" href="radio-log.html" id="radioLogTile" data-handoff hidden>
     <span class="icon" style="background: #3c6fa8">
       <svg viewBox="0 0 24 24"><path d="M3 12h2l2-5 3 10 3-12 3 9 2-2h3"/></svg>
     </span>
@@ -382,6 +382,9 @@
       showLink(me);
     } catch (e) { $("login").textContent = `ID:${id}（サーバーにつながりません）`; }
   }
+
+  // 列車無線 交信記録のタイルは、サーバーが交信の記録を使っているとき（画面が開けるとき）だけ出す
+  fetch("radio-log.html", { method: "HEAD", cache: "no-store" }).then((r) => { $("radioLogTile").hidden = !r.ok; }).catch(() => {});
 
   (async () => {
     // 前の版で信号制御盤だけに覚えていたログイン（relayCrew）は、メニューのログインに移す

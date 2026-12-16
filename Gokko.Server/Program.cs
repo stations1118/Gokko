@@ -231,6 +231,8 @@ app.Use(async (ctx, next) =>
 // 司令員の操作（画面の GET 以外）を覚える。30分操作がなければ自動で退勤（CrewRoster.DispatcherIdleLimit）
 app.UseDispatcherActivity(crewRoster);
 
+app.UseRadioLogSwitch(options.RadioLog); // 交信の記録を止めている間は、radio-log.html と API を 404 にする
+
 // 管理画面・ダイヤグラムの画面は、差し替えたらすぐ反映されるように、毎回確かめさせる（古い diapanel.js が残らないように）
 app.UseStaticFiles(new StaticFileOptions
 {
