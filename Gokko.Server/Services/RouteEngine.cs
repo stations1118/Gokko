@@ -1251,6 +1251,7 @@ public sealed partial class RouteEngine
                 if (existing != null)
                 {
                     RunLog(now, existing, $"扱いを外しました（列番が {number} になったので、その列番の列車として作り直す）");
+                    NoteTurned(existing, number);
                     ForgetArrived(existing, now);
                 }
                 _runs.Remove(p.ConnectionId);
@@ -2438,7 +2439,11 @@ public sealed partial class RouteEngine
             if (st.StoppedUtc == null && FullyInTrack(run, st) && run.Player.Speed < StopSpeedKmh)
             {
                 st.StoppedUtc = now;
-                if (!st.IsStart) run.ActualArr.TryAdd(st.St.Id, NowSec()); // 停車: 止まった時刻
+                if (!st.IsStart)
+                {
+                    run.ActualArr.TryAdd(st.St.Id, NowSec()); // 停車: 止まった時刻
+                    NoteArrived(run, st);
+                }
             }
 
             // 2つ手前の駅（すべての駅）に先頭が着いたか（構内に入ったか）。始発のすぐ先などで、もう過ぎていればすぐ

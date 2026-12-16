@@ -117,6 +117,15 @@
   .staff-tt s.trk-old { position: relative; display: inline-block; font-size: 20px; font-weight: 700; color: #777; text-decoration: none; margin-right: 4px; }
   .staff-tt s.trk-old::after { content: ""; position: absolute; left: -3px; right: -3px; top: 50%; height: 7px; transform: translateY(-50%); border-top: 2px solid #c62828; border-bottom: 2px solid #c62828; }
   .staff-tt b.trk-new { color: #c62828; }
+  /* 始発駅の着の行に出す、前の列車（折り返し前の列車）の着。自分の列車の時刻と見分けるよう青で書く */
+  .staff-tt tr.prev td:not(.st) { color: #1d4f91; }
+  .staff-tt tr.prev td.h { font-size: 14px; }
+  .staff-tt tr.prev td.note { font-weight: 700; }
+  .staff-tt tr.prev b.trk { font-size: 17px; margin-right: 0; }
+  .staff-tt tr.prev s.trk-old { font-size: 17px; }
+  .staff-tt tr.prev .turn-link { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+  .staff-tt tr.prev .prev-mark { display: inline-block; padding: 0 4px; border-radius: 3px; background: #e07000; color: #fff; font-size: 11px; }
+  .staff-tt tr.prev .prev-late { color: var(--late); white-space: nowrap; }
   .staff-tt b.told { color: #c62828; font-size: 14px; white-space: nowrap; }
   .staff-tt td.act { font-family: var(--num); font-weight: 800; font-size: 14px; color: var(--done); text-align: center; border-left: 2px solid var(--rule); width: 15%; min-width: 5.2em; white-space: nowrap; }
   .staff-tt th.act { border-left: 2px solid var(--rule); min-width: 5.2em; }
@@ -402,6 +411,19 @@
   }
   // 番線の変更（受領した運転通告券にあるものだけ）。なければ null
   const changedTrack = (s) => s && s.newTrack && window.GokkoTickets && GokkoTickets.receivedTrack(data.train, s.id, s.newTrack) ? s.newTrack : null;
+  // 前の列車（折り返し前の列車・列番が変わる前の列車）の記事: 列番・着番線・入換・差し替え・遅れの見込み。なければ「前 なし」
+  function prevNote(p) {
+    if (!p.train) return `前 なし`;
+    const out = [`前 <a class="turn-link" href="tablet.html?train=${encodeURIComponent(p.train)}">${esc(p.train)}</a>`];
+    if (p.trouble) out.push(`<b class="told">${esc(p.trouble)}</b>`);
+    else {
+      const trk = p.newTrack ? `${p.track ? `<s class="trk-old">${circled(p.track)}</s>` : ""}<b class="trk trk-new">${circled(p.newTrack)}</b>` : p.track ? `<b class="trk">${circled(p.track)}</b>` : "";
+      out.push(`<span style="white-space:nowrap">${trk}着${p.shunt ? "・入換" : ""}</span>`);
+    }
+    if (p.changed) out.push(`<span class="prev-mark">変更</span>`);
+    if (p.expected) out.push(`<span class="prev-late">${esc(p.expected.slice(0, 5))}着見込み</span>`);
+    return out.join(" ");
+  }
   // スタフ: 停車駅は着（上の行・小さく）と発（下の行・太く）。通過は1行。時は変わる所だけ。右端に番線と記事、実績
   function staff(actual) {
     if (!data) return "";
@@ -414,6 +436,8 @@
     const cutAt = data.stops.findIndex((s) => stopChangeOf(s) === "打ち切り");
     // 次の駅を省いたときは、その先でいちばん近い、出している駅に印を付ける
     const nowIndex = data.next >= 0 ? (shown.find(({ i }) => i >= data.next) || { i: -1 }).i : -1;
+    // 前の列車は、走り始める駅（ふだんは始発。途中折返しなら折り返す駅）の「着」の行に出す
+    const prevAt = data.prev ? Math.max(0, data.stops.findIndex((s) => s.id && s.id === data.prev.station)) : -1;
     shown.forEach(({ s: s0, i }) => {
       const s = withTempStop(s0);
       const stopping = s.stop !== "通";
@@ -433,7 +457,11 @@
       const memo = (told ? `<b class="told">${told}</b> ` : "")
         + (notes.filter((x) => !told || x !== told).length ? `<small>${notes.filter((x) => !told || x !== told).map((x) => `<span style="white-space:nowrap">${esc(x)}</span>`).join("　")}</small>` : "");
       const lines = [];
-      if (stopping && s.arr && s.dep && s.arr !== s.dep) {
+      const prev = i === prevAt ? data.prev : null;
+      if (prev) {
+        lines.push({ kind: "arr prev", t: prev.trouble ? null : prev.arr, act: prev.actArr, prev }, { kind: "dep", t: s.dep || s.arr, act: s.actDep || s.actArr });
+      } else if (stopping && s.arr && s.dep && s.arr !== s.dep) {
+
         lines.push({ kind: "arr", t: s.arr, act: s.actArr }, { kind: "dep", t: s.dep, act: s.actDep });
       } else {
         lines.push({ kind: "dep", t: s.dep || s.arr, act: s.actDep || s.actArr });
@@ -441,19 +469,19 @@
       lines.forEach((ln, j) => {
         const p = (ln.t || "").split(":");
         const hour = p[0] || "";
-        const showHour = hour && hour !== lastHour;
-        if (hour) lastHour = hour;
+        const showHour = hour && (ln.prev || hour !== lastHour);
+        if (hour && !ln.prev) lastHour = hour; // 前の列車の着は、自分の列車の「時」の省き方に入れない
         const late = ln.act && ln.t && sec(ln.act) - sec(ln.t) >= 60;
         // 通過時刻のない駅の臨時停車は、時・分・秒の欄に「（空）｜臨時｜停車」
-        const blank = special && !ln.t;
-        const act = actual ? `<td class="act ${late ? "late" : ""}">${ln.act ? esc(ln.act.slice(3)) : (isNow && j === 0 ? "<b style='color:#111;font-size:10px'>次</b>" : "")}</td>` : "";
+        const blank = special && !ln.t && !ln.prev;
+        const act = actual ? `<td class="act ${late ? "late" : ""}">${ln.act ? esc(ln.act.slice(3)) : (isNow && j === (prev ? 1 : 0) ? "<b style='color:#111;font-size:10px'>次</b>" : "")}</td>` : "";
         const first = j === 0;
         const span = lines.length;
         rows.push(`<tr class="${cls}${ln.kind}${stopping ? " stopping" : ""}">
           ${first ? `<td class="${stCls}" rowspan="${span}">${name}</td>` : ""}
           <td class="h">${showHour ? esc(Number(hour)) : ""}</td>
           ${blank ? `<td class="m special">臨時</td><td class="s special">停車</td>` : `<td class="m">${esc(p[1] || "")}</td><td class="s">${esc(p[2] || "")}</td>`}
-          <td class="note">${span === 1 ? trk + memo : first ? trk : memo}</td>${act}</tr>`);
+          <td class="note">${ln.prev ? prevNote(ln.prev) : span === 1 || prev ? trk + memo : first ? trk : memo}</td>${act}</tr>`);
       });
     });
     const fill = staffFill[data.type];
