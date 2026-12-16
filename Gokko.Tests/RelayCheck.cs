@@ -93,14 +93,43 @@ public static class RelayCheck
             b.NotOpen("5LC"); b.Need(b.Request("5") == "5LC", "5LC を選んだまま待つ");
             b.Occ(""); b.Until("5LC", 1);
         });
-        yield return ("館浜 5LD → 5LC: 5LD の回路にない 21 は、5LD が解ける（着点に入って30秒）まで動かさず、そのあと転換して開通する", () =>
+        yield return ("館浜 5LD → 5LC: 5LD の回路にない 21 は、列車が 21ロT を通り終わるまで動かさず、着点だけになったら転換して開通する", () =>
         {
             var b = Open("TH76");
             b.Lever("5", "L"); b.Dest("D"); b.Until("5LD", 10);
-            b.Run("TH76_27T", 2, "TH76_24T", 2, "TH76_21ロT", 2, "TH76_5LDT", 2);
-            b.Lever("5", "N"); b.Wait(1); b.Lever("5", "L"); b.Dest("C"); b.Wait(20);
+            b.Run("TH76_27T", 2, "TH76_24T", 2); b.Lever("5", "N"); b.Wait(1); b.Lever("5", "L"); b.Dest("C");
+            b.Run("TH76_21ロT", 20, "TH76_21ロT TH76_5LDT", 20);
             b.Need(b.Point("21") == "N" && b.Request("5") == "5LC", "21 は定位のまま、5LC を選んで待つ");
-            b.Until("5LC", 15, never: "5LD");
+            b.Occ("TH76_5LDT"); b.Until("5LC", 5, never: "5LD");
+        });
+        yield return ("駒野 9LC → 9LA: 列車が 50ロT を通り終わったら、着点の30秒を待たずに 50 を転換して開通する", () =>
+        {
+            var b = Open("TH75");
+            b.Lever("9", "L"); b.Dest("C"); b.Until("9LC", 10);
+            b.Run("TH75_9LT", 2); b.Lever("9", "N"); b.Wait(1); b.Lever("9", "L"); b.Dest("A");
+            b.Run("TH75_9LT TH75_50ロT", 2, "TH75_50ロT TH75_9LCT", 20);
+            b.Need(b.Point("50") == "N" && b.Request("9") == "9LA", "50 は定位のまま、9LA を選んで待つ");
+            b.Occ("TH75_9LCT"); b.Until("9LA", 5, never: "9LC");
+        });
+        yield return ("大道寺 32LE → 32LD: 着点の先の過走余裕にある 48 は、着点に入って30秒たつまで動かさない", () =>
+        {
+            var b = Open("TH65");
+            b.Lever("32", "L"); b.Dest("E"); b.Until("32LE", 10);
+            b.Run("TH65_50ロT", 2, "TH65_50ロT TH65_ET", 1); b.Lever("32", "N"); b.Wait(1); b.Lever("32", "L"); b.Dest("LD");
+            b.Run("TH65_ET", 25); b.Need(b.Point("48") == "N" && b.Request("32") == "32LD", "48 は定位のまま、32LD を選んで待つ");
+            b.Until("32LD", 15, never: "32LE");
+        });
+        yield return ("駅データの behindPoints: 進路の転てつ器で、過走余裕の回路の上にない", () =>
+        {
+            foreach (var dir in new[] { "relaypanel", "denshirendo" })
+            foreach (var file in Directory.GetFiles(Path.Combine(root, "Gokko.Server", "wwwroot", dir, "stations"), "*.json"))
+            {
+                var data = Open(Path.GetFileNameWithoutExtension(file), screen: dir).Data;
+                foreach (var r in data.Routes)
+                foreach (var p in r.BehindPoints)
+                    if (!r.Points.ContainsKey(p) || data.Points.First(x => x.N == p).All.Any(r.Overrun.Contains))
+                        throw new InvalidOperationException($"{data.Name} {r.Name} の {p}");
+            }
         });
         yield return ("館浜: 選んで待っている進路は、てこを戻すと取りやめる", () =>
         {
@@ -224,12 +253,21 @@ public static class RelayCheck
                     if (b.Data.AutoCancel) b.Occ(string.Join(' ', r1.Groups[0]));
                     for (var i = 0; i < r1.Groups.Count; i++)
                     {
-                        b.Occ(string.Join(' ', r1.Groups.Skip(i).Take(2).SelectMany(g => g))); b.Wait(1);
-                        if (i == 0) { b.Lever(r1.Lever, "N"); b.Wait(1); b.Lever(r1.Lever, r1.Side); b.Dest(r2.Dest!); b.Need(b.Request(r1.Lever) == r2.Name, $"{what}: {r2.Name} を選んで待つ"); }
+                        // 列車は前にだけ進む: この区分だけ → 次の区分にもまたがる（いちど先の区分から下がると、そこを通り終わったことになって早く解ける）
                         b.Occ(string.Join(' ', r1.Groups[i])); b.Wait(1);
+                        if (i == 0) { b.Lever(r1.Lever, "N"); b.Wait(1); b.Lever(r1.Lever, r1.Side); b.Dest(r2.Dest!); b.Need(b.Request(r1.Lever) == r2.Name, $"{what}: {r2.Name} を選んで待つ"); }
+                        b.SafeFollow(r1, r2, what);
+                        b.Occ(string.Join(' ', r1.Groups.Skip(i).Take(2).SelectMany(g => g))); b.Wait(1);
                         b.SafeFollow(r1, r2, what);
                     }
-                    for (var i = 0; i < 40; i++) { b.Wait(1); b.SafeFollow(r1, r2, what); }
+                    // 着点の回路を使わず、過走余裕の転てつ器を動かさない進路なら、着点の30秒を待たずに取れる（転換の4秒＋踏切の現示時素）
+                    var waits = r2.Circuits.Any(r1.Groups[^1].Contains)
+                        || r1.Points.Any(p => r2.Points.TryGetValue(p.Key, out var w) && w != p.Value && b.Data.Points.First(x => x.N == p.Key).All.Any(r1.Overrun.Contains));
+                    for (var i = 0; i < 40; i++)
+                    {
+                        b.Wait(1); b.SafeFollow(r1, r2, what);
+                        if (i == 5 && !waits) b.Need(b.Set.Contains(r2.Name), $"{what}: 列車が着点だけになっても、すぐに取れない（{r1.Name} の behindPoints を確かめる）");
+                    }
                     if (!b.Go(r2.Name)) b.Occ("");   // 着点の回路が同じ（同じ番線・行き先だけ違う）なら、列車が出てから
                     b.Until(r2.Name, 40, never: r1.Name == r2.Name ? null : r1.Name, what: what);
                 }
