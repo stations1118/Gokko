@@ -44,7 +44,7 @@
     {"name": "5LA", "lever": "5", "side": "L", "dest": "A", "points": {"22": "N", "25": "R", "26": "N", "27": "N"}, "circuits": ["TH76_27T", "TH76_26イT", "TH76_25T", "TH76_22T", "TH76_5LAT"], "approach": ["TH75_9LT", "TH75_50ロT", "TH75_9LCT", "TH75_6LT", "TH75_41イT", "TH75_TST", "下り9T", "下り7T"], "approachTime": 60, "stops": ["1R", "2R", "3R", "4R"]},
     {"name": "5LB", "lever": "5", "side": "L", "dest": "B", "points": {"23": "R", "24": "N", "25": "N", "26": "N", "27": "N"}, "circuits": ["TH76_27T", "TH76_26イT", "TH76_25T", "TH76_23T", "TH76_5LBT"], "approach": ["TH75_9LT", "TH75_50ロT", "TH75_9LCT", "TH75_6LT", "TH75_41イT", "TH75_TST", "下り9T", "下り7T"], "approachTime": 60, "stops": ["2R", "3R", "4R"]},
     {"name": "5LC", "lever": "5", "side": "L", "dest": "C", "points": {"21": "R", "24": "N", "27": "R"}, "circuits": ["TH76_27T", "TH76_24T", "TH76_21ロT", "TH76_21イT", "TH76_5LCT"], "approach": ["TH75_9LT", "TH75_50ロT", "TH75_9LCT", "TH75_6LT", "TH75_41イT", "TH75_TST", "下り9T", "下り7T"], "approachTime": 60, "stops": ["4R"]},
-    {"name": "5LD", "lever": "5", "side": "L", "dest": "D", "points": {"21": "N", "24": "N", "27": "R"}, "circuits": ["TH76_27T", "TH76_24T", "TH76_21ロT", "TH76_5LDT"], "approach": ["TH75_9LT", "TH75_50ロT", "TH75_9LCT", "TH75_6LT", "TH75_41イT", "TH75_TST", "下り9T", "下り7T"], "approachTime": 60, "stops": ["4R"]}
+    {"name": "5LD", "lever": "5", "side": "L", "dest": "D", "points": {"21": "N", "24": "N", "27": "R"}, "behindPoints": ["21"], "circuits": ["TH76_27T", "TH76_24T", "TH76_21ロT", "TH76_5LDT"], "approach": ["TH75_9LT", "TH75_50ロT", "TH75_9LCT", "TH75_6LT", "TH75_41イT", "TH75_TST", "下り9T", "下り7T"], "approachTime": 60, "stops": ["4R"]}
   ],
   "signalHeads": [
     {"routes": ["1R"], "type": "4yg", "at": [800, 424], "dir": 1},

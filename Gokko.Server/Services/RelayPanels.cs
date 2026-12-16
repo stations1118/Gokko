@@ -124,6 +124,12 @@ public sealed class RelayRoute
     /// <summary>過走余裕の回路（着点の先）。鎖錠はするが、ラインライトは点けない。</summary>
     public List<string> Overrun { get; set; } = new();
     public Dictionary<string, string> Points { get; set; } = new();
+    /// <summary>
+    /// 進路の回路（鎖錠の区分）に入っていないが、着点より手前にあって、列車が通り過ぎる転てつ器（渡り線の反対側の端など。館浜 5LD の 21、駒野 9LC の 50）。
+    /// 書いておくと、てこを戻していて、列車が着点の区分だけになれば解ける。書かなければ、進路が全部解けるまで鎖錠する。
+    /// 着点の先の過走余裕にある転てつ器は書かない（列車が止まりきるまで動かせないので）
+    /// </summary>
+    public List<string> BehindPoints { get; set; } = new();
     public List<string> Circuits { get; set; } = new();
     public List<string> Approach { get; set; } = new();
     public int? ApproachTime { get; set; }
@@ -415,6 +421,9 @@ public sealed class RelayStation
 
     private bool StoppedBy(RelayRoute r) => _set.Keys.Any(n => _routes[n].Stops.Contains(r.Name));
 
+    /// <summary>てこを戻していて、列車が着点の区分に入り、その手前の区分を全部通り終わった。</summary>
+    private bool OnlyDestLeft(RelayRoute r, SetRoute s) => s.Entered && Back(r) && s.OccSince[^1] > 0 && s.Passed.SkipLast(1).All(x => x);
+
     private bool PointLocked(string p)
     {
         var circuits = _pointCircuit[p];
@@ -428,7 +437,7 @@ public sealed class RelayStation
                 var gi = r.Groups.FindIndex(g => g.Contains(circuit));
                 if (gi >= 0 && GroupLive(r, s, gi)) return true;
             }
-            if (!circuits.Any(c => r.Groups.Any(g => g.Contains(c)))) return true;   // 進路の回路にない転てつ器（過走余裕など）は、進路があるあいだ鎖錠
+            if (!circuits.Any(c => r.Groups.Any(g => g.Contains(c))) && !(r.BehindPoints.Contains(p) && OnlyDestLeft(r, s))) return true;   // 進路の回路にない転てつ器（過走余裕など）は、進路があるあいだ鎖錠
 
         }
         return false;
