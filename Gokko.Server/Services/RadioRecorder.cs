@@ -12,7 +12,7 @@ public sealed class RadioLogOptions
 {
     /// <summary>
     /// 交信の記録を使うか。今は止めている（既定は false）。false の間は、録らない・画面と API を閉じる（404）・残っている録音は消さずに置いておく。
-    /// また使うときは、環境変数 Gokko__RadioLog__Enabled=true（または appsettings）を入れて再起動する。乗務メニューとマニュアルの項目もひとりでに戻る。
+    /// また使うときは、環境変数 Gokko__RadioLog__Enabled=true（または appsettings）を入れて再起動する。乗務メニューの項目はひとりでに戻る（マニュアルの説明は消してあるので、書き戻す）。
     /// </summary>
     public bool Enabled { get; set; }
 

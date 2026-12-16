@@ -103,7 +103,7 @@
   <p>役職によって出るタイルが変わります。</p>
   <table>
     <tr><th>タイル</th><th>出る人</th></tr>
-    <tr><td>乗務タブレット・列車無線・車掌盤<span data-radio-log hidden>・交信記録</span>・出勤簿 など</td><td>だれでも（ログインが要る画面はログインを求めます）</td></tr>
+    <tr><td>乗務タブレット・列車無線・車掌盤・出勤簿 など</td><td>だれでも（ログインが要る画面はログインを求めます）</td></tr>
     <tr><td>運転課・スマホでログイン・プロフィールの変更</td><td>ログインしている人</td></tr>
     <tr><td>信号制御盤</td><td>役職「信号扱い」の人</td></tr>
     <tr><td>司令用管理画面</td><td>役職「司令員」の人</td></tr>
@@ -361,17 +361,6 @@
   <h3>列車無線モニター</h3>
   <p>共通通話と一斉通告を聞くだけの画面です（話せません）。黄色のボタンで受信を入・切します。</p>
 
-  <div data-radio-log hidden>
-  <h3>列車無線 交信記録</h3>
-  <p>共通通話と一斉通告の録音を聞き返せます（個別通話は録りません）。</p>
-  <figure class="shot"><a href="manual/radio-log.jpg" target="_blank"><img src="manual/radio-log.jpg" alt="列車無線 交信記録" loading="lazy"></a><figcaption>列車無線 交信記録</figcaption></figure>
-  <ul>
-    <li>しぼり込み：日付、ゲーム内時刻（～で範囲）、列番、種類（共通／一斉通告）。<span class="btn">［検索(S)］</span>で探します。</li>
-    <li>再生：⏮ ▶ ■ ⏭（<kbd>Space</kbd> で再生・一時停止）、「無音を詰める」、速さ 1.0〜2.0倍。話した人ごとの波形も出ます。</li>
-    <li>「当時の在線」：再生位置に合わせた在線図を出し、話している列車を黄色の枠で囲みます。</li>
-    <li><b>ゴミ箱</b>：役職「司令員」「管理者」の人は、一覧の行のゴミ箱のアイコンで交信を消せます（はい／いいえで確かめてからゴミ箱へ移します）。ゴミ箱を見る・元に戻す・完全に削除するのは「管理者」だけです。人が話した交信は1週間、自動の司令と自動運転列車だけの交信は1日で完全に消えます。</li>
-  </ul>
-  </div>
   <p>自動運転列車と自動の司令の声は、前もって作った声の部品をつないで流しています。クレジットは無線の画面の説明（ブラウザは［自動音声］のボタン）に出ます。</p>
 </section>
 
@@ -611,10 +600,6 @@
     }
     document.getElementById("empty").hidden = shown > 0;
   });
-
-  // 列車無線 交信記録の説明は、サーバーが交信の記録を使っているとき（画面が開けるとき）だけ出す
-  fetch("radio-log.html", { method: "HEAD", cache: "no-store" })
-    .then((r) => { if (r.ok) document.querySelectorAll("[data-radio-log]").forEach((n) => { n.hidden = false; }); }).catch(() => {});
 </script>
 </body>
 </html>
