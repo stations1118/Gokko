@@ -25,4 +25,6 @@ Gokko.Server/Data/DoorSides.csv
 Gokko.Client/VoskModel/
 Gokko.Server/Data/Line/
 Gokko.Server/Data/CarDays.json
+Gokko.Server/Data/CarMonitor.json
+Gokko.Server/Data/CarMonitor.json.bad
 Gokko.Server/Data/RestartState.json

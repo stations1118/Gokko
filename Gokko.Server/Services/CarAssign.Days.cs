@@ -27,7 +27,7 @@ public sealed partial class CarAssign
     public const string DaysFile = "CarDays.json";
     /// <summary>前運用（留置になる列車の編成がそのまま出る臨時列車）の出るものの頭。同じ編成を2つの運行に出してよい。</summary>
     public const string FromPrevious = "前運用";
-    private const string Depot = "江ノ原検車区";
+    public const string Depot = "江ノ原検車区";
     private const string TrialOff = "運休（走らない日）";
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
@@ -212,6 +212,16 @@ public sealed partial class CarAssign
         _decidedGameTime = _clock.NowText;
     }
 
+    /// <summary>今日が何日目か（日が変わったのを見分けるのに使う）。</summary>
+    public int CurrentDay()
+    {
+        lock (_lock)
+        {
+            Refresh();
+            return _state!.Day;
+        }
+    }
+
     /// <summary>司令用管理画面の［次の日へ］。</summary>
     public void NextDay()
     {
@@ -251,7 +261,7 @@ public sealed partial class CarAssign
     /// 修繕（車両故障など）: その編成を、今日から days 日のあいだ車庫から出さない（0 なら修繕を取り消す）。
     /// 今日走っている運行はそのまま（司令が差し替える）。次の日には、その運行の輪に車庫から別の編成を出す。
     /// </summary>
-    public string? SetRepair(string? set, int days)
+    public string? SetRepair(string? set, int days, string? reason = null)
     {
         lock (_lock)
         {
@@ -270,7 +280,7 @@ public sealed partial class CarAssign
                 if (s.OutUntil > 0 && s.OutReason != Repair) return $"{id} は{s.OutReason}中です";
                 s.OutUntil = _state!.Day + Math.Min(days, 60) + 1;
                 s.OutReason = Repair;
-                Note($"{id} を修繕（{days}日）");
+                Note(reason is { Length: > 0 } ? $"{id} を修繕（{days}日・{reason}）" : $"{id} を修繕（{days}日）");
             }
             Save();
             return null;

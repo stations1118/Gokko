@@ -3,19 +3,53 @@ using Gokko.Common;
 namespace Gokko.Client;
 
 /// <summary>
-/// 開発用: メイン画面の見本の画像（どの画面も並べた1枚の PNG）。環境変数 GOKKO_MAIN_PREVIEW に PNG のパスを入れて起動すると作って終わる。
-/// サーバーにはつながない。表の中身・列番は見本の値。
+/// 開発用: メイン画面の見本の画像（どの画面も並べた1枚の PNG と、画面ごとの PNG）。環境変数 GOKKO_MAIN_PREVIEW に PNG のパスを入れて起動すると作って終わる。
+/// GOKKO_MAIN_PREVIEW_ROLE（Driver／Conductor／Rider）で役を、GOKKO_MAIN_PREVIEW_MODE=CrossingOnly で特発だけのモードを選ぶ。GOKKO_MAIN_CARS で両数（1〜10）を変えられる。GOKKO_MAIN_PREVIEW_FAULT=0 で故障のない見本。
+/// サーバーにはつながない。表の中身・列番・号車の値は見本の値。
 /// </summary>
 public sealed partial class MainForm
 {
     /// <summary>開発用: 見本だけ、画面の文字の書体を変える（GOKKO_MAIN_FONT。ふつうに起動したときは使わない）。</summary>
     internal static string? PreviewFont;
 
+    /// <summary>見本の号車の値（見本の HTML と同じ）。running: 走っている（ブレーキ中）か、駅に止まってドアが開いているか。</summary>
+    private static Snapshot PreviewSnapshot(int cars, bool running, bool withFault)
+    {
+        double[] temp = [25.8, 26.1, 29.4, 26.0, 25.9, 26.2];
+        int[] load = [62, 71, 88, 80, 65, 54];
+        var snap = new Snapshot { Cars = cars, HasRun = true, Power = 0, Brake = running ? 4 : 4 };
+        snap.Game = new CarGame?[cars];
+        snap.Server = new CarMonitor?[cars];
+        for (var i = 0; i < cars; i++)
+        {
+            var motor = i % 6 is 1 or 2 or 4;
+            var panto = i % 6 is 1 or 4;
+            snap.Game[i] = new CarGame(!running, motor, panto, motor && running ? -182 : 0, running ? motor ? 60 : 190 : 240, load[i % 6]);
+            snap.Server[i] = new CarMonitor
+            {
+                Mode = AcMode.CoolAuto, Target = 26, Fan = i % 6 == 2, Temp = temp[i % 6], Load = load[i % 6], Fault = withFault && i % 6 == 2
+            };
+        }
+
+        if (withFault)
+            snap.Faults = [new TrainFaultView { Id = 1, Kind = "空調装置故障", Car = Math.Min(3, cars), StartedGameTime = "13:05:31", Stage = FaultStage.Active }];
+        if (withFault && cars >= 3) snap.Server[Math.Min(2, cars - 1)]!.Fault = true;
+        return snap;
+    }
+
     internal static void SavePreview(string path)
     {
         PreviewFont = Environment.GetEnvironmentVariable("GOKKO_MAIN_FONT") is { Length: > 0 } f ? f : null;
+        var role = Environment.GetEnvironmentVariable("GOKKO_MAIN_PREVIEW_ROLE")?.ToLowerInvariant() switch
+        {
+            "conductor" => CrewRole.Conductor,
+            "rider" => CrewRole.Rider,
+            _ => CrewRole.Driver
+        };
+        var cars = int.TryParse(Environment.GetEnvironmentVariable("GOKKO_MAIN_CARS"), out var n) ? Math.Clamp(n, 1, 10) : 6;
         var config = new ClientConfig { TrainNumber = "1215A" };
-        using var form = new MainForm(config, ShareMode.Shared, new CrewSession("00000000", ""), CrewRole.Driver) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) };
+        var mode = Environment.GetEnvironmentVariable("GOKKO_MAIN_PREVIEW_MODE") == "CrossingOnly" ? ShareMode.CrossingOnly : ShareMode.Shared;
+        using var form = new MainForm(config, mode, new CrewSession("00000000", ""), role) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) };
         form._previewMode = true;
         form.Show();
         Application.DoEvents();
@@ -42,31 +76,93 @@ public sealed partial class MainForm
         form._incidentLabel.Text = "◆ 赤山町1号踏切\n　踏切支障（12:48:10）";
         form._restoreButton.Enabled = true;
         form._restoreButton.BackColor = Mon.Red;
+        form._faultSeen.Add(1); // 見本では、故障情報をひとりでに開かない
+        form._previewBlink = true;
+        var dir = Path.ChangeExtension(path, null) + "-shots";
+        Directory.CreateDirectory(dir);
         var shots = new List<Bitmap>();
-        void Shot()
+        void Shot(string name)
         {
             Application.DoEvents();
             var bmp = new Bitmap(form.Width, form.Height);
             form.DrawToBitmap(bmp, new Rectangle(0, 0, form.Width, form.Height));
             shots.Add(bmp);
+            bmp.Save(Path.Combine(dir, $"{shots.Count:00}-{name}.png"), System.Drawing.Imaging.ImageFormat.Png);
         }
 
-        for (var i = 0; i < form._pages.Count; i++)
+        // 見本の号車の値を入れて、画面を出して写す
+        void Page(int index, string name, Snapshot? snap = null)
         {
-            form.ShowPage(i);
-            if (i == form._trainPage)
-            {
-                form._trainBox.Text = "回1215A";
-                form.ShowMessage("列車番号を 1215A に確定しました"); // お知らせは、あるときだけ出る（見本では運行設定の画面だけ）
-            }
+            if (index < 0) return;
+            form._previewSnapshot = snap ?? PreviewSnapshot(cars, running: false, withFault: role != CrewRole.Rider && Environment.GetEnvironmentVariable("GOKKO_MAIN_PREVIEW_FAULT") != "0");
+            form.ShowPage(index);
+            form.RefreshMonitor();
+            Shot(name);
+        }
 
-            Shot();
-            if (i == form._trainPage)
+        var stopped = PreviewSnapshot(cars, running: false, withFault: role != CrewRole.Rider && Environment.GetEnvironmentVariable("GOKKO_MAIN_PREVIEW_FAULT") != "0");
+        var running = PreviewSnapshot(cars, running: true, withFault: role != CrewRole.Rider && Environment.GetEnvironmentVariable("GOKKO_MAIN_PREVIEW_FAULT") != "0");
+
+        form._previewSnapshot = stopped;
+        form.RefreshMonitor();
+        form.ShowPage(form._trainPage);
+        form._trainBox.Text = "回1215A";
+        form.ShowMessage("列車番号を 1215A に確定しました"); // お知らせは、あるときだけ出る（見本では運行設定の画面だけ）
+        Shot("trainset");
+        form._messageShown = false;
+        form.UpdateBar();
+
+        Page(form._driverPage, "driver", stopped);
+        Page(form._driverPage, "driver-running", running);
+        Page(form._conductorPage, "conductor", stopped);
+        Page(form._routePage, "route", stopped);
+        Page(form._acPage, "ac", stopped);
+        // 空調設定: 個別設定（2・4号車を選んでいて点滅の白）と、温度補正
+        if (form._acPage >= 0)
+        {
+            form._acIndividualKey.Checked = true;
+            if (cars >= 2) form._acSelected.Add(1);
+            if (cars >= 4) form._acSelected.Add(3);
+            form._acCorrectKey.Checked = true;
+            Page(form._acPage, "ac-individual-correct", stopped);
+            form._previewBlink = false;
+            Page(form._acPage, "ac-individual-blinkoff", stopped);
+            form._previewBlink = true;
+            form._acIndividualKey.Checked = false;
+            form._acCorrectKey.Checked = false;
+        }
+
+        if (form._statePage >= 0)
+        {
+            foreach (var (view, name) in new[] { (StateView.Run, "state-run"), (StateView.Brake, "state-brake"), (StateView.Power, "state-power") })
             {
-                form._messageShown = false;
-                form.UpdateBar();
+                form._stateView = view;
+                Page(form._statePage, name, running);
             }
         }
+
+        Page(form._faultPage, "fault", stopped);
+        Page(form._commPage, "comm", stopped);
+        Page(form._broadcastPage, "broadcast", stopped);
+        Page(form._radioPage, "radio", stopped);
+        Page(form._menuPage, "menu", stopped);
+        Page(form._settingsPage, "settings", stopped);
+
+        // メニューの下の画面（通信状況・キー設定・ブザー設定）
+        form._previewSnapshot = stopped;
+        form.OpenLinkStatus();
+        Shot("detail-link");
+        if (form._crewPanel != null && role == CrewRole.Driver)
+        {
+            var view = new DriverKeyDialog(form._crewPanel.DriverBuzzerBindings, form._crewPanel.DriverKeys);
+            view.Embed(_ => { });
+            form.ShowSettingsDetail("キー設定", view);
+            Shot("detail-keys");
+            form.ShowSettingsDetail("ブザー設定", form.BuildBuzzerView(form._crewPanel));
+            Shot("detail-buzzer");
+        }
+
+        form.CloseSettingsDetail();
 
         // 画像に写すと重なり順が反映されないので、重ねたポップは別に写して上に重ねる
         void Overlay(Control popup)
@@ -81,7 +177,7 @@ public sealed partial class MainForm
         // 特発のポップ（どの画面の上にも重ねて出す）
         form.ShowPage(form._routePage);
         form.ShowIncidentPopup(true);
-        Shot();
+        Shot("incident");
         Overlay(form._incidentPopup);
         form.ShowIncidentPopup(false);
 
@@ -89,7 +185,7 @@ public sealed partial class MainForm
         form.ShowPage(form._trainPage);
         form._incidentKey.Visible = true;
         form.ShowHelp(true);
-        Shot();
+        Shot("help");
         Overlay(form._helpPopup);
         form.ShowHelp(false);
         form._incidentKey.Visible = false;
@@ -98,15 +194,11 @@ public sealed partial class MainForm
         form.ShowPage(form._routePage);
         form._routeMessage.Text = RouteMessageText("出現待ち: ワープの疑い: 1215A の在線が 駒野2番線 に残っています（その在線の番線で始めると引き継げます）");
 
-
         form._routeMessage.ForeColor = Mon.Red;
         form._routeMessageRow.Height = 2 * form.Font.Height + 10;
-        form._ignoreAppearButton.Width = Math.Max(130, TextRenderer.MeasureText(form._ignoreAppearButton.Text, form._ignoreAppearButton.Font).Width + 20);
+        form._ignoreAppearButton.Width = form.IgnoreWidth;
         form._ignoreAppearButton.Visible = true;
-        Application.DoEvents();
-        var rejected = new Bitmap(form.Width, form.Height);
-        form.DrawToBitmap(rejected, new Rectangle(0, 0, form.Width, form.Height));
-        shots.Add(rejected);
+        Shot("route-ignore");
 
         // X線入換: 止まっていて押せるとき（出発要求の右に橙のキー）と、入換で動かしている途中（2行の表示と［取消］）
         form._ignoreAppearButton.Visible = false;
@@ -114,10 +206,15 @@ public sealed partial class MainForm
         form._routeMessageRow.Height = form.Font.Height + 8;
         form._routeMessage.Text = "番線は、手前の駅を通過するまで選べます";
         form.ApplyShunt("X線入換", true, false);
-        Shot();
+        Shot("route-shunt");
         form._routeMessage.Text = "X線入換: シナリオを終了して、藤江2番線のシナリオを始めてください（在線はX線に残します）";
         form.ApplyShunt("X線入換中\nシナリオを終了", false, true);
-        Shot();
+        Shot("route-shunt-busy");
+        // 確認と入換の2つが同時に出たとき（文字が切れないか）
+        form.ApplyShunt("X線入換", true, false);
+        form._ignoreAppearButton.Width = form.IgnoreWidth;
+        form._ignoreAppearButton.Visible = true;
+        Shot("route-ignore-shunt");
 
         const int perRow = 3;
         var w = shots[0].Width;
