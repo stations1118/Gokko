@@ -47,6 +47,12 @@ public sealed class ServerOptions
 
     public DiscordOptions Discord { get; set; } = new();
 
+    /// <summary>サンドボックスサーバーとして動かすとき（本番では書かない）。</summary>
+    public Services.SandboxOptions Sandbox { get; set; } = new();
+
+    /// <summary>本番とサンドボックスの切り替え（admin.html）。</summary>
+    public Services.SwitchOptions Switch { get; set; } = new();
+
     /// <summary>列車無線の交信の記録（録音と聞き返し）。</summary>
     public Services.RadioLogOptions RadioLog { get; set; } = new();
 

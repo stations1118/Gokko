@@ -4,6 +4,7 @@ namespace Gokko.Client;
 /// 接続先のサーバー。exe に埋め込まれ、画面には表示しない。
 /// 同じフォルダに ServerAddress.Local.cs（LocalUrl を定義したもの）を置くと、その接続先でビルドされる。
 /// なければ、下の仮の接続先になる。
+/// サンドボックス用（-p:GokkoSandbox=名前）は ServerAddress.Local.cs を使わず、ServerAddress.Sandbox.cs（同じ形）を使う。
 ///
 /// 注意: 埋め込みは「画面に出さない・普通には変えられない」ためのもので、暗号化ではない。
 /// 逆コンパイラや通信の監視で、アドレスは調べられる。参加の可否は合言葉で守る。

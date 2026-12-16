@@ -1,0 +1,11 @@
+# /etc/systemd/system/ に置いて enable する
+[Unit]
+Description=Check the Gokko main/sandbox switch every minute
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

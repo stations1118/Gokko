@@ -1,0 +1,8 @@
+# admin.html からの切り替えの依頼を行う。/etc/systemd/system/ に置く（gokko-switch.path が呼ぶ）
+[Unit]
+Description=Gokko main/sandbox switch request
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/gokko-switch request
+TimeoutStartSec=15min

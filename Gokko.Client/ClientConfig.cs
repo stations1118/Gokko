@@ -149,7 +149,7 @@ public sealed class ClientConfig
     public RadioSettings Radio { get; set; } = new();
 
     private static string FilePath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "GokkoClient", "client.json");
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), SandboxClient.ConfigFolder, "client.json");
 
     /// <summary>保存のたびに1つ前の設定を残すファイル（設定が読めなかったとき、こちらから読む）。</summary>
     private static string BackupPath => FilePath + ".bak";

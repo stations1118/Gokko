@@ -1,0 +1,304 @@
+#!/bin/bash
+# 本番とサンドボックスの切り替え役（VM に置き、root で動かす）。使い方は README.md。
+#
+#   gokko-switch status                         今の様子
+#   gokko-switch sandbox 名前 --connected N      本番を止めて、サンドボックスを起こす（N は確かめた接続中の人数）
+#   gokko-switch main --connected N             サンドボックスを止めて、本番に戻す
+#       （人数を答えない古い版が動いているときだけ、別の方法で確かめてから --force を足す）
+#   gokko-switch extend                         本番に戻す時刻を1時間延ばす
+#   gokko-switch add 名前 フォルダ --title 見出し --build 版 [--client 名前/版]   サンドボックスを載せる・載せ直す
+#   gokko-switch remove 名前                     サンドボックスを消す
+#   gokko-switch request                        admin.html の依頼を行う（gokko-switch.path が呼ぶ）
+#   gokko-switch tick                           時間の見回り（gokko-switch-tick.timer が1分ごとに呼ぶ）
+#
+# 決まり:
+# ・本番とサンドボックスは同時に動かさない。つながっている人数が N より多ければ断る（確認せずに切らない）
+# ・サンドボックスがうまく起きなければ、本番に戻す。VM が再起動したら本番で始まる（様子は /run に置くので残らない）
+# ・本番のデータは読むだけ（名簿は写しを作ってから、その写しを読む）
+set -uo pipefail
+umask 022
+
+CONF=${GOKKO_SWITCH_CONF:-/etc/gokko-switch.conf}
+MAIN_SERVICE=gokko          # 本番の systemd のサービス
+MAIN_DIR=/opt/gokko         # 本番のフォルダ
+MAIN_USER=                  # 本番を動かしているユーザー（空なら systemd に聞く）
+MAIN_PORT=5000
+SANDBOX_ROOT=/opt/gokko-sandbox
+SANDBOX_USER=gokko-sandbox
+SANDBOX_PORT=5100
+RUN=/run/gokko-switch
+HOURS=3                     # 自動で本番に戻すまでの時間
+WAIT=120                    # 起動を待つ秒数
+# shellcheck disable=SC1090
+[ -f "$CONF" ] && . "$CONF"
+
+say() { echo "$*"; }
+fail() { echo "$*" >&2; exit 1; }
+valid_name() { [[ "$1" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]] && [ "$1" != main ]; }
+now() { date +%s; }
+unit() { echo "gokko-sandbox@$1.service"; }
+get() { cat "$RUN/$1" 2>/dev/null || true; }
+put() { printf '%s' "$2" > "$RUN/.$1.tmp" && mv -f "$RUN/.$1.tmp" "$RUN/$1"; }
+# JSON の文字列に入れても困らない文字だけにする
+plain() { printf '%s' "$1" | tr -d '"\\\000-\037'; }
+info() { sed -n "s/^Gokko__Sandbox__$2=//p" "$SANDBOX_ROOT/$1/sandbox.env" 2>/dev/null | head -n 1 | tr -d '"'; }
+
+active() {
+  local a; a=$(get active)
+  echo "${a:-main}"
+}
+
+# サーバー（admin.html）が読む様子を書く
+write_state() {
+  local list="" n d ends="null" e
+  for d in "$SANDBOX_ROOT"/*/app; do
+    [ -d "$d" ] || continue
+    n=$(basename "$(dirname "$d")")
+    valid_name "$n" || continue
+    list+="${list:+,}{\"name\":\"$n\",\"title\":\"$(plain "$(info "$n" Title)")\",\"build\":\"$(plain "$(info "$n" Build)")\"}"
+  done
+  e=$(get ends)
+  if [ "$(active)" != main ] && [ -n "$e" ]; then ends="\"$(date -u -d "@$e" +%Y-%m-%dT%H:%M:%SZ)\""; fi
+  put state.json "{\"active\":\"$(active)\",\"busy\":${BUSY:-false},\"endsAt\":$ends,\"message\":\"$(plain "$(get message)")\",\"sandboxes\":[$list]}"
+  chmod 644 "$RUN/state.json"
+}
+
+# 最後の結果（時刻つき。画面は、この文が変わったら終わったと見る）
+note() {
+  say "$1"
+  put message "$(TZ=JST-9 date '+%m/%d %H:%M:%S') $1"
+  write_state
+}
+
+port() { if [ "$(active)" = main ]; then echo "$MAIN_PORT"; else echo "$SANDBOX_PORT"; fi; }
+
+# つながっている人数。サーバーが答えなければ空
+connected() { curl -fsS -m 5 "http://127.0.0.1:$(port)/healthz" 2>/dev/null | sed -n 's/.*"connected":\([0-9]*\).*/\1/p'; }
+
+wait_up() {
+  local p=$1 service=$2 i
+  for ((i = 0; i < WAIT; i++)); do
+    curl -fsS -m 3 "http://127.0.0.1:$p/healthz" >/dev/null 2>&1 && return 0
+    systemctl is-failed --quiet "$service" && return 1
+    sleep 1
+  done
+  return 1
+}
+
+# 確かめた人数より増えていたら断る
+check_people() {
+  local seen=$1 n
+  [[ "$seen" =~ ^[0-9]+$ ]] || { note "断りました: 接続中の人数を確かめてから --connected で渡してください"; return 1; }
+  n=$(connected)
+  if [ -z "$n" ]; then
+    # サーバーが動いていないなら、切れる人はいない。動いているのに答えないなら、人がいるかもしれないので断る
+    local u=$MAIN_SERVICE; [ "$(active)" = main ] || u=$(unit "$(active)")
+    systemctl is-active --quiet "$u" || return 0
+    [ "$FORCE" = true ] && return 0
+    note "断りました: 接続中の人数を読めません。別の方法で確かめてから、--force を付けてください"
+    return 1
+  fi
+  if [ "$n" -gt "$seen" ]; then
+    note "断りました: いま ${n}人つながっています（確かめた人数は ${seen}人）"
+    return 1
+  fi
+}
+
+stop_sandboxes() { systemctl stop 'gokko-sandbox@*.service'; }
+
+start_main() {
+  stop_sandboxes
+  put active main
+  put ends ""
+  systemctl start "$MAIN_SERVICE" || true
+  rm -f "$RUN/switching"
+  wait_up "$MAIN_PORT" "$MAIN_SERVICE"
+}
+
+# 本番の名簿のうち、Discord のログインに要るものだけを写す。パスワードや合い札は、試す機能のコードに渡さない
+copy_roster() {
+  local name=$1 tmp rc=1 app=$SANDBOX_ROOT/$1/app user=$MAIN_USER f
+  [ -n "$user" ] || user=$(systemctl show -p User --value "$MAIN_SERVICE")
+  user=${user:-root}
+  tmp=$(mktemp -d "$RUN/roster.XXXXXX") || return 1
+  if mkdir "$tmp/src" "$tmp/out" &&
+    for f in Crew.db Crew.db-wal Crew.db-shm; do
+      if [ -e "$MAIN_DIR/Data/$f" ]; then cp "$MAIN_DIR/Data/$f" "$tmp/src/" || break; fi
+    done && [ -e "$tmp/src/Crew.db" ] &&
+    chmod 700 "$tmp/src" "$tmp/out" && chown -R "$user" "$tmp/src" "$tmp/out" && chmod 711 "$tmp" &&
+    runuser -u "$user" -- "$MAIN_DIR/Gokko.Server" --export-roster "$tmp/src/Crew.db" "$tmp/out/roster.db" &&
+    rm -rf "$tmp/src" && chown -R "$SANDBOX_USER" "$tmp/out" &&
+    runuser -u "$SANDBOX_USER" -- "$app/Gokko.Server" --import-roster "$tmp/out/roster.db" "$app/Data"; then
+    rc=0
+  fi
+  rm -rf "$tmp"
+  return $rc
+}
+
+do_sandbox() {
+  local name=$1 seen=$2
+  valid_name "$name" && [ -x "$SANDBOX_ROOT/$name/app/Gokko.Server" ] || { note "断りました: サンドボックス「$(plain "$name")」は載っていません"; return 1; }
+  [ "$(active)" = main ] || { note "断りました: 先に本番に戻してください"; return 1; }
+  check_people "$seen" || return 1
+
+  BUSY=true; put switching 1; write_state
+  say "本番を止めます"
+  if systemctl stop "$MAIN_SERVICE" && ! systemctl is-active --quiet "$MAIN_SERVICE" &&
+    { say "名簿を写します"; copy_roster "$name"; } &&
+    { put active "$name"; put ends $(($(now) + HOURS * 3600)); write_state; say "サンドボックスを起こします"; systemctl start "$(unit "$name")"; } &&
+    wait_up "$SANDBOX_PORT" "$(unit "$name")"; then
+    BUSY=false; rm -f "$RUN/switching"; note "サンドボックス（$name）に切り替えました"
+    return 0
+  fi
+  if start_main; then
+    BUSY=false; note "サンドボックス（$name）を起こせなかったので、本番に戻しました"
+  else
+    BUSY=false; note "サンドボックス（$name）も本番も起こせませんでした。journalctl -u $MAIN_SERVICE を見てください"
+  fi
+  return 1
+}
+
+do_main() {
+  local why=${2:-本番に戻しました}
+  [ "$(active)" != main ] || { note "いま動いているのは本番です"; return 0; }
+  if [ "$1" != force ]; then check_people "$1" || return 1; fi
+  BUSY=true; put switching 1; write_state
+  if start_main; then BUSY=false; note "$why"; return 0; fi
+  BUSY=false; note "本番を起こせませんでした。journalctl -u $MAIN_SERVICE を見てください"
+  return 1
+}
+
+do_extend() {
+  local e; e=$(get ends)
+  [ "$(active)" != main ] && [ -n "$e" ] || { note "断りました: サンドボックスは動いていません"; return 1; }
+  put ends $((e + 3600))
+  note "本番に戻す時刻を1時間延ばしました"
+}
+
+do_request() {
+  local f action name seen rest
+  for f in "$RUN"/request/*.req; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    # 依頼は、サーバーのユーザーが書いたもの。ふつうのファイルの1行目だけを読み、決まった形でなければ捨てる
+    action="" name="" seen="" rest=""
+    if [ -f "$f" ] && [ ! -L "$f" ]; then read -r action name seen rest < <(head -c 200 -- "$f" 2>/dev/null); fi
+    rm -f -- "$f"
+    case "$action" in
+      sandbox) do_sandbox "$name" "$seen" ;;
+      main) do_main "$seen" ;;
+      extend) do_extend ;;
+      *) note "断りました: 依頼の形が違います" ;;
+    esac
+  done
+  return 0
+}
+
+do_tick() {
+  local a e; a=$(active)
+  if [ -e "$RUN/switching" ]; then
+    # 切り替えの処理が途中で落ちた（錠が取れたので、もう動いていない）
+    start_main || true
+    note "切り替えが途中で止まったので、本番に戻しました"
+  elif [ "$a" != main ]; then
+    e=$(get ends)
+    if systemctl is-active --quiet "$MAIN_SERVICE"; then
+      # 手で本番を起こした（サンドボックスは Conflicts= で止まっている）。様子だけ合わせる
+      put active main; put ends ""; note "本番が起こされたので、サンドボックスを終わりました"
+    elif ! systemctl is-active --quiet "$(unit "$a")" && [ "$(systemctl show -p ActiveState --value "$(unit "$a")")" != activating ]; then
+      do_main force "サンドボックス（$a）が止まっていたので、本番に戻しました"
+    elif [ -z "$e" ] || [ "$(now)" -ge "$e" ]; then
+      do_main force "時間になったので、本番に戻しました"
+    fi
+  fi
+  write_state
+}
+
+# 載せる。git に上げないデータは、中身をそのまま写す。前に載せたものがあれば、サンドボックスで作ったデータを残す
+do_add() {
+  local name=$1 src=$2 title=$3 build=$4 client=$5 dir=$SANDBOX_ROOT/$1 f
+  valid_name "$name" || fail "名前は英小文字・数字・- だけ（40文字まで）"
+  [ -f "$src/Gokko.Server" ] || fail "$src に Gokko.Server（linux-x64 で publish したもの）がありません"
+  [ "$(active)" != "$name" ] || fail "$name は動いています。本番に戻してから載せてください"
+  rm -rf "$dir/app.new"
+  mkdir -p "$dir" && cp -r "$src" "$dir/app.new" && mkdir -p "$dir/app.new/Data" || fail "写せませんでした"
+  if [ -d "$dir/app" ]; then
+    # サンドボックスで作ったもの（残す）
+    for f in Crew.db Crew.db-wal Crew.db-shm DiaChanges.db DiaChanges.db-wal DiaChanges.db-shm TempTrains.json CarDays.json Extensions.json DutySelection.txt BrakeProfiles.json; do
+      if [ -e "$dir/app/Data/$f" ]; then cp -p "$dir/app/Data/$f" "$dir/app.new/Data/" || fail "$f を写せませんでした"; fi
+    done
+  else
+    # はじめて: 個人の情報が入らないものだけ本番から写す
+    for f in Extensions.json DutySelection.txt BrakeProfiles.json; do
+      if [ -e "$MAIN_DIR/Data/$f" ]; then cp "$MAIN_DIR/Data/$f" "$dir/app.new/Data/" || fail "$f を写せませんでした"; fi
+    done
+  fi
+  # 行路表は、いつも本番と同じもの
+  for f in "$MAIN_DIR"/Data/Duties*.csv; do
+    if [ -e "$f" ]; then cp "$f" "$dir/app.new/Data/" || fail "$f を写せませんでした"; fi
+  done
+  # git に上げないデータは本番から写す（試すものに入っていれば、そちらを使う）
+  for f in "$MAIN_DIR/Data/DoorSides.csv" "$MAIN_DIR/Data/Line" "$MAIN_DIR/Data/Voice"; do
+    if [ -e "$f" ] && [ ! -e "$dir/app.new/Data/$(basename "$f")" ]; then cp -r "$f" "$dir/app.new/Data/" || fail "$f を写せませんでした"; fi
+  done
+  chmod +x "$dir/app.new/Gokko.Server"
+  chown -R "$SANDBOX_USER:" "$dir/app.new" && chmod 700 "$dir/app.new/Data" || fail "持ち主を変えられませんでした"
+  rm -rf "$dir/app.old"
+  if [ -d "$dir/app" ]; then mv "$dir/app" "$dir/app.old"; fi
+  mv "$dir/app.new" "$dir/app" && rm -rf "$dir/app.old"
+  {
+    echo "Gokko__Sandbox__Title=\"$(plain "$title")\""
+    echo "Gokko__Sandbox__Build=\"$(plain "$build")\""
+    echo "Gokko__Sandbox__Client=\"$(plain "$client")\""
+  } > "$dir/sandbox.env"
+  write_state
+  say "載せました: $name（$title・$build）。使っている大きさ: $(du -sh "$dir" | cut -f 1)、ディスクの空き: $(df -h "$SANDBOX_ROOT" | awk 'NR == 2 { print $4 }')"
+}
+
+do_remove() {
+  valid_name "$1" && [ -d "$SANDBOX_ROOT/$1" ] || fail "サンドボックス「$1」は載っていません"
+  [ "$(active)" != "$1" ] || fail "$1 は動いています。本番に戻してから消してください"
+  rm -rf "${SANDBOX_ROOT:?}/$1"
+  write_state
+  say "消しました: $1"
+}
+
+mkdir -p "$RUN" || exit 1
+cmd=${1:-status}; [ $# -gt 0 ] && shift
+words=() seen="" title="" build="" client="" FORCE=false
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --connected) seen=${2:-}; shift ;;
+    --force) FORCE=true ;;
+    --title) title=${2:-}; shift ;;
+    --build) build=${2:-}; shift ;;
+    --client) client=${2:-}; shift ;;
+    *) words+=("$1") ;;
+  esac
+  shift || break
+done
+
+if [ "$cmd" != status ]; then
+  exec 9> "$RUN/lock"
+  # 見回りは、切り替え中なら休む。ほかは終わるまで待つ
+  if [ "$cmd" = tick ]; then flock -n 9 || exit 0; else flock -w 300 9 || fail "ほかの切り替えが終わりません"; fi
+fi
+
+case "$cmd" in
+  status)
+    n=$(connected); e=$(get ends)
+    say "動いているもの: $(active)　接続中: ${n:-読めません}${n:+人}"
+    [ "$(active)" = main ] || [ -z "$e" ] || say "本番に戻す時刻: $(TZ=JST-9 date -d "@$e" '+%m/%d %H:%M')"
+    [ -z "$(get message)" ] || say "最後の結果: $(get message)"
+    for d in "$SANDBOX_ROOT"/*/app; do
+      if [ -d "$d" ]; then d=$(basename "$(dirname "$d")"); say "載っているもの: $d（$(info "$d" Title)・$(info "$d" Build)）"; fi
+    done
+    ;;
+  sandbox) do_sandbox "${words[0]:-}" "$seen" ;;
+  main) do_main "$seen" ;;
+  extend) do_extend ;;
+  request) do_request ;;
+  tick) do_tick ;;
+  add) do_add "${words[0]:-}" "${words[1]:-}" "${title:-${words[0]:-}}" "$build" "$client" ;;
+  remove) do_remove "${words[0]:-}" ;;
+  *) fail "使い方: gokko-switch status|sandbox|main|extend|add|remove（README.md）" ;;
+esac

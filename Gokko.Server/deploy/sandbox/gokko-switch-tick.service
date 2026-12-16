@@ -1,0 +1,8 @@
+# 1分ごとの見回り（時間になったら本番に戻すなど）。/etc/systemd/system/ に置く（gokko-switch-tick.timer が呼ぶ）
+[Unit]
+Description=Gokko main/sandbox switch check
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/gokko-switch tick
+TimeoutStartSec=15min

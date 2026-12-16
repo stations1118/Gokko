@@ -28,6 +28,9 @@ public sealed class JoinRequest
 
     /// <summary>添乗: 乗客として乗る（放送だけが聞こえる。インターホン・列車無線は聞こえない）。報告の <see cref="ClientReport.Passenger"/> で切り替えられる。</summary>
     public bool Passenger { get; set; }
+
+    /// <summary>サンドボックス用のクライアントの「名前/版」。ふつうのクライアントは空。サンドボックスのサーバーだけが見る。</summary>
+    public string ClientBuild { get; set; } = "";
 }
 
 /// <summary>参加の結果。</summary>

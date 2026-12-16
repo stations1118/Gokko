@@ -16,6 +16,7 @@ publish/
 
 
 Gokko.Client/ServerAddress.Local.cs
+Gokko.Client/ServerAddress.Sandbox.cs
 Gokko.Server/Data/Voice/
 Gokko.Server/Data/Kanaria/
 Gokko.Client/KanariaModel/

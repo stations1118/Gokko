@@ -330,7 +330,7 @@ public sealed partial class ServerLink
             connected: async (conn, untilClosed) =>
             {
                 var result = await conn.InvokeAsync<JoinResult>(
-                    Protocol.Join, new JoinRequest { ProtocolVersion = Protocol.Version, Password = password, Mode = Mode, Role = Role, CrewToken = crewToken, Passenger = Passenger }, ct);
+                    Protocol.Join, new JoinRequest { ProtocolVersion = Protocol.Version, Password = password, Mode = Mode, Role = Role, CrewToken = crewToken, Passenger = Passenger, ClientBuild = SandboxClient.Build }, ct);
                 if (result.Ok && Role == CrewRole.Rider && !result.Onboard)
                     result = new JoinResult { Message = "このサーバーは添乗を扱えません（サーバーが古い版です）" }; // 古いサーバーは、添乗を運転士として数えてしまう
                 if (result.Ok && Role == CrewRole.StationStaff && !result.StationStaff)
