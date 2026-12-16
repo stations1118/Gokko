@@ -169,7 +169,7 @@
       <svg viewBox="0 0 24 24"><path d="M3 12h2l2-5 3 10 3-12 3 9 2-2h3"/></svg>
     </span>
     <span class="name">列車無線 交信記録</span>
-    <span class="desc">共通通話と一斉通告の録音を、時刻や列番で選んで聞き返す。当時の在線も出る</span>
+    <span class="desc">共通通話と一斉通告の交信の一覧。時刻や列番で探せる</span>
   </a>
 
   <a class="tile" href="notice-history.html">
@@ -383,7 +383,7 @@
     } catch (e) { $("login").textContent = `ID:${id}（サーバーにつながりません）`; }
   }
 
-  // 列車無線 交信記録のタイルは、サーバーが交信の記録を使っているとき（画面が開けるとき）だけ出す
+  // 列車無線 交信記録のタイルは、画面が開けるとき（サーバーが 404 にしていないとき）だけ出す
   fetch("radio-log.html", { method: "HEAD", cache: "no-store" }).then((r) => { $("radioLogTile").hidden = !r.ok; }).catch(() => {});
 
   (async () => {

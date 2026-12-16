@@ -173,7 +173,7 @@
   </div>
   <div class="client">
     <div class="cmdbar">
-      <span class="cmd" id="cmdPlay"><i style="background:linear-gradient(#7fd27f,#2f9a2f)"></i>再生</span>
+      <span class="cmd" id="cmdPlay" data-audio hidden><i style="background:linear-gradient(#7fd27f,#2f9a2f)"></i>再生</span>
       <span class="cmd" id="cmdReload"><i style="background:linear-gradient(#9fc6ef,#3c7fc9)"></i>最新の情報に更新</span>
       <span class="cmd" id="cmdTrash" hidden title="ゴミ箱（管理者だけ）"><svg width="14" height="14" viewBox="0 0 16 16"><path d="M3 4h10l-1 11H4z" fill="#dfe6ee" stroke="#5a6a80"/><path d="M2 3.5h12M6 2h4" stroke="#5a6a80" stroke-width="1.4"/><path d="M6.5 6.5v6M9.5 6.5v6" stroke="#5a6a80"/></svg><span id="cmdTrashText">ゴミ箱</span></span>
       <span class="sep"></span>
@@ -199,16 +199,16 @@
           <div><label><input type="checkbox" id="kBroadcast" checked> 一斉通告（応答を含む）</label></div>
         </fieldset>
         <div class="row" style="justify-content:flex-end"><button id="clear">クリア</button><button class="def" id="search">検索(<u>S</u>)</button></div>
-        <h3 style="margin-top:14px">記録の容量</h3>
-        <div class="drive">
+        <h3 style="margin-top:14px" data-audio hidden>記録の容量</h3>
+        <div class="drive" data-audio hidden>
           <span class="hdd"></span>
           <div style="flex:1">
             <div class="meter"><b id="meter" style="width:0"></b></div>
             <div class="muted" id="usage">－</div>
           </div>
         </div>
-        <p class="muted" style="margin-top:12px">共通通話と一斉通告だけを録っています（個別通話は録りません）。</p>
-        <div data-radio-credit></div>
+        <p class="muted" style="margin-top:12px" id="recNote">共通通話と一斉通告だけを録っています（個別通話は録りません）。</p>
+        <div data-audio hidden><div data-radio-credit></div></div>
       </div>
 
       <div class="right">
@@ -224,7 +224,7 @@
           <div class="empty" id="listEmpty" hidden></div>
         </div>
 
-        <div class="detail">
+        <div class="detail" data-audio hidden>
           <div class="player">
             <div class="hdr"><b id="dTitle">交信を選んでください</b><span class="muted" id="dSub"></span></div>
             <div class="lanes" id="lanes"><div class="empty">一覧から交信を選ぶと、ここに波形が出ます</div></div>
@@ -241,9 +241,9 @@
             <div class="utt"><table><tbody id="utts"></tbody></table></div>
           </div>
         </div>
-        <div class="tidbox">
+        <div class="tidbox" data-audio hidden>
           <div class="hdr"><b>当時の在線</b><span class="muted mono" id="tTime">--:--:--</span><span class="muted" id="tNote">在線位置の画面と同じ図。話している列車を黄色の枠で囲みます</span></div>
-          <div class="tid"><iframe id="tid" src="tid.html?embed=1&amp;replay=1" title="当時の在線"></iframe></div>
+          <div class="tid"><iframe id="tid" data-src="tid.html?embed=1&amp;replay=1" title="当時の在線"></iframe></div>
         </div>
       </div>
     </div>
@@ -252,7 +252,7 @@
       <span class="grow" id="sMsg">　</span>
       <span id="sCount">0 件</span>
       <span id="sTotal">合計 0秒</span>
-      <span>Opus 24kbps</span>
+      <span data-audio hidden>Opus 24kbps</span>
     </div>
   </div>
 </div>
@@ -353,11 +353,20 @@
 
   // ---- 日付・一覧 ----
   let entries = [], shown = [], cur = null;
+  // 録音を止めている間は一覧だけ（listOnly）。音声・当時の在線・容量の欄（data-audio）は、聞けるときだけ出す
+  let listOnly = true;
+  function setListOnly(on) {
+    listOnly = on;
+    document.querySelectorAll("[data-audio]").forEach((n) => { n.hidden = on; });
+    if (!on && !$("tid").getAttribute("src")) $("tid").src = $("tid").dataset.src;
+    $("recNote").textContent = on ? "録音は止めています。今までの交信の一覧だけを出しています（音声は聞けません）。" : "共通通話と一斉通告だけを録っています（個別通話は録りません）。";
+  }
   let canTrash = false, admin = false, trashMode = false, trashHours = { human: 168, auto: 24 };
   async function loadDays() {
     if (!token) { showLogin(true); return; }
     try {
       const d = await api("/days");
+      setListOnly(!!d.listOnly);
       canTrash = !!d.canTrash; admin = !!d.admin;
       trashHours = { human: d.trashHumanHours || 168, auto: d.trashAutoHours || 24 };
       if (!admin && trashMode) setTrashMode(false, true);
@@ -368,6 +377,11 @@
         ? d.days.map((x) => `<option value="${x.date}">${x.date.replace(/-/g, "/")}（${"日月火水木金土"[new Date(x.date + "T00:00:00").getDay()]}）　${x.count}件</option>`).join("")
         : `<option value="">（記録がありません）</option>`;
       if (keep && d.days.some((x) => x.date === keep)) $("day").value = keep;
+      if (listOnly) {
+        await loadList();
+        $("sMsg").textContent = "一覧だけを表示しています（音声は聞けません）";
+        return;
+      }
       const pct = d.maxBytes ? Math.min(100, d.usedBytes / d.maxBytes * 100) : 0;
       $("meter").style.width = pct.toFixed(1) + "%";
       const mb = (b) => b >= 1024 ** 3 ? (b / 1024 ** 3).toFixed(2) + " GB" : (b / 1024 ** 2).toFixed(b < 10 * 1024 ** 2 ? 1 : 0) + " MB";
@@ -452,8 +466,8 @@
 
   function renderList() {
     if (trashMode) return renderTrash();
-    $("listHead").innerHTML = `<tr><th>実時刻</th><th class="sort">ゲーム内</th><th>種類</th><th>列番</th><th>司令員</th><th>長さ</th><th>発話</th>${canTrash ? "<th></th>" : ""}</tr>`;
-    const cols = canTrash ? 8 : 7;
+    $("listHead").innerHTML = `<tr><th>実時刻</th><th class="sort">ゲーム内</th><th>種類</th><th>列番</th><th>司令員</th><th>長さ</th>${listOnly ? "" : "<th>発話</th>"}${canTrash ? "<th></th>" : ""}</tr>`;
+    const cols = 6 + (listOnly ? 0 : 1) + (canTrash ? 1 : 0);
     shown = filtered().sort((a, b) => (daySec(toSec(a.gameStart)) ?? 1e9) - (daySec(toSec(b.gameStart)) ?? 1e9) || a.startUtc.localeCompare(b.startUtc));
     const rows = [];
     let grp = "";
@@ -462,7 +476,7 @@
       if (g !== grp) { grp = g; rows.push(`<tr class="grp"><td colspan="${cols}">${g}（${shown.filter((x) => hourOf(x) === g).length}）<span></span></td></tr>`); }
       rows.push(`<tr class="it${same(cur, e) ? " sel" : ""}" data-i="${i}"><td class="mono">${esc(e.start)}</td><td class="mono">${esc(e.gameStart || "－")}</td>
         <td><span class="kind k-${esc(e.kind)}">${esc(e.kind)}</span></td><td>${esc(trainsText(e))}</td><td>${esc(e.dispatcherName || e.dispatcher)}</td>
-        <td class="mono">${mmss(e.durationMs)}</td><td>${e.utterances.length}</td>
+        <td class="mono">${mmss(e.durationMs)}</td>${listOnly ? "" : `<td>${e.utterances.length}</td>`}
         ${canTrash ? `<td class="act"><button class="bin" data-act="trash" title="削除（ゴミ箱に移動）">${BIN_SVG}</button></td>` : ""}</tr>`);
     });
     $("list").innerHTML = rows.join("");
@@ -491,7 +505,7 @@
   $("list").addEventListener("click", (ev) => {
     const tr = ev.target.closest("tr.it"); if (!tr) return;
     const e = shown[Number(tr.dataset.i)], act = ev.target.closest("button[data-act]");
-    if (!act) { open(e); return; }
+    if (!act) { if (!listOnly) open(e); return; }
     ev.stopPropagation();
     if (act.dataset.act === "trash") trashEntry(e);
     else if (act.dataset.act === "restore") restoreEntry(e);
@@ -760,6 +774,7 @@
   (function loop() { if (playing) draw(); requestAnimationFrame(loop); })();
   addEventListener("resize", () => { if (cur && buffer) { lanes(); draw(); } });
 
+  setListOnly(true); // サーバーに聞くまでは、一覧だけの形で出しておく
   renderWho();
   renderList();
   if (token) loadDays(); else showLogin(true);

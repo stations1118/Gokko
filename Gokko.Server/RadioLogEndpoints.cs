@@ -11,10 +11,10 @@ public static class RadioLogEndpoints
 {
     private const string CrewIdKey = "RadioLogCrewId";
 
-    /// <summary>交信の記録を止めている間は、画面・API（道に radio-log を含むもの）を、無いものとして返す。静的ファイルより前に置く。</summary>
+    /// <summary>交信の記録を止めていて、一覧も見せないときは、画面・API（道に radio-log を含むもの）を、無いものとして返す。静的ファイルより前に置く。</summary>
     public static void UseRadioLogSwitch(this WebApplication app, RadioLogOptions options)
     {
-        if (options.Enabled) return;
+        if (options.Enabled || options.ListOnly) return;
         app.Use((ctx, next) =>
         {
             if (ctx.Request.Path.Value?.Contains("radio-log", StringComparison.OrdinalIgnoreCase) != true) return next(ctx);
@@ -23,7 +23,7 @@ public static class RadioLogEndpoints
         });
     }
 
-    public static void MapRadioLogEndpoints(this WebApplication app)
+    public static void MapRadioLogEndpoints(this WebApplication app, RadioLogOptions options)
     {
         var log = app.MapGroup("/api/radio-log").AddEndpointFilter(async (ctx, next) =>
         {
@@ -33,6 +33,18 @@ public static class RadioLogEndpoints
             ctx.HttpContext.Items[CrewIdKey] = id;
             return await next(ctx);
         });
+
+        // 止めている間は一覧だけ。音声・当時の在線・ゴミ箱の口は作らない。話した人や発話ごとの中身も返さない
+        if (!options.Enabled)
+        {
+            if (!options.ListOnly) return;
+            log.MapGet("/days", (RadioRecorder rec) => new { days = rec.Days(), enabled = false, listOnly = true });
+            log.MapGet("/list", (string? date, RadioRecorder rec) =>
+                date != null && RadioRecorder.IsDate(date)
+                    ? Results.Ok(rec.List(date).Select(e => new { e.Date, e.StartUtc, e.Start, e.GameStart, e.Kind, e.Dispatcher, e.DispatcherName, e.Train, e.Trains, e.DurationMs }))
+                    : Results.BadRequest(new { message = "日付が正しくありません" }));
+            return;
+        }
 
         static string IdOf(HttpContext http) => (string)http.Items[CrewIdKey]!;
         static bool CanTrash(HttpContext http, CrewRoster crew, RadioRecorder rec) =>
@@ -47,6 +59,7 @@ public static class RadioLogEndpoints
             maxBytes = (long)rec.Options.MaxMegabytes * 1024 * 1024,
             keepDays = rec.Options.KeepDays,
             enabled = rec.Options.Enabled,
+            listOnly = false,
             lowDisk = rec.LowDisk,
             canTrash = CanTrash(http, crew, rec),
             admin = IsAdmin(http, crew),
