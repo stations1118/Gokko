@@ -157,8 +157,11 @@ public sealed class CrewStatus
     public int Drivers { get; set; }
     public int Conductors { get; set; }
 
-    /// <summary>添乗している人数。</summary>
+    /// <summary>運転士の操作を受け取るだけの人数（添乗と、この列車をゲームに映している駅係員）。</summary>
     public int Riders { get; set; }
+
+    /// <summary><see cref="Riders"/> のうち、駅係員の人数（古いサーバーは送ってこない。0）。</summary>
+    public int StationStaff { get; set; }
 }
 
 /// <summary>運転士の操作と位置（TrainCrewInput の GetTrainState と、ゲームの通信から）。</summary>
