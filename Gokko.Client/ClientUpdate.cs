@@ -31,7 +31,7 @@ internal static class ClientUpdate
         typeof(ClientUpdate).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == "GokkoRelease")?.Value ?? "";
 
     /// <summary>ログインの画面に出す版（例: ver261214_01）。手元のビルドなら空。</summary>
-    internal static string VersionText => Current.Length > 0 ? "ver" + Current : "";
+    internal static string VersionText => SandboxClient.Enabled ? "サンドボックス " + SandboxClient.Build : Current.Length > 0 ? "ver" + Current : "";
 
     private static string UpdateDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Gokko", "update");
 
@@ -40,6 +40,7 @@ internal static class ClientUpdate
     /// <summary>起動時に呼ぶ。新しい版に入れ替えて起動し直したら true（呼んだ側はそのまま終わる）。</summary>
     internal static bool Run()
     {
+        if (SandboxClient.Enabled) return false; // サンドボックス用は本番のリリースを見ない（本番の版に入れ替わらないように）
         CleanupLeftovers();
         if (Current.Length == 0 || Environment.GetEnvironmentVariable("GOKKO_NO_UPDATE") is { Length: > 0 }) return false;
 

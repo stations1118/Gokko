@@ -1,0 +1,28 @@
+# サンドボックスサーバー（名前ごと）。/etc/systemd/system/ に置く。
+# enable しない（VM が再起動したら本番で始まるように）。起こすのは gokko-switch だけ。
+[Unit]
+Description=Gokko sandbox server (%i)
+# 本番と同時に動かさない。片方を起こすと、もう片方が止まってから始まる
+Conflicts=gokko.service
+After=network-online.target gokko.service
+Wants=network-online.target
+
+[Service]
+User=gokko-sandbox
+SupplementaryGroups=gokko-switch
+WorkingDirectory=/opt/gokko-sandbox/%i/app
+EnvironmentFile=/etc/gokko-sandbox.env
+EnvironmentFile=/opt/gokko-sandbox/%i/sandbox.env
+Environment=Urls=http://127.0.0.1:5100
+Environment=Gokko__Sandbox__Enabled=true
+Environment=Gokko__Switch__Dir=/run/gokko-switch
+ExecStart=/opt/gokko-sandbox/%i/app/Gokko.Server
+Restart=on-failure
+RestartSec=3
+# 本番のデータと鍵には触れさせない
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+InaccessiblePaths=-/opt/gokko -/opt/gokko-backup -/etc/gokko.env
+ReadWritePaths=/opt/gokko-sandbox/%i/app -/run/gokko-switch/request

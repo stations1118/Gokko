@@ -25,9 +25,26 @@
   </PropertyGroup>
 
   <!-- ServerAddress.Local.cs があれば、そこに書いた接続先を使う -->
-  <PropertyGroup Condition="Exists('ServerAddress.Local.cs')">
+  <PropertyGroup Condition="Exists('ServerAddress.Local.cs') Or '$(GokkoSandbox)' != ''">
     <DefineConstants>$(DefineConstants);LOCAL_SERVER_ADDRESS</DefineConstants>
   </PropertyGroup>
+
+  <!-- サンドボックス用のクライアント（SandboxClient.cs）。-p:GokkoSandbox=名前 -p:GokkoRelease=YYMMDD_NN で作る。
+       exe の名前・絵・接続先が変わる。接続先の ServerAddress.Sandbox.cs がなければ、本番につながる exe を作らないように止める -->
+  <PropertyGroup Condition="'$(GokkoSandbox)' != ''">
+    <AssemblyName>GokkoSandbox</AssemblyName>
+    <ApplicationIcon>Images\sandbox.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="ServerAddress.Local.cs" Condition="'$(GokkoSandbox)' != ''" />
+    <Compile Remove="ServerAddress.Sandbox.cs" Condition="'$(GokkoSandbox)' == ''" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(GokkoSandbox)' != ''">
+    <AssemblyMetadata Include="GokkoSandbox" Value="$(GokkoSandbox)" />
+  </ItemGroup>
+  <Target Name="NeedSandboxAddress" BeforeTargets="PrepareForBuild" Condition="'$(GokkoSandbox)' != '' And !Exists('ServerAddress.Sandbox.cs')">
+    <Error Text="サンドボックスの接続先（Gokko.Client/ServerAddress.Sandbox.cs）がありません。書き方は Gokko.Server/deploy/sandbox/README.md" />
+  </Target>
 
   <ItemGroup>
     <!-- 列車無線の音声の圧縮（Opus。純粋な C#。BSD 系のライセンス） -->

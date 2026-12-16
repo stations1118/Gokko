@@ -1,0 +1,9 @@
+# 切り替えの依頼が置かれたら gokko-switch.service を呼ぶ。/etc/systemd/system/ に置いて enable する
+[Unit]
+Description=Watch for Gokko switch requests
+
+[Path]
+PathExistsGlob=/run/gokko-switch/request/*.req
+
+[Install]
+WantedBy=multi-user.target

@@ -114,7 +114,7 @@ internal sealed class TabletForm : Form
         try
         {
             // 閲覧データ（タブレットのログインなど）は %LOCALAPPDATA%\GokkoClient\WebView2 に置く（exe の隣に作らない）
-            var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GokkoClient", "WebView2");
+            var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), SandboxClient.ConfigFolder, "WebView2");
             var env = await CoreWebView2Environment.CreateAsync(null, folder);
             await _web.EnsureCoreWebView2Async(env);
             _web.CoreWebView2.Settings.AreDevToolsEnabled = false;

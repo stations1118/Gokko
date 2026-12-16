@@ -62,6 +62,15 @@
 </header>
 
 <main>
+  <section class="wide" id="switchSection" hidden>
+    <h2>本番とサンドボックスの切り替え</h2>
+    <div class="row"><span id="switchNow" class="status"></span> <span id="switchLeft" class="muted"></span></div>
+    <div class="row"><span id="switchConnected"></span></div>
+    <div id="switchButtons"></div>
+    <div id="switchMsg" class="muted"></div>
+    <div class="muted">切り替えると、クライアントも画面も全員いったん切れます（約1分）。サンドボックスは3時間で自動的に本番へ戻ります。本番で動いている列車・司令の指示・ロープレ時刻は消えます。</div>
+  </section>
+
   <section>
     <h2>ロープレ時刻</h2>
     <div class="row"><span id="gameTime" class="clock">--:--:--</span><span id="clockState" class="muted"></span></div>
@@ -360,6 +369,7 @@
     try { sessionStorage.setItem("gokkoAdminKey", key); } catch (e) {}
     $("kintaiDutyMsg").textContent = "";
     refresh().then(loadDutyFiles);
+    refreshSwitch();
   };
 
   $("radio").addEventListener("click", (ev) => {
@@ -427,6 +437,65 @@
     catch (e) { $("kintaiDutyMsg").textContent = e.message; }
     loadDutyFiles();
   });
+
+  // ---- 本番とサンドボックスの切り替え（VM 側の用意があるときだけ出る） ----
+  let switchInfo = null, switching = false, switchBefore = "";
+  async function switchApi(body) {
+    return Gokko.api("/api/admin/switch", { method: body ? "POST" : "GET", headers: { "X-Admin-Key": key }, body });
+  }
+  function renderSwitch(i) {
+    switchInfo = i;
+    $("switchSection").hidden = !i.available;
+    if (!i.available) return;
+    const s = i.state;
+    $("switchNow").textContent = i.inSandbox ? `いま動いているもの: サンドボックス（${i.title}）` : "いま動いているもの: 本番";
+    $("switchNow").className = "status " + (i.inSandbox ? "ng" : "ok");
+    const left = i.inSandbox && s.endsAt ? Math.max(0, Math.ceil((Date.parse(s.endsAt) - Date.now()) / 60000)) : null;
+    $("switchLeft").textContent = left == null ? "" : `あと ${Math.floor(left / 60)}時間${left % 60}分で本番に戻ります`;
+    $("switchConnected").textContent = (i.connected ? `接続中: ${i.connected}人（${i.connectedText}）` : "接続中: 0人") + "。ブラウザの画面だけを開いている人は数に入りません";
+    const off = s.busy || switching ? " disabled" : "";
+    setHtml($("switchButtons"), i.inSandbox
+      ? `<div class="row"><button class="primary" data-switch="main"${off}>本番に戻す</button><button data-switch="extend"${off}>1時間延ばす</button></div>`
+      : s.sandboxes.length === 0 ? `<div class="muted">試せるサンドボックスは載っていません（載せるのは統合のセッション）</div>`
+      : s.sandboxes.map((b) => `<div class="row"><button data-switch="sandbox" data-name="${esc(b.name)}"${off}>この機能を試す</button><b>${esc(b.title || b.name)}</b><span class="muted">${esc(b.build)}</span></div>`).join(""));
+    if (!switching) $("switchMsg").textContent = s.busy ? "切り替えています…" : s.message || "";
+  }
+  async function refreshSwitch() {
+    if (!key) return;
+    try {
+      const i = await switchApi();
+      // 切り替え役が断った・失敗して元のままのときは、最後の結果が新しくなる（時刻つきの文）ので、待つのをやめて出す
+      if (switching && i.available && !i.state.busy && (i.state.message || "") !== switchBefore) switching = false;
+      renderSwitch(i);
+    } catch (e) { if (!switching) $("switchSection").hidden = true; } // 切り替え中はつながらないのがふつう
+  }
+  $("switchButtons").addEventListener("click", async (ev) => {
+    const b = ev.target.closest("button[data-switch]");
+    if (!b || switching) return;
+    const action = b.dataset.switch, name = b.dataset.name || "";
+    const what = action === "sandbox" ? `本番を止めて、サンドボックス「${b.parentNode.querySelector("b").textContent}」に切り替えます。` : "サンドボックスを止めて、本番に戻します。";
+    try {
+      if (action === "extend") { await switchApi({ action }); $("switchMsg").textContent = "1時間延ばします"; setTimeout(refreshSwitch, 2000); return; }
+      // 押すたびに今の人数を読み直して、確かめてから切り替える。確かめている間に増えたら、サーバーが断る
+      const i = await switchApi();
+      renderSwitch(i);
+      const people = i.connected ? `いま ${i.connected}人（${i.connectedText}）がつながっています。全員切れます。` : "クライアントでつながっている人はいません（ブラウザの画面だけの人は数えていません）。";
+      if (!confirm(`${what}\n\n${people}\n\n切り替えますか？`)) return;
+      switching = true;
+      switchBefore = i.state.message || "";
+      renderSwitch(i);
+      await switchApi({ action, name, connected: i.connected });
+      $("switchMsg").innerHTML = `切り替えを始めました。1〜2分かかります。` + (/^https?:\/\//.test(i.otherUrl || "") ? ` <a href="${esc(i.otherUrl.replace(/\/+$/, ""))}/admin.html">切り替えた先の管理画面を開く</a>` : "");
+      // うまく始まらず、このサーバーが動いたままなら、3分後に表示を戻す（切り替わると、この画面はつながらなくなる）
+      setTimeout(() => { switching = false; refreshSwitch(); }, 180000);
+    } catch (e) {
+      switching = false;
+      $("switchMsg").textContent = e.message;
+      if (switchInfo) { const m = e.message; await refreshSwitch(); $("switchMsg").textContent = m; }
+    }
+  });
+  setInterval(refreshSwitch, 5000);
+  refreshSwitch();
 
   // サーバーの負荷（5秒ごと）
   function drawLoad(canvas, series, opts) {

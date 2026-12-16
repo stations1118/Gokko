@@ -5,6 +5,8 @@ using Gokko.Server.Services;
 using Microsoft.AspNetCore.SignalR;
 
 // 設定・データ・管理画面は、exe と同じ場所から読む（systemd などで作業フォルダが違っても動くように）
+if (SandboxRoster.Run(args) is { } rosterExit) return rosterExit; // サンドボックスへの名簿の写し（サーバーは起動しない）
+
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 {
     Args = args,
@@ -34,6 +36,8 @@ builder.Services.AddSingleton(sp => new DutyRosters(dataDir, rail, sp.GetService
 builder.Services.AddSingleton(sp => new CrewRoster(dataDir, sp.GetService<ILogger<CrewRoster>>()) { PasswordUntil = options.Discord.PasswordUntil }); // 乗務員と行路の割り当て（Data/Crew.db）
 builder.Services.AddSingleton<DiscordAuth>(); // 乗務員の Discord ログイン
 builder.Services.AddSingleton<PlayerRegistry>();
+builder.Services.AddSingleton<ConnectedClients>(); // クライアントでつながっている全員（車掌・司令員なども。切り替えの確認に使う）
+builder.Services.AddSingleton<SandboxSwitch>(); // 本番とサンドボックスの切り替えの依頼（admin.html）
 builder.Services.AddSingleton<GameClock>();
 builder.Services.AddSingleton<ConductorPersonas>(); // 自動ツーマンの車掌の性格（行路ごとに固定・ロープレ時刻の再設定で決め直す）
 builder.Services.AddSingleton(sp => new CarAssign(sp.GetRequiredService<GameClock>(), sp.GetRequiredService<RailData>(), dataDir, sp.GetService<ILogger<CarAssign>>())); // 運行番号ごとの車両の割り当て（Data/CarSets.csv・CarRules.csv・CarUnyo.csv・CarCycle.csv など。日をまたいで輪のとおりにつなぐ。記録は Data/CarDays.json）
@@ -115,6 +119,7 @@ builder.Services.AddSignalR(o =>
     o.KeepAliveInterval = TimeSpan.FromSeconds(10);
     o.ClientTimeoutInterval = TimeSpan.FromSeconds(30);
     o.MaximumReceiveMessageSize = 64 * 1024;
+    o.AddFilter<ConnectedClientsFilter>(); // つながっている人を数える・サンドボックスでは決めたクライアントだけ
     o.AddFilter<HubTiming>(); // ハブの呼び出しごとの時間（サーバーの負荷）
     o.AddFilter<DispatcherActivityHubFilter>(); // 司令員の操作を覚える（30分操作がなければ自動で退勤）
 });
@@ -233,14 +238,16 @@ app.UseDispatcherActivity(crewRoster);
 
 app.UseRadioLogSwitch(options.RadioLog); // 交信の記録を止めていて、一覧も見せないときは、radio-log.html と API を 404 にする
 
+app.UseSandboxMark(options); // サンドボックスのときだけ、すべての画面に帯を出す
+
 // 管理画面・ダイヤグラムの画面は、差し替えたらすぐ反映されるように、毎回確かめさせる（古い diapanel.js が残らないように）
 app.UseStaticFiles(new StaticFileOptions
 {
     OnPrepareResponse = ctx => ctx.Context.Response.Headers.CacheControl = "no-cache"
 });
 app.MapGet("/", () => Results.Redirect("/admin.html"));
-app.MapGet("/healthz", (PlayerRegistry players, IncidentManager incidents) =>
-    Results.Ok(new { ok = true, players = players.Count, activeIncidents = incidents.ActiveCount, protocol = Protocol.Version }));
+app.MapGet("/healthz", (PlayerRegistry players, ConnectedClients connected, IncidentManager incidents) =>
+    Results.Ok(new { ok = true, players = players.Count, connected = connected.Count, activeIncidents = incidents.ActiveCount, protocol = Protocol.Version }));
 app.MapHub<GameHub>(Protocol.HubPath);
 app.MapHub<CrewHub>(CrewProtocol.HubPath);
 app.MapHub<PhoneHub>(Protocol.PhoneHubPath);
@@ -249,6 +256,7 @@ app.MapHub<ExtensionHub>(ExtensionProtocol.HubPath);
 app.MapHub<OnboardPhoneHub>(OnboardPhoneHub.Path); // 乗務タブレット（スマホ）のマイクで放送装置に話す
 app.MapHub<ConductorPhoneHub>(ConductorPhoneProtocol.HubPath); // スマホの車掌盤（タッチでドア扱い）
 app.MapAdminEndpoints(options);
+app.MapSandboxEndpoints(options); // サンドボックスの印と、本番との切り替え（admin.html）
 app.MapServerRestart(options, dataDir); // サーバーの再起動（司令用管理画面。管理者だけ。systemd に起こし直してもらう）
 app.MapDiscordEndpoints(options);
 app.MapExtensionEndpoints(options);
@@ -282,3 +290,4 @@ rail.Turns.Changed += _ => rinjiCars.SyncRinji(rinji.DepotCars());
 app.RestoreAfterRestart(dataDir); // 司令用管理画面から再起動したときは、前のロープレ時刻・運転モードに戻す（Data/RestartState.json）
 
 app.Run();
+return Environment.ExitCode; // 画面からの再起動は 0 でない値で終わる（ServerRestartEndpoints）

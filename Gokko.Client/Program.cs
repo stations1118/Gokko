@@ -69,6 +69,11 @@ internal static class Program
         // 新しい版があれば、ログインの前に聞いて入れ替える（入れ替えて起動し直したら、この exe は終わる）
         if (ClientUpdate.Run()) return;
 
+        // 本番用とサンドボックス用は同時に動かさない。サンドボックス用なら、設定を分けて、ウィンドウに印を付ける
+        if (SandboxClient.OtherIsRunning()) return;
+        SandboxClient.CopySettingsOnce();
+        SandboxClient.MarkWindows();
+
         var config = ClientConfig.Load();
         if (ClientConfig.LoadMessage.Length > 0)
             MessageBox.Show(ClientConfig.LoadMessage, "Gokko（設定）", MessageBoxButtons.OK, MessageBoxIcon.Warning);

@@ -9,7 +9,7 @@ internal sealed class DispatcherKeys
 {
     public Keys Answer { get; set; } = Keys.F7;
     public Keys Mode { get; set; } = Keys.F8;
-    private static string FilePath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "GokkoClient", "radio-keys.json");
+    private static string FilePath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), SandboxClient.ConfigFolder, "radio-keys.json");
     public static string Label(Keys key) => new KeysConverter().ConvertToString(key) ?? key.ToString();
     public static string? Validate(Keys answer, Keys mode)
     {
