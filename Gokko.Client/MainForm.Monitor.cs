@@ -4,20 +4,21 @@ using TrainCrew;
 namespace Gokko.Client;
 
 /// <summary>
-/// 号車の表の画面（運転士・車掌・空調設定・状態監視）。
-/// ゲームの値（TciLink の LastRaw の CarStates）は読むだけ。号車ごとの空調はサーバーの配信（ClientState.Monitor）の値で描く。
+/// 号車の表の画面（運転士・車掌・空調設定・状態監視・故障情報）。
+/// ゲームの値（TciLink の LastRaw の CarStates）は読むだけ。号車ごとの空調・故障はサーバーの配信（ClientState.Monitor）の値で描く。
 /// サーバーの Cars は 1号車から。ゲームの CarStates は、Monitor.Reversed が true のとき逆の並びなので、1号車からに直して使う。
 /// </summary>
 public sealed partial class MainForm
 {
     private const string DriverScreenHelp =
-        "各車両の戸閉・モータ電流・空制・乗車率を出します。\n\n" +
+        "各車両の戸閉・モータ電流・空制・乗車率・故障を出します。\n\n" +
         "戸閉: ドアが開いている車両が橙「開」。\n" +
         "モータ電流: モータのある車両で、電流が流れていれば橙。\n" +
-        "空制: ブレーキシリンダに圧がこもっていれば橙。";
+        "空制: ブレーキシリンダに圧がこもっていれば橙。\n" +
+        "故障: 故障した車両が赤「空調」。";
 
     private const string ConductorScreenHelp =
-        "各車両の戸閉・乗車率・ラインデリア・室温・設定温度を出します。\n\n" +
+        "各車両の戸閉・乗車率・ラインデリア・室温・設定温度・故障を出します。\n\n" +
         "設定: 冷房自動・暖房自動のときだけ設定温度を出します。";
 
     private const string AcScreenHelp =
@@ -31,7 +32,9 @@ public sealed partial class MainForm
     private readonly CarGrid _conductorGrid = new();
     private readonly CarGrid _acGrid = new();
     private readonly CarGrid _stateGrid = new();
+    private readonly CarGrid _faultGrid = new() { Dock = DockStyle.Top, Height = 44 };
     private readonly System.Windows.Forms.Timer _monitorTimer = new() { Interval = 200 };
+    private readonly FaultAlarm _faultAlarm = new();
     private bool _inMonitor;
     private string _monitorError = "";
 
@@ -46,6 +49,13 @@ public sealed partial class MainForm
     private StateView _stateView = StateView.Run;
     private readonly Dictionary<StateView, MonitorKey> _stateKeys = new();
 
+    // 故障情報
+    private readonly HashSet<long> _faultSeen = new();   // もう知らせた故障
+    private int _faultPrev = -1;                         // 故障情報を開く前の画面
+    private readonly Label _faultWhat = new(), _faultWhen = new(), _faultAction = new();
+    private MonitorKey _faultAckKey = null!, _faultResetKey = null!;
+    private bool _faultResetting;
+
     // ---- ゲームの値と、サーバーの号車ごとの値を、1号車からの並びにそろえたもの ----
 
     private readonly record struct CarGame(bool DoorOpen, bool HasMotor, bool HasPantograph, float Amp, float Bc, int? Load);
@@ -58,6 +68,7 @@ public sealed partial class MainForm
         public bool HasRun;
         public int Power, Brake;
         public bool Emergency, Regen;
+        public List<TrainFaultView> Faults = [];
     }
 
     private Snapshot? _previewSnapshot; // 見本の画像だけ、見本の値を入れる
@@ -67,6 +78,7 @@ public sealed partial class MainForm
         _monitorTimer.Tick += (_, _) =>
         {
             if (_previewMode) return;
+            _faultAlarm.Tick();
             RefreshMonitor();
         };
         _monitorTimer.Start();
@@ -106,6 +118,7 @@ public sealed partial class MainForm
             snap.Regen = lamps != null && lamps.TryGetValue(PanelLamp.RegenerativeBrake, out var rg) && rg;
         }
 
+        if (mon != null && _role != CrewRole.Rider) snap.Faults = mon.Faults;
         return snap;
     }
 
@@ -117,11 +130,13 @@ public sealed partial class MainForm
         try
         {
             var snap = BuildSnapshot();
+            UpdateFaults(snap);
             var page = _pageIndex;
             if (page == _driverPage) _driverGrid.SetRows(DriverRows(snap), snap.Cars);
             else if (page == _conductorPage) _conductorGrid.SetRows(ConductorRows(snap), snap.Cars);
             else if (page == _acPage) UpdateAcPage(snap);
             else if (page == _statePage) UpdateStatePage(snap);
+            else if (page == _faultPage) UpdateFaultPage(snap);
         }
         catch (Exception ex)
         {
@@ -139,9 +154,11 @@ public sealed partial class MainForm
 
     // ---- 行の作り方 ----
 
-    /// <summary>号車の番号の行。</summary>
+    private static bool IsFault(Snapshot s, int i) => s.Server[i]?.Fault == true || s.Faults.Any(f => f.Car == i + 1);
+
+    /// <summary>号車の番号の行。故障した車両だけ赤。</summary>
     private static GridRow NumberRow(Snapshot s) =>
-        new("", Enumerable.Range(0, s.Cars).Select(i => new GridCell((i + 1).ToString(), default, Mon.Text)).ToArray());
+        new("", Enumerable.Range(0, s.Cars).Select(i => new GridCell((i + 1).ToString(), IsFault(s, i) ? Mon.Red : default, Mon.Text)).ToArray());
 
     private static GridRow CellRow(Snapshot s, string name, Func<int, GridCell> cell, GridRowKind kind = GridRowKind.Normal) =>
         new(name, Enumerable.Range(0, s.Cars).Select(cell).ToArray(), kind);
@@ -157,13 +174,16 @@ public sealed partial class MainForm
 
     private static GridCell DoorCell(Snapshot s, int i) => s.Game[i] is { DoorOpen: true } ? GridCell.Orange("開") : GridCell.Empty;
 
+    private static GridCell FaultCell(Snapshot s, int i) => IsFault(s, i) ? GridCell.Red("空調") : GridCell.Empty;
+
     private List<GridRow> DriverRows(Snapshot s) =>
     [
         NumberRow(s),
         CellRow(s, "戸閉", i => DoorCell(s, i)),
         CellRow(s, "モータ電流", i => s.Game[i] is { HasMotor: true } g && Math.Abs(g.Amp) >= 1 ? GridCell.Orange() : GridCell.Empty),
         CellRow(s, "空制", i => s.Game[i] is { } g && g.Bc >= 10 ? GridCell.Orange() : GridCell.Empty),
-        CellRow(s, "乗車率", i => LoadCell(s, i))
+        CellRow(s, "乗車率", i => LoadCell(s, i)),
+        CellRow(s, "故障", i => FaultCell(s, i))
     ];
 
     private static GridCell FanCell(Snapshot s, int i) =>
@@ -181,12 +201,14 @@ public sealed partial class MainForm
         CellRow(s, "乗車率", i => LoadCell(s, i)),
         CellRow(s, "ラインデリア", i => FanCell(s, i)),
         CellRow(s, "室温", i => TempCell(s, i)),
-        CellRow(s, "設定", i => SetCell(s, i))
+        CellRow(s, "設定", i => SetCell(s, i)),
+        CellRow(s, "故障", i => FaultCell(s, i))
     ];
 
     private static GridCell ModeCell(Snapshot s, int i)
     {
         if (s.Server[i] is not { } c) return GridCell.Empty;
+        if (IsFault(s, i)) return GridCell.Red("故障");
         return c.Mode switch
         {
             AcMode.CoolAuto => GridCell.Cyan("冷房自動"),
@@ -206,7 +228,7 @@ public sealed partial class MainForm
         // 号車のマスは押せる。個別設定で選んでいる号車は、白と青で点滅
         var numbers = new GridRow("", Enumerable.Range(0, s.Cars).Select(i =>
             _acSelected.Contains(i) && blink ? new GridCell((i + 1).ToString(), Color.White, Color.Black)
-            : new GridCell((i + 1).ToString(), Mon.Key, Mon.Text)).ToArray(), clickable: true);
+            : new GridCell((i + 1).ToString(), IsFault(s, i) ? Mon.Red : Mon.Key, Mon.Text)).ToArray(), clickable: true);
         return
         [
             numbers,
@@ -346,7 +368,7 @@ public sealed partial class MainForm
                 var supply = Enumerable.Range(0, s.Cars).Where(i => s.Game[i] is { HasPantograph: true }).ToList();
                 var known = s.Server.All(c => c != null) && supply.Count > 0;
                 var output = known
-                    ? (int)Math.Round(s.Server.Sum(c => 18 + (c!.Fan ? 3 : 0) + (c.Mode == AcMode.Off ? 0 : c.Mode == AcMode.Vent ? 4 : c.Mode == AcMode.CoolForce ? 30 : 22)) / (double)supply.Count)
+                    ? (int)Math.Round(s.Server.Sum(c => 18 + (c!.Fan ? 3 : 0) + (c.Fault || c.Mode == AcMode.Off ? 0 : c.Mode == AcMode.Vent ? 4 : c.Mode == AcMode.CoolForce ? 30 : 22)) / (double)supply.Count)
                     : (int?)null;
                 bool Has(int i) => s.Game[i] is { HasPantograph: true };
                 return
@@ -372,5 +394,114 @@ public sealed partial class MainForm
             if (key.BackColor != back) key.BackColor = back;
             if (key.ForeColor != fore) key.ForeColor = fore;
         }
+    }
+
+    // ---- 故障情報 ----
+
+    private Control BuildFaultPage()
+    {
+        var info = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Padding = new Padding(60, 14, 20, 0) };
+        info.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        info.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        void Line(string caption, Label value)
+        {
+            info.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            info.Controls.Add(new Label { Text = caption, AutoSize = true, ForeColor = Mon.Caption, Font = new Font(Font.FontFamily, 11f), Margin = new Padding(0, 6, 18, 6) });
+            value.AutoSize = true;
+            value.ForeColor = Mon.Text;
+            value.Font = new Font(Font.FontFamily, 11f);
+            value.Margin = new Padding(0, 6, 0, 6);
+            info.Controls.Add(value);
+        }
+
+        Line("故障内容", _faultWhat);
+        Line("発生時刻", _faultWhen);
+        Line("処　　置", _faultAction);
+
+        _faultAckKey = MakeKey("確認", () => _faultAlarm.Stop());
+        _faultResetKey = MakeKey("リセット", () => _ = ResetFaultsAsync());
+        var main = new Panel();
+        main.Controls.Add(info);
+        main.Controls.Add(_faultGrid);
+        return Compose(main, KeyStrip(Row(_faultAckKey, _faultResetKey, MakeKey("戻る", LeaveFaultPage))));
+    }
+
+    private async Task ResetFaultsAsync()
+    {
+        if (_faultResetting) return;
+        _faultResetting = true;
+        try
+        {
+            foreach (var f in BuildSnapshot().Faults.Where(f => f.Stage != FaultStage.Resetting).ToList())
+            {
+                var reason = await _server.ResetTrainFaultAsync(f.Id);
+                if (reason.Length > 0)
+                {
+                    ShowMessage(reason);
+                    KeyBeep.Error();
+                }
+            }
+        }
+        finally
+        {
+            _faultResetting = false;
+        }
+    }
+
+    private void OpenFaultPage()
+    {
+        if (_faultPage < 0) return;
+        if (_pageIndex != _faultPage) _faultPrev = _pageIndex;
+        ShowPage(_faultPage);
+    }
+
+    private void LeaveFaultPage()
+    {
+        var back = _faultPrev >= 0 && _faultPrev != _faultPage ? _faultPrev : _role == CrewRole.Driver ? _driverPage : _conductorPage;
+        ShowPage(back);
+    }
+
+    private void UpdateFaultPage(Snapshot s)
+    {
+        _faultGrid.SetRows([NumberRow(s)], s.Cars);
+        var faults = s.Faults.OrderBy(f => f.Id).ToList();
+        var first = faults.FirstOrDefault();
+        SetText(_faultWhat, string.Join("\n", faults.Select(f => $"{f.Car}号車　{f.Kind}")));
+        SetText(_faultWhen, first?.StartedGameTime ?? "");
+        SetText(_faultAction, first == null ? "" : first.Stage switch
+        {
+            FaultStage.Resetting => "リセット中",
+            FaultStage.Failed => "復帰せず　司令へ報告",
+            _ => "リセット扱い　復帰しないとき司令へ報告"
+        });
+        var canReset = (AcCanOperate || _previewMode) && faults.Any(f => f.Stage != FaultStage.Resetting);
+        if (_faultResetKey.Enabled != canReset) _faultResetKey.Enabled = canReset;
+    }
+
+    /// <summary>
+    /// 故障の出入り: 新しい故障（Id が初めて）が来たら、運転士・車掌では故障情報をひとりでに開いて警報音を鳴らす
+    /// （ウィンドウを前に出さない）。故障がなくなったら音を止め、故障情報なら前の画面に戻る。見出しの帯の［故障］キーも合わせる。
+    /// </summary>
+    private void UpdateFaults(Snapshot s)
+    {
+        if (_faultPage < 0) return; // 添乗など、故障を出さない
+        var faults = s.Faults;
+        foreach (var f in faults)
+        {
+            if (!_faultSeen.Add(f.Id)) continue;
+            if (_pageIndex != _faultPage) OpenFaultPage();
+            if (!_previewMode) _faultAlarm.Start();
+        }
+
+        var any = faults.Count > 0;
+        if (!any)
+        {
+            _faultAlarm.Stop();
+            if (_pageIndex == _faultPage) LeaveFaultPage(); // 直って故障がなくなった
+        }
+
+        if (_faultKey.Visible != any) _faultKey.Visible = any;
+        var gap = any && _incidentKey.Visible;
+        if (_faultGap.Visible != gap) _faultGap.Visible = gap;
     }
 }

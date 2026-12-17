@@ -61,6 +61,37 @@ public sealed class CarMonitor
 
     /// <summary>乗車率（%）。分からなければ null。</summary>
     public int? Load { get; set; }
+
+    /// <summary>空調装置が故障しているか。</summary>
+    public bool Fault { get; set; }
+}
+
+/// <summary>故障の段階。</summary>
+public enum FaultStage
+{
+    /// <summary>発生中</summary>
+    Active,
+    /// <summary>リセット中</summary>
+    Resetting,
+    /// <summary>復帰せず</summary>
+    Failed
+}
+
+/// <summary>列車に起きている故障（原因は含めない）。</summary>
+public sealed class TrainFaultView
+{
+    public long Id { get; set; }
+
+    /// <summary>故障の種類（"空調装置故障"）。</summary>
+    public string Kind { get; set; } = "";
+
+    /// <summary>号車（1〜）。</summary>
+    public int Car { get; set; }
+
+    /// <summary>発生したロープレ時刻（"HH:mm:ss"）。時刻がなければ空。</summary>
+    public string StartedGameTime { get; set; } = "";
+
+    public FaultStage Stage { get; set; }
 }
 
 /// <summary>列車のモニター（運転士・車掌・添乗へ）。</summary>
@@ -71,4 +102,6 @@ public sealed class TrainMonitorState
 
     /// <summary>ゲームの CarStates の並びが、1号車からの順の逆なら true。</summary>
     public bool Reversed { get; set; }
+
+    public List<TrainFaultView> Faults { get; set; } = new();
 }

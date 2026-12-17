@@ -108,10 +108,13 @@ public static class Protocol
     /// <summary>運転士・車掌: 車内放送・車外放送を流す・止める。引数 <see cref="OnboardChannel"/>（None で止める）、戻り値 <see cref="TrainRadioResult"/>。</summary>
     public const string SetOnboardBroadcast = "SetOnboardBroadcast";
 
-    // ---- 号車ごとの空調（古いサーバーにはない。JoinResult.Monitor が false。通信の版は上げない） ----
+    // ---- 号車ごとの空調・故障（古いサーバーにはない。JoinResult.Monitor が false。通信の版は上げない） ----
 
     /// <summary>運転士・車掌: 空調の操作。引数 <see cref="AcCommand"/>、戻り値 string（空なら成功、ほかは断った訳）。</summary>
     public const string SetTrainAc = "SetTrainAc";
+
+    /// <summary>運転士・車掌: 空調装置故障のリセット。引数 long（<see cref="TrainFaultView.Id"/>）、戻り値 string（空なら成功、ほかは断った訳）。</summary>
+    public const string ResetTrainFault = "ResetTrainFault";
 
     /// <summary>運転士・車掌: インターホンの入・切。引数 bool、戻り値 <see cref="TrainRadioResult"/>。</summary>
     public const string SetIntercom = "SetIntercom";

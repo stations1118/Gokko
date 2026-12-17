@@ -53,7 +53,7 @@ public sealed class JoinResult
     /// <summary>サーバーが駅係員を扱えるか。古いサーバーは送ってこない（false）ので、クライアントは駅係員として参加しない。</summary>
     public bool StationStaff { get; set; }
 
-    /// <summary>サーバーが号車ごとの空調（<see cref="ClientState.Monitor"/>）を扱えるか。古いサーバーは false。</summary>
+    /// <summary>サーバーが号車ごとの空調・故障（<see cref="ClientState.Monitor"/>）を扱えるか。古いサーバーは false。</summary>
     public bool Monitor { get; set; }
 }
 
@@ -250,7 +250,7 @@ public sealed class ClientState
     /// <summary>列車ごとの放送装置の状態（その人から見たもの）。列番がなければ null。</summary>
     public OnboardState? Onboard { get; set; }
 
-    /// <summary>運転士・車掌・添乗へ: 号車ごとの空調。列番か両数が分からなければ null。自動運転列車・司令員・駅係員へは作らない。</summary>
+    /// <summary>運転士・車掌・添乗へ: 号車ごとの空調と故障。列番か両数が分からなければ null。自動運転列車・司令員・駅係員へは作らない。</summary>
     public TrainMonitorState? Monitor { get; set; }
 
     /// <summary>駅係員へ: 立っているホームと、そこにいる列車。ほかの人には null。</summary>

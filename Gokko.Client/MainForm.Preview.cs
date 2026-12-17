@@ -4,7 +4,7 @@ namespace Gokko.Client;
 
 /// <summary>
 /// 開発用: メイン画面の見本の画像（どの画面も並べた1枚の PNG と、画面ごとの PNG）。環境変数 GOKKO_MAIN_PREVIEW に PNG のパスを入れて起動すると作って終わる。
-/// GOKKO_MAIN_PREVIEW_ROLE（Driver／Conductor／Rider）で役を、GOKKO_MAIN_PREVIEW_MODE=CrossingOnly で特発だけのモードを選ぶ。GOKKO_MAIN_CARS で両数（1〜10）を変えられる。
+/// GOKKO_MAIN_PREVIEW_ROLE（Driver／Conductor／Rider）で役を、GOKKO_MAIN_PREVIEW_MODE=CrossingOnly で特発だけのモードを選ぶ。GOKKO_MAIN_CARS で両数（1〜10）を変えられる。GOKKO_MAIN_PREVIEW_FAULT=0 で故障のない見本。
 /// サーバーにはつながない。表の中身・列番・号車の値は見本の値。
 /// </summary>
 public sealed partial class MainForm
@@ -13,7 +13,7 @@ public sealed partial class MainForm
     internal static string? PreviewFont;
 
     /// <summary>見本の号車の値（見本の HTML と同じ）。running: 走っている（ブレーキ中）か、駅に止まってドアが開いているか。</summary>
-    private static Snapshot PreviewSnapshot(int cars, bool running)
+    private static Snapshot PreviewSnapshot(int cars, bool running, bool withFault)
     {
         double[] temp = [25.8, 26.1, 29.4, 26.0, 25.9, 26.2];
         int[] load = [62, 71, 88, 80, 65, 54];
@@ -27,10 +27,13 @@ public sealed partial class MainForm
             snap.Game[i] = new CarGame(!running, motor, panto, motor && running ? -182 : 0, running ? motor ? 60 : 190 : 240, load[i % 6]);
             snap.Server[i] = new CarMonitor
             {
-                Mode = AcMode.CoolAuto, Target = 26, Fan = i % 6 == 2, Temp = temp[i % 6], Load = load[i % 6]
+                Mode = AcMode.CoolAuto, Target = 26, Fan = i % 6 == 2, Temp = temp[i % 6], Load = load[i % 6], Fault = withFault && i % 6 == 2
             };
         }
 
+        if (withFault)
+            snap.Faults = [new TrainFaultView { Id = 1, Kind = "空調装置故障", Car = Math.Min(3, cars), StartedGameTime = "13:05:31", Stage = FaultStage.Active }];
+        if (withFault && cars >= 3) snap.Server[Math.Min(2, cars - 1)]!.Fault = true;
         return snap;
     }
 
@@ -73,6 +76,7 @@ public sealed partial class MainForm
         form._incidentLabel.Text = "◆ 赤山町1号踏切\n　踏切支障（12:48:10）";
         form._restoreButton.Enabled = true;
         form._restoreButton.BackColor = Mon.Red;
+        form._faultSeen.Add(1); // 見本では、故障情報をひとりでに開かない
         form._previewBlink = true;
         var dir = Path.ChangeExtension(path, null) + "-shots";
         Directory.CreateDirectory(dir);
@@ -90,14 +94,14 @@ public sealed partial class MainForm
         void Page(int index, string name, Snapshot? snap = null)
         {
             if (index < 0) return;
-            form._previewSnapshot = snap ?? PreviewSnapshot(cars, running: false);
+            form._previewSnapshot = snap ?? PreviewSnapshot(cars, running: false, withFault: role != CrewRole.Rider && Environment.GetEnvironmentVariable("GOKKO_MAIN_PREVIEW_FAULT") != "0");
             form.ShowPage(index);
             form.RefreshMonitor();
             Shot(name);
         }
 
-        var stopped = PreviewSnapshot(cars, running: false);
-        var running = PreviewSnapshot(cars, running: true);
+        var stopped = PreviewSnapshot(cars, running: false, withFault: role != CrewRole.Rider && Environment.GetEnvironmentVariable("GOKKO_MAIN_PREVIEW_FAULT") != "0");
+        var running = PreviewSnapshot(cars, running: true, withFault: role != CrewRole.Rider && Environment.GetEnvironmentVariable("GOKKO_MAIN_PREVIEW_FAULT") != "0");
 
         form._previewSnapshot = stopped;
         form.RefreshMonitor();
@@ -137,6 +141,7 @@ public sealed partial class MainForm
             }
         }
 
+        Page(form._faultPage, "fault", stopped);
         Page(form._commPage, "comm", stopped);
         Page(form._broadcastPage, "broadcast", stopped);
         Page(form._radioPage, "radio", stopped);

@@ -273,6 +273,24 @@
     <h2>特発動作監視</h2>
     <div id="incidents"></div>
   </section>
+  <section id="troubleSec" data-group="運行" data-title="トラブル">
+    <h2>トラブル</h2>
+    <div id="troubleErr" class="ng"></div>
+    <div id="troubleFaults"></div>
+    <div class="row">
+      <label>列車 <select id="trTrain"></select></label>
+      <label>号車 <select id="trCar"></select></label>
+      <label>原因 <select id="trCause"></select></label>
+      <button id="trGo" class="primary">発生</button>
+      <button id="trLottery">今すぐ抽選</button>
+    </div>
+    <div class="row"><span>ランダム</span><span id="trRandom" class="status muted">-</span>
+      <button id="trOn" class="primary">開始</button><button id="trOff">停止</button>
+      <label>何日に1回 <input id="trEvery" size="4" inputmode="decimal"></label><button id="trEverySet">設定</button></div>
+    <div id="trDays" class="row"></div>
+    <div class="row"><span>外気温</span><b id="trOutside">-</b>
+      <input id="trOutsideInput" size="4" inputmode="decimal" placeholder="度"><button id="trOutsideSet">手の値にする</button><button id="trOutsideAuto">自動</button></div>
+  </section>
   <section id="randomSec" data-group="サーバー設定" data-title="特発動作設定">
     <h2>特発動作設定</h2>
     <div class="row"><span id="randomState" class="status muted">-</span>
@@ -1203,6 +1221,88 @@
   document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !picker.hidden) closePicker(); });
   load();
   setInterval(load, 10000);
+})();
+</script>
+<script>
+// トラブル（空調装置故障）: 起こす・修繕へ・取り消す・ランダム・原因ごとの修繕日数・外気温（/api/dia/trouble）
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const esc = Gokko.esc;
+  async function api(method, path, body) {
+    let key = "";
+    try { key = localStorage.getItem("gokkoDiaKey") || ""; } catch (e) {}
+    const token = GokkoCrew.token();
+    if (!key && !token) return null;
+    const { res, json } = await Gokko.request("/api/dia/trouble" + path, {
+      method, headers: { "X-Dia-Key": key, ...(token ? { "X-Crew-Token": token } : {}) }, body,
+    });
+    const j = json || {};
+    if (res.status === 401 && window.gokkoDiaLoginError) throw window.gokkoDiaLoginError(j);
+    if (!res.ok) throw new Error(Gokko.errorText(j, res));
+    return j;
+  }
+  const stageText = { Active: "発生中", Resetting: "リセット中", Failed: "復帰せず" };
+  let trainsKey = "", trains = [], daysKey = "", listHtml = "";
+  // 選びかけの値を消さないように、選択肢が変わったときだけ作り直し、前の選択を戻す
+  function fill(sel, items, keep) {
+    const html = items.map((o) => `<option value="${esc(o.v)}">${esc(o.t)}</option>`).join("");
+    if (sel.dataset.html === html) return;
+    const old = sel.value;
+    sel.innerHTML = html; sel.dataset.html = html;
+    if (items.some((o) => o.v === old)) sel.value = old; else if (keep) sel.value = items[0] ? items[0].v : "";
+  }
+  function fillCars() {
+    const t = trains.find((x) => x.train === $("trTrain").value);
+    fill($("trCar"), [{ v: "", t: "おまかせ" }, ...(t ? t.cars.map((c) => ({ v: String(c.car), t: `${c.car}号車（${c.set}）` })) : [])], true);
+  }
+  async function refresh() {
+    let r;
+    try { r = await api("GET", ""); $("troubleErr").textContent = ""; } catch (e) { $("troubleErr").textContent = e.message; return; }
+    if (!r) return;
+    const html = r.faults.length === 0 ? `<div class="muted">故障はありません</div>`
+      : `<table>${r.faults.map((f) => `<tr><td><b>${esc(f.train)}</b> 運行${esc(f.unyo || "？")}</td><td>${esc(f.set)} ${esc(f.car)}号車</td>
+          <td>空調装置故障${f.cause ? `（${esc(f.cause)}）` : ""}</td><td>${esc(stageText[f.stage] || f.stage)}${f.repaired ? "・修繕へ回した" : ""}</td>
+          <td class="muted">${esc(f.startedGameTime)}</td>
+          <td>${f.repaired ? "" : `<button data-tr-repair="${esc(f.id)}">修繕へ</button> `}<button data-tr-clear="${esc(f.id)}" class="danger">取消</button></td></tr>`).join("")}</table>`;
+    if (html !== listHtml) { $("troubleFaults").innerHTML = html; listHtml = html; }
+    trains = r.trains;
+    fill($("trTrain"), r.trains.map((t) => ({ v: t.train, t: `${t.train}（運行${t.unyo || "？"}）` })), true);
+    fillCars();
+    fill($("trCause"), [{ v: "", t: "おまかせ" }, ...r.causes.map((c) => ({ v: c.name, t: c.name }))], true);
+    $("trRandom").textContent = r.random.enabled ? "動作中" : "停止中";
+    $("trRandom").className = "status " + (r.random.enabled ? "ok" : "muted");
+    if (document.activeElement !== $("trEvery")) $("trEvery").value = r.random.everyDays;
+    const dk = JSON.stringify(r.causes);
+    if (dk !== daysKey && !$("trDays").contains(document.activeElement)) {
+      daysKey = dk;
+      $("trDays").innerHTML = r.causes.map((c) => `<label>${esc(c.name)} <input data-tr-days="${esc(c.name)}" size="3" inputmode="numeric" value="${esc(c.days)}">日</label>`).join("")
+        + `<button id="trDaysSet">修繕日数を設定</button>`;
+    }
+    $("trOutside").textContent = `${r.outside.value}度（${r.outside.manual ? "手の値" : "自動"}）`;
+  }
+  async function act(method, path, body) {
+    try { await api(method, path, body); $("troubleErr").textContent = ""; await refresh(); }
+    catch (e) { $("troubleErr").textContent = e.message; }
+  }
+  $("trTrain").onchange = fillCars;
+  $("trGo").onclick = () => act("POST", "/trigger", { train: $("trTrain").value, car: $("trCar").value ? Number($("trCar").value) : null, cause: $("trCause").value || null });
+  $("trLottery").onclick = () => act("POST", "/lottery", {});
+  $("trOn").onclick = () => act("POST", "/settings", { enabled: true });
+  $("trOff").onclick = () => act("POST", "/settings", { enabled: false });
+  $("trEverySet").onclick = () => act("POST", "/settings", { everyDays: Number($("trEvery").value) });
+  $("trOutsideSet").onclick = () => act("POST", "/settings", { outside: Number($("trOutsideInput").value) });
+  $("trOutsideAuto").onclick = () => act("POST", "/settings", { outsideAuto: true });
+  $("troubleSec").addEventListener("click", (e) => {
+    const rep = e.target.closest("[data-tr-repair]"), clr = e.target.closest("[data-tr-clear]");
+    if (rep) act("POST", "/repair", { id: Number(rep.dataset.trRepair) });
+    else if (clr) act("POST", "/clear", { id: Number(clr.dataset.trClear) });
+    else if (e.target.id === "trDaysSet") {
+      const days = {};
+      document.querySelectorAll("#trDays [data-tr-days]").forEach((i) => { days[i.dataset.trDays] = Number(i.value); });
+      daysKey = ""; act("POST", "/settings", { days });
+    }
+  });
+  refresh(); setInterval(refresh, 1000);
 })();
 </script>
 <script src="dia-ticket-receipts.js"></script>

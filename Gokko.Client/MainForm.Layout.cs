@@ -114,7 +114,16 @@ public sealed partial class MainForm
         _pageTitle.Margin = new Padding(0, 2, 0, 6);
         _pageTitle.Padding = new Padding(0, 0, 4, 0);
         screen.Controls.Add(_pageTitle, 0, 1);
-        // 見出しの帯の右端: 小さな［i］（説明）とと、［特発］（特発のポップを閉じたあとにまた開く）
+        // 見出しの帯の右端: 小さな［i］（説明）と、［特発］（特発のポップを閉じたあとにまた開く）、［故障］（故障情報を開く）
+        _faultKey.Dock = DockStyle.Right;
+        _faultKey.Width = 60;
+        _faultKey.Font = Font;
+        _faultKey.BackColor = Mon.Red;
+        _faultKey.Click += (_, _) => OpenFaultPage();
+        _faultGap.Dock = DockStyle.Right;
+        _faultGap.Width = 6;
+        _faultGap.BackColor = Color.Transparent;
+        _faultGap.Visible = false;
         _incidentKey.Dock = DockStyle.Right;
         _incidentKey.Width = 60;
         _incidentKey.Font = Font;
@@ -124,6 +133,8 @@ public sealed partial class MainForm
         var help = new MonitorKey { Text = "i", Dock = DockStyle.Right, Width = 30, Font = new Font("Georgia", 11f, FontStyle.Bold | FontStyle.Italic), TakesFocus = false };
         help.Click += (_, _) => ShowHelp(!_helpPopup.Visible);
         _tips.SetToolTip(help, "この画面の説明");
+        _pageTitle.Controls.Add(_faultKey);
+        _pageTitle.Controls.Add(_faultGap);
         _pageTitle.Controls.Add(_incidentKey);
         _pageTitle.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 6, BackColor = Color.Transparent }); // キーとキーの間
         _pageTitle.Controls.Add(help); // 後に足したものほど右（いちばん右が［i］）
@@ -169,6 +180,10 @@ public sealed partial class MainForm
                 "走行: 電流の棒・モータ電流・架線電圧・ノッチ。\n\n" +
                 "ブレーキ: ブレーキシリンダ圧・回生・ノッチ。\n\n" +
                 "電源: パンタグラフのある車両の出力電流・電圧・周波数。");
+            _faultPage = AddPage("故障情報", BuildFaultPage(),
+                "起きている故障を出します。新しい故障が起きると、この画面がひとりでに開いて、警報音が鳴ります。\n\n" +
+                "確認: 警報音を止めます（自分のクライアントだけ）。\n\n" +
+                "リセット: 装置を再起動します。直らないときは、列車無線で司令に報告してください。");
         }
 
         BuildIncidentPopup(); // 特発は、どの画面の上にも重ねて出す
@@ -180,6 +195,8 @@ public sealed partial class MainForm
         return screen;
     }
 
+    private readonly MonitorKey _faultKey = new() { Text = "故障", Visible = false };
+    private readonly Panel _faultGap = new();
     private readonly List<(MonitorKey Key, int Page)> _tabs = new();
 
     /// <summary>下の切替キー: タブレット｜運行設定｜運転士｜車掌｜運転情報｜空調設定｜通信｜メニュー（8つ収まる同じ幅。出さないものは詰める）。</summary>
@@ -242,7 +259,7 @@ public sealed partial class MainForm
         if (!_previewMode) RefreshMonitor();
     }
 
-    /// <summary>見出しの帯: ふだんは画面の名前。お知らせがあるあいだ（5秒）は、緑の帯でお知らせを出す。</summary>
+    /// <summary>見出しの帯: ふだんは画面の名前（故障情報は赤）。お知らせがあるあいだ（5秒）は、緑の帯でお知らせを出す。</summary>
     private void UpdateBar()
     {
         if (_messageShown)
@@ -254,14 +271,15 @@ public sealed partial class MainForm
         }
         else if (_pageIndex >= 0)
         {
-            _pageTitle.BackColor = Mon.Bar;
+            var fault = _pageIndex == _faultPage;
+            _pageTitle.BackColor = fault ? Mon.Red : Mon.Bar;
             _pageTitle.TextAlign = ContentAlignment.MiddleCenter;
             _pageTitle.Font = new Font(Font.FontFamily, 13f);
-            _pageTitle.Text = "◆　" + string.Join(" ", _pages[_pageIndex].Title.ToCharArray());
+            _pageTitle.Text = (fault ? "▲　" : "◆　") + string.Join(" ", _pages[_pageIndex].Title.ToCharArray());
         }
     }
 
-    /// <summary>切替キーの色: 運行設定・運転士・車掌・運転情報は、選んでいる画面が水色。ほかの画面（空調設定・通信・メニューとその下）では、全部ふつうの色。</summary>
+    /// <summary>切替キーの色: 運行設定・運転士・車掌・運転情報は、選んでいる画面が水色。ほかの画面（空調設定・通信・メニューとその下・故障情報）では、全部ふつうの色。</summary>
     private void UpdateKeyColors()
     {
         foreach (var (key, page) in _tabs)

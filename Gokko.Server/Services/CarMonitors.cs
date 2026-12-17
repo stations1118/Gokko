@@ -14,10 +14,37 @@ public sealed class CarSetting
     public double Temp { get; set; }
 }
 
-/// <summary>CarMonitor.json の中身。空調の設定と、外気温の手の値が入る。</summary>
+/// <summary>起こした故障1件（原因は運転士・車掌には出さない）。故障は編成番号と編成の中の何両目かに付く。</summary>
+public sealed class FaultRec
+{
+    public long Id { get; set; }
+    public string Train { get; set; } = "";
+    public string Unyo { get; set; } = "";
+    public string Set { get; set; } = "";
+    /// <summary>編成の中の何両目か（1〜）。</summary>
+    public int Index { get; set; }
+    /// <summary>起こしたときの号車（表示用）。</summary>
+    public int Car { get; set; }
+    public string Cause { get; set; } = "";
+    public int Days { get; set; }
+    public FaultStage Stage { get; set; }
+    public string StartedGameTime { get; set; } = "";
+    public DateTime? ResetAtUtc { get; set; }
+    /// <summary>修繕へ回したか（回したあとも、その日のうちはその編成に乗ると故障のまま出る）。</summary>
+    public bool Repaired { get; set; }
+    [JsonIgnore] public DateTime? AbsentSinceUtc { get; set; }
+}
+
+/// <summary>CarMonitor.json の中身。空調の設定のほか、故障・故障の設定・外気温の手の値・くじの結果も入る。</summary>
 public sealed class MonitorData
 {
     public Dictionary<string, CarSetting> Sets { get; set; } = new();
+    public List<FaultRec> Faults { get; set; } = new();
+    public long NextFaultId { get; set; } = 1;
+    /// <summary>原因ごとの修繕日数（既定から変えたもの）。</summary>
+    public Dictionary<string, int> RepairDays { get; set; } = new();
+    public bool RandomEnabled { get; set; }
+    public double EveryDays { get; set; } = 2.5;
     /// <summary>外気温の手の値（null なら自動）。</summary>
     public double? Outside { get; set; }
     /// <summary>最後に見た日（CarAssign の何日目か）。</summary>
@@ -82,7 +109,7 @@ public sealed class CarMonitors : BackgroundService
         Load();
     }
 
-    /// <summary>設定の記録を読み書きするときのロック。</summary>
+    /// <summary>設定・故障の記録を読み書きするときのロック（TrainFaults も同じロックを使う）。</summary>
     public object Lock => _lock;
 
     /// <summary>記録の中身（<see cref="Lock"/> の中で読み書きし、変えたら <see cref="Save"/>）。</summary>
@@ -208,17 +235,17 @@ public sealed class CarMonitors : BackgroundService
         s = outside >= 22 ? new CarSetting { Mode = AcMode.CoolAuto, Target = 26 }
             : outside <= 15 ? new CarSetting { Mode = AcMode.HeatAuto, Target = 20 }
             : new CarSetting { Mode = AcMode.Vent, Target = 26 };
-        s.Temp = Settle(s, null, outside);
+        s.Temp = Settle(s, null, false, outside);
         dict[key] = s;
         if (dict == _data.Sets) _tempDirty = true;
         return s;
     }
 
     /// <summary>室温の落ち着き先。</summary>
-    private static double Settle(CarSetting s, int? load, double outside)
+    private static double Settle(CarSetting s, int? load, bool fault, double outside)
     {
         var n = outside + 1 + (load ?? 0) / 100.0 * 2;
-        var r = s.Mode switch
+        var r = fault ? n + 1 : s.Mode switch
         {
             AcMode.Off => n,
             AcMode.Vent => n - 1,
@@ -263,8 +290,9 @@ public sealed class CarMonitors : BackgroundService
                 {
                     var slot = layout.Slots[i];
                     var s = Get(slot.Key, outside);
-                    var target = Settle(s, layout.Loads[i], outside);
-                    var tau = s.Mode == AcMode.Off ? 360.0 : 240.0;
+                    var fault = IsFaulty(slot);
+                    var target = Settle(s, layout.Loads[i], fault, outside);
+                    var tau = fault || s.Mode == AcMode.Off ? 360.0 : 240.0;
                     s.Temp += (target - s.Temp) * (1 - Math.Exp(-dt / tau));
                     if (slot.Set != null) _tempDirty = true;
                 }
@@ -276,6 +304,8 @@ public sealed class CarMonitors : BackgroundService
     /// <summary>人の運転士が運転中の列車か（在線共有・運転画面の中・にぎやかしでない）。</summary>
     public static bool IsHumanDriver(PlayerInfo p) =>
         !PlayerRegistry.IsVirtual(p.ConnectionId) && p.Mode == ShareMode.Shared && p.InGame && p.TrainNumber.Length > 0;
+
+    private bool IsFaulty(Slot slot) => slot.Set != null && _data.Faults.Any(f => f.Set == slot.Set && f.Index == slot.Index);
 
     /// <summary>人が運転している列車の号車の並び（今の分。<see cref="Lock"/> の外で呼ぶ）。</summary>
     public List<Layout> HumanLayouts()
@@ -312,8 +342,15 @@ public sealed class CarMonitors : BackgroundService
                 state.Cars.Add(new CarMonitor
                 {
                     Set = slot.Set, Mode = s.Mode, Target = s.Target, Fan = s.Fan, Temp = Math.Round(s.Temp, 1),
-                    Load = layout.Loads[i]
+                    Load = layout.Loads[i], Fault = IsFaulty(slot)
                 });
+            }
+
+            foreach (var f in _data.Faults)
+            {
+                var car = layout.Slots.ToList().FindIndex(x => x.Set == f.Set && x.Index == f.Index);
+                if (car < 0) continue;
+                state.Faults.Add(new TrainFaultView { Id = f.Id, Kind = "空調装置故障", Car = car + 1, StartedGameTime = f.StartedGameTime, Stage = f.Stage });
             }
 
             return state;

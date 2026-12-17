@@ -256,7 +256,7 @@ public sealed partial class MainForm : Form
 
     private readonly List<PageInfo> _pages = new();
     private int _pageIndex = -1;
-    private int _trainPage, _driverPage = -1, _conductorPage = -1, _routePage, _acPage = -1, _commPage, _broadcastPage = -1, _menuPage, _settingsPage, _detailPage, _statePage = -1;
+    private int _trainPage, _driverPage = -1, _conductorPage = -1, _routePage, _acPage = -1, _commPage, _broadcastPage = -1, _menuPage, _settingsPage, _detailPage, _statePage = -1, _faultPage = -1;
     private bool _blink;
 
     // 特発のポップ（画面の上に重ねて出す）、上の段の「特発」ランプ、閉じたあとにまた開く［特発］キー
@@ -1954,6 +1954,7 @@ public sealed partial class MainForm : Form
                 _backButton.Enabled = _connectButton.Enabled = false;
                 _radioAudioTimer.Stop();
                 _monitorTimer.Stop();
+                _faultAlarm.Dispose(); // 鳴っていれば止める
                 _tabletForm?.Close(); // 乗務タブレットの窓も閉じる（位置と大きさを覚える）
                 _closingClock = true;
                 _clockForm?.Close(); // ロープレ時計も閉じる（位置と大きさを覚え、開いていたことも覚えたまま）

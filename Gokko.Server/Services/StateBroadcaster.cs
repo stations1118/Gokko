@@ -162,7 +162,7 @@ public sealed class StateBroadcaster : BackgroundService
         var conductorCount = conductors.Where(c => c.TrainNumber.Length > 0).GroupBy(c => c.TrainNumber).ToDictionary(g => g.Key, g => g.Count());
         var riderCount = riders.Where(c => c.TrainNumber.Length > 0).GroupBy(c => c.TrainNumber).ToDictionary(g => g.Key, g => g.Count());
         var driverStates = new Dictionary<string, ClientState>(); // 列番 → 運転士への配信（車掌へも同じものを送る）
-        var monitorByTrain = new Dictionary<string, TrainMonitorState?>(); // 列番 → 号車ごとの空調（同じ列番の分は1回だけ作る）
+        var monitorByTrain = new Dictionary<string, TrainMonitorState?>(); // 列番 → 号車ごとの空調と故障（同じ列番の分は1回だけ作る）
         var conductorDeletes = new Dictionary<string, List<RouteKey>>(); // 列番 → 車掌へ送る進路の取り消し（運転士の位置で決めた取り消しは除く）
 
         // 同じ列番の運転士・車掌・添乗の通信状況（クライアントの「通信状況」で、相手のようすを見せる）
