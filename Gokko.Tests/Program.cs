@@ -40,7 +40,7 @@ public static class Program
         Console.OutputEncoding = Encoding.UTF8;
         // データの突き合わせだけ（サーバーは起動しない。数秒）
         // クライアントの自動運転の決まり（ClientCheck.cs）・信号制御盤の鎖錠の決まり（RelayCheck.cs）・残した在線の進路（GhostCheck.cs）も一緒に見る（数秒）
-        if (args.Contains("--data")) return new[] { ClientCheck.Run(), RelayCheck.Run(FindRoot()), GhostCheck.Run(FindRoot()), DataCheck.Run(FindRoot()) }.Max();
+        if (args.Contains("--data")) return new[] { ClientCheck.Run(), RelayCheck.Run(FindRoot()), GhostCheck.Run(FindRoot()), TokuhatsuRecordCheck.Run(FindRoot()), DataCheck.Run(FindRoot()) }.Max();
         // 今ある食い違いを、data-known.txt に書く形（タブ区切り）で出す（わざとと決めたものを写すため）
         if (args.Contains("--data-list"))
         {

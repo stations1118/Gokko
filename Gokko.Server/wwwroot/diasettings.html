@@ -274,6 +274,10 @@
     <h2>在線の記録 <span class="muted">（新しい順。回路が変わったときだけ。サーバーの logs フォルダにも occupancy-日付.log で残ります）</span></h2>
     <div id="occLog" class="muted">読み込み中…</div>
   </section>
+  <section id="tokuLogSec" data-group="ログ" data-title="特発動作記録">
+    <h2>特発動作記録 <span class="muted">（新しい順。画面はサーバーを起動してからの分。サーバーの logs フォルダにも tokuhatsu-日付.log で残ります）</span></h2>
+    <div id="tokuLog" class="muted">読み込み中…</div>
+  </section>
   <section id="incidentSec" data-group="運行" data-title="特発動作監視">
     <h2>特発動作監視</h2>
     <div id="incidents"></div>
@@ -763,6 +767,18 @@
     }
   });
   $("releaseAll").onclick = () => { if (confirm("作動中の特発をすべて復帰しますか？")) act("POST", "/release", { crossing: null }); };
+
+  // ---- 特発動作記録（作動から復帰まで。欄を出しているときだけ読む） ----
+  async function loadTokuLog() {
+    if ((!key && !crewToken) || $("tokuLog").offsetParent === null) return;
+    let records;
+    try { records = (await api("GET", "/tokuhatsu/log")).records; } catch (e) { return; } // 読めないときは前のまま（接続の表示はほかの欄に任せる）
+    setHtml($("tokuLog"), records.length === 0 ? `<div class="muted">（まだありません）</div>`
+      : `<table><tr class="muted"><td>作動した時刻</td><td>踏切</td><td>事由</td><td>きっかけ</td><td>復帰まで</td><td>復帰させた側</td></tr>${records.map((r) => `<tr>
+          <td class="muted">${GokkoClock.fmt(Date.parse(r.started), true)}</td><td>${esc(r.crossing)}</td><td>${esc(r.reason)}</td><td>${esc(r.trigger)}</td>
+          <td>${r.duration ? esc(r.duration) : `<b class="ng">作動中</b>`}</td><td>${esc(r.releasedBy || "-")}</td></tr>`).join("")}</table>`);
+  }
+  setInterval(loadTokuLog, 2000);
 
   async function refresh() {
     if (!key && !crewToken) { $("conn").textContent = "合言葉を入力してください（司令員は、乗務メニューでログインしてから開いてください）"; $("conn").className = "status muted"; return; }
