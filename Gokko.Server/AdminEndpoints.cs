@@ -327,7 +327,7 @@ public static class AdminEndpoints
         MapRadioVoice(admin);
 
         // ダイヤグラムの設定画面（diasettings.html。他の参加者に公開する用）。ヘッダー X-Dia-Key に DiaPassword を付けて呼ぶ。
-        // できるのはダイヤグラムの表示と操作と、ロープレ時刻の設定・停止・再開（特発の作動などは触れない。特発の解除と作動を続ける時間の変更はできる）
+        // できるのはダイヤグラムの表示と操作と、ロープレ時刻の設定・停止・再開、特発の手動作動・復帰と作動を続ける時間の変更
         // 司令員（勤怠管理で役職「司令員」を振った乗務員）は、合言葉なしでも、ログインの合い札（X-Crew-Token）で入れる（乗務メニュー・乗務タブレットから開いたとき）
         var dia = app.MapGroup("/api/dia").AddEndpointFilter(async (ctx, next) =>
         {
@@ -394,7 +394,7 @@ public static class AdminEndpoints
         // /api/diaview は diagramview.html（見るだけ。操作がないので、ログインなしで誰でも見られる）
         MapDiagramViews(app.MapGroup("/api/diaview"));
 
-        // 司令用管理画面（ダイヤグラムの設定画面）からは、特発の解除と作動を続ける時間の変更ができる（作動はできない）
+        // 司令用管理画面（ダイヤグラムの設定画面）の「特発動作監視」: 作動中の特発の解除と、作動を続ける時間の変更
         // 自動運転列車の踏切の報告（司令への報告・防護無線の発報）も一緒に返す（AiTrains.Crossing.cs）
         dia.MapGet("/incidents", (IncidentManager incidents, AiTrains ai, ProtectionRadio radio, DispatcherProtection dispatcherProtection, Services.RadioVoice.AiRadioReports voiceReports) => Results.Ok(new
         {
@@ -411,10 +411,17 @@ public static class AdminEndpoints
         MapCrossingProtection(admin, "管理画面");
         MapRadioVoiceReplies(dia);
         MapRadioVoiceReplies(admin);
+        // 司令用管理画面の「特発手動動作」（管理画面の「踏切」と同じ操作）。管理画面の /state は参加者なども返すので、踏切と理由だけを別に返す
+        dia.MapGet("/crossings", (GameData data, IncidentManager incidents) =>
+            Results.Ok(new { reasons = data.Reasons, crossings = CrossingsView(data, incidents, DateTime.UtcNow) }));
+        dia.MapPost("/trigger", (TriggerRequest req, IncidentManager incidents) => Trigger(req, incidents, "司令用管理画面"));
         dia.MapPost("/release", (ReleaseRequest req, IncidentManager incidents) =>
         {
-            if (string.IsNullOrWhiteSpace(req.Crossing)) return Results.BadRequest(new { ok = false, message = "踏切を指定してください" });
-            var released = incidents.Release([req.Crossing.Trim()], "司令用管理画面");
+            // crossing を省くと、すべて復帰（管理画面と同じ）。空の文字は、指定し忘れとして断る
+            if (req.Crossing != null && req.Crossing.Trim().Length == 0) return Results.BadRequest(new { ok = false, message = "踏切を指定してください" });
+            var released = req.Crossing == null
+                ? incidents.ReleaseAll("司令用管理画面")
+                : incidents.Release([req.Crossing.Trim()], "司令用管理画面");
             return Results.Ok(new { ok = true, released = released.Count });
         });
         // 作動を続ける時間を変える（10秒ずつ増やす・減らす、解除まで動作）
@@ -1027,7 +1034,6 @@ public static class AdminEndpoints
         admin.MapGet("/state", (GameData data, IncidentManager incidents, PlayerRegistry players, GameClock clock, RandomOptions random, ProtectionRadio radio, DispatcherProtection dispatcherProtection, TrainRadio trainRadio) =>
         {
             var now = DateTime.UtcNow;
-            var active = incidents.Snapshot().ToDictionary(i => i.Crossing);
             return Results.Ok(new
             {
                 serverTime = DateTimeOffset.UtcNow,
@@ -1040,24 +1046,7 @@ public static class AdminEndpoints
                 // 理由ごとの自動復帰の秒数と重み（ランダムで選ばれる確率は、重み ÷ 重みの合計）
                 reasonSpecs = data.ReasonSpecs.Select(r => new { name = r.Name, seconds = r.MinSeconds >= 0 ? r.SecondsText : null, weight = r.Weight,
                     percent = data.ReasonSpecs.Sum(x => x.Weight) is var tw && tw > 0 ? Math.Round(r.Weight / tw * 100, 1) : 0 }),
-                crossings = data.Crossings.Select(c => new
-                {
-                    name = c,
-                    location = data.DescribeCrossing(c),
-                    // 特発を戻せる軌道回路（なければ駅間で判定）
-                    restoreCircuits = data.CrossingCircuits.TryGetValue(c, out var rc) ? rc.OrderBy(x => x, StringComparer.Ordinal).ToList() : null,
-                    incident = active.TryGetValue(c, out var i)
-                        ? new
-                        {
-                            reason = i.Reason,
-                            source = i.Source,
-                            startedGameTime = i.StartedGameTime,
-                            elapsedSeconds = (int)(now - i.StartedUtc).TotalSeconds,
-                            // 自動で復帰するまでの残り秒数（自動復帰しないなら null）
-                            releaseInSeconds = i.ReleaseAtUtc is { } ra ? Math.Max(0, (int)Math.Ceiling((ra - now).TotalSeconds)) : (int?)null
-                        }
-                        : null
-                }),
+                crossings = CrossingsView(data, incidents, now),
                 players = players.Snapshot().OrderBy(p => p.JoinedUtc).Select(p => new
                 {
                     crewId = p.CrewId,
@@ -1082,10 +1071,7 @@ public static class AdminEndpoints
             return message == null ? Results.Ok(new { ok = true }) : Results.BadRequest(new { message });
         });
 
-        admin.MapPost("/trigger", (TriggerRequest req, IncidentManager incidents) =>
-            incidents.TryTrigger(req.Crossing ?? "", req.Reason ?? "", "管理画面", out var error)
-                ? Results.Ok(new { ok = true })
-                : Results.BadRequest(new { ok = false, message = error }));
+        admin.MapPost("/trigger", (TriggerRequest req, IncidentManager incidents) => Trigger(req, incidents, "管理画面"));
 
         admin.MapPost("/release", (ReleaseRequest req, IncidentManager incidents) =>
         {
@@ -1128,6 +1114,36 @@ public static class AdminEndpoints
 
         admin.MapPost("/clock", SetClock);
     }
+
+    /// <summary>踏切の一覧と、作動中の特発の様子（管理画面の「踏切」と、司令用管理画面の「特発手動動作」で共通）。</summary>
+    private static object CrossingsView(GameData data, IncidentManager incidents, DateTime now)
+    {
+        var active = incidents.Snapshot().ToDictionary(i => i.Crossing);
+        return data.Crossings.Select(c => new
+        {
+            name = c,
+            location = data.DescribeCrossing(c),
+            // 特発を戻せる軌道回路（なければ駅間で判定）
+            restoreCircuits = data.CrossingCircuits.TryGetValue(c, out var rc) ? rc.OrderBy(x => x, StringComparer.Ordinal).ToList() : null,
+            incident = active.TryGetValue(c, out var i)
+                ? new
+                {
+                    reason = i.Reason,
+                    source = i.Source,
+                    startedGameTime = i.StartedGameTime,
+                    elapsedSeconds = (int)(now - i.StartedUtc).TotalSeconds,
+                    // 自動で復帰するまでの残り秒数（自動復帰しないなら null）
+                    releaseInSeconds = i.ReleaseAtUtc is { } ra ? Math.Max(0, (int)Math.Ceiling((ra - now).TotalSeconds)) : (int?)null
+                }
+                : null
+        });
+    }
+
+    /// <summary>特発の手動作動（管理画面と司令用管理画面で共通。by は記録に書く画面の名前）。</summary>
+    private static IResult Trigger(TriggerRequest req, IncidentManager incidents, string by) =>
+        incidents.TryTrigger(req.Crossing ?? "", req.Reason ?? "", by, out var error)
+            ? Results.Ok(new { ok = true })
+            : Results.BadRequest(new { ok = false, message = error });
 
     /// <summary>ロープレ時刻の設定・停止・再開（管理画面と司令用管理画面で共通）。</summary>
     private static IResult SetClock(ClockRequest req, GameClock clock, IncidentManager incidents, CentralControl central, RailData rail, TokuhatsuRinji rinji)
