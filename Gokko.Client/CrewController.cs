@@ -494,6 +494,9 @@ public sealed class CrewController
     /// <summary>乗っている列車の車両ごとの形式（ゲームの CarModel。CarStates の並びのまま。分からなければ空）。</summary>
     public IReadOnlyList<string> CarModels { get; private set; } = [];
 
+    /// <summary>最後に読んだゲームの値そのもの（号車の表が、戸閉・電流・ブレーキ圧・ノッチを読む。読むだけ）。</summary>
+    public TrainState? RawState => _tci.LastRaw;
+
     /// <summary>車両ごとの乗車率（ゲームの値のまま）。</summary>
     public IReadOnlyList<float> CarOccupancy { get; private set; } = [];
 
@@ -509,6 +512,14 @@ public sealed class CrewController
         }
         var scale = _config.OccupancyRateIsRatio ? 100 : 1;
         return sum * scale / CarOccupancy.Count;
+    }
+
+    /// <summary>車両ごとの乗車率（%。CarModels と同じ並び）。1両でも取得できなければ空。</summary>
+    public float[] CarLoadsPercent()
+    {
+        if (CarOccupancy.Count != CarModels.Count || CarOccupancy.Any(r => !float.IsFinite(r) || r < 0)) return [];
+        var scale = _config.OccupancyRateIsRatio ? 100f : 1f;
+        return CarOccupancy.Select(r => r * scale).ToArray();
     }
 
     private void Tick()

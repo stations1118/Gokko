@@ -58,7 +58,7 @@ public sealed partial class GameHub(
 
             broadcaster.Trigger();
             _ = PublishRadioStateAsync();
-            return new JoinResult { Ok = true, Crossings = data.Crossings.ToList(), Onboard = true };
+            return new JoinResult { Ok = true, Crossings = data.Crossings.ToList(), Onboard = true, Monitor = true };
         }
 
         // 車掌は在線として数えない（同じ列番の運転士と同じ進路・信号を受け取るだけ）
@@ -71,7 +71,7 @@ public sealed partial class GameHub(
             }
 
             broadcaster.Trigger();
-            return new JoinResult { Ok = true, Crossings = data.Crossings.ToList(), Onboard = true };
+            return new JoinResult { Ok = true, Crossings = data.Crossings.ToList(), Onboard = true, Monitor = true };
         }
 
         // 添乗も在線として数えない（同じ列番の運転士と同じ進路・信号を受け取り、運転士の操作を映すだけ）
@@ -84,7 +84,7 @@ public sealed partial class GameHub(
             }
 
             broadcaster.Trigger();
-            return new JoinResult { Ok = true, Crossings = data.Crossings.ToList(), Onboard = true };
+            return new JoinResult { Ok = true, Crossings = data.Crossings.ToList(), Onboard = true, Monitor = true };
         }
 
         // 駅係員も在線として数えない（ホームに立ち、ホームにいる列車の放送を聞き、自分の放送を流す）
@@ -97,7 +97,7 @@ public sealed partial class GameHub(
             }
 
             broadcaster.Trigger();
-            return new JoinResult { Ok = true, Crossings = data.Crossings.ToList(), Onboard = true, StationStaff = true };
+            return new JoinResult { Ok = true, Crossings = data.Crossings.ToList(), Onboard = true, StationStaff = true, Monitor = true };
         }
 
         var first = !players.IsJoined(Context.ConnectionId);
@@ -108,7 +108,7 @@ public sealed partial class GameHub(
         }
 
         broadcaster.Trigger();
-        return new JoinResult { Ok = true, Crossings = data.Crossings.ToList(), Onboard = true };
+        return new JoinResult { Ok = true, Crossings = data.Crossings.ToList(), Onboard = true, Monitor = true };
     }
 
     [HubMethodName(Protocol.Report)]
