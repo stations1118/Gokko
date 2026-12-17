@@ -52,8 +52,14 @@ public sealed class CarMonitors : BackgroundService
 
     /// <summary>列車1本の、号車の並び（1号車から）。</summary>
     public sealed record Layout(string Train, string? Unyo, IReadOnlyList<Slot> Slots, bool Reversed, IReadOnlyList<int?> Loads);
-    /// <summary>1両: 設定の置き場のキー、編成番号（なければ null）、編成の中の何両目か。</summary>
-    public sealed record Slot(string Key, string? Set, int Index);
+    /// <summary>1両: 設定の置き場のキー、編成番号（なければ null）、編成の中の何両目か、温度補正（0.5度ずつ）ができる形式か。</summary>
+    public sealed record Slot(string Key, string? Set, int Index, bool TempStep = false);
+
+    /// <summary>温度補正（0.5度ずつ）ができる形式。ほかの形式は、大まかな運転モードだけ選べる。</summary>
+    private static readonly HashSet<string> TempStepModels = ["4321", "5300", "5320", "4000R", "50000"];
+
+    /// <summary>温度補正ができる形式か（"5320形" "5320" → 5320。4000形と 4000R形は分ける）。</summary>
+    public static bool CanTempStep(string? model) => TempStepModels.Contains((model ?? "").Trim().Replace("形", "").Replace("系", ""));
 
     private readonly PlayerRegistry _players;
     private readonly CarAssign _cars;
@@ -191,6 +197,15 @@ public sealed class CarMonitors : BackgroundService
         }
         else reversed = !IsDown(train);
 
+        int ReversedIndex(int i) => reversed ? count - 1 - i : i;
+
+        // 形式: 割り当ての形式があればそれ、なければゲームの形式（向きをそろえてから読む）
+        for (var i = 0; i < count; i++)
+        {
+            var model = matched ? slots[i].Model : game.Length == count ? game[ReversedIndex(i)] : null;
+            list[i] = list[i] with { TempStep = CanTempStep(model) };
+        }
+
         var loads = new int?[count];
         for (var i = 0; i < count; i++)
         {
@@ -311,7 +326,7 @@ public sealed class CarMonitors : BackgroundService
                 if (!dict.TryGetValue(key, out var s)) return null; // 次の1秒で作られる
                 state.Cars.Add(new CarMonitor
                 {
-                    Set = slot.Set, Mode = s.Mode, Target = s.Target, Fan = s.Fan, Temp = Math.Round(s.Temp, 1),
+                    Set = slot.Set, Mode = s.Mode, Target = s.Target, NoTempStep = !slot.TempStep, Fan = s.Fan, Temp = Math.Round(s.Temp, 1),
                     Load = layout.Loads[i]
                 });
             }
@@ -356,11 +371,18 @@ public sealed class CarMonitors : BackgroundService
                     break;
                 case AcAction.Up:
                 case AcAction.Down:
+                case AcAction.Standard:
+                    // 温度補正は、できる形式の車両だけ（連結のときは、できる側だけ変わる）
+                    targets = idx.Where(i => layout.Slots[i].TempStep).Select(i => Get(layout.Slots[i].Key, outside)).ToList();
+                    if (targets.Count == 0) return "この形式は温度補正ができません";
+                    if (cmd.Action == AcAction.Standard)
+                    {
+                        foreach (var s in targets.Where(s => s.Mode is AcMode.CoolAuto or AcMode.HeatAuto)) s.Target = StandardOf(s.Mode);
+                        break;
+                    }
+
                     foreach (var s in targets.Where(s => s.Mode is AcMode.CoolAuto or AcMode.HeatAuto))
                         s.Target = Math.Clamp(s.Target + (cmd.Action == AcAction.Up ? 0.5 : -0.5), 16, 30);
-                    break;
-                case AcAction.Standard:
-                    foreach (var s in targets.Where(s => s.Mode is AcMode.CoolAuto or AcMode.HeatAuto)) s.Target = StandardOf(s.Mode);
                     break;
                 default:
                     return "操作が分かりません";

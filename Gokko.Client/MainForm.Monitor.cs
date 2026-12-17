@@ -23,7 +23,7 @@ public sealed partial class MainForm
     private const string AcScreenHelp =
         "号車ごとの空調を操作します。はじめは全車が対象で、キーを押すとすぐ変わります。\n\n" +
         "個別設定: 入れると、号車を押して対象を選べます（選んでいる号車は点滅します）。何も選ばずにキーを押しても変わりません。\n\n" +
-        "温度補正: 入れると、設定温度を0.5度ずつ－・＋で変えたり、標準（冷房26度・暖房20度）に戻したりできます。\n\n" +
+        "温度補正: 入れると、設定温度を0.5度ずつ－・＋で変えたり、標準（冷房26度・暖房20度）に戻したりできます。新しい形式（4321形・5300形・5320形・4000R形・50000形）だけで、連結のときはその形式の車両だけ変わります。\n\n" +
         "ラインデリア: 対象に切の車両が1両でもあれば全部入、なければ全部切にします。\n\n" +
         "添乗は見るだけです。";
 
@@ -284,7 +284,10 @@ public sealed partial class MainForm
         var can = AcCanOperate || _previewMode && _role != CrewRole.Rider;
         foreach (var k in _acModeKeys.Concat(_acCorrectKeys)) if (k.Enabled != can) k.Enabled = can;
         if (_acIndividualKey.Enabled != can) _acIndividualKey.Enabled = can;
-        if (_acCorrectKey.Enabled != can) _acCorrectKey.Enabled = can;
+        // 温度補正は、できる形式の車両が1両でもあるときだけ（ないときは、入っていれば切る）
+        var step = can && Enumerable.Range(0, s.Cars).Any(i => s.Server[i] is { NoTempStep: false });
+        if (!step && _acCorrectKey.Checked) _acCorrectKey.Checked = false;
+        if (_acCorrectKey.Enabled != step) _acCorrectKey.Enabled = step;
         if (_acGrid.Enabled != can) _acGrid.Enabled = can;
     }
 

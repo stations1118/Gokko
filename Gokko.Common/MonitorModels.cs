@@ -53,6 +53,9 @@ public sealed class CarMonitor
     /// <summary>設定温度。</summary>
     public double Target { get; set; }
 
+    /// <summary>温度補正（0.5度ずつ）ができない形式なら true（大まかな運転モードだけ選べる）。古いサーバーは送らない（false）。</summary>
+    public bool NoTempStep { get; set; }
+
     /// <summary>ラインデリアが入っているか。</summary>
     public bool Fan { get; set; }
 
