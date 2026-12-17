@@ -53,7 +53,8 @@ public sealed partial class MainForm
 
         // 見本の値（サーバーにつながっていないので、表と上の段は手で入れる）
         form._previewDisp = ("普通", "館浜");
-        SetText(form._trainTitle, "列車番号　1215A　" + TrainDisplay.Text("普通", "館浜"));
+        SetText(form._trainTitle, "1215A");
+        SetText(form._dispTitle, TrainDisplay.Text("普通", "館浜"));
         SetText(form._clockTitle, "時刻　12:51:44");
         SetText(form._infoLabel, "現在地　駒野〜赤山町");
         form._serverLamp.LampColor = Mon.Ok;
@@ -111,8 +112,17 @@ public sealed partial class MainForm
         form._messageShown = false;
         form.UpdateBar();
 
-        Page(form._typePage, "type", stopped);
-        Page(form._destPage, "dest", stopped);
+        // 行先・種別設定: 種別（急行を選んで点滅中）・行先（赤山町を選んで点滅中）。点滅は点いている瞬間
+        form._dispDestMode = false;
+        form._dispPendType = "急行";
+        Page(form._dispPage, "disp-type", stopped);
+        form._dispDestMode = true;
+        form._dispPendDest = "赤山町";
+        Page(form._dispPage, "disp-dest", stopped);
+        form._dispDestPage = 1; // 赤山町は2ページ目にある
+        Page(form._dispPage, "disp-dest2", stopped);
+        form._dispDestPage = 0;
+        form._dispPendType = form._dispPendDest = null;
 
         Page(form._driverPage, "driver", stopped);
         Page(form._driverPage, "driver-running", running);

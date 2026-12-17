@@ -1,4 +1,4 @@
-using System.Text.RegularExpressions;
+﻿using System.Text.RegularExpressions;
 using Gokko.Common;
 
 namespace Gokko.Client;
@@ -241,6 +241,8 @@ public sealed partial class MainForm : Form
 
     // ---- モニターの画面（上の段・見出しの帯・中身・切替キー）。横長の1画面に全部収める（スクロールしない） ----
     private readonly Label _trainTitle = new() { AutoSize = true, Anchor = AnchorStyles.Left | AnchorStyles.Bottom, Cursor = Cursors.Hand };
+    /// <summary>上の段の種別・行先。列番の長さで動かないよう、列番の欄は幅を決めてある。</summary>
+    private readonly Label _dispTitle = new() { AutoSize = true, Anchor = AnchorStyles.Left | AnchorStyles.Bottom, Cursor = Cursors.Hand };
     private readonly Label _clockTitle = new() { AutoSize = true, Anchor = AnchorStyles.Right | AnchorStyles.Bottom };
     private readonly MonitorLamp _serverLamp = new() { Text = "サーバー" };
     private readonly MonitorLamp _gameLamp = new() { Text = "ゲーム" };
@@ -402,13 +404,26 @@ public sealed partial class MainForm : Form
         header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         header.RowStyles.Add(new RowStyle(SizeType.Absolute, Font.Height + 8));
 
-        _trainTitle.Font = new Font(Font.FontFamily, 14f);
-        _trainTitle.Margin = new Padding(0, 0, 8, 0);
-        _trainTitle.Click += (_, _) => ShowTrainInput();
-        _tips.SetToolTip(_trainTitle, "押すと、列車番号を入れる画面を出します");
+        // 列番と種別・行先。列番の欄は、ふつうの長い列番（「回9999A」）が入る幅を最小にして、種別・行先の位置を動かさない
+        // （それより長い列番のときだけ、右へずれる）
+        var titleFont = new Font(Font.FontFamily, 14f);
+        _trainTitle.Font = titleFont;
+        _trainTitle.MinimumSize = new Size(TextRenderer.MeasureText("回9999A", titleFont).Width, 0);
+        _trainTitle.Margin = Padding.Empty;
+        _dispTitle.Font = titleFont;
+        _dispTitle.Margin = new Padding(0, 0, 8, 0);
+        foreach (var l in new[] { _trainTitle, _dispTitle })
+        {
+            l.Click += (_, _) => ShowTrainInput();
+            _tips.SetToolTip(l, "押すと、列車番号を入れる画面を出します");
+        }
+
+        var title = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, Margin = Padding.Empty, Anchor = AnchorStyles.Left | AnchorStyles.Bottom };
+        title.Controls.Add(_trainTitle);
+        title.Controls.Add(_dispTitle);
         _clockTitle.Font = new Font(Font.FontFamily, 18f);
         _clockTitle.Margin = Padding.Empty;
-        header.Controls.Add(_trainTitle, 0, 0);
+        header.Controls.Add(title, 0, 0);
         header.Controls.Add(_clockTitle, 1, 0);
 
         _infoLabel.Dock = DockStyle.Fill;
@@ -1367,7 +1382,8 @@ public sealed partial class MainForm : Form
         var train = EffectiveTrainNumber(game);
         var (dispType, dispDest) = DispNow();
         var dispText = TrainDisplay.Text(dispType, dispDest);
-        SetText(_trainTitle, "列車番号　" + (train.Length > 0 ? train : "―") + (dispText.Length > 0 ? "　" + dispText : ""));
+        SetText(_trainTitle, train.Length > 0 ? train : "―");
+        SetText(_dispTitle, dispText);
 
         SetText(_clockTitle, $"時刻　{state?.GameTime ?? "--:--:--"}");
         SetLamp(_serverLamp, _serverLabel);

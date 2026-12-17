@@ -161,8 +161,7 @@ public sealed partial class MainForm
         _settingsPage = AddPage("接続設定", BuildSettingsPage(),
             "接続: 合言葉を入れて、サーバーにつなぎます。\n\n" +
             "ゲーム接続・切断: TRAIN CREW とのつなぎを、手で切ったりつなぎ直したりします。");
-        _typePage = AddPage("種別設定", BuildTypePage(), TypePageHelp);
-        _destPage = AddPage("行先設定", BuildDestPage(), DestPageHelp);
+        _dispPage = AddPage("行先・種別設定", BuildDispPage(), DispPageHelp);
         _detailPage = AddPage("", BuildDetailPage(), "");
         if (shared)
         {
@@ -234,6 +233,7 @@ public sealed partial class MainForm
         if (index < 0 || index >= _pages.Count) return;
         if (index != _pageIndex)
         {
+            if (_pageIndex == _dispPage) ClearDispPending(); // 行先・種別設定を離れたら、選んだ状態は捨てる
             _pageIndex = index;
             for (var i = 0; i < _pages.Count; i++) _pages[i].Page.Visible = i == index;
             if (_helpPopup.Visible) ShowHelp(true); // 説明を出していれば、その画面の説明に替える

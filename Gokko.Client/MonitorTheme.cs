@@ -109,7 +109,11 @@ internal sealed class MonitorKey : Button
         r.X += _gap;
         r.Width -= _gap;
         Mon.PaintKey(e.Graphics, r, Text, Font, back, fore, Enabled, Focused && ShowFocusCues);
+        Overlay?.Invoke(e.Graphics, r);
     }
+
+    /// <summary>文字のかわりに、キーの上へ図形を描く（三角など）。</summary>
+    public Action<Graphics, Rectangle>? Overlay { get; set; }
 }
 
 /// <summary>入・切のあるモニターのキー（継続乗務・車内放送など）。色は使う側が BackColor・ForeColor で決める。</summary>

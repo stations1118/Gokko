@@ -121,7 +121,7 @@ public sealed partial class MainForm
             if (page == _driverPage) _driverGrid.SetRows(DriverRows(snap), snap.Cars);
             else if (page == _conductorPage) _conductorGrid.SetRows(ConductorRows(snap), snap.Cars);
             else if (page == _acPage) UpdateAcPage(snap);
-            else if (page == _typePage || page == _destPage || page == _trainPage) UpdateDispPages();
+            else if (page == _dispPage || page == _trainPage) UpdateDispPages();
             else if (page == _statePage) UpdateStatePage(snap);
         }
         catch (Exception ex)
