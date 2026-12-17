@@ -103,7 +103,9 @@ public sealed partial class MainForm
         screen.RowStyles.Add(new RowStyle(SizeType.Percent, 100));                 // 中身
         screen.RowStyles.Add(new RowStyle(SizeType.Absolute, KeyHeight + 10));      // 切替キー
 
-        screen.Controls.Add(BuildHeader(), 0, 0);
+        var header = BuildHeader();
+        screen.Controls.Add(header, 0, 0);
+        SetupBorderless(header);
 
         _pageTitle.Dock = DockStyle.Fill;
         _pageTitle.BackColor = Mon.Bar;
@@ -156,12 +158,16 @@ public sealed partial class MainForm
             "状態監視: 走行・ブレーキ・電源の様子を号車ごとに出します。\n\n" +
             "接続設定: 合言葉を入れて、サーバーにつなぎます。\n\n" +
             "車掌スイッチ: 運転台からドア・ブザーを扱うウィンドウを開きます（ワンマンなど）。\n\n" +
+            "画面設定: 画面の動きの設定です（停車でドア操作に切り替える、など）。\n\n" +
+            "ドア操作: 運転士として乗っているとき、ドアの扱いの画面を出します。\n\n" +
             "ブラウザメニュー: 乗務メニューを、ふつうのブラウザで開きます。タブレットは、乗務タブレットをクライアントの中のウィンドウで開きます。\n\n" +
             "モード選択: クライアントを起動し直さずに、運転士・車掌・司令などを選び直します。");
         _settingsPage = AddPage("接続設定", BuildSettingsPage(),
             "接続: 合言葉を入れて、サーバーにつなぎます。\n\n" +
             "ゲーム接続・切断: TRAIN CREW とのつなぎを、手で切ったりつなぎ直したりします。");
         _dispPage = AddPage("行先・種別設定", BuildDispPage(), DispPageHelp);
+        _screenPage = AddPage("画面設定", BuildScreenSettingsPage(), ScreenSettingsHelp);
+        if (shared) _doorPage = AddPage("ドア操作", BuildDoorPage(), DoorHelp);
         _detailPage = AddPage("", BuildDetailPage(), "");
         if (shared)
         {
@@ -239,6 +245,7 @@ public sealed partial class MainForm
             if (_helpPopup.Visible) ShowHelp(true); // 説明を出していれば、その画面の説明に替える
         }
 
+        if (index == _doorPage) EnsureDoorWeb();
         UpdateBar();
         UpdateKeyColors();
         if (!_previewMode) RefreshMonitor();
@@ -307,25 +314,22 @@ public sealed partial class MainForm
     {
         var shared = _mode == ShareMode.Shared;
         var driver = _crewPanel != null && _role == CrewRole.Driver;
-        var table = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 3, Padding = new Padding(8, 8, 8, 4) };
-        for (var i = 0; i < 3; i++)
-        {
-            table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / 3));
-            table.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / 3));
-        }
+        var table = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 3, Padding = new Padding(8, 8, 8, 4) };
+        for (var i = 0; i < 4; i++) table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
+        for (var i = 0; i < 3; i++) table.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / 3));
 
         // 前からあるキー（押したときの動きは、はじめに決めてある）を、メニューの大きなキーにする
         Control Existing(Button key)
         {
             key.Dock = DockStyle.Fill;
             key.Margin = new Padding(5);
-            key.Font = new Font(Font.FontFamily, 12f);
+            key.Font = new Font(Font.FontFamily, 11f);
             return key;
         }
 
         MonitorKey Big(string text, Action click, bool enabled = true)
         {
-            var key = new MonitorKey { Text = text, Dock = DockStyle.Fill, Margin = new Padding(5), Font = new Font(Font.FontFamily, 12f), Enabled = enabled };
+            var key = new MonitorKey { Text = text, Dock = DockStyle.Fill, Margin = new Padding(5), Font = new Font(Font.FontFamily, 11f), Enabled = enabled };
             key.Click += (_, _) => click();
             return key;
         }
@@ -342,13 +346,16 @@ public sealed partial class MainForm
         var driverSwitch = Big("車掌スイッチ", () => _crewPanel!.ToggleDriverPanel(), driver);
         var buzzerKey = Big("ブザー設定", () => ShowSettingsDetail("ブザー設定", BuildBuzzerView(_crewPanel!), "自動車掌の発車合図と停車予告のブザーを選びます。"), driver);
 
+        var screenKey = Big("画面設定", () => ShowPage(_screenPage));
+        var doorKey = Big("ドア操作", () => ShowPage(_doorPage), driver); // 運転士として乗っているときに使う
+
         foreach (var (key, i) in new Control[]
                  {
-                     stateKey, settingsKey, Existing(_linkButton),
-                     keySettings, driverSwitch, buzzerKey,
+                     stateKey, settingsKey, Existing(_linkButton), keySettings,
+                     driverSwitch, doorKey, buzzerKey, screenKey,
                      Existing(_menuButton), Existing(_clockButton), Existing(_backButton)
                  }.Select((c, i) => (c, i)))
-            table.Controls.Add(key, i % 3, i / 3);
+            table.Controls.Add(key, i % 4, i / 4);
         return table;
     }
 

@@ -198,6 +198,26 @@
   .t-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-top: 6px; font-size: 12px; color: #8ea2cc; }
   .t-foot button { background: none; border: none; color: #8ea2cc; text-decoration: underline; padding: 4px; touch-action: manipulation; }
   @media (orientation: portrait) { .t-grid button { min-height: 76px; } .t-set { letter-spacing: .2em; } }
+  /* 埋め込み表示（?embed=1。クライアントの中の「ドア操作」のページ）: 運転士の画面で固定。切り替え・メニューへの戻り・下のログアウトの行を隠し、余白を詰める。
+     「PC から届きません」の大きな帯は小さな1行にする */
+  html.embed body { padding: 4px 6px; }
+  html.embed .viewsw, html.embed .menu-link, html.embed .t-foot { display: none !important; }
+  html.embed #drv { max-width: none; padding: 6px; }
+  html.embed .banner { font-size: 11px; font-weight: 400; padding: 2px 8px; margin: 0 0 4px; border-radius: 6px; max-width: none; text-align: left; }
+  html.embed .t-msg { padding-top: 2px; min-height: 1.2em; }
+  /* 窓の高さいっぱいに収める（ボタンの段が余りを分け合う。小さい窓でもスクロールしない） */
+  html.embed, html.embed body { height: 100%; overflow: hidden; }
+  html.embed #app { height: 100%; display: flex; flex-direction: column; }
+  html.embed #drv { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  html.embed .t-top { padding: 0 6px 4px; } html.embed .t-top .t-train b { font-size: 20px; } html.embed .t-top .t-clock { font-size: 18px; }
+  html.embed .t-auto, html.embed .t-msg { display: none !important; } /* 自動ツーマンの切り替えと、下の説明の行は出さない */
+  html.embed .t-doors { padding: 4px 6px; gap: 3px 10px; } html.embed .t-doors .cars i { height: 18px; line-height: 16px; font-size: 12px; }
+  html.embed .t-side { display: none; }
+  html.embed .t-grid { flex: 1; min-height: 0; grid-template-rows: 1fr 1fr 1fr auto; }
+  html.embed .t-grid button { min-height: 0; padding: 0; line-height: 1; font-size: clamp(12px, 4.6vh, 24px); }
+  html.embed .t-grid .t-buzzer { min-height: 34px !important; font-size: 17px !important; }
+  html.embed .t-joukou { font-size: clamp(12px, 4vh, 20px) !important; }
+  html.embed .t-set { font-size: clamp(14px, 6vh, 30px) !important; }
   /* 横のスマホ（高さが低い）: 1画面に収める */
   @media (orientation: landscape) and (max-height: 500px) {
     body:has(#drv:not(.hidden)) .menu-link { display: none; }
@@ -209,6 +229,11 @@
     .t-msg { padding-top: 2px; } .t-foot { padding-top: 0; }
   }
 </style>
+<script>
+  // ?embed=1: クライアントの中の「ドア操作」のページ（運転士の画面で固定）。?preview=1: 見本の値で出す（サーバーにつながず・ログインせず・何も送らない。見本の画像用）
+  const QUERY = new URLSearchParams(location.search), EMBED = QUERY.get("embed") === "1", PREVIEW = QUERY.get("preview") === "1";
+  if (EMBED) document.documentElement.classList.add("embed");
+</script>
 <script src="common.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.7/signalr.min.js"></script>
 <script src="menulink.js"></script>
@@ -383,9 +408,9 @@
       GokkoCrew.logout(); user = ""; token = ""; await conn.stop(); conn = null; show("login"); $("loginError").textContent = r.message;
     }
   }
-  const connected = () => conn && conn.state === signalR.HubConnectionState.Connected;
+  const connected = () => PREVIEW || (conn && conn.state === signalR.HubConnectionState.Connected);
   // 出す画面（車掌・運転士）。PC の役とは関係なく選べる（どちらの画面のボタンも、PC が役に合わせて扱う）
-  let view = (() => { try { return localStorage.getItem("gokkoCondView") === "Driver" ? "Driver" : "Conductor"; } catch (e) { return "Conductor"; } })();
+  let view = EMBED || PREVIEW ? "Driver" : (() => { try { return localStorage.getItem("gokkoCondView") === "Driver" ? "Driver" : "Conductor"; } catch (e) { return "Conductor"; } })();
   const isDriver = () => view === "Driver";
   for (const b of document.querySelectorAll("[data-view]")) b.addEventListener("click", () => {
     view = b.dataset.view;
@@ -395,7 +420,7 @@
 
   // ---- 押す ----
   function press(name, down) {
-    if (!connected()) return;
+    if (PREVIEW || !connected()) return; // 見本（preview=1）は何も送らない
     conn.invoke("Press", { name, down }).then((ok) => { if (!ok && down) flash("PC のクライアントで車掌か運転士として乗っていません"); }).catch(() => {});
   }
   function release(name) {
@@ -515,13 +540,14 @@
 
   // 往復の時間（5秒ごと）
   setInterval(async () => {
+    if (PREVIEW) return;
     if (!connected()) { rtt = -1; return; }
     const t0 = performance.now();
     try { await conn.invoke("Ping"); rtt = Math.round(performance.now() - t0); } catch (e) { rtt = -1; }
   }, 5000);
 
   // ---- 放送（車内・車外・連絡）。乗務タブレットと同じ部品（onboard.js） ----
-  const onboard = GokkoOnboard.mount($("onboard"), () => token, {
+  const onboard = PREVIEW ? { stopMic() {}, setActive() {} } : GokkoOnboard.mount($("onboard"), () => token, {
     onShow: (on) => { $("onboard").classList.toggle("hidden", !on); $("obOff").classList.toggle("hidden", on); },
   });
 
@@ -755,7 +781,7 @@
 
   // 時計（ロープレ時刻）と、届かなくなったかの見張り
   setInterval(() => {
-    const t = GokkoClock.fmt(GokkoClock.now(), true);
+    const t = PREVIEW ? "12:51:44" : GokkoClock.fmt(GokkoClock.now(), true);
     $("clock").textContent = t; $("dClock").textContent = t;
     if (!$("app").classList.contains("hidden")) render();
   }, 500);
@@ -763,7 +789,12 @@
   // 無線は開いたときに読み込む（列車無線の画面をそのまま中に出す。マイクはこのスマホ）
   $("radio").addEventListener("toggle", () => { if ($("radio").open && !$("radioFrame").src) $("radioFrame").src = "radio.html"; });
 
-  if (user && token) start(); else show("login");
+  // 見本（preview=1）: サーバーにつながず・ログインせず、見本の値（停車中・左側のドアが開いている6両）で運転士の画面を出す
+  if (PREVIEW) {
+    state = { train: "1215A", speed: 0, openLocked: false, allClose: false, leftOpen: true, rightOpen: false, cars: 6, carOpen: [true, true, true, true, true, true], link: "", linkOk: true, rttMs: 12 };
+    stateAt = Date.now() + 1e12; rtt = 24;
+    show("app"); render();
+  } else if (user && token) start(); else show("login");
 </script>
 </body>
 </html>

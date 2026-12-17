@@ -132,6 +132,8 @@ public sealed partial class MainForm : Form
         }
 
         Text = (_role == CrewRole.Conductor ? "特発共有クライアント（車掌）" : _role == CrewRole.Rider ? "特発共有クライアント（添乗）" : mode == ShareMode.Shared ? "特発共有クライアント（在線共有）" : "特発共有クライアント（特発のみ）") + $"  ID:{crew.Id}";
+        // 縁なし（縁も ✕ も出さない。端で大きさを変え、上の段で動かし、右クリックで閉じる。MainForm.Borderless.cs）
+        FormBorderStyle = FormBorderStyle.None;
         // 運転台のモニターのような横長の1画面（中身はスクロールせず、全部この中に収める）
         ClientSize = new Size(660, 480);
         MinimumSize = SizeFromClientSize(new Size(660, 480));
@@ -967,7 +969,7 @@ public sealed partial class MainForm : Form
         }
     }
 
-    private TabletForm? _tabletForm;
+    private readonly TabletForm?[] _tablets = new TabletForm?[2]; // 乗務タブレットの窓（2枚まで）
     private RoleplayClockForm? _clockForm;
     private bool _closingClock; // メイン画面を閉じるので時計も閉じる（開いていたことは覚えたまま）
 
@@ -1003,7 +1005,7 @@ public sealed partial class MainForm : Form
     // クライアントのログインの合い札は、合言葉を入れてサーバーに接続できるまでは「仮」で、タブレット・メニューでは使えない。
     // 接続できたら本物になるので、それまでに開いた乗務タブレットの窓は、接続できた時にログインした状態で開き直す
     private bool _tokenConfirmed;
-    private bool _tabletNeedsLogin;
+    private readonly bool[] _tabletNeedsLogin = new bool[2];
 
     /// <summary>タブレット・メニューに渡すログイン（まだ接続していなければ null）。</summary>
     private CrewSession? WebCrew => _tokenConfirmed || _server.IsJoined ? _crew : null;
@@ -1013,49 +1015,73 @@ public sealed partial class MainForm : Form
     {
         if (_tokenConfirmed || !_server.IsJoined) return;
         _tokenConfirmed = true;
-        if (_tabletNeedsLogin && _tabletForm is { IsDisposed: false })
-            _tabletForm.Navigate(CrewApi.TabletUrl(EffectiveTrainNumber(_game.Latest), _crew, remember: true));
-        _tabletNeedsLogin = false;
+        for (var slot = 0; slot < _tablets.Length; slot++)
+        {
+            if (_tabletNeedsLogin[slot] && _tablets[slot] is { IsDisposed: false } t)
+                t.Navigate(TabletStartUrl(slot, EffectiveTrainNumber(_game.Latest)));
+            _tabletNeedsLogin[slot] = false;
+        }
+
+        if (_doorWeb != null) NavigateDoor(); // ドア操作のページも、ログインした状態で開き直す
     }
 
     /// <summary>
     /// 乗務タブレット（サーバーの tablet.html）を、自分の列番を付けて開く。列番がなければ、列車を選ぶ画面を開く。
-    /// クライアントの中の窓（WebView2。最前面にできる）で開く。WebView2 が使えなければ、ふつうのブラウザで開く。
+    /// 2枚まで開ける。開いていない枚を開き（1枚目→2枚目）、2枚とも開いていたら、両方を手前に出す。
+    /// クライアントの中のウィンドウ（WebView2。最前面にできる）で開く。WebView2 が使えなければ、ふつうのブラウザで開く。
     /// </summary>
     private void OpenTablet()
     {
         var train = EffectiveTrainNumber(_game.Latest);
-        var url = CrewApi.TabletUrl(train, WebCrew, remember: true); // ログインしたまま開く（窓の中でメニューに行っても入り直さなくてよい）
-        if (WebCrew == null)
-        {
-            _tabletNeedsLogin = true;
-            ShowMessage("まだサーバーに接続していないので、ログインせずに開きました（接続できたら、ログインした状態に切り替わります）");
-        }
+        var loggedIn = WebCrew != null;
         try
         {
             if (TabletForm.Available)
             {
-                if (_tabletForm is { IsDisposed: false })
+                var closed = Array.FindIndex(_tablets, t => t is not { IsDisposed: false });
+                if (closed < 0)
                 {
-                    _tabletForm.Open(url);
-                }
-                else
-                {
-                    _tabletForm = new TabletForm(_config, url);
-                    _tabletForm.FormClosed += (_, _) => _tabletForm = null;
-                    _tabletForm.Show();
+                    foreach (var t in _tablets) t?.BringUp(); // 2枚とも開いている: 両方を手前に
+                    return;
                 }
 
+                var slot = closed;
+                var url = TabletStartUrl(slot, train);
+                if (!loggedIn)
+                {
+                    _tabletNeedsLogin[slot] = true;
+                    ShowMessage("まだサーバーに接続していないので、ログインせずに開きました（接続できたら、ログインした状態に切り替わります）");
+                }
+
+                var form = new TabletForm(_config, url, slot);
+                _tablets[slot] = form;
+                form.FormClosed += (_, _) => { if (_tablets[slot] == form) _tablets[slot] = null; };
+                form.Show();
                 return;
             }
 
-            CrewApi.OpenBrowser(url);
+            CrewApi.OpenBrowser(CrewApi.TabletUrl(train, WebCrew, remember: true));
             ShowMessage("WebView2 が見つからないので、ふつうのブラウザで開きました（最前面にはできません）");
         }
         catch
         {
             ShowMessage("ブラウザを開けませんでした");
         }
+    }
+
+    /// <summary>
+    /// 乗務タブレットの窓（枚: 0・1）を開くときのページ。最後に開いていたページが乗務タブレット以外（時刻表・ドア操作など）で、
+    /// 今の接続先と同じサーバーのものなら、それを開く。それ以外は、自分の列番を付けた乗務タブレット。ログインしたまま開く。
+    /// </summary>
+    private string TabletStartUrl(int slot, string? train)
+    {
+        var def = CrewApi.TabletUrl(train, WebCrew, remember: true);
+        var last = _config.TabletLastUrlOf(slot);
+        if (Uri.TryCreate(last, UriKind.Absolute, out var u) && Uri.TryCreate(ServerAddress.Current, UriKind.Absolute, out var server)
+            && u.GetLeftPart(UriPartial.Authority) == server.GetLeftPart(UriPartial.Authority)
+            && !u.AbsolutePath.EndsWith("/tablet.html", StringComparison.OrdinalIgnoreCase) && u.AbsolutePath.Length > 1)
+            return CrewApi.WithLogin(last, WebCrew);
+        return def;
     }
 
     /// <summary>［モード選択］: 今のモードで開いているものを閉じて、モードを選ぶ画面に戻る（ログインはそのまま）。</summary>
@@ -1112,6 +1138,7 @@ public sealed partial class MainForm : Form
             if (shared && _server.IsJoined && trainNumber.Length > 0 && trainNumber != _checkedTrain && !_checking)
                 _ = CheckTrainAsync(trainNumber, quietWhenFound: true);
 
+            AutoSwitchDoorPage(game, gameConnected);
             WatchGame(game, gameConnected);
             await ApplyGameModesAsync(game, gameConnected);
 
@@ -1732,6 +1759,7 @@ public sealed partial class MainForm : Form
         base.OnHandleCreated(e);
         _radioHotKeyRegistered = ProtectionRadioHotKey.Register(Handle);
         _trainRadioHotKeyRegistered = TrainRadioHotKey.Register(Handle);
+        BorderlessWindow.RoundCorners(Handle); // 縁なしの角丸（Windows 11）
     }
 
     protected override void OnHandleDestroyed(EventArgs e)
@@ -1745,6 +1773,7 @@ public sealed partial class MainForm : Form
 
     protected override void WndProc(ref Message m)
     {
+        if (BorderlessWindow.TryHitTest(this, ref m, GripWidth)) return; // 縁なし: 端で大きさを変える
         if (m.Msg == ProtectionRadioHotKey.Message && m.WParam.ToInt32() == ProtectionRadioHotKey.Id)
         {
             _ = ToggleProtectionRadioAsync();
@@ -1972,7 +2001,7 @@ public sealed partial class MainForm : Form
                 _backButton.Enabled = _connectButton.Enabled = false;
                 _radioAudioTimer.Stop();
                 _monitorTimer.Stop();
-                _tabletForm?.Close(); // 乗務タブレットの窓も閉じる（位置と大きさを覚える）
+                foreach (var t in _tablets) t?.Close(); // 乗務タブレットの窓も閉じる（位置と大きさを覚える）
                 _closingClock = true;
                 _clockForm?.Close(); // ロープレ時計も閉じる（位置と大きさを覚え、開いていたことも覚えたまま）
                 _radioAudio?.Update(false);

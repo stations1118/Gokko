@@ -44,7 +44,8 @@ public sealed partial class MainForm
             _ => CrewRole.Driver
         };
         var cars = int.TryParse(Environment.GetEnvironmentVariable("GOKKO_MAIN_CARS"), out var n) ? Math.Clamp(n, 1, 10) : 6;
-        var config = new ClientConfig { TrainNumber = "1215A" };
+        var config = new ClientConfig { TrainNumber = "1215A", Ephemeral = true };
+        PreviewDoorUrl = PreviewConductorUrl();
         var mode = Environment.GetEnvironmentVariable("GOKKO_MAIN_PREVIEW_MODE") == "CrossingOnly" ? ShareMode.CrossingOnly : ShareMode.Shared;
         using var form = new MainForm(config, mode, new CrewSession("00000000", ""), role) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) };
         form._previewMode = true;
@@ -83,8 +84,16 @@ public sealed partial class MainForm
         void Shot(string name)
         {
             Application.DoEvents();
-            var bmp = new Bitmap(form.Width, form.Height);
-            form.DrawToBitmap(bmp, new Rectangle(0, 0, form.Width, form.Height));
+            Bitmap? web = null;
+            var webAt = Point.Empty;
+            if (form._doorWeb != null && form._pageIndex == form._doorPage && form._doorWeb.CoreWebView2 != null)
+            {
+                web = CapturePage(form._doorWeb); // WebView2 は、画像に写すとページの中身が写らないので、ページの画像を別に取って重ねる
+                webAt = form._doorWeb.PointToScreen(Point.Empty) - (Size)form.Location;
+            }
+
+            var bmp = Framed(form, web, webAt);
+            web?.Dispose();
             shots.Add(bmp);
             bmp.Save(Path.Combine(dir, $"{shots.Count:00}-{name}.png"), System.Drawing.Imaging.ImageFormat.Png);
         }
@@ -158,6 +167,16 @@ public sealed partial class MainForm
         Page(form._radioPage, "radio", stopped);
         Page(form._menuPage, "menu", stopped);
         Page(form._settingsPage, "settings", stopped);
+        Page(form._screenPage, "screen-settings", stopped);
+        if (form._doorPage >= 0)
+        {
+            // ドア操作: ローカルの conductor.html を preview=1&embed=1 で開き、読み込みを待ってから写す
+            form.ShowPage(form._doorPage);
+            Pump(() => form.DoorNavigated, 30000);
+            Pump(() => false, 2500);
+            Page(form._doorPage, "door", stopped);
+        }
+
 
         // メニューの下の画面（通信状況・キー設定・ブザー設定）
         form._previewSnapshot = stopped;
@@ -182,7 +201,7 @@ public sealed partial class MainForm
             using var g = Graphics.FromImage(shots[^1]);
             popup.DrawToBitmap(pop, new Rectangle(0, 0, popup.Width, popup.Height));
             var at = popup.PointToScreen(Point.Empty);
-            g.DrawImage(pop, at.X - form.Left, at.Y - form.Top);
+            g.DrawImage(pop, at.X - form.Left + FrameMargin, at.Y - form.Top + FrameMargin);
         }
 
         // 特発のポップ（どの画面の上にも重ねて出す）
@@ -227,6 +246,42 @@ public sealed partial class MainForm
         form._ignoreAppearButton.Visible = true;
         Shot("route-ignore-shunt");
 
+        // 乗務タブレットのウィンドウ（縁なし。上の細い帯と、右クリックのメニュー）
+        if (TabletForm.Available)
+        {
+            var tabletConfig = new ClientConfig { Ephemeral = true };
+            using var tablet = new TabletForm(tabletConfig, PreviewDoorUrl ?? "about:blank", 0) { Bounds = new Rectangle(-3000, 0, 560, 640) };
+            tablet.Show();
+            Application.DoEvents();
+            _ = tablet.StartAsync();
+            Pump(() => tablet.Ready, 20000);
+            Pump(() => false, 3500);
+            Bitmap? page = null;
+            try
+            {
+                page = CapturePage(tablet.Web);
+                var tabletBmp = Framed(tablet, page, tablet.Web.PointToScreen(Point.Empty) - (Size)tablet.Location);
+                // 右クリックのメニュー（別のウィンドウなので、別に写して重ねる）
+                var menuAt = new Point(330, 60);
+                tablet.Menu.Show(tablet, menuAt);
+                Application.DoEvents();
+                using (var pop = new Bitmap(tablet.Menu.Width, tablet.Menu.Height))
+                using (var g = Graphics.FromImage(tabletBmp))
+                {
+                    tablet.Menu.DrawToBitmap(pop, new Rectangle(0, 0, pop.Width, pop.Height));
+                    g.DrawImage(pop, menuAt.X + FrameMargin, menuAt.Y + FrameMargin);
+                }
+
+                tablet.Menu.Close();
+                tabletBmp.Save(Path.Combine(dir, "99-tablet.png"), System.Drawing.Imaging.ImageFormat.Png);
+                tabletBmp.Dispose();
+            }
+            finally
+            {
+                page?.Dispose();
+            }
+        }
+
         const int perRow = 3;
         var w = shots[0].Width;
         var h = shots[0].Height;
@@ -242,6 +297,101 @@ public sealed partial class MainForm
         foreach (var b in shots) b.Dispose();
         form._closing = true;
         Environment.Exit(0); // 無線・ゲームの見張りなどは止めずに、そのまま終わる
+    }
+
+    /// <summary>見本の画像: ウィンドウの周りにあける、机の色の余白。</summary>
+    private const int FrameMargin = 28;
+
+    /// <summary>
+    /// 縁なしのウィンドウ全体を、机の色の上に置いた1枚の画像にする（縁がないこと・角丸・影が分かるように）。
+    /// WebView2 は DrawToBitmap では中身が写らないので、取ったページの画像を、位置を指定して重ねる。
+    /// </summary>
+    internal static Bitmap Framed(Form form, Bitmap? pageImage, Point pageAt)
+    {
+        using var inner = new Bitmap(form.Width, form.Height);
+        form.DrawToBitmap(inner, new Rectangle(0, 0, form.Width, form.Height));
+        if (pageImage != null)
+        {
+            using var g = Graphics.FromImage(inner);
+            g.DrawImage(pageImage, pageAt.X, pageAt.Y, pageImage.Width, pageImage.Height);
+        }
+
+        var canvas = new Bitmap(form.Width + 2 * FrameMargin, form.Height + 2 * FrameMargin);
+        using (var g = Graphics.FromImage(canvas))
+        {
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.Clear(Color.FromArgb(0xc8, 0xb9, 0xa0)); // 机の色
+            var rect = new Rectangle(FrameMargin, FrameMargin, form.Width, form.Height);
+            for (var i = 10; i >= 1; i--) // 影
+            {
+                using var shadow = new SolidBrush(Color.FromArgb(10, 0, 0, 0));
+                var r = Rectangle.Inflate(rect, i, i);
+                r.Offset(0, 5);
+                using var p = RoundedRect(r, 8 + i);
+                g.FillPath(shadow, p);
+            }
+
+            using var clip = RoundedRect(rect, 8); // Windows 11 の角丸
+            g.SetClip(clip);
+            g.DrawImage(inner, rect.Location);
+        }
+
+        return canvas;
+    }
+
+    private static System.Drawing.Drawing2D.GraphicsPath RoundedRect(Rectangle r, int radius)
+    {
+        var d = radius * 2;
+        var path = new System.Drawing.Drawing2D.GraphicsPath();
+        path.AddArc(r.X, r.Y, d, d, 180, 90);
+        path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
+
+    /// <summary>見本の画像: 条件が揃うか、時間が来るまで、画面の処理を回しながら待つ。</summary>
+    internal static void Pump(Func<bool> done, int milliseconds)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (!done() && sw.ElapsedMilliseconds < milliseconds)
+        {
+            Application.DoEvents();
+            Thread.Sleep(15);
+        }
+    }
+
+    /// <summary>見本の画像: WebView2 の中のページを画像にして取る（取れなければ null）。</summary>
+    internal static Bitmap? CapturePage(Microsoft.Web.WebView2.WinForms.WebView2 web)
+    {
+        try
+        {
+            using var ms = new MemoryStream();
+            var task = web.CoreWebView2.CapturePreviewAsync(Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat.Png, ms);
+            Pump(() => task.IsCompleted, 15000);
+            if (!task.IsCompletedSuccessfully) return null;
+            ms.Position = 0;
+            using var img = Image.FromStream(ms);
+            return new Bitmap(img);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>見本の画像: ドア操作のページに出す、ローカルの conductor.html（見本の値で出す preview=1・埋め込み表示 embed=1）。</summary>
+    private static string? PreviewConductorUrl()
+    {
+        var dir = AppContext.BaseDirectory;
+        for (var i = 0; i < 10 && dir != null; i++, dir = Path.GetDirectoryName(dir))
+        {
+            var file = Path.Combine(dir, "Gokko.Server", "wwwroot", "conductor.html");
+            if (File.Exists(file)) return new Uri(file).AbsoluteUri + "?preview=1&embed=1";
+        }
+
+        return null;
     }
 
     /// <summary>見本を作っている間は、0.5秒ごとの表示の書き換えで見本の値を消さない。</summary>
