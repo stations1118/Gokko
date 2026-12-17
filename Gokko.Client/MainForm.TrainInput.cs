@@ -1,3 +1,5 @@
+using Gokko.Common;
+
 namespace Gokko.Client;
 
 /// <summary>
@@ -161,5 +163,122 @@ public sealed partial class MainForm
         if (!present.Remove(prefix)) present.Add(prefix);
         _trainBox.Text = string.Concat(TrainPrefixes.Where(present.Contains)) + text;
         _trainBox.SelectionStart = _trainBox.TextLength;
+    }
+
+    // =====================================================================================
+    // 種別設定・行先設定（行先表示。編成ごとに、サーバーが覚える）
+    // =====================================================================================
+
+    private const string TypePageHelp =
+        "行先表示の種別を選びます。押すとすぐ変わります（点灯しているのが、いまの種別）。\n\n" +
+        "列番を入れると、ダイヤの種別が自動で入ります。遅れなどで変わったときは、ここで直せます。\n\n" +
+        "回送・試運転は、行先を出しません。非表示は、何も出しません。\n\n" +
+        "添乗は見るだけです。";
+
+    private const string DestPageHelp =
+        "行先表示の行先を、駅番号の順に並べています。押すとすぐ変わります（点灯しているのが、いまの行先）。\n\n" +
+        "列番を入れると、ダイヤの行先が自動で入ります。遅れなどで変わったときは、ここで直せます。\n\n" +
+        "添乗は見るだけです。";
+
+    private int _typePage = -1, _destPage = -1;
+    private readonly Dictionary<string, MonitorKey> _typeKeys = new();
+    private readonly Dictionary<string, MonitorKey> _destKeys = new();
+    private MonitorKey _typeOpenKey = null!, _destOpenKey = null!;
+    private (string Type, string Dest)? _previewDisp; // 見本の画像だけ、見本の値を入れる
+
+    private bool DispCanOperate => !_previewMode && _server.IsJoined && _server.MonitorSupported && _role != CrewRole.Rider;
+
+    /// <summary>いまの行先表示（種別・行先）。サーバーが古い・まだ分からなければ空。</summary>
+    private (string Type, string Dest) DispNow()
+    {
+        if (_previewDisp is { } p) return p;
+        var mon = _server.IsJoined && _server.MonitorSupported ? _server.State?.Monitor : null;
+        return mon == null ? ("", "") : (mon.Type, mon.Dest);
+    }
+
+    /// <summary>［運行設定］の画面の下の段: ［種別設定］［行先設定］。</summary>
+    private Control BuildTrainInputPageWithStrip()
+    {
+        _typeOpenKey = MakeKey("種別設定", () => ShowPage(_typePage));
+        _destOpenKey = MakeKey("行先設定", () => ShowPage(_destPage));
+        return Compose(BuildTrainInputPage(), KeyStrip(Row(_typeOpenKey, _destOpenKey)));
+    }
+
+    /// <summary>種別の画面: 9つのキー（3×3）。</summary>
+    private Control BuildTypePage()
+    {
+        var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 3, Margin = Padding.Empty };
+        for (var c = 0; c < 3; c++) grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / 3));
+        for (var r = 0; r < 3; r++) grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / 3));
+        for (var i = 0; i < TrainDisplay.Types.Length; i++)
+        {
+            var type = TrainDisplay.Types[i];
+            var key = MakeKey(type, () => _ = SendDisplayAsync(new DisplayCommand { Type = type }));
+            key.Dock = DockStyle.Fill;
+            key.Margin = new Padding(6);
+            key.Font = new Font(Font.FontFamily, 16f);
+            _typeKeys[type] = key;
+            grid.Controls.Add(key, i % 3, i / 3);
+        }
+
+        return Compose(grid, KeyStrip(Row(MakeKey("戻る", () => ShowPage(_trainPage)))));
+    }
+
+    /// <summary>行先の画面: 19のキーを、駅番号の順に格子（5列）に並べる。</summary>
+    private Control BuildDestPage()
+    {
+        const int cols = 5;
+        var rows = (TrainDisplay.Dests.Length + cols - 1) / cols;
+        var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = cols, RowCount = rows, Margin = Padding.Empty };
+        for (var c = 0; c < cols; c++) grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / cols));
+        for (var r = 0; r < rows; r++) grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / rows));
+        for (var i = 0; i < TrainDisplay.Dests.Length; i++)
+        {
+            var (name, code) = TrainDisplay.Dests[i];
+            var key = MakeKey($"{name}\n{code}", () => _ = SendDisplayAsync(new DisplayCommand { Dest = name }));
+            key.Dock = DockStyle.Fill;
+            key.Margin = new Padding(4);
+            key.Font = new Font(Font.FontFamily, 11f);
+            _destKeys[name] = key;
+            grid.Controls.Add(key, i % cols, i / cols);
+        }
+
+        return Compose(grid, KeyStrip(Row(MakeKey("戻る", () => ShowPage(_trainPage)))));
+    }
+
+    /// <summary>行先表示の操作を送る。断られた訳はお知らせに出す。</summary>
+    private async Task SendDisplayAsync(DisplayCommand command)
+    {
+        if (!DispCanOperate) return;
+        var reason = await _server.SetTrainDisplayAsync(command);
+        if (reason.Length > 0)
+        {
+            ShowMessage(reason);
+            KeyBeep.Error();
+        }
+    }
+
+    /// <summary>運行設定・種別設定・行先設定の画面のキーを、いまの値に合わせる（いまの値のキーは光る。添乗・古いサーバーは押せない）。</summary>
+    private void UpdateDispPages()
+    {
+        var (type, dest) = DispNow();
+        var can = DispCanOperate || _previewMode && _role != CrewRole.Rider;
+        if (_typeOpenKey != null)
+            foreach (var k in new[] { _typeOpenKey, _destOpenKey }) if (k.Enabled != can) k.Enabled = can;
+        void Paint(Dictionary<string, MonitorKey> keys, string now)
+        {
+            foreach (var (name, key) in keys)
+            {
+                var lit = name == now;
+                var back = lit ? Mon.KeyLit : Mon.Key;
+                var fore = lit ? Mon.KeyLitText : Mon.Text;
+                if (key.BackColor != back) key.BackColor = back;
+                if (key.ForeColor != fore) key.ForeColor = fore;
+                if (key.Enabled != can) key.Enabled = can;
+            }
+        }
+
+        Paint(_typeKeys, type);
+        Paint(_destKeys, dest);
     }
 }

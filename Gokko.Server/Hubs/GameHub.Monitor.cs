@@ -10,4 +10,8 @@ public sealed partial class GameHub
     [HubMethodName(Protocol.SetTrainAc)]
     public string SetTrainAc(AcCommand command) =>
         Context.GetHttpContext()!.RequestServices.GetRequiredService<CarMonitors>().SetAc(Context.ConnectionId, command);
+
+    [HubMethodName(Protocol.SetTrainDisplay)]
+    public string SetTrainDisplay(DisplayCommand command) =>
+        Context.GetHttpContext()!.RequestServices.GetRequiredService<CarMonitors>().SetDisplay(Context.ConnectionId, command);
 }

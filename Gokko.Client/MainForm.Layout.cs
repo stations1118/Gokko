@@ -133,7 +133,7 @@ public sealed partial class MainForm
 
         // 中身の画面。下の切替キーは、画面の並びのあとで作る
         var shared = _mode == ShareMode.Shared;
-        _trainPage = AddPage("運行設定", BuildTrainInputPage(), TrainInputHelp);
+        _trainPage = AddPage("運行設定", BuildTrainInputPageWithStrip(), TrainInputHelp);
         if (shared)
         {
             _driverPage = AddPage("運転士", Compose(_driverGrid, null), DriverScreenHelp);
@@ -161,6 +161,8 @@ public sealed partial class MainForm
         _settingsPage = AddPage("接続設定", BuildSettingsPage(),
             "接続: 合言葉を入れて、サーバーにつなぎます。\n\n" +
             "ゲーム接続・切断: TRAIN CREW とのつなぎを、手で切ったりつなぎ直したりします。");
+        _typePage = AddPage("種別設定", BuildTypePage(), TypePageHelp);
+        _destPage = AddPage("行先設定", BuildDestPage(), DestPageHelp);
         _detailPage = AddPage("", BuildDetailPage(), "");
         if (shared)
         {

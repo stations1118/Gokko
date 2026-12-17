@@ -14,10 +14,20 @@ public sealed class CarSetting
     public double Temp { get; set; }
 }
 
+/// <summary>編成の行先表示（種別・行先）。Train は、これを入れたときの列番（列番が変わったらダイヤの値に入れ直す）。</summary>
+public sealed class TrainDisp
+{
+    public string Train { get; set; } = "";
+    public string Type { get; set; } = "";
+    public string Dest { get; set; } = "";
+}
+
 /// <summary>CarMonitor.json の中身。空調の設定と、外気温の手の値が入る。</summary>
 public sealed class MonitorData
 {
     public Dictionary<string, CarSetting> Sets { get; set; } = new();
+    /// <summary>編成番号ごとの行先表示（種別・行先）。</summary>
+    public Dictionary<string, TrainDisp> Disp { get; set; } = new();
     /// <summary>外気温の手の値（null なら自動）。</summary>
     public double? Outside { get; set; }
     /// <summary>最後に見た日（CarAssign の何日目か）。</summary>
@@ -51,7 +61,8 @@ public sealed class CarMonitors : BackgroundService
     private static readonly double[] MonthMean = [5.4, 6.1, 9.4, 14.6, 19.5, 22.7, 26.4, 27.5, 23.8, 18.2, 12.5, 7.6];
 
     /// <summary>列車1本の、号車の並び（1号車から）。</summary>
-    public sealed record Layout(string Train, string? Unyo, IReadOnlyList<Slot> Slots, bool Reversed, IReadOnlyList<int?> Loads);
+    public sealed record Layout(string Train, string? Unyo, IReadOnlyList<Slot> Slots, bool Reversed, IReadOnlyList<int?> Loads,
+        double? Km = null, string DiaType = "", string DiaDest = "");
     /// <summary>1両: 設定の置き場のキー、編成番号（なければ null）、編成の中の何両目か、温度補正（0.5度ずつ）ができる形式か。</summary>
     public sealed record Slot(string Key, string? Set, int Index, bool TempStep = false);
 
@@ -70,6 +81,8 @@ public sealed class CarMonitors : BackgroundService
     private readonly ILogger<CarMonitors> _log;
     private readonly object _lock = new();
     private readonly Dictionary<string, CarSetting> _temp = new();
+    private readonly Dictionary<string, TrainDisp> _tempDisp = new();
+    private readonly Dictionary<string, double> _km = new();
     private MonitorData _data = new();
     private Dictionary<string, Layout> _layouts = new();
     private DateTime _savedUtc = DateTime.UtcNow;
@@ -85,6 +98,7 @@ public sealed class CarMonitors : BackgroundService
         _relay = relay;
         _path = Path.Combine(dataDir, FileName);
         _log = log;
+        LoadKm(dataDir);
         Load();
     }
 
@@ -144,6 +158,64 @@ public sealed class CarMonitors : BackgroundService
         return _clock.Now is { } t ? mean + 4 * Math.Cos((t.TotalHours - 14) / 24 * 2 * Math.PI) : mean;
     }
 
+    // ---- 標高による外気温の差（平地を基準に、山を登るほど寒い） ----
+
+    /// <summary>平地とみなす端のキロ程（大道寺）。ここまでは差なし。</summary>
+    private const double FlatKm = 16.1;
+    /// <summary>山の上の端のキロ程（赤山町）。ここで差が最大になり、その先（三郷側）も同じ。</summary>
+    private const double HighKm = 28.0;
+    /// <summary>山の上の端での、平地との差（度）。</summary>
+    private const double HighDiff = -2.0;
+
+    /// <summary>平地との外気温の差（度）。大道寺までは 0、赤山町まで直線で下げて -2.0、その先は -2.0。キロ程が分からなければ 0。</summary>
+    public static double AltitudeDiff(double? km) =>
+        km is not { } k || k <= FlatKm ? 0 : k >= HighKm ? HighDiff : HighDiff * (k - FlatKm) / (HighKm - FlatKm);
+
+    /// <summary>駅のキロ程の表を読む（Data/StationKm.csv。駅,館浜からのキロ程(km),出し方。先頭行は見出し）。なければ差は付けない。</summary>
+    private void LoadKm(string dataDir)
+    {
+        try
+        {
+            var path = Path.Combine(dataDir, "StationKm.csv");
+            if (!File.Exists(path)) return;
+            foreach (var line in File.ReadLines(path, Encoding.UTF8).Skip(1))
+            {
+                var c = line.Split(',');
+                if (c.Length >= 2 && c[0].Trim().Length > 0 && double.TryParse(c[1], System.Globalization.CultureInfo.InvariantCulture, out var km))
+                    _km[c[0].Trim()] = km;
+            }
+        }
+        catch (Exception ex) { _log.LogWarning(ex, "StationKm.csv を読めませんでした（標高による外気温の差は付けません）"); }
+    }
+
+    /// <summary>駅のゾーン（偶数）のキロ程。駅間（奇数）は前後の駅の真ん中。</summary>
+    private double? ZoneKm(int zone)
+    {
+        double? Station(int z)
+        {
+            if (_rail.Line.StationAtZone(z) is not { } id) return null;
+            var name = _rail.Line.StationName(id);
+            if (name.StartsWith("江ノ原", StringComparison.Ordinal)) name = "江ノ原"; // 江ノ原信号場
+            return _km.TryGetValue(name, out var km) ? km : null;
+        }
+
+        if (zone % 2 == 0) return Station(zone);
+        var a = Station(zone - 1);
+        var b = Station(zone + 1);
+        return a is { } x && b is { } y ? (x + y) / 2 : a ?? b;
+    }
+
+    /// <summary>列車のキロ程（館浜から）。踏んでいる軌道回路のゾーン（駅・駅間）から求める。粗さは駅1つ分くらい。なければ今いるホームの駅。分からなければ null。</summary>
+    private double? KmOf(PlayerInfo p)
+    {
+        var kms = p.Zones.Select(ZoneKm).Where(k => k != null).Select(k => k!.Value).ToList();
+        if (kms.Count > 0) return kms.Average();
+        return p.PlatformStation.Length > 0 && _km.TryGetValue(p.PlatformStation, out var km) ? km : null;
+    }
+
+    /// <summary>その列車のいる場所の外気温（平地の外気温＋標高の差）。</summary>
+    private static double OutsideAt(Layout layout, double flat) => flat + AltitudeDiff(layout.Km);
+
     // ---- 列車の号車の並び ----
 
     private static string Key(string? train) => RailData.NormalizeTrain(train);
@@ -169,7 +241,8 @@ public sealed class CarMonitors : BackgroundService
     {
         var train = Key(p.TrainNumber);
         if (train.Length == 0) return null;
-        var unyo = _rail.DiaOf(train)?.Unyo ?? Gokko.Common.Unyo.FromTrain(train);
+        var dia = _rail.DiaOf(train);
+        var unyo = dia?.Unyo ?? Gokko.Common.Unyo.FromTrain(train);
         var assign = _cars.OfTrain(train, unyo);
         var slots = new List<(string? Set, int Index, string Model)>();
         if (assign != null)
@@ -213,7 +286,7 @@ public sealed class CarMonitors : BackgroundService
             if (g < p.CarLoads.Length && p.CarLoads.Length == count) loads[i] = (int)Math.Round(Math.Clamp(p.CarLoads[g], 0, 400));
         }
 
-        return new Layout(train, unyo, list, reversed, loads);
+        return new Layout(train, unyo, list, reversed, loads, KmOf(p), dia?.Type ?? "", dia == null ? "" : dia.Dest.Length > 0 ? dia.Dest : dia.Stops.LastOrDefault()?.Name ?? "");
     }
 
     private CarSetting Get(string key, double outside)
@@ -274,15 +347,19 @@ public sealed class CarMonitors : BackgroundService
         {
             _layouts = layouts;
             foreach (var layout in layouts.Values)
+            {
+                var here = OutsideAt(layout, outside); // 列車のいる場所の外気温（標高の差を足す）
+                SyncDisp(layout);
                 for (var i = 0; i < layout.Slots.Count; i++)
                 {
                     var slot = layout.Slots[i];
-                    var s = Get(slot.Key, outside);
-                    var target = Settle(s, layout.Loads[i], outside);
+                    var s = Get(slot.Key, here);
+                    var target = Settle(s, layout.Loads[i], here);
                     var tau = s.Mode == AcMode.Off ? 360.0 : 240.0;
                     s.Temp += (target - s.Temp) * (1 - Math.Exp(-dt / tau));
                     if (slot.Set != null) _tempDirty = true;
                 }
+            }
 
             if (_tempDirty && DateTime.UtcNow - _savedUtc > TimeSpan.FromSeconds(60)) Save();
         }
@@ -306,7 +383,11 @@ public sealed class CarMonitors : BackgroundService
     /// <summary>新しい日になった: 仮の置き場を捨てる。</summary>
     public void OnNewDay()
     {
-        lock (_lock) _temp.Clear();
+        lock (_lock)
+        {
+            _temp.Clear();
+            _tempDisp.Clear();
+        }
     }
 
     // ---- 配信 ----
@@ -331,7 +412,63 @@ public sealed class CarMonitors : BackgroundService
                 });
             }
 
+            if (DispKeys(layout).FirstOrDefault() is { } dk && DispDict(dk).TryGetValue(dk, out var d))
+            {
+                state.Type = d.Type;
+                state.Dest = d.Dest;
+            }
+
             return state;
+        }
+    }
+
+    // ---- 行先表示（種別・行先） ----
+
+    private Dictionary<string, TrainDisp> DispDict(string key) => key.StartsWith(TempPrefix, StringComparison.Ordinal) ? _tempDisp : _data.Disp;
+
+    /// <summary>列車の行先表示の置き場のキー（編成番号ごと。編成番号のない車両があれば、運行番号ごとの仮の置き場も）。連結の列車は、全部に同じ値を入れる。</summary>
+    private static List<string> DispKeys(Layout layout)
+    {
+        var keys = layout.Slots.Where(s => s.Set != null).Select(s => s.Set!).Distinct().ToList();
+        if (keys.Count == 0 || layout.Slots.Any(s => s.Set == null)) keys.Add($"{TempPrefix}{layout.Unyo ?? layout.Train}");
+        return keys;
+    }
+
+    /// <summary>置き場に覚えている列番と、いまの列番が違ったら、ダイヤの種別・行先に入れ直す（<see cref="Lock"/> の中で呼ぶ）。</summary>
+    private void SyncDisp(Layout layout)
+    {
+        foreach (var key in DispKeys(layout))
+        {
+            var dict = DispDict(key);
+            if (dict.TryGetValue(key, out var d) && d.Train == layout.Train) continue;
+            dict[key] = new TrainDisp { Train = layout.Train, Type = layout.DiaType, Dest = layout.DiaDest };
+            if (dict == _data.Disp) _tempDirty = true;
+        }
+    }
+
+    /// <summary>行先表示の操作（運転士・車掌だけ。種別だけ・行先だけも変えられる）。戻り値は、空なら成功、ほかは断った訳。</summary>
+    public string SetDisplay(string connectionId, DisplayCommand? cmd)
+    {
+        if (cmd == null) return "操作が空です";
+        if (cmd.Type != null && !TrainDisplay.Types.Contains(cmd.Type)) return "種別が分かりません";
+        if (cmd.Dest != null && !TrainDisplay.Dests.Any(d => d.Name == cmd.Dest)) return "行先が分かりません";
+        if (TrainOf(connectionId) is not { } who) return "列車に乗っていません";
+        if (!who.Crew) return "乗務員だけが操作できます";
+        lock (_lock)
+        {
+            if (!_layouts.TryGetValue(who.Train, out var layout)) return "列車の情報がまだありません";
+            SyncDisp(layout);
+            var persist = false;
+            foreach (var key in DispKeys(layout))
+            {
+                var d = DispDict(key)[key];
+                if (cmd.Type != null) d.Type = cmd.Type;
+                if (cmd.Dest != null) d.Dest = cmd.Dest;
+                persist |= !key.StartsWith(TempPrefix, StringComparison.Ordinal);
+            }
+
+            if (persist) Save();
+            return "";
         }
     }
 
@@ -358,7 +495,8 @@ public sealed class CarMonitors : BackgroundService
             if (!_layouts.TryGetValue(who.Train, out var layout)) return "列車の情報がまだありません";
             var idx = (cmd.Cars ?? Enumerable.Range(1, layout.Slots.Count).ToArray()).Where(c => c >= 1 && c <= layout.Slots.Count).Distinct().Select(c => c - 1).ToList();
             if (idx.Count == 0) return "";
-            var targets = idx.Select(i => Get(layout.Slots[i].Key, outside)).ToList();
+            var here = OutsideAt(layout, outside);
+            var targets = idx.Select(i => Get(layout.Slots[i].Key, here)).ToList();
             switch (cmd.Action)
             {
                 case AcAction.Mode:
@@ -373,7 +511,7 @@ public sealed class CarMonitors : BackgroundService
                 case AcAction.Down:
                 case AcAction.Standard:
                     // 温度補正は、できる形式の車両だけ（連結のときは、できる側だけ変わる）
-                    targets = idx.Where(i => layout.Slots[i].TempStep).Select(i => Get(layout.Slots[i].Key, outside)).ToList();
+                    targets = idx.Where(i => layout.Slots[i].TempStep).Select(i => Get(layout.Slots[i].Key, here)).ToList();
                     if (targets.Count == 0) return "この形式は温度補正ができません";
                     if (cmd.Action == AcAction.Standard)
                     {

@@ -1365,7 +1365,9 @@ public sealed partial class MainForm : Form
 
         // 上の段: 列番・時刻・現在地と、サーバー・TRAIN CREW のランプ（詳しい状態は接続設定の画面と、ランプの吹き出し）
         var train = EffectiveTrainNumber(game);
-        SetText(_trainTitle, "列車番号　" + (train.Length > 0 ? train : "―"));
+        var (dispType, dispDest) = DispNow();
+        var dispText = TrainDisplay.Text(dispType, dispDest);
+        SetText(_trainTitle, "列車番号　" + (train.Length > 0 ? train : "―") + (dispText.Length > 0 ? "　" + dispText : ""));
 
         SetText(_clockTitle, $"時刻　{state?.GameTime ?? "--:--:--"}");
         SetLamp(_serverLamp, _serverLabel);

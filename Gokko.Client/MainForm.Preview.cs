@@ -52,6 +52,8 @@ public sealed partial class MainForm
         Application.DoEvents();
 
         // 見本の値（サーバーにつながっていないので、表と上の段は手で入れる）
+        form._previewDisp = ("普通", "館浜");
+        SetText(form._trainTitle, "列車番号　1215A　" + TrainDisplay.Text("普通", "館浜"));
         SetText(form._clockTitle, "時刻　12:51:44");
         SetText(form._infoLabel, "現在地　駒野〜赤山町");
         form._serverLamp.LampColor = Mon.Ok;
@@ -103,10 +105,14 @@ public sealed partial class MainForm
         form.RefreshMonitor();
         form.ShowPage(form._trainPage);
         form._trainBox.Text = "回1215A";
+        form.RefreshMonitor();
         form.ShowMessage("列車番号を 1215A に確定しました"); // お知らせは、あるときだけ出る（見本では運行設定の画面だけ）
         Shot("trainset");
         form._messageShown = false;
         form.UpdateBar();
+
+        Page(form._typePage, "type", stopped);
+        Page(form._destPage, "dest", stopped);
 
         Page(form._driverPage, "driver", stopped);
         Page(form._driverPage, "driver-running", running);

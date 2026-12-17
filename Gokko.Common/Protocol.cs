@@ -113,6 +113,9 @@ public static class Protocol
     /// <summary>運転士・車掌: 空調の操作。引数 <see cref="AcCommand"/>、戻り値 string（空なら成功、ほかは断った訳）。</summary>
     public const string SetTrainAc = "SetTrainAc";
 
+    /// <summary>運転士・車掌: 行先表示（種別・行先）の操作。引数 <see cref="DisplayCommand"/>、戻り値 string（空なら成功、ほかは断った訳）。古いサーバーにはない（JoinResult.Monitor が false）。</summary>
+    public const string SetTrainDisplay = "SetTrainDisplay";
+
     /// <summary>運転士・車掌: インターホンの入・切。引数 bool、戻り値 <see cref="TrainRadioResult"/>。</summary>
     public const string SetIntercom = "SetIntercom";
 
