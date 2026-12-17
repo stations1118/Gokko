@@ -26,10 +26,7 @@ public sealed partial class MainForm
     private readonly CheckBox _passengerBox = new() { Text = OnboardTexts.PassengerCheck, Dock = DockStyle.Top, Height = 32 };
     private readonly ProgressBar _onboardMic = new() { Maximum = 100, Dock = DockStyle.Top, Height = 8, Style = ProgressBarStyle.Continuous };
     private readonly Label _onboardSend = new() { Dock = DockStyle.Top, Height = 26 };
-    private readonly CheckBox _onboardMonitorBox = new()
-    {
-        Text = OnboardTexts.MonitorCheck, Dock = DockStyle.Top, Height = 30
-    };
+    private readonly MonitorToggle _onboardMonitorBox = new() { Text = OnboardTexts.MonitorCheckShort };
 
     private readonly Label _onboardModel = new() { Dock = DockStyle.Top, Height = 24, ForeColor = Mon.Dim };
     private bool _onboardBusy;
@@ -160,24 +157,13 @@ public sealed partial class MainForm
         _intercomButton.Click += async (_, _) => await ToggleIntercomAsync();
 
         // 放送装置のポップ（最前面の小さな窓。ゲームの画面の上で放送・インターホンを扱う）
-        var popup = new TableLayoutPanel { Dock = DockStyle.Top, Height = Font.Height + 22, ColumnCount = 2, Visible = talk };
-        popup.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 70));
-        popup.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30));
-        var open = new MonitorKey { Text = "放送装置を開く", Dock = DockStyle.Fill, Margin = new Padding(3) }; // 最前面の小さな窓
+        var open = new MonitorKey { Text = "放送装置" }; // 最前面の小さな窓
 
         open.Click += (_, _) => OpenOnboardPopup();
-        var keys = new MonitorKey { Text = "キー設定", Dock = DockStyle.Fill, Margin = new Padding(3) };
+        var keys = new MonitorKey { Text = "キー設定" };
         keys.Click += (_, _) => EditOnboardKeys();
-        var sound = new MonitorKey { Text = "音の設定", Dock = DockStyle.Fill, Margin = new Padding(3) }; // マイクの感度・ブースト（列車無線と共通）
+        var sound = new MonitorKey { Text = "音の設定" }; // マイクの感度・ブースト（列車無線と共通）
         sound.Click += (_, _) => _voiceConsole?.OpenSoundSettings();
-        popup.ColumnCount = 3;
-        popup.ColumnStyles.Clear();
-        popup.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 46));
-        popup.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 27));
-        popup.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 27));
-        popup.Controls.Add(open, 0, 0);
-        popup.Controls.Add(keys, 1, 0);
-        popup.Controls.Add(sound, 2, 0);
 
         _passengerBox.Visible = _role == CrewRole.Rider;
         _passengerBox.Checked = _config.Passenger;
@@ -245,41 +231,25 @@ public sealed partial class MainForm
         right.Controls.Add(_onboardModel);
         _onboardMonitorBox.Visible = talk;
         _onboardMonitorBox.Checked = _config.Radio.OnboardMonitor;
+        _onboardMonitorBox.CheckedChanged += (_, _) => PaintLit(_onboardMonitorBox);
+        PaintLit(_onboardMonitorBox);
         _onboardMonitorBox.CheckedChanged += (_, _) =>
         {
             if (_config.Radio.OnboardMonitor == _onboardMonitorBox.Checked) return;
             _config.Radio.OnboardMonitor = _onboardMonitorBox.Checked;
             _config.Save();
         };
-        right.Controls.Add(_onboardMonitorBox);
         right.Controls.Add(volumes);
-        // 運転士（在線共有）: 車掌乗務を許可（入れているときだけ、車掌の乗務の申し込みが届く）と、
-        // 運転台の車掌スイッチ（自分のゲームのドア・ブザーを扱う。ワンマンや、運転台側からドアを扱うとき）
-        if (_crewPanel is { } crewPanel && _role == CrewRole.Driver)
-        {
-            var crewRow = new TableLayoutPanel { Dock = DockStyle.Top, Height = KeyHeight + 4, ColumnCount = 2, Margin = Padding.Empty };
-            crewRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-            crewRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-            _allowConductorButton.Dock = DockStyle.Fill;
-            _allowConductorButton.Font = Font;
-            _allowConductorButton.Margin = new Padding(3, 0, 3, 0);
-            var driverPanel = new MonitorKey { Text = "車掌スイッチ", Dock = DockStyle.Fill, Margin = new Padding(3, 0, 3, 0) };
-            driverPanel.Click += (_, _) => crewPanel.ToggleDriverPanel();
-            crewRow.Controls.Add(_allowConductorButton, 0, 0);
-            crewRow.Controls.Add(driverPanel, 1, 0);
-            left.Controls.Add(crewRow);
-            left.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 8 });
-        }
 
 
         left.Controls.Add(_onboardMic);
 
         left.Controls.Add(_onboardSend);
-        left.Controls.Add(popup);
         left.Controls.Add(buttons);
         left.Controls.Add(_onboardMembers);
         left.Controls.Add(_onboardStatus);
-        return page;
+        _onboardMonitorBox.Visible = talk;
+        return Compose(page, KeyStrip(Row(open, keys, sound, _onboardMonitorBox, MakeKey("戻る", () => ShowPage(_commPage)))));
     }
 
     private async Task ToggleBroadcastAsync(OnboardChannel channel)

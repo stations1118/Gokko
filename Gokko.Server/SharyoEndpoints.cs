@@ -67,6 +67,11 @@ public static class SharyoEndpoints
             return Results.Ok(new { ok = true });
         });
         g.MapGet("/boxes", (RailData rail, TempTrains temp, CarAssign cars, TokuhatsuRinji rinji) => Results.Ok(Boxes(rail, temp, cars, rinji)));
+        // 空調装置故障（復帰せず・修繕へ回したもの。当日運用の上に出す）
+        g.MapGet("/faults", (TrainFaults faults) => Results.Ok(new
+        {
+            rows = faults.SharyoRows().Select(r => new { unyo = r.Unyo, set = r.Set, car = r.Car, cause = r.Cause, days = r.Days })
+        }));
     }
 
     /// <summary>"HH:mm(:ss)" → 分（3時より前は翌日として 24時を足す）。</summary>

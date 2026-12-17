@@ -52,6 +52,9 @@ public sealed class JoinResult
 
     /// <summary>サーバーが駅係員を扱えるか。古いサーバーは送ってこない（false）ので、クライアントは駅係員として参加しない。</summary>
     public bool StationStaff { get; set; }
+
+    /// <summary>サーバーが号車ごとの空調・故障（<see cref="ClientState.Monitor"/>）を扱えるか。古いサーバーは false。</summary>
+    public bool Monitor { get; set; }
 }
 
 /// <summary>クライアントからサーバーへ、0.5秒ごとに送る自分の状態。</summary>
@@ -77,6 +80,9 @@ public sealed class ClientReport
 
     /// <summary>自列車の車両ごとの形式（ゲームの CarModel。並びのまま）。在線共有モードの運転士だけが送る。列車走行位置の編成に出す。</summary>
     public string[] CarModels { get; set; } = [];
+
+    /// <summary>自列車の車両ごとの乗車率（%。<see cref="CarModels"/> と同じ並び）。在線共有モードの運転士だけが送る。</summary>
+    public float[] CarLoads { get; set; } = [];
 
     // ---- 以下は在線共有モードのときだけ使う ----
 
@@ -243,6 +249,9 @@ public sealed class ClientState
 
     /// <summary>列車ごとの放送装置の状態（その人から見たもの）。列番がなければ null。</summary>
     public OnboardState? Onboard { get; set; }
+
+    /// <summary>運転士・車掌・添乗へ: 号車ごとの空調と故障。列番か両数が分からなければ null。自動運転列車・司令員・駅係員へは作らない。</summary>
+    public TrainMonitorState? Monitor { get; set; }
 
     /// <summary>駅係員へ: 立っているホームと、そこにいる列車。ほかの人には null。</summary>
     public StationStaffState? StationStaff { get; set; }

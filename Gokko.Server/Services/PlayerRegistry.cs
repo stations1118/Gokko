@@ -34,6 +34,8 @@ public sealed class PlayerInfo
     public ShareMode Mode { get; set; }
     /// <summary>車両ごとの形式（運転士のクライアントが送る。列車走行位置の編成に出す）。</summary>
     public string[] CarModels { get; set; } = [];
+    /// <summary>車両ごとの乗車率（%。CarModels と同じ並び）。</summary>
+    public float[] CarLoads { get; set; } = [];
     /// <summary>編成平均乗車率（%、表示用の丸め前）。取得できないときは null。</summary>
     public decimal? AverageOccupancy { get; set; }
     public List<StopInfo> Stops { get; set; } = new();
@@ -842,6 +844,7 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
             if (p.Mode == ShareMode.Shared)
             {
                 p.CarModels = report.InGame && report.CarModels is { Length: <= 64 } cars ? cars : [];
+                p.CarLoads = p.CarModels.Length > 0 && report.CarLoads is { Length: <= 64 } loads && loads.All(float.IsFinite) ? loads : [];
                 p.AverageOccupancy = report.TrainCrewConnected && p.CarModels.Length > 0 && report.AverageOccupancy is >= 0
                     ? report.AverageOccupancy : null;
                 p.Stops = (report.Stops ?? new List<StopInfo>()).Take(100).ToList();

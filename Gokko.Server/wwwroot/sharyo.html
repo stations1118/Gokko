@@ -148,6 +148,7 @@
   </div>
   <div class="sheet">
     <div data-page="today">
+      <ul class="ng" id="faultList" style="margin:2px 0 6px"></ul>
       <ul class="ng" id="problems" style="margin:2px 0 6px"></ul>
       <div class="list"><table><thead><tr><th class="fit">運行</th><th class="fit">編成</th><th class="fit">分類</th><th>注意</th><th class="fit">前日</th><th class="fit">翌日</th></tr></thead><tbody id="todayRows"></tbody></table></div>
     </div>
@@ -199,7 +200,7 @@
     return j;
   }
 
-  let cars = null, tomorrow = null, boxes = null, tab = "today", boxSel = "";
+  let cars = null, tomorrow = null, boxes = null, faults = [], tab = "today", boxSel = "";
 
   // ---- 反映していない変更（運転課と同じく、ブラウザに保存しておき、［反映］でまとめてサーバーへ送る） ----
   // op: { key, kind: car|plan|early|repair, unyo|set, text|kind|days, label }。同じ key は後のもので置き換える
@@ -505,9 +506,11 @@
 
   // ---- 全体 ----
   function drawLog() { $("logRows").innerHTML = (cars.log || []).map((l) => `<tr><td>${esc(l)}</td></tr>`).join(""); }
-  function drawAll() { if (!cars) return; drawDraft(); drawToday(); drawFleet(); drawPlan(); drawBoxes(); drawLog(); }
+  // 空調装置故障（復帰せず・修繕へ回したもの。古いサーバーでは出さない）
+  function drawFaults() { $("faultList").innerHTML = faults.map((r) => `<li>運行${esc(r.unyo || "？")} ${esc(r.set)} ${esc(r.car)}号車 空調装置故障${r.cause ? `（${esc(r.cause)}）修繕${esc(r.days)}日` : "　復帰せず"}</li>`).join(""); }
+  function drawAll() { if (!cars) return; drawFaults(); drawDraft(); drawToday(); drawFleet(); drawPlan(); drawBoxes(); drawLog(); }
   async function load() {
-    [cars, tomorrow, boxes] = await Promise.all([api("GET", "/cars"), api("GET", "/tomorrow"), api("GET", "/boxes")]);
+    [cars, tomorrow, boxes, faults] = await Promise.all([api("GET", "/cars"), api("GET", "/tomorrow"), api("GET", "/boxes"), api("GET", "/faults").then((j) => j.rows || [], () => [])]);
     loadDraft();
     drawAll();
     $("count").textContent = `運行 ${cars.rows.length}・編成 ${cars.fleet.length}`;

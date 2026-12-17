@@ -26,7 +26,9 @@ internal static class Mon
     public static readonly Color Orange = Color.FromArgb(255, 136, 0);
     public static readonly Color Green = Color.FromArgb(26, 138, 58);
     public static readonly Color Yellow = Color.FromArgb(255, 240, 0);
-    public static readonly Color Field = Color.FromArgb(14, 16, 22);      // 入力欄の地
+    public static readonly Color Cyan = Color.FromArgb(92, 200, 255);     // 号車の表: 入・冷房自動
+    public static readonly Color Navy = Color.FromArgb(10, 31, 112);      // 号車の表: 強制冷房
+    public static readonly Color Field =Color.FromArgb(14, 16, 22);      // 入力欄の地
     public static readonly Color FieldPending = Color.FromArgb(70, 58, 0); // 確定していない入力欄
 
     /// <summary>白い地に合わせて選んだ色を、黒い地で読める色にする（通信状況の色など、ほかの画面と共通の色に使う）。</summary>

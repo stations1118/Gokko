@@ -347,6 +347,8 @@ public static class AdminEndpoints
 
         MapDiagramControls(admin);
         MapDiagramControls(dia);
+        admin.MapTroubleEndpoints(); // 空調装置故障（司令用管理画面の「トラブル」）
+        dia.MapTroubleEndpoints();
         dia.MapPost("/clock", SetClock);
         // 運行番号ごとの車両の割り当て（司令用管理画面の一覧）。日をまたいで輪のとおりにつなぐ
         dia.MapGet("/cars", (CarAssign cars) => Results.Ok(CarsView(cars)));

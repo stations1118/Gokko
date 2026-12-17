@@ -19,7 +19,7 @@ public sealed partial class MainForm : Form
 
     private readonly ClientConfig _config;
 
-    /// <summary>起動時に選んだモード（変えるときは［モード選択へ］で、モードを選ぶ画面に戻る）。</summary>
+    /// <summary>起動時に選んだモード（変えるときは［モード選択］で、モードを選ぶ画面に戻る）。</summary>
     private readonly ShareMode _mode;
 
     /// <summary>乗務の役割（起動時に選ぶ）。車掌は在線共有のモードで、同じ列番の運転士の列車に乗る。</summary>
@@ -49,14 +49,14 @@ public sealed partial class MainForm : Form
     private readonly Button _tabletButton = new MonitorKey { Text = "乗務タブレット" };
     private readonly Button _menuButton = new MonitorKey { Text = "ブラウザメニュー" }; // 乗務メニューを、ふつうのブラウザで開く
     private readonly Button _clockButton = new MonitorKey { Text = "デジタル時計" }; // ロープレ時刻の時計を、別の小さな窓で開く・閉じる
-    private readonly Button _backButton = new MonitorKey { Text = "モード選択へ" };
+    private readonly Button _backButton = new MonitorKey { Text = "モード選択" };
 
     /// <summary>通信状況（自分と、同じ列番の相手）。悪くなったら記録し、途切れたらお知らせする。</summary>
     private readonly LinkMonitor _link;
     private readonly Button _linkButton = new MonitorKey { Text = "通信状況" };
     private LinkStatusForm? _linkForm;
 
-    /// <summary>［モード選択へ］で閉じたか（閉じたあと、ログインしたまま、モードを選ぶ画面に戻る）。</summary>
+    /// <summary>［モード選択］で閉じたか（閉じたあと、ログインしたまま、モードを選ぶ画面に戻る）。</summary>
     public bool ReturnToStart { get; private set; }
 
     /// <summary>確定した列車番号（空ならシナリオの列番）。入力欄を書き換えただけでは変わらない。</summary>
@@ -95,8 +95,7 @@ public sealed partial class MainForm : Form
     private readonly CheckBox _continueButton = new MonitorToggle { Text = "継続乗務" };
     // 自動車掌（自動ツーマン）: 車掌がいない列車で、クライアントがドアを扱う。運転士の一任で入・切（運転士の画面の出発要求の左）
     private readonly CheckBox _autoTwomanButton = new MonitorToggle { Text = "自動車掌" };
-    private readonly ColumnStyle _autoTwomanColumn = new(SizeType.Absolute, 160);
-    private readonly CheckBox _allowConductorButton = new MonitorToggle { Text = "車掌乗務を許可" };
+    private readonly CheckBox _allowConductorButton = new MonitorToggle { Text = "車掌乗務許可" };
 
     private readonly Dictionary<string, CrewPromptForm> _requestForms = new(); // 運転士: 車掌の申し込みの窓（申し込みの番号ごと）
     private readonly Label _routeMessage = new();
@@ -225,6 +224,7 @@ public sealed partial class MainForm : Form
         StartProtectionRadio();
         StartTrainRadio();
         StartOnboard();
+        StartMonitor();
         _game.Start();
         UpdateView(null);
         if (_config.ClockOpen) Shown += (_, _) => _clock.Show(); // 前に開いていたら、ロープレ時計も開く
@@ -245,9 +245,16 @@ public sealed partial class MainForm : Form
     private readonly MonitorLamp _linkLamp = new() { Text = "通信", Cursor = Cursors.Hand };
     private readonly Label _pageTitle = new();
     private readonly Panel _pageHost = new() { Dock = DockStyle.Fill };
-    private readonly List<(MonitorKey Key, Control Page, string Title, string Help)> _pages = new();
+    private sealed class PageInfo(Control page, string title, string help)
+    {
+        public Control Page { get; } = page;
+        public string Title { get; set; } = title;
+        public string Help { get; set; } = help;
+    }
+
+    private readonly List<PageInfo> _pages = new();
     private int _pageIndex = -1;
-    private int _trainPage, _routePage, _settingsPage;
+    private int _trainPage, _driverPage = -1, _conductorPage = -1, _routePage, _acPage = -1, _commPage, _broadcastPage = -1, _menuPage, _settingsPage, _detailPage, _statePage = -1, _faultPage = -1;
     private bool _blink;
 
     // 特発のポップ（画面の上に重ねて出す）、上の段の「特発」ランプ、閉じたあとにまた開く［特発］キー
@@ -267,90 +274,6 @@ public sealed partial class MainForm : Form
 
     private int KeyHeight => Font.Height + 16;
 
-    private Control BuildLayout()
-    {
-        BackColor = Mon.Bezel;
-        ForeColor = Mon.Text;
-        Padding = new Padding(10);
-
-        var screen = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill, ColumnCount = 1, BackColor = Mon.Screen, ForeColor = Mon.Text, Margin = Padding.Empty, Padding = new Padding(0, 0, 0, 4)
-        };
-        screen.RowStyles.Add(new RowStyle(SizeType.AutoSize));                      // 上の段（列車番号・時刻・ランプ）
-        screen.RowStyles.Add(new RowStyle(SizeType.Absolute, Font.Height + 14));    // 見出しの帯（お知らせもここに出す）
-        screen.RowStyles.Add(new RowStyle(SizeType.Percent, 100));                 // 中身
-        screen.RowStyles.Add(new RowStyle(SizeType.Absolute, KeyHeight + 10));      // 切替キー
-
-        screen.Controls.Add(BuildHeader(), 0, 0);
-
-        _pageTitle.Dock = DockStyle.Fill;
-        _pageTitle.BackColor = Mon.Bar;
-        _pageTitle.ForeColor = Mon.Text;
-        _pageTitle.Font = new Font(Font.FontFamily, 13f);
-        _pageTitle.TextAlign = ContentAlignment.MiddleCenter;
-        _pageTitle.AutoEllipsis = true;
-        _pageTitle.Margin = new Padding(0, 2, 0, 6);
-        _pageTitle.Padding = new Padding(0, 0, 4, 0);
-        screen.Controls.Add(_pageTitle, 0, 1);
-        // 見出しの帯の右端: 小さな［i］（説明）と、特発のポップを閉じたあとにまた開く［特発］
-        _incidentKey.Dock = DockStyle.Right;
-        _incidentKey.Width = 60;
-        _incidentKey.Font = Font;
-
-        _incidentKey.BackColor = Mon.Red;
-        _incidentKey.Click += (_, _) => ReopenIncident();
-        var help = new MonitorKey { Text = "i", Dock = DockStyle.Right, Width = 30, Font = new Font("Georgia", 11f, FontStyle.Bold | FontStyle.Italic), TakesFocus = false };
-        help.Click += (_, _) => ShowHelp(!_helpPopup.Visible);
-        _tips.SetToolTip(help, "この画面の説明");
-        _pageTitle.Controls.Add(_incidentKey);
-        _pageTitle.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 6, BackColor = Color.Transparent }); // キーとキーの間
-        _pageTitle.Controls.Add(help); // 後に足したものほど右（いちばん右が［i］）
-
-        _pageHost.Margin = new Padding(10, 0, 10, 0);
-        screen.Controls.Add(_pageHost, 0, 2);
-
-        // 中身の画面と、それを出す切替キー（説明は見出しの帯の［i］で出す）
-        // 並び: 運行設定・運転士（進路）・車掌（放送装置。在線共有のときだけ）・列車無線・設定
-        _trainPage = AddPage("運行設定", "運行設定", BuildTrainInputPage(), TrainInputHelp);
-        _routePage = AddPage("運転士", "運転士", BuildRoutePage(),
-            "この先の駅ごとの番線と状態です。黄色の番線は、手前の駅を通過するまで選べます。\n\n" +
-            "出発要求: 出発信号機の進路を要求します。\n\n" +
-            "継続乗務: 入れたまま運転画面を出ると、在線位置を5分間残します。同じ番線から次のシナリオを始めると、この列番で続けます。\n\n" +
-            "在線の報告を受け付けていないときは、理由を赤字で出します。［確認］が出たら、押すと、そのまま続けるかを選べます。");
-        if (_mode == ShareMode.Shared) // 列車ごとの放送装置（在線共有のときだけ。同じ列番の中で使う）
-            AddPage("車掌", "車掌", BuildOnboardTab(), (_role is CrewRole.Driver or CrewRole.Conductor ? OnboardTexts.CrewHelp : OnboardTexts.RiderHelp)
-                + (_crewPanel != null && _role == CrewRole.Driver ? "\n\n車掌乗務を許可: 入れているときだけ、車掌の乗務の申し込みが届きます。\n車掌スイッチ: 運転台からドア・ブザーを扱う窓を開きます（ワンマンなど）。" : ""));
-        _radioPage = AddPage("列車無線", "列車無線", BuildTrainRadioTab(), TrainRadioHelp);
-        _settingsPage = AddPage("設定", "接続設定", BuildSettingsPage(),
-            "接続: 合言葉を入れて、サーバーにつなぎます。\n\n" +
-            "ゲーム接続・切断: TRAIN CREW とのつなぎを、手で切ったりつなぎ直したりします。\n\n" +
-            "左下の［タブレット］は乗務タブレットをクライアントの中の窓で、ブラウザメニューはふつうのブラウザで開きます。\n\n" +
-            "モード選択へ: クライアントを起動し直さずに、運転士・車掌・司令などを選び直します。");
-        BuildIncidentPopup(); // 特発は、どの画面の上にも重ねて出す
-        BuildNumberCheckPopup(); // 列車番号確認も、どの画面の上にも重ねて出す
-        BuildHelpPopup();
-
-        // 切替キー: 右に寄せて並べる。運転士の画面の［継続乗務］は右の2つ（列車無線・設定）と、［出発要求］はその左と区切りをそろえる
-        // 左下には［タブレット］（乗務タブレットの窓を開く）
-        var keyRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = new Padding(10, 4, 10, 0) };
-        keyRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        keyRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        _tabletButton.Text = "タブレット";
-        _tabletButton.Size = new Size(Math.Max(78, TextRenderer.MeasureText(_tabletButton.Text, _tabletButton.Font).Width + 22), KeyHeight);
-        _tabletButton.Margin = Padding.Empty;
-        keyRow.Controls.Add(_tabletButton, 0, 0);
-        var pageKeys = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Margin = Padding.Empty };
-        for (var i = _pages.Count - 1; i >= 0; i--) pageKeys.Controls.Add(_pages[i].Key); // 右から積むので、逆の順に足す
-        keyRow.Controls.Add(pageKeys, 1, 0);
-        screen.Controls.Add(keyRow, 0, 3);
-        _continueColumn.Width = _pages[^1].Key.Width + KeyGap + _pages[^2].Key.Width;
-        _autoTwomanColumn.Width = _role == CrewRole.Driver && _crewPanel != null ? _continueColumn.Width + KeyGap : 0; // 自動車掌は継続乗務と同じ大きさ（運転士だけ）
-        // 出発要求は左端から（継続乗務だけ右の2つのキーにそろえる）
-
-        ShowPage(_settingsPage); // 最初は接続の画面（接続したら、進路の画面などに切り替える）
-        return screen;
-    }
 
     /// <summary>項目ごとに1つ選ぶ小さな窓。OK なら選んだ番号（項目の順）、取り消しなら null。</summary>
     private int[]? ChooseDialog(string title, (string Label, string[] Options, int Selected)[] items)
@@ -398,70 +321,6 @@ public sealed partial class MainForm : Form
         if (_autoTwomanButton.Checked != _crewPanel.AutoTwoman) _autoTwomanButton.Checked = _crewPanel.AutoTwoman;
     }
 
-    private const int KeyGap = 5; // 切替キーの間（運転士の画面の下の段も、同じ間をあける）
-
-    /// <summary>運転士の画面の下の段で、［継続乗務］の欄の幅（右の2つの切替キーと同じ幅にする）。</summary>
-    private readonly ColumnStyle _continueColumn = new(SizeType.Absolute, 160);
-
-    private int AddPage(string key, string title, Control page, string help)
-    {
-        var index = _pages.Count;
-        var button = new MonitorKey { Text = key, Height = KeyHeight, Margin = new Padding(KeyGap, 0, 0, 0) };
-        button.Width = Math.Max(78, TextRenderer.MeasureText(key, button.Font).Width + 22);
-        button.Click += (_, _) => ShowPage(index);
-        page.Dock = DockStyle.Fill;
-        page.Visible = false;
-        _pageHost.Controls.Add(page);
-        _pages.Add((button, page, title, help));
-        return index;
-    }
-
-    private void ShowPage(int index)
-    {
-        if (index < 0 || index >= _pages.Count) return;
-        if (index != _pageIndex)
-        {
-            _pageIndex = index;
-            for (var i = 0; i < _pages.Count; i++) _pages[i].Page.Visible = i == index;
-            if (_helpPopup.Visible) ShowHelp(true); // 説明を出していれば、その画面の説明に替える
-        }
-
-        UpdateBar();
-        UpdateKeyColors();
-    }
-
-    /// <summary>見出しの帯: ふだんは画面の名前。お知らせがあるあいだ（5秒）は、緑の帯でお知らせを出す。</summary>
-    private void UpdateBar()
-    {
-        if (_messageShown)
-        {
-            _pageTitle.BackColor = Color.FromArgb(0, 96, 48);
-            _pageTitle.TextAlign = ContentAlignment.MiddleLeft;
-            _pageTitle.Font = new Font(Font.FontFamily, 10.5f);
-            _pageTitle.Text = "▶ " + _messageLabel.Text;
-        }
-        else if (_pageIndex >= 0)
-        {
-            _pageTitle.BackColor = Mon.Bar;
-            _pageTitle.TextAlign = ContentAlignment.MiddleCenter;
-            _pageTitle.Font = new Font(Font.FontFamily, 13f);
-            _pageTitle.Text = "◆　" + string.Join(" ", _pages[_pageIndex].Title.ToCharArray());
-        }
-    }
-
-    /// <summary>切替キーの色: 選んでいる画面は水色。</summary>
-    private void UpdateKeyColors()
-    {
-        for (var i = 0; i < _pages.Count; i++)
-        {
-            var key = _pages[i].Key;
-            var lit = i == _pageIndex;
-            var back = lit ? Mon.KeyLit : Mon.Key;
-            var fore = lit ? Mon.KeyLitText : Mon.Text;
-            if (key.BackColor != back) key.BackColor = back;
-            if (key.ForeColor != fore) key.ForeColor = fore;
-        }
-    }
 
     /// <summary>説明のポップ: いま出している画面の説明を、画面の上に重ねて出す。</summary>
     private void BuildHelpPopup()
@@ -587,148 +446,6 @@ public sealed partial class MainForm : Form
         box.BorderStyle = BorderStyle.FixedSingle;
     }
 
-    /// <summary>接続設定: 合言葉・接続、ほかの窓を開くキー、モード、サーバーと TRAIN CREW の詳しい状態。</summary>
-    private Control BuildSettingsPage()
-    {
-        var page = new Panel();
-        var layout = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2, Padding = new Padding(0, 2, 0, 4) };
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 84));
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        var rowHeight = Font.Height + 14;
-
-        void AddRow(string label, Control control)
-        {
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, rowHeight));
-            layout.Controls.Add(new Label { Text = label, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Mon.Caption });
-            control.Dock = DockStyle.Fill;
-            layout.Controls.Add(control);
-        }
-
-        void AddWide(Control control, float height)
-        {
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
-            control.Dock = DockStyle.Fill;
-            layout.Controls.Add(control);
-            layout.SetColumnSpan(control, 2);
-        }
-
-        // キーの段: どのキーも同じ大きさにして、段ごとに中揃え（3つの段は列もそろう）
-        void AddKeyRow(Control[] keys, int width)
-        {
-            var row = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = false, AutoSize = true, Margin = Padding.Empty, Anchor = AnchorStyles.Top };
-            foreach (var b in keys)
-            {
-                b.Size = new Size(width, KeyHeight);
-                b.Margin = new Padding(4, 4, 4, 4);
-                row.Controls.Add(b);
-            }
-
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, KeyHeight + 8));
-            layout.Controls.Add(row);
-            layout.SetColumnSpan(row, 2);
-        }
-
-        StyleField(_passwordBox);
-        _passwordBox.Margin = new Padding(3, 5, 3, 3);
-        AddRow("合言葉", _passwordBox); // 列車番号は［列番］の画面で入れる
-
-        // 接続のキー。運転士（在線共有）は、運転士のキーと車掌スイッチも
-        var connectKeys = new List<Button> { _connectButton, _gameButton };
-        if (_crewPanel != null && _role == CrewRole.Driver)
-        {
-            // ゲームで使っているキー（ブザー・勾配起動など）。押すと、乗っている車掌のゲームでも同じボタンを押す
-            var driverKeys = new MonitorKey { Text = "運転士のキー" };
-            driverKeys.Click += (_, _) =>
-            {
-                var view = new DriverKeyDialog(_crewPanel.DriverBuzzerBindings, _crewPanel.DriverKeys);
-                view.Embed(result => _crewPanel.SetDriverKeys(new Dictionary<string, string>(result))); // 変えるたびに保存する
-                ShowSettingsDetail("運転士のキー", view);
-            };
-            connectKeys.Add(driverKeys); // 車掌スイッチは［車掌］の画面
-
-            // 自動車掌のブザー（発車合図・停車予告を別に選ぶ）。性格は乗るたびにランダム
-            var crew = _crewPanel;
-            var buzzerKey = new MonitorKey { Text = "ブザー設定" };
-            buzzerKey.Click += (_, _) => ShowSettingsDetail("ブザー設定（自動車掌）", BuildBuzzerView(crew));
-            connectKeys.Add(buzzerKey);
-        }
-
-        // 段: 接続と通信状況 ／ 運転士の扱い（運転士のキー・車掌スイッチ・車掌乗務を許可） ／ ほかの窓 ／ モードを選ぶ画面に戻る
-        // 運転士（在線共有）: 「車掌乗務を許可」を入れているときだけ、車掌の乗務の申し込みが届く（車掌・特発のみのモードでは出さない）
-        // 乗務タブレットはクライアントの中の窓、ブラウザメニューはふつうのブラウザ。［モード選択へ］はクライアントを起動し直さずに選び直す
-        // 横長の画面に収まるよう、1段に5つずつ並べる
-        // 1段に3つずつ、ゆったり並べる（車掌乗務を許可は［車掌］の画面）
-        var all = new List<Control> { _connectButton, _gameButton, _linkButton };
-        all.AddRange(connectKeys.Skip(2));
-
-        all.AddRange([_menuButton, _clockButton, _backButton]); // タブレットは左下のキー
-
-        var rows = all.Chunk(3).ToList();
-        const int keyWidth = 170;
-
-
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 6)); // 合言葉とキーの間
-        layout.Controls.Add(new Panel { Margin = Padding.Empty, Height = 6 });
-        layout.SetColumnSpan(layout.Controls[^1], 2);
-        foreach (var r in rows) AddKeyRow(r, keyWidth);
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 8));
-        layout.Controls.Add(new Panel { Margin = Padding.Empty, Height = 8 });
-        layout.SetColumnSpan(layout.Controls[^1], 2);
-
-
-        foreach (var l in new[] { _modeLabel, _serverLabel, _gameLabel })
-        {
-            l.TextAlign = ContentAlignment.MiddleLeft;
-            l.AutoEllipsis = true;
-            AddWide(l, Font.Height + 8);
-        }
-
-        // 通信状況・運転士のキー・ブザー設定は、窓を出さずにこの画面の中に出す（上の［戻る］で戻る）
-        _settingsMain.Dock = DockStyle.Fill;
-        _settingsMain.AutoScroll = true;
-        _settingsMain.Controls.Add(layout);
-        page.Controls.Add(_settingsMain);
-        page.Controls.Add(BuildSettingsDetail());
-        return page;
-    }
-
-    private readonly Panel _settingsMain = new();
-    private readonly Panel _settingsDetail = new() { Dock = DockStyle.Fill, Visible = false };
-    private readonly Panel _settingsDetailBody = new() { Dock = DockStyle.Fill };
-    private readonly Label _settingsDetailTitle = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Mon.Caption };
-
-    private Control BuildSettingsDetail()
-    {
-        var back = new MonitorKey { Text = "戻る", Dock = DockStyle.Right, Width = 120, Margin = Padding.Empty };
-        back.Click += (_, _) => CloseSettingsDetail();
-        var head = new Panel { Dock = DockStyle.Top, Height = KeyHeight + 8, Padding = new Padding(0, 4, 4, 4) };
-        head.Controls.Add(_settingsDetailTitle);
-        head.Controls.Add(back);
-        _settingsDetail.Controls.Add(_settingsDetailBody);
-        _settingsDetail.Controls.Add(head);
-        return _settingsDetail;
-    }
-
-    /// <summary>設定の画面の中に、通信状況などを出す（設定の画面にして、ほかの中身と入れ替える）。</summary>
-    private void ShowSettingsDetail(string title, Control content)
-    {
-        CloseSettingsDetail();
-        _settingsDetailTitle.Text = title;
-        content.Dock = DockStyle.Fill;
-        _settingsDetailBody.Controls.Add(content);
-        _settingsMain.Visible = false;
-        _settingsDetail.Visible = true;
-        ShowPage(_settingsPage);
-    }
-
-    private void CloseSettingsDetail()
-    {
-        foreach (Control c in _settingsDetailBody.Controls.Cast<Control>().ToList()) c.Dispose();
-        _settingsDetailBody.Controls.Clear();
-        _linkForm = null;
-        _settingsDetail.Visible = false;
-        _settingsMain.Visible = true;
-    }
 
     /// <summary>ブザー設定: 発車合図と停車予告を、選んだらすぐ保存する。</summary>
     private Control BuildBuzzerView(CrewController crew)
@@ -842,7 +559,7 @@ public sealed partial class MainForm : Form
                 ? "継続乗務: このまま運転画面を出ると、在線位置を5分間残します。同じ番線から次のシナリオを始めると、この列番で続けます"
                 : "継続乗務を取り消しました");
         };
-        var bottom = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = Padding.Empty };
+        var bottom = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, Margin = Padding.Empty };
         // 行の高さを決めておく（決めていないと、ボタンが欄より高く（100px）なり、真ん中に描く文字が欄の外に出て見えなくなっていた）
         bottom.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         // 運転士: 「車掌乗務を許可」を入れているときだけ、車掌の乗務の申し込みが届く（車掌・特発のみのモードでは出さない）
@@ -856,14 +573,17 @@ public sealed partial class MainForm : Form
                 ? "車掌乗務を許可: 車掌が乗務を申し込むと、乗せてよいか確かめる窓が出ます"
                 : "車掌乗務の許可を切りました（新しい申し込みは届きません。乗っている車掌はそのまま）");
         };
-        // 車掌乗務の許可のキーは、接続設定の画面に置く
-        // 下の切替キーと区切りをそろえる: 継続乗務は右の2つのキーと同じ幅（BuildLayout で決める）、出発要求は残り
-        bottom.ColumnStyles.Add(_autoTwomanColumn); // 自動車掌（運転士だけ。継続乗務と同じ幅）
-        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); // 出発要求（と、その右に並ぶ確認・入換）は左端から
-        bottom.ColumnStyles.Add(_continueColumn);
-        // 出発要求の欄の右に、入換で動かすボタン（出すときだけ）
-        var departCell = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 3, KeyGap, 3) };
-        _continueButton.Margin = new Padding(0, 3, 0, 3);
+        // 下の段（左から）: 車掌乗務許可・自動車掌（運転士だけ）・継続乗務・出発要求（広く）。出発要求の欄の右に、入換で動かすボタン（出すときだけ）
+        var crewKeys = _role == CrewRole.Driver && _crewPanel != null;
+        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, crewKeys ? 1 : 0));
+        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, crewKeys ? 1 : 0));
+        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 1));
+        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 3));
+        _allowConductorButton.Dock = DockStyle.Fill;
+        _allowConductorButton.Margin = new Padding(0, 3, KeyGap, 3);
+        _allowConductorButton.Visible = crewKeys;
+        var departCell = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 3, 0, 3) };
+        _continueButton.Margin = new Padding(0, 3, KeyGap, 3);
 
         _shuntButton.Dock = DockStyle.Right;
         _shuntButton.Width = 130;
@@ -886,9 +606,10 @@ public sealed partial class MainForm : Form
             PaintAutoTwoman();
             _crewPanel?.SetAutoTwoman(_autoTwomanButton.Checked);
         };
-        bottom.Controls.Add(_autoTwomanButton, 0, 0);
-        bottom.Controls.Add(departCell, 1, 0);
+        bottom.Controls.Add(_allowConductorButton, 0, 0);
+        bottom.Controls.Add(_autoTwomanButton, 1, 0);
         bottom.Controls.Add(_continueButton, 2, 0);
+        bottom.Controls.Add(departCell, 3, 0);
         // 出発要求の右に並ぶキー（確認・X線入換・取消）は、左にすき間をあけて描く
         ((MonitorKey)_ignoreAppearButton).LeadingGap = KeyGap;
         ((MonitorKey)_shuntCancelButton).LeadingGap = KeyGap;
@@ -1263,14 +984,14 @@ public sealed partial class MainForm : Form
         }
     }
 
-    /// <summary>［モード選択へ］: 今のモードで開いているものを閉じて、モードを選ぶ画面に戻る（ログインはそのまま）。</summary>
+    /// <summary>［モード選択］: 今のモードで開いているものを閉じて、モードを選ぶ画面に戻る（ログインはそのまま）。</summary>
     private void ReturnToModeSelect()
     {
         if (_closing) return;
         if (_server.Status is ServerStatus.Connecting or ServerStatus.Connected
             && MessageBox.Show(this,
                 "サーバーとの接続を切って、モードを選ぶ画面に戻りますか？\n（作動させた特発・進路・信号は元に戻します。ログインはそのままです）",
-                "モード選択へ", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                "モード選択", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             return;
         ReturnToStart = true;
         Close();
@@ -1538,9 +1259,10 @@ public sealed partial class MainForm : Form
 
         if (!busy)
         {
-            // 文字が入りきる幅にする（高 DPI で文字が大きいと 130 に入らないことがある）。出発要求のぶん（60）は残す
-            var width = Math.Max(130, TextRenderer.MeasureText(label, _shuntButton.Font).Width + 20);
-            _shuntButton.Width = Math.Min(width, Math.Max(130, (_shuntButton.Parent?.Width ?? width + 60) - 60));
+            // 文字が入りきる幅にする（高 DPI で文字が大きいと入らないことがある）
+            var width = Math.Max(96, TextRenderer.MeasureText(label, _shuntButton.Font).Width + 24);
+            var reserve = 100 + (_role == CrewRole.Driver ? IgnoreWidth + KeyGap : 0); // 出発要求の幅を残す（確認が出ても入るように）
+            _shuntButton.Width = Math.Min(width, Math.Max(96, (_shuntButton.Parent?.Width ?? width + reserve) - reserve));
         }
 
         _shuntButton.Enabled = enabled;
@@ -1603,7 +1325,7 @@ public sealed partial class MainForm : Form
         if (_tips.GetToolTip(_infoLabel) != info) _tips.SetToolTip(_infoLabel, info);
 
         // 接続したら、進路（在線共有）か特発の画面に切り替える
-        if (_server.IsJoined && !_wasJoined) ShowPage(_mode == ShareMode.Shared ? _routePage : _trainPage);
+        if (_server.IsJoined && !_wasJoined) ShowPage(_mode != ShareMode.Shared ? _trainPage : _role == CrewRole.Driver ? _routePage : _conductorPage);
         _wasJoined = _server.IsJoined;
 
         // 特発
@@ -1668,7 +1390,7 @@ public sealed partial class MainForm : Form
             // 在線の報告を受け付けていない（ワープの疑い・交代前）: 理由は進路の欄に出し、運転士は無視して続けられる
             var ignorable = _role == CrewRole.Driver && state?.AppearIgnorable == true;
             if (ignorable && !_ignoreAppearButton.Visible)
-                _ignoreAppearButton.Width = Math.Max(130, TextRenderer.MeasureText(_ignoreAppearButton.Text, _ignoreAppearButton.Font).Width + 20);
+                _ignoreAppearButton.Width = IgnoreWidth;
             _ignoreAppearButton.Visible = ignorable;
             // 受け付けていない理由（赤字）は長いことがあるので、2行の高さにする
             var rejected = state?.RouteMessage?.StartsWith("出現待ち", StringComparison.Ordinal) == true;
@@ -1775,6 +1497,9 @@ public sealed partial class MainForm : Form
         }
     }
 
+    /// <summary>［確認］の幅（文字が入るだけ。出発要求を広く残す）。</summary>
+    private int IgnoreWidth => Math.Max(56, TextRenderer.MeasureText(_ignoreAppearButton.Text, _ignoreAppearButton.Font).Width + 24);
+
     private const string EndShuntSuffix = "（打ち切り・入換）";
 
     /// <summary>番線の欄の文字: 「◯番線」、行き止まりなら「◯番線（打ち切り）」、打ち切って入換するなら「◯番線（打ち切り・入換）」。</summary>
@@ -1810,6 +1535,7 @@ public sealed partial class MainForm : Form
             if (game.InGame && _role == CrewRole.Driver)
             {
                 report.CarModels = _crewPanel?.CarModels.ToArray() ?? []; // 列車走行位置の編成
+                report.CarLoads = _crewPanel?.CarLoadsPercent() ?? []; // 号車ごとの乗車率（車掌のモニター・室温）
                 report.AverageOccupancy = _crewPanel?.AverageOccupancyPercent(); // 列車走行位置の乗車率
             }
             else if (game.InGame && _role == CrewRole.Conductor && _crewPanel?.AutoDriving == true)
@@ -1994,12 +1720,14 @@ public sealed partial class MainForm : Form
         VolumeBar(1, "聞いているだけのとき", () => _config.Radio.ListenVolume, v => _config.Radio.ListenVolume = v);
 
         // テキスト交信設定（ユーザーが決めた。2026-12-10）: 聞き専と、ボタンで組んだ文を流す声
-        var textRow = new TableLayoutPanel { Dock = DockStyle.Top, Height = 74, ColumnCount = 3, RowCount = 2, Padding = new Padding(0, 6, 0, 0), BackColor = Mon.Screen };
+        var textRow = new TableLayoutPanel { Dock = DockStyle.Top, Height = 44, ColumnCount = 3, RowCount = 1, Padding = new Padding(0, 6, 0, 0), BackColor = Mon.Screen };
         textRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         textRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         textRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 230));
         var textTitle = new Label { Text = "テキスト交信設定", AutoSize = true, Anchor = AnchorStyles.Right, ForeColor = Mon.Caption, Margin = new Padding(0, 0, 8, 0) };
-        var listenOnly = new CheckBox { Text = "聞き専（声を出さず、ボタンと文字で話す）", AutoSize = true, Anchor = AnchorStyles.Left, Checked = _config.Radio.ListenOnly, ForeColor = Mon.Caption };
+        var listenOnly = MakeLit("聞き専");
+        listenOnly.Checked = _config.Radio.ListenOnly;
+        PaintLit(listenOnly);
         var voiceTitle = new Label { Text = "応答する声", AutoSize = true, Anchor = AnchorStyles.Right, ForeColor = Mon.Caption, Margin = new Padding(0, 0, 8, 0) };
         var voicePick = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, AccessibleName = "テキスト交信で応答する声" };
         var voiceKey = "";
@@ -2034,15 +1762,13 @@ public sealed partial class MainForm : Form
         };
         _radioAudioTimer.Tick += (_, _) => FillVoices();
         textRow.Controls.Add(textTitle, 0, 0);
-        textRow.Controls.Add(listenOnly, 1, 0);
-        textRow.SetColumnSpan(listenOnly, 2);
-        textRow.Controls.Add(voiceTitle, 1, 1);
-        textRow.Controls.Add(voicePick, 2, 1);
+        textRow.Controls.Add(voiceTitle, 1, 0);
+        textRow.Controls.Add(voicePick, 2, 0);
         page.Controls.Add(textRow);
         page.Controls.Add(volumeRow);
         page.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 10 }); // キーと音量の間
         page.Controls.Add(openRow);
-        return page;
+        return Compose(page, KeyStrip(Row(listenOnly, MakeKey("戻る", () => ShowPage(_commPage)))));
     }
 
     /// <summary>列車無線の説明（［説明］キーで出す）。</summary>
@@ -2052,7 +1778,8 @@ public sealed partial class MainForm : Form
         "共通通話は全員に、個別通話は当事者だけに聞こえます。司令からの一斉通告は全員に届きます。" +
         "無線機を閉じていても、聞こえる通話・一斉通告・呼出音は流れます。\n\n" +
         "音量: 「話しているとき」は自分が通話に入っているときの相手の声、「聞いているだけのとき」はほかの人の通話や、応答していない一斉通告の声です。\n\n" +
-        "マイクの感度・エコー除去・無線風の音・人ごとの音量は、無線機の［音の設定］で変えられます。";
+        "マイクの感度・エコー除去・無線風の音・人ごとの音量は、無線機の［音の設定］で変えられます。\n\n" +
+        "聞き専: 声を出さず、ボタンと文字で話します。";
 
     private int _radioPage = -1;
 
@@ -2112,6 +1839,8 @@ public sealed partial class MainForm : Form
             {
                 _backButton.Enabled = _connectButton.Enabled = false;
                 _radioAudioTimer.Stop();
+                _monitorTimer.Stop();
+                _faultAlarm.Dispose(); // 鳴っていれば止める
                 _tabletForm?.Close(); // 乗務タブレットの窓も閉じる（位置と大きさを覚える）
                 _clock.CloseWithOwner(); // ロープレ時計も閉じる（位置と大きさを覚え、開いていたことも覚えたまま）
                 _radioAudio?.Update(false);
