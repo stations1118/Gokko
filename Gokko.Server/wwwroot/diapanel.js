@@ -1613,7 +1613,7 @@
         return;
       }
       const k = ev.target.closest("button[data-kick]");
-      if (k && await ask("この参加者を切断しますか？", `${k.dataset.train || "列番なし"} の接続を切ります（その人のクライアントは、つなぎ直すまで切れたままになります）`))
+      if (k && await ask("この参加者を切断しますか？", `${k.dataset.train || "列番なし"}${k.dataset.name ? `（${k.dataset.name}）` : ""} の接続を切ります（その人のクライアントは、つなぎ直すまで切れたままになります）`))
         await act("POST", "/players/kick", { id: k.dataset.kick });
     });
     return {
@@ -1625,19 +1625,24 @@
         const html = `<div class="row" style="margin-bottom:4px"><b>継続乗務申請</b>
             ${help ? `<span class="muted">（運転画面を出たあとも在線を残している列車。同じ番線から次のシナリオを始めると、新しいシナリオの列番で始めます。ダイヤ運転中は必ず残し、消すまで残します）</span>` : ""}</div>
           ${c.length === 0 ? `<div class="muted">継続乗務申請はありません</div>` : `<table>${c.map((x) =>
-            `<tr><td><b>${esc(x.train)}</b></td><td class="muted">${esc(x.circuits.join(" "))}</td>
+            `<tr><td><b>${esc(x.train)}</b></td><td>${esc(x.name || "")}</td><td class="muted">${esc(x.circuits.join(" "))}</td>
               <td>${hhmm(Date.parse(x.since), true)} から・${until(x)}</td>
-              <td><button class="danger" data-ghost="${esc(x.id)}" data-train="${esc(x.train)}">在線を消す</button></td></tr>`).join("")}</table>`}
+              <td style="white-space:nowrap"><button class="danger" data-ghost="${esc(x.id)}" data-train="${esc(x.train)}">在線を消す</button></td></tr>`).join("")}</table>`}
           <div class="row" style="margin:8px 0 4px"><b>出現待ち</b>
             ${help ? `<span class="muted">（他の列車の在線・進路の上に現れた列車、ダイヤ運転中に列車番号を手入力していない列車。サーバーの列車として扱いません）</span>` : ""}</div>
           ${a.length === 0 ? `<div class="muted">出現待ちの列車はいません</div>` : `<table>${a.map((x) =>
             `<tr><td><b>${esc(x.train)}</b></td><td class="muted">${esc(x.reason)}</td></tr>`).join("")}</table>`}
           <div class="row" style="margin:8px 0 4px"><b>つながっている参加者</b>
-            ${help ? `<span class="muted">（切断すると、その人のクライアントの接続を切ります）</span>` : ""}</div>
-          ${ps.length === 0 ? `<div class="muted">参加者はいません</div>` : `<table>${ps.map((p) =>
-            `<tr><td><b>${esc(p.train || "（列番なし）")}</b>${p.train && !p.typed ? ` <span class="muted">（シナリオの列番）</span>` : ""}</td>
-              <td class="muted">${esc(p.mode)}・${p.inGame ? esc(p.position || "位置不明") : "運転画面の外"}${p.appear ? "・出現待ち" : ""}${p.numberCheck ? ` <b class="ng" title="ほかの駅から走ってくる列番のまま、その終着駅の引上線などにいます（列番の打ち替え忘れの疑い）。進路は出しません">列番違い?</b>` : ""}</td>
-              <td><button class="danger" data-kick="${esc(p.id)}" data-train="${esc(p.train)}">切断</button></td></tr>`).join("")}</table>`}`;
+            ${help ? `<span class="muted">（切断すると、その人のクライアントの接続を切ります。切断できるのは、在線を出している接続だけです）</span>` : ""}</div>
+          ${ps.length === 0 ? `<div class="muted">参加者はいません</div>` : `<table>${ps.map((p) => {
+            // 駅係員・司令員は列番がない。車掌・添乗は在線を出さないので、位置の代わりに運転画面の中か外か
+            const onTrain = p.canKick || p.role.startsWith("車掌") || p.role.startsWith("添乗");
+            const train = !onTrain ? "" : `<b>${esc(p.train || "（列番なし）")}</b>${p.train && !p.typed ? ` <span class="muted">（シナリオの列番）</span>` : ""}`;
+            const state = !onTrain ? "" : !p.canKick ? (p.inGame ? "運転画面" : "運転画面の外")
+              : `${esc(p.mode)}・${p.inGame ? esc(p.position || "位置不明") : "運転画面の外"}${p.appear ? "・出現待ち" : ""}${p.numberCheck ? ` <b class="ng" title="ほかの駅から走ってくる列番のまま、その終着駅の引上線などにいます（列番の打ち替え忘れの疑い）。進路は出しません">列番違い?</b>` : ""}`;
+            return `<tr><td>${train}</td><td style="white-space:nowrap">${esc(p.role)}</td><td>${esc(p.name)}</td><td class="muted">${state}</td>
+              <td style="white-space:nowrap">${p.canKick ? `<button class="danger" data-kick="${esc(p.id)}" data-train="${esc(p.train)}" data-name="${esc(p.name)}">切断</button>` : ""}</td></tr>`;
+          }).join("")}</table>`}`;
         if (el.dataset.key === html) return;
         el.dataset.key = html;
         el.innerHTML = html;

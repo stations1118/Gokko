@@ -289,7 +289,7 @@
       ? `<tr><td colspan="6" class="muted">参加者はいません</td></tr>`
       : s.players.map((p) => `<tr>
           <td>${esc(p.trainNumber || "（未設定）")}</td>
-          <td>${p.crewId ? "ID:" + esc(p.crewId) : "-"}</td>
+          <td>${esc(p.name || "-")}</td>
           <td>${esc(p.mode)}</td>
           <td class="${p.trainCrewConnected ? "ok" : "ng"}">${p.trainCrewConnected ? (p.inGame ? "運転中" : "接続（画面外）") : "未接続"}</td>
           <td>${esc(p.position || "不明")}${p.direction ? (p.direction > 0 ? " ↑" : " ↓") : ""}</td>
