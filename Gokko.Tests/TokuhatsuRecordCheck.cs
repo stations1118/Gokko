@@ -26,6 +26,11 @@ public static class TokuhatsuRecordCheck
         var data = GameData.Load(Path.Combine(root, "Gokko.Server", "Data"));
         var incidents = new IncidentManager(data, new GameClock(), new RandomOptions(), NullLogger<IncidentManager>.Instance);
         var crossing = data.Crossings[0];
+
+        // 画面の一覧は、赤山町の方が上、館浜の方が下
+        var order = string.Join(" ", data.CrossingsInLineOrder().Select(c => c.Replace("踏切", "")));
+        need(order == "高見沢2号 高見沢1号 高見沢渡り 水越渡り 藤江2号 藤江1号 大道寺1号 江ノ原1号 新井川2号 新井川1号 新井川渡り 羽衣橋1号 浜園2号 浜園1号 津崎1号 "
+            + "虹ケ浜2号 虹ケ浜1号 虹ケ浜渡り 海岸公園1号 河原崎4号 河原崎3号 河原崎2号 河原崎1号 駒野4号 駒野3号 駒野2号 駒野1号 館浜1号", $"踏切の並び: {order}");
         const string id = "10271820";
 
         TokuhatsuRecord Once(string source, string? starter, string by, string? releaser)

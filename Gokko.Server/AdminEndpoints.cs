@@ -1129,7 +1129,7 @@ public static class AdminEndpoints
     private static object CrossingsView(GameData data, IncidentManager incidents, DateTime now)
     {
         var active = incidents.Snapshot().ToDictionary(i => i.Crossing);
-        return data.Crossings.Select(c => new
+        return data.CrossingsInLineOrder().Select(c => new
         {
             name = c,
             location = data.DescribeCrossing(c),

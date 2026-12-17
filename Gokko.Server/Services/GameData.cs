@@ -47,6 +47,14 @@ public sealed class GameData
     public bool IsKnownCrossing(string name) => _crossingSet.Contains(name);
 
     /// <summary>
+    /// 画面の一覧に出す順（赤山町の方が上、館浜の方が下）。区間（LineData.json の line の並び。渡り踏切は赤山町寄りの区間）の順で、
+    /// 同じ区間の中は、号数の大きいほうが上、渡り踏切は下（号数は館浜の方から振ってある）。区間のない踏切は最後。
+    /// </summary>
+    public IEnumerable<string> CrossingsInLineOrder() => Crossings
+        .OrderBy(c => _crossingZones.TryGetValue(c, out var z) ? z.Min() : int.MaxValue)
+        .ThenByDescending(c => System.Text.RegularExpressions.Regex.Match(c, @"(\d+)号") is { Success: true } m ? int.Parse(m.Groups[1].Value) : 0);
+
+    /// <summary>
     /// 踏切が、指定したゾーン（プレイヤーの現在地）の区間にあるか。
     /// CrossingSections.json に区間がない踏切は、現在地が分かる全員にとって「区間内」として扱う。
     /// </summary>
