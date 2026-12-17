@@ -33,6 +33,8 @@ public enum RadioReply
 /// ・司令員がいない（無線に参加していなくて、出勤もしていない）ときは、自動の司令が 2 秒で応答し、返事・終話まで声で言う。
 ///   「了解しました。踏切の支障がなくなったら知らせてください。どうぞ」→ 列車「了解しました。どうぞ」→「以上こちらは館浜司令、おわり」
 ///   復帰のあとは「（防護無線を解除し、）運転を再開してください。どうぞ」→ 列車「（防護無線の解除、）運転を再開します。どうぞ」→ 終話 → 動き出す
+/// ・共通の帯域は1つ（<see cref="TrainRadio.PublicBusy"/>）。自動の司令は、自動運転列車の報告と人の呼出を、呼び出した順に1つずつ受ける。
+///   話し中のあいだ、あとの列車は呼び出したまま待つ（同時に話さない。本番 2026-12-17）
 /// ・司令員（人）が応答したときは、報告のあとは司令員が話し、返事は司令用管理画面のボタン（<see cref="ReplyAsync"/>）。列車は復唱する
 /// ・司令員から自動運転列車を呼び出したら（すぐ共通通話になる）、「［位置］［列番］列車運転士ですどうぞ」と応える
 /// ・声の部品がなければ、何もしない（列車は今までどおり、復帰を確かめたら動き出す）
@@ -340,7 +342,8 @@ public sealed partial class AiRadioReports(
 
             if (AutoMode)
             {
-                if (radio.IsRequesting(id)) radio.CancelRequest(id);
+                // 共通の帯域は1つ。呼び出して順番に並び、前の通話が終わって自分の番になったら、自動の司令が応答する（StartAutoCall）
+                if (!radio.IsRequesting(id) && radio.RequestCall(id).Ok) await publisher.PublishAsync();
                 await Task.Delay(AutoAnswer, _stopping);
                 if (radio.StartAutoCall(id) is { } auto)
                 {
