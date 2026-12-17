@@ -172,7 +172,7 @@ public sealed partial class MainForm
     private const string TypePageHelp =
         "行先表示の種別を選びます。押すとすぐ変わります（点灯しているのが、いまの種別）。\n\n" +
         "列番を入れると、ダイヤの種別が自動で入ります。遅れなどで変わったときは、ここで直せます。\n\n" +
-        "回送・試運転は、行先を出しません。非表示は、何も出しません。\n\n" +
+        "非表示は、何も出しません。\n\n" +
         "添乗は見るだけです。";
 
     private const string DestPageHelp =

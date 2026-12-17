@@ -96,13 +96,12 @@ public static class TrainDisplay
         ("江ノ原", "TH66"), ("新野崎", "TH67"), ("浜園", "TH70"), ("駒野", "TH75"), ("館浜", "TH76")
     ];
 
-    /// <summary>画面に出す文字。回送・試運転は種別だけ、非表示は何も出さない（空）。</summary>
+    /// <summary>画面に出す文字（「普通 館浜」「回送 江原検」など。モニターでは回送・試運転にも行先を出す）。非表示は何も出さない（空）。</summary>
     public static string Text(string? type, string? dest)
     {
         type ??= "";
         dest ??= "";
         if (type == "非表示") return "";
-        if (type is "回送" or "試運転") return type;
         return (type + " " + dest).Trim();
     }
 }
