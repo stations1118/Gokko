@@ -392,7 +392,7 @@ public static class AdminEndpoints
         }
         MapDiagramControls(app.MapGroup("/api/dispatch").AddEndpointFilter(DispatcherOnly));
         // /api/diaview は diagramview.html（見るだけ。操作がないので、ログインなしで誰でも見られる）
-        MapDiagramViews(app.MapGroup("/api/diaview"));
+        MapDiagramViews(app.MapGroup("/api/diaview"), withCrew: false); // ログインなしなので、だれが乗っているかは出さない
 
         // 司令用管理画面（ダイヤグラムの設定画面）の「特発動作監視」: 作動中の特発の解除と、作動を続ける時間の変更
         // 自動運転列車の踏切の報告（司令への報告・防護無線の発報）も一緒に返す（AiTrains.Crossing.cs）
@@ -1041,7 +1041,7 @@ public static class AdminEndpoints
     private static void MapAdminRest(RouteGroupBuilder admin)
     {
 
-        admin.MapGet("/state", (GameData data, IncidentManager incidents, PlayerRegistry players, GameClock clock, RandomOptions random, ProtectionRadio radio, DispatcherProtection dispatcherProtection, TrainRadio trainRadio) =>
+        admin.MapGet("/state", (GameData data, IncidentManager incidents, PlayerRegistry players, GameClock clock, RandomOptions random, ProtectionRadio radio, DispatcherProtection dispatcherProtection, TrainRadio trainRadio, CrewRoster crew) =>
         {
             var now = DateTime.UtcNow;
             return Results.Ok(new
@@ -1060,6 +1060,7 @@ public static class AdminEndpoints
                 players = players.Snapshot().OrderBy(p => p.JoinedUtc).Select(p => new
                 {
                     crewId = p.CrewId,
+                    name = CrewLabel(crew, p.CrewId),
                     mode = p.Mode == Gokko.Common.ShareMode.Shared ? "在線共有" : "特発のみ",
                     trainNumber = p.TrainNumber,
                     trainCrewConnected = p.TrainCrewConnected,
@@ -1543,12 +1544,53 @@ public static class AdminEndpoints
         });
     }
 
-    /// <summary>ダイヤグラムの表示だけ（読むだけの画面と共通）。</summary>
-    private static void MapDiagramViews(RouteGroupBuilder g)
+    /// <summary>画面に出す乗務員の名前（ユーザー名。名前のない人は「ID:社員番号」、社員番号もなければ ""）。</summary>
+    private static string CrewLabel(CrewRoster crew, string crewId) => crewId.Length == 0 ? "" : crew.NameOf(crewId) ?? $"ID:{crewId}";
+
+    /// <summary>司令用管理画面の「つながっている参加者」の1行。CanKick は切断できるか（在線の報告をしている接続だけ）。</summary>
+    private sealed record Participant(string Id, string Role, string Name, string Train, bool Typed, string Mode, bool InGame, string? Position, string? Appear, bool NumberCheck, bool CanKick);
+
+    /// <summary>
+    /// つながっている参加者。在線の報告をしている接続（運転士・自動運転の車掌）のあとに、車掌・添乗・駅係員・司令員を並べる。
+    /// withCrew が false（ログインなしの画面）なら、在線の報告をしている接続だけで、役職と名前は出さない。
+    /// </summary>
+    private static List<Participant> Participants(bool withCrew, RouteEngine engine, RailData rail, PlayerRegistry players, CrewRoster crew,
+        CrewRelay relay, StationStaffs staffs, TrainRadio trainRadio)
     {
-        // 開いている画面の数だけ（/api/admin・/api/dia・/api/diaview とも同じ答え）1秒に1回読まれ、作るのに約20ms かかる（11/22 のデバッグ運転）。
+        var list = players.Snapshot().Where(p => !PlayerRegistry.IsVirtual(p.ConnectionId)).OrderBy(p => p.JoinedUtc).Select(p => new Participant(
+            p.ConnectionId,
+            !withCrew ? "" : relay.IsConductor(p.ConnectionId) ? "車掌（自動運転）" : "運転士",
+            withCrew ? CrewLabel(crew, p.CrewId) : "",
+            p.TrainNumber,
+            p.TrainNumberTyped,
+            p.Mode == Gokko.Common.ShareMode.Shared ? "在線共有" : "特発のみ",
+            p.InGame,
+            rail.Line.DescribeZones(p.Zones),
+            p.AppearReason,
+            // 列車番号確認（列番の打ち替え忘れの疑い。クライアントにポップを出している）
+            engine.GetOutput(p.ConnectionId)?.NumberCheck != null,
+            true)).ToList();
+        if (!withCrew) return list;
+
+        var drivers = list.Select(p => p.Id).ToHashSet();
+        Participant Other(string id, string role, string crewId, string train = "", bool inGame = false) =>
+            new(id, role, CrewLabel(crew, crewId), train, true, "", inGame, "", null, false, false);
+        list.AddRange(relay.Conductors().Where(c => !drivers.Contains(c.ConnectionId)).OrderBy(c => c.JoinedUtc).Select(c =>
+            Other(c.ConnectionId, c.TrainNumber.Length > 0 && !relay.IsApprovedConductor(c.CrewId, c.TrainNumber) ? "車掌（許可待ち）" : "車掌",
+                c.CrewId, c.TrainNumber, c.InGame)));
+        list.AddRange(relay.Riders().OrderBy(r => r.JoinedUtc).Select(r =>
+            Other(r.ConnectionId, r.Passenger ? "添乗（乗客）" : "添乗", r.CrewId, r.TrainNumber, r.InGame)));
+        list.AddRange(staffs.StaffIds().Select(id => Other(id, "駅係員", staffs.CrewOf(id))));
+        list.AddRange(trainRadio.Dispatchers().Select(d => Other(d.Key, "司令員", d.Value)));
+        return list;
+    }
+
+    /// <summary>ダイヤグラムの表示だけ（読むだけの画面と共通）。</summary>
+    private static void MapDiagramViews(RouteGroupBuilder g, bool withCrew = true)
+    {
+        // 開いている画面の数だけ（/api/admin・/api/dia は同じ答え。/api/diaview は名前を出さない別の答え）1秒に1回読まれ、作るのに約20ms かかる（11/22 のデバッグ運転）。
         // 画面は1秒ごとに読むので、1秒は同じ答えを使い回す（操作した直後は ResponseCache.Clear で作り直す）
-        g.MapGet("/diagram", (RouteEngine engine, RailData rail, PlayerRegistry players, CentralControl central, ResponseCache cache, EventStops events, StationRelease release, CrewRoster crew, RelayPanels panels) => cache.Get("diagram", TimeSpan.FromSeconds(1), () => new
+        g.MapGet("/diagram", (RouteEngine engine, RailData rail, PlayerRegistry players, CentralControl central, ResponseCache cache, EventStops events, StationRelease release, CrewRoster crew, RelayPanels panels, CrewRelay relay, StationStaffs staffs, TrainRadio trainRadio) => cache.Get(withCrew ? "diagram" : "diagram-view", TimeSpan.FromSeconds(1), () => new
         {
             now = DateTimeOffset.UtcNow,
             stations = rail.Line.StationIds.Select(id => new
@@ -1572,6 +1614,7 @@ public static class AdminEndpoints
             {
                 id = x.Id,
                 train = x.Info.TrainNumber,
+                name = withCrew ? CrewLabel(crew, x.Info.CrewId) : "",
                 circuits = x.Info.TrackCircuits,
                 since = x.SinceUtc,
                 until = x.UntilUtc
@@ -1579,19 +1622,8 @@ public static class AdminEndpoints
             appear = engine.View(RouteEngine.ViewAppear),
             diaMode = central.DiaMode,
             turnVersion = rail.Turns.Version + rail.TrialVersion + events.Version + central.CutVersion, // 後運用を差し替えた・打ち切りを変えた・試運転の選択・催物用臨停設定を変えたら増える（計画の線を読み直す合図）
-            // つながっている参加者（強制切断の一覧用）
-            players = players.Snapshot().Where(p => !PlayerRegistry.IsVirtual(p.ConnectionId)).OrderBy(p => p.JoinedUtc).Select(p => new
-            {
-                id = p.ConnectionId,
-                train = p.TrainNumber,
-                typed = p.TrainNumberTyped,
-                mode = p.Mode == Gokko.Common.ShareMode.Shared ? "在線共有" : "特発のみ",
-                inGame = p.InGame,
-                position = rail.Line.DescribeZones(p.Zones),
-                appear = p.AppearReason,
-                // 列車番号確認（列番の打ち替え忘れの疑い。クライアントにポップを出している）
-                numberCheck = engine.GetOutput(p.ConnectionId)?.NumberCheck != null
-            }),
+            // つながっている参加者（役職・ユーザー名と、強制切断の一覧用）
+            players = Participants(withCrew, engine, rail, players, crew, relay, staffs, trainRadio),
             // 駅の扱いと自動退避の数値
             // release: 駅扱いの開放（StationRelease）の様子（pending = 司令員不在で許可待ち・auto = 司令員不在で開放した）。applied: 信号扱いがその駅に出勤している（開放の申請）
             stationModes = rail.ControlStations.Select(s => new { id = s.Id, name = s.Name, central = central.IsCentral(s.Id), mode = central.ModeOf(s.Id), panel = central.IsPanelControlled(s.Id), graduate = central.GraduateActive(s.Id), switching = panels.Get(s.Id)?.GraduateSwitching == true,
