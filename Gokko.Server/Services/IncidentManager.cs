@@ -31,6 +31,7 @@ public sealed class IncidentManager(GameData data, GameClock clock, RandomOption
     private readonly object _lock = new();
     private readonly Dictionary<string, Incident> _active = new();
     private readonly LinkedList<LogEntry> _log = new();
+    private readonly TokuhatsuRecords _records = new(); // 特発動作記録（logs/tokuhatsu-*.log）
 
     /// <summary>特発が作動・解除されたとき。ロックの外で呼ばれる。</summary>
     public event Action? Changed;
@@ -46,7 +47,8 @@ public sealed class IncidentManager(GameData data, GameClock clock, RandomOption
         }
     }
 
-    public bool TryTrigger(string crossing, string reason, string source, out string error)
+    /// <param name="crewId">手で作動させた人の社員番号（分かるとき。特発動作記録にだけ残す）。</param>
+    public bool TryTrigger(string crossing, string reason, string source, out string error, string? crewId = null)
     {
         error = "";
         crossing = crossing.Trim();
@@ -71,6 +73,7 @@ public sealed class IncidentManager(GameData data, GameClock clock, RandomOption
             var now = DateTime.UtcNow;
             _active[crossing] = new Incident(crossing, reason, source, now, clock.NowText, sec > 0 ? now.AddSeconds(sec) : null);
             LastCrossing = crossing;
+            _records.Started(_active[crossing], crewId);
             AddLog($"作動: {crossing}（{source}）理由: {reason}（{(sec > 0 ? $"{sec}秒後に自動復帰" : "自動復帰なし")}）");
         }
 
@@ -80,7 +83,7 @@ public sealed class IncidentManager(GameData data, GameClock clock, RandomOption
     }
 
     /// <summary>指定した踏切を解除する。解除できたものを返す。</summary>
-    public List<Incident> Release(IEnumerable<string> crossings, string by)
+    public List<Incident> Release(IEnumerable<string> crossings, string by, string? crewId = null)
     {
         var released = new List<Incident>();
         lock (_lock)
@@ -91,6 +94,7 @@ public sealed class IncidentManager(GameData data, GameClock clock, RandomOption
                 {
                     released.Add(incident);
                     AddLog($"復帰: {c}（{by}）");
+                    _records.Released(incident, by, crewId, DateTime.UtcNow, clock.NowText);
                 }
             }
         }
@@ -156,11 +160,17 @@ public sealed class IncidentManager(GameData data, GameClock clock, RandomOption
         return true;
     }
 
-    public List<Incident> ReleaseAll(string by)
+    /// <summary>特発動作記録（新しい順）。</summary>
+    public List<TokuhatsuRecord> Records()
+    {
+        lock (_lock) return _records.View();
+    }
+
+    public List<Incident> ReleaseAll(string by, string? crewId = null)
     {
         List<string> names;
         lock (_lock) names = _active.Keys.ToList();
-        return Release(names, by);
+        return Release(names, by, crewId);
     }
 
     /// <summary>自動で復帰する時刻（作動のときに理由ごとの秒数で決めたもの）を過ぎたものを解除する。</summary>

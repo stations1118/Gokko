@@ -414,14 +414,24 @@ public static class AdminEndpoints
         // 司令用管理画面の「特発手動動作」（管理画面の「踏切」と同じ操作）。管理画面の /state は参加者なども返すので、踏切と理由だけを別に返す
         dia.MapGet("/crossings", (GameData data, IncidentManager incidents) =>
             Results.Ok(new { reasons = data.Reasons, crossings = CrossingsView(data, incidents, DateTime.UtcNow) }));
-        dia.MapPost("/trigger", (TriggerRequest req, IncidentManager incidents) => Trigger(req, incidents, "司令用管理画面"));
-        dia.MapPost("/release", (ReleaseRequest req, IncidentManager incidents) =>
+        dia.MapPost("/trigger", (HttpRequest http, TriggerRequest req, IncidentManager incidents, CrewRoster crew) =>
+            Trigger(req, incidents, "司令用管理画面", crew.CrewIdOf(http)));
+        // 特発動作記録（新しい順。サーバーの logs/tokuhatsu-yyyyMMdd.log にも日ごとに残る）
+        dia.MapGet("/tokuhatsu/log", (IncidentManager incidents) => Results.Ok(new
+        {
+            records = incidents.Records().Select(r => new
+            {
+                crossing = r.Crossing, reason = r.Reason, trigger = r.Trigger, started = r.StartedUtc, gameTime = r.StartedGameTime, releasedBy = r.ReleasedBy,
+                duration = r.ReleasedUtc is { } at ? TokuhatsuRecords.Duration(at - r.StartedUtc) : null
+            })
+        }));
+        dia.MapPost("/release", (HttpRequest http, ReleaseRequest req, IncidentManager incidents, CrewRoster crew) =>
         {
             // crossing を省くと、すべて復帰（管理画面と同じ）。空の文字は、指定し忘れとして断る
             if (req.Crossing != null && req.Crossing.Trim().Length == 0) return Results.BadRequest(new { ok = false, message = "踏切を指定してください" });
             var released = req.Crossing == null
-                ? incidents.ReleaseAll("司令用管理画面")
-                : incidents.Release([req.Crossing.Trim()], "司令用管理画面");
+                ? incidents.ReleaseAll("司令用管理画面", crew.CrewIdOf(http))
+                : incidents.Release([req.Crossing.Trim()], "司令用管理画面", crew.CrewIdOf(http));
             return Results.Ok(new { ok = true, released = released.Count });
         });
         // 作動を続ける時間を変える（10秒ずつ増やす・減らす、解除まで動作）
@@ -1140,8 +1150,8 @@ public static class AdminEndpoints
     }
 
     /// <summary>特発の手動作動（管理画面と司令用管理画面で共通。by は記録に書く画面の名前）。</summary>
-    private static IResult Trigger(TriggerRequest req, IncidentManager incidents, string by) =>
-        incidents.TryTrigger(req.Crossing ?? "", req.Reason ?? "", by, out var error)
+    private static IResult Trigger(TriggerRequest req, IncidentManager incidents, string by, string? crewId = null) =>
+        incidents.TryTrigger(req.Crossing ?? "", req.Reason ?? "", by, out var error, crewId)
             ? Results.Ok(new { ok = true })
             : Results.BadRequest(new { ok = false, message = error });
 
