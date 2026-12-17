@@ -7,11 +7,11 @@
 <style>
   :root {
     --bg: #f6f7f9; --panel: #fff; --text: #1d2330; --muted: #6b7280; --line: #e3e6eb;
-    --accent: #2563eb; --danger: #c62828; --ok: #1b7f3b;
+    --accent: #2563eb; --danger: #c62828; --danger-bg: #fdecec; --ok: #1b7f3b;
   }
   @media (prefers-color-scheme: dark) {
     :root { --bg: #14171c; --panel: #1d2128; --text: #e6e8eb; --muted: #9aa3ae; --line: #2e333c;
-      --accent: #6b9cff; --danger: #ff6b6b; --ok: #5fd08a; }
+      --accent: #6b9cff; --danger: #ff6b6b; --danger-bg: #3a1f22; --ok: #5fd08a; }
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 "Yu Gothic UI", "Hiragino Sans", system-ui, sans-serif; }
@@ -123,6 +123,11 @@
   .load-charts canvas { width: 100%; height: 90px; display: block; border-bottom: 1px solid var(--line); }
   @media (max-width: 800px) { .load-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } .load-charts { grid-template-columns: 1fr; } }
   #randomState { display: inline-block; min-width: 4.5em; }
+  /* 特発手動動作: 管理画面の「踏切」の表と同じ見た目 */
+  #triggerSec th, #triggerSec td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  #triggerSec th { font-weight: normal; color: var(--muted); font-size: 12px; }
+  #triggerSec tr.active td { background: var(--danger-bg); }
+  .scroll { overflow-x: auto; }
   input, button, select { font: inherit; color: inherit; }
   .rpclock { margin-left: auto; display: flex; align-items: baseline; gap: 6px; }
   #rpClock { font-family: "BIZ UDGothic", "BIZ UDゴシック", "Yu Gothic UI", monospace; font-size: 20px; font-weight: bold; font-variant-numeric: tabular-nums; }
@@ -277,6 +282,18 @@
     <h2>特発動作設定</h2>
     <div class="row"><span id="randomState" class="status muted">-</span>
       <button id="randomOn" class="primary">開始</button><button id="randomOff">停止</button></div>
+  </section>
+  <section id="triggerSec" data-group="サーバー設定" data-title="特発手動動作">
+    <h2>特発手動動作 <span id="activeCount" class="muted"></span></h2>
+    <div class="row">
+      <label>理由 <select id="reasonSelect"></select></label>
+      <input id="reasonText" placeholder="自由入力（入れるとこちらを優先）" size="30">
+      <button id="releaseAll" class="danger">すべて復帰</button>
+    </div>
+    <div class="scroll"><table>
+      <thead><tr><th>踏切</th><th>区間</th><th>状態</th><th>理由</th><th></th></tr></thead>
+      <tbody id="crossings"></tbody>
+    </table></div>
   </section>
   <section id="clockSec" data-group="サーバー設定" data-title="ロープレ時刻・運転モード">
     <h2>ロープレ時刻・運転モード</h2>
@@ -630,7 +647,7 @@
     orders.update(d); queue.update(d); continues.update(d); blockSignals.update(); mode.update(d); stationModes.update(d); passing.update(d);
   }
 
-  // 作動中の特発（作動を続ける時間の変更と、解除。作動はできない）
+  // 作動中の特発（作動を続ける時間の変更と、解除。作動は「特発手動動作」の欄）
   GokkoChime.mount($("chime"));
   // 自動運転列車からの報告（踏切の特発で停止・防護無線の発報・運転再開）と、自動運転列車の防護無線（司令員が解除する）も、この欄に出す
   // 人（運転士）が発報している防護無線と、司令員の区間防護。発報した人が抜けた・押したまま離れたときに、ここで強制解除する
@@ -714,6 +731,39 @@
     await act("POST", "/release", { crossing: b.dataset.release });
   });
 
+  // ---- 特発手動動作（管理画面の「踏切」と同じ部品） ----
+  function renderCrossings(s) {
+    const sel = $("reasonSelect");
+    if (sel.options.length !== s.reasons.length) {
+      sel.innerHTML = s.reasons.map((x) => `<option>${esc(x)}</option>`).join("");
+    }
+    $("activeCount").textContent = `（作動中 ${s.crossings.filter((c) => c.incident).length}件）`;
+    setHtml($("crossings"), s.crossings.map((c) => {
+      const i = c.incident;
+      const name = esc(c.name);
+      return `<tr class="${i ? "active" : ""}">
+        <td>${name}</td>
+        <td class="muted">${esc(c.location)}</td>
+        <td>${i ? `<span class="ng status">作動中</span> <span class="muted">${esc(i.source)}・${Math.floor(i.elapsedSeconds / 60)}分${i.elapsedSeconds % 60}秒経過${
+          i.releaseInSeconds == null ? "・自動復帰なし" : `・あと${Math.floor(i.releaseInSeconds / 60) ? Math.floor(i.releaseInSeconds / 60) + "分" : ""}${i.releaseInSeconds % 60}秒で自動復帰`}</span>` : `<span class="muted">-</span>`}</td>
+        <td>${i ? esc(i.reason) : ""}</td>
+        <td>${i
+          ? `<button data-release="${name}">復帰</button>`
+          : `<button class="danger" data-trigger="${name}">作動</button>`}</td></tr>`;
+    }).join(""));
+  }
+  $("crossings").addEventListener("click", (ev) => {
+    const t = ev.target.closest("button");
+    if (!t) return;
+    if (t.dataset.trigger) {
+      const reason = $("reasonText").value.trim() || $("reasonSelect").value;
+      act("POST", "/trigger", { crossing: t.dataset.trigger, reason });
+    } else if (t.dataset.release) {
+      act("POST", "/release", { crossing: t.dataset.release });
+    }
+  });
+  $("releaseAll").onclick = () => { if (confirm("作動中の特発をすべて復帰しますか？")) act("POST", "/release", { crossing: null }); };
+
   async function refresh() {
     if (!key && !crewToken) { $("conn").textContent = "合言葉を入力してください（司令員は、乗務メニューでログインしてから開いてください）"; $("conn").className = "status muted"; return; }
     try {
@@ -725,6 +775,7 @@
       manual.update(trains);
       const inc = await api("GET", "/incidents");
       renderIncidents(inc.incidents, inc.protections || [], inc.reports || [], inc.radioVoice || [], inc.manualProtections || [], inc.areaProtections || []);
+      renderCrossings(await api("GET", "/crossings"));
       $("conn").textContent = key || !crewToken ? "接続中" : "司令員のログインで接続中"; $("conn").className = "status ok";
       $("error").textContent = "";
     } catch (e) {
