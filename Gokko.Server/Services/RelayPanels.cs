@@ -205,6 +205,19 @@ public sealed class RelayStation
         public bool Hold;              // 総括制御で開通させた進路: てこが定位でも、列車が入るまで保つ
     }
 
+    // 接近ボタンの直接の回路（circuits）。単線区間の回路なら、当駅へ向かう向きの列車のときだけ数える。
+    // 当駅から出ていく列車（出発進路の先の区間）が接近として鳴らさないように。区間の向きが分からないときは向きを問わない
+    private bool BellDirectOcc(RelayBell b)
+    {
+        if (!b.Circuits.Any(_occ.Contains)) return false;
+        foreach (var d in Data.Directions)
+        {
+            if (d.Section.Count != 2 || !b.Circuits.Any(d.Circuits.Contains)) continue;
+            if (_sectionDir(d.Key) is { } a && a != d.DirOf("L")) return false;
+        }
+        return true;
+    }
+
     private sealed class Bell { public bool WasOcc, Ringing, Acked; }
 
     private readonly object _lock = new();
@@ -826,7 +839,7 @@ public sealed class RelayStation
         {
             var st = _bells[b.Id];
             // 鳴り始めは circuits か、when の進路が出ているときの回路。いちど鳴ったら、進路が消えても列車が接近の回路にいる間は続ける（鳴り直さない）
-            var occ = b.Circuits.Any(_occ.Contains) || b.When.Any(w => w.Routes.Any(_otherRoutes.Contains) && w.Circuits.Any(_occ.Contains))
+            var occ = BellDirectOcc(b) || b.When.Any(w => w.Routes.Any(_otherRoutes.Contains) && w.Circuits.Any(_occ.Contains))
                       || st.WasOcc && b.When.Any(w => w.Circuits.Any(_occ.Contains));
             if (occ && !st.WasOcc) { st.Ringing = true; st.Acked = false; Event("bell", b.Id); }
             if (!occ) { st.Ringing = false; st.Acked = false; }

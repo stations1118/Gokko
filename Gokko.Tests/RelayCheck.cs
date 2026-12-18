@@ -32,6 +32,16 @@ public static class RelayCheck
         Board Open(string station, bool graduate = false, string screen = "relaypanel") => new(root, station, graduate, screen);
         const string near = "下り7T";   // 館浜の接近区間
 
+        yield return ("大道寺 接近: 藤江方へ出る列車では鳴らさず、藤江方から来る列車では鳴らす", () =>
+        {
+            var b = Open("TH65");
+            b.SecDir = Dir.Up; b.Occ("DF1T"); b.Wait(1);
+            b.Need(!b.Ringing("down"), "上りで出ていく列車で下りの接近が鳴った");
+            b.Occ(""); b.Wait(1);
+            b.SecDir = Dir.Down; b.Occ("DF1T"); b.Wait(1);
+            b.Need(b.Ringing("down"), "下りで来る列車で接近が鳴らない");
+        });
+
         // ---- 続けての入線（本番の3つ） ----
         yield return ("館浜 5LC → 5LA（1283C のあとに 回1213A）", () =>
         {
@@ -303,6 +313,8 @@ public static class RelayCheck
     private sealed class Board
     {
         private long _now = 1_000_000;
+        public Dir? SecDir;   // 単線区間の向き（未設定は向きなし）
+        public bool Ringing(string bell) => _state.GetProperty("bells").GetProperty(bell).GetProperty("ringing").GetBoolean();
         private readonly RelayStation _s;
         private HashSet<string> _occ = new();
         private JsonElement _state;
@@ -313,7 +325,7 @@ public static class RelayCheck
             var text = File.ReadAllText(Path.Combine(root, "Gokko.Server", "wwwroot", screen, "stations", station + ".json"));
             var data = JsonSerializer.Deserialize<RelayStationData>(text, new JsonSerializerOptions
                 { PropertyNameCaseInsensitive = true, ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true })!;
-            _s = new RelayStation(data, text, () => !graduate, graduateAllowed: () => graduate, clock: () => _now);
+            _s = new RelayStation(data, text, () => !graduate, sectionDir: _ => SecDir, graduateAllowed: () => graduate, clock: () => _now);
             if (graduate) Op("graduate", "on");
             else { Op("key", "insert"); Op("key", "turn", "R"); }
             Wait(0.2);
