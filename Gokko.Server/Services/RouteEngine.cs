@@ -4887,7 +4887,11 @@ public sealed partial class RouteEngine
             var mine = run.Requests.Where(r => !r.Released).Select(r => (r.Def.Interlock, r.Def.Name)).ToHashSet();
             var list = _mirror.Where(m => m.Conn != connId && Math.Abs(m.Zone - run.Front) <= MirrorZones
                                       && !mine.Contains((m.Route.Interlocking, m.Route.RouteName))
-                                      && !WillApproach(run, m.Zone, m.Dir, m.Def))
+                                      && !WillApproach(run, m.Zone, m.Dir, m.Def)
+                                      // 受け取る列車が今いる回路・その列車自身の進路の回路と重なる進路は写さない（ゲームの連動が「競合進路」で断るので、写しても残って
+                                      // 取り消せなくなる。駅扱いで誤って引いた進路が、近くの対向列車のゲームに写っていた 2026-12-18）
+                                      && !m.Def.Circuits.Any(run.Player.TrackCircuits.Contains)
+                                      && !run.Requests.Any(q => StillHeld(run, q) && LiveCircuits(run, q).Any(m.Def.Circuits.Contains)))
                 // 出発信号機の列選は、受け取る列車の種別の文字にする。写した進路はゲームには受け取る人の列車名で設定するので、
                 // ほかの列車の種別（C特1 など）を入れると、運転台の列選の表示がそれを自分の列車のものとして出してしまうため
                 // （他列車は非表示なので、ほかの列車の信号機の列選は見た目だけ。通過の進路は、ゲームが「通」と出す）
