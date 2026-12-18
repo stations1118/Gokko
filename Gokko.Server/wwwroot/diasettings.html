@@ -459,7 +459,7 @@
   window.gokkoDiaLoginError = loginError; // 下の催物用の欄でも同じ文にする
 
   async function act(method, path, body) {
-    try { await api(method, path, body); $("error").textContent = ""; await refresh(); }
+    try { const r = await api(method, path, body); $("error").textContent = ""; await refresh(); return r; }
     catch (e) { $("error").textContent = e.message; }
   }
 

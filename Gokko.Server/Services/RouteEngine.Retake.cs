@@ -93,11 +93,20 @@ public sealed partial class RouteEngine
             if (st == null) return new(false, false, $"{train}: この駅はもう通り過ぎたか、通らない駅です");
             var name = st.St.Name;
             if (HandledByPerson(st.St.Id) || PanelControlled(run, st)) return new(false, false, $"{train}: {name}は人が扱う駅なので、取り直しません");
-            if (st.ManualUsed || _central.IsForced(run.Train, st.St.Id))
-                return new(false, false, $"{train}: {name}は駅扱い・手動進路構成で取った駅なので、取り直しません（手動進路構成で取り消してください）");
+            if (_central.IsForced(run.Train, st.St.Id))
+                return new(false, false, $"{train}: {name}は開通指示の駅なので、取り直しません");
 
             var (arrive, depart) = kind switch { "arrive" => (true, false), "depart" => (false, true), _ => (true, true) };
             var open = OpenRequests(run, st).Where(r => !r.Manual && (r.Departure ? depart : arrive)).ToList();
+            // 駅扱いを指示したが、連動が通らずまだ進路を取れていない（待っている）ときも、指示を取り消せる
+            if (open.Count == 0 && (arrive && st.ForceArrive || depart && st.ForceDepart))
+            {
+                if (arrive) st.ForceArrive = false;
+                if (depart) st.ForceDepart = false;
+                _central.SetHold(run.Train, st.St.Id, true, InstructionSource.ManualRouteCancel, arrive && depart ? HoldKind.Both : depart ? HoldKind.Depart : HoldKind.Arrive);
+                _log.Note($"駅扱いの取消: {train} {name} の{KindLabel(arrive, depart)}（まだ取れていない指示。抑止にしました）");
+                return new(true, false, $"{train}: {name}の駅扱いの指示を取り消しました（抑止にしました。抑止を解くと、自動進路構成が今の指示で取ります）");
+            }
             if (open.Count == 0) return new(false, false, $"{train}: {name}で自動進路構成が取った{KindLabel(arrive, depart)}の進路はありません");
             var names = string.Join("・", open.Select(r => r.Def.Name));
             if (open.Any(r => r.Entered || r.Def.Circuits.Any(run.Player.TrackCircuits.Contains)))
@@ -107,6 +116,15 @@ public sealed partial class RouteEngine
 
             var now = DateTime.UtcNow;
             foreach (var r in open) r.CancelledUtc = now;
+            // 駅扱いで取った進路: 取り消したあと、自動進路構成が同じ番線の進路をすぐ取り直さないよう、抑止にして駅扱いの印を外す
+            // （駅扱いの取消は、手動進路構成の取消と同じく抑止になる。取り直したいときは抑止を解く）
+            var byStation = st.ManualUsed || st.ForceArrive || st.ForceDepart;
+            if (byStation)
+            {
+                (st.ManualUsed, st.ForceArrive, st.ForceDepart) = (false, false, false);
+                var hk = open.Any(r => r.Departure) && open.Any(r => !r.Departure) ? HoldKind.Both : open.Any(r => r.Departure) ? HoldKind.Depart : HoldKind.Arrive;
+                _central.SetHold(run.Train, st.St.Id, true, InstructionSource.ManualRouteCancel, hk);
+            }
             if (open.Any(r => !r.Departure))
             {
                 (st.Arrive, st.ArriveWait) = (GroupState.None, "");
@@ -116,7 +134,8 @@ public sealed partial class RouteEngine
             st.HoldKept = "";
 
             _log.Note($"進路の取り直し: {train} {name} の {names} を取消（司令員。自動進路構成が今の指示で取り直します）");
-            var held = _central.Hold(run.Train, st.St.Id) != HoldKind.None ? "抑止中なので、抑止を外すまで取りません" : "自動進路構成が今の指示で取り直します";
+            var held = byStation ? "駅扱いの取消なので抑止にしました（抑止を解くと、自動進路構成が今の指示で取り直します）"
+                : _central.Hold(run.Train, st.St.Id) != HoldKind.None ? "抑止中なので、抑止を外すまで取りません" : "自動進路構成が今の指示で取り直します";
             return new(true, false, $"{train}: {name}の {names} を取り消しました。{held}");
         }
     }
@@ -135,7 +154,7 @@ public sealed partial class RouteEngine
                 var open = OpenRequests(run, st).Where(r => !r.Manual).ToList();
                 if (open.Count == 0) continue;
                 var person = HandledByPerson(st.St.Id) || PanelControlled(run, st);
-                var manual = st.ManualUsed || _central.IsForced(run.Train, st.St.Id);
+                var manual = _central.IsForced(run.Train, st.St.Id);
                 object Group(bool departure)
                 {
                     var g = open.Where(r => r.Departure == departure).ToList();
@@ -157,7 +176,7 @@ public sealed partial class RouteEngine
                     arrive = Group(false),
                     depart = Group(true),
                     held = _central.Hold(run.Train, st.St.Id) != HoldKind.None,
-                    blocked = person ? "人が扱う駅" : manual ? "駅扱い・手動進路構成" : null
+                    blocked = person ? "人が扱う駅" : manual ? "開通指示" : null
                 });
             }
 

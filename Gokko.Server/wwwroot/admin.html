@@ -256,7 +256,7 @@
   }
 
   async function act(method, path, body) {
-    try { await api(method, path, body); $("error").textContent = ""; await refresh(); }
+    try { const r = await api(method, path, body); $("error").textContent = ""; await refresh(); return r; }
     catch (e) { $("error").textContent = e.message; }
   }
 
