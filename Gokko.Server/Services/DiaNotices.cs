@@ -421,6 +421,7 @@ public sealed class DiaNotices : BackgroundService
     }
 
     private static readonly Regex MidwayTurn = new(@"^途中折返し: \S+ は .+? で打ち切り、(\d+)番線で (\S+) に折り返す");
+    private static readonly Regex SameSwap = new(@"^列番の差し替え: (\S+) は .+? で打ち切り、そこから (\S+) として運転");
     private static readonly Regex DirectTurn = new(@"^直接折返: \S+ は .+? (\d+)番線に着き、そのまま (\S+) で折り返す");
     private static readonly Regex NextSwap = new(@"^後運用の差し替え: \S+ の後運用 (\S+) → (\S+?)(?:（|$)");
 
@@ -525,6 +526,7 @@ public sealed class DiaNotices : BackgroundService
             case "turn":
                 if (s.Text.Contains("取消")) return L("折返", "折返しの変更を取りやめ", "（所定の運用に戻す）");
                 if (MidwayTurn.Match(s.Text) is { Success: true } mw) return L("折返", $"折返し、{mw.Groups[2].Value}列車として運転", $"（{mw.Groups[1].Value}番線）");
+                if (SameSwap.Match(s.Text) is { Success: true } ss) return L("折返", $"打ち切り、{ss.Groups[2].Value}列車として運転", $"（{ss.Groups[1].Value}列車のその先は運休）");
                 if (DirectTurn.Match(s.Text) is { Success: true } dt) return L("折返", $"{dt.Groups[1].Value}番線で直接折返し、{dt.Groups[2].Value}列車として運転");
                 if (NextSwap.Match(s.Text) is { Success: true } sw)
                     return L("折返", $"終着後、{sw.Groups[2].Value}列車として運転", sw.Groups[1].Value != "なし" ? $"（所定{sw.Groups[1].Value}列車）" : null);
