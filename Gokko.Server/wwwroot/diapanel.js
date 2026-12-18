@@ -141,16 +141,24 @@
   function midTurnHtml(t, stationId, pick) {
     if (!t) return "";
     const mw = t.midway;
+    if (mw && mw.station === stationId && mw.track === 0)
+      return `<div class="grp"><div class="ttl">列番の差し替え</div><div><span style="color:#e07000">この駅で打ち切り、ここから <b class="mono">${esc(mw.next)}</b> として運転します（この先は運休）</span></div>
+        <div class="row" style="margin:4px 0 0"><button data-turn-cancel="1" title="差し替えを取り消して、終点まで走らせる（打ち切りの指定も外す）">取消</button></div></div>`;
     if (mw && mw.station === stationId)
       return `<div class="grp"><div class="ttl">途中折返し</div><div><span style="color:#e07000">この駅で打ち切り、${mw.track}番線で <b class="mono">${esc(mw.next)}</b> に折り返します</span></div>
         <div class="row" style="margin:4px 0 0"><button data-turn-cancel="1" title="途中折返しを取り消して、終点まで走らせる（打ち切りと番線の指定も外す）">取消</button></div></div>`;
     const mt = (t.midTurns || []).find((x) => x.station === stationId);
     if (!mt) return "";
+    const sameOpts = (mt.same || []).map((c) =>
+      `<option value="${esc(c.train)}" ${c.train === pick ? "selected" : ""}>${esc(c.train)} ${esc(c.time || "")}発 ${esc(c.type || "")}${c.unyo != null ? `・${c.unyo}運行` : ""}</option>`).join("");
+    const sameHtml = sameOpts ? `<div class="ttl" style="margin-top:6px">列番の差し替え（同じ向きの後続。この駅で打ち切り、ここから選んだ列車として運転。この先は運休）</div>
+      <div class="row" style="margin:0"><select data-mid-pick="1"><option value="">差し替える列車を選ぶ</option>${sameOpts}</select><button data-mid-track="0" class="primary" ${(mt.same || []).some((c) => c.train === pick) ? "" : "disabled"} title="この駅で打ち切り、ここから選んだ列車として運転する">列番を差し替え</button></div>` : "";
+    if (!(mt.candidates || []).length) return `<div class="grp">${sameHtml}</div>`;
     const opts = `<option value="">折り返す列車を選ぶ</option>` + mt.candidates.map((c) =>
       `<option value="${esc(c.train)}" ${c.train === pick ? "selected" : ""}>${esc(c.train)} ${esc(c.time || "")}発 ${esc(c.type || "")}${c.unyo != null ? `・${c.unyo}運行` : ""}</option>`).join("");
     return `<div class="grp"><div class="ttl">途中折返し（この駅で打ち切り、反対向きの列車として出す。選んだ列車のこの駅より手前は走りません）</div>
       <div class="row" style="margin:0"><select data-mid-pick="1">${opts}</select>${mt.tracks.map((k) =>
-        `<button data-mid-track="${k}" class="primary" ${pick ? "" : "disabled"} title="${k}番線に着けて、選んだ列車に折り返す">${k}番線で折返し</button>`).join("")}</div></div>`;
+        `<button data-mid-track="${k}" class="primary" ${mt.candidates.some((c) => c.train === pick) ? "" : "disabled"} title="${k}番線に着けて、選んだ列車に折り返す">${k}番線で折返し</button>`).join("")}</div>${sameHtml}</div>`;
   }
 
   async function handleTrackChange(ev, ctx) {
