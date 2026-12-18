@@ -1,0 +1,109 @@
+using Gokko.Common;
+using Gokko.Server;
+using Gokko.Server.Services;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Gokko.Tests;
+
+/// <summary>
+/// 継続乗務で残した在線と、それを引き継いだ自動運転の列車が、ゲームに写した進路を持ち続けないこと。サーバーは起動せず、
+/// 参加者の一覧・進路の判断・自動運転の列車だけを作って、参加者の報告と周期を自分で進める（数秒）。--data と、既定の走らせる試験の初めに見る。
+///
+/// 本番 2026-12-16 の駒野: 信号制御盤で 8R が開いている間に、先を走る 1284C の人が運転画面を出た。その人のゲームに写してあった 8R が、
+/// 残した在線と、それを引き継いだ自動運転の列車に「ゲームに開通している進路」として固まり、てこ 8 を定位に戻してもラインライトが消えなかった。
+/// </summary>
+public static class GhostCheck
+{
+    private static readonly (string, string) Panel = ("駒野連動装置", "8R");
+
+    public static int Run(string root)
+    {
+        var bad = new List<string>();
+        void Need(bool ok, string what) { if (!ok) bad.Add(what); }
+        try { Check(root, Need); }
+        catch (Exception e) { bad.Add(e.ToString()); }
+        Console.WriteLine($"残した在線の進路: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
+        foreach (var b in bad) Console.WriteLine($"  ✗ {b}");
+        return bad.Count == 0 ? 0 : 1;
+    }
+
+    private static void Check(string root, Action<bool, string> need)
+    {
+        var dir = Path.Combine(root, "Gokko.Server", "Data");
+        var temp = Directory.CreateTempSubdirectory("gokko-ghost-");   // 乗務員の記録はリポジトリのものを使わない
+        try
+        {
+            var data = GameData.Load(dir);
+            var rail = RailData.Load(dir, data.Line);
+            var clock = new GameClock();
+            var central = new CentralControl(clock);
+            var players = new PlayerRegistry(data, central);
+            var log = new IncidentManager(data, clock, new RandomOptions(), NullLogger<IncidentManager>.Instance);
+            var crew = new CrewRoster(temp.FullName);
+            var routes = new RouteEngine(rail, new RunTimeModel(rail), central, players, log, clock, new ConnectionTable(rail), crew, new EventStops());
+            var ai = new AiTrains(dir, rail, players, clock, routes, central, log, crew, new DutyRosters(dir, rail), null!,
+                new ProtectionRadio(data, players, log), null!, StopMarkers.Load(dir, rail.BaseDia.Values.SelectMany(d => d.Stops).Select(s => s.Name)));
+            central.SetDiaMode(true);
+            clock.Set(new TimeSpan(12, 56, 0), false);
+            ai.SetEnabled(true);
+
+            // 信号制御盤で駒野 8R が開いている。先の浜園1番線に、ユーザーの 1284C がいる
+            var open = new List<RouteCommand> { new() { Id = 1, Interlocking = Panel.Item1, RouteName = Panel.Item2, StopType = "停車" } };
+            central.RelayRoutes = () => open;
+            const string conn = "user";
+            players.Add(conn, ShareMode.Shared);
+            var game = new HashSet<(string, string)>();   // ユーザーのゲームに開通している進路（届いた進路は全部開通する）
+            void Report(bool inGame) => players.ApplyReport(conn, new ClientReport
+            {
+                TrainNumber = "1284C", TrainNumberTyped = true, TrainCrewConnected = true, InGame = inGame,
+                TrackCircuits = inGame ? ["TH70_1RAT"] : [],
+                GameRoutes = inGame ? game.Select(r => new RouteKey { Interlocking = r.Item1, RouteName = r.Item2 }).ToList() : []
+            });
+            for (var i = 0; i < 4; i++)
+            {
+                Report(true);
+                routes.Tick();
+                foreach (var r in routes.OtherRoutes(conn).Concat(routes.GetOutput(conn)?.Routes ?? [])) game.Add((r.Interlocking, r.RouteName));
+            }
+            var own = (routes.GetOutput(conn)?.Routes ?? []).Select(r => (r.Interlocking, r.RouteName)).ToList();
+            need(game.Contains(Panel), "前提: ユーザーのゲームに 8R が写っている");
+            need(own.Count > 0, "前提: 1284C が自分の進路（浜園の出発）を持っている");
+
+            HashSet<(string, string)> Held(string prefix) => players.Snapshot().Where(p => p.ConnectionId.StartsWith(prefix)).SelectMany(p => p.GameRoutes).ToHashSet();
+            string Text(IEnumerable<(string, string)> set) => string.Join("・", set.Select(r => r.Item2));
+
+            // 運転画面を出る → 在線を残す
+            Report(false);
+            need(players.Ghosts().Count == 1, "前提: 1284C の在線が残っている");
+            routes.Tick();
+            var ghost = Held(PlayerRegistry.GhostPrefix);
+            need(!ghost.Contains(Panel), $"残した在線は、写した 8R を持たない（いま {Text(ghost)}）");
+            need(own.All(ghost.Contains), $"残した在線は、自分の進路 {Text(own)} を持ち続ける（いま {Text(ghost)}）");
+
+            // 自動運転の列車が引き継ぐ（在線を消すと、すぐ引き継ぐ）
+            players.RemoveGhost(players.Ghosts()[0].Id);
+            void Turn()
+            {
+                routes.Tick();
+                foreach (var p in players.Snapshot().Where(p => p.ConnectionId.StartsWith(PlayerRegistry.AiPrefix)))
+                {
+                    var o = routes.GetOutput(p.ConnectionId);
+                    ai.Receive(p.ConnectionId, new ClientState { Routes = o?.Routes ?? [], DeleteRoutes = o?.Deletes ?? [] }, null);
+                }
+            }
+            need(players.Snapshot().Any(p => p.ConnectionId.StartsWith(PlayerRegistry.AiPrefix) && p.TrainNumber == "1284C"), "前提: 自動運転の 1284C が引き継いだ");
+            Turn(); Turn();
+            need(Held(PlayerRegistry.AiPrefix).Contains(Panel), "盤で開いている間は、引き継いだ列車にも 8R が写る");
+            open = [];   // てこ 8 を定位に戻す
+            Turn(); Turn();
+            var train = Held(PlayerRegistry.AiPrefix);
+            need(!train.Contains(Panel), $"てこを戻したら、引き継いだ列車からも 8R が消える（いま {Text(train)}）");
+            need(own.All(train.Contains), $"引き継いだ列車は、自分の進路 {Text(own)} を持ち続ける（いま {Text(train)}）");
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            try { temp.Delete(true); } catch (IOException) { /* 使用中なら残す */ }
+        }
+    }
+}

@@ -454,6 +454,16 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
         lock (_ghosts) _ghosts[g.Id] = g;
     }
 
+    /// <summary>
+    /// 残した在線の「ゲームに開通している進路」から、routes を外す（ほかの列車・信号制御盤の進路を写したもの。RouteEngine）。
+    /// 在線を残した人のゲームはもうないので、外さないと、写した元で取り消しても誰も消せない
+    /// </summary>
+    public void ForgetGhostRoutes(string id, IEnumerable<(string Interlock, string Route)> routes)
+    {
+        lock (_ghosts)
+            if (_ghosts.TryGetValue(id, out var g)) g.Info.GameRoutes.ExceptWith(routes);
+    }
+
     private void ExpireGhosts()
     {
         if (central.DiaMode) return; // ダイヤ運転中は時間で消さない（自動運転の列車が引き継ぐ。引き継げなければ AiTrains が消す）

@@ -1682,7 +1682,7 @@ public sealed class CrewController
                 LastGap = cd - g.TraveledDistance;
             Summary = _crew.Message.Length > 0 ? $"　乗務: {_crew.Message}"
                 : !joined ? ""
-                : (st!.Conductors > 0 ? "　車掌 乗車中" : "") + (st.Riders > 0 ? $"　添乗 {st.Riders}人" : "");
+                : (st!.Conductors > 0 ? "　車掌 乗車中" : "") + (st.Riders > st.StationStaff ? $"　添乗 {st.Riders - st.StationStaff}人" : "");
             return;
         }
 

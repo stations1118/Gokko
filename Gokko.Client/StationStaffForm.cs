@@ -8,8 +8,10 @@ namespace Gokko.Client;
 /// 駅係員として参加したときの元の画面。勤務駅・担当ホーム（立つ場所）・放送範囲（切り替えスイッチ）を別々に選ぶ。
 /// ・担当ホームにいる列車の運転士・車掌の放送が聞こえる（同じ駅のほかのホームの列車は小さめに）
 /// ・自分の放送は、放送範囲のホームにいる列車と、そのホームの駅係員に流れる（コンコースは自分にだけ、一斉は駅の全部のホーム）
-/// ・ゲーム（TRAIN CREW の運転士モード。そのホームに止まるシナリオ）には、映す列車の扉とブレーキだけを送る（加速はさせない。<see cref="CrewController"/>）。
+/// ・ゲーム（TRAIN CREW の運転士モード。そのホームに止まるシナリオ）には、映す列車の扉とブレーキを送る（加速はさせない。<see cref="CrewController"/>）。
 ///   映す列車は自動（サーバーが決める）か、在線の一覧で選ぶ
+/// ・ゲームの進路は手動にし、サーバーの特発と、勤務駅のまわりの進路・信号（映す列車がいなくても）を入れる
+/// ・ダイヤ運転中は、ゲームの時計をロープレ時刻に合わせる
 /// ・在線として数えない
 /// </summary>
 public sealed class StationStaffForm : Form
@@ -28,6 +30,8 @@ public sealed class StationStaffForm : Form
     private readonly TextBox _passwordBox = new() { UseSystemPasswordChar = true, Width = 140 };
     private readonly Button _connectButton = new() { AutoSize = true, FlatStyle = FlatStyle.Flat, Padding = new Padding(10, 2, 10, 2) };
     private readonly Label _status = new() { AutoSize = true, Margin = new Padding(10, 7, 0, 0) };
+    private readonly Label _clockLabel = new() { AutoSize = true, Font = new Font("Yu Gothic UI", 14f, FontStyle.Bold) };
+    private readonly Button _clockButton = new() { Text = "デジタル時計", AutoSize = true, FlatStyle = FlatStyle.Flat, ForeColor = Muted, Margin = new Padding(14, 0, 0, 0), Padding = new Padding(8, 0, 8, 0) };
     private readonly Label _detail = new() { AutoSize = true, ForeColor = Muted };
     private readonly ComboBox _stationBox = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
     private readonly ComboBox _platformBox = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
@@ -53,6 +57,17 @@ public sealed class StationStaffForm : Form
     private bool _closing;
     private bool _broadcastPending;
     private bool _gameModeApplied;
+    private bool _syncing;
+    private long _lastSyncMs;
+
+    // サーバーの特発・進路・信号を、自分のゲームに入れる（運転士・車掌の画面と同じもの。駅係員には自分の列車の進路がないので、進路は全部「ほかの列車の進路」で届く）
+    private readonly EmergencyLightSync _lights = new();
+    private readonly OtherRouteApplier _otherRoutes = new();
+    private readonly SignalApplier _signals = new();
+    private readonly GameClockSync _gameClock = new();
+    private readonly GameWatch _gameWatch = new();
+    private readonly RoleplayClockWindow _clock;
+    private IReadOnlyList<string>? _syncedCrossings;
     private bool _filling;
     private string _lastScreen = "";
     private long _lastViewMs;
@@ -82,6 +97,7 @@ public sealed class StationStaffForm : Form
         _crewPanel = new CrewController(CrewRole.StationStaff, _game, config);
         _crewPanel.Message += m => _lastMessage = m;
         _audio = new OnboardAudio(_server, config.Radio);
+        _clock = new RoleplayClockWindow(config, _server);
 
         var page = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(20, 14, 20, 14) };
         Controls.Add(page);
@@ -93,6 +109,14 @@ public sealed class StationStaffForm : Form
         row.Controls.Add(_status);
         page.Controls.Add(row);
         page.Controls.Add(_detail);
+
+        // ロープレ時刻と、別の小さいウィンドウの時計（運転士・車掌の画面と同じもの）
+        var clockRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 6, 0, 0) };
+        _clockButton.FlatAppearance.BorderColor = Muted;
+        _clockButton.Click += (_, _) => _clock.Toggle();
+        clockRow.Controls.Add(_clockLabel);
+        clockRow.Controls.Add(_clockButton);
+        page.Controls.Add(clockRow);
 
         page.Controls.Add(Field("勤務駅", _stationBox, 10));
         page.Controls.Add(Field("担当ホーム", _platformBox, 4));
@@ -185,6 +209,7 @@ public sealed class StationStaffForm : Form
         _timer.Start();
         if (!NoGame) _game.Start();
         Shown += async (_, _) => await ToggleConnectionAsync(); // 起動したらすぐ接続する
+        if (config.ClockOpen) Shown += (_, _) => _clock.Show(); // 前に開いていたら、時計も開く
         UpdateView();
     }
 
@@ -284,6 +309,9 @@ public sealed class StationStaffForm : Form
                 _audio.Suspend();
                 if (!NoGame) await _crewPanel.StopAsync();
                 await _server.StopAsync();
+                // 抜けたら、特発・進路・信号を戻す（他列車の非表示と進路の手動は、画面を閉じるまで続ける）
+                await WaitSyncAsync();
+                await ClearSharedStateAsync();
             }
         }
         finally
@@ -335,23 +363,103 @@ public sealed class StationStaffForm : Form
             }
         }
 
-        ApplyGameModes();
+        if (!NoGame && !_syncing && now - _lastSyncMs >= SyncMs)
+        {
+            _lastSyncMs = now;
+            _ = SyncGameAsync();
+        }
         if (now - _lastViewMs < 300) return;
         _lastViewMs = now;
         UpdateView();
     }
 
-    /// <summary>
-    /// ゲームの設定: ワンマン（扉を自分のクライアントから扱えるように）と、他列車の非表示（ゲームの列車がホームに入ってこないように）、
-    /// 頭打ち照査なし・館浜の過走を戻さない（運転士の列車に付いていくので、車掌と同じ）。
-    /// ゲームにつながったとき・シナリオを読み込んだときに送る。
-    /// </summary>
-    private async void ApplyGameModes()
+    /// <summary>ゲームに設定・特発・進路・信号を送る間隔（ms。運転士・車掌の画面の周期と同じ）。</summary>
+    private const int SyncMs = 500;
+
+    /// <summary>毎周期: ゲームの設定を送り、サーバーの特発・進路・信号をゲームに入れる。前の回が終わるまで、次は始めない。</summary>
+    private async Task SyncGameAsync()
+    {
+        _syncing = true;
+        try
+        {
+            if (_gameWatch.Check(_game) is { } lost)
+            {
+                RestartGame();
+                _lastMessage = lost;
+                return;
+            }
+
+            await ApplyGameModesAsync();
+            var state = _server.State;
+            // サーバーが途切れている間は、今の合わせ方を続ける（届いた時刻が古いまま、合わせ直さない）
+            if (_server.IsJoined && _server.HasFreshState) await _gameClock.TickAsync(_game, state?.DiaMode == true, state?.GameTime);
+            if (!ReferenceEquals(_syncedCrossings, _server.Crossings))
+            {
+                _syncedCrossings = _server.Crossings;
+                _lights.SetCrossings(_syncedCrossings);
+            }
+
+            // 特発は、ゲームが切れている間も呼ぶ（つなぎ直したあと、全部送り直すため）
+            await _lights.TickAsync(_game, state == null ? null : new HashSet<string>(state.ActiveCrossings));
+            if (!_server.IsJoined || !_gameModeApplied) return;
+            await _signals.TickAsync(_game, state); // 先に信号を押さえてから進路を入れる（進路だけ先に入って、一瞬進行が出ないように）
+            await _otherRoutes.TickAsync(_game, state);
+        }
+        catch (Exception ex)
+        {
+            Program.LogError("駅係員の毎周期の処理", ex); // 次の周期で送り直す
+        }
+        finally
+        {
+            _syncing = false;
+        }
+    }
+
+    /// <summary>ゲームとの接続を、いちから張り直す。送った記録は捨てて、次の周期から設定・時刻・特発・進路・信号を全部送り直す。</summary>
+    private void RestartGame()
+    {
+        _gameModeApplied = false; // 進路・信号の記録は、設定を送り直すときに捨てる（ApplyGameModesAsync）
+        _syncedCrossings = null;
+        _gameClock.Reset();
+        _gameWatch.Restarted();
+        _game.Restart();
+    }
+
+    /// <summary>ゲームへ送っている途中の回が終わるのを待つ（戻したあとに、前の回の続きが送られないように）。</summary>
+    private async Task WaitSyncAsync()
+    {
+        while (_syncing) await Task.Delay(20);
+    }
+
+    /// <summary>自分のゲームに入れた特発・進路・信号・時計を戻す（サーバーから抜けたとき・画面を閉じるとき）。</summary>
+    private async Task ClearSharedStateAsync()
     {
         if (NoGame) return;
+        await _lights.ClearAllAsync(_game);
+        await _otherRoutes.ClearAllAsync(_game);
+        await _signals.ClearAllAsync(_game);
+        await _gameClock.StopAsync(_game);
+    }
+
+    /// <summary>
+    /// ゲームの設定: ワンマン（扉を自分のクライアントから扱えるように）と、他列車の非表示（ゲームの列車がホームに入ってこないように）、
+    /// 進路の手動（ゲームが自分で進路を開けないように。進路はサーバーのものを入れる）、
+    /// 頭打ち照査なし・館浜の過走を戻さない（運転士の列車に付いていくので、車掌と同じ）。
+    /// ゲームにつながったとき・シナリオを読み込んだときに送る。一時停止からの再開では送らない（route_manual を送り直すと、ゲームは設定済みの進路を消すため）。
+    /// </summary>
+    private async Task ApplyGameModesAsync()
+    {
         var connected = _game.IsConnected;
         var screen = connected ? _game.Latest?.Screen ?? "" : "";
         var changed = screen != _lastScreen && (screen is "Menu" or "MainGame_Loading" || screen == "MainGame" && _lastScreen is not ("MainGame_Pause" or ""));
+        // シナリオを閉じた: ゲームとの接続を張り直し、送った進路・信号の記録を捨てる（次のシナリオを、まっさらな状態から始める。運転士・車掌の画面と同じ）
+        var closedScenario = _lastScreen is "MainGame" or "MainGame_Pause" && screen is "Menu" or "Title" or "Result";
+        if (closedScenario) _game.Reconnect();
+        if (closedScenario || connected && !_gameModeApplied)
+        {
+            _otherRoutes.Reset();
+            _signals.Reset();
+        }
         _lastScreen = screen;
         if (!connected)
         {
@@ -365,6 +473,7 @@ public sealed class StationStaffForm : Form
             await _game.SendCommandAsync("mode_req", ["forceoneman_on"]);
             await _game.SendCommandAsync("mode_request", ["forceoneman_on"]);
             await _game.SendCommandAsync("mode_req", ["hide_other"]);
+            await _game.SendCommandAsync("mode_req", ["route_manual"]);
             await _game.SetRunRulesAsync(driver: false);
         }
         catch
@@ -451,6 +560,9 @@ public sealed class StationStaffForm : Form
         if (_detail.Text != detail) _detail.Text = detail;
         _detail.Visible = detail.Length > 0;
 
+        var time = $"時刻　{(_server.HasFreshState ? _server.State?.GameTime : null) ?? "--:--:--"}";
+        if (_clockLabel.Text != time) _clockLabel.Text = time;
+
         var on = staff?.Broadcasting == true;
         _broadcastButton.Enabled = staff is { PlatformId.Length: > 0 } && !_broadcastPending;
         _broadcastButton.Text = on ? "放送中" : "放送";
@@ -461,9 +573,10 @@ public sealed class StationStaffForm : Form
 
         UpdateTrains(staff);
 
-        var doors = _crewPanel.DoorsClosed;
         _gameLabel.Text = NoGame ? "TRAIN CREW: 扱わない（開発用）" : !_game.IsConnected ? "TRAIN CREW: 未接続"
-            : doors == null ? "TRAIN CREW: 運転画面ではありません"
+            : _game.SecondsSinceData > 3 ? $"TRAIN CREW: データが届いていません（{_game.SecondsSinceData:0}秒）"
+            : _game.Latest?.InGame != true ? "TRAIN CREW: 運転画面ではありません"
+            : _crewPanel.DoorsClosed == null ? "TRAIN CREW: 運転画面（扉・ブレーキを扱えません）" // 進路・信号とは別の接続（TrainCrewInput）が読めていない
             : "TRAIN CREW: 運転画面";
     }
 
@@ -532,6 +645,7 @@ public sealed class StationStaffForm : Form
             e.Cancel = true;
             _closing = true;
             _timer.Stop();
+            _clock.CloseWithOwner();
             _config.Save();
             _audio.Suspend();
             try
@@ -543,12 +657,15 @@ public sealed class StationStaffForm : Form
                 // 切れていてもかまわない
             }
             if (!NoGame) await _crewPanel.StopAsync();
+            await WaitSyncAsync();
             try
             {
+                await ClearSharedStateAsync();
                 if (!NoGame && _game.IsConnected)
                 {
                     await _game.SendCommandAsync("mode_req", ["forceoneman_off"]);
                     await _game.SendCommandAsync("mode_request", ["forceoneman_off"]);
+                    await _game.SendCommandAsync("mode_req", ["route_auto"]);
                     await _game.SendCommandAsync("mode_req", ["show_other"]);
                     await _game.ClearRunRulesAsync();
                 }

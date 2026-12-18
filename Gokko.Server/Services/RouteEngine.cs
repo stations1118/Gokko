@@ -1179,6 +1179,21 @@ public sealed partial class RouteEngine
                     MoveRun(owner, g.ConnectionId, "継続乗務の在線へ移す", now);
             }
 
+            // 残した在線が持つのは、その列車の進路だけ。ほかの列車・信号制御盤の進路を写したものは外す。在線を残した人のゲームはもうなく、
+            // 取り消しを送っても消えないので、持たせておくと「ゲームに開通している進路」としていつまでも残り、信号制御盤のラインライトが
+            // てこを戻しても消えず、転てつ器もふさいだままになる（本番 2026-12-16 の駒野 8R）
+            foreach (var g in snapshot.Where(p => p.ConnectionId.StartsWith(PlayerRegistry.GhostPrefix)))
+            {
+                if (!_runs.TryGetValue(g.ConnectionId, out var gr)) continue;
+                var own = OwnKeys(gr);
+                var copied = g.GameRoutes.Where(k => !own.Contains(k)
+                    && !(_data.Routes.TryGetValue(k, out var d) && d.Circuits.Any(g.TrackCircuits.Contains))).ToList(); // 踏んでいる進路は残す（引き継ぐ列車が、どの信号機を過ぎたかを見る）
+                if (copied.Count == 0) continue;
+                g.GameRoutes.ExceptWith(copied);
+                _players.ForgetGhostRoutes(g.ConnectionId, copied);
+                RouteLogLine(now, $"残した在線から、ゲームに写していた進路を外す: {g.TrainNumber} {string.Join(" ", copied.Select(k => $"{k.Interlock} {k.Route}"))}");
+            }
+
             // 引き継ぎ: 継続乗務の在線を、ほかの列車（自動運転の列車）が同じ列番で引き継いだら、その列車（進路・駅の状態）を移す
             foreach (var p in snapshot.Where(p => p.TakesOver != null && !_runs.ContainsKey(p.ConnectionId)))
             {
@@ -1474,6 +1489,15 @@ public sealed partial class RouteEngine
         lock (_lock)
             return _runs.Values.SelectMany(r => r.Requests.Where(q => !q.Released && q.CancelledUtc == null).SelectMany(q => LiveCircuits(r, q))).ToHashSet();
     }
+
+    /// <summary>その列車の進路（要求中・開通中。ほかの列車・信号制御盤の進路をゲームに写したものは入らない）。</summary>
+    public HashSet<(string Interlock, string Route)> OwnRoutes(string connId)
+    {
+        lock (_lock) return _runs.TryGetValue(connId, out var run) ? OwnKeys(run) : new();
+    }
+
+    private static HashSet<(string Interlock, string Route)> OwnKeys(TrainRun run) =>
+        run.Requests.Where(r => !r.Released).Select(r => (r.Def.Interlock, r.Def.Name)).ToHashSet();
 
     /// <summary>列車（進路・駅の状態）を別の接続IDへ移す（継続乗務）。</summary>
     private void MoveRun(string from, string to, string why, DateTime now)
@@ -4889,6 +4913,45 @@ public sealed partial class RouteEngine
             foreach (var r in list) sent.Add((r.Interlocking, r.RouteName));
             _mirroredTo[connId] = sent;
             return list;
+        }
+    }
+
+    /// <summary>
+    /// 駅係員のゲームに設定する進路と、停止に押さえる信号機。circuits は勤務駅のホームの回路（ゲームの自分の列車は、そのどこかに止まったまま）。
+    /// ・進路: 勤務駅の前後2駅の、開通している進路（どの列車のものも・人が取ったものも）。在線のある参加者に写す <see cref="OtherRoutes"/> と違い、
+    ///   自分の列車が走らないので、自分の進路と取り違えることはなく、列選もその列車の種別で出す
+    /// ・停止に押さえる信号機: 勤務駅のホームが接近鎖錠の区間に入る進路（おもに出発）の信号機で、今は開通していないもの。
+    ///   列車が出ていって進路がなくなっても、駅係員のゲームでは自分の列車がホームに残っているので取り消しが断られ、進行のまま残ることがあるため
+    /// </summary>
+    public (List<RouteCommand> Routes, List<string> Stops) StationRoutes(IReadOnlyCollection<string> circuits)
+    {
+        var zones = _data.Line.ZonesOf(circuits);
+        if (zones.Count == 0) return (new(), new());
+        bool Near(int zone) => zone >= 0 && zones.Any(z => Math.Abs(z - zone) <= MirrorZones);
+        var interlocks = _data.ControlStations.Where(s => Near(_data.Line.ZoneOfStation(s.Id))).Select(s => s.Interlock).ToHashSet();
+
+        var routes = new List<RouteCommand>();
+        lock (_lock)
+        {
+            foreach (var m in _mirror.Where(m => Near(m.Zone))) Add(m.Route, _runs.GetValueOrDefault(m.Conn));
+            foreach (var p in _central.PanelRoutes().Where(p => interlocks.Contains(p.Interlocking))) Add(p, RunByTrain(p.TrainNumber));
+        }
+
+        var open = routes.Select(r => (r.Interlocking, r.RouteName)).ToHashSet();
+        var openSignals = open.Select(k => _data.Routes.GetValueOrDefault(k)?.Signal ?? "").ToHashSet();
+        var stops = _data.Routes.Values
+            .Where(d => d.Signal.Length > 0 && !openSignals.Contains(d.Signal) && d.Approach.Any(circuits.Contains))
+            .Select(d => d.Signal).Distinct().ToList();
+        return (routes, stops);
+
+        void Add(RouteCommand r, TrainRun? owner)
+        {
+            if (routes.Any(x => x.Interlocking == r.Interlocking && x.RouteName == r.RouteName)) return;
+            routes.Add(r.UseTrainType && owner != null ? new RouteCommand
+            {
+                Id = r.Id, Interlocking = r.Interlocking, RouteName = r.RouteName, Indicator = owner.Indicator,
+                UseTrainType = true, TrainNumber = r.TrainNumber, StopType = r.StopType
+            } : r);
         }
     }
 

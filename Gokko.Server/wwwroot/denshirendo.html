@@ -152,7 +152,8 @@
   const S = st => ST[st]?.S;
   const local = st => !!S(st)?.local;
   const routesOf = (st, lever, side) => ST[st].data.routes.filter(r => r.lever === lever && r.side === side);
-  const hasRoute = (st, lever) => (S(st)?.set || []).some(n => ST[st].routes[n].lever === lever);
+  // 列車の通り終わりを待っているだけの進路（spent）は、次の進路を選べるので数えない
+  const hasRoute = (st, lever) => (S(st)?.set || []).some(n => ST[st].routes[n].lever === lever && !(S(st).spent || []).includes(n));
   // 発点だけ選んだ信号機（てこが倒れていて、進路も、着点まで選んだ進路もない）
   const selected = (st, lever, side) => S(st)?.sig[lever] === side && !hasRoute(st, lever) && !(S(st)?.req || {})[lever];
   // 着点まで選んで、開通を待っている（転てつ器の転換中など）

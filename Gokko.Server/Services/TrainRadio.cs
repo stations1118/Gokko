@@ -7,7 +7,9 @@ namespace Gokko.Server.Services;
 /// ・共通通話は参加者全員に聞こえ、個別通話は当事者の2人に聞こえる。列車の声は、個別通話でも司令員みんなに聞こえる
 /// ・司令員の声は、ほかの司令員には流さない（司令員どうしは Discord で話している。列車無線は列車との交信用）
 /// ・司令員は何人いてもよい。呼出は司令員みんなに届き、誰かが応答したら、ほかの司令員の一覧から消える
-/// ・通話は「司令員1人と運転士・車掌1人」の組ごと。組はいくつ同時にあってもよい
+/// ・通話は「司令員1人と運転士・車掌1人」の組ごと。個別通話の組はいくつ同時にあってもよい
+/// ・共通の帯域は1つ。共通通話と一斉通告は、どれか1つだけが使える（<see cref="PublicBusy"/>）。話し中のときは、司令員は個別で応答するか、終わるのを待つ。
+///   自動の司令は呼出の古い順に1つずつ応答する（自動運転列車の報告も、人の運転士・車掌の呼出も、同じ並び。<see cref="StartAutoCall"/>）
 /// ・一斉通告は、司令員1人が全員に話す（同時に1件まで）。運転士・車掌は応答して話せる（何人でも。声は全員に聞こえる）
 /// ・司令員から列車を指定して個別に呼び出せる。相手が応答したら個別通話になる（30秒で取り消し）
 /// ・音声は今の SignalR の接続で送る（40ms ずつの Opus）。サーバーは展開せずに中継する。共通通話・一斉通告は <see cref="RadioRecorder"/> が録る（個別通話は録らない）
@@ -162,12 +164,18 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
     /// <summary>
     /// 自動の司令が、仮の列車（自動運転列車）の呼出に応答する（共通通話を始める）。司令員がいないときに声の側が使う。
     /// 通話の番号を返す。その列車がもう通話中・抜けていれば null。
+    /// 共通の帯域が話し中なら null（終わるまで待つ）。先に呼び出している人・列車がいれば、その番が済むまで null
+    /// （同時に複数の列車が司令と話さない。本番 2026-12-17、特発で止まっていた 3 本が同時に報告した）。
     /// </summary>
     public long? StartAutoCall(string voiceId)
     {
         lock (_gate)
         {
+            Snapshot(); // 期限の切れた呼出・抜けた人を片づけてから並びを見る
             if (!(_voiceTrains.ContainsKey(voiceId) || _pending.ContainsKey(voiceId)) || CallOf(voiceId) != null) return null; // 仮の列車か、呼び出している人
+            if (PublicCall() != null) return null; // 共通の帯域が話し中
+            var mine = _pending.TryGetValue(voiceId, out var own) ? own.Id : long.MaxValue;
+            if (_pending.Any(p => p.Key != voiceId && p.Value.Id < mine)) return null; // 先に呼び出している人がいる
             if (_pending.Remove(voiceId)) _revision++;
             foreach (var offer in _offers.Values.Where(o => o.Target == voiceId).ToList()) _offers.Remove(offer.Id);
             var call = new Call { Dispatcher = AutoDispatcherId, Caller = voiceId };
@@ -413,7 +421,7 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
     {
         var now = clock.GetUtcNow();
         foreach (var (id, request) in _pending.ToArray())
-            if (!members.ContainsKey(id) || now - request.At > RequestLife)
+            if (!members.ContainsKey(id) || (now - request.At > RequestLife && !(IsVoice(id) && _autoAnswer))) // 自動の司令の順番を待つ自動運転列車は、並びを保つ
             {
                 _pending.Remove(id);
                 _revision++;
@@ -443,6 +451,22 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
     }
 
     private Call? CallOf(string id) => _calls.Values.FirstOrDefault(c => c.Has(id));
+
+    /// <summary>共通の帯域を使っている通話（共通通話・一斉通告。個別通話は別）。except は数えない（その通話を共通に戻すとき）。</summary>
+    private Call? PublicCall(Call? except = null) => _calls.Values.FirstOrDefault(c => c != except && !c.Private);
+
+    /// <summary>共通の帯域が話し中のときの、断る理由。</summary>
+    private string BusyMessage(Call busy, string then)
+    {
+        var who = busy.Caller == null ? "一斉通告" : $"{Members().FirstOrDefault(m => m.Id == busy.Caller)?.Label ?? "ほかの列車"}との共通通話";
+        return $"共通の帯域は話し中です（{who}）。{then}";
+    }
+
+    /// <summary>共通の帯域（共通通話・一斉通告）が話し中か。</summary>
+    public bool PublicBusy
+    {
+        get { lock (_gate) return PublicCall() != null; }
+    }
     private Offer? OfferFrom(string dispatcher) => _offers.Values.FirstOrDefault(o => o.Dispatcher == dispatcher);
     private Offer? OfferTo(string target) => _offers.Values.FirstOrDefault(o => o.Target == target);
 
@@ -522,6 +546,7 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
             if (OfferFrom(id) != null) return Result(false, "個別呼出を取り消してから応答してください");
             var caller = _pending.FirstOrDefault(p => p.Value.Id == requestId).Key;
             if (caller == null) return Result(false, "この呼出は、ほかの司令員が応答したか、取り消されました");
+            if (!privateCall && PublicCall() is { } busy) return Result(false, BusyMessage(busy, "個別で応答するか、終わってから応答してください"));
             _pending.Remove(caller);
             var call = new Call { Dispatcher = id, Caller = caller, Private = privateCall };
             Renumber(call);
@@ -539,6 +564,7 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
             if (OfferFrom(id) != null) return Result(false, "個別呼出を取り消してから一斉通告してください");
             if (_calls.Values.FirstOrDefault(c => c.BroadcastSession) is { } other)
                 return Result(false, $"{DispatcherLabel(_dispatchers.GetValueOrDefault(other.Dispatcher, ""))} が一斉通告中です");
+            if (PublicCall() is { } busy) return Result(false, BusyMessage(busy, "終わってから一斉通告してください"));
             // 全員で開始チャイムを鳴らす。司令員のマイクはすぐ開く（チャイムと声は重なって流れる）
             Renumber(new Call { Dispatcher = id, BroadcastSession = true, DispatchNotice = dispatchNotice });
             return Result(true, "一斉通告を始めました（全員に聞こえます）");
@@ -584,6 +610,7 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
             // 自動運転列車は、すぐ応答して共通通話になる（個別通話にはしない。声の側が「…列車運転士ですどうぞ」と応える）
             if (IsVoice(target))
             {
+                if (PublicCall() is { } busy) return Result(false, BusyMessage(busy, "終わってから呼び出してください"));
                 if (_pending.Remove(target)) _revision++;
                 Renumber(new Call { Dispatcher = id, Caller = target });
                 return Result(true, $"{who.Label} と共通通話を始めました");
@@ -634,6 +661,7 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
                 return Result(false, "共通の一斉通告中に操作してください");
             if (call.Private != privateCall)
             {
+                if (!privateCall && PublicCall(call) is { } busy) return Result(false, BusyMessage(busy, "終わってから共通通話に戻してください"));
                 if (call.BroadcastSession)
                 {
                     if (privateCall)
