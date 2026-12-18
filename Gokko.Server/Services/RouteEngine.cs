@@ -2533,9 +2533,37 @@ public sealed partial class RouteEngine
             if (inGame) { req.Seen = true; req.SeenUtc ??= now; }
             else if (req.Seen) req.Released = true;
         }
+        // サーバーが出発（通過は場内）の進路を要求していない駅（信号制御盤で扱う駅・人が進路を取った駅）: 要求のある駅と同じく、
+        // 出発信号機の先の回路に入った時刻を発時刻とし、ダイヤとの差を遅れにする（これがないと、盤で扱う駅では遅れが計算されない）
+        foreach (var st in run.Stations)
+        {
+            if (run.ActualDep.ContainsKey(st.St.Id) || run.Requests.Any(r => r.Station == st && (r.Departure || st.Track == null) && !r.Manual)) continue;
+            if (!DepartSideCircuits(st, run.Dir).Any(run.Player.TrackCircuits.Contains)) continue;
+            run.ActualDep[st.St.Id] = NowSec();
+            if (DiaSec(run, st.St.Id, depart: true) is { } plan) run.Delay = run.ActualDep[st.St.Id] - plan;
+        }
+
 
         run.Requests.RemoveAll(r => r.Released && (now - r.RequestedUtc).TotalMinutes > 5);
     }
+
+    /// <summary>
+    /// 駅の出発側の回路（出発の進路の回路から、番線の回路と場内の進路が通る回路を除いたもの。通過の駅は通過の進路の回路も）。
+    /// 列車がここに入ったら、駅を出た（通過した）とみなす。
+    /// </summary>
+    private HashSet<string> DepartSideCircuits(StationRun st, Dir dir)
+    {
+        var key = (st.St.Id, dir, st.StopType == "通過");
+        if (_departSide.TryGetValue(key, out var cached)) return cached;
+        var routes = st.St.Routes[dir];
+        var set = routes.Depart.Values.SelectMany(p => p).SelectMany(r => r.Circuits).ToHashSet();
+        set.ExceptWith(routes.Arrive.Values.SelectMany(p => p).SelectMany(r => r.Circuits));
+        if (key.Item3) set.UnionWith(routes.Through.SelectMany(r => r.Circuits));
+        set.ExceptWith(st.St.TrackCircuit.Values);
+        return _departSide[key] = set;
+    }
+
+    private readonly Dictionary<(string Station, Dir Dir, bool Through), HashSet<string>> _departSide = new();
 
     /// <summary>
     /// ダイヤ運転中に、ほかの駅から走ってくる列番（時刻表の最初の駅がこの駅でない）が、その終着駅で見つかった（始発の扱いになった）か。
