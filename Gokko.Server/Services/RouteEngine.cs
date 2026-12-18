@@ -4233,6 +4233,15 @@ public sealed partial class RouteEngine
         return null;
     }
 
+    /// <summary>列車 o が、駅 st の番線 track のホームではなく、ほかの番線のホームか入換線（diagramRows の回路）の上にいるか。</summary>
+    private static bool ElsewhereInStation(TrainRun o, StationDef st, int track)
+    {
+        var mine = o.Player.TrackCircuits;
+        if (st.TrackCircuit.TryGetValue(track, out var platform) && mine.Contains(platform)) return false;
+        return st.TrackCircuit.Any(kv => kv.Key != track && mine.Contains(kv.Value))
+               || st.DiagramRows.Any(r => r.Circuit != null && mine.Contains(r.Circuit) && r.Circuit != platform);
+    }
+
     /// <summary>
     /// 単線区間の先の駅 next で自分が入る番線を、対向列車がふさいでいるか、ふさぎに来ているか。
     /// ふさいでいる: 対向列車がその番線にいる（まだその駅を出ていない）。ふさぎに来ている: 対向列車が反対側の駅間を next に向かって走っている、
@@ -4248,6 +4257,8 @@ public sealed partial class RouteEngine
             var rest = o.Stations.Where(s => !s.Done).ToList();
             var i = rest.FindIndex(s => s.St.Id == next);
             if (i < 0 || rest[i].Track != track || IsCutOff(o, rest[i])) continue;
+            // ダイヤの番線は同じでも、対向列車がいま実際には別の番線・入換線にいる（継続乗務の在線を X線・5番線に置いたなど）なら、この番線はふさいでいない
+            if (o.Front == nextZone && ElsewhereInStation(o, rest[i].St, track)) continue;
             var oStep = o.Dir.Step();
             if ((o.Front - nextZone) * oStep >= 0) return (o, Tagged($"{nextName}{track}番線に対向列車（{o.Train}）", WaitKind.Opposing, o.Train, next, track));
             if (i == 0 && o.Front == nextZone - oStep || i == 1 && rest[0].Depart == GroupState.Requested)
