@@ -330,11 +330,13 @@ public sealed partial class CarAssign
             if (!st.Sets.ContainsKey(id)) why = "編成の表にないので";
             else if (eff.Any(kv => kv.Value.Any(p => p.Set == id) && _day.Cycle.GetValueOrDefault(kv.Key) is { Next.Length: > 0, Exchange: false, DepotNight: false }))
                 why = "前の夜に車庫に戻らないので";
+            else if (st.Plan.Values.Any(v => v.Contains(id))) why = "車両部の計画を先にしたので";
             else if (w.Unyo.Length > 0)
             {
                 if (S(id).OutUntil > newDay || !string.IsNullOrEmpty(S(id).Early)) why = "検査・修繕で出せないので";
                 else if (!WeekChoices().Contains(w.Unyo)) why = $"運行{w.Unyo} は車庫で入れ替えられないので";
-                else if (st.Plan.ContainsKey(w.Unyo) || st.Plan.Values.Any(v => v.Contains(id))) why = "車両部の計画を先にしたので";
+                else if (st.Plan.ContainsKey(w.Unyo)) why = "車両部の計画を先にしたので";
+                else if (next.TryGetValue(w.Unyo, out var cur) && cur.Parts.Count > 1) why = $"運行{w.Unyo} は2本以上の編成で走るので";
             }
             if (why != null)
             {

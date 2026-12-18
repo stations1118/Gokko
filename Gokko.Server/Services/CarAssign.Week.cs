@@ -23,7 +23,8 @@ public sealed partial class CarAssign
     public sealed record WeekCell(string Text, string Unyo, bool Fixed, bool Changed, bool Editable, bool Out);
     /// <summary>Choices は、その編成を充てられる運行（同じ表の編成が入っている運行だけ。2両の編成を4両の運行に入れないため）。</summary>
     public sealed record WeekRow(string Set, string Pool, string Model, int Cars, IReadOnlyList<WeekCell> Cells, IReadOnlyList<string> Choices);
-    public sealed record WeekView(IReadOnlyList<string> Days, IReadOnlyList<WeekRow> Rows, IReadOnlyList<string> Warnings, IReadOnlyList<string> Choices);
+    /// <summary>Coupled は日ごとの、2本以上の編成で走る運行（その日は充てる先にしない。1本で置き換えると相手が外れるため）。</summary>
+    public sealed record WeekView(IReadOnlyList<string> Days, IReadOnlyList<WeekRow> Rows, IReadOnlyList<string> Warnings, IReadOnlyList<string> Choices, IReadOnlyList<IReadOnlyList<string>> Coupled);
 
     private static readonly string[] WeekDayNames = ["今日", "明日", "明後日", "3日後", "4日後", "5日後", "6日後"];
     private const string SpareText = "予備";
@@ -34,6 +35,9 @@ public sealed partial class CarAssign
         public string? OutReason, Early;
         public string MajorKind = Major;
     }
+
+    /// <summary>編成の状態を読むだけ（S() と違い、記録にない編成を足さない）。</summary>
+    private SetState Peek(string id) => _state!.Sets.TryGetValue(id, out var s) ? s : new SetState();
 
     /// <summary>週予定の見込み。</summary>
     public WeekView Week()
@@ -63,7 +67,7 @@ public sealed partial class CarAssign
                 if (poolOf.TryAdd(p.Set!, pool)) { info[p.Set!] = p; order.Add(p.Set!); }
         var sim = order.ToDictionary(id => id, id =>
         {
-            var s = S(id);
+            var s = Peek(id);
             return new SimSet { OutUntil = s.OutUntil, OutReason = s.OutReason, MonthlyDay = s.MonthlyDay, MajorDay = s.MajorDay, MajorKind = s.MajorKind, Early = s.Early };
         });
         var monthly = _day.Inspect.GetValueOrDefault(Monthly);
@@ -73,11 +77,14 @@ public sealed partial class CarAssign
         var choices = WeekChoices();
         var ringUnyos = _rail.BaseDia.Values.Select(d => d.Unyo).OfType<string>().Distinct()
             .Where(u => _day.Cycle.TryGetValue(u, out var c) && c.Next.Length > 0).OrderBy(u => u, Gokko.Common.Unyo.Comparer).ToList();
+        // 次の日を車庫で変えられないマス（その夜を駅・路線の外で過ごす運行、行き先の分からない特発臨）
+        bool Blocks(WeekCell c) => c.Out || c.Unyo.Length > 0 && NightOutside(c.Unyo) || c.Unyo.Length == 0 && c.Fixed;
         bool NightOutside(string u) => _day.Cycle.TryGetValue(u, out var c) && c.Next.Length > 0 && !c.Exchange && !c.DepotNight;
 
         var cells = order.ToDictionary(id => id, _ => new WeekCell[7]);
         var warnings = new List<string>();
         var poolsOn = new Dictionary<string, HashSet<string>>(); // 運行 → 入っている編成の表（今日から6日後までの見込み）
+        var coupledOn = Enumerable.Range(0, 7).Select(_ => new HashSet<string>()).ToArray(); // 日ごとの、2本以上の編成で走る運行
         WeekChange? ChangeOf(int abs, string id) => st.Week.FirstOrDefault(w => w.Day == abs && w.Set == id);
 
         void Snapshot(int d, Dictionary<string, List<string>> runs, Func<string, bool> isFixed, Dictionary<string, string>? special = null)
@@ -85,12 +92,15 @@ public sealed partial class CarAssign
             var abs = st.Day + d;
             var where = new Dictionary<string, string>();
             foreach (var (u, ids) in runs.OrderBy(kv => kv.Key, Gokko.Common.Unyo.Comparer))
+            {
+                if (ids.Count > 1) coupledOn[d].Add(u);
                 foreach (var id in ids)
                 {
                     where.TryAdd(id, u);
                     if (!poolsOn.TryGetValue(u, out var ps)) poolsOn[u] = ps = new();
                     if (poolOf.TryGetValue(id, out var pl)) ps.Add(pl);
                 }
+            }
             foreach (var id in order)
             {
                 var s = sim[id];
@@ -167,8 +177,8 @@ public sealed partial class CarAssign
             {
                 if (!sim.TryGetValue(w.Set, out var ss)) continue;
                 var prev = cells[w.Set][d - 1];
-                var bad = ss.OutUntil > abs || prev.Fixed
-                    || w.Unyo.Length > 0 && (!choices.Contains(w.Unyo) || d == 1 && (st.Plan.ContainsKey(w.Unyo) || st.Plan.Values.Any(v => v.Contains(w.Set))));
+                var bad = ss.OutUntil > abs || Blocks(prev) || d == 1 && st.Plan.Values.Any(v => v.Contains(w.Set))
+                    || w.Unyo.Length > 0 && (!choices.Contains(w.Unyo) || coupledOn[d - 1].Contains(_day.Cycle.Values.FirstOrDefault(c => c.Next == w.Unyo)?.Unyo ?? "") || d == 1 && st.Plan.ContainsKey(w.Unyo));
                 if (bad) { warnings.Add($"{dayName}: {w.Set} の差し替えは使えません（前の夜を車庫で過ごさないか、検査・修繕中です）"); continue; }
                 foreach (var o in next.Where(kv => kv.Value.Contains(w.Set)).Select(kv => kv.Key).ToList())
                 {
@@ -215,7 +225,7 @@ public sealed partial class CarAssign
                 foreach (var pool in need)
                 {
                     var pick = order.Where(id => poolOf[id] == pool && !used.Contains(id) && sim[id].OutUntil == 0 && !held.Contains(id))
-                        .OrderBy(id => S(id).Km + (DueS(sim[id], abs) ? 1e9 : 0)).FirstOrDefault();
+                        .OrderBy(id => Peek(id).Km + (DueS(sim[id], abs) ? 1e9 : 0)).FirstOrDefault();
                     if (pick == null) continue;
                     got.Add(pick);
                     used.Add(pick);
@@ -241,10 +251,10 @@ public sealed partial class CarAssign
         {
             var row = cells[id];
             for (var d = 1; d <= 6; d++)
-                row[d] = row[d] with { Editable = !row[d].Out && !row[d - 1].Out && !row[d - 1].Fixed };
+                row[d] = row[d] with { Editable = !row[d].Out && !Blocks(row[d - 1]) };
             rows.Add(new WeekRow(id, poolOf[id], info[id].Model, info[id].Cars, row, choices.Where(u => poolsOn.GetValueOrDefault(u)?.Contains(poolOf[id]) == true).ToList()));
         }
-        return new WeekView(WeekDayNames, rows, warnings, choices);
+        return new WeekView(WeekDayNames, rows, warnings, choices, coupledOn.Select(h => (IReadOnlyList<string>)h.OrderBy(u => u, Gokko.Common.Unyo.Comparer).ToList()).ToList());
     }
 
     /// <summary>
@@ -279,7 +289,8 @@ public sealed partial class CarAssign
             {
                 if (Gokko.Common.Unyo.Normalize(unyo) is not { } n) return "運行番号を入れてください";
                 if (!view.Choices.Contains(n)) return $"運行{n} は選べません（前の日の運行が交換点か車庫で夜を越す、輪の運行だけです）";
-                if (view.Rows.First(r => r.Set == id) is var row && !row.Choices.Contains(n)) return $"運行{n} には{id}と同じ表（{row.Pool}）の編成が入っていないので、充てられません";
+                if (view.Rows.First(r => r.Set == id) is var row && !row.Choices.Contains(n)) return $"運行{n} には充てられません（{id}と同じ表（{row.Pool}）の編成が入る運行だけです）";
+                if (view.Coupled[day].Contains(n)) return $"運行{n} は{WeekDayNames[day]}に2本以上の編成で走る見込みなので、充てられません";
                 if (st.Week.FirstOrDefault(w => w.Day == abs && w.Set != id && w.Unyo == n) is { } other) return $"運行{n} には{other.Set}を充てています";
                 u = n;
             }
