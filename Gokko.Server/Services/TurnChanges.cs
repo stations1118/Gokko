@@ -230,6 +230,7 @@ public sealed class TurnChanges(RailData rail)
     public string? Set(string train, string next, InstructionSource? source = null)
     {
         string message;
+        string? station;
         lock (_lock)
         {
             var a = rail.DiaOf(train);
@@ -256,9 +257,10 @@ public sealed class TurnChanges(RailData rail)
             Version++;
             message = $"後運用の差し替え: {a.Number} の後運用 {curA?.Number ?? "なし"} → {c.Number}"
                 + (x != null ? $"（{x.Number} の後運用は {newX?.Number ?? "なし"}）" : "");
+            station = term; // 折り返す駅（通告をこの駅に出す）
         }
 
-        Notify(source ?? InstructionSource.Dispatcher, RailData.NormalizeTrain(train), null, message);
+        Notify(source ?? InstructionSource.Dispatcher, RailData.NormalizeTrain(train), station, message);
         return null;
     }
 
@@ -270,6 +272,7 @@ public sealed class TurnChanges(RailData rail)
     {
         undone = null;
         string message;
+        string? cancelStation;
         lock (_lock)
         {
             var no = RailData.NormalizeTrain(train);
@@ -283,10 +286,12 @@ public sealed class TurnChanges(RailData rail)
             var later = _changes.Skip(i + 1).Where(c => mine.Contains(c.A) || mine.Contains(c.X)).Select(c => c.A).Distinct().ToList();
             if (later.Count > 0)
                 return $"{string.Join("・", later)} の差し替えのほうが新しく、同じ列車を動かしています。先に {string.Join("・", later)} を取り消してください";
+            var undoneA = rail.Dia.GetValueOrDefault(ch.A);
+            cancelStation = undoneA != null ? Terminal(undoneA) : null;
             message = UndoLocked(i, out undone);
         }
 
-        Notify(InstructionSource.Dispatcher, RailData.NormalizeTrain(train), undone?.Station, message);
+        Notify(InstructionSource.Dispatcher, RailData.NormalizeTrain(train), undone?.Station ?? cancelStation, message);
         return null;
     }
 
