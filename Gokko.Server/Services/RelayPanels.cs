@@ -1450,6 +1450,10 @@ public sealed class RelayPanels : IDisposable
             var players = _players.Snapshot();
             foreach (var p in players)
             {
+                // 在線を共有していない人（踏切だけ共有）や、運転画面にいない人の在線・進路は、盤に出さない。
+                // 進路を決めるサーバーも在線の記録も、共有していて運転画面にいる人だけを見る。そろえないと、
+                // 共有でない人の列車がいる回路が盤でだけ赤く光り、場内が引けない（自動にすれば引ける）
+                if (p.Mode != ShareMode.Shared || !p.InGame) continue;
                 occ.UnionWith(p.TrackCircuits);
                 foreach (var (il, rt) in p.GameRoutes) routes.Add($"{il}/{rt}");
                 // 列車ごとに、いまいる回路と、少し前（60秒以内）に踏んでいた回路（盤が転てつ器の向きを推す手がかり）
