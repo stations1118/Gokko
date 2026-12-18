@@ -363,7 +363,7 @@ public sealed partial class CarAssign
         }
         // 検査: 週予定が、明日に入場させる編成（周期を過ぎたもの・前に決めた表で入るもの・日が来ているもの）を決めてある。そのとおりに入れる。
         // 念のため、予定にない周期切れがあればここで入場させる。日が来ているだけの編成は予定が決めるので、InspectLeftover は何もしない
-        _inspectDay = 0;
+        _inspectDay = wk == null ? newDay : 0; // 週予定を作れなかった日は、今までどおり車庫に残った編成から入場させる
         _started = new();
         var doneSet = done.ToHashSet();
         if (wk != null)
@@ -718,7 +718,12 @@ public sealed partial class CarAssign
     {
         var path = Path.Combine(_dataDir, DaysFile);
         if (!File.Exists(path)) return null;
-        try { return JsonSerializer.Deserialize<DayState>(File.ReadAllText(path, Encoding.UTF8), Json); }
+        try
+        {
+            var st = JsonSerializer.Deserialize<DayState>(File.ReadAllText(path, Encoding.UTF8), Json);
+            if (st != null) { st.Week ??= new(); st.WeekPlan ??= new(); } // 古い記録・null と書かれた記録でも読めるように
+            return st;
+        }
         catch (Exception ex)
         {
             _log?.LogWarning(ex, "{File} を読めませんでした（1日目から始めます）", DaysFile);
