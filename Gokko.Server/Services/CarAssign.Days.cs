@@ -53,6 +53,8 @@ public sealed partial class CarAssign
         public Dictionary<string, string> ManualBy { get; set; } = new();
         /// <summary>車両部の、次の日の計画（次の日の運行番号 → 編成番号）。車庫で夜を越す運行だけ。次の日になったら消す。</summary>
         public Dictionary<string, List<string>> Plan { get; set; } = new();
+        /// <summary>車両部の週予定の差し替え（CarAssign.Week.cs）。その日になったら当て、過ぎた日のものは消す。</summary>
+        public List<WeekChange> Week { get; set; } = new();
         public Dictionary<string, SetState> Sets { get; set; } = new();
         public List<string> TrialsOn { get; set; } = new();
         /// <summary>出庫の特発臨に充てた編成（CarAssign.Rinji.cs）。次の日になったら消す。</summary>
@@ -320,6 +322,45 @@ public sealed partial class CarAssign
             next[u] = new DayRun { Parts = sets.ToList(), Outcome = "車両部の計画", From = "車両部の計画（車庫で交換）" };
             used.UnionWith(sets);
         }
+        // 週予定の差し替え: 新しい日の分を、計画と同じ扱いで当てる（計画が先。車庫にいない編成・出せない編成はやめる）
+        foreach (var w in st.Week.Where(w => w.Day == newDay).ToList())
+        {
+            var id = w.Set;
+            string? why = null;
+            if (!st.Sets.ContainsKey(id)) why = "編成の表にないので";
+            else if (eff.Any(kv => kv.Value.Any(p => p.Set == id) && _day.Cycle.GetValueOrDefault(kv.Key) is { Next.Length: > 0, Exchange: false, DepotNight: false }))
+                why = "前の夜に車庫に戻らないので";
+            else if (st.Plan.Values.Any(v => v.Contains(id))) why = "車両部の計画を先にしたので";
+            else if (w.Unyo.Length > 0)
+            {
+                if (S(id).OutUntil > newDay || !string.IsNullOrEmpty(S(id).Early)) why = "検査・修繕で出せないので";
+                else if (!WeekChoices().Contains(w.Unyo)) why = $"運行{w.Unyo} は車庫で入れ替えられないので";
+                else if (st.Plan.ContainsKey(w.Unyo)) why = "車両部の計画を先にしたので";
+                else if (next.TryGetValue(w.Unyo, out var cur) && cur.Parts.Count > 1) why = $"運行{w.Unyo} は2本以上の編成で走るので";
+            }
+            if (why != null)
+            {
+                Note($"{newDay}日目: 週予定の{id}（{(w.Unyo.Length == 0 ? "予備に回す" : $"運行{w.Unyo} に充てる")}）は、{why}やめた", newDay);
+                st.Week.Remove(w);
+                continue;
+            }
+            foreach (var (o, r) in next.Where(kv => kv.Value.Parts.Contains(id)).ToList())
+            {
+                used.ExceptWith(r.Parts);
+                if (r.Parts.Count == 1) next.Remove(o);
+                else { r.Parts = r.Parts.Where(p => p != id).ToList(); used.UnionWith(r.Parts); }
+            }
+            if (w.Unyo.Length == 0)
+            {
+                Note($"{newDay}日目: {id} を予備に回す（週予定）", newDay);
+                continue;
+            }
+            if (next.TryGetValue(w.Unyo, out var wasRun)) used.ExceptWith(wasRun.Parts);
+            next[w.Unyo] = new DayRun { Parts = [id], Outcome = "週予定", From = "週予定（車庫で交換）" };
+            used.Add(id);
+            Note($"{newDay}日目: 運行{w.Unyo} に {id} を充てる（週予定）", newDay);
+        }
+        st.Week.RemoveAll(w => w.Day < newDay);
         st.Plan.Clear();
         // 検査・修繕から戻る
         var done = new List<string>();
@@ -457,6 +498,8 @@ public sealed partial class CarAssign
         foreach (var (u, m) in st.Manual.ToList())
             if (Parse(m) == null) st.Manual.Remove(u);
         var unavailable = seen.Concat(st.Manual.Values.SelectMany(m => m)).Concat(st.Sets.Where(kv => kv.Value.OutUntil > 0).Select(kv => kv.Key)).ToHashSet();
+        // 週予定で予備に回した編成は、その日だけ車庫から出さない
+        foreach (var w in st.Week.Where(w => w.Day == st.Day && w.Unyo.Length == 0)) unavailable.Add(w.Set);
         var ring = unyos.Where(u => _day.Cycle.TryGetValue(u, out var c) && c.Next.Length > 0 && !st.Today.ContainsKey(u)).ToList();
         if (ring.Count > 0)
         {
