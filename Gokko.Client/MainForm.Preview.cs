@@ -4,7 +4,7 @@ namespace Gokko.Client;
 
 /// <summary>
 /// 開発用: メイン画面の見本の画像（どの画面も並べた1枚の PNG と、画面ごとの PNG）。環境変数 GOKKO_MAIN_PREVIEW に PNG のパスを入れて起動すると作って終わる。
-/// GOKKO_MAIN_PREVIEW_ROLE（Driver／Conductor／Rider）で役を、GOKKO_MAIN_PREVIEW_MODE=CrossingOnly で特発だけのモードを選ぶ。GOKKO_MAIN_CARS で両数（1〜10）を変えられる。
+/// GOKKO_MAIN_PREVIEW_ROLE（Driver／Conductor／Rider）で役を、GOKKO_MAIN_PREVIEW_MODE=CrossingOnly で特発だけのモードを選ぶ。GOKKO_MAIN_CARS で両数（1〜10）を、GOKKO_PREVIEW_ZOOM で拡大率（0.3〜2.0）を変えられる。
 /// サーバーにはつながない。表の中身・列番・号車の値は見本の値。
 /// </summary>
 public sealed partial class MainForm
@@ -45,6 +45,7 @@ public sealed partial class MainForm
         };
         var cars = int.TryParse(Environment.GetEnvironmentVariable("GOKKO_MAIN_CARS"), out var n) ? Math.Clamp(n, 1, 10) : 6;
         var config = new ClientConfig { TrainNumber = "1215A", Ephemeral = true };
+        if (double.TryParse(Environment.GetEnvironmentVariable("GOKKO_PREVIEW_ZOOM"), System.Globalization.CultureInfo.InvariantCulture, out var pz)) config.MainZoom = pz; // 拡大率（0.3〜2.0）
         PreviewDoorUrl = PreviewConductorUrl();
         var mode = Environment.GetEnvironmentVariable("GOKKO_MAIN_PREVIEW_MODE") == "CrossingOnly" ? ShareMode.CrossingOnly : ShareMode.Shared;
         using var form = new MainForm(config, mode, new CrewSession("00000000", ""), role) { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, 0) };

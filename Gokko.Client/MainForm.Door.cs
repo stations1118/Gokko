@@ -22,6 +22,7 @@ public sealed partial class MainForm
     private readonly Label _doorMessage = new() { Dock = DockStyle.Top, Height = 0, ForeColor = Mon.Orange, TextAlign = ContentAlignment.MiddleCenter, Visible = false };
     private WebView2? _doorWeb;
     private bool _doorLoggedIn;
+    private bool _doorAutoShowing; // 停車で自動に切り替えている最中（このときは、ほかの画面から車掌盤を取り戻さない）
 
     /// <summary>見本の画像用: ドア操作のページを読み終えたか。</summary>
     internal bool DoorNavigated;
@@ -42,6 +43,8 @@ public sealed partial class MainForm
         if (_doorWeb != null)
         {
             if (PreviewDoorUrl == null && _doorLoggedIn != (WebCrew != null)) NavigateDoor();
+            else if (!_doorAutoShowing && _doorWeb.CoreWebView2 != null)
+                _ = _doorWeb.CoreWebView2.ExecuteScriptAsync("window.gokkoReclaim && window.gokkoReclaim()"); // ほかの画面で開いて外されていたら、こちらで開き直す（手で開いたときだけ）
             return;
         }
 
@@ -69,6 +72,7 @@ public sealed partial class MainForm
             s.AreDefaultContextMenusEnabled = false;
             s.IsZoomControlEnabled = false;
             web.CoreWebView2.NewWindowRequested += (_, e) => e.Handled = true;
+            web.ZoomFactor = Zoom; // 本体の拡大率に合わせる
             web.CoreWebView2.NavigationCompleted += (_, e) =>
             {
                 if (e.IsSuccess) { HideDoorMessage(); DoorNavigated = true; }
@@ -111,7 +115,12 @@ public sealed partial class MainForm
         if (!_config.AutoDoorSwitch || _role != CrewRole.Driver || _crewPanel == null || _doorPage < 0 || _driverPage < 0) return;
         if (!gameConnected || game is not { InGame: true }) return;
         var speed = Math.Abs(game.Speed);
-        if (_pageIndex == _driverPage && speed < DoorBelowKmh) ShowPage(_doorPage);
+        if (_pageIndex == _driverPage && speed < DoorBelowKmh)
+        {
+            _doorAutoShowing = true;
+            try { ShowPage(_doorPage); }
+            finally { _doorAutoShowing = false; }
+        }
         else if (_pageIndex == _doorPage && speed > DoorAboveKmh) ShowPage(_driverPage);
     }
 

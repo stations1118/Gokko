@@ -44,15 +44,16 @@ internal static class Mon
     /// <summary>キーと同じ描き方（白い枠・塗り・まん中の文字）。押せないときは暗くする。</summary>
     internal static void PaintKey(Graphics g, Rectangle r, string text, Font font, Color back, Color fore, bool enabled, bool focused)
     {
+        var z = MainForm.Zoom; // 画面の拡大率（枠の太さ・文字の余白に掛ける）
         using (var fill = new SolidBrush(enabled ? back : KeyOff)) g.FillRectangle(fill, r);
-        using (var pen = new Pen(enabled ? Line : LineOff, 2)) g.DrawRectangle(pen, r.X + 1, r.Y + 1, r.Width - 2, r.Height - 2);
+        using (var pen = new Pen(enabled ? Line : LineOff, Math.Max(1, (int)Math.Round(2 * z)))) g.DrawRectangle(pen, r.X + 1, r.Y + 1, r.Width - 2, r.Height - 2);
         if (focused)
         {
             using var dot = new Pen(Yellow, 1) { DashStyle = System.Drawing.Drawing2D.DashStyle.Dot };
             g.DrawRectangle(dot, r.X + 4, r.Y + 4, r.Width - 9, r.Height - 9);
         }
 
-        var inner = Rectangle.Inflate(r, -4, -2);
+        var inner = Rectangle.Inflate(r, -(int)Math.Round(4 * z), -(int)Math.Round(2 * z));
         TextRenderer.DrawText(g, text, font, inner, enabled ? fore : Dim,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
     }

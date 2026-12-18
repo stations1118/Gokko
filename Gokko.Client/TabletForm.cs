@@ -42,7 +42,7 @@ internal sealed class TabletForm : Form
         BackColor = Bar;
         Padding = new Padding(Grip);
         StartPosition = FormStartPosition.Manual;
-        MinimumSize = new Size(360, 300);
+        MinimumSize = new Size(120, 100);
         ShowInTaskbar = true;
 
         // 上の細い帯（つかんで動かす所。タイトルだけ出す）
@@ -231,10 +231,10 @@ internal sealed class TabletForm : Form
         if (_ready) _web.CoreWebView2.Navigate(url);
     }
 
-    /// <summary>拡大率を変える（50%〜200%）。覚えておき、次に開くときも同じにする。</summary>
+    /// <summary>拡大率を変える（30%〜200%）。覚えておき、次に開くときも同じにする。</summary>
     private void SetZoom(double zoom)
     {
-        zoom = Math.Round(Math.Clamp(zoom, 0.5, 2.0), 2);
+        zoom = Math.Round(Math.Clamp(zoom, 0.3, 2.0), 2);
         if (!_ready) return;
         if (Math.Abs(_web.ZoomFactor - zoom) > 0.001) _web.ZoomFactor = zoom; // 変わったら ZoomFactorChanged で表示と記憶を合わせる
         ShowZoom();

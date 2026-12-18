@@ -99,6 +99,9 @@ public sealed class ClientConfig
     /// <summary>放送装置のキー（"Inside"・"Outside"・"Intercom" → キーかコントローラーのボタン。"N|Joy0:5" のように両方も可）。押すたびに入・切。</summary>
     public Dictionary<string, string> OnboardKeys { get; set; } = new();
 
+    /// <summary>クライアント本体の画面の拡大率（1.0 = 100%。0.3〜2.0）。ゲームの画面にかぶせて使うときに縮める。</summary>
+    public double MainZoom { get; set; } = 1.0;
+
     /// <summary>乗務タブレットの窓の位置と大きさ（"x,y,幅,高さ"）。空なら画面の右に出す。</summary>
     public string TabletBounds { get; set; } = "";
 

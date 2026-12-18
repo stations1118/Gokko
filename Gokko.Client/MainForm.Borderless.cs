@@ -10,6 +10,7 @@ public sealed partial class MainForm
 {
     private const int GripWidth = 6;
     private readonly ContextMenuStrip _windowMenu = new();
+    private readonly ToolStripMenuItem _zoomMenuItem = new();
 
     private void SetupBorderless(Control header)
     {
@@ -17,7 +18,16 @@ public sealed partial class MainForm
         minimize.Click += (_, _) => WindowState = FormWindowState.Minimized;
         var close = new ToolStripMenuItem("閉じる");
         close.Click += (_, _) => Close();
-        _windowMenu.Items.AddRange([minimize, new ToolStripSeparator(), close]);
+        // 拡大率（乗務タブレットの右クリックのメニューと同じ並び・言葉）
+        var zoomOut = new ToolStripMenuItem("小さく（－）");
+        var zoomReset = new ToolStripMenuItem("100% に戻す");
+        var zoomIn = new ToolStripMenuItem("大きく（＋）");
+        zoomOut.Click += (_, _) => SetMainZoom(_zoomValue - 0.1);
+        zoomReset.Click += (_, _) => SetMainZoom(1.0);
+        zoomIn.Click += (_, _) => SetMainZoom(_zoomValue + 0.1);
+        _zoomMenuItem.Text = $"拡大率 {Math.Round(_zoomValue * 100)}%";
+        _zoomMenuItem.DropDownItems.AddRange([zoomOut, zoomReset, zoomIn]);
+        _windowMenu.Items.AddRange([_zoomMenuItem, new ToolStripSeparator(), minimize, close]);
         BorderlessWindow.AttachDrag(header, this);
         BorderlessWindow.AttachMenu(header, _windowMenu);
     }

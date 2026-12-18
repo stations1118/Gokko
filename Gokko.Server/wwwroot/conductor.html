@@ -35,6 +35,7 @@
   #loginView button.wide { padding: 12px; background: var(--accent); border: none; font-weight: 600; }
 
   .banner { border-radius: 12px; padding: 10px 12px; font-weight: 600; text-align: center; background: var(--ng); color: #fff; margin: 0 auto 10px; max-width: 760px; }
+  .banner.tap { cursor: pointer; }
   .banner.warn { background: var(--warn); color: #1a1200; }
 
   /* ===== 車掌の画面 =====
@@ -397,6 +398,14 @@
     conn.onclose(() => { releaseAll(); cancelPending(); render(); if (!replaced && conn) setTimeout(connect, 3000); });
     await connect();
   }
+  // ほかの画面で開いて外されたあと、こちらで開き直す（帯を押したとき・クライアントでドア操作の画面を出したとき）
+  async function reclaim() {
+    if (!replaced || !conn) return;
+    replaced = false; render();
+    await connect();
+  }
+  window.gokkoReclaim = reclaim;
+  $("banner").addEventListener("click", () => { if (replaced) reclaim(); });
   async function connect() {
     if (!conn || conn.state !== signalR.HubConnectionState.Disconnected) return;
     try { await conn.start(); await join(); }
@@ -569,12 +578,13 @@
     }
     // 帯（切れた・届かない）
     let banner = "", warn = false;
-    if (replaced) banner = "ほかのスマホで車掌盤を開いたので、こちらは外しました";
+    if (replaced) banner = "ほかの画面で車掌盤を開いたので、こちらは外しました（ここを押すと、こちらで開き直します）";
     else if (!connected()) banner = "サーバーとの通信が切れています。つなぎ直しています…（PC の操作盤では続けて扱えます）";
     else if (!fresh) { banner = "PC から届きません。PC のクライアントで車掌か運転士として乗っているか確かめてください"; warn = true; }
     $("banner").textContent = banner;
     $("banner").classList.toggle("hidden", !banner);
     $("banner").classList.toggle("warn", warn);
+    $("banner").classList.toggle("tap", replaced);
 
     for (const box of [$("lockRow"), $("dLock")]) {
       box.querySelector(".run").classList.toggle("on", !!(fresh && s.openLocked));

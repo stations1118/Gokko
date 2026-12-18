@@ -36,13 +36,15 @@ public sealed partial class MainForm
             base.OnLayout(e);
             var shown = _keys.Where(k => k.Visible).ToList();
             if (shown.Count == 0 || Width <= 0) return;
-            var keyWidth = (Width - (_slots - 1) * KeyGap) / _slots;
-            var total = shown.Count * keyWidth + (shown.Count - 1) * KeyGap;
+            var gap = Math.Max(1, (int)Math.Round(KeyGap * Zoom));
+            var keyWidth = (Width - (_slots - 1) * gap) / _slots;
+            var total = shown.Count * keyWidth + (shown.Count - 1) * gap;
             var x = (Width - total) / 2;
             foreach (var k in shown)
             {
-                k.SetBounds(x, 3, keyWidth, Height - 6);
-                x += keyWidth + KeyGap;
+                var pad = Math.Max(1, (int)Math.Round(3 * Zoom));
+                k.SetBounds(x, pad, keyWidth, Height - pad * 2);
+                x += keyWidth + gap;
             }
         }
     }
@@ -173,7 +175,7 @@ public sealed partial class MainForm
         {
             _statePage = AddPage("状態監視", BuildStatePage(),
                 "走行・ブレーキ・電源の3つの面を、下のキーで切り替えます。\n\n" +
-                "走行: 電流の棒・モータ電流・架線電圧・ノッチ。\n\n" +
+                "走行: 電流の棒（力行は水色・回生は緑、上限 800A）・モータ電流・架線電圧・ノッチ（力行・切のときはモータのある車両だけ）。\n\n" +
                 "ブレーキ: ブレーキシリンダ圧・回生・ノッチ。\n\n" +
                 "電源: パンタグラフのある車両の出力電流・電圧・周波数。");
         }
@@ -245,6 +247,7 @@ public sealed partial class MainForm
             if (_helpPopup.Visible) ShowHelp(true); // 説明を出していれば、その画面の説明に替える
         }
 
+        ScaleNewControls(); // 画面を出すときに作る部品にも、拡大率を掛ける
         if (index == _doorPage) EnsureDoorWeb();
         UpdateBar();
         UpdateKeyColors();
@@ -258,14 +261,14 @@ public sealed partial class MainForm
         {
             _pageTitle.BackColor = Color.FromArgb(0, 96, 48);
             _pageTitle.TextAlign = ContentAlignment.MiddleLeft;
-            _pageTitle.Font = new Font(Font.FontFamily, 10.5f);
+            _pageTitle.Font = new Font(Font.FontFamily, 10.5f * (float)Zoom);
             _pageTitle.Text = "▶ " + _messageLabel.Text;
         }
         else if (_pageIndex >= 0)
         {
             _pageTitle.BackColor = Mon.Bar;
             _pageTitle.TextAlign = ContentAlignment.MiddleCenter;
-            _pageTitle.Font = new Font(Font.FontFamily, 13f);
+            _pageTitle.Font = new Font(Font.FontFamily, 13f * (float)Zoom);
             _pageTitle.Text = "◆　" + string.Join(" ", _pages[_pageIndex].Title.ToCharArray());
         }
     }

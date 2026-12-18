@@ -132,8 +132,10 @@ public sealed partial class MainForm : Form
         // 縁なし（縁も ✕ も出さない。端で大きさを変え、上の段で動かし、右クリックで閉じる。MainForm.Borderless.cs）
         FormBorderStyle = FormBorderStyle.None;
         // 運転台のモニターのような横長の1画面（中身はスクロールせず、全部この中に収める）
-        ClientSize = new Size(660, 480);
-        MinimumSize = SizeFromClientSize(new Size(660, 480));
+        _zoomValue = Math.Clamp(Math.Round(_config.MainZoom, 1), MinZoom, MaxZoom);
+        Zoom = _zoomValue;
+        ClientSize = new Size((int)Math.Round(660 * _zoomValue), (int)Math.Round(480 * _zoomValue));
+        MinimumSize = MinimumWindowSize(_zoomValue);
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font(PreviewFont ?? "Yu Gothic UI", 10f);
 
@@ -229,6 +231,7 @@ public sealed partial class MainForm : Form
         StartMonitor();
         _game.Start();
         UpdateView(null);
+        if (Math.Abs(_zoomValue - 1.0) > 0.001) ApplyZoom(_zoomValue, resizeWindow: false); // 前の拡大率を、作ったあとの中身に掛ける
         if (_config.ClockOpen) Shown += (_, _) => _clock.Show(); // 前に開いていたら、ロープレ時計も開く
 
         // 開発用: 環境変数 GOKKO_AUTOCONNECT=1 なら、起動時にそのまま接続する（GOKKO_PASSWORD。モードは GOKKO_MODE）
@@ -1287,13 +1290,13 @@ public sealed partial class MainForm : Form
         var twoLines = label?.Contains('\n') == true;
         if (label == null)
         {
-            _routeBottomRow.Height = 44;
+            _routeBottomRow.Height = (int)Math.Round(44 * Zoom);
             return;
         }
 
         var size = Font.Size * (twoLines ? 0.85f : 1.1f);
         if (Math.Abs(_shuntButton.Font.Size - size) > 0.01f) _shuntButton.Font = new Font(Font.FontFamily, size, FontStyle.Bold);
-        _routeBottomRow.Height = twoLines ? Math.Max(44, 2 * _shuntButton.Font.Height + 22) : 44; // 2行が入る高さ（高 DPI では文字が大きくなる）
+        _routeBottomRow.Height = twoLines ? Math.Max((int)Math.Round(44 * Zoom), 2 * _shuntButton.Font.Height + (int)Math.Round(22 * Zoom)) : (int)Math.Round(44 * Zoom); // 2行が入る高さ（高 DPI では文字が大きくなる）
         if (busy) _shuntCancelButton.Width = Math.Max(48, TextRenderer.MeasureText(_shuntCancelButton.Text, _shuntCancelButton.Font).Width + 12);
         _shuntButton.Text = label;
         _shuntButton.Dock = busy ? DockStyle.Fill : DockStyle.Right;

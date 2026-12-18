@@ -12,12 +12,13 @@ public sealed partial class MainForm
 {
     private const string DriverScreenHelp =
         "各車両の戸閉・モータ電流・空制・乗車率を出します。\n\n" +
-        "戸閉: ドアが開いている車両が橙「開」。\n" +
-        "モータ電流: モータのある車両で、電流が流れていれば橙。\n" +
-        "空制: ブレーキシリンダに圧がこもっていれば橙。";
+        "戸閉: ドアが閉まっていれば「閉」、開いている車両は橙「開」。\n" +
+        "モータ電流: モータのある車両で、電流の大きさをマスの中の棒の高さで出します（力行は水色、回生は緑）。\n" +
+        "空制: ブレーキシリンダの圧を、マスの中の橙の棒の高さで出します。";
 
     private const string ConductorScreenHelp =
-        "各車両の戸閉・乗車率・ラインデリア・室温・設定温度を出します。\n\n" +
+        "各車両の戸閉・乗車率・空調・ラインデリア・室温・設定温度を出します。\n\n" +
+        "空調: 冷房自動・強制冷房・暖房自動・送風・切。\n\n" +
         "設定: 冷房自動・暖房自動のときだけ設定温度を出します。";
 
     private const string AcScreenHelp =
@@ -156,14 +157,22 @@ public sealed partial class MainForm
         return v is { } n ? GridCell.Plain(n.ToString()) : GridCell.Empty;
     }
 
-    private static GridCell DoorCell(Snapshot s, int i) => s.Game[i] is { DoorOpen: true } ? GridCell.Orange("開") : GridCell.Empty;
+    private static GridCell DoorCell(Snapshot s, int i) => s.Game[i] is { } g ? g.DoorOpen ? GridCell.Orange("開") : GridCell.Plain("閉") : GridCell.Empty;
+
+    private const float AmpMax = 800f; // 電流の棒の上限（A）
+    private const float BcMax = 450f;  // ブレーキシリンダ圧の棒の上限（kPa）
+    private static readonly Color RegenGreen = Color.FromArgb(31, 208, 90);
+
+    /// <summary>電流の棒の色: 力行は水色、回生は緑。</summary>
+    private static Color AmpColor(float amp) => amp < 0 ? RegenGreen : Mon.Cyan;
 
     private List<GridRow> DriverRows(Snapshot s) =>
     [
         NumberRow(s),
         CellRow(s, "戸閉", i => DoorCell(s, i)),
-        CellRow(s, "モータ電流", i => s.Game[i] is { HasMotor: true } g && Math.Abs(g.Amp) >= 1 ? GridCell.Orange() : GridCell.Empty),
-        CellRow(s, "空制", i => s.Game[i] is { } g && g.Bc >= 10 ? GridCell.Orange() : GridCell.Empty),
+        // モータ電流・空制は、マスの中で上下する棒（点くだけでなく、量に合わせて高さが変わる）
+        CellRow(s, "モータ電流", i => s.Game[i] is { HasMotor: true } g ? BarCell(g.Amp, AmpMax, AmpColor(g.Amp), wide: true) : GridCell.Empty),
+        CellRow(s, "空制", i => s.Game[i] is { } g ? BarCell(g.Bc, BcMax, Mon.Orange, wide: true) : GridCell.Empty),
         CellRow(s, "乗車率", i => LoadCell(s, i))
     ];
 
@@ -180,6 +189,7 @@ public sealed partial class MainForm
         NumberRow(s),
         CellRow(s, "戸閉", i => DoorCell(s, i)),
         CellRow(s, "乗車率", i => LoadCell(s, i)),
+        CellRow(s, "空調", i => ModeCell(s, i)),
         CellRow(s, "ラインデリア", i => FanCell(s, i)),
         CellRow(s, "室温", i => TempCell(s, i)),
         CellRow(s, "設定", i => SetCell(s, i))
@@ -311,7 +321,8 @@ public sealed partial class MainForm
             MakeKey("戻る", () => ShowPage(_menuPage)))));
     }
 
-    private static GridCell BarCell(float value, float max, Color color) => new("", default, default, Math.Clamp(Math.Abs(value) / max, 0f, 1f), color);
+    private static GridCell BarCell(float value, float max, Color color, bool wide = false) =>
+        new("", default, default, Math.Clamp(Math.Abs(value) / max, 0f, 1f), color, wide);
 
     private string NotchText(Snapshot s) =>
         !s.HasRun ? "" : s.Emergency ? "非常" : s.Brake > 0 ? $"B{s.Brake}" : s.Power > 0 ? $"P{s.Power}" : "切";
@@ -319,7 +330,9 @@ public sealed partial class MainForm
     private List<GridRow> StateRows(Snapshot s)
     {
         var notch = NotchText(s);
-        GridCell Notch(int i) => s.Game[i] != null && notch.Length > 0 ? GridCell.Plain(notch) : GridCell.Empty;
+        // ノッチは、実際に効いている号車だけ: 力行・切はモータのある車両、ブレーキ・非常は全部の車両
+        var braking = s.HasRun && (s.Emergency || s.Brake > 0);
+        GridCell Notch(int i) => s.Game[i] is { } g && notch.Length > 0 && (braking || g.HasMotor) ? GridCell.Plain(notch) : GridCell.Empty;
         switch (_stateView)
         {
             case StateView.Run:
@@ -329,7 +342,7 @@ public sealed partial class MainForm
                 return
                 [
                     NumberRow(s),
-                    CellRow(s, "電流", i => s.Game[i] is { HasMotor: true } g ? BarCell(g.Amp, 400, g.Amp < 0 ? Color.FromArgb(31, 208, 90) : Mon.Orange) : GridCell.Empty, GridRowKind.Bar),
+                    CellRow(s, "電流", i => s.Game[i] is { HasMotor: true } g ? BarCell(g.Amp, AmpMax, AmpColor(g.Amp)) : GridCell.Empty, GridRowKind.Bar),
                     CellRow(s, "モータ電流", i => s.Game[i] is { HasMotor: true } g ? GridCell.Plain(Math.Round(g.Amp).ToString("0")) : GridCell.Empty),
                     CellRow(s, "架線電圧", i => s.Game[i] is { HasPantograph: true } ? GridCell.Plain(volts.ToString()) : GridCell.Empty),
                     CellRow(s, "ノッチ", Notch)
@@ -339,7 +352,7 @@ public sealed partial class MainForm
                 return
                 [
                     NumberRow(s),
-                    CellRow(s, "ＢＣ圧", i => s.Game[i] is { } g ? BarCell(g.Bc, 450, Mon.Orange) : GridCell.Empty, GridRowKind.Bar),
+                    CellRow(s, "ＢＣ圧", i => s.Game[i] is { } g ? BarCell(g.Bc, BcMax, Mon.Orange) : GridCell.Empty, GridRowKind.Bar),
                     CellRow(s, "ＢＣ圧", i => s.Game[i] is { } g ? GridCell.Plain(Math.Round(g.Bc).ToString("0")) : GridCell.Empty),
                     CellRow(s, "回生", i => s.Game[i] is { HasMotor: true } g && (g.Amp < 0 || s.Regen) ? GridCell.Cyan("動作") : GridCell.Empty),
                     CellRow(s, "ノッチ", Notch)
