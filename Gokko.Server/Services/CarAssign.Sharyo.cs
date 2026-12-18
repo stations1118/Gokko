@@ -52,7 +52,7 @@ public sealed partial class CarAssign
     }
 
     /// <summary>次の日の1運行の見込み。</summary>
-    public sealed record TomorrowRow(string Unyo, string From, string Carry, bool CanPlan, string Plan, string Why);
+    public sealed record TomorrowRow(string Unyo, string From, string Carry, bool CanPlan, string Plan, string Why, string Week = "");
 
     /// <summary>
     /// 次の日の見込み（輪のある運行ごと）: どの運行から来るか・輪のとおりなら来る編成・計画を決められるか・決めた計画。
@@ -75,7 +75,8 @@ public sealed partial class CarAssign
                 var can = c.Exchange || c.DepotNight;
                 rows.Add(new TomorrowRow(c.Next, "運行" + c.Unyo, carry, can,
                     st.Plan.TryGetValue(c.Next, out var pl) ? string.Join("+", pl) : "",
-                    can ? "" : "前の日の運行が車庫で夜を越さないので、車庫で入れ替えられません"));
+                    can ? "" : "前の日の運行が車庫で夜を越さないので、車庫で入れ替えられません",
+                    string.Join("+", st.Week.Where(w => w.Day == st.Day + 1 && w.Unyo == c.Next).Select(w => w.Set))));
             }
             return rows;
         }
