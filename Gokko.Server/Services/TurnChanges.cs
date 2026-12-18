@@ -92,7 +92,11 @@ public sealed class TurnChanges(RailData rail)
     {
         var d = rail.Dia.GetValueOrDefault(number);
         if (d == null) return null;
-        if (depth < 60 && (Pred().TryGetValue(number, out var p) || NextPred().TryGetValue(number, out p)) && rail.Dia.TryGetValue(p, out var pd))
+        // 同じ向きの列番の差し替え（Track が 0 の途中折返し）では、差し替えた先の列車は自分の運行番号のまま走る
+        string? p = null;
+        var linked = Pred().TryGetValue(number, out p) && !(_direct.TryGetValue(p, out var sw) && sw is { Midway: true, Track: 0 });
+        if (!linked) linked = NextPred().TryGetValue(number, out p);
+        if (depth < 60 && linked && p != null && rail.Dia.TryGetValue(p, out var pd))
         {
             var pu = Unyo(p, depth + 1);
             // 前の列車に運行番号がなければ（出庫の特発臨からつないだ所定の列車）、自分の運行番号のまま
@@ -230,6 +234,7 @@ public sealed class TurnChanges(RailData rail)
     public string? Set(string train, string next, InstructionSource? source = null)
     {
         string message;
+        string? station;
         lock (_lock)
         {
             var a = rail.DiaOf(train);
@@ -256,9 +261,10 @@ public sealed class TurnChanges(RailData rail)
             Version++;
             message = $"後運用の差し替え: {a.Number} の後運用 {curA?.Number ?? "なし"} → {c.Number}"
                 + (x != null ? $"（{x.Number} の後運用は {newX?.Number ?? "なし"}）" : "");
+            station = term; // 折り返す駅（通告をこの駅に出す）
         }
 
-        Notify(source ?? InstructionSource.Dispatcher, RailData.NormalizeTrain(train), null, message);
+        Notify(source ?? InstructionSource.Dispatcher, RailData.NormalizeTrain(train), station, message);
         return null;
     }
 
@@ -270,6 +276,7 @@ public sealed class TurnChanges(RailData rail)
     {
         undone = null;
         string message;
+        string? cancelStation;
         lock (_lock)
         {
             var no = RailData.NormalizeTrain(train);
@@ -283,10 +290,12 @@ public sealed class TurnChanges(RailData rail)
             var later = _changes.Skip(i + 1).Where(c => mine.Contains(c.A) || mine.Contains(c.X)).Select(c => c.A).Distinct().ToList();
             if (later.Count > 0)
                 return $"{string.Join("・", later)} の差し替えのほうが新しく、同じ列車を動かしています。先に {string.Join("・", later)} を取り消してください";
+            var undoneA = rail.Dia.GetValueOrDefault(ch.A);
+            cancelStation = undoneA != null ? Terminal(undoneA) : null;
             message = UndoLocked(i, out undone);
         }
 
-        Notify(InstructionSource.Dispatcher, RailData.NormalizeTrain(train), undone?.Station, message);
+        Notify(InstructionSource.Dispatcher, RailData.NormalizeTrain(train), undone?.Station ?? cancelStation, message);
         return null;
     }
 
@@ -303,6 +312,8 @@ public sealed class TurnChanges(RailData rail)
         {
             _direct.Remove(ch.A);
             undone = mt;
+            if (mt.Track == 0) return $"列番の差し替えを取消: {ch.A} は {mt.Next} に差し替えず、終点まで走る（打ち切りの指定を外す）"
+                + (ch.X != null ? $"（{ch.X} の後運用は {ch.PrevX?.Number ?? "なし"} に戻す）" : "");
             return $"途中折返しを取消: {ch.A} は {mt.Next} に折り返さず、終点まで走る（打ち切りと {mt.Track}番線の指定を外す）"
                 + (ch.X != null ? $"（{ch.X} の後運用は {ch.PrevX?.Number ?? "なし"} に戻す）" : "");
         }
@@ -516,9 +527,18 @@ public sealed class TurnChanges(RailData rail)
         for (var i = 1; i < d.Stops.Count - 1; i++)
         {
             var s = d.Stops[i];
-            if (s.StationId is not { } sid || MidTracks(sid, dir) is not { Count: > 0 } tracks) continue;
+            if (s.StationId is not { } sid) continue;
+            var tracks = MidTracks(sid, dir);
             if ((Sec(s.Arr) ?? Sec(s.Dep)) is not { } at) continue;
-            var cands = (by.GetValueOrDefault(sid) ?? new())
+            // 同じ向きの列車（後続）。この駅から先を、この列車の車両が、その列車として走る
+            var same = (by.GetValueOrDefault(sid) ?? new())
+                .Where(x => x.D.Number != d.Number && x.Index < x.D.Stops.Count - 1 && x.D.Stops[x.Index].Stop == "停" && x.Dir == dir)
+                .Select(x => (x.D, dep: x.Dep))
+                .Where(x => x.dep is { } t && t >= at - 300 && t <= at + 7200)
+                .OrderBy(x => x.dep).Take(10)
+                .Select(x => (object)new { train = x.D.Number, type = x.D.Type, time = Hhmm(x.dep!.Value), unyo = Unyo(x.D.Number, 0) })
+                .ToList();
+            var cands = tracks.Count == 0 ? new List<object>() : (by.GetValueOrDefault(sid) ?? new())
                 .Where(x => x.D.Number != d.Number && x.Index < x.D.Stops.Count - 1 && x.D.Stops[x.Index].Stop == "停"
                     && x.Dir == back)
                 .Select(x => (x.D, dep: x.Dep))
@@ -526,9 +546,9 @@ public sealed class TurnChanges(RailData rail)
                 .OrderBy(x => x.dep).Take(10)
                 .Select(x => (object)new { train = x.D.Number, type = x.D.Type, time = Hhmm(x.dep!.Value), unyo = Unyo(x.D.Number, 0) })
                 .ToList();
-            if (cands.Count == 0) continue;
+            if (cands.Count == 0 && same.Count == 0) continue;
             var name = rail.Stations.TryGetValue(sid, out var st) ? st.Name : s.Name;
-            result.Add(new { station = sid, name, tracks, candidates = cands });
+            result.Add(new { station = sid, name, tracks, candidates = cands, same });
         }
         return result;
     }
@@ -580,10 +600,12 @@ public sealed class TurnChanges(RailData rail)
             var ai = a.Stops.FindIndex(s => s.StationId == station);
             if (ai <= 0 || ai >= a.Stops.Count - 1) { error = $"{a.Number} の途中の駅ではありません"; return null; }
             if (RouteEngine.TrainInfo(a.Number)?.Dir is not { } dir) { error = $"{a.Number} の向きが分かりません"; return null; }
-            if (!MidTracks(station, dir).Contains(track)) { error = $"{track}番線では折り返せません"; return null; }
+            var same = track == 0; // 番線 0 は、同じ向きの列車への差し替え（折り返さず、この駅から先をその列車として走る）
+            if (!same && !MidTracks(station, dir).Contains(track)) { error = $"{track}番線では折り返せません"; return null; }
             var ci = c.Stops.FindIndex(s => s.StationId == station);
             if (ci < 0 || ci >= c.Stops.Count - 1) { error = $"{c.Number} はこの駅から先へ走る列車ではありません"; return null; }
-            if (RouteEngine.TrainInfo(c.Number)?.Dir == dir) { error = $"{c.Number} は同じ向きの列車です"; return null; }
+            if (same ? RouteEngine.TrainInfo(c.Number)?.Dir != dir : RouteEngine.TrainInfo(c.Number)?.Dir == dir)
+            { error = same ? $"{c.Number} は同じ向きの列車ではありません" : $"{c.Number} は同じ向きの列車です"; return null; }
             if (Pred().TryGetValue(c.Number, out var p0) && _direct.ContainsKey(p0)) { error = $"{c.Number} はもう {p0} の折返しにしています"; return null; }
 
             var curA = _over.TryGetValue(a.Number, out var oa) ? oa : a.Turn;
@@ -600,7 +622,9 @@ public sealed class TurnChanges(RailData rail)
             _changes.Add(new Change(a.Number, x?.Number, curA, curX, newA, newX, result));
             Version++;
             var stName = rail.Stations.TryGetValue(station, out var sd) ? sd.Name : station;
-            message = $"途中折返し: {a.Number} は {stName} で打ち切り、{track}番線で {c.Number} に折り返す"
+            message = same
+                ? $"列番の差し替え: {a.Number} は {stName} で打ち切り、そこから {c.Number} として運転（{a.Number} のその先は運休）"
+                : $"途中折返し: {a.Number} は {stName} で打ち切り、{track}番線で {c.Number} に折り返す"
                 + (x != null ? $"（{x.Number} の後運用は {newX?.Number ?? "なし"}）" : "");
         }
 

@@ -2533,9 +2533,37 @@ public sealed partial class RouteEngine
             if (inGame) { req.Seen = true; req.SeenUtc ??= now; }
             else if (req.Seen) req.Released = true;
         }
+        // サーバーが出発（通過は場内）の進路を要求していない駅（信号制御盤で扱う駅・人が進路を取った駅）: 要求のある駅と同じく、
+        // 出発信号機の先の回路に入った時刻を発時刻とし、ダイヤとの差を遅れにする（これがないと、盤で扱う駅では遅れが計算されない）
+        foreach (var st in run.Stations)
+        {
+            if (run.ActualDep.ContainsKey(st.St.Id) || run.Requests.Any(r => r.Station == st && (r.Departure || st.Track == null) && !r.Manual)) continue;
+            if (!DepartSideCircuits(st, run.Dir).Any(run.Player.TrackCircuits.Contains)) continue;
+            run.ActualDep[st.St.Id] = NowSec();
+            if (DiaSec(run, st.St.Id, depart: true) is { } plan) run.Delay = run.ActualDep[st.St.Id] - plan;
+        }
+
 
         run.Requests.RemoveAll(r => r.Released && (now - r.RequestedUtc).TotalMinutes > 5);
     }
+
+    /// <summary>
+    /// 駅の出発側の回路（出発の進路の回路から、番線の回路と場内の進路が通る回路を除いたもの。通過の駅は通過の進路の回路も）。
+    /// 列車がここに入ったら、駅を出た（通過した）とみなす。
+    /// </summary>
+    private HashSet<string> DepartSideCircuits(StationRun st, Dir dir)
+    {
+        var key = (st.St.Id, dir, st.StopType == "通過");
+        if (_departSide.TryGetValue(key, out var cached)) return cached;
+        var routes = st.St.Routes[dir];
+        var set = routes.Depart.Values.SelectMany(p => p).SelectMany(r => r.Circuits).ToHashSet();
+        set.ExceptWith(routes.Arrive.Values.SelectMany(p => p).SelectMany(r => r.Circuits));
+        if (key.Item3) set.UnionWith(routes.Through.SelectMany(r => r.Circuits));
+        set.ExceptWith(st.St.TrackCircuit.Values);
+        return _departSide[key] = set;
+    }
+
+    private readonly Dictionary<(string Station, Dir Dir, bool Through), HashSet<string>> _departSide = new();
 
     /// <summary>
     /// ダイヤ運転中に、ほかの駅から走ってくる列番（時刻表の最初の駅がこの駅でない）が、その終着駅で見つかった（始発の扱いになった）か。
@@ -4233,6 +4261,15 @@ public sealed partial class RouteEngine
         return null;
     }
 
+    /// <summary>列車 o が、駅 st の番線 track のホームではなく、ほかの番線のホームか入換線（diagramRows の回路）の上にいるか。</summary>
+    private static bool ElsewhereInStation(TrainRun o, StationDef st, int track)
+    {
+        var mine = o.Player.TrackCircuits;
+        if (st.TrackCircuit.TryGetValue(track, out var platform) && mine.Contains(platform)) return false;
+        return st.TrackCircuit.Any(kv => kv.Key != track && mine.Contains(kv.Value))
+               || st.DiagramRows.Any(r => r.Circuit != null && mine.Contains(r.Circuit) && r.Circuit != platform);
+    }
+
     /// <summary>
     /// 単線区間の先の駅 next で自分が入る番線を、対向列車がふさいでいるか、ふさぎに来ているか。
     /// ふさいでいる: 対向列車がその番線にいる（まだその駅を出ていない）。ふさぎに来ている: 対向列車が反対側の駅間を next に向かって走っている、
@@ -4248,6 +4285,8 @@ public sealed partial class RouteEngine
             var rest = o.Stations.Where(s => !s.Done).ToList();
             var i = rest.FindIndex(s => s.St.Id == next);
             if (i < 0 || rest[i].Track != track || IsCutOff(o, rest[i])) continue;
+            // ダイヤの番線は同じでも、対向列車がいま実際には別の番線・入換線にいる（継続乗務の在線を X線・5番線に置いたなど）なら、この番線はふさいでいない
+            if (o.Front == nextZone && ElsewhereInStation(o, rest[i].St, track)) continue;
             var oStep = o.Dir.Step();
             if ((o.Front - nextZone) * oStep >= 0) return (o, Tagged($"{nextName}{track}番線に対向列車（{o.Train}）", WaitKind.Opposing, o.Train, next, track));
             if (i == 0 && o.Front == nextZone - oStep || i == 1 && rest[0].Depart == GroupState.Requested)
@@ -4887,7 +4926,11 @@ public sealed partial class RouteEngine
             var mine = run.Requests.Where(r => !r.Released).Select(r => (r.Def.Interlock, r.Def.Name)).ToHashSet();
             var list = _mirror.Where(m => m.Conn != connId && Math.Abs(m.Zone - run.Front) <= MirrorZones
                                       && !mine.Contains((m.Route.Interlocking, m.Route.RouteName))
-                                      && !WillApproach(run, m.Zone, m.Dir, m.Def))
+                                      && !WillApproach(run, m.Zone, m.Dir, m.Def)
+                                      // 受け取る列車が今いる回路・その列車自身の進路の回路と重なる進路は写さない（ゲームの連動が「競合進路」で断るので、写しても残って
+                                      // 取り消せなくなる。駅扱いで誤って引いた進路が、近くの対向列車のゲームに写っていた 2026-12-18）
+                                      && !m.Def.Circuits.Any(run.Player.TrackCircuits.Contains)
+                                      && !run.Requests.Any(q => StillHeld(run, q) && LiveCircuits(run, q).Any(m.Def.Circuits.Contains)))
                 // 出発信号機の列選は、受け取る列車の種別の文字にする。写した進路はゲームには受け取る人の列車名で設定するので、
                 // ほかの列車の種別（C特1 など）を入れると、運転台の列選の表示がそれを自分の列車のものとして出してしまうため
                 // （他列車は非表示なので、ほかの列車の信号機の列選は見た目だけ。通過の進路は、ゲームが「通」と出す）

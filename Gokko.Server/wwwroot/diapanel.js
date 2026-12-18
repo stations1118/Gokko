@@ -141,16 +141,24 @@
   function midTurnHtml(t, stationId, pick) {
     if (!t) return "";
     const mw = t.midway;
+    if (mw && mw.station === stationId && mw.track === 0)
+      return `<div class="grp"><div class="ttl">列番の差し替え</div><div><span style="color:#e07000">この駅で打ち切り、ここから <b class="mono">${esc(mw.next)}</b> として運転します（この先は運休）</span></div>
+        <div class="row" style="margin:4px 0 0"><button data-turn-cancel="1" title="差し替えを取り消して、終点まで走らせる（打ち切りの指定も外す）">取消</button></div></div>`;
     if (mw && mw.station === stationId)
       return `<div class="grp"><div class="ttl">途中折返し</div><div><span style="color:#e07000">この駅で打ち切り、${mw.track}番線で <b class="mono">${esc(mw.next)}</b> に折り返します</span></div>
         <div class="row" style="margin:4px 0 0"><button data-turn-cancel="1" title="途中折返しを取り消して、終点まで走らせる（打ち切りと番線の指定も外す）">取消</button></div></div>`;
     const mt = (t.midTurns || []).find((x) => x.station === stationId);
     if (!mt) return "";
+    const sameOpts = (mt.same || []).map((c) =>
+      `<option value="${esc(c.train)}" ${c.train === pick ? "selected" : ""}>${esc(c.train)} ${esc(c.time || "")}発 ${esc(c.type || "")}${c.unyo != null ? `・${c.unyo}運行` : ""}</option>`).join("");
+    const sameHtml = sameOpts ? `<div class="ttl" style="margin-top:6px">列番の差し替え（同じ向きの後続。この駅で打ち切り、ここから選んだ列車として運転。この先は運休）</div>
+      <div class="row" style="margin:0"><select data-mid-pick="1"><option value="">差し替える列車を選ぶ</option>${sameOpts}</select><button data-mid-track="0" class="primary" ${(mt.same || []).some((c) => c.train === pick) ? "" : "disabled"} title="この駅で打ち切り、ここから選んだ列車として運転する">列番を差し替え</button></div>` : "";
+    if (!(mt.candidates || []).length) return `<div class="grp">${sameHtml}</div>`;
     const opts = `<option value="">折り返す列車を選ぶ</option>` + mt.candidates.map((c) =>
       `<option value="${esc(c.train)}" ${c.train === pick ? "selected" : ""}>${esc(c.train)} ${esc(c.time || "")}発 ${esc(c.type || "")}${c.unyo != null ? `・${c.unyo}運行` : ""}</option>`).join("");
     return `<div class="grp"><div class="ttl">途中折返し（この駅で打ち切り、反対向きの列車として出す。選んだ列車のこの駅より手前は走りません）</div>
       <div class="row" style="margin:0"><select data-mid-pick="1">${opts}</select>${mt.tracks.map((k) =>
-        `<button data-mid-track="${k}" class="primary" ${pick ? "" : "disabled"} title="${k}番線に着けて、選んだ列車に折り返す">${k}番線で折返し</button>`).join("")}</div></div>`;
+        `<button data-mid-track="${k}" class="primary" ${mt.candidates.some((c) => c.train === pick) ? "" : "disabled"} title="${k}番線に着けて、選んだ列車に折り返す">${k}番線で折返し</button>`).join("")}</div>${sameHtml}</div>`;
   }
 
   async function handleTrackChange(ev, ctx) {
@@ -317,7 +325,8 @@
           <div class="row" style="margin:0">発 <input type="time" step="1" data-depart="1" value="${m.departAt ? hhmm(Date.parse(m.departAt), true) : ""}" style="width:8em">
             ${m.departAt ? btn(`data-depart-off="1"`, false, "指定を外す") : ""}</div></div>` : ""}
         ${m.manual && m.manual.length ? `<div class="grp"><div class="ttl">駅扱い（連動に問題がなければ、抑止・待ちを無視して開通）</div>
-          <div class="row" style="margin:0">${m.manual.map((x) => `<button data-manual="${esc(x.action)}" data-label="${esc(x.label)}">${esc(x.label)}</button>`).join("")}</div></div>` : ""}
+          <div class="row" style="margin:0">${m.manual.map((x) => `<button data-manual="${esc(x.action)}" data-label="${esc(x.label)}">${esc(x.label)}</button>`).join("")}
+            ${m.manualTaken ? `<button class="danger" data-manual-cancel="1" title="駅扱いで取った進路を取り消して、抑止にする（抑止を解くと、自動で取り直します）">駅扱いを取消</button>` : ""}</div></div>` : ""}
         <div class="grp"><div class="ttl">抑止・開通</div><div class="row" style="margin:0">
           ${btn(`data-hold="arrive"`, m.holdArrive, m.holdArrive ? "場内抑止中（解除）" : "場内抑止", "場内信号を出させない。開通済みでも、列車がまだ接近していなければ取り消す", "danger")}
           ${btn(`data-hold="depart"`, m.holdDepart, m.holdDepart ? "出発抑止中（解除）" : "出発抑止", "出発信号を出させない。開通済みでも、列車がまだ接近していなければ取り消す", "danger")}
@@ -353,6 +362,17 @@
     else if (btn.dataset.hold) {
       const on = btn.dataset.hold === "arrive" ? m.holdArrive : m.holdDepart;
       await popupRun("POST", "/route/hold", { ...body, hold: !on, kind: btn.dataset.hold });
+    } else if (btn.dataset.manualCancel) {
+      // 駅扱いで取った進路の取消（取消+抑止）。列車が接近していれば、通告を確かめてから取り消す
+      const call = p.api || p.act;
+      try {
+        const rq = { train: p.train, station: m.stationId, kind: "both" };
+        let r = await call("POST", "/route/retake", { ...rq, confirmed: false });
+        if (r && r.needConfirm && await ask("通告は完了したか？", r.message)) r = await call("POST", "/route/retake", { ...rq, confirmed: true });
+        p.error = r && !r.ok && !r.needConfirm ? r.message : "";
+      } catch (e) { p.error = e.message; }
+      if (p.api) await p.act("GET", "/diagram");
+      if (popup === p) updatePopup(p.diagram, true);
     } else if (btn.dataset.manual) await popupRun("POST", "/route/manual", { ...body, action: btn.dataset.manual, label: btn.dataset.label });
     else if (btn.dataset.pick !== undefined) await popupRun("POST", "/route/track", { ...body, track: btn.dataset.pick === "" ? null : Number(btn.dataset.pick) });
     else if (btn.dataset.departOff) await popupRun("POST", "/route/open-at", { ...body, time: null });
@@ -567,6 +587,7 @@
               <button data-hold="depart" data-station="${st}" data-on="${s.holdDepart ? 1 : 0}" class="${s.holdDepart ? "danger" : ""}">${s.holdDepart ? "出発抑止中" : "出発抑止"}</button>
               <button class="primary" data-force="${st}">自動開通</button>
               ${manual}
+              ${s.manualTaken ? `<button class="danger" data-manual-cancel="${st}" title="駅扱いで取った進路を取り消して、抑止にする（抑止を解くと、自動で取り直します）">駅扱いを取消</button>` : ""}
             </td></tr>`;
         }).join("")}</tbody></table></div>`;
     }
@@ -605,6 +626,13 @@
       else if (b.dataset.turnDirect) { turnPick = ""; el.dataset.key = ""; await act("POST", "/route/turn", { train: pick, next: null, direct: Number(b.dataset.turnDirect) }); }
       else if (b.dataset.hold) await act("POST", "/route/hold", { train: pick, station: b.dataset.station, hold: b.dataset.on !== "1", kind: b.dataset.hold });
       else if (b.dataset.force) await act("POST", "/route/force", { train: pick, station: b.dataset.force });
+      else if (b.dataset.manualCancel) {
+        // 駅扱いで取った進路の取消（取消+抑止）。列車が接近していれば、通告を確かめてから取り消す
+        const rq = { train: pick, station: b.dataset.manualCancel, kind: "both" };
+        const r = await act("POST", "/route/retake", { ...rq, confirmed: false });
+        if (r && r.needConfirm && await ask("通告は完了したか？", r.message)) await act("POST", "/route/retake", { ...rq, confirmed: true });
+        else if (r && !r.ok) alert(r.message);
+      }
     });
 
     return {

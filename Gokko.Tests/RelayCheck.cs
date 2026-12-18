@@ -32,6 +32,16 @@ public static class RelayCheck
         Board Open(string station, bool graduate = false, string screen = "relaypanel") => new(root, station, graduate, screen);
         const string near = "下り7T";   // 館浜の接近区間
 
+        yield return ("大道寺 接近: 藤江方へ出る列車では鳴らさず、藤江方から来る列車では鳴らす", () =>
+        {
+            var b = Open("TH65");
+            b.SecDir = Dir.Up; b.Occ("DF1T"); b.Wait(1);
+            b.Need(!b.Ringing("down"), "上りで出ていく列車で下りの接近が鳴った");
+            b.Occ(""); b.Wait(1);
+            b.SecDir = Dir.Down; b.Occ("DF1T"); b.Wait(1);
+            b.Need(b.Ringing("down"), "下りで来る列車で接近が鳴らない");
+        });
+
         // ---- 続けての入線（本番の3つ） ----
         yield return ("館浜 5LC → 5LA（1283C のあとに 回1213A）", () =>
         {
@@ -186,6 +196,30 @@ public static class RelayCheck
             b.Lever("25", "N"); b.Wait(1); b.Lever("25", "L"); b.Dest("SD"); b.Until("25LD", 5, never: "25LC");
             b.Need(b.Game.OrderBy(x => x).SequenceEqual(["22L", "25LD"]), $"ゲームへ 25LD と 22L だけ（いま {string.Join("・", b.Game)}）");
         });
+        yield return ("新野崎 25LD: 列車が入ったあと、てこを戻しても倒したままでも、着点の区分に入りきるまでゲームへ 22L と 25LD を送り続ける", () =>
+        {
+            foreach (var back in new[] { true, false })
+            {
+                var b = Open("TH67");
+                b.Occ("TH67_23RT"); b.Lever("25", "L"); b.Dest("SD"); b.Until("25LD", 10);
+                b.Run("TH67_36ロT", 2, "TH67_36イT", 2, "TH67_35ロT", 2);
+                if (back) { b.Lever("25", "N"); b.Wait(1); }
+                var both = new[] { "22L", "25LD" };
+                b.Run("TH67_35イT TH67_35ロT", 3, "TH67_34T TH67_35イT", 3);
+                b.Need(b.Game.OrderBy(x => x).SequenceEqual(both), $"{(back ? "てこを戻した" : "てこを倒した")}まま途中まで: ゲームへ 22L と 25LD（いま {string.Join("・", b.Game)}）");
+                b.Need(b.Set.Contains("25LD"), "25LD は盤に残る");
+                b.Run("TH67_34T TH67_5LT", 2);
+                b.Need(b.Game.Count == 0, $"着点の区分に入ったら送らない（いま {string.Join("・", b.Game)}）");
+            }
+        });
+        yield return ("新野崎 25LD: てこを戻して入りきるまでのあいだに、同じてこで次の進路（25LC）を選ぶと、前の進路はゲームへ送らない", () =>
+        {
+            var b = Open("TH67");
+            b.Occ("TH67_23RT"); b.Lever("25", "L"); b.Dest("SD"); b.Until("25LD", 10);
+            b.Run("TH67_36ロT", 2, "TH67_36イT", 2, "TH67_35ロT", 2);
+            b.Lever("25", "N"); b.Wait(1); b.Lever("25", "L"); b.Dest("SC"); b.Wait(1);
+            b.Need(!b.Game.Contains("25LD") && !b.Game.Contains("22L"), $"前の 25LD は生き返らない（いま {string.Join("・", b.Game)}）");
+        });
         yield return ("大道寺の総括制御: 第一場内のてこを戻しても 2R は残り、2 のてこを倒して戻すと解ける", () =>
         {
             var b = Open("TH65");
@@ -279,6 +313,8 @@ public static class RelayCheck
     private sealed class Board
     {
         private long _now = 1_000_000;
+        public Dir? SecDir;   // 単線区間の向き（未設定は向きなし）
+        public bool Ringing(string bell) => _state.GetProperty("bells").GetProperty(bell).GetProperty("ringing").GetBoolean();
         private readonly RelayStation _s;
         private HashSet<string> _occ = new();
         private JsonElement _state;
@@ -289,7 +325,7 @@ public static class RelayCheck
             var text = File.ReadAllText(Path.Combine(root, "Gokko.Server", "wwwroot", screen, "stations", station + ".json"));
             var data = JsonSerializer.Deserialize<RelayStationData>(text, new JsonSerializerOptions
                 { PropertyNameCaseInsensitive = true, ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true })!;
-            _s = new RelayStation(data, text, () => !graduate, graduateAllowed: () => graduate, clock: () => _now);
+            _s = new RelayStation(data, text, () => !graduate, sectionDir: _ => SecDir, graduateAllowed: () => graduate, clock: () => _now);
             if (graduate) Op("graduate", "on");
             else { Op("key", "insert"); Op("key", "turn", "R"); }
             Wait(0.2);

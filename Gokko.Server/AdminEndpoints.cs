@@ -1440,8 +1440,11 @@ public static class AdminEndpoints
                 if (rail.Turns.SetMid(train, nextNo, midSt, midTrack, out error) is { } m)
                 {
                     central.SetStop(S(m.Train), m.Station, "打ち切り", InstructionSource.TurnChange);
-                    central.SetTrack(S(m.Train), m.Station, m.Track, InstructionSource.TurnChange);
-                    central.SetTrack(m.Next, m.Station, m.Track, InstructionSource.TurnChange);
+                    if (m.Track > 0)
+                    {
+                        central.SetTrack(S(m.Train), m.Station, m.Track, InstructionSource.TurnChange);
+                        central.SetTrack(m.Next, m.Station, m.Track, InstructionSource.TurnChange);
+                    }
                 }
             }
             else if (req.Direct is { } track)

@@ -205,6 +205,19 @@ public sealed class RelayStation
         public bool Hold;              // 総括制御で開通させた進路: てこが定位でも、列車が入るまで保つ
     }
 
+    // 接近ボタンの直接の回路（circuits）。単線区間の回路なら、当駅へ向かう向きの列車のときだけ数える。
+    // 当駅から出ていく列車（出発進路の先の区間）が接近として鳴らさないように。区間の向きが分からないときは向きを問わない
+    private bool BellDirectOcc(RelayBell b)
+    {
+        if (!b.Circuits.Any(_occ.Contains)) return false;
+        foreach (var d in Data.Directions)
+        {
+            if (d.Section.Count != 2 || !b.Circuits.Any(d.Circuits.Contains)) continue;
+            if (_sectionDir(d.Key) is { } a && a != d.DirOf("L")) return false;
+        }
+        return true;
+    }
+
     private sealed class Bell { public bool WasOcc, Ringing, Acked; }
 
     private readonly object _lock = new();
@@ -541,7 +554,7 @@ public sealed class RelayStation
         var seconds = Data.Routes.SelectMany(r => r.Through.Values).ToHashSet();
         foreach (var r in Data.Routes.OrderBy(r => seconds.Contains(r.Name) ? 0 : 1))
         {
-            if (!Ready(r)) { ForgetGameIds(r); continue; }
+            if (!Ready(r) && !KeepWhileEntering(r)) { ForgetGameIds(r); continue; }
             if (r.Through.Values.Any(sn => _through.TryGetValue(sn, out var lv) && lv == r.Lever
                     || _set.TryGetValue(sn, out var s2) && s2.Hold && !Ready(_routes[sn])))
             { ForgetGameIds(r); continue; }
@@ -573,6 +586,18 @@ public sealed class RelayStation
     // 時素がたってから送ると、ゲームでは進路が入った瞬間に信号が進行になり、踏切の警報時分が取れない
     private bool Ready(RelayRoute r) =>
         _set.TryGetValue(r.Name, out var s) && !Back(r) && !s.Entered && s.ReleaseUntil == null && _allStop == "N" && !r.Circuits.Any(_occ.Contains);
+
+    /// <summary>
+    /// 2つの進路をゲームへ組で送る進路（gameWith。新野崎の 25LD と 22L）は、列車が進路に入っても、着点の区分に入りきるまでは送り続ける。
+    /// てこが倒れていても定位に戻しても同じ。一覧から外すと、ゲームで 22L が取り消され、列車は 22L の手前で止まってしまう
+    /// （25LD は信号機を越えたのでゲームでは取り消せず残る。盤でも 25LD が通り終わりを待って残るので、22L は取り直せない。本番 2026-12-18 の新野崎）。
+    /// 同じてこの次の進路を選んで待っているときは送らない（館浜 2026-12-16 の、前の進路を生き返らせない決まりのまま）。
+    /// </summary>
+    private bool KeepWhileEntering(RelayRoute r) =>
+        r.GameWith.Count > 0 && _set.TryGetValue(r.Name, out var s) && s.Entered && s.ReleaseUntil == null && _allStop == "N"
+        && s.OccSince.Length > 0 && s.OccSince[^1] == 0
+        && !_set.Any(kv => kv.Key != r.Name && _routes[kv.Key].Lever == r.Lever)
+        && (!_request.TryGetValue(r.Lever, out var next) || next == r.Name);
 
     private bool Held(RelayRoute r) => Ready(r) && _now < _set[r.Name].GoAfter;
 
@@ -814,7 +839,7 @@ public sealed class RelayStation
         {
             var st = _bells[b.Id];
             // 鳴り始めは circuits か、when の進路が出ているときの回路。いちど鳴ったら、進路が消えても列車が接近の回路にいる間は続ける（鳴り直さない）
-            var occ = b.Circuits.Any(_occ.Contains) || b.When.Any(w => w.Routes.Any(_otherRoutes.Contains) && w.Circuits.Any(_occ.Contains))
+            var occ = BellDirectOcc(b) || b.When.Any(w => w.Routes.Any(_otherRoutes.Contains) && w.Circuits.Any(_occ.Contains))
                       || st.WasOcc && b.When.Any(w => w.Circuits.Any(_occ.Contains));
             if (occ && !st.WasOcc) { st.Ringing = true; st.Acked = false; Event("bell", b.Id); }
             if (!occ) { st.Ringing = false; st.Acked = false; }
