@@ -11,6 +11,7 @@ public static class SharyoEndpoints
 {
     public sealed record EarlyRequest(string? Set, string? Kind);
     public sealed record PlanRequest(string? Unyo, string? Text);
+    public sealed record WeekRequest(int Day, string? Set, string? Unyo, bool Remove);
 
     public static void MapSharyoEndpoints(this WebApplication app)
     {
@@ -34,7 +35,7 @@ public static class SharyoEndpoints
         g.MapGet("/cars", (CarAssign cars) => Results.Ok(AdminEndpoints.CarsView(cars)));
         g.MapGet("/tomorrow", (CarAssign cars) => Results.Ok(new
         {
-            rows = cars.Tomorrow().Select(r => new { unyo = r.Unyo, from = r.From, carry = r.Carry, canPlan = r.CanPlan, plan = r.Plan, why = r.Why })
+            rows = cars.Tomorrow().Select(r => new { unyo = r.Unyo, from = r.From, carry = r.Carry, canPlan = r.CanPlan, plan = r.Plan, why = r.Why, week = r.Week })
         }));
         // 今日の差し替え（司令用管理画面の「手で決める」と同じ）。特発臨の運行と、司令が決めた運行は変えられない
         g.MapPost("/cars", (HttpContext ctx, AdminEndpoints.CarManualRequest req, CarAssign cars, RailData rail, TokuhatsuRinji rinji, CrewRoster crew, IncidentManager incidents) =>
@@ -64,6 +65,15 @@ public static class SharyoEndpoints
         {
             if (cars.SetPlan(req.Unyo, req.Text) is { } err) return Results.BadRequest(new { message = err });
             incidents.Note(string.IsNullOrWhiteSpace(req.Text) ? $"車両の割り当て（{Who(ctx, crew)}）: 運行{req.Unyo} の次の日の計画を取り消す" : $"車両の割り当て（{Who(ctx, crew)}）: 運行{req.Unyo} の次の日を {req.Text.Trim()} にする");
+            return Results.Ok(new { ok = true });
+        });
+        // 週予定（編成ごとの7日分の運行番号の見込み）と、日ごとの差し替え
+        g.MapGet("/week", (CarAssign cars) => Results.Ok(cars.Week()));
+        g.MapPost("/week", (HttpContext ctx, WeekRequest req, CarAssign cars, CrewRoster crew, IncidentManager incidents) =>
+        {
+            if (cars.SetWeek(req.Day, req.Set, req.Unyo, req.Remove, Who(ctx, crew)) is { } err) return Results.BadRequest(new { message = err });
+            var what = req.Remove ? " の差し替えを取り消す" : string.IsNullOrWhiteSpace(req.Unyo) ? " を予備に回す" : $" を運行{req.Unyo.Trim()} に充てる";
+            incidents.Note($"車両の割り当て（{Who(ctx, crew)}）: 週予定 {req.Day}日後の {req.Set?.Trim()}{what}");
             return Results.Ok(new { ok = true });
         });
         g.MapGet("/boxes", (RailData rail, TempTrains temp, CarAssign cars, TokuhatsuRinji rinji) => Results.Ok(Boxes(rail, temp, cars, rinji)));

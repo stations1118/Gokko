@@ -9,6 +9,7 @@
   ・今日の割り当て: 運行番号ごとの車両を差し替える（司令用管理画面の「手で決める」と同じ）。司令が決めた運行と特発臨は、司令が優先（変えられない）
   ・編成: 走行キロ・月検査からの日数・次の大きな検査。検査を早める・修繕
   ・次の日の計画: 車庫で夜を越す運行の次の日に、どの編成を出すか（車庫に余っている編成を、交換点でない日に輪へ入れられる）
+  ・週予定: 編成ごとの今日から6日後までの運行番号の見込みと、日ごとの差し替え（予備に回す・運行番号を充てる。押すとすぐサーバーへ送る）
   ・箱ダイヤ: 運行番号ごとに、どの列番に入り、どの駅からどの駅まで走るか
   見た目は運転課（untenka.html）と同じ、昔の Windows の事務用アプリ風
 -->
@@ -73,6 +74,14 @@
   .chip.due { color: #8a5a00; }
   .chip.planned { outline: 2px solid #3a7a3a; }
   .box svg { display: block; }
+  /* 週予定 */
+  td.wk { text-align: center; font-family: "MS Gothic", "Courier New", monospace; min-width: 4.6em; }
+  td.wk.spare { color: #808080; }
+  td.wk.out { color: #8a5a00; background: #fff4d8; }
+  td.wk.chg { background: #dbe8fb; color: #00468c; font-weight: bold; }
+  td.wk.edit { cursor: pointer; }
+  td.wk.edit:hover { outline: 1px solid #000080; outline-offset: -1px; }
+  td.wk u { text-decoration-thickness: 2px; }
   /* 反映していない変更 */
   .draftbar { background: #ffffe1; border: 1px solid #808080; padding: 4px 8px; margin-bottom: 6px; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
   .draftbar ul { margin: 0; padding: 0 0 0 16px; flex-basis: 100%; }
@@ -143,6 +152,7 @@
     <div class="tab on" data-tab="today">当日運用</div>
     <div class="tab" data-tab="fleet">編成管理</div>
     <div class="tab" data-tab="plan">翌日計画</div>
+    <div class="tab" data-tab="week">週予定</div>
     <div class="tab" data-tab="box">箱ダイヤ</div>
     <div class="tab" data-tab="log">履歴</div>
   </div>
@@ -164,6 +174,11 @@
         <div id="idleSets">－</div>
       </fieldset>
       <div class="list"><table><thead><tr><th>運行</th><th>運行計画</th><th>計画</th></tr></thead><tbody id="planRows"></tbody></table></div>
+    </div>
+    <div data-page="week" hidden>
+      <p class="note">検査と車庫からの出庫は見込みです。下線の番号は、その夜を駅などで過ごすので次の日を変えられません。</p>
+      <ul class="ng" id="weekWarn" style="margin:2px 0 6px"></ul>
+      <div class="list"><table><thead id="weekHead"></thead><tbody id="weekRows"></tbody></table></div>
     </div>
     <div data-page="box" hidden>
       <div class="split">
@@ -199,7 +214,7 @@
     return j;
   }
 
-  let cars = null, tomorrow = null, boxes = null, tab = "today", boxSel = "";
+  let cars = null, tomorrow = null, boxes = null, week = null, tab = "today", boxSel = "";
 
   // ---- 反映していない変更（運転課と同じく、ブラウザに保存しておき、［反映］でまとめてサーバーへ送る） ----
   // op: { key, kind: car|plan|early|repair, unyo|set, text|kind|days, label }。同じ key は後のもので置き換える
@@ -408,8 +423,9 @@
       return `<tr class="${t.canPlan ? "" : "off"} ${opOf("plan:" + t.unyo) ? "dirty" : ""}" title="${esc(t.why)}">
       <td><b>${esc(t.unyo)}</b></td><td class="mono">${esc(t.carry)}</td>
       <td>${!t.canPlan ? `<span class="muted">車庫を通らない</span>`
-        : parts.length ? partButtons("p:" + t.unyo, parts, !!opOf("plan:" + t.unyo)) + ` <button class="small" data-plan-clear="${esc(t.unyo)}">取り消す</button>`
-        : `<button class="small" data-pk="p:${esc(t.unyo)}" data-i="-1" title="次の日に出す編成を選ぶ">編成を選ぶ</button>`}</td></tr>`;
+        : (parts.length ? partButtons("p:" + t.unyo, parts, !!opOf("plan:" + t.unyo)) + ` <button class="small" data-plan-clear="${esc(t.unyo)}">取り消す</button>`
+        : `<button class="small" data-pk="p:${esc(t.unyo)}" data-i="-1" title="次の日に出す編成を選ぶ">編成を選ぶ</button>`)
+        + (t.week ? ` <span class="tag tag-計画" title="週予定で充てる編成">週予定: ${esc(t.week)}</span>` : "")}</td></tr>`;
     }).join("");
   }
   $("planRows").onclick = (ev) => {
@@ -430,6 +446,59 @@
         ps.join("+") === (row.plan || "")),
     });
   };
+
+  // ---- 週予定 ----
+  const shortText = (t) => ({ "重要部検査": "重要部", "全般検査": "全般" }[t] || t);
+  function drawWeek() {
+    if (!week) return;
+    $("weekWarn").innerHTML = week.warnings.map((w) => `<li>${esc(w)}</li>`).join("");
+    $("weekHead").innerHTML = `<tr><th>編成</th>${week.days.map((d) => `<th>${esc(d)}</th>`).join("")}</tr>`;
+    let pool = "";
+    const rows = [];
+    for (const r of week.rows) {
+      if (r.pool !== pool) { pool = r.pool; rows.push(`<tr class="group"><td colspan="${week.days.length + 1}">${esc(pool)}</td></tr>`); }
+      const tds = r.cells.map((c, i) => {
+        const cls = [c.changed ? "chg" : "", c.out ? "out" : "", !c.unyo && !c.out ? "spare" : "", c.editable ? "edit" : ""].join(" ");
+        const body = esc(shortText(c.text));
+        return `<td class="wk ${cls}" data-d="${i}" data-set="${esc(r.set)}" title="${esc(c.text)}${c.editable ? "（押すと差し替え）" : ""}">${c.fixed && c.unyo ? `<u>${body}</u>` : body}</td>`;
+      }).join("");
+      rows.push(`<tr><td><b>${esc(r.set)}</b> <span class="muted">${esc(r.model)} ${r.cars}両</span></td>${tds}</tr>`);
+    }
+    $("weekRows").innerHTML = rows.join("");
+  }
+  const wkMenu = document.createElement("div");
+  wkMenu.className = "picker";
+  wkMenu.hidden = true;
+  document.body.appendChild(wkMenu);
+  const closeWkMenu = () => { wkMenu.hidden = true; wkMenu.innerHTML = ""; };
+  async function postWeek(body) {
+    closeWkMenu();
+    try { await api("POST", "/week", body); await load(); status("週予定を更新しました"); }
+    catch (e) { status(e.message); alert(e.message); }
+  }
+  $("weekRows").onclick = (ev) => {
+    const td = ev.target.closest("td.wk.edit"); if (!td) return;
+    const set = td.dataset.set, d = +td.dataset.d;
+    const row = week.rows.find((r) => r.set === set), c = row.cells[d];
+    wkMenu.innerHTML = `<div class="pkhead"><b>${esc(set)}</b> <span class="muted">${esc(week.days[d])}</span><span style="flex:1"></span><button class="small" data-wk-close>×</button></div>
+      <div><button data-wk-spare>予備に回す</button>${c.changed ? ` <button data-wk-remove>取り消し</button>` : ""}</div>
+      <div class="pkgroup">運行番号を充てる</div>
+      <div>${row.choices.map((u) => `<button class="pk" data-wk-unyo="${esc(u)}">${esc(u)}</button>`).join("") || '<span class="muted">選べる運行がありません</span>'}</div>`;
+    wkMenu.hidden = false;
+    wkMenu.onclick = (e) => {
+      const b = e.target.closest("button"); if (!b) return;
+      if (b.hasAttribute("data-wk-close")) return closeWkMenu();
+      if (b.hasAttribute("data-wk-spare")) return postWeek({ day: d, set, unyo: "", remove: false });
+      if (b.hasAttribute("data-wk-remove")) return postWeek({ day: d, set, unyo: "", remove: true });
+      if (b.dataset.wkUnyo) return postWeek({ day: d, set, unyo: b.dataset.wkUnyo, remove: false });
+    };
+    const r = td.getBoundingClientRect();
+    wkMenu.style.left = Math.max(4, Math.min(r.left, innerWidth - wkMenu.offsetWidth - 8)) + "px";
+    const below = r.bottom + 4;
+    wkMenu.style.top = (below + wkMenu.offsetHeight > innerHeight - 8 ? Math.max(4, r.top - wkMenu.offsetHeight - 4) : below) + "px";
+  };
+  document.addEventListener("mousedown", (ev) => { if (!wkMenu.hidden && !wkMenu.contains(ev.target) && !ev.target.closest?.("td.wk.edit")) closeWkMenu(); });
+  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !wkMenu.hidden) closeWkMenu(); });
 
   // ---- 箱ダイヤ ----
   // 線を運行ごとの箱に並べる: 線の上に列番、線の左右の端の外に発車・到着の時刻（番線）。折返は終点の駅で縦につなぐ。
@@ -505,9 +574,9 @@
 
   // ---- 全体 ----
   function drawLog() { $("logRows").innerHTML = (cars.log || []).map((l) => `<tr><td>${esc(l)}</td></tr>`).join(""); }
-  function drawAll() { if (!cars) return; drawDraft(); drawToday(); drawFleet(); drawPlan(); drawBoxes(); drawLog(); }
+  function drawAll() { if (!cars) return; drawDraft(); drawToday(); drawFleet(); drawPlan(); drawWeek(); drawBoxes(); drawLog(); }
   async function load() {
-    [cars, tomorrow, boxes] = await Promise.all([api("GET", "/cars"), api("GET", "/tomorrow"), api("GET", "/boxes")]);
+    [cars, tomorrow, boxes, week] = await Promise.all([api("GET", "/cars"), api("GET", "/tomorrow"), api("GET", "/boxes"), api("GET", "/week")]);
     loadDraft();
     drawAll();
     $("count").textContent = `運行 ${cars.rows.length}・編成 ${cars.fleet.length}`;
