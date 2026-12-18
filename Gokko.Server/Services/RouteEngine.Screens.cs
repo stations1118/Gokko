@@ -94,6 +94,7 @@ public sealed partial class RouteEngine
                         terminal = s.Terminal,
                         stopType = s.StopType, // 停車・通過（臨時停車・臨時通過の指定を入れたもの）
                         manual = ManualOptions(r, s).Select(o => new { action = o.Action, label = o.Label }).ToList(),
+                        manualTaken = s.ManualUsed || s.ForceArrive || s.ForceDepart, // 駅扱いで取った（待っている）進路がある。列車別設定に［駅扱いを取消］を出す
                         singleNext = NextControlStation(r, s) is { } nx && _data.IsSingleTrack(s.St.Id, nx) ? nx : null,
                         status = Status(r, s),
                         track = s.Track,
@@ -1738,6 +1739,7 @@ public sealed partial class RouteEngine
                     holdDepart = (_central.Hold(r.Train, s.St.Id) & HoldKind.Depart) != 0,
                     manual = ManualOptions(r, s).Select(o => new { action = o.Action, label = o.Label }).ToList(),
                     forced = _central.IsForced(r.Train, s.St.Id),
+                    manualTaken = s.ManualUsed || s.ForceArrive || s.ForceDepart, // 駅扱いで取った（待っている）進路がある
                     status = Status(r, s),
                     // 指示の出所（司令員・駅扱い・自動＝処理の名前）と入れた時刻。指示がなければ null
                     by = new
