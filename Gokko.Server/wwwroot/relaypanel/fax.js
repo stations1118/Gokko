@@ -5,7 +5,7 @@
 //   手元の窓は、紙が届いても位置・大きさが変わらない
 // ・確認ボタンはない（FAX なので、出てくるだけ）
 // ・取り消された通告書には「取消」の印が付く（あとから取消の通告が届いたときも、手元の紙に印が付く）
-// ・どちらの窓も盤の上のどこにでも置ける（上の帯を引っぱる）。大きさは ⊖ ⊕ か右下の角。それぞれ覚えておく
+// ・どちらの窓も盤の上のどこにでも置ける（上の帯を引っぱる）。大きさは窓の外枠（四辺・四隅）を引っぱって変える。拡大はせず、中身は切り取って見える範囲だけが変わる。それぞれ覚えておく
 // ・紙は /api/relay/<駅>/fax/events（届くたびにその駅の今日の一覧が来る）。開いたときの一覧は手元に入れるだけで、印字はしない
 (() => {
   const params = new URLSearchParams(location.search);
@@ -27,12 +27,22 @@
                     border-radius: 8px 8px 0 0; cursor: move; touch-action: none; }
     .fx-win .grab span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .fx-win .grab button { background: none; border: none; color: #e6ece8; font-size: 15px; cursor: pointer; padding: 0 4px; }
-    .fx-win .size { position: absolute; right: -2px; bottom: -2px; width: 22px; height: 22px; cursor: nwse-resize; touch-action: none; z-index: 3;
-                    background: linear-gradient(135deg, transparent 50%, rgba(230,236,232,.75) 50% 58%, transparent 58% 68%, rgba(230,236,232,.75) 68% 76%, transparent 76%); }
+    /* 大きさは外枠を引っぱって変える（四辺・四隅）。中身は拡大せず、切り取って見える範囲を変える */
+    .fx-win .body { overflow: hidden; max-height: calc(100vh - 60px); }
+    .fx-win.sized { background: #2a3330; border-radius: 8px; }
+    .fx-win .rz { position: absolute; z-index: 3; touch-action: none; }
+    .fx-win .rz[data-e="n"] { left: 8px; right: 8px; top: -3px; height: 6px; cursor: ns-resize; }
+    .fx-win .rz[data-e="s"] { left: 8px; right: 8px; bottom: -3px; height: 6px; cursor: ns-resize; }
+    .fx-win .rz[data-e="w"] { top: 8px; bottom: 8px; left: -3px; width: 6px; cursor: ew-resize; }
+    .fx-win .rz[data-e="e"] { top: 8px; bottom: 8px; right: -3px; width: 6px; cursor: ew-resize; }
+    .fx-win .rz[data-e="nw"] { left: -4px; top: -4px; width: 12px; height: 12px; cursor: nwse-resize; }
+    .fx-win .rz[data-e="se"] { right: -4px; bottom: -4px; width: 12px; height: 12px; cursor: nwse-resize; }
+    .fx-win .rz[data-e="ne"] { right: -4px; top: -4px; width: 12px; height: 12px; cursor: nesw-resize; }
+    .fx-win .rz[data-e="sw"] { left: -4px; bottom: -4px; width: 12px; height: 12px; cursor: nesw-resize; }
 
     /* 紙の窓。受信中（.receiving）だけ FAX の機械を出し、ふだんは紙だけ */
     #faxBox .body { width: 420px; }
-    #faxBox.receiving .body { width: 470px; background: #3b4441; border-radius: 0 0 10px 10px; padding: 18px 0 10px; }
+    #faxBox.receiving .body { width: 470px !important; height: auto !important; background: #3b4441; border-radius: 0 0 10px 10px; padding: 18px 0 10px; }
     #faxBox:not(.receiving) .fx-machine { display: none; }
     #faxBox:not(.receiving) .fx-out { margin: 0; }
     #faxBox:not(.receiving) .grab { border-radius: 6px 6px 0 0; }
@@ -95,7 +105,9 @@
 
     /* 手元の運転通告書（別の窓） */
     #faxTray .body { width: 330px; background: #2a3330; border-radius: 0 0 8px 8px; padding: 6px; box-sizing: border-box; color: #e6ece8; font-size: 12px; }
+    #faxTray .body { display: flex; flex-direction: column; }
     #faxTray .list { display: flex; flex-direction: column; gap: 3px; height: 230px; overflow: auto; }
+    #faxTray.sized .list { height: auto; flex: 1; min-height: 0; }
     #faxTray .list .none { color: #a9b3af; padding: 2px 4px; }
     #faxTray button.item { display: flex; gap: 8px; align-items: center; text-align: left; font: inherit; background: #f2f1ec; color: #222; border: 1px solid #b7b3ab;
                            border-radius: 2px; padding: 3px 7px; cursor: pointer; box-shadow: 1px 1px 0 #8a867e; flex: none; }
@@ -114,15 +126,19 @@
   function makeWin(id, key, title, inner, def) {
     const box = document.createElement('div');
     box.id = id; box.className = 'fx-win';
-    box.innerHTML = `<div class="grab"><span>${title}</span><button class="z" data-z="-1" title="小さくする">⊖</button><button class="z" data-z="1" title="大きくする">⊕</button><button class="hide" title="閉じる">×</button></div>
-      <div class="body">${inner}</div><div class="size" title="引っぱって大きさを変える"></div>`;
+    box.innerHTML = `<div class="grab"><span>${title}</span><button class="hide" title="閉じる">×</button></div>
+      <div class="body">${inner}</div>${['n', 's', 'w', 'e', 'nw', 'ne', 'sw', 'se'].map(e => `<div class="rz" data-e="${e}"></div>`).join('')}`;
     document.body.appendChild(box);
     const body = box.querySelector('.body');
-    const w = { box, body, pos: store.get(key + 'Pos', null), zoom: Number(store.get(key + 'Zoom', 0)) || 0, onHide: null };
-    w.setZoom = (z, save) => {
-      w.zoom = Math.round(Math.min(1.8, Math.max(0.45, z)) * 100) / 100;
-      body.style.zoom = w.zoom;
-      if (save) store.set(key + 'Zoom', w.zoom);
+    const saved = store.get(key + 'Size', null);
+    const w = { box, body, pos: store.get(key + 'Pos', null), size: null, onHide: null };
+    // 大きさ（見える範囲）。決めていなければ中身なりの大きさ。拡大はせず、はみ出す分は切り取る
+    w.setSize = (sz, save) => {
+      w.size = sz;
+      box.classList.toggle('sized', !!sz);
+      body.style.width = sz ? sz.w + 'px' : '';
+      body.style.height = sz ? sz.h + 'px' : '';
+      if (save) store.set(key + 'Size', sz);
     };
     // 置く。dy は、置いた場所からずらす分（機械が消えたあと紙を同じ場所に残すため。覚えない）
     w.place = (dy = 0) => {
@@ -134,17 +150,27 @@
     w.isOpen = () => box.classList.contains('open');
     w.show = open => { box.classList.toggle('open', open); if (open) w.place(); else if (w.onHide) w.onHide(); };
     box.querySelector('.grab .hide').onclick = () => w.show(false);
-    box.querySelectorAll('.grab .z').forEach(b => b.onclick = () => w.setZoom(w.zoom + 0.1 * Number(b.dataset.z), true));
-    w.setZoom(w.zoom > 0 ? w.zoom : def.zoom(), false);
-    const size = box.querySelector('.size');
-    size.addEventListener('pointerdown', e => {
-      e.preventDefault();
-      const sx = e.clientX, sy = e.clientY, z0 = w.zoom, w0 = box.offsetWidth;
-      size.setPointerCapture(e.pointerId);
-      const move = m => { const dx = m.clientX - sx, dy = (m.clientY - sy) * 0.6, d = Math.abs(dx) > Math.abs(dy) ? dx : dy; w.setZoom(z0 * (w0 + d) / w0, false); };
-      const up = () => { size.removeEventListener('pointermove', move); size.removeEventListener('pointerup', up); w.setZoom(w.zoom, true); };
-      size.addEventListener('pointermove', move); size.addEventListener('pointerup', up);
-    });
+    if (saved && saved.w > 0 && saved.h > 0) w.setSize({ w: Math.min(saved.w, innerWidth), h: Math.min(saved.h, innerHeight) }, false);
+    // 外枠を引っぱって、見える範囲を変える（左・上の辺は窓の位置も動かし、反対側の辺は動かさない）
+    const grabH = () => box.querySelector('.grab').offsetHeight;
+    box.querySelectorAll('.rz').forEach(h => h.addEventListener('pointerdown', e => {
+      e.preventDefault(); e.stopPropagation();
+      const dir = h.dataset.e, sx = e.clientX, sy = e.clientY;
+      const w0 = body.offsetWidth, h0 = body.offsetHeight, x0 = box.offsetLeft, y0 = box.offsetTop;
+      h.setPointerCapture(e.pointerId);
+      const move = m => {
+        let nw = w0, nh = h0, nx = x0, ny = y0;
+        const dx = m.clientX - sx, dy = m.clientY - sy;
+        if (dir.includes('e')) nw = Math.min(Math.max(140, w0 + dx), innerWidth - x0);
+        if (dir.includes('w')) { nw = Math.min(Math.max(140, w0 - dx), x0 + w0); nx = x0 + w0 - nw; }
+        if (dir.includes('s')) nh = Math.min(Math.max(50, h0 + dy), innerHeight - y0 - grabH());
+        if (dir.includes('n')) { nh = Math.min(Math.max(50, h0 - dy), y0 + h0); ny = y0 + h0 - nh; }
+        w.setSize({ w: Math.round(nw), h: Math.round(nh) }, false);
+        w.pos = { x: nx, y: ny }; w.place();
+      };
+      const up = () => { h.removeEventListener('pointermove', move); h.removeEventListener('pointerup', up); w.setSize(w.size, true); store.set(key + 'Pos', w.pos); };
+      h.addEventListener('pointermove', move); h.addEventListener('pointerup', up);
+    }));
     const grab = box.querySelector('.grab');
     grab.addEventListener('pointerdown', e => {
       if (e.target.tagName === 'BUTTON') return;
@@ -169,10 +195,10 @@
         <div class="slot"></div>
       </div>
       <div class="fx-out"><div class="clip"></div></div>`,
-    { x: () => 16, y: () => 48, zoom: () => Math.min(1, (innerHeight - 60) / 700) });
+    { x: () => 16, y: () => 48 });
   // 手元の運転通告書（別の窓。右上の「FAX」で出し入れ）
   const tray = makeWin('faxTray', 'relayFaxTray', '手元の運転通告書', `<div class="list"></div>`,
-    { x: () => Math.max(0, innerWidth - 360), y: () => 90, zoom: () => 1 });
+    { x: () => Math.max(0, innerWidth - 360), y: () => 90 });
 
   const clip = fax.box.querySelector('.fx-out .clip'), listEl = tray.box.querySelector('.list');
   const faxTitle = fax.box.querySelector('.grab span'), trayTitle = tray.box.querySelector('.grab span');
