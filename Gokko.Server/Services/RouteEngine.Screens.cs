@@ -1353,7 +1353,8 @@ public sealed partial class RouteEngine
     /// 駅の接近案内（乗務タブレットの tablet-arrivals.html）。上り・下りごとに、駅へ向かってくる列車と駅にいる列車を、到着する順に並べた「段」の一覧。
     /// 段は 1 列車の「着」と「発」。待避などで、あとから来る列車を先に出す列車は、「着」の段と「発」の段に分け、「発」の段は先に出す列車の段のあとに置く。
     /// 時刻はダイヤの時刻。arr・dep は "HH:mm:ss"、"split"（ほかの段で出す）、"none"（時刻がない。通過の着・始発の着・終着の発・ダイヤにない列車）。
-    /// 順は、駅にいる列車が先、あとは駅からの近さ（watch.Distance。回路の数）の順。監視の範囲（watch.Range）にいない列車は出さない。maxTrains 列車まで。
+    /// 順は、駅にいる列車が先、あとは在線の位置から見た到着順（駅までのゾーンの数、同じゾーンなら watch.Distance の回路の近さ、時刻の順）。
+    /// 駅に近づく前（監視の範囲の外）の列車も含め、常に直近の maxTrains 列車まで出す。
     /// ダイヤ運転中は、この駅で折り返して次になる列車（後運用）を、折り返す前の列車が範囲に入ったら、折り返す前から「発」の段（状態は「折返」）で出す。
     /// 先に出す順は、予告の並び（ForecastRanks の出発の順。司令員が決めた出発順序・抑止を含む）。
     /// </summary>
@@ -1372,8 +1373,16 @@ public sealed partial class RouteEngine
                 if (!r.HasPosition || st == null || r.ActualDep.ContainsKey(watch.Id) || IsCutOff(r, st)) return null;
                 if (InSiding(r, st, zone)) return null; // 留置線・引上線にいる列車（お客様には出さない）
                 var here = r.Player.Zones.Contains(zone) || (zone - r.Front) * r.Dir.Step() <= 0;
-                var dist = here ? 0 : r.Player.TrackCircuits.Where(watch.Range.Contains).Select(c => watch.Distance.TryGetValue(c, out var d) ? d : int.MaxValue).DefaultIfEmpty(-1).Min();
-                return dist < 0 ? null : (st, dist, here);
+                // 駅に近づく前の列車も、在線の位置から数える（駅までのゾーンの数 × 1000 ＋ 監視の範囲にいれば回路の近さ・いなければ 500）。
+                // 同じゾーンにいる列車は、範囲の回路の近さの順。範囲のないところ（遠く）にいる列車はゾーンの数の順で、同じなら時刻の順
+                var dist = 0;
+                if (!here)
+                {
+                    var inRange = r.Player.TrackCircuits.Where(watch.Range.Contains).Select(c => watch.Distance.TryGetValue(c, out var d) ? d : 499).DefaultIfEmpty(-1).Min();
+                    dist = Math.Max(1, (zone - r.Front) * r.Dir.Step()) * 1000 + (inRange >= 0 ? Math.Min(inRange, 499) : 500);
+                }
+
+                return (st, dist, here);
             }
 
             var boards = new List<object>();
