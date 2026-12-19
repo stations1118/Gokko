@@ -1163,7 +1163,7 @@ public sealed partial class RouteEngine
         var now = DateTime.UtcNow;
         var all = _players.Snapshot();
         var snapshot = all
-            .Where(p => p.Mode == ShareMode.Shared && p.InGame && p.TrainCrewConnected && p.TrainNumber.Length > 0 && p.CoupledInto == null)
+            .Where(p => p.CountsAsOnTrack)
             .ToList();
 
         lock (_lock)

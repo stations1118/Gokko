@@ -16,6 +16,12 @@ public sealed class PlayerInfo
     public string TrainNumber { get; set; } = "";
     public bool TrainCrewConnected { get; set; }
     public bool InGame { get; set; }
+
+    /// <summary>
+    /// 信号制御盤・在線位置の画面・進路の判断が「在線している列車」として数える人か。在線を共有していて（踏切だけは除く）、運転画面にいて、
+    /// ゲームとつながり、列番があり、連結で消えていない。数える条件をここ1か所にして、画面ごとに在線が食い違わないようにする。
+    /// </summary>
+    public bool CountsAsOnTrack => Mode == ShareMode.Shared && InGame && TrainCrewConnected && TrainNumber.Length > 0 && CoupledInto == null;
     public List<string> TrackCircuits { get; set; } = new();
 
     /// <summary>踏んでいる軌道回路から求めた、路線上の位置（駅=偶数、駅間=奇数）。</summary>
