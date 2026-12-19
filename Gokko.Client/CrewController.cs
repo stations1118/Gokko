@@ -832,6 +832,9 @@ public sealed class CrewController
     /// <summary>その駅で出発抑止がかかっているか。</summary>
     private bool DepartureHeld(string station) => _plan.FirstOrDefault(p => p.Name == station)?.DepartHeld == true;
 
+    /// <summary>自動車掌が、停目からこの距離（m）までの過走なら、ホームの中として開ける（西赤山で 7.4m 過走して開かなかった）。</summary>
+    internal const double DoorOverrunAllowed = 10;
+
     private void AutoConductorTick(TciState s, TrainState raw, IReadOnlyList<SignalInfo> signals, StopDistanceResult stop, long now)
     {
         if (!_conductorWired)
@@ -881,7 +884,8 @@ public sealed class CrewController
         if (here != null && stop.Kind == StopDistanceKind.Confirmed && _stopTable?.FindDoor(stop.Dir, stop.Station, stop.Track) is { } door)
         {
             side = door.Side;
-            within = door.Before is { } before && door.After is { } after ? stop.Remaining <= before && -stop.Remaining <= after : null;
+            // 表の幅は停目の許容（前後 2m）で、ホームの長さではない。ホームの中に収まっていれば開けるよう、先（過走）側は広げる
+            within = door.Before is { } before && door.After is { } after ? stop.Remaining <= before && -stop.Remaining <= Math.Max(after, DoorOverrunAllowed) : null;
         }
 
         var first = AutoDriver.OnRoute(signals).FirstOrDefault();

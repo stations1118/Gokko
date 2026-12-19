@@ -27,6 +27,18 @@ public static class ClientCheck
         Expect(StopDistance.StoppedAt("新野崎", 359.36, 359.15, "新井川", 1154), "ゲームの次の駅でない駅は、一覧の位置で見る（残り 0.2m なら止まっている）");
         Expect(!StopDistance.StoppedAt("新井川", 1513, 359.15, "新野崎", 0.21), "先の駅（新井川）には止まっていない");
 
+
+        // 過走して止まり、後退して停目へ戻って止まったら、同じ駅に止まったことにする（次の駅へ進んだままにしない）
+        {
+            var stns = new List<GameStop> { new("西赤山", "西赤山駅上り", true, 1000), new("赤山町", "赤山町駅1番上り", true, 3000) };
+            var sdb = new StopDistance(null);
+            StopDistanceResult At(double traveled, double v) => sdb.Update(new StopDistanceInput(traveled, v, 6, stns, [], []));
+            Expect(At(990, 20).Station == "西赤山", "西赤山へ向かっている");
+            Expect(At(1007, 0).Remaining < -6, "7m 過走して止まった（残りは負）");
+            var back = At(1000.2, 0);
+            Expect(back.Station == "西赤山" && Math.Abs(back.Remaining) < 1, $"後退して停目で止まったら西赤山に止まったことになる（{back.Station} {back.Remaining:0.0}m）");
+            Expect(At(1030, 30).Station == "赤山町", "走り出したら次の駅へ");
+        }
         foreach (var siding in new[] { "停車", "なし", "通過" })
         foreach (var startAt in new[] { 0.0, 22.0 })
         {
