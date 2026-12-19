@@ -39,6 +39,39 @@ public static class ClientCheck
             Expect(back.Station == "西赤山" && Math.Abs(back.Remaining) < 1, $"後退して停目で止まったら西赤山に止まったことになる（{back.Station} {back.Remaining:0.0}m）");
             Expect(At(1030, 30).Station == "赤山町", "走り出したら次の駅へ");
         }
+        // 50m を超えて過走して止まり（次の駅へ進んだあと）、後退して停目へ戻っても同じ
+        {
+            var stns = new List<GameStop> { new("西赤山", "西赤山駅上り", true, 1000), new("赤山町", "赤山町駅1番上り", true, 3000) };
+            var sdb = new StopDistance(null);
+            StopDistanceResult At(double traveled, double v) => sdb.Update(new StopDistanceInput(traveled, v, 6, stns, [], []));
+            At(990, 20);
+            Expect(At(1060, 0).Station == "赤山町", "60m 過走して止まれば次の駅へ進んでいる");
+            Expect(At(1030, 3).Station == "赤山町", "後退中");
+            var back = At(1000.5, 0);
+            Expect(back.Station == "西赤山" && Math.Abs(back.Remaining) < 1, $"60m 過走から後退して停目で止まれば西赤山（{back.Station} {back.Remaining:0.0}m）");
+        }
+
+        // 自動車掌: 2m を超えて過走したら任せ、後退して停目の 2m 以内に止まれば（走行とみなす速度に達しなくても）開ける
+        {
+            var ac = new AutoConductor();
+            var pressed = new List<string>();
+            ac.Press = pressed.Add;
+            long now = 0;
+            void Step(float speed, double? remaining, string stopKey = "西赤山|西赤山駅上り")
+            {
+                var within = remaining is { } r ? (bool?)(r <= 2 && -r <= 2) : null;
+                ac.Step(new AutoConductorInput(true, speed, true, TimeSpan.FromHours(23), stopKey, "西赤山", "停車", null, false, "Left", within, true, remaining), now);
+                now += 100;
+            }
+            for (var i = 0; i < 20; i++) Step(30, 100 - i * 5);
+            for (var i = 0; i < 30; i++) Step(0, -7.4);
+            Expect(ac.HandedOver && pressed.Count == 0, "7.4m 過走（表は2m）は開けずに運転士に任せる");
+            for (var i = 0; i < 30; i++) Step(0.3f, -3); // 後退中（走行とみなさない速度）
+            Expect(ac.HandedOver && pressed.Count == 0, "まだ 2m の外なら任せたまま");
+            for (var i = 0; i < 30; i++) Step(0, -0.4);
+            Expect(pressed.Contains("DoorOpnLeft"), "停目に戻って止まれば開ける");
+        }
+
         foreach (var siding in new[] { "停車", "なし", "通過" })
         foreach (var startAt in new[] { 0.0, 22.0 })
         {

@@ -765,7 +765,6 @@ public sealed class CrewController
     /// <summary>自動車掌の今の様子。</summary>
     public string AutoTwomanNote => !_config.AutoTwoman ? "切" : _conductorResting ? "車掌が乗っているので休んでいます" : _conductor.Note;
 
-
     private ConductorPersona _serverPersona = ConductorPersona.Basic; // サーバーが行路ごとに決めた性格（届くまでは基本）
 
     /// <summary>サーバーから届いた自動車掌の性格（行路ごとに固定・ロープレ時刻の再設定で決め直し）。null・知らない値なら今のまま。</summary>
@@ -832,9 +831,6 @@ public sealed class CrewController
     /// <summary>その駅で出発抑止がかかっているか。</summary>
     private bool DepartureHeld(string station) => _plan.FirstOrDefault(p => p.Name == station)?.DepartHeld == true;
 
-    /// <summary>自動車掌が、停目からこの距離（m）までの過走なら、ホームの中として開ける（西赤山で 7.4m 過走して開かなかった）。</summary>
-    internal const double DoorOverrunAllowed = 10;
-
     private void AutoConductorTick(TciState s, TrainState raw, IReadOnlyList<SignalInfo> signals, StopDistanceResult stop, long now)
     {
         if (!_conductorWired)
@@ -884,8 +880,8 @@ public sealed class CrewController
         if (here != null && stop.Kind == StopDistanceKind.Confirmed && _stopTable?.FindDoor(stop.Dir, stop.Station, stop.Track) is { } door)
         {
             side = door.Side;
-            // 表の幅は停目の許容（前後 2m）で、ホームの長さではない。ホームの中に収まっていれば開けるよう、先（過走）側は広げる
-            within = door.Before is { } before && door.After is { } after ? stop.Remaining <= before && -stop.Remaining <= Math.Max(after, DoorOverrunAllowed) : null;
+            // 表の幅（駅ごと。今は前後 2m）の中に止まっていれば開ける。外なら運転士に任せ、表の幅の中へ戻って止まれば開け直す（AutoConductor）
+            within = door.Before is { } before && door.After is { } after ? stop.Remaining <= before && -stop.Remaining <= after : null;
         }
 
         var first = AutoDriver.OnRoute(signals).FirstOrDefault();
