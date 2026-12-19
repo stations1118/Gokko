@@ -286,7 +286,8 @@ public static class RelayCheck
             b.Op("take", "5LC"); b.Until("5LC", 10);
             b.Need(b.TryOp("take", "5LA")?.Contains("先に取り消して") == true, "取ってある間は断る");
             b.Run("TH76_27T", 2, "TH76_24T", 2, "TH76_21ロT", 2, "TH76_21イT", 2, "TH76_5LCT", 2);
-            b.Op("cancel", "5LC"); b.Wait(1);
+            b.Need(b.Sig(b.Data.Routes.First(x => x.Name == "5LC").Lever) == "N", "列車が進んだら、自動進路構成と同じく、てこは自分で定位へ戻る（取り消さなくても消える）");
+            b.Wait(1);
             b.Need(b.TryOp("cancel", "5LC")?.Contains("列車が中にいる") == true, "取り消しても、列車がいる間は残る");
             b.Need(b.TryOp("take", "5LA")?.Contains("先に取り消して") == true, "残っている間は断る");
             b.Wait(30); b.Op("take", "5LA"); b.Until("5LA", 5);
