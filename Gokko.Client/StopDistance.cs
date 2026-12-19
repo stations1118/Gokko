@@ -147,6 +147,19 @@ public sealed partial class StopDistance
         if (_doneIndex >= 0 && _doneIndex < x.Stations.Count && _anchorTraveled is { } at && x.Speed < StoppedSpeed && Math.Abs(x.Traveled - at) < 1)
             return Compute(x, _doneIndex);
 
+        // 止まった駅の停目へ、後退して戻ってきて止まった（過走のあと）: その駅に止まり直したことにする。
+        // しないと、一度止まった駅は済んだことになっていて、次の駅を目指したまま、戻った駅で止まった扱いにならない（西赤山の過走）
+        if (_doneIndex >= 0 && _doneIndex < x.Stations.Count && x.Speed < StoppedSpeed)
+        {
+            var back = Compute(x, _doneIndex);
+            if (Math.Abs(back.Remaining) <= StoppedWithin)
+            {
+                _anchorScenario = x.Stations[_doneIndex].TotalLength;
+                _anchorTraveled = x.Traveled + back.Remaining;
+                return back;
+            }
+        }
+
         while (true)
         {
             var target = NextStop(x.Stations);
@@ -158,7 +171,7 @@ public sealed partial class StopDistance
                 // 止まった: ここを起点にする（止まっている間はこの駅の残りを出し続け、走り出したら次の駅へ）
                 _doneIndex = target;
                 _anchorScenario = x.Stations[target].TotalLength;
-                _anchorTraveled = x.Traveled;
+                _anchorTraveled = x.Traveled + r.Remaining;
                 return r;
             }
             if (r.Remaining < -PassedBeyond)
