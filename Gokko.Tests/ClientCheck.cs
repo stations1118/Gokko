@@ -72,6 +72,26 @@ public static class ClientCheck
             Expect(pressed.Contains("DoorOpnLeft"), "停目に戻って止まれば開ける");
         }
 
+        // 開く範囲の判定: 信号機から出した値・ゲームの距離から出した値のどちらかが表の範囲（前後 2m）に入っていれば開く
+        Expect(StopDistance.WithinDoor(-2.8, -1.5, 2, 2) == true, "2382B 西赤山（信号機 -2.8m・ゲーム -1.5m）は開く");
+        Expect(StopDistance.WithinDoor(-1.5, -2.8, 2, 2) == true, "信号機の値が範囲内なら開く");
+        Expect(StopDistance.WithinDoor(-2.8, -2.5, 2, 2) == false, "両方とも範囲の外なら開かない");
+        Expect(StopDistance.WithinDoor(-7.4, -1.5, 2, 2) == false, "ゲームの値が範囲内でも、信号機の値と 3m 以上離れていればゲームの距離のずれとみなす");
+        Expect(StopDistance.WithinDoor(-2.8, null, 2, 2) == false, "ゲームの値がなければ信号機の値だけで見る");
+        Expect(StopDistance.WithinDoor(0, 0, null, null) == null, "表に幅がなければ判定しない");
+
+        // 過走して止まったあと後退して止まり直しても、ゲームの距離から出した値は止まったときの付け直しで動かない
+        {
+            var stns = new List<GameStop> { new("西赤山", "西赤山駅上り", true, 1000), new("赤山町", "赤山町駅1番上り", true, 3000) };
+            var sdg = new StopDistance(null);
+            StopDistanceResult At(double traveled, double v) => sdg.Update(new StopDistanceInput(traveled, v, 6, stns, [], []));
+            At(990, 20);
+            Expect(Math.Abs(At(1006, 0).Game!.Value - -6) < 0.01, "止まったときのゲームの値は -6m");
+            Expect(At(1003, 1).Station == "赤山町", "後退中は次の駅");
+            var back = At(1001.5, 0);
+            Expect(back.Station == "西赤山" && Math.Abs(back.Game!.Value - -1.5) < 0.01, $"止まり直したときのゲームの値は -1.5m（{back.Game:0.0}m）");
+        }
+
         foreach (var siding in new[] { "停車", "なし", "通過" })
         foreach (var startAt in new[] { 0.0, 22.0 })
         {
