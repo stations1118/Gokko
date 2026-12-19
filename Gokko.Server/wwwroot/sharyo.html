@@ -480,10 +480,8 @@
   }
   function drawWeekUnyo() {
     $("weekHead").innerHTML = `<tr><th>運行</th>${week.days.map((d) => `<th>${esc(d)}</th>`).join("")}</tr>`;
-    let table = "";
     const rows = [];
     for (const u of week.unyos) {
-      if (u.table !== table) { table = u.table; rows.push(`<tr class="group"><td colspan="${week.days.length + 1}">${esc(table)}</td></tr>`); }
       const tds = week.days.map((_, d) => {
         const on = setsOn(u.unyo, d), cars = on.reduce((a, r) => a + r.cars, 0);
         const short = on.some((r) => r.cells[d].short) || (on.length > 0 && u.need != null && cars < u.need);
@@ -494,7 +492,7 @@
         const tip = on.length ? `${on.map((r) => `${r.set}（${r.cars}両）`).join("+")} ${cars}両${u.need != null && cars < u.need ? `・あと${u.need - cars}両` : ""}` : "充当車両なし";
         return `<td class="wk ${cls}" data-d="${d}" data-unyo="${esc(u.unyo)}" title="${esc(tip)}${edit ? "（押すと差し替え）" : ""}">${fixed ? `<u>${body}</u>` : body}</td>`;
       }).join("");
-      rows.push(`<tr><td><b>${esc(u.unyo)}</b>${u.need != null ? ` <span class="muted">${u.need}両</span>` : ""}</td>${tds}</tr>`);
+      rows.push(`<tr><td><b>${esc(u.unyo)}</b> <span class="muted">${esc(u.table)}${u.need != null ? ` ${u.need}両` : ""}</span></td>${tds}</tr>`);
     }
     $("weekRows").innerHTML = rows.join("");
   }
@@ -539,7 +537,10 @@
     const on = setsOn(unyo, d), cars = on.reduce((a, r) => a + r.cars, 0);
     const mine = on.filter((r) => r.cells[d].changed), mineCars = mine.reduce((a, r) => a + r.cars, 0);
     const left = u.need != null ? u.need - mineCars : null;
-    const cand = week.rows.filter((r) => r.choices.includes(unyo) && r.cells[d].editable && r.cells[d].unyo !== unyo && (left == null || r.cars <= left));
+    // 今の週予定の編成に足して、組成の表のどれかになるものだけ（3両+2両で6両にできない、などを避ける）
+    const canGrow = (pools) => !u.comps.length || u.comps.some((c) => { const rest = c.split("+"); return pools.every((p) => { const i = rest.indexOf(p); if (i < 0) return false; rest.splice(i, 1); return true; }); });
+    const cand = week.rows.filter((r) => r.choices.includes(unyo) && r.cells[d].editable && r.cells[d].unyo !== unyo && (left == null || r.cars <= left)
+      && canGrow(mine.map((m) => m.pool).concat(r.pool)));
     const now = on.length ? on.map((r) => `<div>${esc(r.set)} <span class="muted">${r.cars}両</span>
         ${r.cells[d].editable ? ` <button class="small" data-wk-set="${esc(r.set)}" data-wk-spare>予備に回す</button>` : ""}${r.cells[d].changed ? ` <button class="small" data-wk-set="${esc(r.set)}" data-wk-remove>取り消し</button>` : ""}</div>`).join("")
       : '<span class="muted">充当車両なし</span>';
@@ -557,7 +558,12 @@
       const b = e.target.closest("button"); if (!b) return;
       if (b.hasAttribute("data-wk-close")) return closeWkMenu();
       const set = b.dataset.wkSet; if (!set) return;
-      if (b.hasAttribute("data-wk-spare")) return postWeek({ day: d, set, unyo: "", remove: false });
+      if (b.hasAttribute("data-wk-spare")) {
+        // 週予定で充てたのでない組成から1本を抜くと、残りも車庫に戻って運行が空く
+        const rest = on.filter((r) => r.set !== set && !r.cells[d].changed).map((r) => r.set);
+        if (rest.length && !confirm(`${set} を予備に回すと、運行${unyo} の残りの ${rest.join("+")} も車庫に戻り、${week.days[d]}の運行${unyo} は充当車両なしになります。よいですか？`)) return;
+        return postWeek({ day: d, set, unyo: "", remove: false });
+      }
       if (b.hasAttribute("data-wk-remove")) return postWeek({ day: d, set, unyo: "", remove: true });
       if (b.dataset.wkUnyo) return postWeek({ day: d, set, unyo: b.dataset.wkUnyo, remove: false });
     };

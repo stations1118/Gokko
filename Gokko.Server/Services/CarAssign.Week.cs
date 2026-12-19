@@ -26,7 +26,18 @@ public sealed partial class CarAssign
     /// <summary>Choices は、その編成を充てられる運行（その運行の分類の組成に、この編成の表が入っているものだけ。2両の編成を3両の組成に入れないため）。</summary>
     public sealed record WeekRow(string Set, string Pool, string Model, int Cars, IReadOnlyList<WeekCell> Cells, IReadOnlyList<string> Choices);
     /// <summary>運行番号ごとの表示の行。Need はその運行に要る両数（組成の表で両数が1つに決まらないときは null）、Choosable は週予定で編成を充てられるか。</summary>
-    public sealed record WeekUnyo(string Unyo, string Table, int? Need, bool Choosable);
+    /// Comps はその運行の組成（編成の表の名前を「+」でつないだもの）。画面で、足してゆける編成を選ぶのに使う。
+    public sealed record WeekUnyo(string Unyo, string Table, int? Need, bool Choosable, IReadOnlyList<string> Comps);
+
+    /// <summary>今の編成の表の並び（pools）に足していって、その組成（comp）にできるか。</summary>
+    private static bool CanGrow(IEnumerable<string> pools, string comp)
+    {
+        var rest = comp.Split('+').ToList();
+        return pools.All(rest.Remove);
+    }
+
+    /// <summary>「…ので」の理由を「…ため」にする。</summary>
+    private static string Because(string why) => why.EndsWith("ので") ? why[..^2] + "ため" : why;
     public sealed record WeekView(IReadOnlyList<string> Days, IReadOnlyList<WeekRow> Rows, IReadOnlyList<string> Warnings, IReadOnlyList<string> Choices, IReadOnlyList<WeekUnyo> Unyos);
 
     private static readonly string[] WeekDayNames = ["今日", "明日", "明後日", "3日後", "4日後", "5日後", "6日後"];
@@ -292,7 +303,7 @@ public sealed partial class CarAssign
             // 最初に充てたとき、その運行に入っていた編成は車庫に戻す
             var held = new HashSet<string>();
             var weekRuns = new Dictionary<string, List<string>>();
-            var lostPart = new HashSet<string>(); // 差し替えで編成の一部が抜けた運行
+            var lostPart = new Dictionary<string, List<string>>(); // 差し替えで編成の一部が抜けた運行 → 抜けた編成
             foreach (var w in st.Week.Where(w => w.Day == abs).ToList())
             {
                 if (!sim.TryGetValue(w.Set, out var ss))
@@ -312,10 +323,12 @@ public sealed partial class CarAssign
                     else if (d == 1 && st.Plan.ContainsKey(w.Unyo)) why = "車両部の計画を先にしたので";
                     else if (InfoOf(w.Unyo).Need is { } need && CarsOf(weekRuns.GetValueOrDefault(w.Unyo) ?? []) + CarsOf([w.Set]) > need)
                         why = $"運行{w.Unyo} の{need}両を超えるので";
+                    else if (InfoOf(w.Unyo).Comps is { Count: > 0 } cs && !cs.Any(c => CanGrow((weekRuns.GetValueOrDefault(w.Unyo) ?? []).Append(w.Set).Select(id => poolOf[id]), c)))
+                        why = $"運行{w.Unyo} の組成（{TableOf(w.Unyo)}）にならないので";
                 }
                 if (why != null)
                 {
-                    warnings.Add($"{dayName}: {w.Set} の差し替えは使えません（{why[..^2]}ため）");
+                    warnings.Add($"{dayName}: {w.Set} の差し替えは使えません（{Because(why)}）");
                     if (d == 1) ex.BadWeek.Add((w, why));
                     continue;
                 }
@@ -323,7 +336,7 @@ public sealed partial class CarAssign
                 {
                     next[o] = next[o].Where(id => id != w.Set).ToList();
                     if (next[o].Count == 0) { next.Remove(o); weekVacant.Add(o); }
-                    else if (!weekRuns.ContainsKey(o)) lostPart.Add(o);
+                    else if (!weekRuns.ContainsKey(o)) (lostPart.TryGetValue(o, out var lp) ? lp : lostPart[o] = []).Add(w.Set);
                 }
                 used.Remove(w.Set);
                 if (w.Unyo.Length == 0) { held.Add(w.Set); continue; }
@@ -340,8 +353,9 @@ public sealed partial class CarAssign
                 weekVacant.Remove(w.Unyo);
             }
             // 一部が抜けた運行は、残りの編成も車庫に戻して空ける（両数の足りない組成では走らせない）
-            foreach (var o in lostPart.Where(next.ContainsKey))
+            foreach (var (o, gone) in lostPart.Where(kv => next.ContainsKey(kv.Key)).OrderBy(kv => kv.Key, Gokko.Common.Unyo.Comparer))
             {
+                warnings.Add($"{dayName}: 運行{o} から {string.Join("+", gone)} を抜いたので、残りの {string.Join("+", next[o])} も車庫に戻し、運行{o} は充当車両なしです（組成の残りを充て直してください）");
                 used.ExceptWith(next[o]);
                 next.Remove(o);
                 weekVacant.Add(o);
@@ -424,7 +438,7 @@ public sealed partial class CarAssign
                 }
             }
 
-            foreach (var u in weekVacant.OrderBy(u => u, Gokko.Common.Unyo.Comparer).Where(u => !next.ContainsKey(u) && !weekRuns.ContainsKey(u)))
+            foreach (var u in weekVacant.OrderBy(u => u, Gokko.Common.Unyo.Comparer).Where(u => !next.ContainsKey(u) && !weekRuns.ContainsKey(u) && !lostPart.ContainsKey(u)))
                 warnings.Add(shortage.Contains(u) ? $"{dayName}: 運行{u} は、車庫に同じ表の編成が足りません。その日は代わりの組成で埋めます" : $"{dayName}: 運行{u} に充てる編成がありません（充当車両なし）");
             foreach (var g in next.SelectMany(kv => kv.Value).GroupBy(id => id).Where(g => g.Count() > 1))
                 warnings.Add($"{dayName}: {g.Key} を2つの運行に入れています");
@@ -468,7 +482,7 @@ public sealed partial class CarAssign
             rows.Add(new WeekRow(id, poolOf[id], info[id].Model, info[id].Cars, row, choices.Where(Fits).ToList()));
         }
         var unyos = ringUnyos.Concat(cells.Values.SelectMany(c => c).Select(c => c.Unyo).Where(u => u.Length > 0)).Distinct()
-            .OrderBy(u => u, Gokko.Common.Unyo.Comparer).Select(u => new WeekUnyo(u, TableOf(u), InfoOf(u).Need, choices.Contains(u))).ToList();
+            .OrderBy(u => u, Gokko.Common.Unyo.Comparer).Select(u => new WeekUnyo(u, TableOf(u), InfoOf(u).Need, choices.Contains(u), InfoOf(u).Comps)).ToList();
         return new WeekView(WeekDayNames, rows, warnings, choices, unyos);
     }
 
@@ -512,8 +526,14 @@ public sealed partial class CarAssign
                 var need = view.Unyos.FirstOrDefault(x => x.Unyo == n)?.Need;
                 if (others.Count > 0 && need == null)
                     return $"運行{n} には{string.Join("+", others)}を充てています";
-                if (others.Count > 0 && have + carsOf[id] > need)
-                    return $"運行{n} は{need}両です。もう{string.Join("+", others)}（{have}両）を充てているので、{id}（{carsOf[id]}両）は入りません";
+                if (have + carsOf[id] > need)
+                    return others.Count > 0
+                        ? $"運行{n} は{need}両です。もう{string.Join("+", others)}（{have}両）を充てているので、{id}（{carsOf[id]}両）は入りません"
+                        : $"運行{n} は{need}両なので、{id}（{carsOf[id]}両）は入りません";
+                var poolOfSet = view.Rows.ToDictionary(r => r.Set, r => r.Pool);
+                if (view.Unyos.FirstOrDefault(x => x.Unyo == n)?.Comps is { Count: > 0 } comps
+                    && !comps.Any(c => CanGrow(others.Append(id).Select(o => poolOfSet[o]), c)))
+                    return $"運行{n} の組成（{string.Join("・", comps)}）にならないので、{id}（{poolOfSet[id]}）は充てられません" + (others.Count > 0 ? $"（もう{string.Join("+", others)}を充てています）" : "");
                 u = n;
             }
             st.Week.RemoveAll(w => w.Day == abs && w.Set == id);
