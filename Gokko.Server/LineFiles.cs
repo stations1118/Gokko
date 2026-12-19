@@ -4,7 +4,7 @@ using Gokko.Server.Services;
 namespace Gokko.Server;
 
 /// <summary>
-/// 線路のデータ（Data/Line の CSV）。git に入れず、反映のときに別に置く。
+/// 線路のデータ（サーバーにだけ置く）。
 /// ログインした乗務員にだけ、ファイルをそのまま返す（サーバーは中身を読まない）。
 /// </summary>
 public static partial class LineFiles
