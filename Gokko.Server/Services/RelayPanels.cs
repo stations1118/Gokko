@@ -724,7 +724,8 @@ public sealed class RelayStation
                 // 接近鎖錠の時素の間に入った（てこを倒し直していても、取り直していない）進路は、てこを戻したのと同じ
                 if (s.ReleaseUntil != null && !r.ByLever) s.Spent = true;
                 s.Entered = true; s.ReleaseUntil = null; s.Hold = false;
-                if (Data.AutoCancel && _sig.GetValueOrDefault(r.Lever) == r.Side) { _sig[r.Lever] = "N"; Event("lever", "s" + r.Lever); }
+                // 人間卒業モードも同じ: 画面から取った進路は、列車が進んだら（自動進路構成と同じく）消える。残すと、その向きの進路が単線区間の向きを押さえ続ける
+                if ((Data.AutoCancel || Graduate()) && _sig.GetValueOrDefault(r.Lever) == r.Side) { _sig[r.Lever] = "N"; Event("lever", "s" + r.Lever); }
             }
             // 列車が入ったあとにてこを戻したら、倒し直しても生き返らせない（館浜で 5LC の列車のあとに 5LA を取ろうとすると、前の 5LC が生き返って
             // 5LA を選べなかった。2026-12-16）。進路てこ式は着点で選び分けないので、もとのとおり倒し直すと続く
