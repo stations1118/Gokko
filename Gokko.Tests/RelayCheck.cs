@@ -220,6 +220,30 @@ public static class RelayCheck
             b.Lever("25", "N"); b.Wait(1); b.Lever("25", "L"); b.Dest("SC"); b.Wait(1);
             b.Need(!b.Game.Contains("25LD") && !b.Game.Contains("22L"), $"前の 25LD は生き返らない（いま {string.Join("・", b.Game)}）");
         });
+        yield return ("新野崎 25LC: 列車が入ったあと、てこを戻しても倒したままでも、着点の区分に入りきるまでゲームへ 21L と 25LC を送り続ける", () =>
+        {
+            foreach (var back in new[] { true, false })
+            {
+                var b = Open("TH67");
+                b.Occ("TH67_23RT"); b.Lever("25", "L"); b.Dest("SC"); b.Until("25LC", 10);
+                b.Run("TH67_36ロT", 2, "TH67_36イT", 2, "TH67_35ロT", 2);
+                if (back) { b.Lever("25", "N"); b.Wait(1); }
+                var both = new[] { "21L", "25LC" };
+                b.Run("TH67_35イT TH67_35ロT", 3, "TH67_34T TH67_35イT", 3);
+                b.Need(b.Game.OrderBy(x => x).SequenceEqual(both), $"{(back ? "てこを戻した" : "てこを倒した")}まま途中まで: ゲームへ 21L と 25LC（いま {string.Join("・", b.Game)}）");
+                b.Need(b.Set.Contains("25LC"), "25LC は盤に残る");
+                b.Run("TH67_34T TH67_4LT", 2);
+                b.Need(b.Game.Count == 0, $"着点の区分に入ったら送らない（いま {string.Join("・", b.Game)}）");
+            }
+        });
+        yield return ("新野崎 25LC: てこを戻して入りきるまでのあいだに、同じてこで次の進路（25LD）を選ぶと、前の進路はゲームへ送らない", () =>
+        {
+            var b = Open("TH67");
+            b.Occ("TH67_23RT"); b.Lever("25", "L"); b.Dest("SC"); b.Until("25LC", 10);
+            b.Run("TH67_36ロT", 2, "TH67_36イT", 2, "TH67_35ロT", 2);
+            b.Lever("25", "N"); b.Wait(1); b.Lever("25", "L"); b.Dest("SD"); b.Wait(1);
+            b.Need(!b.Game.Contains("25LC") && !b.Game.Contains("21L"), $"前の 25LC は生き返らない（いま {string.Join("・", b.Game)}）");
+        });
         yield return ("大道寺の総括制御: 第一場内のてこを戻しても 2R は残り、2 のてこを倒して戻すと解ける", () =>
         {
             var b = Open("TH65");
