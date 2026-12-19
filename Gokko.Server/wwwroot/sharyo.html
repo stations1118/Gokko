@@ -82,6 +82,9 @@
   td.wk.edit { cursor: pointer; }
   td.wk.edit:hover { outline: 1px solid #000080; outline-offset: -1px; }
   td.wk u { text-decoration-thickness: 2px; }
+  td.wk.short { background: #ffe2c8; color: #8a3a00; font-weight: bold; }
+  td.wk.none { color: #c00000; }
+  td.wk.sets { font-size: 11px; white-space: nowrap; }
   /* 反映していない変更 */
   .draftbar { background: #ffffe1; border: 1px solid #808080; padding: 4px 8px; margin-bottom: 6px; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
   .draftbar ul { margin: 0; padding: 0 0 0 16px; flex-basis: 100%; }
@@ -177,6 +180,7 @@
     </div>
     <div data-page="week" hidden>
       <p class="note">明日から6日後までは、この表のとおりに回します（修繕・司令の変更などがあると決め直します）。下線の番号は、その夜を駅などで過ごすので次の日を変えられません。</p>
+      <div class="row"><label><input type="radio" name="wkView" value="set" checked> 編成ごと</label> <label><input type="radio" name="wkView" value="unyo"> 運行番号ごと</label></div>
       <ul class="ng" id="weekWarn" style="margin:2px 0 6px"></ul>
       <div class="list"><table><thead id="weekHead"></thead><tbody id="weekRows"></tbody></table></div>
     </div>
@@ -449,20 +453,46 @@
 
   // ---- 週予定 ----
   const shortText = (t) => ({ "重要部検査": "重要部", "全般検査": "全般" }[t] || t);
+  let wkView = localStorage.getItem("gokkoWeekView") === "unyo" ? "unyo" : "set";
+  document.querySelectorAll('input[name="wkView"]').forEach((r) => {
+    r.checked = r.value === wkView;
+    r.onchange = () => { wkView = r.value; localStorage.setItem("gokkoWeekView", wkView); closeWkMenu(); drawWeek(); };
+  });
+  // 運行番号ごと: その日その運行に入る編成（両数の足りない週予定の編成も、short として入れる）
+  const setsOn = (u, d) => week.rows.filter((r) => r.cells[d].unyo === u);
   function drawWeek() {
     if (!week) return;
     $("weekWarn").innerHTML = week.warnings.map((w) => `<li>${esc(w)}</li>`).join("");
+    if (wkView === "unyo") return drawWeekUnyo();
     $("weekHead").innerHTML = `<tr><th>編成</th>${week.days.map((d) => `<th>${esc(d)}</th>`).join("")}</tr>`;
     let pool = "";
     const rows = [];
     for (const r of week.rows) {
       if (r.pool !== pool) { pool = r.pool; rows.push(`<tr class="group"><td colspan="${week.days.length + 1}">${esc(pool)}</td></tr>`); }
       const tds = r.cells.map((c, i) => {
-        const cls = [c.changed ? "chg" : "", c.out ? "out" : "", !c.unyo && !c.out ? "spare" : "", c.editable ? "edit" : ""].join(" ");
+        const cls = [c.short ? "short" : c.changed ? "chg" : "", c.out ? "out" : "", !c.unyo && !c.out ? "spare" : "", c.editable ? "edit" : ""].join(" ");
         const body = esc(shortText(c.text));
         return `<td class="wk ${cls}" data-d="${i}" data-set="${esc(r.set)}" title="${esc(c.text)}${c.editable ? "（押すと差し替え）" : ""}">${c.fixed && c.unyo ? `<u>${body}</u>` : body}</td>`;
       }).join("");
       rows.push(`<tr><td><b>${esc(r.set)}</b> <span class="muted">${esc(r.model)} ${r.cars}両</span></td>${tds}</tr>`);
+    }
+    $("weekRows").innerHTML = rows.join("");
+  }
+  function drawWeekUnyo() {
+    $("weekHead").innerHTML = `<tr><th>運行</th>${week.days.map((d) => `<th>${esc(d)}</th>`).join("")}</tr>`;
+    const rows = [];
+    for (const u of week.unyos) {
+      const tds = week.days.map((_, d) => {
+        const on = setsOn(u.unyo, d), cars = on.reduce((a, r) => a + r.cars, 0);
+        const short = on.some((r) => r.cells[d].short) || (on.length > 0 && u.need != null && cars < u.need);
+        const fixed = on.some((r) => r.cells[d].fixed && !r.cells[d].short), changed = on.some((r) => r.cells[d].changed);
+        const edit = d >= 1 && u.choosable;
+        const cls = [short ? "short" : changed ? "chg" : "", on.length ? "sets" : "none", edit ? "edit" : ""].join(" ");
+        const body = on.length ? esc(on.map((r) => r.set).join("+")) : "なし";
+        const tip = on.length ? `${on.map((r) => `${r.set}（${r.cars}両）`).join("+")} ${cars}両${u.need != null && cars < u.need ? `・あと${u.need - cars}両` : ""}` : "充当車両なし";
+        return `<td class="wk ${cls}" data-d="${d}" data-unyo="${esc(u.unyo)}" title="${esc(tip)}${edit ? "（押すと差し替え）" : ""}">${fixed ? `<u>${body}</u>` : body}</td>`;
+      }).join("");
+      rows.push(`<tr><td><b>${esc(u.unyo)}</b> <span class="muted">${esc(u.table)}${u.need != null ? ` ${u.need}両` : ""}</span></td>${tds}</tr>`);
     }
     $("weekRows").innerHTML = rows.join("");
   }
@@ -478,12 +508,13 @@
   }
   $("weekRows").onclick = (ev) => {
     const td = ev.target.closest("td.wk.edit"); if (!td) return;
+    if (td.dataset.unyo) return openUnyoMenu(td);
     const set = td.dataset.set, d = +td.dataset.d;
     const row = week.rows.find((r) => r.set === set), c = row.cells[d];
     wkMenu.innerHTML = `<div class="pkhead"><b>${esc(set)}</b> <span class="muted">${esc(week.days[d])}</span><span style="flex:1"></span><button class="small" data-wk-close>×</button></div>
       <div><button data-wk-spare>予備に回す</button>${c.changed ? ` <button data-wk-remove>取り消し</button>` : ""}</div>
       <div class="pkgroup">運行番号を充てる</div>
-      <div>${row.choices.filter((u) => !(week.coupled[d] || []).includes(u)).map((u) => `<button class="pk" data-wk-unyo="${esc(u)}">${esc(u)}</button>`).join("") || '<span class="muted">選べる運行がありません</span>'}</div>`;
+      <div>${row.choices.map((u) => `<button class="pk" data-wk-unyo="${esc(u)}">${esc(u)}</button>`).join("") || '<span class="muted">選べる運行がありません</span>'}</div>`;
     wkMenu.hidden = false;
     wkMenu.onclick = (e) => {
       const b = e.target.closest("button"); if (!b) return;
@@ -492,11 +523,52 @@
       if (b.hasAttribute("data-wk-remove")) return postWeek({ day: d, set, unyo: "", remove: true });
       if (b.dataset.wkUnyo) return postWeek({ day: d, set, unyo: b.dataset.wkUnyo, remove: false });
     };
+    placeWkMenu(td);
+  };
+  function placeWkMenu(td) {
     const r = td.getBoundingClientRect();
     wkMenu.style.left = Math.max(4, Math.min(r.left, innerWidth - wkMenu.offsetWidth - 8)) + "px";
     const below = r.bottom + 4;
     wkMenu.style.top = (below + wkMenu.offsetHeight > innerHeight - 8 ? Math.max(4, r.top - wkMenu.offsetHeight - 4) : below) + "px";
-  };
+  }
+  // 運行番号ごとの表のマス: 入っている編成を予備に回す・取り消す、車庫などの編成を充てる（週予定で充てた編成は組成に足していく）
+  function openUnyoMenu(td) {
+    const unyo = td.dataset.unyo, d = +td.dataset.d, u = week.unyos.find((x) => x.unyo === unyo);
+    const on = setsOn(unyo, d), cars = on.reduce((a, r) => a + r.cars, 0);
+    const mine = on.filter((r) => r.cells[d].changed), mineCars = mine.reduce((a, r) => a + r.cars, 0);
+    const left = u.need != null ? u.need - mineCars : null;
+    // 今の週予定の編成に足して、組成の表のどれかになるものだけ（3両+2両で6両にできない、などを避ける）
+    const canGrow = (pools) => !u.comps.length || u.comps.some((c) => { const rest = c.split("+"); return pools.every((p) => { const i = rest.indexOf(p); if (i < 0) return false; rest.splice(i, 1); return true; }); });
+    const cand = week.rows.filter((r) => r.choices.includes(unyo) && r.cells[d].editable && r.cells[d].unyo !== unyo && (left == null || r.cars <= left)
+      && canGrow(mine.map((m) => m.pool).concat(r.pool)));
+    const now = on.length ? on.map((r) => `<div>${esc(r.set)} <span class="muted">${r.cars}両</span>
+        ${r.cells[d].editable ? ` <button class="small" data-wk-set="${esc(r.set)}" data-wk-spare>予備に回す</button>` : ""}${r.cells[d].changed ? ` <button class="small" data-wk-set="${esc(r.set)}" data-wk-remove>取り消し</button>` : ""}</div>`).join("")
+      : '<span class="muted">充当車両なし</span>';
+    let pool = "";
+    const pick = cand.map((r) => {
+      const head = r.pool !== pool ? `${pool ? "<br>" : ""}<span class="muted">${esc(pool = r.pool)}:</span> ` : "";
+      return `${head}<button class="pk" data-wk-set="${esc(r.set)}" data-wk-unyo="${esc(unyo)}" title="${esc(r.model)} ${r.cars}両・今は ${esc(r.cells[d].text)}">${esc(r.set)}<span class="muted">（${esc(shortText(r.cells[d].text))}）</span></button>`;
+    }).join("");
+    wkMenu.innerHTML = `<div class="pkhead"><b>運行${esc(unyo)}</b> <span class="muted">${esc(week.days[d])}${u.need != null ? `・${u.need}両（今 ${cars}両）` : ""}</span><span style="flex:1"></span><button class="small" data-wk-close>×</button></div>
+      ${now}
+      <div class="pkgroup">編成を充てる${left != null ? `<span class="muted">（週予定で充てた編成に足していきます。あと${left}両まで）</span>` : ""}</div>
+      <div>${pick || '<span class="muted">充てられる編成がありません</span>'}</div>`;
+    wkMenu.hidden = false;
+    wkMenu.onclick = (e) => {
+      const b = e.target.closest("button"); if (!b) return;
+      if (b.hasAttribute("data-wk-close")) return closeWkMenu();
+      const set = b.dataset.wkSet; if (!set) return;
+      if (b.hasAttribute("data-wk-spare")) {
+        // 週予定で充てたのでない組成から1本を抜くと、残りも車庫に戻って運行が空く
+        const rest = on.filter((r) => r.set !== set && !r.cells[d].changed).map((r) => r.set);
+        if (rest.length && !confirm(`${set} を予備に回すと、運行${unyo} の残りの ${rest.join("+")} も車庫に戻り、${week.days[d]}の運行${unyo} は充当車両なしになります。よいですか？`)) return;
+        return postWeek({ day: d, set, unyo: "", remove: false });
+      }
+      if (b.hasAttribute("data-wk-remove")) return postWeek({ day: d, set, unyo: "", remove: true });
+      if (b.dataset.wkUnyo) return postWeek({ day: d, set, unyo: b.dataset.wkUnyo, remove: false });
+    };
+    placeWkMenu(td);
+  }
   document.addEventListener("mousedown", (ev) => { if (!wkMenu.hidden && !wkMenu.contains(ev.target) && !ev.target.closest?.("td.wk.edit")) closeWkMenu(); });
   document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !wkMenu.hidden) closeWkMenu(); });
 
