@@ -19,7 +19,7 @@ namespace Gokko.Tests;
 /// 結果には「場面の見込みどおり」と出し、試験は落とさない。場面の確かめ（Step の中の例外）で、起きたことは別に確かめる。
 /// </param>
 public sealed record Scenario(string Name, string Slice, int Minutes, string About, List<Step> Steps, string? KnownIssue = null,
-    List<(string Rule, string Train)>? Expected = null)
+    List<(string Rule, string Train)>? Expected = null, Action<string>? PrepareData = null)
 {
     /// <summary>記録を置くフォルダの名前。</summary>
     public string Folder => Slice.Replace(":", "") + (Steps.Count > 0 ? "-" + Name : "");
@@ -676,7 +676,8 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
     }
 
     /// <summary>
-    /// 深刻な踏切の特発（自動車の立ち往生。Reasons.json の protect）で、自動運転列車が防護無線を発報する（AiTrains.Crossing.cs。ユーザーが決めた。2026-12-05）。
+    /// 深刻な踏切の特発（Reasons.json の protect）で、自動運転列車が防護無線を発報する（AiTrains.Crossing.cs。ユーザーが決めた。2026-12-05）。
+    /// 本物の表では、いまはどの理由にも protect を付けていない（2026-12-20）。この場面だけ、写した表の「自動車の立ち往生」に protect を付けて仕組みを確かめる。
     /// 駒野3号踏切に「踏切内で自動車が立ち往生している」の特発を出す。最初に見た自動運転列車が踏切の手前で止まって防護無線を発報し、
     /// 受信範囲にいるほかの自動運転列車が「防護無線により停車中」で止まること、司令への報告（停止・防護無線発報・運転再開）が出ることを確かめる。
     /// 発報した列車が止まって1分たったら特発を復帰させる。
@@ -779,7 +780,18 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
 
         return new Scenario(dispatcher ? "踏切の深刻な特発で防護発報（司令員が解除）" : "踏切の深刻な特発で防護発報（司令員不在）", "13:20", 23,
             $"{crossing} に「{reason}」の特発を出す。最初に見た自動運転列車が止まって防護無線を発報し、範囲のほかの列車も止まる。止まって1分後に特発を復帰させ、"
-            + (dispatcher ? "司令員の出勤中は発報が続くのを見てから司令員が解除し、動き出すことを確かめる" : "司令員不在なので発報が自動で解除され、動き出すことを確かめる"), steps);
+            + (dispatcher ? "司令員の出勤中は発報が続くのを見てから司令員が解除し、動き出すことを確かめる" : "司令員不在なので発報が自動で解除され、動き出すことを確かめる"), steps,
+            PrepareData: dir => MarkProtect(dir, reason));
+    }
+
+    /// <summary>試験用に写した Reasons.json で、その理由に protect を付ける（本物の表では付けていない）。</summary>
+    private static void MarkProtect(string dataDir, string reason)
+    {
+        var path = Path.Combine(dataDir, "Reasons.json");
+        var text = File.ReadAllText(path);
+        var key = $"\"reason\": \"{reason}\",";
+        if (!text.Contains(key)) throw new InvalidOperationException($"Reasons.json に「{reason}」がありません");
+        File.WriteAllText(path, text.Replace(key, key + " \"protect\": true,"));
     }
 
     /// <summary>

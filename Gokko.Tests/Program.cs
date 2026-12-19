@@ -234,6 +234,7 @@ public sealed class Run(Scenario scenario, Options opt, string serverDir, string
         // 前の記録・名簿は持ち込まない
         foreach (var f in Directory.GetFiles(Path.Combine(work, "Data"), "Crew.*")) File.Delete(f);
         if (Directory.Exists(Path.Combine(work, "logs"))) Directory.Delete(Path.Combine(work, "logs"), true);
+        scenario.PrepareData?.Invoke(Path.Combine(work, "Data"));
 
         var url = $"http://127.0.0.1:{port}";
         var psi = new ProcessStartInfo("dotnet", $"Gokko.Server.dll --urls {url} --Gokko:AdminKey={Key} --Gokko:Random:Enabled=false")
