@@ -1388,8 +1388,11 @@ public sealed partial class RouteEngine
                 return (st, dist, here);
             }
 
-            // 走っている（現れた）列車。ダイヤから「予定」として出すのは、これ以外の列車
-            var running = _runs.Values.SelectMany(r => new[] { r.Train, r.GameTrain, r.Dia?.Number }).OfType<string>().ToHashSet();
+            // 走っている（現れた）列車。ダイヤから「予定」として出すのは、これ以外の列車。
+            // ただし、この駅で始まる列車が留置線・引上線で入換を待っている間（Near が出さない）は、予定のまま出す（現れてからホームに入るまで行が消えないように）
+            bool WaitingInSiding(TrainRun r) => r.HasPosition && !r.ActualDep.ContainsKey(watch.Id)
+                && r.Stations.FirstOrDefault(s => s.St.Id == watch.Id && !s.Done) is { IsStart: true } s0 && InSiding(r, s0, zone);
+            var running = _runs.Values.Where(r => !WaitingInSiding(r)).SelectMany(r => new[] { r.Train, r.GameTrain, r.Dia?.Number }).OfType<string>().ToHashSet();
 
             var boards = new List<object>();
             foreach (var dir in new[] { Dir.Down, Dir.Up })
@@ -1472,20 +1475,19 @@ public sealed partial class RouteEngine
     /// <summary>
     /// 接近案内に出す、まだ走っていない（現れていない）列車（ダイヤ運転中）。その駅を通るその向きのダイヤの列車で、running にないもの。
     /// T は、その駅の着時刻（始発・通過なら発時刻）。運休（ダイヤから外した区間）・手前の駅の打ち切り（列車別設定）の列車、もう走った列車、
-    /// T を EdgeLateSeconds 過ぎた列車（後運用で折り返してくる列車は除く）は出さない。
+    /// T を EdgeLateSeconds 過ぎた列車（この駅で折り返して次になる後運用の列車は除く）は出さない。
     /// </summary>
     private List<(ArrivalStage Row, double T)> ScheduledArrivals(string stationId, Dir dir, HashSet<string> running, List<PlannedTrain> planned, double now)
     {
         var list = new List<(ArrivalStage Row, double T)>();
-        foreach (var dia in _data.Dia.Values)
+        foreach (var (dia, idx, info) in DiaAtStation(stationId, dir))
         {
             if (running.Contains(dia.Number)) continue;
-            var idx = dia.Stops.FindIndex(s => s.StationId == stationId);
-            if (idx < 0 || TrainInfo(dia.Number) is not { } info || info.Dir != dir) continue;
             if (_data.IsCancelledAt(dia.Number, stationId, departure: false) && _data.IsCancelledAt(dia.Number, stationId, departure: true)) continue;
             // 手前の駅で打ち切る列車（列車別設定）は、この駅に来ない
             if (dia.Stops.Take(idx).Any(s => s.StationId is { } sid && StopChange(dia.Number, dia, sid) == "打ち切り")) continue;
-            var turn = planned.FirstOrDefault(p => p.Train == dia.Number && p.From != null);
+            // 後運用で、この駅で折り返して次になる列車（折り返す前の列車が走っている）
+            var turn = planned.FirstOrDefault(p => p.Train == dia.Number && p.From != null && p.StartId == stationId);
             if (turn == null && _seenAt.TryGetValue(dia.Number, out var seenAt) && NearNow(seenAt) is var seen && seen <= now + 1 && now - seen < 6 * 3600) continue;
 
             var stop = dia.Stops[idx];
@@ -1529,13 +1531,35 @@ public sealed partial class RouteEngine
     {
         if (_data.DiaOf(train) is not { } dia || dia.Stops.FirstOrDefault(s => s.StationId == stationId) is not { } stop) return [];
         if (NearSec(StopArr(dia, stop)) is not { } a || NearSec(stop.Dep) is not { } d || d <= a) return [];
-        return _data.Dia.Values
-            .Where(o => o.Number != dia.Number && TrainInfo(o.Number) is { } oi && oi.Dir == dir)
-            .Select(o => (o.Number, Stop: o.Stops.FirstOrDefault(s => s.StationId == stationId)))
-            .Where(x => x.Stop != null && NearSec(x.Stop.Dep ?? x.Stop.Arr) is { } t && t > a && t < d)
-            .OrderBy(x => NearSec(x.Stop!.Dep ?? x.Stop.Arr))
+        return DiaAtStation(stationId, dir)
+            .Where(o => o.Dia.Number != dia.Number)
+            .Select(o => (o.Dia.Number, T: NearSec(o.Dia.Stops[o.Index].Dep ?? o.Dia.Stops[o.Index].Arr)))
+            .Where(x => x.T is { } t && t > a && t < d)
+            .OrderBy(x => x.T)
             .Select(x => x.Number)
             .ToList();
+    }
+
+    // 駅・向きごとの、その駅を通るダイヤの列車（列車・その駅の行の位置・列番の種類）。ダイヤ（臨時列車の足し外し・運休）が変わったときだけ作り直す。
+    // 接近案内は 2 秒ごと・端末ごとに読まれるので、毎回すべてのダイヤの列番を読み直さない
+    private (Dictionary<string, DiaTrain>? Dia, Dictionary<(string, Dir), List<(DiaTrain Dia, int Index, (string Type, Dir Dir) Info)>> Map) _diaAtStation = (null, new());
+
+    private List<(DiaTrain Dia, int Index, (string Type, Dir Dir) Info)> DiaAtStation(string stationId, Dir dir)
+    {
+        var all = _data.Dia;
+        if (!ReferenceEquals(_diaAtStation.Dia, all))
+        {
+            var map = new Dictionary<(string, Dir), List<(DiaTrain, int, (string, Dir))>>();
+            foreach (var dia in all.Values)
+            {
+                if (TrainInfo(dia.Number) is not { } info) continue;
+                for (var i = 0; i < dia.Stops.Count; i++)
+                    if (dia.Stops[i].StationId is { } sid && dia.Stops.FindIndex(s => s.StationId == sid) == i)
+                        (map.TryGetValue((sid, info.Dir), out var l) ? l : map[(sid, info.Dir)] = new()).Add((dia, i, info));
+            }
+            _diaAtStation = (all, map);
+        }
+        return _diaAtStation.Map.GetValueOrDefault((stationId, dir)) ?? [];
     }
 
     /// <summary>

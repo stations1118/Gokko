@@ -57,6 +57,7 @@
   .t { display: grid; grid-template-columns: 1fr auto; gap: 6px; align-items: center; }
   .t .v { font-family: var(--num); font-weight: 800; font-size: 19px; text-align: right; white-space: nowrap; }
   .t .v.dim, .stage.first .t .v.dim { color: #4f5b6c; letter-spacing: .05em; font-weight: 400; font-size: 15px; }
+  .times .w { font-size: 11px; font-weight: 700; color: #e6d36a; text-align: right; padding-right: 2.6em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .t .k { font-size: 12px; font-weight: 700; border-radius: 3px; padding: 0 5px; background: #33445c; color: #fff; }
   .t.off .k { background: transparent; color: #4f5b6c; border: 1px solid #3a4556; }
   /* 第一列車は大きく */
@@ -89,7 +90,7 @@
 <div id="app"></div>
 <script>
   // 駅の接近案内。?station=駅ID（例 TH71）。2秒ごとに /api/tid/arrivals を読み直す。駅を選ぶと、このブラウザに覚えておく。
-  // 1 列車 1 行で、上り・下りごとに第三接近まで。時刻の欄は「着」と「発」の 2 段。待避で先に出す列車があれば、その列番を「〇〇待ち」と添える
+  // 1 列車 1 行で、上り・下りごとに第三接近まで。時刻の欄は「着」と「発」の 2 段。待避で先に出す列車があれば、着と発の間に「▼ 〇〇 待ち」と出す
   // （駅に来る順に並ぶので、「1561 着 → 1407A 通過 → 1561 発」は、1561 の行（着・発、1407A待ち）、1407A の行の順）。
   // まだ現れていない列車も、ダイヤの計画どおり「予定」として出す。時刻の欄の ・・・・ は時刻がない（通過の着・始発の着・終着の発）
   const params = new URLSearchParams(location.search);
@@ -111,14 +112,15 @@
     if (!s) return `<div class="stage empty${first}"><div class="ord">${ORD[i] || ""}</div><div></div><div></div><div></div></div>`;
     const stCls = s.status === "到着" ? "arrived" : s.status === "通過中" ? "passing" : s.status === "予定" || s.status === "折返" ? "plan" : "";
     const kindBg = typeColor[s.kind] || "#607089";
-    const wait = s.wait && s.wait.length ? s.wait.join("・") + "待ち" : "";
-    const label = s.stage === "通過" ? "通過" : s.stage === "終着" ? "当駅止" : s.stage === "発" ? "当駅始発" : wait;
+    // 待避: 先に出す列車の列番を、時刻の欄の着と発の間に出す（「着 → 1407A 通過 → 発」の順がそのまま見える）
+    const wait = s.wait && s.wait.length ? `<div class="w">▼ ${esc(s.wait.join("・"))} 待ち</div>` : "";
+    const label = s.stage === "通過" ? "通過" : s.stage === "終着" ? "当駅止" : s.stage === "発" ? "当駅始発" : "";
     return `<div class="stage${first}">
       <div class="ord">${ORD[i] || ""}<br><span class="st ${stCls}">${esc(s.status)}</span></div>
       <div><div class="num">${esc(s.train)}</div>
         <div class="sub"><span class="kind" style="background:${kindBg}">${esc(s.type)}</span>${s.dest ? esc(s.dest) + "行" : ""}${label ? "　" + label : ""}${s.delay ? `<span class="delay">+${s.delay}分</span>` : ""}</div></div>
       <div class="trk">${s.track ? `<b>${esc(s.track)}</b>` : `<b class="none">－</b>`}</div>
-      <div class="times">${timeLine("着", s.arr)}${timeLine("発", s.dep)}</div>
+      <div class="times">${timeLine("着", s.arr)}${wait}${timeLine("発", s.dep)}</div>
     </div>`;
   }
 
