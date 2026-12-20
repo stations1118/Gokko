@@ -1138,9 +1138,17 @@ public sealed partial class RouteEngine
     {
         double handle = 0;
         string? first = null, last = null;
-        var items = d.Items.Select(x =>
+        var items = d.Items.Select((x, i) =>
         {
             var sp = DutySpan(x);
+            // 入換の行は、その列車が駅に着いた時刻から、すぐあとの行（休憩を挟まない次の列車）がその駅を出る時刻までを受け持つ（入換中もハンドル）。
+            // 例: 入換 1182C 大道寺 → 乗務 1283C なら、1182C の大道寺着から 1283C の発車まで。次の行がなければ着いた時刻だけ（0分）
+            if (x.Kind == "入換")
+            {
+                var at = sp.Arr ?? sp.Dep;
+                var next = i + 1 < d.Items.Count && d.Items[i + 1].Kind != "休憩" ? DutySpan(d.Items[i + 1]).Dep : null;
+                sp = (sp.From, at, sp.To, next ?? at);
+            }
             if (x.Kind != "休憩")
             {
                 if (DiaTime.DaySec(sp.Dep) is { } t1 && DiaTime.DaySec(sp.Arr) is { } t2 && DiaTime.Wrap(t2 - t1) is > 0 and var span) handle += span; // 0時・4時をまたぐ列車も

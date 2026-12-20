@@ -33,6 +33,29 @@ public static class DutyEditCheck
             var data = GameData.Load(dir);
             var rail = RailData.Load(dir, data.Line);
             File.Copy(Path.Combine(dir, DutyRoster.FileName), Path.Combine(temp.FullName, DutyRoster.FileName));
+
+            // ハンドル: 入換の行は、着いた時刻から次の列車の発車までを数える（見本の 例1: 入換 1182C 大道寺 → 乗務 1283C）
+            File.Copy(Path.Combine(dir, "Duties.sample.csv"), Path.Combine(temp.FullName, "Duties.sample.csv"));
+            var sample = DutyRoster.Load(temp.FullName, rail, "Duties.sample.csv");
+            if (sample.DutyById("例1") is { } ex1 && ex1.Items.Count >= 2 && ex1.Items[0].Kind == "入換")
+            {
+                var clock = new GameClock();
+                var central = new CentralControl(clock);
+                var players = new PlayerRegistry(data, central);
+                var log = new IncidentManager(data, clock, new RandomOptions(), Microsoft.Extensions.Logging.Abstractions.NullLogger<IncidentManager>.Instance);
+                var routes = new RouteEngine(rail, new RunTimeModel(rail), central, players, log, clock, new ConnectionTable(rail), new CrewRoster(temp.FullName), new EventStops());
+                var view = JsonSerializer.SerializeToElement(routes.DutyView(ex1, null), new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                var rows = view.GetProperty("items").EnumerateArray().ToList();
+                var arrived = rail.DiaOf(ex1.Items[0].Train)!.Stops.First(s => s.Name == ex1.Items[0].From);
+                var shuntFrom = rows[0].GetProperty("dep").GetString();
+                var shuntTo = rows[0].GetProperty("arr").GetString();
+                var nextDep = rows[1].GetProperty("dep").GetString();
+                need(shuntFrom == (arrived.Arr ?? arrived.Dep) && shuntTo == nextDep && shuntFrom != shuntTo,
+                    $"入換の行が {shuntFrom}〜{shuntTo}（{ex1.Items[0].Train} の{arrived.Name}着 {arrived.Arr} から {ex1.Items[1].Train} の発 {nextDep} まで のはず）");
+                // 始業は入換の駅に着いた時刻、ハンドルは始業から（休憩の前まで）途切れない
+                need(view.GetProperty("start").GetString() == shuntFrom, $"始業が {view.GetProperty("start")}（{shuntFrom} のはず）");
+            }
+            else need(false, "見本の行路表に 例1（入換で始まる行路）がない");
             var roster = DutyRoster.Load(temp.FullName, rail);
             var range = DutyDiagram.RangeIds(rail).ToHashSet();
             List<DiaStop> InRange(string train) => rail.DiaOf(train)!.Stops.Where(s => s.StationId != null && range.Contains(s.StationId)).ToList();
