@@ -12,6 +12,8 @@ public sealed record Duty(string Id, List<DutyItem> Items);
 /// 行路表（Data/Duties.csv など。勤怠管理で Duties*.csv から選ぶ → DutyRosters）。ない場合は空（行路を使わない運転会）。
 /// 列: 行路番号,順,種別,列車番号,開始駅,終了駅,備考（1行目は見出し）。種別は 乗務・入換・便乗・休憩。
 /// 開始駅・終了駅は、列車の途中から・途中まで乗るときだけ書く（空なら、その列車のダイヤの線区の中の最初・最後の駅）。
+/// 交代（1本の列車を途中駅で2人が受け持つ）は、同じ列番を2つの行路に書き、前の行路の終了駅と次の行路の開始駅を交代する駅にする（備考は「大道寺で交代」など）。
+/// 途中の駅から乗る行は、その駅の着時刻から受け持つ。入換だけの行は、種別「入換」で開始駅と終了駅を同じ駅にする。
 /// 運行番号（編成のつながり）とは別のもの。行路はユーザーが組んで CSV で渡す。
 /// </summary>
 public sealed class DutyRoster
@@ -32,7 +34,7 @@ public sealed class DutyRoster
     public static DutyRoster Load(string dataDir, RailData rail, string fileName = FileName)
     {
         var path = Path.Combine(dataDir, fileName);
-        var roster = new DutyRoster { File = fileName, Exists = System.IO.File.Exists(path) };
+        var roster = new DutyRoster { File = fileName, Exists = System.IO.File.Exists(path), _rail = rail };
         if (!roster.Exists) return roster;
 
         var byId = new Dictionary<string, Duty>();
@@ -105,6 +107,39 @@ public sealed class DutyRoster
         }
 
         return (a.Length - i).CompareTo(b.Length - j);
+    }
+
+    private RailData? _rail;
+
+    /// <summary>
+    /// 行の、列車の時刻表の中の乗る区間（駅の並びの番号。開始駅〜終了駅。空なら時刻表の端）。ダイヤにない列車は null。
+    /// 交代（同じ列車を途中駅で分けて、2つの行路で受け持つ）を、区間で見分けるため。
+    /// </summary>
+    public static (int From, int To)? SectionOf(RailData rail, DutyItem x)
+    {
+        if (x.Kind == "休憩" || rail.DiaOf(x.Train) is not { } d || d.Stops.Count == 0) return null;
+        var a = x.From != null ? d.Stops.FindIndex(s => s.Name == x.From) : -1;
+        var b = x.To != null ? d.Stops.FindLastIndex(s => s.Name == x.To) : -1;
+        if (a < 0) a = 0;
+        if (b < 0) b = d.Stops.Count - 1;
+        return (a, Math.Max(a, b));
+    }
+
+    /// <summary>
+    /// 2つの行が、同じ列車の同じ区間を受け持つか（2人に持たせると重なる）。
+    /// 交代駅でつながるだけ（前の行の終了駅 ＝ 次の行の開始駅）は重ならない。入換だけの行（開始駅 ＝ 終了駅）は、
+    /// 同じ駅の入換どうしか、ほかの行がその駅を通り抜けるときだけ重なる（その駅で終わる・始まる乗務とは重ならない）。
+    /// </summary>
+    public bool Overlaps(DutyItem a, DutyItem b)
+    {
+        if (a.Train != b.Train) return false;
+        if (_rail == null || SectionOf(_rail, a) is not { } p || SectionOf(_rail, b) is not { } q) return true;
+        var pointA = p.From == p.To;
+        var pointB = q.From == q.To;
+        if (pointA && pointB) return p.From == q.From;
+        if (pointA) return q.From < p.From && p.From < q.To;
+        if (pointB) return p.From < q.From && q.From < p.To;
+        return Math.Max(p.From, q.From) < Math.Min(p.To, q.To);
     }
 
     /// <summary>その列車を受け持つ行路（最初に見つかったもの）。</summary>

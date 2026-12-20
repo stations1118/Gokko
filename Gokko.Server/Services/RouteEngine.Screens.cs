@@ -1099,7 +1099,9 @@ public sealed partial class RouteEngine
         if (inLine.Count == 0) inLine = td.Stops;
         var a = x.From != null ? td.Stops.FirstOrDefault(s => s.Name == x.From) ?? inLine[0] : inLine[0];
         var b = x.To != null ? td.Stops.LastOrDefault(s => s.Name == x.To) ?? inLine[^1] : inLine[^1];
-        return (a.Name, a.Dep ?? a.Arr, b.Name, b.Arr ?? b.Dep);
+        // 列車の途中の駅から乗る（交代）ときは、その駅の着時刻から受け持つ（着いた列車を引き継ぐ）
+        var mid = !ReferenceEquals(a, inLine[0]) && a.Arr != null;
+        return (a.Name, mid ? a.Arr : a.Dep ?? a.Arr, b.Name, b.Arr ?? b.Dep);
     }
 
     /// <summary>

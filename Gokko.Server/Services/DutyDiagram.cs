@@ -4,6 +4,7 @@ namespace Gokko.Server.Services;
 /// 勤怠管理の「行路のダイヤ」と「割り当てのない列番」。範囲は館浜〜赤山町（いまの行路表で組んでいる区間）。
 /// ・行路ごとに、乗る列車の区間を駅・時刻の点の並びにする（ダイヤグラムの線）。
 /// ・行路表の時間（いちばん早い始まり〜いちばん遅い終わり）の中で範囲を走りきる列車のうち、どの行路にも入っていない列車を「行路のない列車」にする。
+/// ・行路にある列車でも、範囲の中にどの行路も受け持たない区間（交代で残った区間）があれば、その区間を出す（行路表の時間の外でも）。
 /// </summary>
 public static class DutyDiagram
 {
@@ -11,7 +12,8 @@ public static class DutyDiagram
     public const string EndName = "赤山町";
 
     public sealed record Line(string Train, List<int[]> Points);
-    public sealed record Uncovered(string Train, string Type, string From, string To, int Dep, int Arr, List<int[]> Points);
+    /// <summary>行路のない列車（または交代で残った区間。Part = true）。</summary>
+    public sealed record Uncovered(string Train, string Type, string From, string To, int Dep, int Arr, List<int[]> Points, bool Part);
 
     public static int? Sec(string? text)
     {
@@ -64,39 +66,63 @@ public static class DutyDiagram
     {
         var range = RangeIds(rail);
         var row = range.Select((id, i) => (id, i)).ToDictionary(x => x.id, x => x.i);
-        var inDuty = new HashSet<string>();
+        // 列車ごとに、行路が受け持つ区間（時刻表の駅の並びの番号。乗務・入換。便乗は受け持たない）
+        var covered = new Dictionary<string, List<(int From, int To)>>();
         var duties = roster.Duties.Select(d =>
         {
             var lines = d.Items.Where(x => x.Kind != "休憩" && rail.DiaOf(x.Train) != null).Select(x =>
             {
-                inDuty.Add(x.Train);
+                if (x.Kind != "便乗" && DutyRoster.SectionOf(rail, x) is { } sec)
+                {
+                    if (!covered.TryGetValue(x.Train, out var list)) covered[x.Train] = list = new();
+                    list.Add(sec);
+                }
+
                 return new Line(x.Train, PointsOf(rail.DiaOf(x.Train)!, row, x.From, x.To));
             }).Where(l => l.Points.Count > 0).ToList();
             return new { id = d.Id, user = userOf(d.Id), extras = extrasOf(d.Id), lines };
         }).Where(d => d.lines.Count > 0).ToList();
+        // 便乗だけの列車も、行路にある列車として数える（一覧に出さない）
+        foreach (var d in roster.Duties)
+            foreach (var x in d.Items.Where(x => x.Kind == "便乗"))
+                covered.TryAdd(x.Train, new());
 
         var all = duties.SelectMany(d => d.lines).SelectMany(l => l.Points).Select(p => p[1]).ToList();
         int? from = all.Count > 0 ? all.Min() : null, to = all.Count > 0 ? all.Max() : null;
 
-        // 行路のない列車（行路表の時間に範囲を走るもの）
         var uncovered = new List<Uncovered>();
-        if (from != null)
-            foreach (var d in rail.Dia.Values)
+        foreach (var d in rail.Dia.Values)
+        {
+            // 範囲の中の駅（時刻表の駅の並びの番号）
+            var inRange = Enumerable.Range(0, d.Stops.Count).Where(i => d.Stops[i].StationId is { } sid && row.ContainsKey(sid)).ToList();
+            if (inRange.Count < 2) continue;
+            if (covered.TryGetValue(d.Number, out var secs))
             {
-                if (inDuty.Contains(d.Number)) continue;
-                var pts = PointsOf(d, row, null, null);
-                if (pts.Count < 2) continue;
-                if (pts[0][1] < from || pts[^1][1] > to)
+                // 行路にある列車: 受け持つ区間の外の、範囲の中の区間（交代で残った区間）。行路表の時間の外でも出す
+                if (secs.Count == 0) continue; // 便乗だけ
+                foreach (var (a, b) in Holes(inRange[0], inRange[^1], secs))
                 {
-                    // 0時をまたいだ時間で比べる
-                    if (!(pts[0][1] + 86400 >= from && pts[^1][1] + 86400 <= to)) continue;
-                    foreach (var p in pts) p[1] += 86400;
+                    var pts = PointsOf(d, row, d.Stops[a].Name, d.Stops[b].Name);
+                    if (pts.Count < 2) continue;
+                    uncovered.Add(new Uncovered(d.Number, d.Type, d.Stops[a].Name, d.Stops[b].Name, pts[0][1], pts[^1][1], pts, true));
                 }
 
-                var first = d.Stops.First(s => s.StationId != null && row.ContainsKey(s.StationId));
-                var last = d.Stops.Last(s => s.StationId != null && row.ContainsKey(s.StationId));
-                uncovered.Add(new Uncovered(d.Number, d.Type, first.Name, last.Name, pts[0][1], pts[^1][1], pts));
+                continue;
             }
+
+            // 行路のない列車（行路表の時間に範囲を走るもの）
+            if (from == null) continue;
+            var whole = PointsOf(d, row, null, null);
+            if (whole.Count < 2) continue;
+            if (whole[0][1] < from || whole[^1][1] > to)
+            {
+                // 0時をまたいだ時間で比べる
+                if (!(whole[0][1] + 86400 >= from && whole[^1][1] + 86400 <= to)) continue;
+                foreach (var p in whole) p[1] += 86400;
+            }
+
+            uncovered.Add(new Uncovered(d.Number, d.Type, d.Stops[inRange[0]].Name, d.Stops[inRange[^1]].Name, whole[0][1], whole[^1][1], whole, false));
+        }
 
         return new
         {
@@ -105,5 +131,21 @@ public static class DutyDiagram
             duties,
             uncovered = uncovered.OrderBy(x => x.Dep).ToList()
         };
+    }
+
+    /// <summary>first〜last のうち、secs（受け持つ区間）のどれにも入らない区間（2駅以上）。</summary>
+    public static List<(int From, int To)> Holes(int first, int last, List<(int From, int To)> secs)
+    {
+        var holes = new List<(int, int)>();
+        var at = first;
+        foreach (var (a, b) in secs.Where(s => s.To > s.From).OrderBy(s => s.From))
+        {
+            if (a > at) holes.Add((at, Math.Min(a, last)));
+            at = Math.Max(at, b);
+            if (at >= last) break;
+        }
+
+        if (at < last) holes.Add((at, last));
+        return holes.Where(h => h.Item2 > h.Item1).ToList();
     }
 }
