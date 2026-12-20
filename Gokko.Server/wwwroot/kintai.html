@@ -225,7 +225,7 @@
           交代（途中駅での乗務員の交代）は、行路の板を1枚選び、交代する駅（停車駅でなくてもよい）と残すほうを選んで［交代にする］を押します。残りの区間は「未割り当て」の行に「残」の板で出るので、引き継ぐ行路へ移します。交代した板には「交」が付き、後半の行路は交代する駅の着時刻から始まります。<br>
           未割り当ての一覧にない列車は、「列番を入れて加える」で列番を入れ、種別（乗務・入換のみ・便乗）と乗る駅・降りる駅を選んで、移す先の行路へ加えます。「大道寺入換のみ」は、着いた列車の列番で「入換のみ」にして、入換の駅に大道寺を選びます。未割り当ての板を1枚選ぶと、その列番と区間がここに入るので、乗る駅・降りる駅を選び直して加えることもできます。<br>
           列車と列車の間の細いセルで、「－（なし）」「休憩」「渡り」「待機」を選べます。待機は、同じ編成の折返しを待つ間です。渡りは、乗り換えのために駅を移ること・ほかの編成に乗り換えることで、「赤換」のように乗り換える駅の頭の字を出します。下の数字は間の分数です。<br>
-          決まり: 休憩は5分以上。渡りは3分以上（赤山町は5分以上）、30分までが目安。前の列車の着駅と次の列車の発駅が違うときは渡りにします。ハンドル（列車に乗っている時間の合計。乗務・便乗は乗る駅の発（途中の駅からなら着）から降りる駅の着まで、入換は着いた時刻から次の列車の発車まで。休憩・渡り・待機は入れない）は 7:45／15:30 が目安で、近いほうとの差を出します（30分より多く超えると赤）。外れた間は赤（目安を超えるだけなら黄）にし、「注意」の欄に書きます。<br>
+          決まり: 休憩は5分以上。渡りは3分以上（赤山町は5分以上）、30分までが目安。前の列車の着駅と次の列車の発駅が違うときは渡りにします。ハンドル（列車に乗っている時間の合計。乗務・便乗は乗る駅の発（途中の駅からなら着）から降りる駅の着まで、入換は着いた時刻から次の列車の発車まで。待機（同じ編成の折返し待ち）も入れる。休憩・渡りは入れない）は 7:45／15:30 が目安で、近いほうとの差を出します（30分より多く超えると赤）。外れた間は赤（目安を超えるだけなら黄）にし、「注意」の欄に書きます。<br>
           移したあとは、列車を発車の順に並べ直します。前から隣り合っていた列車の間はそのまま、新しく隣り合った間は5分以上あけば休憩にします。列車のなくなった行路は消えます。組んだ行路表は「書く先」の名前の CSV に書き、そのまま使います。空なら、いまの行路表が勤怠管理で作ったものならそれに、手で作ったものなら Duties.edit.csv に書きます（手で作った行路表は書き換えません）。</div>
         <div class="row legend">色: <span class="tc k-ltd" style="width:auto;cursor:default">特急</span><span class="tc k-kai" style="width:auto;cursor:default">快急</span><span class="tc k-kyu" style="width:auto;cursor:default">急行</span><span class="tc k-ku" style="width:auto;cursor:default">区急</span><span class="tc k-exp" style="width:auto;cursor:default">準急</span><span class="tc" style="width:auto;cursor:default">普通</span><span class="tc k-loc2" style="width:auto;cursor:default">普通（大道寺から先）</span><span class="tc k-dead" style="width:auto;cursor:default">回送・試運転</span></div>
         <div class="row">移す先: <select id="moveTo"></select> <input id="moveNew" type="text" size="8" maxlength="12" placeholder="例: 臨1">
@@ -705,8 +705,8 @@
     // 列車のセル: 列番・発駅と発時刻・着駅と着時刻。色は種別（特急＝赤・快急＝紫・急行＝オレンジ・区急＝緑・準急＝青・ダイヤの画面と同じ色。普通＝白・館浜を通らない普通（大道寺から先）＝薄い緑・回送と試運転＝灰）
     const typeClass = (type, viaTatehama) => type === "特急" ? "k-ltd" : type === "快急" ? "k-kai" : type === "急行" ? "k-kyu" : type === "区急" ? "k-ku" : type === "準急" ? "k-exp"
       : type === "回送" || type === "試運転" ? "k-dead" : type === "普通" && !viaTatehama ? "k-loc2" : "";
-    const cell = (k, t, cls, mark, from, dep, to, arr, title) => `<div class="tc ${cls} ${picked.has(k) ? "on" : ""}" data-pick="${esc(k)}" title="${esc(title)}">
-      <b>${esc(t)}${mark ? `<small>(${esc(mark)})</small>` : ""}</b><span>${esc(from || "")}${dep}発</span><span>${esc(to || "")}${arr}着</span></div>`;
+    const cell = (k, t, cls, mark, from, dep, to, arr, title, depWord = "発", arrWord = "着") => `<div class="tc ${cls} ${picked.has(k) ? "on" : ""}" data-pick="${esc(k)}" title="${esc(title)}">
+      <b>${esc(t)}${mark ? `<small>(${esc(mark)})</small>` : ""}</b><span>${esc(from || "")}${dep}${depWord}</span><span>${esc(to || "")}${arr}${arrWord}</span></div>`;
     // 時刻（"15:24:00"）を秒に。4時前は翌日（0時をまたぐ行路）
     const sec = (t) => { if (!t) return null; const [h, m, s] = t.split(":").map(Number); const v = h * 3600 + m * 60 + (s || 0); return h < 4 ? v + 86400 : v; };
     // 間のセルの決まり（休憩は5分以上。渡りは3分以上・赤山町は5分以上、30分まで。着駅と発駅が違えば渡り。時間が重なれば不可）
@@ -740,7 +740,8 @@
             <div>${kind === "渡り" ? `<b>${esc((x.from || "").slice(0, 1))}換</b> ` : ""}${c.min != null ? `${c.min}分` : ""}</div></div>`;
         }
         html += cell(pickKey(v.id, x.train, x.from, x.to, x.kind), x.train, typeClass(x.type, x.viaTatehama), (x.kind === "乗務" ? "" : x.kind.slice(0, 1)) + ((x.note || "").includes("交代") ? "交" : ""), x.from, hm(x.dep), x.to, hm(x.arr),
-          `${x.kind} ${x.type || ""} ${x.from || ""} ${hm(x.dep)} → ${x.to || ""} ${hm(x.arr)}${x.note ? "　" + x.note : ""}`);
+          `${x.kind} ${x.type || ""} ${x.from || ""} ${hm(x.dep)}${x.depIsArr ? "着" : "発"} → ${x.to || ""} ${hm(x.arr)}${x.kind === "入換" ? "まで" : "着"}${x.note ? "　" + x.note : ""}`,
+          x.depIsArr ? "着" : "発", x.kind === "入換" ? "まで" : "着");
         prev = x; gap = null;
       }
       return { html: `<div class="strip">${html}</div>`, notes };
@@ -751,7 +752,7 @@
     if (drag) return; // 板をつかんで動かしている最中も描き直さない
     setHtml($("editList"), `<table><tr><th>行路</th><th>始業</th><th>終業</th><th>ハンドル</th><th>担当者</th><th>乗務列車</th><th>注意</th></tr>
       <tr data-drop="" data-unassign="1"><td class="${noDuty.length ? "ng" : ""}">未割り当て</td><td colspan="3" class="muted">${noDuty.length} 本</td><td></td><td class="strips"><div class="strip" style="flex-wrap:wrap;row-gap:2px">${noDuty.map((u) =>
-        cell(pickKey("", u.train, u.from, u.to, ""), u.train, typeClass(u.type, true), u.part ? "残" : "", u.from, hms(u.dep), u.to, hms(u.arr), `${u.type} ${u.from} ${hms(u.dep)} → ${u.to} ${hms(u.arr)}${u.part ? "（交代で残った区間）" : ""}`)).join("") || `<span class="muted">（ここへ落とすと行路から外します）</span>`}</div></td><td></td></tr>
+        cell(pickKey("", u.train, u.from, u.to, ""), u.train, typeClass(u.type, true), u.part ? "残" : "", u.from, hms(u.dep), u.to, hms(u.arr), `${u.type} ${u.from} ${hms(u.dep)} → ${u.to} ${hms(u.arr)}${u.part ? "（交代で残った区間）" : ""}`, u.depIsArr ? "着" : "発")).join("") || `<span class="muted">（ここへ落とすと行路から外します）</span>`}</div></td><td></td></tr>
       ${data.duties.map((d) => { const v = d.view, s = strip(v); return `<tr data-drop="${esc(v.id)}">
         <td class="mono">${esc(v.id)}</td><td class="mono">${hm(v.start)}</td><td class="mono">${hm(v.end)}</td><td class="mono">${handleText(v.handleMinutes)}</td>
         <td class="mono">${d.user ? "ID:" + esc(d.user) : `<span class="muted">なし</span>`}</td>

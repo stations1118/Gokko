@@ -54,6 +54,18 @@ public static class DutyEditCheck
                     $"入換の行が {shuntFrom}〜{shuntTo}（{ex1.Items[0].Train} の{arrived.Name}着 {arrived.Arr} から {ex1.Items[1].Train} の発 {nextDep} まで のはず）");
                 // 始業は入換の駅に着いた時刻、ハンドルは始業から（休憩の前まで）途切れない
                 need(view.GetProperty("start").GetString() == shuntFrom, $"始業が {view.GetProperty("start")}（{shuntFrom} のはず）");
+                need(rows[0].GetProperty("depIsArr").GetBoolean(), "入換の行の始まりが着時刻（depIsArr）になっていない");
+
+                // 待機（同じ編成の折返し待ち）はハンドルに入れ、休憩・渡りは入れない
+                int Handle(string note)
+                {
+                    var trains = ex1.Items.Where(x => x.Kind == "乗務").Take(2).ToList();
+                    var items = new List<DutyItem> { trains[0] with { Order = 1 }, new(2, "休憩", "", trains[0].To, null, note), trains[1] with { Order = 3 } };
+                    var v = JsonSerializer.SerializeToElement(routes.DutyView(new Duty("試待", items), null), new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                    return v.GetProperty("handleMinutes").GetInt32();
+                }
+                var (brk, transfer, wait) = (Handle("10分"), Handle("渡り10分"), Handle("待機10分"));
+                need(brk == transfer && wait > brk, $"ハンドル: 休憩 {brk}分・渡り {transfer}分・待機 {wait}分（待機だけ間の分が増えるはず）");
             }
             else need(false, "見本の行路表に 例1（入換で始まる行路）がない");
             var roster = DutyRoster.Load(temp.FullName, rail);

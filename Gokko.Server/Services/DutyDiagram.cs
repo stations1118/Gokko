@@ -12,8 +12,8 @@ public static class DutyDiagram
     public const string EndName = "赤山町";
 
     public sealed record Line(string Train, List<int[]> Points);
-    /// <summary>行路のない列車（または交代で残った区間。Part = true）。</summary>
-    public sealed record Uncovered(string Train, string Type, string From, string To, int Dep, int Arr, List<int[]> Points, bool Part);
+    /// <summary>行路のない列車（または交代で残った区間。Part = true）。DepIsArr: 始まりの時刻が着時刻（画面に「着」と出す）。</summary>
+    public sealed record Uncovered(string Train, string Type, string From, string To, int Dep, int Arr, List<int[]> Points, bool Part, bool DepIsArr);
 
     public static int? Sec(string? text)
     {
@@ -104,7 +104,7 @@ public static class DutyDiagram
                 {
                     var pts = PointsOf(d, row, d.Stops[a].Name, d.Stops[b].Name);
                     if (pts.Count < 2) continue;
-                    uncovered.Add(new Uncovered(d.Number, d.Type, d.Stops[a].Name, d.Stops[b].Name, pts[0][1], pts[^1][1], pts, true));
+                    uncovered.Add(new Uncovered(d.Number, d.Type, d.Stops[a].Name, d.Stops[b].Name, pts[0][1], pts[^1][1], pts, true, d.Stops[a].Arr != null));
                 }
 
                 continue;
@@ -121,7 +121,7 @@ public static class DutyDiagram
                 foreach (var p in whole) p[1] += 86400;
             }
 
-            uncovered.Add(new Uncovered(d.Number, d.Type, d.Stops[inRange[0]].Name, d.Stops[inRange[^1]].Name, whole[0][1], whole[^1][1], whole, false));
+            uncovered.Add(new Uncovered(d.Number, d.Type, d.Stops[inRange[0]].Name, d.Stops[inRange[^1]].Name, whole[0][1], whole[^1][1], whole, false, d.Stops[inRange[0]].Arr != null));
         }
 
         return new
