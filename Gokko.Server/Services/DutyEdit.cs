@@ -87,14 +87,20 @@ public static class DutyEdit
     /// 行路の列車を時刻の順に並べる（Dep・Arr は行路の始まりの日の0時からの秒）。泊まり行路は、翌朝の列車を +1日 にして夜の列車のあとに並べる:
     /// 前からある行は行路表の順に見て、休憩の行を挟んで時刻が30分より前へ戻ったら翌日（夜の列車のあと仮眠して翌朝・翌日の夕方の列車）。
     /// ただし戻りが8時間より短いときは、休憩の備考の分数が翌日として合うときだけ（休憩を挟まない戻り・合わない戻りは、重なりとしてそのまま残す）。
-    /// ほかから移した行・新しく入れた行は、行路が前から日をまたいでいるときだけ、その日と翌日のうち、前からある行の時間帯に近いほう（日をまたいでいない行路は翌日にしない）。
+    /// 間の行（休憩・待・交・換）を挟んで8時間より前へ戻ったときも翌日（間の種類は問わない）。
+    /// ほかから移した行・新しく入れた行:
+    /// 前からある行がもう日をまたいでいれば、その日と翌日のうち、いちばん近い前からある列車のほう（泊まり行路の頭にも、2日目にも足せる）。
+    /// まだ日をまたいでいなければ、行路番号に「泊」があれば泊まり行路として、前からある行の始まり（前からある行がなければ、入れる列車の発車の、いちばん長くあいた所のあと）より前に発車する列車を翌日にする。
+    /// 「泊」がなければ、翌日のほうが前からある行の時間帯に4時間以上近いときだけ翌日（前からある行がなければ、発車を24時間の輪に並べ、いちばん長くあいた所を行路の外とする）。
+    /// どれも1本ずつ決めるので、選んだ順では変わらない。
     /// </summary>
-    private static List<(Item x, (int Dep, int Arr, string? FromName, string? ToName) s)> Ordered(RailData rail, List<Item> items)
+    private static List<(Item x, (int Dep, int Arr, string? FromName, string? ToName) s)> Ordered(RailData rail, List<Item> items, string id)
     {
         const int Day = 24 * 3600, Back = 30 * 60;
         var res = new List<(Item x, (int Dep, int Arr, string? FromName, string? ToName) s)>(items.Count);
         int? last = null, lo = null, hi = null;
         var day = 0;
+        var anchors = new List<(int Dep, int End)>();
         (int Dep, int Arr, string? FromName, string? ToName) Shift((int Dep, int Arr, string? FromName, string? ToName) s, int add)
         {
             if (s.Dep == int.MaxValue) return s;
@@ -111,23 +117,47 @@ public static class DutyEdit
         foreach (var x in items.Where(x => x.Anchored))
         {
             var s = Span(rail, x);
-            if (s.Dep != int.MaxValue && last is { } l && s.Dep + day < l - Back && x.BreakNote != null && GapKindOf(x.BreakNote) == GapBreak
+            if (s.Dep != int.MaxValue && last is { } l && s.Dep + day < l - Back && x.BreakNote != null
                 && (s.Dep + day < l - 8 * 3600 || (BreakMinutes.Match(x.BreakNote) is { Success: true } bm && int.Parse(bm.Groups[1].Value) * 60 >= s.Dep + day + Day - l - 3600)))
                 day += Day;
             s = Shift(s, day);
             if (s.Dep != int.MaxValue) last = Math.Max(last ?? s.Dep, s.Arr == int.MaxValue ? s.Dep : s.Arr);
             Seen(s);
+            if (s.Dep != int.MaxValue) anchors.Add((s.Dep, s.Arr == int.MaxValue ? s.Dep : s.Arr));
             res.Add((x, s));
         }
-        foreach (var x in items.Where(x => !x.Anchored))
+        var added = items.Where(x => !x.Anchored).Select(x => (x, s: Span(rail, x))).ToList();
+        int? cut = null; // 前からある行がないとき: この時刻より前の発車は翌日
+        var tomari = id.Contains('泊');
+        if (tomari && lo is { } start) cut = start;
+        if (lo == null)
         {
-            var s = Span(rail, x);
-            if (s.Dep != int.MaxValue && day > 0 && lo is { } a && hi is { } b)
+            var deps = added.Where(t => t.s.Dep != int.MaxValue).Select(t => t.s.Dep).Order().ToList();
+            // 輪の継ぎ目（最後から翌日の最初まで）。泊まり行路は日をまたぐので、継ぎ目は選ばない
+            var (gap, at) = deps.Count == 0 || tomari ? (0, -1) : (deps[0] + Day - deps[^1], -1);
+            for (var i = 0; i + 1 < deps.Count; i++)
+                if (deps[i + 1] - deps[i] > gap) (gap, at) = (deps[i + 1] - deps[i], i);
+            if (at >= 0) cut = deps[at + 1];
+        }
+        int? a0 = lo, b0 = hi;
+        foreach (var (x, s0) in added)
+        {
+            var s = s0;
+            if (s.Dep != int.MaxValue)
             {
-                int Dist(int t) => t < a ? a - t : t > b ? t - b : 0;
-                if (Dist(s.Dep + Day) < Dist(s.Dep)) s = Shift(s, Day);
+                if (day > 0)
+                {
+                    int Near(int t) => anchors.Min(a => t < a.Dep ? a.Dep - t : t > a.End ? t - a.End : 0);
+                    if (Near(s.Dep + Day) < Near(s.Dep)) s = Shift(s, Day);
+                }
+                else if (tomari) { if (cut is { } c0 && s.Dep < c0) s = Shift(s, Day); }
+                else if (a0 is { } a && b0 is { } b)
+                {
+                    int Dist(int t) => t < a ? a - t : t > b ? t - b : 0;
+                    if (Dist(s.Dep + Day) + 4 * 3600 <= Dist(s.Dep)) s = Shift(s, Day);
+                }
+                else if (cut is { } c && s.Dep < c) s = Shift(s, Day);
             }
-            Seen(s);
             res.Add((x, s));
         }
         return res.OrderBy(t => t.s.Dep).ToList();
@@ -347,7 +377,7 @@ public static class DutyEdit
         if (outFile == null) return (null, nameErr);
         var (duties, order, gaps) = Copy(roster);
         if (!duties.TryGetValue(id, out var items)) return (null, $"行路 {id} はありません");
-        var sortedItems = Ordered(rail, items).Select(t => t.x).ToList();
+        var sortedItems = Ordered(rail, items, id).Select(t => t.x).ToList();
         var i = sortedItems.FindIndex(x => x.Train == key);
         if (i < 0) return (null, $"行路 {id} に {key} はありません");
         if (i == sortedItems.Count - 1) return (null, $"{key} は行路 {id} の最後の列車なので、あとに間はありません");
@@ -429,7 +459,7 @@ public static class DutyEdit
 
         foreach (var id in order.OrderBy(x => x, DutyRoster.IdOrder))
         {
-            var items = Ordered(rail, duties[id]);
+            var items = Ordered(rail, duties[id], id);
             var n = 0;
             (Item x, (int Dep, int Arr, string? FromName, string? ToName) s)? prev = null;
             foreach (var t in items)

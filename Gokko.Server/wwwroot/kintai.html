@@ -227,7 +227,7 @@
           行路の切れ目には記号が付きます。<b>交</b>＝別の乗務員と担当列車を取り替える。<b>渡</b>＝別の乗務員に担当列車を渡す（次が休憩や退勤）。<b>取</b>＝別の乗務員から担当列車を取る（前が出勤や休憩）。<b>待</b>＝ホームで次列車を待つ（同じ編成の折返しのほか、渡して別の人から取るときも）。<b>換</b>＝運転してきた列車を降り、次に運転する列車に移る（入庫して出庫など）。<br>
           列車と列車の間の細いセルで、「自動」「休憩」「交」「待」「換」を選べます。自動なら、ほかの行路との交代から決めます（渡す相手と取る相手が同じ行路なら交、どちらかに相手がいれば待、相手がいなければ同じ編成の折返しなら待、ほかは換）。換は「赤換」のように駅の頭の字を出します。下の数字は間の分数です。取・渡は、列車の板の右上に出ます。<br>
           決まり: 休憩は5分以上。換は3分以上（赤山町は5分以上）、30分までが目安。前の列車の着駅と次の列車の発駅が違うときは換にします。ハンドル（列車に乗っている時間の合計。乗務・便乗は乗る駅の発（途中の駅からなら着）から降りる駅の着まで、入換は着いた時刻から次の列車の発車まで。切れ目が待・交の間も入れる。休憩・換・渡・取の間は入れない）は 7:45／15:30 が目安で、近いほうとの差を出します（30分より多く超えると赤）。外れた間は赤（目安を超えるだけなら黄）にし、「注意」の欄に書きます。<br>
-          移したあとは、列車を発車の順に並べ直します。前から隣り合っていた列車の間はそのまま、新しく隣り合った間は5分以上あけば休憩にします。列車のなくなった行路は消えます。組んだ行路表は「書く先」の名前の CSV に書き、そのまま使います。空なら、いまの行路表が勤怠管理で作ったものならそれに、手で作ったものなら Duties.edit.csv に書きます（手で作った行路表は書き換えません）。</div>
+          移したあとは、列車を発車の順に並べ直します。前から隣り合っていた列車の間はそのまま、新しく隣り合った間は5分以上あけば休憩にします。列車のなくなった行路は消えます。泊まり行路（行路番号に「泊」）では、始まりより前に発車する列車（翌朝の列車）を翌日として、夜の列車のあとに並べます。もう日をまたいでいる行路では、いちばん近い列車の日に並べます（頭にも2日目にも足せます）。「泊」のない行路は、翌日のほうがずっと近いときだけ翌日にします。組んだ行路表は「書く先」の名前の CSV に書き、そのまま使います。空なら、いまの行路表が勤怠管理で作ったものならそれに、手で作ったものなら Duties.edit.csv に書きます（手で作った行路表は書き換えません）。</div>
         <div class="row legend">色: <span class="tc k-ltd" style="width:auto;cursor:default">特急</span><span class="tc k-kai" style="width:auto;cursor:default">快急</span><span class="tc k-kyu" style="width:auto;cursor:default">急行</span><span class="tc k-ku" style="width:auto;cursor:default">区急</span><span class="tc k-exp" style="width:auto;cursor:default">準急</span><span class="tc" style="width:auto;cursor:default">普通</span><span class="tc k-loc2" style="width:auto;cursor:default">普通（大道寺から先）</span><span class="tc k-dead" style="width:auto;cursor:default">回送・試運転</span></div>
         <div class="row">移す先: <select id="moveTo"></select> <input id="moveNew" type="text" size="8" maxlength="12" placeholder="例: 臨1">
           　書く先: Duties.<input id="editName" type="text" size="12" maxlength="40" placeholder="空なら自動">.csv
@@ -732,15 +732,15 @@
     const strip = (v) => {
       let html = "", prev = null, gap = null, prevArr = null;
       const notes = [];
-      // 泊まり行路: 行路の順に見て、休憩の行を挟んで時刻が30分より前へ戻ったら翌日（夜の列車のあと仮眠して翌朝・翌日の夕方の列車）。
-      // 戻りが8時間より短いときは、休憩の備考の分数が翌日として合うときだけ（サーバーの DutyEdit.Ordered と同じ決まり。ほかの戻りは重なりとして赤くする）
+      // 泊まり行路: 行路の順に見て、間の行（休憩・待・交・換）を挟んで時刻が30分より前へ戻ったら翌日（夜の列車のあと仮眠して翌朝・翌日の夕方の列車）。
+      // 戻りが8時間より短いときは、間の備考の分数が翌日として合うときだけ（サーバーの DutyEdit.Ordered と同じ決まり。ほかの戻りは重なりとして赤くする）
       let day = 0, last = null;
       for (const x of v.items) {
         if (x.kind === "休憩") { gap = x; continue; }
         let dep = sec(x.dep), arr = sec(x.arr);
         if (dep != null) {
           dep += day;
-          const brk = gap && (gap.gap || "休憩") === "休憩", nap = brk && /(\d+)分(?!.*\d+分)/.exec(gap.note || "");
+          const brk = !!gap, nap = brk && /(\d+)分(?!.*\d+分)/.exec(gap.note || "");
           if (last != null && dep < last - 30 * 60 && brk && (dep < last - 8 * 3600 || (nap && +nap[1] * 60 >= dep + 86400 - last - 3600))) { day += 86400; dep += 86400; }
         }
         if (arr != null) { arr += day; if (dep != null && arr < dep) arr += 86400; }
