@@ -1630,6 +1630,9 @@ public sealed partial class AiTrains : BackgroundService
         NoteSpawned(number);
         t.Number = number;
         t.Dia = nd;
+        // 前の列番の打ち切り（特発臨の元の列車は発駅で打ち切り）の印は外す。残すと、打ち切りが外れたときに、前の列番の打ち切った先の駅を
+        // 新しい列番の停車駅のあとに足し戻してしまう（浜園で特発臨 9684C（新野崎行）に変わった 1684C が、新野崎で折り返さず江ノ原へ向かった）
+        (t.CutStation, t.CutRest, t.CutWasStop) = (null, null, false);
         t.Dir = dir;
         t.Shown = null;
         t.StartStation = st.Name;

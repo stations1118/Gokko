@@ -231,7 +231,8 @@ public sealed class TurnChanges(RailData rail)
     }
 
     /// <summary>列車 train の後運用を next に差し替える。うまくいかなければ理由を返す。source は記録の頭（省くと司令員。特発臨が自動でつなぐときは InstructionSource.Tokuhatsu）。</summary>
-    public string? Set(string train, string next, InstructionSource? source = null)
+    /// turn は、つなぐ形（入換で折り返すなど）を決めて渡すとき。省くと「発」（着いた番線から出る）。
+    public string? Set(string train, string next, InstructionSource? source = null, DiaTurn? turn = null)
     {
         string message;
         string? station;
@@ -252,7 +253,7 @@ public sealed class TurnChanges(RailData rail)
             if (_direct.ContainsKey(a.Number)) return $"{a.Number} は直接折返にしています。先に取り消してください";
             if (x != null && _direct.ContainsKey(x.Number)) return $"{x.Number} は直接折返にしています。先に取り消してください";
             var curX = x == null ? null : _over.TryGetValue(x.Number, out var ox) ? ox : x.Turn;
-            var newA = x != null ? curX : new DiaTurn("折返", c.Number, c.Stops[0].Dep ?? c.Stops[0].Arr, "発");
+            var newA = x != null ? curX : turn ?? new DiaTurn("折返", c.Number, c.Stops[0].Dep ?? c.Stops[0].Arr, "発");
             var newX = curA;
 
             Put(a, newA);
