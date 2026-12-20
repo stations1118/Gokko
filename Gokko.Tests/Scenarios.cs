@@ -35,6 +35,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         var list = PlainSlices.Select(s => Plain(s, minutes)).ToList();
         list.AddRange(Operations());
         list.Add(TokuhatsuCancel());
+        list.Add(TokuhatsuChain());
         list.Add(CrossingStop());
         list.Add(GroupCancel());
         list.Add(GroupSwap());
@@ -1042,6 +1043,85 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             new(15.5, "特発臨 9684C を取り消す", d => Cancel(d, "9684C")),
             new(16, "後運用が時刻表どおりに戻り、記録に2件（司令員の差し替えは1件）", d => AllBack(d, "9684C", 2, 1))
         ]);
+    }
+
+    /// <summary>
+    /// 特発臨を折り返してつなぐ（終点のあと「次運用も特発臨」。2026-12-20）。走っている 1684C から浜園で特発臨 9684C（新野崎行）を立て、
+    /// 新野崎で入換して折り返す 9685C（駒野行）、駒野で折り返す 9686C（新野崎行）をつなぐ（終点の番線は空けておき、サーバーが選ぶ）。前の特発臨の後運用がつないだ特発臨になり、
+    /// 運行（84）・タブレット・通告が出ること、9685C・9686C は自動運転の列車として時刻表から出さず、前の特発臨が折り返して走ること、
+    /// 9684C を取り消すと、つないだ2本も一緒に取り消すことを確かめる。
+    /// </summary>
+    private static Scenario TokuhatsuChain()
+    {
+        bool seen85 = false, seen86 = false;
+        async Task<Dictionary<string, string?>> Turns(Driver d) => await d.TurnsAsync();
+        async Task<JsonElement> List(Driver d) => (await d.GetAdminAsync("rinji")).GetProperty("list");
+        var steps = new List<Step>
+        {
+            new(14.5, "走っている 1684C から浜園で特発臨 9684C を立て、新野崎で折り返す 9685C、駒野で折り返す 9686C をつなぐ", async d =>
+            {
+                d.Log($"1684C: {await d.AiWhereAsync("1684C") ?? "走っていない"}");
+                d.Log($"特発臨 9684C: {await d.TokuhatsuAsync(new() { ["train"] = "1684C", ["station"] = "TH70", ["number"] = "9684C", ["type"] = "準急", ["dest"] = "TH67", ["linkTurn"] = false })}");
+                d.Log($"特発臨 9685C: {await d.TokuhatsuAsync(new() { ["after"] = "9684C", ["number"] = "9685C", ["type"] = "準急", ["dest"] = "TH75" })}");
+                d.Log($"特発臨 9686C: {await d.TokuhatsuAsync(new() { ["after"] = "9685C", ["number"] = "9686C", ["type"] = "準急", ["dest"] = "TH67" })}");
+                var again = await d.TryPostAsync("rinji", new { after = "9684C", number = "9687C", type = "準急", stops = new object[] { new { st = "TH67", stop = "停", dep = "17:30" }, new { st = "TH70", stop = "停", arr = "17:35" } } });
+                if (again.Ok) throw new InvalidOperationException("9684C に、折返の特発臨を2本つなげてしまいました");
+                d.Log($"2本目の折返は断られた: {again.Message}");
+            }),
+            new(15, "後運用が 9684C → 9685C → 9686C になり、運行84・タブレットに出る", async d =>
+            {
+                var turns = await Turns(d);
+                if (turns.GetValueOrDefault("9684C") != "9685C") throw new InvalidOperationException($"9684C の後運用が {turns.GetValueOrDefault("9684C") ?? "なし"} です（9685C のはず）");
+                if (turns.GetValueOrDefault("9685C") != "9686C") throw new InvalidOperationException($"9685C の後運用が {turns.GetValueOrDefault("9685C") ?? "なし"} です（9686C のはず）");
+                foreach (var r in (await List(d)).EnumerateArray())
+                    d.Log($"特発臨 {r.GetProperty("number").GetString()}: {r.GetProperty("from").GetString()} {r.GetProperty("station").GetString()} {r.GetProperty("track")}番線 {r.GetProperty("dep").GetString()} → {r.GetProperty("dest").GetString()}");
+                var token = await d.CrewTokenAsync("試験の車両部（折返の特発臨）", "車両部");
+                var boxes = await d.CrewOnlyCallAsync(token, HttpMethod.Get, "/api/sharyo/boxes", null);
+                var u84 = boxes.GetProperty("unyos").EnumerateArray().FirstOrDefault(u => u.GetProperty("unyo").GetString() == "84");
+                if (u84.ValueKind != JsonValueKind.Object) throw new InvalidOperationException("箱ダイヤに運行84 がありません");
+                foreach (var no in new[] { "9684C", "9685C", "9686C" })
+                    if (!u84.GetProperty("trains").EnumerateArray().Any(t => t.GetProperty("number").GetString() == no && t.GetProperty("rinji").GetBoolean()))
+                        throw new InvalidOperationException($"箱ダイヤの運行84 に、特発臨の {no} が入っていません");
+                var tab = await d.CrewCallAsync(token, HttpMethod.Get, "/api/tid/tablet?train=9685C", null);
+                var stops = tab.GetProperty("stops").EnumerateArray().Select(s => s.GetProperty("name").GetString()).ToList();
+                if (stops.FirstOrDefault() != "新野崎" || stops.LastOrDefault() != "駒野") throw new InvalidOperationException($"9685C のタブレットの駅が {string.Join("・", stops)} です（新野崎 → 駒野のはず）");
+                d.Log($"9685C のタブレット: {string.Join("・", stops)}・運行{tab.GetProperty("unyo")}");
+            }),
+            new(22, "通告: 9684C・9685C の後運用（折り返す特発臨）が出る", async d =>
+            {
+                var notices = await d.NoticesAsync();
+                foreach (var (a, b) in new[] { ("9684C", "9685C"), ("9685C", "9686C") })
+                {
+                    var n = notices.FirstOrDefault(x => x.Train == a && x.Ticket.Any(t => t.Contains(b)))
+                        ?? throw new InvalidOperationException($"{a} の後運用 {b} の通告が出ていません（{string.Join(" / ", notices.Where(x => x.Train == a).SelectMany(x => x.Ticket))}）");
+                    d.Log($"通告 第{n.Number}号 {a}: {string.Join(" / ", n.Ticket)}");
+                }
+            }),
+            new(20.5, "9684C が走っている間、9685C は自動運転の列車として出ていない", async d =>
+            {
+                if (await d.AiWhereAsync("9685C") is { } w) throw new InvalidOperationException($"9684C が新野崎に着く前に、9685C が出ています（{w}）");
+                d.Log($"9684C: {await d.AiWhereAsync("9684C") ?? "走っていない"}");
+            }),
+        };
+        for (var m = 26.0; m <= 57; m += 1)
+            steps.Add(new(m, "折り返した特発臨が走っているか見る", async d =>
+            {
+                if (!seen85 && await d.AiWhereAsync("9685C") is { } w85) { seen85 = true; d.Log($"9685C: {w85}"); }
+                if (!seen86 && await d.AiWhereAsync("9686C") is { } w86) { seen86 = true; d.Log($"9686C: {w86}"); }
+            }));
+        steps.Add(new(57.5, "9685C・9686C が折り返して走った。9684C を取り消すと、つないだ2本も取り消す", async d =>
+        {
+            if (!seen85) throw new InvalidOperationException($"9684C が新野崎で 9685C に折り返していません（9684C: {await d.AiStatusAsync("9684C")}）");
+            if (!seen86) throw new InvalidOperationException($"9685C が駒野で 9686C に折り返していません（9685C: {await d.AiStatusAsync("9685C")}）");
+            await d.PostAsync("rinji/cancel", new { number = "9684C" });
+            if ((await List(d)).GetArrayLength() != 0) throw new InvalidOperationException("9684C を取り消しても、つないだ特発臨が残っています");
+            var turns = await Turns(d);
+            if (turns.Keys.Any(k => k is "9684C" or "9685C" or "9686C")) throw new InvalidOperationException("取り消した特発臨が計画の線に残っています");
+            foreach (var no in new[] { "9686C", "9685C", "9684C" })
+                if (!d.RecordLines("incidents").Any(l => l.Contains($"特発臨を取消: {no}"))) throw new InvalidOperationException($"記録に「特発臨を取消: {no}」がありません");
+        }));
+        return new("特発臨を折り返してつなぐ", "16:30", 60,
+            "走っている 1684C から特発臨 9684C を立て、終点で折り返す特発臨 9685C・9686C を続けてつなぐ。後運用・運行・タブレット・通告に出て、自動運転の列車が折り返して走り、取り消すと一緒に消える", steps);
     }
 
     /// <summary>司令員の操作を入れる場面。</summary>
@@ -3317,7 +3397,8 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
     /// 特発臨を立てる（司令用管理画面の「特発臨」の欄と同じ口）。先にスジの案（rinji/draft）を引き、その駅・時刻のまま立てる（rinji）。
     /// request は TokuhatsuRinji.Request と同じ形（train・station・number・type・dest・dep・linkTurn・depot）。立てた特発臨の駅の並び（記録用の文）を返す。
     /// </summary>
-    public async Task<string> TokuhatsuAsync(Dictionary<string, object?> request)
+    /// lastTrack は終点の番線（司令員が表で入れるのと同じ。省くと案のまま）。
+    public async Task<string> TokuhatsuAsync(Dictionary<string, object?> request, int? lastTrack = null)
     {
         var res = await http.PostAsJsonAsync($"{url}/api/admin/rinji/draft", request);
         var text = await res.Content.ReadAsStringAsync();
@@ -3330,6 +3411,7 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
             dep = s.GetProperty("dep").ValueKind == JsonValueKind.String ? s.GetProperty("dep").GetString() : null,
             track = s.GetProperty("track").ValueKind == JsonValueKind.Number ? s.GetProperty("track").GetInt32() : (int?)null
         }).ToList();
+        if (lastTrack != null) stops[^1] = stops[^1] with { track = lastTrack };
         var create = new Dictionary<string, object?>(request) { ["stops"] = stops };
         await PostAsync("rinji", create);
         return string.Join(" → ", stops.Where(s => s.stop != "通").Select(s => $"{s.st} {s.dep ?? s.arr}"));
@@ -3634,6 +3716,9 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
         if (!res.IsSuccessStatusCode) throw new InvalidOperationException($"{path} が {(int)res.StatusCode} を返しました: {MessageOf(await res.Content.ReadAsStringAsync())}");
         onPost?.Invoke(path, JsonSerializer.SerializeToElement(body));
     }
+
+    /// <summary>司令用管理画面の口から読む（/api/admin/path）。</summary>
+    public Task<JsonElement> GetAdminAsync(string path) => http.GetFromJsonAsync<JsonElement>($"{url}/api/admin/{path}");
 
     /// <summary>断られるかもしれない操作（司令用管理画面と同じ口）。断られても例外にせず、通ったか・状態コード・返ってきた文（message）を返す。</summary>
     public async Task<(bool Ok, int Status, string Message)> TryPostAsync(string path, object body)
