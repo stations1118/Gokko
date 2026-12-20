@@ -33,6 +33,17 @@ public static class DutyEdit
         return m.Groups[1].Value switch { "渡り" or "換" => GapTransfer, "待機" or "待" => GapWait, _ => GapExchange };
     }
 
+    private static readonly System.Text.RegularExpressions.Regex BreakPlain = new(@"^(\d+分|休憩)?$"), BreakMinutes = new(@"(\d+)分", System.Text.RegularExpressions.RegexOptions.RightToLeft);
+
+    /// <summary>
+    /// 休憩の行の備考: 手で書いた言葉 label（「仮眠435分（宿泊所）」など）があれば、その中の最後の分数を min に入れ替える（分数のない言葉はそのまま）。
+    /// なければ min（わからなければ「休憩」）。
+    /// </summary>
+    private static string BreakNote(string? label, string min)
+    {
+        if (string.IsNullOrEmpty(label) || BreakPlain.IsMatch(label)) return min.Length > 0 ? min : GapBreak;
+        return min.Length > 0 && BreakMinutes.IsMatch(label) ? BreakMinutes.Replace(label, min, 1) : label;
+    }
     private static readonly System.Text.RegularExpressions.Regex GapNote = new(@"^(渡り|待機|交|待|換)(\d+分)?$");
 
     /// <summary>間のセルで選んだ文字を、間の種類にする（"-"・なし・自動 は ""。前の呼び名の 渡り・待機 も受ける）。読めなければ null。</summary>
@@ -53,6 +64,10 @@ public static class DutyEdit
         public string? From;
         public string? To;
         public string Note = "";
+        /// <summary>いまの行路表のこの行路に前からある行（false は、ほかの行路から移した行・新しく入れた行）。泊まり行路の翌朝を決めるのに使う</summary>
+        public bool Anchored;
+        /// <summary>いまの行路表で、この行のすぐ前にあった休憩の行の備考と、その前の列番（休憩の行がなければ null）</summary>
+        public string? BreakNote, BreakAfter;
     }
 
     /// <summary>列車の、from の駅の発車時刻と to の駅の着時刻（秒。4時前は翌日）。わからなければ大きな数。</summary>
@@ -66,6 +81,56 @@ public static class DutyEdit
         // 列車の途中の駅から乗る（交代）ときは、その駅の着時刻から（RouteEngine.DutySpan と同じ）
         var mid = !ReferenceEquals(a, inLine[0]) && a.Arr != null;
         return (DutyDiagram.DaySec(mid ? a.Arr : a.Dep ?? a.Arr) ?? int.MaxValue, DutyDiagram.DaySec(b.Arr ?? b.Dep) ?? int.MaxValue, a.Name, b.Name);
+    }
+
+    /// <summary>
+    /// 行路の列車を時刻の順に並べる（Dep・Arr は行路の始まりの日の0時からの秒）。泊まり行路は、翌朝の列車を +1日 にして夜の列車のあとに並べる:
+    /// 前からある行は行路表の順に見て、休憩の行を挟んで時刻が30分より前へ戻ったら翌日（夜の列車のあと仮眠して翌朝・翌日の夕方の列車）。
+    /// ただし戻りが8時間より短いときは、休憩の備考の分数が翌日として合うときだけ（休憩を挟まない戻り・合わない戻りは、重なりとしてそのまま残す）。
+    /// ほかから移した行・新しく入れた行は、行路が前から日をまたいでいるときだけ、その日と翌日のうち、前からある行の時間帯に近いほう（日をまたいでいない行路は翌日にしない）。
+    /// </summary>
+    private static List<(Item x, (int Dep, int Arr, string? FromName, string? ToName) s)> Ordered(RailData rail, List<Item> items)
+    {
+        const int Day = 24 * 3600, Back = 30 * 60;
+        var res = new List<(Item x, (int Dep, int Arr, string? FromName, string? ToName) s)>(items.Count);
+        int? last = null, lo = null, hi = null;
+        var day = 0;
+        (int Dep, int Arr, string? FromName, string? ToName) Shift((int Dep, int Arr, string? FromName, string? ToName) s, int add)
+        {
+            if (s.Dep == int.MaxValue) return s;
+            var arr = s.Arr == int.MaxValue ? int.MaxValue : s.Arr + add < s.Dep + add ? s.Arr + add + Day : s.Arr + add; // 4時をまたぐ列車
+            return (s.Dep + add, arr, s.FromName, s.ToName);
+        }
+        void Seen((int Dep, int Arr, string? FromName, string? ToName) s)
+        {
+            if (s.Dep == int.MaxValue) return;
+            var end = s.Arr == int.MaxValue ? s.Dep : s.Arr;
+            lo = Math.Min(lo ?? s.Dep, s.Dep);
+            hi = Math.Max(hi ?? end, end);
+        }
+        foreach (var x in items.Where(x => x.Anchored))
+        {
+            var s = Span(rail, x);
+            if (s.Dep != int.MaxValue && last is { } l && s.Dep + day < l - Back && x.BreakNote != null && GapKindOf(x.BreakNote) == GapBreak
+                && (s.Dep + day < l - 8 * 3600 || (BreakMinutes.Match(x.BreakNote) is { Success: true } bm && int.Parse(bm.Groups[1].Value) * 60 >= s.Dep + day + Day - l - 3600)))
+                day += Day;
+            s = Shift(s, day);
+            if (s.Dep != int.MaxValue) last = Math.Max(last ?? s.Dep, s.Arr == int.MaxValue ? s.Dep : s.Arr);
+            Seen(s);
+            res.Add((x, s));
+        }
+        foreach (var x in items.Where(x => !x.Anchored))
+        {
+            var s = Span(rail, x);
+            if (s.Dep != int.MaxValue && day > 0 && lo is { } a && hi is { } b)
+            {
+                int Dist(int t) => t < a ? a - t : t > b ? t - b : 0;
+                if (Dist(s.Dep + Day) < Dist(s.Dep)) s = Shift(s, Day);
+            }
+            Seen(s);
+            res.Add((x, s));
+        }
+        return res.OrderBy(t => t.s.Dep).ToList();
     }
 
     /// <summary>
@@ -154,6 +219,7 @@ public static class DutyEdit
                 if (!duties.TryGetValue(from, out var src)) return (null, $"行路 {from} はありません", null);
                 var i = src.FindIndex(x => Matches(rail, x, p, key));
                 if (i < 0) return (null, $"行路 {from} に {key} はありません", null);
+                src[i].Anchored = false;
                 duties[to].Add(src[i]);
                 src.RemoveAt(i);
                 continue;
@@ -173,7 +239,7 @@ public static class DutyEdit
                     items.RemoveAt(i);
                 }
 
-                if (moved != null) { duties[to].Add(moved); continue; }
+                if (moved != null) { moved.Anchored = false; duties[to].Add(moved); continue; }
                 if (duties[to].Any(x => x.Train == key)) continue; // もうその行路にある
             }
 
@@ -281,7 +347,7 @@ public static class DutyEdit
         if (outFile == null) return (null, nameErr);
         var (duties, order, gaps) = Copy(roster);
         if (!duties.TryGetValue(id, out var items)) return (null, $"行路 {id} はありません");
-        var sortedItems = items.OrderBy(x => Span(rail, x).Dep).ToList();
+        var sortedItems = Ordered(rail, items).Select(t => t.x).ToList();
         var i = sortedItems.FindIndex(x => x.Train == key);
         if (i < 0) return (null, $"行路 {id} に {key} はありません");
         if (i == sortedItems.Count - 1) return (null, $"{key} は行路 {id} の最後の列車なので、あとに間はありません");
@@ -335,8 +401,19 @@ public static class DutyEdit
             }
         }
 
-        return (roster.Duties.ToDictionary(d => d.Id, d => d.Items.Where(x => x.Kind != "休憩")
-                .Select(x => new Item { Kind = x.Kind, Train = x.Train, From = x.From, To = x.To, Note = x.Note }).ToList()),
+        return (roster.Duties.ToDictionary(d => d.Id, d =>
+            {
+                var list = new List<Item>();
+                DutyItem? brk = null;
+                foreach (var x in d.Items)
+                {
+                    if (x.Kind == "休憩") { brk = x; continue; }
+                    list.Add(new Item { Kind = x.Kind, Train = x.Train, From = x.From, To = x.To, Note = x.Note, Anchored = true,
+                        BreakNote = brk == null ? null : (brk.Note ?? "").Trim(), BreakAfter = brk == null ? null : list.LastOrDefault()?.Train });
+                    brk = null;
+                }
+                return list;
+            }),
             roster.Duties.Select(d => d.Id).ToList(), gaps);
     }
 
@@ -349,9 +426,10 @@ public static class DutyEdit
         var csv = new StringBuilder();
         csv.AppendLine("行路番号,順,種別,列車番号,開始駅,終了駅,備考");
         csv.AppendLine($"# 勤怠管理の「行路を組む」で組んだ行路（もとは {roster.File}）。組み直すと上書きされます");
+
         foreach (var id in order.OrderBy(x => x, DutyRoster.IdOrder))
         {
-            var items = duties[id].Select(x => (x, s: Span(rail, x))).OrderBy(t => t.s.Dep).ToList();
+            var items = Ordered(rail, duties[id]);
             var n = 0;
             (Item x, (int Dep, int Arr, string? FromName, string? ToName) s)? prev = null;
             foreach (var t in items)
@@ -361,7 +439,7 @@ public static class DutyEdit
                     var known = p.s.Arr != int.MaxValue && t.s.Dep != int.MaxValue;
                     var min = known ? $"{Math.Max(0, t.s.Dep - p.s.Arr + 59) / 60}分" : "";
                     var gap = gaps.TryGetValue((p.x.Train, t.x.Train), out var g) ? g : known && t.s.Dep - p.s.Arr >= BreakSec ? GapBreak : GapNone;
-                    if (gap == GapBreak) csv.AppendLine($"{id},{++n},休憩,,{p.s.ToName},,{(min.Length > 0 ? min : GapBreak)}");
+                    if (gap == GapBreak) csv.AppendLine($"{id},{++n},休憩,,{p.s.ToName},,{BreakNote(t.x.BreakAfter == p.x.Train && t.x.BreakNote is { } bn && GapKindOf(bn) == GapBreak ? bn : null, min)}");
                     else if (gap == GapTransfer) csv.AppendLine($"{id},{++n},休憩,,{p.s.ToName},{t.s.FromName},{GapTransfer}{min}");
                     else if (gap is GapWait or GapExchange) csv.AppendLine($"{id},{++n},休憩,,{p.s.ToName},,{gap}{min}");
                 }
