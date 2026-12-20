@@ -1091,19 +1091,21 @@ public sealed partial class RouteEngine
     /// ダイヤにある列車はダイヤの時刻。ない列車は、ロープレ時刻（なければ今の時刻）に始発駅を発車したとして、標準運転時分で見込む。
     /// </summary>
     /// <summary>行路の項目の、乗る区間とダイヤの時刻（列車の途中から・途中までなら、その駅）。</summary>
-    private (string? From, string? Dep, string? To, string? Arr) DutySpan(DutyItem x)
+    private (string? From, string? Dep, string? To, string? Arr, bool DepIsArr) DutySpan(DutyItem x)
     {
         // 運休の列車は、所定の時刻で出す（行路には「運休」と付ける。DutyView）
-        if (x.Kind == "休憩" || (CancelledBase(x.Train) ?? _data.DiaOf(x.Train)) is not { } td) return (x.From, null, x.To, null);
+        if (x.Kind == "休憩" || (CancelledBase(x.Train) ?? _data.DiaOf(x.Train)) is not { } td) return (x.From, null, x.To, null, false);
         var inLine = td.Stops.Where(s => s.StationId != null && _data.Line.ZoneOfStation(s.StationId) >= 0).ToList();
         if (inLine.Count == 0) inLine = td.Stops;
         var a = x.From != null ? td.Stops.FirstOrDefault(s => s.Name == x.From) ?? inLine[0] : inLine[0];
         var b = x.To != null ? td.Stops.LastOrDefault(s => s.Name == x.To) ?? inLine[^1] : inLine[^1];
-        return (a.Name, a.Dep ?? a.Arr, b.Name, b.Arr ?? b.Dep);
+        // 列車の途中の駅から乗る（交代）ときは、その駅の着時刻から受け持つ（着いた列車を引き継ぐ）
+        var mid = !ReferenceEquals(a, inLine[0]) && a.Arr != null;
+        return (a.Name, mid ? a.Arr : a.Dep ?? a.Arr, b.Name, b.Arr ?? b.Dep, mid || a.Dep == null);
     }
 
     /// <summary>
-    /// 行路の表示用データ: 項目（区間・時刻）、ハンドルタイム（乗務・入換・便乗の時間の合計）、始まり・終わりの時刻。
+    /// 行路の表示用データ: 項目（区間・時刻）、ハンドルタイム（乗務・入換・便乗と待機の時間の合計。休憩・渡りは入れない）、始まり・終わりの時刻。
     /// current の列車の項目に印を付ける。
     /// </summary>
     /// <summary>運休の列車なら、所定の列車（運休の区間も含む時刻表）。運休でなければ null。</summary>
@@ -1136,21 +1138,34 @@ public sealed partial class RouteEngine
     {
         double handle = 0;
         string? first = null, last = null;
-        var items = d.Items.Select(x =>
+        var items = d.Items.Select((x, i) =>
         {
             var sp = DutySpan(x);
+            // 入換の行は、その列車が駅に着いた時刻から、すぐあとの行（休憩を挟まない次の列車）がその駅を出る時刻までを受け持つ（入換中もハンドル）。
+            // 例: 入換 1182C 大道寺 → 乗務 1283C なら、1182C の大道寺着から 1283C の発車まで。次の行がなければ着いた時刻だけ（0分）
+            if (x.Kind == "入換")
+            {
+                var at = sp.Arr ?? sp.Dep;
+                var next = i + 1 < d.Items.Count && d.Items[i + 1].Kind != "休憩" ? DutySpan(d.Items[i + 1]).Dep : null;
+                sp = (sp.From, at, sp.To, next ?? at, (CancelledBase(x.Train) ?? _data.DiaOf(x.Train))?.Stops.FirstOrDefault(s => s.Name == sp.From)?.Arr != null);
+            }
             if (x.Kind != "休憩")
             {
                 if (DiaTime.DaySec(sp.Dep) is { } t1 && DiaTime.DaySec(sp.Arr) is { } t2 && DiaTime.Wrap(t2 - t1) is > 0 and var span) handle += span; // 0時・4時をまたぐ列車も
                 first ??= sp.Dep;
                 last = sp.Arr ?? last;
             }
+            else if (DutyEdit.GapKindOf(x.Note) == DutyEdit.GapWait && i > 0 && i + 1 < d.Items.Count
+                     && d.Items[i - 1].Kind != "休憩" && d.Items[i + 1].Kind != "休憩"
+                     && DiaTime.DaySec(DutySpan(d.Items[i - 1]).Arr) is { } w1 && DiaTime.DaySec(DutySpan(d.Items[i + 1]).Dep) is { } w2
+                     && DiaTime.Wrap(w2 - w1) is > 0 and var wait)
+                handle += wait; // 待機（同じ編成の折返し待ち）もハンドルに入れる。休憩・渡りは入れない
 
             // 種別と、館浜を通るか（勤怠管理の「行路を組む」でセルの色を分ける。館浜を通らない普通は大道寺から先の普通）
             var dia = x.Kind == "休憩" ? null : CancelledBase(x.Train) ?? _data.DiaOf(x.Train);
             return new
             {
-                kind = x.Kind, train = x.Train, from = sp.From, dep = sp.Dep, to = sp.To, arr = sp.Arr, note = x.Note, current = current != null && x.Train == current,
+                kind = x.Kind, train = x.Train, from = sp.From, dep = sp.Dep, depIsArr = sp.DepIsArr, to = sp.To, arr = sp.Arr, note = x.Note, current = current != null && x.Train == current,
                 type = dia?.Type, viaTatehama = dia?.Stops.Any(s => s.Name == UnyoDuties.StartName) ?? false,
                 cancel = x.Kind != "休憩" && _data.Cancelled.TryGetValue(RailData.NormalizeTrain(x.Train), out var c) ? CancelLabel(c, RailData.NormalizeTrain(x.Train)) : null
             };

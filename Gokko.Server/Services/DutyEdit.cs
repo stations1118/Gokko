@@ -7,6 +7,7 @@ namespace Gokko.Server.Services;
 /// いまの行路表を写して Data/Duties.{名前}.csv（既定は Duties.edit.csv）に書き、それを行路表として読む（手で作った CSV は書き換えない）。
 /// 移したあとの行路は、列車を発車の順に並べ直す。前から隣り合っていた列車の間は、行路表のとおり（休憩・渡り・待機・なし）に残し、新しく隣り合った間は、5分以上あけば「休憩」を入れる。列車がなくなった行路は消す。
 /// 列車と列車の間（間のセル）は、勤怠管理で「なし・休憩・渡り」を選べる（SetGap）。
+/// 交代（Split）: 列車を途中駅で分け、残りの区間を行路のない区間にする（ほかの行路へ移せる）。行路のない列車は、乗る区間と種別（乗務・入換・便乗）を決めて入れられる。
 /// 行路表では、間はどれも種別「休憩」の行にし、備考で分ける（「27分」＝休憩、「渡り5分」＝渡り（終了駅に移る駅）、「待機16分」＝同じ編成の折返し待ち）。
 /// なしは行を書かない。種別が「休憩」のままなので、いままでの行路表も、タブレットなど休憩の行を読むところも、そのまま読める。
 /// </summary>
@@ -42,18 +43,72 @@ public static class DutyEdit
         if (inLine.Count == 0) inLine = d.Stops;
         var a = x.From != null ? d.Stops.FirstOrDefault(s => s.Name == x.From) ?? inLine[0] : inLine[0];
         var b = x.To != null ? d.Stops.LastOrDefault(s => s.Name == x.To) ?? inLine[^1] : inLine[^1];
-        return (DutyDiagram.DaySec(a.Dep ?? a.Arr) ?? int.MaxValue, DutyDiagram.DaySec(b.Arr ?? b.Dep) ?? int.MaxValue, a.Name, b.Name);
+        // 列車の途中の駅から乗る（交代）ときは、その駅の着時刻から（RouteEngine.DutySpan と同じ）
+        var mid = !ReferenceEquals(a, inLine[0]) && a.Arr != null;
+        return (DutyDiagram.DaySec(mid ? a.Arr : a.Dep ?? a.Arr) ?? int.MaxValue, DutyDiagram.DaySec(b.Arr ?? b.Dep) ?? int.MaxValue, a.Name, b.Name);
     }
 
     /// <summary>
-    /// trains を target の行路へ移す（target が空なら newId の新しい行路を作る）。うまくいけば書いたファイル名、だめなら理由。
+    /// 行路を組む画面の板1枚（行路の中の1行、または行路のない列車・区間）。
+    /// Duty があれば、その行路のその列車の行（From・To があれば、その区間の行。交代で同じ列車が2行あるとき）。
+    /// Duty がなければ、行路のない列車（From・To は乗る区間。空なら範囲の端から端。Kind は 乗務・入換・便乗）。
     /// </summary>
-    public static (string? File, string? Error, string? Target) Move(string dataDir, RailData rail, DutyRoster roster, List<string> trains, string? target, string? newId, string? name = null)
+    public sealed record Pick(string? Duty, string Train, string? From = null, string? To = null, string? Kind = null);
+
+    /// <summary>今までの形（列番だけ）を板にする。</summary>
+    public static List<Pick> PicksOf(IEnumerable<string>? trains) => (trains ?? []).Select(t => new Pick(null, t)).ToList();
+
+    /// <summary>行が板 p にあたるか（列番。板に区間・種別があれば、それも同じもの）。</summary>
+    private static bool Matches(RailData rail, Item x, Pick p, string key)
+    {
+        if (x.Train != key) return false;
+        if (!string.IsNullOrEmpty(p.Kind) && x.Kind != p.Kind) return false;
+        if (string.IsNullOrEmpty(p.From) && string.IsNullOrEmpty(p.To)) return true;
+        var s = Span(rail, x);
+        return (string.IsNullOrEmpty(p.From) || s.FromName == p.From) && (string.IsNullOrEmpty(p.To) || s.ToName == p.To);
+    }
+
+    /// <summary>
+    /// 行路のない列車（または列車の一部）の行を作る。乗る区間は from〜to（空なら範囲（館浜〜赤山町）の端から端）。だめなら理由。
+    /// 入換は開始駅と終了駅が同じ（「大道寺入換のみ」。終了駅を書かなければ開始駅と同じにする）。乗務・便乗は2駅以上。
+    /// </summary>
+    private static (Item? Item, string? Error) NewItem(RailData rail, string key, string? from, string? to, string? kind)
+    {
+        if (rail.DiaOf(key) is not { } d) return (null, $"{key} はダイヤにありません");
+        var k = string.IsNullOrWhiteSpace(kind) ? "乗務" : kind.Trim();
+        if (k is not ("乗務" or "入換" or "便乗")) return (null, $"種別は「乗務・入換・便乗」から選んでください（{k}）");
+        var range = DutyDiagram.RangeIds(rail).ToHashSet();
+        var inRange = d.Stops.Where(s => s.StationId != null && range.Contains(s.StationId)).ToList();
+        var f = string.IsNullOrWhiteSpace(from) ? null : from.Trim();
+        var t = string.IsNullOrWhiteSpace(to) ? null : to.Trim();
+        if (k == "入換")
+        {
+            f ??= t;
+            if (f == null) return (null, "入換は、入換をする駅を選んでください");
+            t ??= f;
+        }
+
+        f ??= inRange.FirstOrDefault()?.Name;
+        t ??= inRange.LastOrDefault()?.Name;
+        var i0 = f != null ? d.Stops.FindIndex(s => s.Name == f) : -1;
+        var i1 = t != null ? d.Stops.FindLastIndex(s => s.Name == t) : -1;
+        if (i0 < 0) return (null, $"{key} は {f} を通りません");
+        if (i1 < 0) return (null, $"{key} は {t} を通りません");
+        if (k == "入換" ? i0 != i1 && f != t : i0 >= i1) return (null, k == "入換" ? "入換は、開始駅と終了駅を同じ駅にしてください" : $"{key} の乗る駅（{f}）は、降りる駅（{t}）より前の駅にしてください");
+        return (new Item { Kind = k, Train = d.Number, From = f, To = t }, null);
+    }
+
+    /// <summary>
+    /// 板 picks を target の行路へ移す（target が空なら newId の新しい行路を作る）。うまくいけば書いたファイル名、だめなら理由。
+    /// 行路の中の板は、その行（交代で分けた区間ならその区間だけ）を移す。行路のない列車の板は、乗る区間（From・To）と種別で行を作って入れる。
+    /// 列番だけの板（今までの形）は、その列車の行をほかの行路から全部移す（どの行路にもなければ、範囲の端から端で入れる）。
+    /// </summary>
+    public static (string? File, string? Error, string? Target) Move(string dataDir, RailData rail, DutyRoster roster, List<Pick> picks, string? target, string? newId, string? name = null)
     {
         var (outFile, nameErr) = OutFile(dataDir, roster, name);
         if (outFile == null) return (null, nameErr, null);
-        var keys = trains.Select(RailData.NormalizeTrain).Where(t => t.Length > 0).Distinct().ToList();
-        if (keys.Count == 0) return (null, "移す列車を選んでください", null);
+        var list = picks.Where(p => RailData.NormalizeTrain(p.Train ?? "").Length > 0).ToList();
+        if (list.Count == 0) return (null, "移す列車を選んでください", null);
         var (duties, order, gaps) = Copy(roster);
 
         var to = (target ?? "").Trim();
@@ -68,29 +123,54 @@ public static class DutyEdit
         }
         else if (!duties.ContainsKey(to)) return (null, $"行路 {to} はありません", null);
 
-        // 範囲（館浜〜赤山町）の端の駅（行路のない列車を入れるときの乗る区間）
-        var range = DutyDiagram.RangeIds(rail).ToHashSet();
-        foreach (var key in keys)
+        foreach (var p in list)
         {
-            Item? moved = null;
-            foreach (var (id, items) in duties)
+            var key = RailData.NormalizeTrain(p.Train);
+            var from = (p.Duty ?? "").Trim();
+            if (from.Length > 0)
             {
-                if (id == to) continue;
-                var i = items.FindIndex(x => x.Train == key);
-                if (i < 0) continue;
-                moved ??= items[i];
-                items.RemoveAt(i);
+                // 行路の中の板: その行だけを移す
+                if (from == to) continue;
+                if (!duties.TryGetValue(from, out var src)) return (null, $"行路 {from} はありません", null);
+                var i = src.FindIndex(x => Matches(rail, x, p, key));
+                if (i < 0) return (null, $"行路 {from} に {key} はありません", null);
+                duties[to].Add(src[i]);
+                src.RemoveAt(i);
+                continue;
             }
 
-            if (moved == null && duties[to].Any(x => x.Train == key)) continue; // もうその行路にある
-            if (moved == null)
+            var sectioned = !string.IsNullOrWhiteSpace(p.From) || !string.IsNullOrWhiteSpace(p.To) || !string.IsNullOrWhiteSpace(p.Kind);
+            if (!sectioned)
             {
-                if (rail.DiaOf(key) is not { } d) return (null, $"{key} はダイヤにありません", null);
-                var inRange = d.Stops.Where(s => s.StationId != null && range.Contains(s.StationId)).ToList();
-                moved = new Item { Train = d.Number, From = inRange.FirstOrDefault()?.Name, To = inRange.LastOrDefault()?.Name };
+                // 列番だけの板（今までの形）: その列車の行を、ほかの行路から全部移す
+                Item? moved = null;
+                foreach (var (id, items) in duties)
+                {
+                    if (id == to) continue;
+                    var i = items.FindIndex(x => x.Train == key);
+                    if (i < 0) continue;
+                    moved ??= items[i];
+                    items.RemoveAt(i);
+                }
+
+                if (moved != null) { duties[to].Add(moved); continue; }
+                if (duties[to].Any(x => x.Train == key)) continue; // もうその行路にある
             }
 
-            duties[to].Add(moved);
+            // 行路のない列車（または交代で残った区間）: 乗る区間と種別で行を作る
+            var (item, err) = NewItem(rail, key, p.From, p.To, p.Kind);
+            if (item == null) return (null, err, null);
+            var dup = duties[to].FirstOrDefault(x => x.Train == item.Train && x.Kind == item.Kind && Span(rail, x) is var s && s.FromName == item.From && s.ToName == item.To);
+            if (dup != null) continue; // もうその行路にある
+            // ほかの行路にも同じ列車があれば、交代の駅を備考に書く（前を受け持つ行路があれば開始駅、後ろがあれば終了駅）
+            var others = duties.Where(x => x.Key != to).SelectMany(x => x.Value).Where(x => x.Train == item.Train && x.Kind != "便乗").Select(x => Span(rail, x)).ToList();
+            if (item.Kind != "便乗")
+            {
+                if (others.Any(o => o.ToName == item.From)) item.Note = $"{item.From}で交代";
+                else if (others.Any(o => o.FromName == item.To)) item.Note = $"{item.To}で交代";
+            }
+
+            duties[to].Add(item);
         }
 
         if (Write(dataDir, outFile, rail, roster, duties, order, gaps) is { } writeErr) return (null, writeErr, null);
@@ -98,21 +178,74 @@ public static class DutyEdit
     }
 
     /// <summary>
-    /// trains を行路から外す（どの行路にも入っていない列車にする）。列車がなくなった行路は消す。うまくいけば書いたファイル名と外した本数、だめなら理由。
+    /// 板 picks を行路から外す（行路の中の板はその行だけ。列番だけの板は、その列車の行を全部）。列車がなくなった行路は消す。
+    /// うまくいけば書いたファイル名と外した行の数、だめなら理由。
     /// </summary>
-    public static (string? File, string? Error, int Count) Unassign(string dataDir, RailData rail, DutyRoster roster, List<string> trains, string? name = null)
+    public static (string? File, string? Error, int Count) Unassign(string dataDir, RailData rail, DutyRoster roster, List<Pick> picks, string? name = null)
     {
-        var keys = trains.Select(RailData.NormalizeTrain).Where(t => t.Length > 0).ToHashSet();
-        if (keys.Count == 0) return (null, "外す列車を選んでください", 0);
+        var list = picks.Where(p => RailData.NormalizeTrain(p.Train ?? "").Length > 0).ToList();
+        if (list.Count == 0) return (null, "外す列車を選んでください", 0);
         var (outFile, nameErr) = OutFile(dataDir, roster, name);
         if (outFile == null) return (null, nameErr, 0);
         var (duties, order, gaps) = Copy(roster);
-        var found = duties.Values.SelectMany(items => items).Where(x => keys.Contains(x.Train)).Select(x => x.Train).ToHashSet();
-        foreach (var items in duties.Values) items.RemoveAll(x => keys.Contains(x.Train));
-        var count = found.Count; // 外した列車の本数（同じ列車が2つの行路にあっても1本）
+        var count = 0;
+        foreach (var p in list)
+        {
+            var key = RailData.NormalizeTrain(p.Train);
+            var from = (p.Duty ?? "").Trim();
+            if (from.Length > 0)
+            {
+                if (!duties.TryGetValue(from, out var items)) continue;
+                var i = items.FindIndex(x => Matches(rail, x, p, key));
+                if (i < 0) continue;
+                items.RemoveAt(i);
+                count++;
+            }
+            else
+            {
+                var found = false; // 同じ列車が2つの行路にあっても1本
+                foreach (var items in duties.Values) found |= items.RemoveAll(x => x.Train == key) > 0;
+                if (found) count++;
+            }
+        }
+
         if (count == 0) return (null, "選んだ列車は、どの行路にも入っていません", 0);
         if (Write(dataDir, outFile, rail, roster, duties, order, gaps) is { } writeErr) return (null, writeErr, 0);
         return (outFile, null, count);
+    }
+
+    /// <summary>
+    /// 交代: 行路 duty の列車の行（板 p）を、途中の駅 station で分ける。keep が「後」なら station から先を、そうでなければ station までを、その行路に残す。
+    /// 残りの区間は行路のない区間になり（未割り当ての板に出る）、ほかの行路へ移せる。交代の駅は停車駅でなくてよい（時刻表にある駅ならどこでも）。
+    /// 備考に「（駅）で交代」と書く。うまくいけば書いたファイル名、だめなら理由。
+    /// </summary>
+    public static (string? File, string? Error) Split(string dataDir, RailData rail, DutyRoster roster, Pick p, string? station, string? keep, string? name = null)
+    {
+        var id = (p.Duty ?? "").Trim();
+        var key = RailData.NormalizeTrain(p.Train ?? "");
+        var st = (station ?? "").Trim();
+        if (st.Length == 0) return (null, "交代する駅を選んでください");
+        var (outFile, nameErr) = OutFile(dataDir, roster, name);
+        if (outFile == null) return (null, nameErr);
+        var (duties, order, gaps) = Copy(roster);
+        if (!duties.TryGetValue(id, out var items)) return (null, $"行路 {id} はありません");
+        var x = items.FirstOrDefault(i => Matches(rail, i, p, key));
+        if (x == null) return (null, $"行路 {id} に {key} はありません");
+        if (x.Kind == "入換") return (null, "入換の行は分けられません");
+        if (rail.DiaOf(key) is not { } d) return (null, $"{key} はダイヤにありません");
+        var s = Span(rail, x);
+        var a = d.Stops.FindIndex(z => z.Name == s.FromName);
+        var b = d.Stops.FindLastIndex(z => z.Name == s.ToName);
+        var k = d.Stops.FindIndex(z => z.Name == st);
+        if (k < 0) return (null, $"{key} は {st} を通りません");
+        if (!(a < k && k < b)) return (null, $"{st} は {key} の乗る区間（{s.FromName}〜{s.ToName}）の途中の駅ではありません");
+        x.From = s.FromName;
+        x.To = s.ToName;
+        if (keep == "後") x.From = st; else x.To = st;
+        var mark = $"{st}で交代";
+        if (!x.Note.Contains(mark)) x.Note = x.Note.Length > 0 ? $"{x.Note} {mark}" : mark;
+        if (Write(dataDir, outFile, rail, roster, duties, order, gaps) is { } writeErr) return (null, writeErr);
+        return (outFile, null);
     }
 
     /// <summary>
