@@ -720,8 +720,8 @@
     const clamp = (k, v) => Math.round(Math.max(LIMITS[k][0], Math.min(LIMITS[k][1], v)));
     function save() { try { localStorage.setItem("gokkoDiagramView2", JSON.stringify(view)); } catch (e) {} }
     // 描き直し。終日表示では、まん中に見えていた時刻がまん中のままになるようにスクロールを合わせる（拡大・縮小しても見ている所がずれない）
-    // 現在時刻に追従（読むだけの図だけ）: 時間が進むのに合わせて、今の時刻を見える位置に保つ。手でスクロール・拡大・縮小すると止まり、「現在時刻」を押すと再開する
-    const followOn = () => readOnly && view.follow !== false;
+    // 現在時刻に追従（読むだけの図・司令用の図とも）: 時間が進むのに合わせて、今の時刻を見える位置に保つ。手でスクロール・拡大・縮小すると止まり、「現在時刻」を押すと再開する
+    const followOn = () => view.follow !== false;
     let autoLeft = 0; // 自動で動かしたあとのスクロール位置。これと違えば手で動かした
     box.addEventListener("scroll", () => { if (followOn() && Math.abs(box.scrollLeft - autoLeft) > 2) { view.follow = false; save(); drawFilter(); } });
     function redraw() {
@@ -749,7 +749,7 @@
       filter.innerHTML = [
         group("列車", ["全部", "上りのみ", "下りのみ"].map((f) => toggle(`data-filter="${f}"`, f === shown, f, `${f}の列車を出す`)).join("")),
         group("表示", toggle(`data-dg-detail="1"`, view.split, "詳細表示", "番線ごとの段に分け、番線の競合を見る")),
-        group("時間", `<button data-dg-now="1" class="${followOn() ? "primary" : ""}" title="今の時刻までスクロールする${readOnly ? "。押すと、時間が進むのに合わせて自動で追いかける（手でスクロール・拡大・縮小すると止まる）" : ""}（3時〜翌4時を並べた図。3時台は左端と右端の両方に出す。図の何もない所をつかんで横に動かせる）">現在時刻</button>`),
+        group("時間", `<button data-dg-now="1" class="${followOn() ? "primary" : ""}" title="今の時刻までスクロールする。押すと、時間が進むのに合わせて自動で追いかける（手でスクロール・拡大・縮小すると止まる）（3時〜翌4時を並べた図。3時台は左端と右端の両方に出す。図の何もない所をつかんで横に動かせる）">現在時刻</button>`),
         group("大きさ", `<button data-dg-zoom="1.25" title="1分の幅・駅の間隔${view.split ? "・番線の段" : ""}をまとめて大きく（Ctrl+ホイールでも）">拡大</button>
           <button data-dg-zoom="0.8" title="まとめて小さく">縮小</button>
           ${step("minPx", "1分の幅", "px")} ${step("stationPx", "駅の間隔", "px")} ${view.split ? step("trackPx", "番線の段", "px") : ""}
