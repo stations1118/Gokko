@@ -5,26 +5,46 @@ namespace Gokko.Server.Services;
 /// <summary>
 /// 勤怠管理の「行路を組む」: 列車を選んで、ほかの行路（または新しい行路）へ移す。行路のない列車も入れられる。
 /// いまの行路表を写して Data/Duties.{名前}.csv（既定は Duties.edit.csv）に書き、それを行路表として読む（手で作った CSV は書き換えない）。
-/// 移したあとの行路は、列車を発車の順に並べ直す。前から隣り合っていた列車の間は、行路表のとおり（休憩・渡り・待機・なし）に残し、新しく隣り合った間は、5分以上あけば「休憩」を入れる。列車がなくなった行路は消す。
-/// 列車と列車の間（間のセル）は、勤怠管理で「なし・休憩・渡り」を選べる（SetGap）。
+/// 移したあとの行路は、列車を発車の順に並べ直す。前から隣り合っていた列車の間は、行路表のとおり（休憩・交・待・換・なし）に残し、新しく隣り合った間は、5分以上あけば「休憩」を入れる。列車がなくなった行路は消す。
+/// 列車と列車の間（間のセル）は、勤怠管理で「自動（なし）・休憩・交・待・換」を選べる（SetGap）。自動なら、切れ目の記号は DutyRoster.MarksOf が決める。
 /// 交代（Split）: 列車を途中駅で分け、残りの区間を行路のない区間にする（ほかの行路へ移せる）。行路のない列車は、乗る区間と種別（乗務・入換・便乗）を決めて入れられる。
-/// 行路表では、間はどれも種別「休憩」の行にし、備考で分ける（「27分」＝休憩、「渡り5分」＝渡り（終了駅に移る駅）、「待機16分」＝同じ編成の折返し待ち）。
-/// なしは行を書かない。種別が「休憩」のままなので、いままでの行路表も、タブレットなど休憩の行を読むところも、そのまま読める。
+/// 行路表では、間はどれも種別「休憩」の行にし、備考で分ける（「27分」＝休憩、「交5分」＝交、「待16分」＝待、「換5分」＝換（終了駅に移る駅））。
+/// 前の書き方の「待機16分」は待、「渡り5分」は換として読む。
+/// なし（自動）は行を書かない。種別が「休憩」のままなので、いままでの行路表も、タブレットなど休憩の行を読むところも、そのまま読める。
 /// </summary>
 public static class DutyEdit
 {
     public const string FileName = "Duties.edit.csv";
     private const int BreakSec = 300;
 
-    /// <summary>間のセルの種類（"" = なし）。</summary>
-    public const string GapNone = "", GapBreak = "休憩", GapTransfer = "渡り", GapWait = "待機";
+    /// <summary>
+    /// 間のセルの種類（"" = なし＝記号は自動）。交＝別の乗務員と担当列車を取り替える、待＝ホームで次列車を待つ、換＝運転してきた列車を降り、次に運転する列車に移る。
+    /// </summary>
+    public const string GapNone = "", GapBreak = "休憩", GapExchange = "交", GapWait = "待", GapTransfer = "換";
 
-    /// <summary>休憩の行の備考から、間の種類を読む（「渡り…」「待機…」のほかは休憩）。</summary>
+    /// <summary>
+    /// 休憩の行の備考から、間の種類を読む（「交」「待」「換」とそのあとの分数（「待16分」）だけ。前の書き方の「待機…」は待、「渡り…」は換）。
+    /// ほか（「27分」「仮眠」「待ち合わせ」など手で書いた備考）は休憩。
+    /// </summary>
     public static string GapKindOf(string? note)
     {
-        var n = (note ?? "").Trim();
-        return n.StartsWith(GapTransfer) ? GapTransfer : n.StartsWith(GapWait) ? GapWait : GapBreak;
+        var m = GapNote.Match((note ?? "").Trim());
+        if (!m.Success) return GapBreak;
+        return m.Groups[1].Value switch { "渡り" or "換" => GapTransfer, "待機" or "待" => GapWait, _ => GapExchange };
     }
+
+    private static readonly System.Text.RegularExpressions.Regex GapNote = new(@"^(渡り|待機|交|待|換)(\d+分)?$");
+
+    /// <summary>間のセルで選んだ文字を、間の種類にする（"-"・なし・自動 は ""。前の呼び名の 渡り・待機 も受ける）。読めなければ null。</summary>
+    public static string? GapOf(string? kind) => (kind ?? "").Trim() switch
+    {
+        "" or "-" or "－" or "なし" or "自動" => GapNone,
+        "休憩" => GapBreak,
+        "交" => GapExchange,
+        "待" or "待機" => GapWait,
+        "換" or "渡り" => GapTransfer,
+        _ => null
+    };
 
     private sealed class Item
     {
@@ -249,16 +269,14 @@ public static class DutyEdit
     }
 
     /// <summary>
-    /// 行路 duty の、列車 after と次の列車の間を kind（"" = なし・休憩・渡り・待機）にする。うまくいけば書いたファイル名、だめなら理由。
+    /// 行路 duty の、列車 after と次の列車の間を kind（"" = 自動・休憩・交・待・換）にする。うまくいけば書いたファイル名、だめなら理由。
     /// 次の列車は、発車の順に並べたときの次（書くときと同じ並び）。
     /// </summary>
     public static (string? File, string? Error) SetGap(string dataDir, RailData rail, DutyRoster roster, string? duty, string? after, string? kind, string? name = null)
     {
         var id = (duty ?? "").Trim();
         var key = RailData.NormalizeTrain(after ?? "");
-        var k = (kind ?? "").Trim();
-        if (k is "-" or "なし") k = GapNone;
-        if (k is not (GapNone or GapBreak or GapTransfer or GapWait)) return (null, $"間は「なし・休憩・渡り・待機」から選んでください（{k}）");
+        if (GapOf(kind) is not { } k) return (null, $"間は「自動・休憩・交・待・換」から選んでください（{(kind ?? "").Trim()}）");
         var (outFile, nameErr) = OutFile(dataDir, roster, name);
         if (outFile == null) return (null, nameErr);
         var (duties, order, gaps) = Copy(roster);
@@ -345,7 +363,7 @@ public static class DutyEdit
                     var gap = gaps.TryGetValue((p.x.Train, t.x.Train), out var g) ? g : known && t.s.Dep - p.s.Arr >= BreakSec ? GapBreak : GapNone;
                     if (gap == GapBreak) csv.AppendLine($"{id},{++n},休憩,,{p.s.ToName},,{(min.Length > 0 ? min : GapBreak)}");
                     else if (gap == GapTransfer) csv.AppendLine($"{id},{++n},休憩,,{p.s.ToName},{t.s.FromName},{GapTransfer}{min}");
-                    else if (gap == GapWait) csv.AppendLine($"{id},{++n},休憩,,{p.s.ToName},,{GapWait}{min}");
+                    else if (gap is GapWait or GapExchange) csv.AppendLine($"{id},{++n},休憩,,{p.s.ToName},,{gap}{min}");
                 }
                 csv.AppendLine($"{id},{++n},{t.x.Kind},{t.x.Train},{t.x.From},{t.x.To},{t.x.Note}");
                 prev = t;

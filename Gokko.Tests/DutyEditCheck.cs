@@ -44,7 +44,7 @@ public static class DutyEditCheck
                 var players = new PlayerRegistry(data, central);
                 var log = new IncidentManager(data, clock, new RandomOptions(), Microsoft.Extensions.Logging.Abstractions.NullLogger<IncidentManager>.Instance);
                 var routes = new RouteEngine(rail, new RunTimeModel(rail), central, players, log, clock, new ConnectionTable(rail), new CrewRoster(temp.FullName), new EventStops());
-                var view = JsonSerializer.SerializeToElement(routes.DutyView(ex1, null), new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                var view = JsonSerializer.SerializeToElement(routes.DutyView(ex1, null, sample), new JsonSerializerOptions(JsonSerializerDefaults.Web));
                 var rows = view.GetProperty("items").EnumerateArray().ToList();
                 var arrived = rail.DiaOf(ex1.Items[0].Train)!.Stops.First(s => s.Name == ex1.Items[0].From);
                 var shuntFrom = rows[0].GetProperty("dep").GetString();
@@ -56,18 +56,26 @@ public static class DutyEditCheck
                 need(view.GetProperty("start").GetString() == shuntFrom, $"始業が {view.GetProperty("start")}（{shuntFrom} のはず）");
                 need(rows[0].GetProperty("depIsArr").GetBoolean(), "入換の行の始まりが着時刻（depIsArr）になっていない");
 
-                // 待機（同じ編成の折返し待ち）はハンドルに入れ、休憩・渡りは入れない
+                // 切れ目が待・交ならハンドルに入れ、休憩・換は入れない（前の書き方の「待機」は待、「渡り」は換として読む）
                 int Handle(string note)
                 {
                     var trains = ex1.Items.Where(x => x.Kind == "乗務").Take(2).ToList();
                     var items = new List<DutyItem> { trains[0] with { Order = 1 }, new(2, "休憩", "", trains[0].To, null, note), trains[1] with { Order = 3 } };
-                    var v = JsonSerializer.SerializeToElement(routes.DutyView(new Duty("試待", items), null), new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                    var v = JsonSerializer.SerializeToElement(routes.DutyView(new Duty("試待", items), null, sample), new JsonSerializerOptions(JsonSerializerDefaults.Web));
                     return v.GetProperty("handleMinutes").GetInt32();
                 }
-                var (brk, transfer, wait) = (Handle("10分"), Handle("渡り10分"), Handle("待機10分"));
-                need(brk == transfer && wait > brk, $"ハンドル: 休憩 {brk}分・渡り {transfer}分・待機 {wait}分（待機だけ間の分が増えるはず）");
+                var (brk, transfer, oldTransfer, wait, oldWait, exchange) = (Handle("10分"), Handle("換10分"), Handle("渡り10分"), Handle("待10分"), Handle("待機10分"), Handle("交10分"));
+                need(brk == transfer && brk == oldTransfer && wait > brk && wait == oldWait && wait == exchange,
+                    $"ハンドル: 休憩 {brk}分・換 {transfer}分（渡り {oldTransfer}分）・待 {wait}分（待機 {oldWait}分）・交 {exchange}分（待・交だけ間の分が増えるはず）");
             }
             else need(false, "見本の行路表に 例1（入換で始まる行路）がない");
+
+            // 休憩の行の備考の読み方: 記号と分数だけを間の種類にし、手で書いた備考は休憩のまま
+            foreach (var (note, want) in new[] { ("27分", "休憩"), ("仮眠", "休憩"), ("待ち合わせ", "休憩"), ("交代休憩", "休憩"), ("待16分", "待"), ("待機16分", "待"),
+                         ("交5分", "交"), ("換22分", "換"), ("渡り22分", "換"), ("待", "待") })
+                need(DutyEdit.GapKindOf(note) == want, $"備考「{note}」が {DutyEdit.GapKindOf(note)}（{want} のはず）");
+            foreach (var (kind, want) in new[] { ("自動", ""), ("-", ""), ("待機", "待"), ("渡り", "換"), ("交", "交"), ("x", null) })
+                need(DutyEdit.GapOf(kind) == want, $"間のセルの「{kind}」が {DutyEdit.GapOf(kind) ?? "null"}（{want ?? "null"} のはず）");
             var roster = DutyRoster.Load(temp.FullName, rail);
             var range = DutyDiagram.RangeIds(rail).ToHashSet();
             List<DiaStop> InRange(string train) => rail.DiaOf(train)!.Stops.Where(s => s.StationId != null && range.Contains(s.StationId)).ToList();
@@ -101,6 +109,16 @@ public static class DutyEditCheck
             front = roster.DutyById(duty.Id)!.Items.Single(x => x.Train == item.Train);
             need(back != null && !roster.Overlaps(front, back), "交代した前と後の行が重なるとされる（2人で持てない）");
             need(roster.Overlaps(front, front), "同じ区間の行が重ならないとされる");
+
+            // 切れ目の記号: 後半の行路は「取」で始まり、前半の行路は交代の駅で「渡」（次が休憩・退勤）か、次の列車へ「待」「交」
+            var backDuty = roster.DutyById("試交1")!;
+            need(roster.MarksOf(backDuty)[backDuty.Items.IndexOf(back!)].In == DutyRoster.MarkTake, $"後半の行路 試交1 の {item.Train} が「取」にならない");
+            var frontDuty = roster.DutyById(duty.Id)!;
+            var fm = roster.MarksOf(frontDuty);
+            var fi = frontDuty.Items.IndexOf(front);
+            var nextIn = frontDuty.Items.Select((x, i) => (x, i)).Skip(fi + 1).FirstOrDefault(t => t.x.Kind != "休憩" && fm[t.i].In != null && fm[t.i].In != DutyRoster.MarkTake).i;
+            need(fm[fi].Out == DutyRoster.MarkHand || (nextIn > 0 && fm[nextIn].In is DutyRoster.MarkWait or DutyRoster.MarkExchange),
+                $"前半の行路 {duty.Id} の {item.Train} のあとが「渡」「待」「交」にならない（{fm[fi]}）");
             dia = JsonSerializer.SerializeToElement(DutyDiagram.Build(rail, roster, _ => null, _ => new()), new JsonSerializerOptions(JsonSerializerDefaults.Web));
             need(!dia.GetProperty("uncovered").EnumerateArray().Any(u => u.GetProperty("train").GetString() == item.Train), $"{item.Train} が移したあとも未割り当てに残る");
 

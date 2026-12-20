@@ -60,7 +60,7 @@
   .chip.pick { cursor: pointer; padding: 0 2px; border: 1px solid transparent; }
   .chip.pick:hover { border-color: #7f9db9; }
   .chip.pick.on { background: #316ac5; color: #fff; }
-  /* 行路を組む: 1行が1つの行路。列車のセルを横に並べ、間に細いセル（なし・休憩・渡り・待機）を挟む。色は種別（特急・優等・普通・大道寺から先の普通・回送） */
+  /* 行路を組む: 1行が1つの行路。列車のセルを横に並べ、間に細いセル（自動・休憩・交・待・換）を挟む。色は種別（特急・優等・普通・大道寺から先の普通・回送） */
   .strip { display: flex; align-items: stretch; }
   .tc { width: 96px; flex: none; border: 1px solid #808080; margin-left: -1px; padding: 1px 3px; text-align: center; line-height: 1.25; background: #fff; cursor: pointer; }
   .tc b { font: bold 12px "MS Gothic", "Courier New", monospace; display: block; }
@@ -177,10 +177,10 @@
         <div class="row">ファイル: <select id="dutyFile"></select> <button id="loadDuties">読み込む</button>
           　読み込み中: <span class="mono" id="dutyFileNow">－</span> <span id="dutyFileInfo"></span></div>
         <div class="note" style="margin-top:8px">［運行番号から作る］: 時間を決めると、その間に館浜〜赤山町を走る列車を漏れなく拾い、いちばん少ない人数で受け持つ行路（道1, 道2, …。特急に乗る行路は 駒1, 駒2, …）を作って、そのまま使います。<br>
-          同じ編成の折返しにはそのまま乗り（待機）、着いた駅から出るほかの列車にも乗り換えます（渡り。赤山町は5分、ほかの駅は3分以上あと。「渡りの上限」まで、短いほどよい）。前の割り当ては外し、出勤している人に割り当て直します。<br>
+          同じ編成の折返しにはそのまま乗り（待）、着いた駅から出るほかの列車にも移ります（換。赤山町は5分、ほかの駅は3分以上あと。「換の上限」まで、短いほどよい）。前の割り当ては外し、出勤している人に割り当て直します。<br>
           作った行路表は「名前」の CSV（空なら Duties.unyo.csv）に書きます。同じ名前の、勤怠管理で作った行路表は上書きします（手で作った行路表は上書きしません）。</div>
         <div class="row">運行番号から作る: <input id="unyoFrom" type="time" value="17:00"> 〜 <input id="unyoTo" type="time" value="19:00">
-          　渡りの上限: <input id="unyoTransfer" type="number" min="5" max="120" value="30" style="width:4em">分
+          　換の上限: <input id="unyoTransfer" type="number" min="5" max="120" value="30" style="width:4em">分
           　名前: Duties.<input id="unyoName" type="text" size="14" maxlength="40" placeholder="例: 夕方">.csv <button id="makeUnyo">作る</button></div>
       </fieldset>
       <fieldset><legend>出勤と自動割り当て</legend>
@@ -222,10 +222,11 @@
       <fieldset><legend>行路を組む</legend>
         <div class="note">1行が1つの行路です。列車のセルには、列番と、乗る区間の発駅・発時刻、着駅・着時刻が出ます。セルを押して選び（もう一度押すと外れます）、移す先の行路を選んで［移す］を押すと、その行路へ移ります。「新しい行路」を選ぶと、入れた行路番号で行路を作ります。<br>
           列車の板は、つかんでほかの行路の行へ落としても移せます（マウスは押したまま動かす、タブレットは長押ししてから動かす）。選んである板をつかむと、選んである列車をまとめて移します。いちばん上の「未割り当て」の行へ落とすと行路から外し、いちばん下の「＋ 新しい行路」の行へ落とすと、行路番号を聞いて新しい行路を作ります（移す先で「未割り当て」を選んで［移す］を押しても外せます。未割り当ての行には、行路表の時間の中を走る列車と、交代で残った区間だけが出ます。ほかの列車は「列番を入れて加える」で入れます）。<br>
-          交代（途中駅での乗務員の交代）は、行路の板を1枚選び、交代する駅（停車駅でなくてもよい）と残すほうを選んで［交代にする］を押します。残りの区間は「未割り当て」の行に「残」の板で出るので、引き継ぐ行路へ移します。交代した板には「交」が付き、後半の行路は交代する駅の着時刻から始まります。<br>
+          交代（途中駅での乗務員の交代）は、行路の板を1枚選び、交代する駅（停車駅でなくてもよい）と残すほうを選んで［交代にする］を押します。残りの区間は「未割り当て」の行に「残」の板で出るので、引き継ぐ行路へ移します。交代した前半の板には「渡」（次が休憩・退勤のとき）、後半の板には「取」（前が出勤・休憩のとき）が付き、後半の行路は交代する駅の着時刻から始まります。<br>
           未割り当ての一覧にない列車は、「列番を入れて加える」で列番を入れ、種別（乗務・入換のみ・便乗）と乗る駅・降りる駅を選んで、移す先の行路へ加えます。「大道寺入換のみ」は、着いた列車の列番で「入換のみ」にして、入換の駅に大道寺を選びます。未割り当ての板を1枚選ぶと、その列番と区間がここに入るので、乗る駅・降りる駅を選び直して加えることもできます。<br>
-          列車と列車の間の細いセルで、「－（なし）」「休憩」「渡り」「待機」を選べます。待機は、同じ編成の折返しを待つ間です。渡りは、乗り換えのために駅を移ること・ほかの編成に乗り換えることで、「赤換」のように乗り換える駅の頭の字を出します。下の数字は間の分数です。<br>
-          決まり: 休憩は5分以上。渡りは3分以上（赤山町は5分以上）、30分までが目安。前の列車の着駅と次の列車の発駅が違うときは渡りにします。ハンドル（列車に乗っている時間の合計。乗務・便乗は乗る駅の発（途中の駅からなら着）から降りる駅の着まで、入換は着いた時刻から次の列車の発車まで。待機（同じ編成の折返し待ち）も入れる。休憩・渡りは入れない）は 7:45／15:30 が目安で、近いほうとの差を出します（30分より多く超えると赤）。外れた間は赤（目安を超えるだけなら黄）にし、「注意」の欄に書きます。<br>
+          行路の切れ目には記号が付きます。<b>交</b>＝別の乗務員と担当列車を取り替える。<b>渡</b>＝別の乗務員に担当列車を渡す（次が休憩や退勤）。<b>取</b>＝別の乗務員から担当列車を取る（前が出勤や休憩）。<b>待</b>＝ホームで次列車を待つ（同じ編成の折返しのほか、渡して別の人から取るときも）。<b>換</b>＝運転してきた列車を降り、次に運転する列車に移る（入庫して出庫など）。<br>
+          列車と列車の間の細いセルで、「自動」「休憩」「交」「待」「換」を選べます。自動なら、ほかの行路との交代から決めます（渡す相手と取る相手が同じ行路なら交、どちらかに相手がいれば待、相手がいなければ同じ編成の折返しなら待、ほかは換）。換は「赤換」のように駅の頭の字を出します。下の数字は間の分数です。取・渡は、列車の板の右上に出ます。<br>
+          決まり: 休憩は5分以上。換は3分以上（赤山町は5分以上）、30分までが目安。前の列車の着駅と次の列車の発駅が違うときは換にします。ハンドル（列車に乗っている時間の合計。乗務・便乗は乗る駅の発（途中の駅からなら着）から降りる駅の着まで、入換は着いた時刻から次の列車の発車まで。切れ目が待・交の間も入れる。休憩・換・渡・取の間は入れない）は 7:45／15:30 が目安で、近いほうとの差を出します（30分より多く超えると赤）。外れた間は赤（目安を超えるだけなら黄）にし、「注意」の欄に書きます。<br>
           移したあとは、列車を発車の順に並べ直します。前から隣り合っていた列車の間はそのまま、新しく隣り合った間は5分以上あけば休憩にします。列車のなくなった行路は消えます。組んだ行路表は「書く先」の名前の CSV に書き、そのまま使います。空なら、いまの行路表が勤怠管理で作ったものならそれに、手で作ったものなら Duties.edit.csv に書きます（手で作った行路表は書き換えません）。</div>
         <div class="row legend">色: <span class="tc k-ltd" style="width:auto;cursor:default">特急</span><span class="tc k-kai" style="width:auto;cursor:default">快急</span><span class="tc k-kyu" style="width:auto;cursor:default">急行</span><span class="tc k-ku" style="width:auto;cursor:default">区急</span><span class="tc k-exp" style="width:auto;cursor:default">準急</span><span class="tc" style="width:auto;cursor:default">普通</span><span class="tc k-loc2" style="width:auto;cursor:default">普通（大道寺から先）</span><span class="tc k-dead" style="width:auto;cursor:default">回送・試運転</span></div>
         <div class="row">移す先: <select id="moveTo"></select> <input id="moveNew" type="text" size="8" maxlength="12" placeholder="例: 臨1">
@@ -703,22 +704,24 @@
     if (lone && lone !== addPickSeen) { const p = pickOf(lone); $("addTrain").value = p.train; $("addKind").value = "乗務"; drawAddKind(); fillAddStops(p.from, p.to); }
     addPickSeen = lone;
     // 列車のセル: 列番・発駅と発時刻・着駅と着時刻。色は種別（特急＝赤・快急＝紫・急行＝オレンジ・区急＝緑・準急＝青・ダイヤの画面と同じ色。普通＝白・館浜を通らない普通（大道寺から先）＝薄い緑・回送と試運転＝灰）
+    // 切れ目の記号の意味（間のセルに載せると出す）
+    const MARKS = { 交: "交＝別の乗務員と担当列車を取り替える", 渡: "渡＝別の乗務員に担当列車を渡す", 取: "取＝別の乗務員から担当列車を取る", 待: "待＝ホームで次列車を待つ", 換: "換＝運転してきた列車を降り、次に運転する列車に移る", 休憩: "休憩" };
     const typeClass = (type, viaTatehama) => type === "特急" ? "k-ltd" : type === "快急" ? "k-kai" : type === "急行" ? "k-kyu" : type === "区急" ? "k-ku" : type === "準急" ? "k-exp"
       : type === "回送" || type === "試運転" ? "k-dead" : type === "普通" && !viaTatehama ? "k-loc2" : "";
     const cell = (k, t, cls, mark, from, dep, to, arr, title, depWord = "発", arrWord = "着") => `<div class="tc ${cls} ${picked.has(k) ? "on" : ""}" data-pick="${esc(k)}" title="${esc(title)}">
       <b>${esc(t)}${mark ? `<small>(${esc(mark)})</small>` : ""}</b><span>${esc(from || "")}${dep}${depWord}</span><span>${esc(to || "")}${arr}${arrWord}</span></div>`;
     // 時刻（"15:24:00"）を秒に。4時前は翌日（0時をまたぐ行路）
     const sec = (t) => { if (!t) return null; const [h, m, s] = t.split(":").map(Number); const v = h * 3600 + m * 60 + (s || 0); return h < 4 ? v + 86400 : v; };
-    // 間のセルの決まり（休憩は5分以上。渡りは3分以上・赤山町は5分以上、30分まで。着駅と発駅が違えば渡り。時間が重なれば不可）
+    // 間のセルの決まり（休憩は5分以上。換は3分以上・赤山町は5分以上、30分まで。着駅と発駅が違えば換。時間が重なれば不可）
     const gapCheck = (p, n, kind) => {
       const a = sec(p.arr), b = sec(n.dep), min = a != null && b != null ? Math.ceil((b - a) / 60) : null;
       const ng = [], warn = [];
       if (min != null && min < 0) ng.push(`${p.train} と ${n.train} の時間が重なる`);
-      if (p.to && n.from && p.to !== n.from && kind !== "渡り") ng.push(`${p.train} ${p.to} → ${n.train} ${n.from} がつながらない（渡りにする）`);
+      if (p.to && n.from && p.to !== n.from && !kind.startsWith("換")) ng.push(`${p.train} ${p.to} → ${n.train} ${n.from} がつながらない（換にする）`);
       if (kind === "休憩" && min != null && min >= 0 && min < 5) ng.push(`${p.train} → ${n.train} の休憩が ${min} 分（5分以上）`);
       const need = n.from === "赤山町" ? 5 : 3;
-      if (kind === "渡り" && min != null && min >= 0 && min < need) ng.push(`${p.train} → ${n.train} の渡りが ${min} 分（${n.from || ""}は${need}分以上）`);
-      if (kind === "渡り" && min != null && min > 30) warn.push(`${p.train} → ${n.train} の渡りが ${min} 分（30分まで。休憩にするか）`);
+      if (kind === "換" && min != null && min >= 0 && min < need) ng.push(`${p.train} → ${n.train} の換が ${min} 分（${n.from || ""}は${need}分以上）`);
+      if (kind === "換" && min != null && min > 30) warn.push(`${p.train} → ${n.train} の換が ${min} 分（30分まで。休憩にするか）`);
       return { min, ng, warn };
     };
     const handleText = (m) => { // ハンドルの目安（7:45／15:30 の近いほう）との差
@@ -731,15 +734,17 @@
       for (const x of v.items) {
         if (x.kind === "休憩") { gap = x; continue; }
         if (prev) {
-          const kind = !gap ? "" : (gap.note || "").startsWith("渡り") ? "渡り" : (gap.note || "").startsWith("待機") ? "待機" : "休憩";
-          const c = gapCheck(prev, x, kind);
+          // 手で選んだ間（休憩の行の備考。前の書き方の「渡り」は換、「待機」は待）。なければ自動の記号（サーバーが交代の相手から決めたもの）
+          const kind = !gap ? "" : gap.gap || "休憩", mark = kind || x.mark || "";
+          // 駅のつながりは自動の記号でも見る（相手がいなく駅が違えば自動で換）。換の分数の決まりは、手で換にした間だけ見る（行のない間は前から見ない）
+          const c = gapCheck(prev, x, kind || (mark === "換" ? "換自動" : mark));
           notes.push(...c.ng.map((s) => ({ s, ng: true })), ...c.warn.map((s) => ({ s, ng: false })));
           const opt = (k, label) => `<option value="${k}" ${k === kind ? "selected" : ""}>${label}</option>`;
           html += `<div class="gc ${c.ng.length ? "ng" : c.warn.length ? "warn" : ""}" title="${esc(c.ng.concat(c.warn).join("\n"))}">
-            <select data-gap="${esc(prev.train)}" data-duty="${esc(v.id)}">${opt("", "－")}${opt("休憩", "休憩")}${opt("渡り", "渡り")}${opt("待機", "待機")}</select>
-            <div>${kind === "渡り" ? `<b>${esc((x.from || "").slice(0, 1))}換</b> ` : ""}${c.min != null ? `${c.min}分` : ""}</div></div>`;
+            <select data-gap="${esc(prev.train)}" data-duty="${esc(v.id)}">${opt("", "自動")}${opt("休憩", "休憩")}${opt("交", "交")}${opt("待", "待")}${opt("換", "換")}</select>
+            <div title="${esc((kind ? "手で選んだ" : "自動") + "：" + (MARKS[mark] || mark))}">${mark && mark !== "休憩" ? `<b>${mark === "換" ? esc((x.from || "").slice(0, 1)) : ""}${esc(mark)}</b> ` : ""}${c.min != null ? `${c.min}分` : ""}</div></div>`;
         }
-        html += cell(pickKey(v.id, x.train, x.from, x.to, x.kind), x.train, typeClass(x.type, x.viaTatehama), (x.kind === "乗務" ? "" : x.kind.slice(0, 1)) + ((x.note || "").includes("交代") ? "交" : ""), x.from, hm(x.dep), x.to, hm(x.arr),
+        html += cell(pickKey(v.id, x.train, x.from, x.to, x.kind), x.train, typeClass(x.type, x.viaTatehama), (x.kind === "乗務" ? "" : x.kind.slice(0, 1)) + (x.mark === "取" ? "取" : "") + (x.markOut || ""), x.from, hm(x.dep), x.to, hm(x.arr),
           `${x.kind} ${x.type || ""} ${x.from || ""} ${hm(x.dep)}${x.depIsArr ? "着" : "発"} → ${x.to || ""} ${hm(x.arr)}${x.kind === "入換" ? "まで" : "着"}${x.note ? "　" + x.note : ""}`,
           x.depIsArr ? "着" : "発", x.kind === "入換" ? "まで" : "着");
         prev = x; gap = null;
