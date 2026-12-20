@@ -165,6 +165,80 @@ public static class DutyEditCheck
                 var tail = roster.DutyById("試交1")!.Items.Single(x => x.Train == outside.Number);
                 need(tail.From == at2 && tail.To == os[^1].Name, $"後ろを残した行が {tail.From}〜{tail.To}（{at2}〜{os[^1].Name} のはず）");
             }
+
+            // 泊まり行路（夜の列車のあとに仮眠、翌朝の列車）: 書き直しても列車の順が変わらず、「仮眠」の備考も残る。
+            // 翌朝の列車を外して入れ直すと、翌日として最後に戻る（4時過ぎの列車を夜の列車の前に並べない）
+            var night = DutyRoster.Load(temp.FullName, rail);
+            var tomari = night.Duties.FirstOrDefault(d => d.Id.Contains('泊') && d.Items.Any(x => x.Kind == "休憩" && x.Note.StartsWith("仮眠"))
+                && d.Items.LastOrDefault(x => x.Kind == "乗務" && x.From == null && x.To == null) is { } z && z == d.Items[^1] && rail.DiaOf(z.Train) != null);
+            need(tomari != null, "行路表に、仮眠のある泊まり行路（最後が乗務の行）がない");
+            if (tomari != null)
+            {
+                var trainsOf = (Duty d) => string.Join(" ", d.Items.Where(x => x.Kind != "休憩").Select(x => x.Train));
+                var before = trainsOf(tomari);
+                (file, err) = DutyEdit.Rename(temp.FullName, rail, night, tomari.Id, tomari.Id + "試", "tomari");
+                need(file != null, $"泊まり行路の名前を変えられない: {err}");
+                if (file == null) return;
+                night = DutyRoster.Load(temp.FullName, rail, file);
+                var renamed = night.DutyById(tomari.Id + "試")!;
+                need(trainsOf(renamed) == before, $"泊まり行路を書き直したら順が変わった: {trainsOf(renamed)}（{before} のはず）");
+                var moved = tomari.Id; // 名前を変えた行路のほかも、書き直しで順が変わらない
+                foreach (var d in DutyRoster.Load(temp.FullName, rail).Duties.Where(d => d.Id != moved))
+                    need(night.DutyById(d.Id) is { } w && trainsOf(w) == trainsOf(d), $"{d.Id} を書き直したら順が変わった: {(night.DutyById(d.Id) is { } w2 ? trainsOf(w2) : "なし")}（{trainsOf(d)} のはず）");
+                var nap0 = tomari.Items.First(x => x.Kind == "休憩" && x.Note.StartsWith("仮眠")).Note;
+                var nap = renamed.Items.FirstOrDefault(x => x.Kind == "休憩" && x.Note.StartsWith("仮眠"));
+                need(nap?.Note == nap0, $"仮眠の行が「{nap?.Note}」（もとの「{nap0}」のまま、分数も同じはず）");
+                var morning = renamed.Items[^1].Train;
+                (file, err, _) = DutyEdit.Unassign(temp.FullName, rail, night, [new DutyEdit.Pick(renamed.Id, morning)], "tomari");
+                need(file != null, $"翌朝の {morning} を外せない: {err}");
+                if (file == null) return;
+                night = DutyRoster.Load(temp.FullName, rail, file);
+                (file, err, _) = DutyEdit.Move(temp.FullName, rail, night, [new DutyEdit.Pick(null, morning)], renamed.Id, null, "tomari");
+                need(file != null, $"翌朝の {morning} を入れ直せない: {err}");
+                if (file == null) return;
+                night = DutyRoster.Load(temp.FullName, rail, file);
+                need(trainsOf(night.DutyById(renamed.Id)!) == before, $"翌朝の {morning} を入れ直したら {trainsOf(night.DutyById(renamed.Id)!)}（{before} のはず）");
+
+                // 同じものをもう一度書いても変わらない
+                var once1 = File.ReadAllText(Path.Combine(temp.FullName, file)).Split('\n').Where(l => l.StartsWith(renamed.Id + ",")).ToList();
+                (file, err) = DutyEdit.Rename(temp.FullName, rail, night, renamed.Id, renamed.Id + "2", "tomari");
+                need(file != null, $"もう一度書けない: {err}");
+                if (file == null) return;
+                var once2 = File.ReadAllText(Path.Combine(temp.FullName, file)).Split('\n').Where(l => l.StartsWith(renamed.Id + "2,")).Select(l => renamed.Id + l[(renamed.Id.Length + 1)..]).ToList();
+                need(once1.SequenceEqual(once2), $"泊まり行路を2回書いたら変わった: {string.Join(" / ", once2)}");
+                night = DutyRoster.Load(temp.FullName, rail, file);
+
+                // 日をまたいでいない新しい行路に、夜の列車と翌朝の列車を入れても、翌日にはしない（どの順に選んでも、発車の順に同じ日として並ぶ）
+                var nightTrain = tomari.Items.TakeWhile(x => !(x.Kind == "休憩" && x.Note.StartsWith("仮眠"))).Last(x => x.Kind != "休憩").Train;
+                foreach (var (picks, newId) in new[] { (new[] { nightTrain, morning }, "試新1"), (new[] { morning, nightTrain }, "試新2") })
+                {
+                    (file, err, _) = DutyEdit.Move(temp.FullName, rail, night, picks.Select(t => new DutyEdit.Pick(null, t)).ToList(), null, newId, "tomari");
+                    need(file != null, $"新しい行路 {newId} を作れない: {err}");
+                    if (file == null) return;
+                    night = DutyRoster.Load(temp.FullName, rail, file);
+                    need(trainsOf(night.DutyById(newId)!) == $"{morning} {nightTrain}", $"{newId} が {trainsOf(night.DutyById(newId)!)}（同じ日として {morning} {nightTrain} のはず）");
+                }
+
+                // 休憩を挟まない、30分より大きい重なりは、翌日に回さず重なりのまま（勤怠管理で「時間が重なる」と出す）
+                int? Sec(string? t) => DutyDiagram.DaySec(t);
+                var spans = night.Duties.SelectMany(d => d.Items).Where(x => x.Kind == "乗務" && x.From == null && x.To == null && rail.DiaOf(x.Train) != null)
+                    .Select(x => (x.Train, Stops: InRange(x.Train))).Where(t => t.Stops.Count >= 2)
+                    .Select(t => (t.Train, Dep: Sec(t.Stops[0].Dep ?? t.Stops[0].Arr), Arr: Sec(t.Stops[^1].Arr ?? t.Stops[^1].Dep)))
+                    .Where(t => t.Dep != null && t.Arr != null).DistinctBy(t => t.Train).ToList();
+                var pair = spans.SelectMany(p => spans.Where(q => q.Dep > p.Dep && q.Dep < p.Arr - 40 * 60).Select(q => (p, q))).FirstOrDefault();
+                need(pair.p.Train != null, "30分より大きく重なる2本が見つからない");
+                if (pair.p.Train != null)
+                {
+                    File.AppendAllText(Path.Combine(temp.FullName, file), $"試重,1,乗務,{pair.p.Train},,,\n試重,2,乗務,{pair.q.Train},,,\n");
+                    night = DutyRoster.Load(temp.FullName, rail, file);
+                    (file, err) = DutyEdit.Rename(temp.FullName, rail, night, "試重", "試重2", "tomari");
+                    need(file != null, $"重なる行路を書けない: {err}");
+                    if (file == null) return;
+                    var over = DutyRoster.Load(temp.FullName, rail, file).DutyById("試重2")!;
+                    need(trainsOf(over) == $"{pair.p.Train} {pair.q.Train}" && over.Items.All(x => x.Kind != "休憩"),
+                        $"重なる {pair.p.Train}・{pair.q.Train} が {string.Join(" ", over.Items.Select(x => x.Kind + x.Train + x.Note))}（休憩を入れず重なりのまま、のはず）");
+                }
+            }
         }
         finally
         {

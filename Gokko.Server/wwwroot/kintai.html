@@ -713,8 +713,9 @@
     // 時刻（"15:24:00"）を秒に。4時前は翌日（0時をまたぐ行路）
     const sec = (t) => { if (!t) return null; const [h, m, s] = t.split(":").map(Number); const v = h * 3600 + m * 60 + (s || 0); return h < 4 ? v + 86400 : v; };
     // 間のセルの決まり（休憩は5分以上。換は3分以上・赤山町は5分以上、30分まで。着駅と発駅が違えば換。時間が重なれば不可）
-    const gapCheck = (p, n, kind) => {
-      const a = sec(p.arr), b = sec(n.dep), min = a != null && b != null ? Math.ceil((b - a) / 60) : null;
+    // a・b は秒（strip が泊まり行路の翌朝を +1日 にしたもの）
+    const gapCheck = (p, n, kind, a, b) => {
+      const min = a != null && b != null ? Math.ceil((b - a) / 60) : null;
       const ng = [], warn = [];
       if (min != null && min < 0) ng.push(`${p.train} と ${n.train} の時間が重なる`);
       if (p.to && n.from && p.to !== n.from && !kind.startsWith("換")) ng.push(`${p.train} ${p.to} → ${n.train} ${n.from} がつながらない（換にする）`);
@@ -729,15 +730,26 @@
       return `<span class="${diff > 30 ? "ng" : ""}" title="目安 ${fmtMin(target)} との差">${fmtMin(m)}<br><small class="${diff > 30 ? "" : "muted"}">${diff >= 0 ? "+" : "−"}${fmtMin(Math.abs(diff))}</small></span>`;
     };
     const strip = (v) => {
-      let html = "", prev = null, gap = null;
+      let html = "", prev = null, gap = null, prevArr = null;
       const notes = [];
+      // 泊まり行路: 行路の順に見て、休憩の行を挟んで時刻が30分より前へ戻ったら翌日（夜の列車のあと仮眠して翌朝・翌日の夕方の列車）。
+      // 戻りが8時間より短いときは、休憩の備考の分数が翌日として合うときだけ（サーバーの DutyEdit.Ordered と同じ決まり。ほかの戻りは重なりとして赤くする）
+      let day = 0, last = null;
       for (const x of v.items) {
         if (x.kind === "休憩") { gap = x; continue; }
+        let dep = sec(x.dep), arr = sec(x.arr);
+        if (dep != null) {
+          dep += day;
+          const brk = gap && (gap.gap || "休憩") === "休憩", nap = brk && /(\d+)分(?!.*\d+分)/.exec(gap.note || "");
+          if (last != null && dep < last - 30 * 60 && brk && (dep < last - 8 * 3600 || (nap && +nap[1] * 60 >= dep + 86400 - last - 3600))) { day += 86400; dep += 86400; }
+        }
+        if (arr != null) { arr += day; if (dep != null && arr < dep) arr += 86400; }
+        if (dep != null || arr != null) last = Math.max(last ?? -Infinity, arr ?? dep);
         if (prev) {
           // 手で選んだ間（休憩の行の備考。前の書き方の「渡り」は換、「待機」は待）。なければ自動の記号（サーバーが交代の相手から決めたもの）
           const kind = !gap ? "" : gap.gap || "休憩", mark = kind || x.mark || "";
           // 駅のつながりは自動の記号でも見る（相手がいなく駅が違えば自動で換）。換の分数の決まりは、手で換にした間だけ見る（行のない間は前から見ない）
-          const c = gapCheck(prev, x, kind || (mark === "換" ? "換自動" : mark));
+          const c = gapCheck(prev, x, kind || (mark === "換" ? "換自動" : mark), prevArr, dep);
           notes.push(...c.ng.map((s) => ({ s, ng: true })), ...c.warn.map((s) => ({ s, ng: false })));
           const opt = (k, label) => `<option value="${k}" ${k === kind ? "selected" : ""}>${label}</option>`;
           html += `<div class="gc ${c.ng.length ? "ng" : c.warn.length ? "warn" : ""}" title="${esc(c.ng.concat(c.warn).join("\n"))}">
@@ -747,7 +759,7 @@
         html += cell(pickKey(v.id, x.train, x.from, x.to, x.kind), x.train, typeClass(x.type, x.viaTatehama), (x.kind === "乗務" ? "" : x.kind.slice(0, 1)) + (x.mark === "取" ? "取" : "") + (x.markOut || ""), x.from, hm(x.dep), x.to, hm(x.arr),
           `${x.kind} ${x.type || ""} ${x.from || ""} ${hm(x.dep)}${x.depIsArr ? "着" : "発"} → ${x.to || ""} ${hm(x.arr)}${x.kind === "入換" ? "まで" : "着"}${x.note ? "　" + x.note : ""}`,
           x.depIsArr ? "着" : "発", x.kind === "入換" ? "まで" : "着");
-        prev = x; gap = null;
+        prev = x; prevArr = arr; gap = null;
       }
       return { html: `<div class="strip">${html}</div>`, notes };
     };
