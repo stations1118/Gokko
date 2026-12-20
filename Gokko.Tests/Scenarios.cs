@@ -1733,6 +1733,42 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             })
         ]),
 
+        // 12/20 本番: 館浜→駒野の入庫の 回2220A をユーザーが走らせ、駒野に着いて行路の次の 回2299（別の運用。駒野 6T 22:33 発）に変えると、
+        // 自動運転の 回2220A が館浜1番線に出て、同じ列車が2度走った。回2299 は 回2220A の続きでないので、続きの列番を見る確かめ
+        // （上の「列番を変えたあと前の列番を出さない」）では分からない。ユーザーが動かした列番は、もう走ったものとして出さない
+        new("入庫したあと同じ列番を出さない", "22:20", 20, "ユーザーの代わりが 回2220A で館浜1番線から駒野へ入庫し、駒野で 回2299 に列番を変える。発車から10分の間、自動運転の 回2220A を館浜に出さない",
+        [
+            new(0.5, "回2220A で館浜1番線に出る", async d =>
+            {
+                await d.JoinPlayerAsync("回2220A", ["TH76_5LAT"]);
+                d.Log($"回2220A（ユーザーの代わり）が館浜1番線で運転画面に入った。自動運転の 回2220A: {await d.AiStatusAsync("回2220A") ?? "いない"}");
+            }),
+            new(9.5, "回2220A が館浜を発車する（22:29:30）", async d =>
+            {
+                if (await d.AppearReasonAsync("回2220A") is { } reason) throw new InvalidOperationException($"回2220A が出現待ちのままです: {reason}");
+                d.DrivePlayer(["TH76_22T"], 45);
+                d.Log("回2220A が館浜を発車した（TH76_22T を 45km/h）");
+            }),
+            new(11.5, "回2220A が駒野5番線に着き、回2299 に列番を変えて駒野 6T に出る", d =>
+            {
+                d.DrivePlayer(["TH75_5T"], 0);
+                d.RenamePlayer("回2299", ["TH75_6T"]);
+                d.Log("駒野に着いて、回2299 に列番を変えた（駒野 6T）");
+                return Task.CompletedTask;
+            }),
+            new(14, "自動運転の 回2220A を出していない（回2299 に変えたあと）", async d =>
+            {
+                if ((await d.AiTrainsAsync()).Contains("回2220A")) throw new InvalidOperationException($"自動運転の 回2220A を出しています: {await d.AiStatusAsync("回2220A")}");
+                d.Log("自動運転の 回2220A は出ていない");
+            }),
+            new(19, "まだ 回2220A を出していない（館浜 22:30 発から10分の間）", async d =>
+            {
+                if ((await d.AiTrainsAsync()).Contains("回2220A")) throw new InvalidOperationException($"自動運転の 回2220A を出しています: {await d.AiStatusAsync("回2220A")}");
+                d.Log("自動運転の 回2220A は出ていない");
+                d.LeavePlayer();
+            })
+        ]),
+
         // 11/29 ユーザーの話: 大道寺 Y線で、折返しの列番に打ち替えずに（大道寺止めの列番のまま）館浜方面のシナリオを始めると、
         // 自動進路構成が Y線から大道寺止めの番線（2番線）へ戻す入換を取っていた。時刻表の形: 1182C は館浜から来て大道寺2番線止め、
         // Y線へ引き上げて 1283C。Y線は 1183C（10:59 入換）が出たあと、1182C（11:43 着）まで空いている
@@ -3470,6 +3506,9 @@ public sealed class Driver(HttpClient http, string url, Action<string> log, IRea
     /// <summary>ユーザーの代わりの列番を変えて、その回路に出る。</summary>
     public void RenamePlayer(string train, List<string> circuits) => _player?.Rename(train, circuits);
 
+    /// <summary>ユーザーの代わりが、列番はそのままで、その回路をその速さ（km/h）で走っていると報告する（0 で止まる）。</summary>
+    public void DrivePlayer(List<string> circuits, float speed) => _player?.Drive(circuits, speed);
+
     /// <summary>その列番の出現待ちの理由（出現待ちでなければ null）。</summary>
     public async Task<string?> AppearReasonAsync(string train)
     {
@@ -3712,13 +3751,19 @@ public sealed class FakePlayer : IAsyncDisposable
 
     public void Leave()
     {
-        lock (_report) (_report.InGame, _report.TrackCircuits) = (false, new List<string>());
+        lock (_report) (_report.InGame, _report.TrackCircuits, _report.Speed) = (false, new List<string>(), 0);
     }
 
     /// <summary>列番を変えて、その回路に出る（ゲームで次の列番のシナリオに切り替えたのと同じ）。</summary>
     public void Rename(string train, List<string> circuits)
     {
-        lock (_report) (_report.TrainNumber, _report.InGame, _report.TrackCircuits) = (train, true, circuits);
+        lock (_report) (_report.TrainNumber, _report.InGame, _report.TrackCircuits, _report.Speed) = (train, true, circuits, 0);
+    }
+
+    /// <summary>列番はそのままで、その回路をその速さ（km/h）で走っている（0 で止まる）。</summary>
+    public void Drive(List<string> circuits, float speed)
+    {
+        lock (_report) (_report.InGame, _report.TrackCircuits, _report.Speed) = (true, circuits, speed);
     }
 
     private async Task LoopAsync()
@@ -3731,7 +3776,7 @@ public sealed class FakePlayer : IAsyncDisposable
                 lock (_report) r = new ClientReport
                 {
                     TrainNumber = _report.TrainNumber, TrainNumberTyped = true, TrainCrewConnected = true, InGame = _report.InGame,
-                    TrackCircuits = _report.TrackCircuits.ToList(), Speed = 0
+                    TrackCircuits = _report.TrackCircuits.ToList(), Speed = _report.Speed
                 };
                 await _hub.InvokeAsync<bool>(Protocol.Report, r, _stop.Token);
                 await Task.Delay(500, _stop.Token);
