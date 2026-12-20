@@ -1355,7 +1355,8 @@ public sealed partial class RouteEngine
     /// 行は「着」と「発」の 2 段の時刻を持つ。待避などで、あとから来る列車を先に出す列車も 1 行にまとめ、先に出す列車の列番を Wait に入れる
     /// （行の並びは駅に来る順なので、「1561 着 → 1407A 通過 → 1561 発」は、1561 の行（着・発、1407A 待ち）、1407A の行の順になる）。
     /// 時刻はダイヤの時刻。arr・dep は "HH:mm:ss" か "none"（時刻がない。通過の着・始発の着・終着の発・ダイヤにない列車）。
-    /// 順: 駅にいる列車（出発の順）が先。あとは予告の到着の順（ForecastRanks。司令員が決めた出発順序を含む）に、まだ走っていない列車をダイヤの時刻で差し込む。
+    /// 順: 在線位置の画面（TID）の到着・出発の表と同じ ForecastRanks の順位（司令員が決めた出発順序を含む）。駅にいる列車（出発の順）が先で、
+    /// あとは到着の順。まだ走っていない列車も予告に入れて同じ順位で並べる（この駅で始まる列車だけは、ダイヤの発車時刻で差し込む）。
     /// ダイヤ運転中は、まだ走っていない（現れていない）列車も、ダイヤの計画どおり「予定」（後運用で折り返してくる列車は「折返」）として出す。
     /// 出さないのは、運休（全区間の運休・この駅より手前の打ち切り・列車別設定の打ち切り）でこの駅に来なくなった列車、もう走った列車、
     /// この駅の時刻を EdgeLateSeconds 過ぎても現れない列車（起動し直したあとに、前に走った列車を出さないため）だけ。
@@ -1366,7 +1367,6 @@ public sealed partial class RouteEngine
         {
             var zone = _data.Line.ZoneOfStation(watch.Id);
             var planned = PlannedTrains();
-            var ranks = ForecastRanks(planned);
             var now = NowSec();
 
             // 駅からの近さ（駅にいれば 0）。この駅へ向かっていない・範囲にいなければ null
@@ -1394,6 +1394,16 @@ public sealed partial class RouteEngine
                 && r.Stations.FirstOrDefault(s => s.St.Id == watch.Id && !s.Done) is { IsStart: true } s0 && InSiding(r, s0, zone);
             var running = _runs.Values.Where(r => !WaitingInSiding(r)).SelectMany(r => new[] { r.Train, r.GameTrain, r.Dia?.Number }).OfType<string>().ToHashSet();
 
+            // まだ走っていない列車（ダイヤ運転中）。並びは在線位置の画面（TID）の到着・出発の表と同じ予告の順位（ForecastRanks）で付けるので、
+            // 直近の数本を後運用の列車と同じ「まだ走っていない列車」として予告に入れる（この表を作るときだけ。在線位置の画面の表は変えない）
+            var scheduled = new[] { Dir.Down, Dir.Up }.ToDictionary(d => d, d => DiaMode ? ScheduledArrivals(watch.Id, d, running, planned, now) : new());
+            var extra = new List<PlannedTrain>();
+            foreach (var x in scheduled.Values.SelectMany(l => l.Where(x => x.Row.Status == "予定").OrderBy(x => x.T).Take(maxTrains * 2)))
+                if (_data.DiaOf(x.Row.Run) is { } xd && TrainInfo(x.Row.Run) is { } xi)
+                    extra.Add(new PlannedTrain(x.Row.Run, xd, xi.Dir, null, xd.Stops.FirstOrDefault(s => s.StationId != null)?.StationId ?? ""));
+            var extraNames = extra.Select(p => p.Train).ToHashSet();
+            var ranks = ForecastRanks(planned.Where(p => p.From != null || !extraNames.Contains(p.Train)).Concat(extra).ToList());
+
             var boards = new List<object>();
             foreach (var dir in new[] { Dir.Down, Dir.Up })
             {
@@ -1405,9 +1415,9 @@ public sealed partial class RouteEngine
                 var near = new List<(TrainRun Run, StationRun St, int Dist, bool Here)>();
                 foreach (var r in _runs.Values.Where(r => r.HasPosition && r.Dir == dir))
                     if (Near(r) is { } n) near.Add((r, n.St, n.Dist, n.Here));
-                var scheduled = DiaMode ? ScheduledArrivals(watch.Id, dir, running, planned, now) : new();
+                var sched = scheduled[dir];
                 var nearTrains = near.Select(x => x.Run.Train).ToHashSet();
-                var scheduledTrains = scheduled.Select(x => x.Row.Run).ToHashSet();
+                var scheduledTrains = sched.Select(x => x.Row.Run).ToHashSet();
 
                 var here = new List<(ArrivalStage Row, int Rank, double T)>();
                 var coming = new List<(ArrivalStage Row, int Rank, int Dist, double T)>();
@@ -1451,19 +1461,35 @@ public sealed partial class RouteEngine
                         DiaSec(r, watch.Id, depart: false) ?? DiaSec(r, watch.Id, depart: true) ?? now));
                 }
 
-                // 駅にいる列車（出発の順）→ 向かってくる列車（予告の到着の順）に、まだ走っていない列車をダイヤの時刻で差し込む。
-                // 走っている列車どうしの前後は変えない（時刻は前の列車より早くならないようにして比べる）
+                // まだ走っていない列車: この駅に着く（通る）列車は、走っている列車と同じく予告の到着の順。
+                // この駅で始まる列車（到着の順がない）は、ダイヤの発車時刻で差し込む
+                var starts = new List<(ArrivalStage Row, double T)>();
+                foreach (var x in sched)
+                    if (x.Row.Stage == "発") starts.Add(x);
+                    else coming.Add((x.Row, rank?.Arrive.GetValueOrDefault(x.Row.Run, int.MaxValue) ?? int.MaxValue, int.MaxValue, x.T));
+
+                // 並びは在線位置の画面（TID）の到着・出発の表と同じ: 駅にいる列車は出発の表の順（departRank）、
+                // 向かってくる列車は到着の表の順（arriveRank）。どちらも ForecastRanks の順位。駅にいる列車を先に出す
                 var rows = here.OrderBy(x => x.Rank).ThenBy(x => x.T).Select(x => x.Row).ToList();
                 var queue = new Queue<(ArrivalStage Row, double T)>();
                 var last = double.MinValue;
                 foreach (var x in coming.OrderBy(x => x.Rank).ThenBy(x => x.Dist).ThenBy(x => x.T)) queue.Enqueue((x.Row, last = Math.Max(last, x.T)));
-                var plan = new Queue<(ArrivalStage Row, double T)>(scheduled.OrderBy(x => x.T));
+                var plan = new Queue<(ArrivalStage Row, double T)>(starts.OrderBy(x => x.T));
                 while (queue.Count > 0 || plan.Count > 0)
                     rows.Add(plan.Count == 0 || queue.Count > 0 && queue.Peek().T <= plan.Peek().T ? queue.Dequeue().Row : plan.Dequeue().Row);
 
-                // 直近 maxTrains 列車まで（第三接近まで）。予定の列車の待避の相手は、出す行だけダイヤから求める
+                // まだ走っていない列車の待避の相手: 予告で、この列車よりあとに着いて先に出る列車（TID の到着・出発の表の順で入れ違う列車）。
+                // 予告の順位がなければダイヤの時刻から。出す行だけ求める
+                List<string> PlanWaits(string train)
+                {
+                    if (rank == null || !rank.Arrive.TryGetValue(train, out var ma) || !rank.Depart.TryGetValue(train, out var md)) return DiaWaits(train, watch.Id, dir);
+                    return rank.Depart.Where(o => o.Key != train && o.Value < md && rank.Arrive.TryGetValue(o.Key, out var oa) && oa > ma)
+                        .OrderBy(o => o.Value).Select(o => o.Key).ToList();
+                }
+
+                // 直近 maxTrains 列車まで（第三接近まで）
                 var shown = rows.Take(maxTrains)
-                    .Select(x => x.Status is "予定" or "折返" && x.Stage == "着発" ? x with { Wait = DiaWaits(x.Run, watch.Id, dir) } : x)
+                    .Select(x => x.Status is "予定" or "折返" && x.Stage == "着発" ? x with { Wait = PlanWaits(x.Run) } : x)
                     .ToList();
                 boards.Add(new { direction = dir.Label(), stages = shown });
             }
