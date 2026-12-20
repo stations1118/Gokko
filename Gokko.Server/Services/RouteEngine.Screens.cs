@@ -1105,8 +1105,8 @@ public sealed partial class RouteEngine
     }
 
     /// <summary>
-    /// 行路の表示用データ: 項目（区間・時刻）、ハンドルタイム（乗務・入換・便乗と待機の時間の合計。休憩・渡りは入れない）、始まり・終わりの時刻。
-    /// current の列車の項目に印を付ける。
+    /// 行路の表示用データ: 項目（区間・時刻・切れ目の記号）、ハンドルタイム（乗務・入換・便乗と、切れ目が「待」「交」の間の時間の合計。休憩・換・渡・取は入れない）、始まり・終わりの時刻。
+    /// current の列車の項目に印を付ける。記号（交・渡・取・待・換）は roster（交代の相手を探す行路表）から決める（DutyRoster.MarksOf）。
     /// </summary>
     /// <summary>運休の列車なら、所定の列車（運休の区間も含む時刻表）。運休でなければ null。</summary>
     private DiaTrain? CancelledBase(string train)
@@ -1134,9 +1134,11 @@ public sealed partial class RouteEngine
         return c.By != null ? $"{head}（{c.By} の運休による）" : head;
     }
 
-    public object DutyView(Duty d, string? current)
+    public object DutyView(Duty d, string? current, DutyRoster roster)
     {
         double handle = 0;
+        var marks = roster.MarksOf(d);
+        string? prevArr = null; // 前の列車の着（待・交の間をハンドルに入れる）
         string? first = null, last = null;
         var items = d.Items.Select((x, i) =>
         {
@@ -1146,26 +1148,29 @@ public sealed partial class RouteEngine
             if (x.Kind == "入換")
             {
                 var at = sp.Arr ?? sp.Dep;
-                var next = i + 1 < d.Items.Count && d.Items[i + 1].Kind != "休憩" ? DutySpan(d.Items[i + 1]).Dep : null;
+                var n = i + 1 < d.Items.Count && d.Items[i + 1].Kind == "休憩" && DutyEdit.GapKindOf(d.Items[i + 1].Note) is DutyEdit.GapWait or DutyEdit.GapExchange ? i + 2 : i + 1; // 間が待・交なら、その次の列車（換・休憩の間は入換に入れない）
+                var next = n < d.Items.Count && d.Items[n].Kind != "休憩" ? DutySpan(d.Items[n]).Dep : null;
                 sp = (sp.From, at, sp.To, next ?? at, (CancelledBase(x.Train) ?? _data.DiaOf(x.Train))?.Stops.FirstOrDefault(s => s.Name == sp.From)?.Arr != null);
             }
             if (x.Kind != "休憩")
             {
+                // 切れ目が待・交なら、前の列車の着からこの列車の発（途中から受け継ぐなら着）までもハンドルに入れる。休憩・換・取・渡の間は入れない
+                if (marks[i].In is DutyRoster.MarkWait or DutyRoster.MarkExchange && DiaTime.DaySec(prevArr) is { } w1 && DiaTime.DaySec(sp.Dep) is { } w2
+                    && DiaTime.Wrap(w2 - w1) is > 0 and var wait)
+                    handle += wait;
+                prevArr = sp.Arr;
                 if (DiaTime.DaySec(sp.Dep) is { } t1 && DiaTime.DaySec(sp.Arr) is { } t2 && DiaTime.Wrap(t2 - t1) is > 0 and var span) handle += span; // 0時・4時をまたぐ列車も
                 first ??= sp.Dep;
                 last = sp.Arr ?? last;
             }
-            else if (DutyEdit.GapKindOf(x.Note) == DutyEdit.GapWait && i > 0 && i + 1 < d.Items.Count
-                     && d.Items[i - 1].Kind != "休憩" && d.Items[i + 1].Kind != "休憩"
-                     && DiaTime.DaySec(DutySpan(d.Items[i - 1]).Arr) is { } w1 && DiaTime.DaySec(DutySpan(d.Items[i + 1]).Dep) is { } w2
-                     && DiaTime.Wrap(w2 - w1) is > 0 and var wait)
-                handle += wait; // 待機（同じ編成の折返し待ち）もハンドルに入れる。休憩・渡りは入れない
+            else if (DutyEdit.GapKindOf(x.Note) == DutyEdit.GapBreak) prevArr = null;
 
             // 種別と、館浜を通るか（勤怠管理の「行路を組む」でセルの色を分ける。館浜を通らない普通は大道寺から先の普通）
             var dia = x.Kind == "休憩" ? null : CancelledBase(x.Train) ?? _data.DiaOf(x.Train);
             return new
             {
                 kind = x.Kind, train = x.Train, from = sp.From, dep = sp.Dep, depIsArr = sp.DepIsArr, to = sp.To, arr = sp.Arr, note = x.Note, current = current != null && x.Train == current,
+                mark = marks[i].In, markOut = marks[i].Out, gap = x.Kind == "休憩" ? DutyEdit.GapKindOf(x.Note) : null,
                 type = dia?.Type, viaTatehama = dia?.Stops.Any(s => s.Name == UnyoDuties.StartName) ?? false,
                 cancel = x.Kind != "休憩" && _data.Cancelled.TryGetValue(RailData.NormalizeTrain(x.Train), out var c) ? CancelLabel(c, RailData.NormalizeTrain(x.Train)) : null
             };
@@ -1335,7 +1340,7 @@ public sealed partial class RouteEngine
             var d = (crewDuties ?? new List<Duty>()).FirstOrDefault(x => x.Items.Any(i => i.Train == dia.Number))
                     ?? roster.DutyOfTrain(dia.Number) ?? crewDuties?.FirstOrDefault();
             var viewOnly = crewDuties is { Count: > 0 } && !crewDuties.Any(x => x.Items.Any(i => i.Train == dia.Number));
-            object? duty = d == null ? null : DutyView(d, dia.Number);
+            object? duty = d == null ? null : DutyView(d, dia.Number, roster);
 
             return new
             {
