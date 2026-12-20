@@ -1351,13 +1351,14 @@ public sealed partial class RouteEngine
     }
 
     /// <summary>
-    /// 駅の接近案内（乗務タブレットの tablet-arrivals.html）。上り・下りごとに、駅へ向かってくる列車と駅にいる列車を、到着する順に並べた「段」の一覧。
-    /// 段は 1 列車の「着」と「発」。待避などで、あとから来る列車を先に出す列車は、「着」の段と「発」の段に分け、「発」の段は先に出す列車の段のあとに置く。
-    /// 時刻はダイヤの時刻。arr・dep は "HH:mm:ss"、"split"（ほかの段で出す）、"none"（時刻がない。通過の着・始発の着・終着の発・ダイヤにない列車）。
-    /// 順は、駅にいる列車が先、あとは在線の位置から見た到着順（駅までのゾーンの数、同じゾーンなら watch.Distance の回路の近さ、時刻の順）。
-    /// 駅に近づく前（監視の範囲の外）の列車も含め、常に直近の maxTrains 列車まで出す。
-    /// ダイヤ運転中は、この駅で折り返して次になる列車（後運用）を、折り返す前の列車が範囲に入ったら、折り返す前から「発」の段（状態は「折返」）で出す。
-    /// 先に出す順は、予告の並び（ForecastRanks の出発の順。司令員が決めた出発順序・抑止を含む）。
+    /// 駅の接近案内（乗務タブレットの tablet-arrivals.html）。上り・下りごとに、駅にいる列車と駅へ向かってくる列車を、駅に来る順に 1 列車 1 行で、直近 maxTrains 列車まで並べる。
+    /// 行は「着」と「発」の 2 段の時刻を持つ。待避などで、あとから来る列車を先に出す列車も 1 行にまとめ、先に出す列車の列番を Wait に入れる
+    /// （行の並びは駅に来る順なので、「1561 着 → 1407A 通過 → 1561 発」は、1561 の行（着・発、1407A 待ち）、1407A の行の順になる）。
+    /// 時刻はダイヤの時刻。arr・dep は "HH:mm:ss" か "none"（時刻がない。通過の着・始発の着・終着の発・ダイヤにない列車）。
+    /// 順: 駅にいる列車（出発の順）が先。あとは予告の到着の順（ForecastRanks。司令員が決めた出発順序を含む）に、まだ走っていない列車をダイヤの時刻で差し込む。
+    /// ダイヤ運転中は、まだ走っていない（現れていない）列車も、ダイヤの計画どおり「予定」（後運用で折り返してくる列車は「折返」）として出す。
+    /// 出さないのは、運休（全区間の運休・この駅より手前の打ち切り・列車別設定の打ち切り）でこの駅に来なくなった列車、もう走った列車、
+    /// この駅の時刻を EdgeLateSeconds 過ぎても現れない列車（起動し直したあとに、前に走った列車を出さないため）だけ。
     /// </summary>
     public object ArrivalBoard(ArrivalBoards.StationWatch watch, int maxTrains)
     {
@@ -1366,6 +1367,7 @@ public sealed partial class RouteEngine
             var zone = _data.Line.ZoneOfStation(watch.Id);
             var planned = PlannedTrains();
             var ranks = ForecastRanks(planned);
+            var now = NowSec();
 
             // 駅からの近さ（駅にいれば 0）。この駅へ向かっていない・範囲にいなければ null
             (StationRun St, int Dist, bool Here)? Near(TrainRun r)
@@ -1375,7 +1377,7 @@ public sealed partial class RouteEngine
                 if (InSiding(r, st, zone)) return null; // 留置線・引上線にいる列車（お客様には出さない）
                 var here = r.Player.Zones.Contains(zone) || (zone - r.Front) * r.Dir.Step() <= 0;
                 // 駅に近づく前の列車も、在線の位置から数える（駅までのゾーンの数 × 1000 ＋ 監視の範囲にいれば回路の近さ・いなければ 500）。
-                // 同じゾーンにいる列車は、範囲の回路の近さの順。範囲のないところ（遠く）にいる列車はゾーンの数の順で、同じなら時刻の順
+                // 予告の到着の順に入っていない列車（ダイヤ運転でないときなど）の並びに使う
                 var dist = 0;
                 if (!here)
                 {
@@ -1386,118 +1388,154 @@ public sealed partial class RouteEngine
                 return (st, dist, here);
             }
 
+            // 走っている（現れた）列車。ダイヤから「予定」として出すのは、これ以外の列車
+            var running = _runs.Values.SelectMany(r => new[] { r.Train, r.GameTrain, r.Dia?.Number }).OfType<string>().ToHashSet();
+
             var boards = new List<object>();
             foreach (var dir in new[] { Dir.Down, Dir.Up })
             {
-                // Run が null の候補は後運用の列車（P）。近さは折り返す前の列車のもの
-                var cands = new List<(TrainRun? Run, StationRun? St, PlannedTrain? P, int Dist, double T)>();
-                foreach (var r in _runs.Values.Where(r => r.HasPosition && r.Dir == dir))
-                    if (Near(r) is { } n) cands.Add((r, n.St, null, n.Dist, DiaSec(r, watch.Id, depart: n.Here) ?? double.MaxValue));
-                foreach (var p in planned.Where(p => p.Dir == dir && p.StartId == watch.Id))
-                    if (p.From != null && Near(p.From) is { } n) cands.Add((null, null, p, n.Dist, PlannedDiaSec(p, watch.Id, depart: true) ?? double.MaxValue));
-
-                // 後運用の列車は、折り返す前の列車より前に出さない
-                cands = cands.OrderBy(c => c.Dist).ThenBy(c => c.P != null ? 1 : 0).ThenBy(c => c.T).ToList();
+                var rank = ranks.GetValueOrDefault((watch.Id, dir));
                 // 先に出す順（手で決めた順・ダイヤ運転中だけ。ダイヤ運転でなく手で決めていなければ、待たない）
                 var order = EffectiveOrder(watch.Id, dir) == null && !DiaMode ? null
-                    : ranks.GetValueOrDefault((watch.Id, dir))?.Depart.OrderBy(x => x.Value).Select(x => x.Key).ToList();
-                var stages = new List<ArrivalStage>();
-                var trains = new List<string>();
-                var emitted = new HashSet<string>();
-                var deferred = new List<(HashSet<string> After, ArrivalStage Stage)>();
+                    : rank?.Depart.OrderBy(x => x.Value).Select(x => x.Key).ToList();
 
-                ArrivalStage Stage(TrainRun r, StationRun st, string? arr, string? dep, string kind) => new(
-                    r.Train,
-                    r.Dia?.Number ?? r.Train,
-                    r.Type,
-                    r.Dia?.TypeLabel ?? r.Type,
-                    r.Dia is { Stops.Count: > 0 } d ? d.Stops[^1].Name : "",
-                    st.Track ?? (r.Dia != null && r.Dia.Stations.TryGetValue(watch.Id, out var ds) ? ds.Track : null),
-                    arr ?? "none",
-                    dep ?? "none",
-                    kind,
-                    st.IsStart ? "始発" : r.ActualArr.ContainsKey(watch.Id) ? (st.StopType == "通過" && !st.DepartStop ? "通過中" : "到着") : "接近",
-                    r.Delay is { } dl && dl >= 60 ? (int)(dl / 60) : null);
+                var near = new List<(TrainRun Run, StationRun St, int Dist, bool Here)>();
+                foreach (var r in _runs.Values.Where(r => r.HasPosition && r.Dir == dir))
+                    if (Near(r) is { } n) near.Add((r, n.St, n.Dist, n.Here));
+                var scheduled = DiaMode ? ScheduledArrivals(watch.Id, dir, running, planned, now) : new();
+                var nearTrains = near.Select(x => x.Run.Train).ToHashSet();
+                var scheduledTrains = scheduled.Select(x => x.Row.Run).ToHashSet();
 
-                void Flush()
+                var here = new List<(ArrivalStage Row, int Rank, double T)>();
+                var coming = new List<(ArrivalStage Row, int Rank, int Dist, double T)>();
+                foreach (var (r, st, dist, isHere) in near)
                 {
-                    foreach (var x in deferred.Where(x => x.After.IsSubsetOf(emitted)).ToList())
-                    {
-                        stages.Add(x.Stage);
-                        deferred.Remove(x);
-                    }
-                }
-
-                foreach (var c in cands)
-                {
-                    if (c.P is { } pl)
-                    {
-                        // 後運用の列車: 出発の順で前の列車（範囲にいるもの）のあとに「発」の段を置く。
-                        // 折り返す前の列車は（向きが同じなら）その段のあと。ふつうは逆向きなので、反対の向きの表の終着の段になる
-                        trains.Add(pl.Train);
-                        var stop0 = pl.Dia.Stops.FirstOrDefault(x => x.StationId == watch.Id);
-                        var afterP = new HashSet<string>();
-                        if (pl.From is { } pf && pf.Dir == dir) afterP.Add(pf.Train);
-                        if (order != null)
-                            foreach (var t in order.TakeWhile(t => t != pl.Train))
-                                if (cands.Any(o => (o.Run?.Train ?? o.P?.Train) == t)) afterP.Add(t);
-                        var stageP = new ArrivalStage(
-                            pl.Train,
-                            pl.Dia.Number,
-                            TrainInfo(pl.Train)?.Type ?? pl.Dia.Type,
-                            pl.Dia.TypeLabel,
-                            pl.Dia.Stops.Count > 0 ? pl.Dia.Stops[^1].Name : "",
-                            _central.TrackOverride(pl.Train, watch.Id) ?? stop0?.Track ?? (pl.Dia.Stations.TryGetValue(watch.Id, out var pds) ? pds.Track : null),
-                            "none",
-                            stop0?.Dep ?? stop0?.Arr ?? "none",
-                            "発",
-                            "折返",
-                            null);
-                        if (afterP.IsSubsetOf(emitted)) stages.Add(stageP);
-                        else deferred.Add((afterP, stageP));
-                        emitted.Add(pl.Train);
-                        Flush();
-                        continue;
-                    }
-
-                    var (r, st) = (c.Run!, c.St!);
                     var stop = r.Dia?.Stops.FirstOrDefault(x => x.StationId == watch.Id);
                     var arrT = stop?.Arr ?? (st.StopType != "通過" ? stop?.Dep : null);
                     var depT = stop?.Dep ?? stop?.Arr;
-                    trains.Add(r.Train);
-                    if (st.Terminal) stages.Add(Stage(r, st, arrT ?? depT, null, "終着"));
-                    else if (st.StopType == "通過" && !st.DepartStop) stages.Add(Stage(r, st, null, depT, "通過"));
+                    var wait = new List<string>();
+                    string? arr, dep, kind;
+                    if (st.Terminal) (arr, dep, kind) = (arrT ?? depT, null, "終着");
+                    else if (st.StopType == "通過" && !st.DepartStop) (arr, dep, kind) = (null, depT, "通過");
                     else
                     {
                         // この列車より先に出す列車（待避の相手・発車順で前の列車）で、まだこの駅を出ていないもの。
-                        // まだ範囲にいない待避の相手も待つ（その「発」の段は最後に置く）
-                        var after = st.Partners.Select(p => p.Train)
-                            .Where(t => t != r.Train && (cands.Any(o => o.Run?.Train == t) || !PassedStation(t, watch.Id)))
-                            .ToHashSet();
+                        // まだ現れていない待避の相手も、ダイヤの予定に出していれば待つ
+                        wait.AddRange(st.Partners.Select(p => p.Train)
+                            .Where(t => t != r.Train && (nearTrains.Contains(t) || scheduledTrains.Contains(t) || !PassedStation(t, watch.Id)))
+                            .Distinct());
                         if (order != null)
                             foreach (var t in order.TakeWhile(t => t != r.Train))
-                                if (cands.Any(o => (o.Run?.Train ?? o.P?.Train) == t && (o.Dist > c.Dist || o.Dist == 0 && c.Dist == 0))) after.Add(t);
-                        var arrived = st.IsStart || r.ActualArr.ContainsKey(watch.Id);
-                        if (after.Count == 0) stages.Add(Stage(r, st, st.IsStart ? null : arrT, depT, st.IsStart ? "発" : "着発"));
-                        else
-                        {
-                            if (!arrived) stages.Add(Stage(r, st, arrT, "split", "着"));
-                            deferred.Add((after, Stage(r, st, st.IsStart ? null : "split", depT, "発")));
-                        }
+                                if (!wait.Contains(t) && near.Any(o => o.Run.Train == t && (o.Dist > dist || o.Dist == 0 && dist == 0))) wait.Add(t);
+                        (arr, dep, kind) = (st.IsStart ? null : arrT, depT, st.IsStart ? "発" : "着発");
                     }
 
-                    emitted.Add(r.Train);
-                    Flush();
+                    var row = new ArrivalStage(
+                        r.Train,
+                        r.Dia?.Number ?? r.Train,
+                        r.Type,
+                        r.Dia?.TypeLabel ?? r.Type,
+                        r.Dia is { Stops.Count: > 0 } d ? d.Stops[^1].Name : "",
+                        st.Track ?? (r.Dia != null && r.Dia.Stations.TryGetValue(watch.Id, out var ds) ? ds.Track : null),
+                        arr ?? "none",
+                        dep ?? "none",
+                        kind,
+                        st.IsStart ? "始発" : r.ActualArr.ContainsKey(watch.Id) ? (st.StopType == "通過" && !st.DepartStop ? "通過中" : "到着") : "接近",
+                        r.Delay is { } dl && dl >= 60 ? (int)(dl / 60) : null,
+                        wait);
+                    if (isHere) here.Add((row, rank?.Depart.GetValueOrDefault(r.Train, int.MaxValue) ?? int.MaxValue, DiaSec(r, watch.Id, depart: true) ?? double.MaxValue));
+                    else coming.Add((row, rank?.Arrive.GetValueOrDefault(r.Train, int.MaxValue) ?? int.MaxValue, dist,
+                        DiaSec(r, watch.Id, depart: false) ?? DiaSec(r, watch.Id, depart: true) ?? now));
                 }
 
-                stages.AddRange(deferred.Select(x => x.Stage));
-                // 直近 maxTrains 列車まで（同じ列車の「着」と「発」の段は 1 列車と数える）
-                var shown = trains.Take(maxTrains).ToHashSet();
-                boards.Add(new { direction = dir.Label(), stages = stages.Where(s => shown.Contains(s.Run)).ToList() });
+                // 駅にいる列車（出発の順）→ 向かってくる列車（予告の到着の順）に、まだ走っていない列車をダイヤの時刻で差し込む。
+                // 走っている列車どうしの前後は変えない（時刻は前の列車より早くならないようにして比べる）
+                var rows = here.OrderBy(x => x.Rank).ThenBy(x => x.T).Select(x => x.Row).ToList();
+                var queue = new Queue<(ArrivalStage Row, double T)>();
+                var last = double.MinValue;
+                foreach (var x in coming.OrderBy(x => x.Rank).ThenBy(x => x.Dist).ThenBy(x => x.T)) queue.Enqueue((x.Row, last = Math.Max(last, x.T)));
+                var plan = new Queue<(ArrivalStage Row, double T)>(scheduled.OrderBy(x => x.T));
+                while (queue.Count > 0 || plan.Count > 0)
+                    rows.Add(plan.Count == 0 || queue.Count > 0 && queue.Peek().T <= plan.Peek().T ? queue.Dequeue().Row : plan.Dequeue().Row);
+
+                // 直近 maxTrains 列車まで（第三接近まで）。予定の列車の待避の相手は、出す行だけダイヤから求める
+                var shown = rows.Take(maxTrains)
+                    .Select(x => x.Status is "予定" or "折返" && x.Stage == "着発" ? x with { Wait = DiaWaits(x.Run, watch.Id, dir) } : x)
+                    .ToList();
+                boards.Add(new { direction = dir.Label(), stages = shown });
             }
 
-            return new { station = watch.Id, name = watch.Name, gameTime = DiaTime.Format(NowSec()), boards };
+            return new { station = watch.Id, name = watch.Name, gameTime = DiaTime.Format(now), boards };
         }
+    }
+
+    /// <summary>
+    /// 接近案内に出す、まだ走っていない（現れていない）列車（ダイヤ運転中）。その駅を通るその向きのダイヤの列車で、running にないもの。
+    /// T は、その駅の着時刻（始発・通過なら発時刻）。運休（ダイヤから外した区間）・手前の駅の打ち切り（列車別設定）の列車、もう走った列車、
+    /// T を EdgeLateSeconds 過ぎた列車（後運用で折り返してくる列車は除く）は出さない。
+    /// </summary>
+    private List<(ArrivalStage Row, double T)> ScheduledArrivals(string stationId, Dir dir, HashSet<string> running, List<PlannedTrain> planned, double now)
+    {
+        var list = new List<(ArrivalStage Row, double T)>();
+        foreach (var dia in _data.Dia.Values)
+        {
+            if (running.Contains(dia.Number)) continue;
+            var idx = dia.Stops.FindIndex(s => s.StationId == stationId);
+            if (idx < 0 || TrainInfo(dia.Number) is not { } info || info.Dir != dir) continue;
+            if (_data.IsCancelledAt(dia.Number, stationId, departure: false) && _data.IsCancelledAt(dia.Number, stationId, departure: true)) continue;
+            // 手前の駅で打ち切る列車（列車別設定）は、この駅に来ない
+            if (dia.Stops.Take(idx).Any(s => s.StationId is { } sid && StopChange(dia.Number, dia, sid) == "打ち切り")) continue;
+            var turn = planned.FirstOrDefault(p => p.Train == dia.Number && p.From != null);
+            if (turn == null && _seenAt.TryGetValue(dia.Number, out var seenAt) && NearNow(seenAt) is var seen && seen <= now + 1 && now - seen < 6 * 3600) continue;
+
+            var stop = dia.Stops[idx];
+            var change = StopChange(dia.Number, dia, stationId);
+            var start = dia.Stops.Take(idx).All(s => s.StationId == null);
+            var end = change == "打ち切り" || dia.TerminalId == stationId || idx == dia.Stops.Count - 1;
+            var pass = !start && !end && (change == "通過" || stop.Stop == "通" && change != "停車");
+            var arrT = StopArr(dia, stop) ?? (pass ? null : stop.Dep);
+            var depT = stop.Dep ?? stop.Arr;
+            string? arr, dep, kind;
+            if (end) (arr, dep, kind) = (arrT ?? depT, null, "終着");
+            else if (start) (arr, dep, kind) = (null, depT, "発");
+            else if (pass) (arr, dep, kind) = (null, depT, "通過");
+            else (arr, dep, kind) = (arrT, depT, "着発");
+            if (NearSec(arr ?? dep) is not { } t) continue;
+            if (turn == null && t < now - EdgeLateSeconds) continue;
+
+            list.Add((new ArrivalStage(
+                dia.Number,
+                dia.Number,
+                info.Type,
+                dia.TypeLabel,
+                dia.Stops.Count > 0 ? dia.Stops[^1].Name : "",
+                _central.TrackOverride(dia.Number, stationId) ?? stop.Track ?? (dia.Stations.TryGetValue(stationId, out var ds) ? ds.Track : null),
+                arr ?? "none",
+                dep ?? "none",
+                kind,
+                turn != null ? "折返" : "予定",
+                null,
+                []), t));
+        }
+
+        return list;
+    }
+
+    /// <summary>
+    /// ダイヤで、その列車がその駅に止まっている間に先に出る（通る）同じ向きの列車（待避の相手）。着いてから出るまでの間に、その駅を出る・通る列車。
+    /// まだ走っていない列車の行の「待ち」に使う。
+    /// </summary>
+    private List<string> DiaWaits(string train, string stationId, Dir dir)
+    {
+        if (_data.DiaOf(train) is not { } dia || dia.Stops.FirstOrDefault(s => s.StationId == stationId) is not { } stop) return [];
+        if (NearSec(StopArr(dia, stop)) is not { } a || NearSec(stop.Dep) is not { } d || d <= a) return [];
+        return _data.Dia.Values
+            .Where(o => o.Number != dia.Number && TrainInfo(o.Number) is { } oi && oi.Dir == dir)
+            .Select(o => (o.Number, Stop: o.Stops.FirstOrDefault(s => s.StationId == stationId)))
+            .Where(x => x.Stop != null && NearSec(x.Stop.Dep ?? x.Stop.Arr) is { } t && t > a && t < d)
+            .OrderBy(x => NearSec(x.Stop!.Dep ?? x.Stop.Arr))
+            .Select(x => x.Number)
+            .ToList();
     }
 
     /// <summary>
@@ -1519,10 +1557,14 @@ public sealed partial class RouteEngine
     private bool PassedStation(string train, string stationId) =>
         _runs.Values.FirstOrDefault(r => r.Train == train) is not { } r || r.ActualDep.ContainsKey(stationId) || r.Stations.All(s => s.St.Id != stationId || s.Done);
 
-    /// <summary>接近案内の 1 段。arr・dep は "HH:mm:ss"・"split"・"none"。stage は "着発"・"着"・"発"・"通過"・"終着"。status は "接近"・"到着"・"通過中"・"始発"・"折返"（折り返して次になる、まだ走っていない列車）。</summary>
+    /// <summary>
+    /// 接近案内の 1 行（1 列車）。arr・dep は "HH:mm:ss"・"none"。stage は "着発"・"発"（始発）・"通過"・"終着"。
+    /// status は "接近"・"到着"・"通過中"・"始発"・"予定"（ダイヤの計画で、まだ現れていない列車）・"折返"（折り返して次になる、まだ走っていない列車）。
+    /// wait は、この列車が止まっている間に先に出す列車（待避の相手・発車順で前の列車）の列番。
+    /// </summary>
     public sealed record ArrivalStage(
         [property: System.Text.Json.Serialization.JsonIgnore] string Run,
-        string Train, string Kind, string Type, string Dest, int? Track, string Arr, string Dep, string Stage, string Status, int? Delay);
+        string Train, string Kind, string Type, string Dest, int? Track, string Arr, string Dep, string Stage, string Status, int? Delay, IReadOnlyList<string> Wait);
 
     public object? Timetable(string train, TimeSpan? clock)
     {
