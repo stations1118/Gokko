@@ -544,10 +544,13 @@ public sealed partial class RouteEngine
     {
         var list = new List<(AiTrains.PendingTrain, (string, Dir), string, double)>();
         if (!DiaMode) return list;
-        foreach (var p in PendingTrains())
+        foreach (var p in OrderPendingTrains())
         {
             if (PendingShift(p) is not { } ps || TrainInfo(p.Number) is not { } info) continue;
             var (dia, from, shift, leave) = ps;
+            // まだ乗っていないユーザーの列車は、ダイヤの時刻（◆で決めた発車時刻）の位置に置く。遅れだけでは走行順を変えない
+            // （時刻を過ぎて今にずらすと、乗るのが遅れた分だけ、ダイヤで後の対向列車より後ろになる）
+            if (p.User) { shift -= leave - NearNow(DiaTime.DaySec(p.Due.TotalSeconds)); leave = NearNow(DiaTime.DaySec(p.Due.TotalSeconds)); }
             var ctrl = Enumerable.Range(from, dia.Stops.Count - from)
                 .Where(i => dia.Stops[i].StationId is { } id && _data.Stations.TryGetValue(id, out var sd) && sd.RouteControl).ToList();
             for (var k = 0; k + 1 < ctrl.Count; k++)
@@ -580,7 +583,7 @@ public sealed partial class RouteEngine
     /// <summary>出現前の列車が、その駅（ゾーン）に着く（depart なら出る）見込み（ダイヤ＋ずれ。待ちは入れない）。出現前でなければ null。</summary>
     private DateTime? PendingTimeAt(string number, int zone, bool depart, DateTime now)
     {
-        if (PendingTrains().FirstOrDefault(x => x.Number == number) is not { } p || PendingShift(p) is not { } ps) return null;
+        if (OrderPendingTrains().FirstOrDefault(x => x.Number == number) is not { } p || PendingShift(p) is not { } ps) return null;
         var (dia, from, shift, leave) = ps;
         var sid = _data.Line.StationAtZone(zone);
         var i = dia.Stops.FindIndex(from, x => x.StationId == sid);
@@ -4292,7 +4295,46 @@ public sealed partial class RouteEngine
             if (i == 0 && o.Front == nextZone - oStep || i == 1 && rest[0].Depart == GroupState.Requested)
                 return (o, Tagged($"{nextName}{track}番線に対向列車（{o.Train}）が向かっている", WaitKind.Opposing, o.Train, next, track));
         }
+
+        // 同じ向きで先を行く列車が next のその番線で終着し、ダイヤの後運用でその番線から折り返してこの区間へ出てくる（まだ列番を変えていない。
+        // ユーザーの列車は、発車の前に列番を変えるまで前の列番のまま）。対向列車と同じに待つ（入っていくと、お互いに動けなくなる）。
+        // 入換で番線を出る後運用（引上線へ）は、この区間を通らないので待たない
+        var step = run.Dir.Step();
+        var ni = run.Stations.FindIndex(s => s.St.Id == next && !s.Done);
+        var fromZone = ni > 0 ? run.Stations[ni - 1].Zone : run.Front; // 区間へ出る駅
+        foreach (var o in _runs.Values.Where(o => o != run && o.HasPosition && o.Dir == run.Dir && o.Dia != null))
+        {
+            if ((o.Front - fromZone) * step < 0 || (o.Front - nextZone) * step > 0) continue; // 区間へ出る駅から next まで（next を過ぎていない）
+            if (TurnbackInto(o, next) is not { } after) continue;
+            if (o.Stations.FirstOrDefault(s => s.St.Id == next && !s.Done) is not { } os || os.Track != track || IsCutOff(o, os)) continue;
+            if (o.Front == nextZone && ElsewhereInStation(o, os.St, track)) continue;
+            return (o, Tagged($"{nextName}{track}番線で折り返す列車（{o.Train} → {after}）", WaitKind.Opposing, o.Train, next, track));
+        }
         return null;
+    }
+
+    /// <summary>
+    /// 列車 o が駅 stationId で終着し、ダイヤの後運用（折返の「発」）で同じ番線から逆向きに出るなら、その後運用の列番（まだ走っていないもの）。
+    /// 途中折返し・直接折返の指定があれば、その駅で。ダイヤ運転でなければ null
+    /// </summary>
+    private string? TurnbackInto(TrainRun o, string stationId)
+    {
+        if (!DiaMode || o.Dia is not { } dia) return null;
+        string number;
+        if (_data.Turns.DirectOf(dia.Number) is { } direct)
+        {
+            if (direct.Station != stationId) return null;
+            number = direct.Next;
+        }
+        else
+        {
+            if (dia.TerminalId != stationId) return null;
+            if (_data.Turns.TurnOf(dia) is not { Kind: "折返", How: not "入換", Number: { Length: > 0 } tn }) return null;
+            number = tn;
+        }
+        number = RailData.NormalizeTrain(number);
+        if (RunByTrain(number) != null || TrainInfo(number) is not { } info || info.Dir == o.Dir) return null;
+        return number;
     }
 
     /// <summary>
@@ -4458,7 +4500,7 @@ public sealed partial class RouteEngine
         foreach (var x in PendingSectionEntries(st.St.Id, next))
         {
             if (x.Entry != next || x.P.Held || x.P.Late || Until(x.T) >= mineArrNext) continue;
-            return $"ダイヤの列車（{x.P.Number}（出現前））に道をゆずる（{nextName}から）";
+            return $"ダイヤの列車（{x.P.Number}（{(x.P.User ? "乗務前" : "出現前")}））に道をゆずる（{nextName}から）";
         }
         return null;
     }

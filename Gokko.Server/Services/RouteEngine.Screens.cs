@@ -131,6 +131,15 @@ public sealed partial class RouteEngine
     /// <summary>出現前の列車（自動運転の列車として、これから始発駅に出すもの）。AiTrains が作る。</summary>
     public Func<IReadOnlyList<AiTrains.PendingTrain>> PendingTrains { get; set; } = () => [];
 
+    /// <summary>まだ乗っていないユーザーの列車（後運用・行路の列車。自動では出さない）。AiTrains が作る。走行順にだけ入れる（OrderPendingTrains）。</summary>
+    public Func<IReadOnlyList<AiTrains.PendingTrain>> UserPendingTrains { get; set; } = () => [];
+
+    /// <summary>
+    /// 走行順に入れる、まだ走っていない列車: 出現前の自動運転列車と、まだ乗っていないユーザーの列車（User）。
+    /// ユーザーの列車も、ダイヤの時刻で走行順に入れる（入れないと、ユーザーが列番を入れるまで対向列車が先に単線区間を取り、ダイヤの順が崩れる）
+    /// </summary>
+    private IEnumerable<AiTrains.PendingTrain> OrderPendingTrains() => PendingTrains().Concat(UserPendingTrains());
+
     /// <summary>
     /// ダイヤグラムに出す、出現前の列車（ダイヤ運転中だけ）。線はダイヤの時刻（◆で決めた発車時刻・遅れの分だけずらす。単線区間では走っている対向列車を待つ）。
     /// ◆は、始発駅と、その先の進路を扱う駅。
@@ -694,7 +703,7 @@ public sealed partial class RouteEngine
                         eta = (DateTime?)now.AddSeconds((x.T - nowSec) / speed),
                         index = order.IndexOf(x.P.Number),
                         autoIndex = auto.IndexOf(x.P.Number),
-                        status = x.P.Held ? "出現前（抑止中）" : "出現前"
+                        status = (x.P.User ? "乗務前" : "出現前") + (x.P.Held ? "（抑止中）" : "")
                     }))
                     .OrderBy(x => x.autoIndex < 0 ? int.MaxValue : x.autoIndex)
                     .ThenBy(x => x.index < 0 ? int.MaxValue : x.index)

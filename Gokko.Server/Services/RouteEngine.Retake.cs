@@ -20,12 +20,14 @@ public sealed partial class RouteEngine
         var before = order.TakeWhile(t => t != run.Train)
             .Where(t => RunByTrain(t) is { } p && SectionOrderWaitsFor(run, st, next, p))
             .ToList();
-        // 出現前の自動運転列車（まだ走っていない対向列車）で、走行順が先のもの。出す前から待つ
-        // （先に区間へ出ると、出てきた列車が対向列車を待つことになる。抑止中・時刻を過ぎても出せていない列車は走行順に入らない）
-        var pendingNames = PendingTrains().Where(p => !p.Held && !p.Late).Select(p => p.Number).ToHashSet();
+        // 出現前の自動運転列車・まだ乗っていないユーザーの列車（まだ走っていない対向列車）で、走行順が先のもの。出す前・乗る前から待つ
+        // （先に区間へ出ると、出てきた列車が対向列車を待つことになる。抑止中・時刻を過ぎても出せていない列車・
+        // 発車時刻を AiTrains.UserPendingGiveUp 過ぎても乗っていないユーザーの列車は走行順に入らない）
+        var pending = new Dictionary<string, bool>(); // 列番 → まだ乗っていないユーザーの列車か
+        foreach (var p in OrderPendingTrains().Where(p => !p.Held && !p.Late)) pending.TryAdd(p.Number, p.User);
         before.AddRange(order.TakeWhile(t => t != run.Train)
-            .Where(t => RunByTrain(t) == null && pendingNames.Contains(t) && TrainInfo(t) is { } ti && ti.Dir != run.Dir)
-            .Select(t => $"{t}（出現前）"));
+            .Where(t => RunByTrain(t) == null && pending.ContainsKey(t) && TrainInfo(t) is { } ti && ti.Dir != run.Dir)
+            .Select(t => pending[t] ? $"{t}（乗務前）" : $"{t}（出現前）"));
         var nextName = _data.Line.StationName(next);
         return new SectionOrderResult(before.Count > 0 ? $"走行順待ち（{st.St.Name}〜{nextName}: {string.Join("・", before)} が先）" : null);
     }
