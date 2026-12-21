@@ -295,6 +295,8 @@ public sealed partial class RouteEngine
             // 同じ時刻も先（入換時刻は分まで。大道寺の 1781C は 17:05 入換で、4番線を 1603A が 17:05:00 に出てから入る）
             if (DiaSec(other, st.St.Id, depart: true) is { } theirs && theirs <= mine && !JamSkip(run, st, other, "番線を先に使う列車")) first.Add(other.Train);
         }
+        // まだ乗っていないユーザーの列車で、その番線から先に発車するもの（RouteEngine.UserStarts.cs）
+        if (UserStartFirst(run, st, mine.Value, new HashSet<string>(), to, orEqual: true) is { } user) first.Add($"{user}（乗務前）");
 
         return first.Count > 0 ? $"番線を先に使う列車待ち（{string.Join("・", first)} が {to}番線を出てから入換）" : null;
     }
@@ -440,6 +442,8 @@ public sealed partial class RouteEngine
                 && !JamSkip(run, st, other, "始発列車の発車待ち"))
                 return $"始発列車の発車待ち（{other.Train} が先）";
         }
+        // まだ乗っていないユーザーの始発列車も、ダイヤで先に発車するなら先（その番線に入る・進路が重なるとき。RouteEngine.UserStarts.cs）
+        if (UserStartFirst(run, st, mine, path, st.Track) is { } user) return $"始発列車の発車待ち（{user}（乗務前）が先）";
         return null;
     }
 
@@ -544,10 +548,13 @@ public sealed partial class RouteEngine
     {
         var list = new List<(AiTrains.PendingTrain, (string, Dir), string, double)>();
         if (!DiaMode) return list;
-        foreach (var p in PendingTrains())
+        foreach (var p in OrderPendingTrains())
         {
             if (PendingShift(p) is not { } ps || TrainInfo(p.Number) is not { } info) continue;
             var (dia, from, shift, leave) = ps;
+            // まだ乗っていないユーザーの列車は、ダイヤの時刻（◆で決めた発車時刻）の位置に置く。遅れだけでは走行順を変えない
+            // （時刻を過ぎて今にずらすと、乗るのが遅れた分だけ、ダイヤで後の対向列車より後ろになる）
+            if (p.User) { shift -= leave - NearNow(DiaTime.DaySec(p.Due.TotalSeconds)); leave = NearNow(DiaTime.DaySec(p.Due.TotalSeconds)); }
             var ctrl = Enumerable.Range(from, dia.Stops.Count - from)
                 .Where(i => dia.Stops[i].StationId is { } id && _data.Stations.TryGetValue(id, out var sd) && sd.RouteControl).ToList();
             for (var k = 0; k + 1 < ctrl.Count; k++)
@@ -580,7 +587,7 @@ public sealed partial class RouteEngine
     /// <summary>出現前の列車が、その駅（ゾーン）に着く（depart なら出る）見込み（ダイヤ＋ずれ。待ちは入れない）。出現前でなければ null。</summary>
     private DateTime? PendingTimeAt(string number, int zone, bool depart, DateTime now)
     {
-        if (PendingTrains().FirstOrDefault(x => x.Number == number) is not { } p || PendingShift(p) is not { } ps) return null;
+        if (OrderPendingTrains().FirstOrDefault(x => x.Number == number) is not { } p || PendingShift(p) is not { } ps) return null;
         var (dia, from, shift, leave) = ps;
         var sid = _data.Line.StationAtZone(zone);
         var i = dia.Stops.FindIndex(from, x => x.StationId == sid);
@@ -3291,18 +3298,19 @@ public sealed partial class RouteEngine
     /// </summary>
     private string? OrderHold(TrainRun run, StationRun st, List<RouteDef> path)
     {
-        if (EffectiveOrder(st.St.Id, run.Dir) is not { } order) return null;
-        var idx = order.ToList().IndexOf(run.Train);
-        if (idx <= 0) return null;
         var mine = Circuits(path).ToHashSet();
         var waiting = new List<string>();
-        foreach (var name in order.Take(idx))
+        var order = EffectiveOrder(st.St.Id, run.Dir) ?? [];
+        var idx = order.ToList().IndexOf(run.Train);
+        foreach (var name in order.Take(Math.Max(idx, 0)))
         {
             if (RunByTrain(name) is not { } p || OrderWaitsFor(run, st, p, mine) == null) continue; // 待たない例外は RouteEngine.OrderWaits.cs
             // 詰まり（先の列車が、まわりまわってこの列車を待っている輪）になっても、順序はダイヤと司令員が決めるので待ったまま
             // （進路を取る順番の表に「詰まり」と出る。司令員が直す）
             waiting.Add(name);
         }
+        // まだ乗っていないユーザーの列車で、この駅から先に出る始発（RouteEngine.UserStarts.cs）
+        waiting.AddRange(UserStartsBeforeDepart(run, st, mine).Select(n => $"{n}（乗務前）"));
 
         return waiting.Count > 0 ? $"出発順序待ち（{string.Join("・", waiting)} が先）" : null;
     }
@@ -4292,7 +4300,45 @@ public sealed partial class RouteEngine
             if (i == 0 && o.Front == nextZone - oStep || i == 1 && rest[0].Depart == GroupState.Requested)
                 return (o, Tagged($"{nextName}{track}番線に対向列車（{o.Train}）が向かっている", WaitKind.Opposing, o.Train, next, track));
         }
+
+        // 同じ向きで先を行く列車が next のその番線で終着し、ダイヤの後運用でその番線から折り返してこの区間へ出てくる（まだ列番を変えていない。
+        // ユーザーの列車は、発車の前に列番を変えるまで前の列番のまま）。対向列車と同じに待つ（入っていくと、お互いに動けなくなる）。
+        // 入換で番線を出る後運用（引上線へ）は、この区間を通らないので待たない
+        var step = run.Dir.Step();
+        foreach (var o in _runs.Values.Where(o => o != run && o.HasPosition && o.Dir == run.Dir && o.Dia != null))
+        {
+            // 自分より前を走っていて（同じ駅の構内なら先に着いた方。IsAheadOf）、next を過ぎていない列車だけ
+            if (!IsAheadOf(o, run) || (o.Front - nextZone) * step > 0) continue;
+            if (TurnbackInto(o, next) is not { } after) continue;
+            if (o.Stations.FirstOrDefault(s => s.St.Id == next && !s.Done) is not { } os || os.Track != track || IsCutOff(o, os)) continue;
+            if (o.Front == nextZone && ElsewhereInStation(o, os.St, track)) continue;
+            return (o, Tagged($"{nextName}{track}番線で折り返す列車（{o.Train} → {after}）", WaitKind.Opposing, o.Train, next, track));
+        }
         return null;
+    }
+
+    /// <summary>
+    /// 列車 o が駅 stationId で終着し、ダイヤの後運用（折返の「発」）で同じ番線から逆向きに出るなら、その後運用の列番（まだ走っていないもの）。
+    /// 途中折返し・直接折返の指定があれば、その駅で。ダイヤ運転でなければ null
+    /// </summary>
+    private string? TurnbackInto(TrainRun o, string stationId)
+    {
+        if (!DiaMode || o.Dia is not { } dia) return null;
+        string number;
+        if (_data.Turns.DirectOf(dia.Number) is { } direct)
+        {
+            if (direct.Station != stationId) return null;
+            number = direct.Next;
+        }
+        else
+        {
+            if (dia.TerminalId != stationId) return null;
+            if (_data.Turns.TurnOf(dia) is not { Kind: "折返", How: not "入換", Number: { Length: > 0 } tn }) return null;
+            number = tn;
+        }
+        number = RailData.NormalizeTrain(number);
+        if (RunByTrain(number) != null || TrainInfo(number) is not { } info || info.Dir == o.Dir) return null;
+        return number;
     }
 
     /// <summary>
@@ -4458,7 +4504,7 @@ public sealed partial class RouteEngine
         foreach (var x in PendingSectionEntries(st.St.Id, next))
         {
             if (x.Entry != next || x.P.Held || x.P.Late || Until(x.T) >= mineArrNext) continue;
-            return $"ダイヤの列車（{x.P.Number}（出現前））に道をゆずる（{nextName}から）";
+            return $"ダイヤの列車（{x.P.Number}（{(x.P.User ? "乗務前" : "出現前")}））に道をゆずる（{nextName}から）";
         }
         return null;
     }

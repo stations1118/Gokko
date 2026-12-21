@@ -72,7 +72,7 @@ public sealed partial class RouteEngine
             why.Clear();
             bends?.Clear();
             plans = runs.ToDictionary(r => r, r => Plan(r, now, z => MinDepart(r, z),
-                DiaMode ? z => MinArrive(prev, r, z, w => why[(r, z, false)] = w) : null,
+                DiaMode ? z => MinArrive(prev, r, z, w => why[(r, z, false)] = w, now) : null,
                 bends == null ? null : (z, dep, sec) => (bends.TryGetValue(r, out var l) ? l : bends[r] = new()).Add((z, dep, sec))));
             if (runs.All(r => SameTimes(prev[r], plans[r]))) break;
         }
@@ -98,8 +98,9 @@ public sealed partial class RouteEngine
                         Max(p.Dir == r.Dir ? pp.DepAt.TryGetValue(z, out var d1) ? d1 : null : pp.ArrAt.TryGetValue(z, out var a1) ? a1 : null,
                             $"単線区間の走行順（{name} が先）");
                     // 出現前の自動運転列車が先なら、その列車のダイヤ（出す時刻のずれの分ずらす）の着・発のあと
-                    else if (RunByTrain(name) == null && TrainInfo(name) is { } ni)
-                        Max(PendingTimeAt(name, z, depart: ni.Dir == r.Dir, now), $"単線区間の走行順（{name}（出現前）が先）");
+                    else if (RunByTrain(name) == null && TrainInfo(name) is { } ni && !IsLaterPartOf(r, name))
+                        Max(PendingTimeAt(name, z, depart: ni.Dir == r.Dir, now),
+                            $"単線区間の走行順（{name}（{(UserPendingTrains().Any(p => p.Number == name) ? "乗務前" : "出現前")}）が先）");
 
             // 駅の出発順序: 先の列車がこの駅を出たあと。待たない例外は運転の OrderHold と同じ（RouteEngine.OrderWaits.cs）。
             // 出発の進路がまだ決まっていなければ、進路の重なりは見ない（重なるとみなす）
@@ -111,6 +112,9 @@ public sealed partial class RouteEngine
                         && basePlans.TryGetValue(p, out var pp) && pp.DepAt.TryGetValue(z, out var d2))
                         Max(d2, $"出発順序（{name} が先）");
             }
+            // まだ乗っていないユーザーの列車で、この駅から先に出る始発（運転の OrderHold と同じ。RouteEngine.UserStarts.cs）
+            foreach (var name in UserStartsBeforeDepart(r, st, st.DepartPath.Count == 0 ? null : Circuits(st.DepartPath).ToHashSet()))
+                Max(PendingTimeAt(name, z, depart: true, now), $"出発順序（{name}（乗務前）が先）");
             return m;
         }
     }

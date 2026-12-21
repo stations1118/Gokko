@@ -160,9 +160,21 @@ public sealed partial class AiTrains : BackgroundService
 
     /// <summary>
     /// 出現前の列車（これから始発駅に自動で出す列車）。Station・Track は出す駅と番線、Due は出すときの発車時刻（ロープレ時刻。
-    /// ダイヤグラムの◆で発車時刻を決めていれば、その時刻）、Held は抑止中で出さない、Late は時刻を過ぎても出せていない
+    /// ダイヤグラムの◆で発車時刻を決めていれば、その時刻）、Held は抑止中で出さない、Late は時刻を過ぎても出せていない。
+    /// User は、自動では出さないユーザーの列車（まだ乗っていない後運用・行路の列車）。走行順にダイヤの時刻で入れるためだけの一覧（UserPending）で、
+    /// 出す時刻を UserPendingGiveUp 過ぎたら入れない（Late にはしない）
     /// </summary>
-    public sealed record PendingTrain(string Number, string Station, int? Track, bool TrackFixed, TimeSpan Due, bool Held, bool Late);
+    public sealed record PendingTrain(string Number, string Station, int? Track, bool TrackFixed, TimeSpan Due, bool Held, bool Late, bool User = false);
+
+    /// <summary>
+    /// ユーザーがまだ乗っていないユーザーの列車（折り返して次になる後運用・行路のこの先の列車・ユーザーの運行番号のこの先の列車）を、
+    /// 走行順に入れておく長さ（始発駅のダイヤの発車時刻から）。これを過ぎてもユーザーが乗らなければ、走行順から外す（対向列車をずっと待たせない）
+    /// </summary>
+    public static readonly TimeSpan UserPendingGiveUp = WaitLimits.GiveUp;
+    private volatile IReadOnlyList<PendingTrain> _userPending = [];
+
+    /// <summary>まだ乗っていないユーザーの列車（AutoSpawn が作り直す。ロックを取らずに読める）。自動では出さない。</summary>
+    public IReadOnlyList<PendingTrain> UserPending => _userPending;
 
     /// <summary>出現前の列車（AutoSpawn が2秒ごとに作り直す。ロックを取らずに読める）。</summary>
     public IReadOnlyList<PendingTrain> Pending => _pending;
@@ -201,6 +213,7 @@ public sealed partial class AiTrains : BackgroundService
         players.VirtualTrains = Snapshot;
         players.StandInHold = StandInReason;
         routes.PendingTrains = () => _pending;
+        routes.UserPendingTrains = () => _userPending;
         routes.CarsOfTrain = CarsOf; // 運転整理の案で、入りきらない番線を候補から外す
         routes.StopMarkerTable = markers;
         players.GhostDeleted += OnGhostDeleted;
@@ -2511,6 +2524,19 @@ public sealed partial class AiTrains : BackgroundService
     }
 
     /// <summary>
+    /// まだ乗っていないユーザーの列車を、走行順に入れる一覧（UserPending）に足す（_lock の中）。駅は始発駅（線区の外から来るなら線区に入る最初の駅）、
+    /// 時刻はダイヤの発車時刻（◆で発車時刻を決めていればその時刻）。抑止中は Held。発車時刻を UserPendingGiveUp 過ぎた・PendingHorizon より先なら足さない
+    /// </summary>
+    private void AddUserPending(List<PendingTrain> list, string number, DiaStop start, TimeSpan n)
+    {
+        if (start.StationId is not { } startId || DiaTime.TimeOfDay(start.Dep ?? start.Arr) is not { } due) return;
+        if (_central.OpenAt(number, startId) is { } openAt && DiaTime.Wrap(GameAt(openAt, n) - due) > TimeSpan.Zero) due = GameAt(openAt, n);
+        if (DiaTime.Wrap(n - due) > UserPendingGiveUp || DiaTime.Wrap(due - n) > PendingHorizon) return;
+        var track = _central.TrackOverride(number, startId);
+        list.Add(new PendingTrain(number, startId, track ?? start.Track, track != null, due, _central.IsHeld(number, startId), false, User: true));
+    }
+
+    /// <summary>
     /// ダイヤの列車のうち、始発駅（進路を扱う駅で最初の駅）の発車時刻が近い（2分前から）ものを、その駅に出す。
     /// 出さないもの: ユーザーの列車、もう出した・走っている列番、走っている列車がこのあと続けて・折り返して走る列番。
     /// 番線にほかの列車がいるなどで出せなければ、始発駅で2秒ごとに試し直す（発車時刻から WaitLimits.GiveUp まで。先の駅には出さない）。
@@ -2533,7 +2559,7 @@ public sealed partial class AiTrains : BackgroundService
         }
         lock (_lock)
         {
-            if (!_enabled || now is null) _pending = [];
+            if (!_enabled || now is null) { _pending = []; _userPending = []; }
             if (!_enabled || now is not { } n || !_clock.IsRunning) return;
             // ロープレ時刻を戻したら、出した記録を消す（もう一度出せるように）
             if (_lastGame is { } lg && DiaTime.Wrap(n - lg) < -TimeSpan.FromMinutes(2)) { _spawned.Clear(); _heldSeen.Clear(); _userRan.Clear(); }
@@ -2571,6 +2597,7 @@ public sealed partial class AiTrains : BackgroundService
                 if (_rail.DiaOf("解" + u) is { } usplit && covered.Add(usplit.Number)) CoverChain(usplit, covered);
 
             var pending = new List<PendingTrain>();
+            var userPending = new List<PendingTrain>();
             var runningNumbers = _trains.Values.Select(t => t.Number).ToHashSet();
             // 継続乗務の在線を残している列番も出さない（出すと同じ列番が2本になり、在線を引き継げなくなる。在線は3分で引き継ぐ）
             foreach (var g in snapshot.Where(p => p.ConnectionId.StartsWith(PlayerRegistry.GhostPrefix) && p.TrainNumber.Length > 0)) runningNumbers.Add(RailData.NormalizeTrain(g.TrainNumber));
@@ -2588,10 +2615,13 @@ public sealed partial class AiTrains : BackgroundService
                 var standing = standIn.ContainsKey(number);
                 var standInDia = IsStandInDia(dia, number);
                 if (standInDia && !standing && users.Contains(number) && snapshot.Any(p => p.InGame && !PlayerRegistry.IsVirtual(p.ConnectionId) && RailData.NormalizeTrain(p.CountedTrainNumber) == number)) continue;
-                if (_spawned.ContainsKey(number) || _userRan.ContainsKey(number) || users.Contains(number) && !standInDia || covered.Contains(number) || runningNumbers.Contains(number)) continue;
+                if (_spawned.ContainsKey(number) || _userRan.ContainsKey(number) || covered.Contains(number) || runningNumbers.Contains(number)) continue;
+                var userTrain = users.Contains(number) && !standInDia;
                 if (LaterPartActive(dia, activeNow)) continue;
                 if (Rinji?.IsConversion(number) == true) continue; // 特発臨は出さない（元の列車が発駅で列番を変えて走る。出庫の特発臨は、ふつうの出庫と同じく出す）
                 if (_rail.IsIdleTrial(dia)) continue; // 選ばれていない運行番号の試運転は走らない
+                // ユーザーの列車は出さない。走行順にだけ、ダイヤの時刻で入れておく（AddUserPending）
+                if (userTrain) { AddUserPending(userPending, number, cands[0], n); continue; }
                 // 出す駅は始発駅（線区の外から来る列車は、線区に入る最初の駅）だけ。終着と、番線を使わずに通過する駅には出さない。
                 // 始発駅で出せなければ、出せるまでそこで待つ（遅れた列車として出す）。先の駅に飛ばして出すと、単線区間を越えて急に現れ、
                 // ほかの列車との順番が崩れて詰まる。
@@ -2603,7 +2633,11 @@ public sealed partial class AiTrains : BackgroundService
                     ? cands.FirstOrDefault(s => DiaTime.TimeOfDay(s.Dep ?? s.Arr) is { } t && DiaTime.Wrap(t - cu) >= -TimeSpan.FromSeconds(30))
                     : cands[0];
                 if (start?.StationId is not { } startId || DiaTime.TimeOfDay(start.Dep ?? start.Arr) is not { } dep) continue;
-                if (!standInDia && dia.Unyo is { } du && userUnyo.TryGetValue(du, out var userFirst) && DiaTime.IsLater(dep, userFirst)) continue; // ユーザーの運行番号のこの先の列車（赤山町で待っている列車そのものは除く）
+                if (!standInDia && dia.Unyo is { } du && userUnyo.TryGetValue(du, out var userFirst) && DiaTime.IsLater(dep, userFirst))
+                {
+                    AddUserPending(userPending, number, cands[0], n); // ユーザーの運行番号のこの先の列車（赤山町で待っている列車そのものは除く）。走行順にだけ入れる
+                    continue;
+                }
 
                 // 司令員の指示（ダイヤグラムの◆）は、出現前でも列番で入れておける: 発車時刻（その時刻に合わせて出す）・抑止（外すまで出さない）・番線
                 var due = dep;
@@ -2639,6 +2673,8 @@ public sealed partial class AiTrains : BackgroundService
                 todo.RemoveAll(x => chained.Contains(x.Number));
             }
             _pending = pending;
+            userPending.RemoveAll(p => chained.Contains(p.Number));
+            _userPending = userPending;
         }
 
         if (jumpRemoved > 0) _log.Note($"にぎやかし: ロープレ時刻が飛んだので、走っていた自動運転列車 {jumpRemoved}本を消して、新しい時刻で出し直します");

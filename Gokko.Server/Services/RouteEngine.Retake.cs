@@ -20,14 +20,34 @@ public sealed partial class RouteEngine
         var before = order.TakeWhile(t => t != run.Train)
             .Where(t => RunByTrain(t) is { } p && SectionOrderWaitsFor(run, st, next, p))
             .ToList();
-        // 出現前の自動運転列車（まだ走っていない対向列車）で、走行順が先のもの。出す前から待つ
-        // （先に区間へ出ると、出てきた列車が対向列車を待つことになる。抑止中・時刻を過ぎても出せていない列車は走行順に入らない）
-        var pendingNames = PendingTrains().Where(p => !p.Held && !p.Late).Select(p => p.Number).ToHashSet();
+        // 出現前の自動運転列車・まだ乗っていないユーザーの列車（まだ走っていない対向列車）で、走行順が先のもの。出す前・乗る前から待つ
+        // （先に区間へ出ると、出てきた列車が対向列車を待つことになる。抑止中・時刻を過ぎても出せていない列車・
+        // 発車時刻を AiTrains.UserPendingGiveUp 過ぎても乗っていないユーザーの列車は走行順に入らない）
+        var pending = new Dictionary<string, bool>(); // 列番 → まだ乗っていないユーザーの列車か
+        foreach (var p in OrderPendingTrains().Where(p => !p.Held && !p.Late)) pending.TryAdd(p.Number, p.User);
         before.AddRange(order.TakeWhile(t => t != run.Train)
-            .Where(t => RunByTrain(t) == null && pendingNames.Contains(t) && TrainInfo(t) is { } ti && ti.Dir != run.Dir)
-            .Select(t => $"{t}（出現前）"));
+            .Where(t => RunByTrain(t) == null && pending.ContainsKey(t) && TrainInfo(t) is { } ti && ti.Dir != run.Dir && !IsLaterPartOf(run, t))
+            .Select(t => pending[t] ? $"{t}（乗務前）" : $"{t}（出現前）"));
         var nextName = _data.Line.StationName(next);
         return new SectionOrderResult(before.Count > 0 ? $"走行順待ち（{st.St.Name}〜{nextName}: {string.Join("・", before)} が先）" : null);
+    }
+
+    /// <summary>
+    /// number が、走っている列車 run のこの先の列番（途中で変わる列番・折り返して次になる後運用・直接折返の先。いくつ先でも）か。
+    /// run の後運用は run が着かないと走れないので、走行順で先でも run は待たない（待つと、お互いに動けない）
+    /// </summary>
+    private bool IsLaterPartOf(TrainRun run, string number)
+    {
+        var d = run.Dia;
+        for (var k = 0; k < 10 && d != null; k++)
+        {
+            var nextNo = d.Next?.Number ?? _data.Turns.DirectOf(d.Number)?.Next
+                         ?? (_data.Turns.TurnOf(d) is { Kind: "折返", Number: { Length: > 0 } tn } ? tn : null);
+            if (nextNo == null) return false;
+            if (RailData.NormalizeTrain(nextNo) == number) return true;
+            d = _data.DiaOf(nextNo);
+        }
+        return false;
     }
 
     /// <summary>駅 st の出発順序と、その先の単線区間の走行順を、司令員が最後に変えた印（変えるたびに大きくなる）。</summary>
