@@ -137,10 +137,10 @@ public sealed class OnboardAudio : VoiceAudioBase, ISoundSettingsAudio
         if (open && _mic == null && Environment.TickCount64 >= _micRetryTick) StartMicrophone("（Windows の設定で、マイクの使用を許可してください）");
         if (!open && _mic != null) StopMicrophone();
         if (!open) _transmitting = false;
-        SynchronizeSecondInput(online && (_sendChannel is OnboardChannel.Inside or OnboardChannel.Outside));
+        SynchronizeSecondInput(online && (_sendChannel is OnboardChannel.Inside or OnboardChannel.Outside or OnboardChannel.Intercom));
     }
 
-    // ---- 2つめの入力（車内・車外放送にだけ混ぜる） ----
+    // ---- 2つめの入力（車内・車外放送とインターホン（連絡）に混ぜる。列車無線と駅の放送には混ぜない） ----
 
     private const int SecondRingSamples = Rate * 4 / 10; // たくわえる上限（0.4秒）
     private readonly object _secondGate = new();
@@ -152,7 +152,7 @@ public sealed class OnboardAudio : VoiceAudioBase, ISoundSettingsAudio
     private volatile bool _secondActive;
     private bool _secondPrimed; // 2つめの輪に、余裕の分（1.5フレーム）がたまってから取り出し始めたか（_secondGate の中で読み書き）
 
-    /// <summary>車内・車外放送を流しているあいだだけ、2つめの入力を開く（デバイスを変えたら開き直す）。</summary>
+    /// <summary>車内・車外放送かインターホン（連絡）で送っているあいだだけ、2つめの入力を開く（デバイスを変えたら開き直す）。</summary>
     private void SynchronizeSecondInput(bool wanted)
     {
         var id = _settings.OnboardSecondInputDeviceId ?? "";
@@ -324,7 +324,7 @@ public sealed class OnboardAudio : VoiceAudioBase, ISoundSettingsAudio
 
         // 1つめの音（感度・自動音量をかけたもの）に、2つめの入力（録音の放送。音量だけかける）を足す。どちらかがゲートを超えれば開く
         for (var i = 0; i < n; i++) x[i] *= _agc;
-        var secondPeak = _sendChannel is OnboardChannel.Inside or OnboardChannel.Outside ? TakeSecond(x, n) : 0f;
+        var secondPeak = _sendChannel is OnboardChannel.Inside or OnboardChannel.Outside or OnboardChannel.Intercom ? TakeSecond(x, n) : 0f;
         peak = Math.Max(peak, secondPeak);
 
         var samples = new short[n];

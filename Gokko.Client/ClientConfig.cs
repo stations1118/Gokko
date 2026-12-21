@@ -330,7 +330,7 @@ public sealed class RadioSettings
     /// <summary>放送装置（車内放送・車外放送・インターホン）の出力デバイスの ID。空なら Windows の既定のスピーカー。</summary>
     public string OnboardOutputDeviceId { get; set; } = "";
 
-    /// <summary>放送装置: 車内・車外放送に混ぜる、2つめの入力デバイスの ID。空なら使わない（録音した放送を仮想デバイスで流すときなど）。</summary>
+    /// <summary>放送装置: 車内・車外放送とインターホン（連絡）に混ぜる、2つめの入力デバイスの ID。空なら使わない（録音した放送を仮想デバイスで流すときなど）。</summary>
     public string OnboardSecondInputDeviceId { get; set; } = "";
 
     /// <summary>放送装置: 2つめの入力の音量（0〜2。感度・自動音量はかけない）。</summary>
