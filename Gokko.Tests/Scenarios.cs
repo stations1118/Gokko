@@ -2284,7 +2284,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 await d.JoinPlayerAsync("回1107A", [], inGame: false);
                 d.Log("回1107A を確定した（運転画面の外）");
             }),
-            .. Every(19, 28.4, 0.25, "1161 の駒野の出発が、回1107A の発車時刻から10分たつまで開かない", async d =>
+            .. Every(19, 28.9, 0.1, "1161 の駒野の出発が、回1107A の発車時刻から10分たつまで開かない", async d =>
             {
                 if (await d.StatusAtAsync("1161", "TH75") is not { } st) return;
                 if (d.Recall("wait").All(x => x.Station != st))

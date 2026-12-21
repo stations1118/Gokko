@@ -72,7 +72,7 @@ public sealed partial class RouteEngine
             why.Clear();
             bends?.Clear();
             plans = runs.ToDictionary(r => r, r => Plan(r, now, z => MinDepart(r, z),
-                DiaMode ? z => MinArrive(prev, r, z, w => why[(r, z, false)] = w) : null,
+                DiaMode ? z => MinArrive(prev, r, z, w => why[(r, z, false)] = w, now) : null,
                 bends == null ? null : (z, dep, sec) => (bends.TryGetValue(r, out var l) ? l : bends[r] = new()).Add((z, dep, sec))));
             if (runs.All(r => SameTimes(prev[r], plans[r]))) break;
         }

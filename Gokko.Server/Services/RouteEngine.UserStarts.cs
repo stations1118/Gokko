@@ -57,13 +57,16 @@ public sealed partial class RouteEngine
     /// <summary>
     /// 駅 st に入る（着く・通る）run より先に、ダイヤでその駅を発車するまだ乗っていないユーザーの始発列車（どちらの向きも）。
     /// 先に発車するのは、その列車の発車時刻が mine（run のその駅の着・入換の時刻）より前（orEqual なら同じ時刻も）。
-    /// その列車の番線に入る（track）か、その列車の出発の進路と run の進路（path）の回路が重なるときだけ。run の後運用は除く
+    /// その列車の番線に入る（track）か、その列車の出発の進路と run の進路（path）の回路が重なるときだけ。run の後運用は除く。
+    /// 司令員が出発順序に2本とも入れて run を先にしていれば待たない（手で決めた順が先）
     /// </summary>
     private string? UserStartFirst(TrainRun run, StationRun st, double mine, HashSet<string> path, int? track, bool orEqual = false)
     {
         foreach (var (p, dir, dep) in UserStartsAt(st.St.Id))
         {
             if ((orEqual ? dep > mine : dep >= mine) || IsLaterPartOf(run, p.Number)) continue;
+            if (CentralOrder(st.St.Id, dir)?.ToList() is { } manual && manual.IndexOf(run.Train) is >= 0 and var ri
+                && manual.IndexOf(p.Number) is >= 0 and var pi && ri < pi) continue;
             if (!(track is { } t && p.Track == t) && !Circuits(UserStartPath(p, dir)).Any(path.Contains)) continue;
             return p.Number;
         }
