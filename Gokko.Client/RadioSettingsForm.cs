@@ -97,6 +97,19 @@ public sealed class RadioSettingsForm : Form
         mic.Controls.Add(Hint("縦の線より大きい音だけを送ります。声を出してもメーターが線に届かないなら、感度（ブースト）を上げるか線を下げてください。話していないときに線を越えるなら、線を上げてください。"));
         mic.Controls.Add(_micState);
 
+        // ---- 出力デバイス ----
+        var output = NewCard(page, "出力デバイス", "受話の声を流すスピーカー。列車無線と放送装置（車内放送・車外放送・インターホン）で別々に選べます。選んだデバイスが見つからないときは、Windows の既定のスピーカーを使います。");
+        AddDeviceBox(output, "列車無線の出力デバイス", "Windows の既定のスピーカー", "選んでいたデバイスは、今はつながっていません", RadioMicrophone.OutputDevices,
+            () => _settings.RadioOutputDeviceId ?? "", v => _settings.RadioOutputDeviceId = v);
+        AddDeviceBox(output, "放送装置の出力デバイス", "Windows の既定のスピーカー", "選んでいたデバイスは、今はつながっていません", RadioMicrophone.OutputDevices,
+            () => _settings.OnboardOutputDeviceId ?? "", v => _settings.OnboardOutputDeviceId = v);
+
+        // ---- 放送の2つめの入力 ----
+        var second = NewCard(page, "放送の2つめの入力", "車内放送・車外放送を流しているあいだだけ、このデバイスの音を、マイクの声に混ぜて送ります（別のソフトで録音した放送を、仮想オーディオデバイス経由で流すときなど）。マイクの感度・自動音量はかけず、下の音量だけかけます。");
+        AddDeviceBox(second, "2つめの入力デバイス", "使わない", "選んでいたデバイスは、今はつながっていません", RadioMicrophone.Devices,
+            () => _settings.OnboardSecondInputDeviceId ?? "", v => _settings.OnboardSecondInputDeviceId = v);
+        AddSlider(second, "2つめの入力の音量", 0, 200, (int)Math.Round(Math.Clamp(settings.OnboardSecondInputGain, 0, 2) * 100), v => $"{v}%", v => settings.OnboardSecondInputGain = v / 100f);
+
         // ---- 人ごとの音量 ----
         var people = NewCard(page, "人ごとの音量", "これまでに聞いた人です（名前の横は、最後に聞いたときの列番と役割）。100% がふつうの大きさです。");
         people.Controls.Add(_speakers);
@@ -177,19 +190,27 @@ public sealed class RadioSettingsForm : Form
     }
 
     /// <summary>入力デバイス（マイク）を選ぶ欄。変えたら、マイクを開き直す。</summary>
-    private void AddDevicePicker(Control card)
+    private void AddDevicePicker(Control card) =>
+        AddDeviceBox(card, "入力デバイス", "Windows の既定のマイク", "選んでいたマイクは、今はつながっていません", RadioMicrophone.Devices,
+            () => _settings.InputDeviceId ?? "", v => _settings.InputDeviceId = v, _audio.ReopenMicrophone);
+
+    /// <summary>
+    /// デバイスを選ぶ欄。空の ID は noneLabel（既定・使わない）。変えたらすぐ保存する（音を出す側・2つめの入力は、各音の 50〜100ms の更新で開き直す）。
+    /// </summary>
+    private void AddDeviceBox(Control card, string title, string noneLabel, string missingLabel, Func<List<RadioInputDevice>> devices,
+        Func<string> get, Action<string> set, Action? changed = null)
     {
-        card.Controls.Add(new Label { Text = "入力デバイス", AutoSize = true, Margin = new Padding(0, 8, 0, 2) });
+        card.Controls.Add(new Label { Text = title, AutoSize = true, Margin = new Padding(0, 8, 0, 2) });
         var box = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300, Margin = new Padding(0, 0, 0, 4) };
         void Fill()
         {
             box.Items.Clear();
-            box.Items.Add(new RadioInputDevice("", "Windows の既定のマイク"));
-            foreach (var d in RadioMicrophone.Devices()) box.Items.Add(d);
-            var index = box.Items.Cast<RadioInputDevice>().ToList().FindIndex(d => d.Id == (_settings.InputDeviceId ?? ""));
+            box.Items.Add(new RadioInputDevice("", noneLabel));
+            foreach (var d in devices()) box.Items.Add(d);
+            var index = box.Items.Cast<RadioInputDevice>().ToList().FindIndex(d => d.Id == get());
             if (index < 0)
             {
-                box.Items.Add(new RadioInputDevice(_settings.InputDeviceId!, "（選んでいたマイクは、今はつながっていません）"));
+                box.Items.Add(new RadioInputDevice(get(), "（" + missingLabel + "）"));
                 index = box.Items.Count - 1;
             }
 
@@ -199,18 +220,18 @@ public sealed class RadioSettingsForm : Form
         Fill();
         box.DropDown += (_, _) =>
         {
-            var keep = _settings.InputDeviceId;
+            var keep = get();
             box.BeginUpdate();
-            Fill(); // 開くたびに、つながっているマイクを読み直す
+            Fill(); // 開くたびに、つながっているデバイスを読み直す
             box.EndUpdate();
-            _settings.InputDeviceId = keep;
+            set(keep);
         };
         box.SelectionChangeCommitted += (_, _) =>
         {
-            if (box.SelectedItem is not RadioInputDevice d || d.Id == _settings.InputDeviceId) return;
-            _settings.InputDeviceId = d.Id;
+            if (box.SelectedItem is not RadioInputDevice d || d.Id == get()) return;
+            set(d.Id);
             _save();
-            _audio.ReopenMicrophone();
+            changed?.Invoke();
         };
         card.Controls.Add(box);
     }

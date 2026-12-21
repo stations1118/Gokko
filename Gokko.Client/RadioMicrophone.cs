@@ -41,6 +41,20 @@ internal static class RadioMicrophone
         }
     }
 
+    /// <summary>使える出力デバイス（Windows に今つながっているスピーカー・仮想デバイス）。</summary>
+    public static List<RadioInputDevice> OutputDevices()
+    {
+        try
+        {
+            using var e = new MMDeviceEnumerator();
+            return e.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active).Select(d => new RadioInputDevice(d.ID, d.FriendlyName)).ToList();
+        }
+        catch
+        {
+            return new();
+        }
+    }
+
     /// <summary>
     /// マイクを開く。deviceId が空なら Windows の既定のマイク。エコー除去を選んでいれば、Windows の通話用の音声処理（Voice Capture DSP）を使う。
     /// 使えなければ、ふつうの録音にして、その理由を note に入れる。

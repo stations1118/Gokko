@@ -324,6 +324,18 @@ public sealed class RadioSettings
     /// <summary>入力デバイス（マイク）の ID。空なら Windows の既定のマイク。</summary>
     public string InputDeviceId { get; set; } = "";
 
+    /// <summary>列車無線の出力デバイス（受話を流すスピーカー）の ID。空なら Windows の既定のスピーカー。</summary>
+    public string RadioOutputDeviceId { get; set; } = "";
+
+    /// <summary>放送装置（車内放送・車外放送・インターホン）の出力デバイスの ID。空なら Windows の既定のスピーカー。</summary>
+    public string OnboardOutputDeviceId { get; set; } = "";
+
+    /// <summary>放送装置: 車内・車外放送に混ぜる、2つめの入力デバイスの ID。空なら使わない（録音した放送を仮想デバイスで流すときなど）。</summary>
+    public string OnboardSecondInputDeviceId { get; set; } = "";
+
+    /// <summary>放送装置: 2つめの入力の音量（0〜2。感度・自動音量はかけない）。</summary>
+    public float OnboardSecondInputGain { get; set; } = 1f;
+
     /// <summary>聞き専（声を出さず、ボタンと文字で列車無線を使う。ボタンで組んだ文は <see cref="TextVoice"/> の声で流れる）。</summary>
     public bool ListenOnly { get; set; }
 

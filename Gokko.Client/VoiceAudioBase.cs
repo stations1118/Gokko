@@ -1,5 +1,6 @@
 using System.Threading.Channels;
 using Gokko.Common;
+using NAudio.CoreAudioApi;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
 
@@ -23,7 +24,8 @@ public abstract class VoiceAudioBase : IDisposable
     protected readonly RadioSettings _settings;
     protected readonly object _gate = new();
     protected MixingSampleProvider? _mixer;
-    private WaveOutEvent? _output;
+    private IWavePlayer? _output;
+    private string _outputId = "";
     private protected IRadioMicrophone? _mic;
     private Channel<byte[]>? _frames;
     private CancellationTokenSource? _sendCancel;
@@ -47,17 +49,36 @@ public abstract class VoiceAudioBase : IDisposable
 
     // ---- 受話の出力 ----
 
+    /// <summary>この音の出力デバイスの ID（空なら Windows の既定のスピーカー）。変わったら、出力を開き直す。</summary>
+    protected virtual string OutputDeviceId => "";
+
     /// <summary>出力がなければ開く（開けなければ5秒たつまで開き直さない）。inputs は、いつも混ぜておく音（呼出音など）。</summary>
     protected void EnsureOutput(string errorPrefix, params ISampleProvider[] inputs)
     {
+        var wanted = OutputDeviceId ?? "";
+        if (_output != null && wanted != _outputId)
+        {
+            // 出力デバイスを変えた: 出力だけ捨てて開き直す（混ぜる所と、混ざっている声はそのまま）
+            try { _output.Stop(); } catch { }
+            try { _output.Dispose(); } catch { }
+            _output = null;
+            _outputRetryTick = 0;
+        }
+
         if (_output != null || Environment.TickCount64 < _outputRetryTick) return;
+        var created = _mixer == null;
         try
         {
-            _mixer = new MixingSampleProvider(WaveFormat.CreateIeeeFloatWaveFormat(Rate, 1)) { ReadFully = true };
-            foreach (var input in inputs) _mixer.AddMixerInput(input);
-            _output = new WaveOutEvent { DeviceNumber = -1, DesiredLatency = 120, NumberOfBuffers = 3 };
-            _output.Init(_mixer);
-            _output.Play();
+            if (created)
+            {
+                _mixer = new MixingSampleProvider(WaveFormat.CreateIeeeFloatWaveFormat(Rate, 1)) { ReadFully = true };
+                foreach (var input in inputs) _mixer.AddMixerInput(input);
+            }
+
+            _output = OpenOutput(_mixer!, wanted, out var note);
+            _outputId = wanted;
+            if (note.Length > 0) _error = errorPrefix + note;
+            else if (_error.StartsWith(errorPrefix)) _error = "";
         }
         catch (Exception ex)
         {
@@ -65,8 +86,68 @@ public abstract class VoiceAudioBase : IDisposable
             _outputRetryTick = Environment.TickCount64 + 5000;
             try { _output?.Dispose(); } catch { }
             _output = null;
-            _mixer = null;
+            if (created) _mixer = null;
         }
+    }
+
+    /// <summary>出力を開く。deviceId が空なら既定のスピーカー。選んだデバイスが見つからない・開けないときは既定に戻し、その理由を note に入れる。</summary>
+    private static IWavePlayer OpenOutput(ISampleProvider mixer, string deviceId, out string note)
+    {
+        note = "";
+        if (deviceId.Length > 0)
+        {
+            try
+            {
+                using var e = new MMDeviceEnumerator();
+                var device = e.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active).FirstOrDefault(d => d.ID == deviceId);
+                if (device == null) note = "選んだ出力デバイスが見つからないので、Windows の既定のスピーカーを使います";
+                else
+                {
+                    var format = device.AudioClient.MixFormat;
+                    ISampleProvider src = mixer;
+                    if (format.SampleRate != Rate) src = new WdlResamplingSampleProvider(src, format.SampleRate);
+                    if (format.Channels == 2) src = new MonoToStereoSampleProvider(src);
+                    else if (format.Channels > 2)
+                    {
+                        var multi = new MultiplexingSampleProvider([src], format.Channels);
+                        multi.ConnectInputToOutput(0, 0);
+                        multi.ConnectInputToOutput(0, 1);
+                        src = multi;
+                    }
+
+                    var output = new WasapiOut(device, AudioClientShareMode.Shared, true, 120);
+                    try
+                    {
+                        output.Init(src.ToWaveProvider());
+                        output.Play();
+                        return output;
+                    }
+                    catch
+                    {
+                        output.Dispose();
+                        throw;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                note = "選んだ出力デバイスを開けないので、Windows の既定のスピーカーを使います（" + ex.Message + "）";
+            }
+        }
+
+        var wave = new WaveOutEvent { DeviceNumber = -1, DesiredLatency = 120, NumberOfBuffers = 3 };
+        try
+        {
+            wave.Init(mixer);
+            wave.Play();
+        }
+        catch
+        {
+            wave.Dispose();
+            throw;
+        }
+
+        return wave;
     }
 
     /// <summary>声をすべて外す（切断したとき）。</summary>

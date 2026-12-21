@@ -96,6 +96,8 @@ public sealed class OnboardAudio : VoiceAudioBase, ISoundSettingsAudio
         _server.OnboardAudioReceived += Receive;
     }
 
+    protected override string OutputDeviceId => _settings.OnboardOutputDeviceId ?? "";
+
     /// <summary>画面から 100ms ごとに呼ぶ。状態に合わせてマイクと声をそろえる。</summary>
     public void Synchronize(OnboardState? state, bool online)
     {
@@ -135,6 +137,125 @@ public sealed class OnboardAudio : VoiceAudioBase, ISoundSettingsAudio
         if (open && _mic == null && Environment.TickCount64 >= _micRetryTick) StartMicrophone("（Windows の設定で、マイクの使用を許可してください）");
         if (!open && _mic != null) StopMicrophone();
         if (!open) _transmitting = false;
+        SynchronizeSecondInput(online && (_sendChannel is OnboardChannel.Inside or OnboardChannel.Outside));
+    }
+
+    // ---- 2つめの入力（車内・車外放送にだけ混ぜる） ----
+
+    private const int SecondRingSamples = Rate * 4 / 10; // たくわえる上限（0.4秒）
+    private readonly object _secondGate = new();
+    private readonly float[] _secondRing = new float[SecondRingSamples];
+    private int _secondCount;
+    private PlainMicrophone? _second;
+    private string _secondId = "";
+    private long _secondRetryTick;
+    private volatile bool _secondActive;
+    private bool _secondPrimed; // 2つめの輪に、余裕の分（1.5フレーム）がたまってから取り出し始めたか（_secondGate の中で読み書き）
+
+    /// <summary>車内・車外放送を流しているあいだだけ、2つめの入力を開く（デバイスを変えたら開き直す）。</summary>
+    private void SynchronizeSecondInput(bool wanted)
+    {
+        var id = _settings.OnboardSecondInputDeviceId ?? "";
+        if (_second != null && (!wanted || id.Length == 0 || id != _secondId)) StopSecondInput();
+        if (!wanted || id.Length == 0 || _second != null || Environment.TickCount64 < _secondRetryTick) return;
+        try
+        {
+            var second = new PlainMicrophone(id);
+            lock (_secondGate) _secondCount = 0;
+            second.Frame += OnSecondFrame;
+            second.Failed += message =>
+            {
+                _error = "2つめの入力が止まりました: " + message;
+                _secondRetryTick = Environment.TickCount64 + 3000;
+                StopSecondInput();
+            };
+            _second = second;
+            _secondId = id;
+            _secondActive = true;
+            if (_error.StartsWith("2つめの入力")) _error = "";
+        }
+        catch (Exception ex)
+        {
+            _error = "2つめの入力を開けません: " + ex.Message;
+            _secondRetryTick = Environment.TickCount64 + 3000;
+        }
+    }
+
+    private void StopSecondInput()
+    {
+        var second = _second;
+        _second = null;
+        _secondActive = false;
+        lock (_secondGate)
+        {
+            _secondCount = 0;
+            _secondPrimed = false;
+        }
+
+        if (second == null) return;
+        try { second.Dispose(); } catch { }
+    }
+
+    /// <summary>2つめの入力の40ms分を輪にためる（上限を超えたら古いほうを捨てる）。録音のスレッドから呼ばれる。</summary>
+    private void OnSecondFrame(byte[] pcm)
+    {
+        var n = pcm.Length / 2;
+        lock (_secondGate)
+        {
+            if (n > SecondRingSamples) return;
+            var drop = _secondCount + n - SecondRingSamples;
+            if (drop > 0)
+            {
+                Array.Copy(_secondRing, drop, _secondRing, 0, _secondCount - drop);
+                _secondCount -= drop;
+            }
+
+            for (var i = 0; i < n; i++) _secondRing[_secondCount + i] = BitConverter.ToInt16(pcm, i * 2) / 32768f;
+            _secondCount += n;
+        }
+    }
+
+    /// <summary>
+    /// 2つめの入力から n サンプル取り出して、音量（OnboardSecondInputGain）をかけて mix に足す。いちばん大きい値を返す。
+    /// 2つのデバイスの時計はずれるので、余裕（1.5フレーム）がたまってから取り出し、たまりすぎたら（n の 3 倍超）n の 1.5 倍まで古いほうを捨て、足りなくなったら余裕がたまるまで無音にする（遅れが積み上がらない）。
+    /// </summary>
+    private float TakeSecond(float[] mix, int n)
+    {
+        if (!_secondActive) return 0;
+        var gain = Math.Clamp(_settings.OnboardSecondInputGain, 0f, 2f);
+        var peak = 0f;
+        lock (_secondGate)
+        {
+            // 2つのデバイスの 40ms の区切りは、そろっていない。1.5フレームの余裕がたまるまでは取り出さず、
+            // 1フレーム分に足りなくなったら（途切れ）、また余裕がたまるまで待つ（ぶつぶつ切れないように）
+            if (!_secondPrimed && _secondCount < n * 3 / 2) return 0;
+            if (_secondCount < n)
+            {
+                _secondPrimed = false;
+                return 0;
+            }
+
+            _secondPrimed = true;
+            if (_secondCount > n * 3)
+            {
+                var drop = _secondCount - n * 3 / 2;
+                Array.Copy(_secondRing, drop, _secondRing, 0, _secondCount - drop);
+                _secondCount -= drop;
+            }
+
+            var take = Math.Min(n, _secondCount);
+            for (var i = 0; i < take; i++)
+            {
+                var v = _secondRing[i] * gain;
+                mix[i] += v;
+                peak = Math.Max(peak, Math.Abs(v));
+            }
+
+            Array.Copy(_secondRing, take, _secondRing, 0, _secondCount - take);
+            _secondCount -= take;
+        }
+
+        return peak;
     }
 
     /// <summary>種類ごとの音量 × 人ごとの音量（駅係員が聞く車内放送は小さめ）。</summary>
@@ -201,11 +322,16 @@ public sealed class OnboardAudio : VoiceAudioBase, ISoundSettingsAudio
         if (_settings.AutoGain && peak >= _settings.Gate) _agc = StepAgc(_agc, peak);
         else if (!_settings.AutoGain) _agc = 1f;
 
+        // 1つめの音（感度・自動音量をかけたもの）に、2つめの入力（録音の放送。音量だけかける）を足す。どちらかがゲートを超えれば開く
+        for (var i = 0; i < n; i++) x[i] *= _agc;
+        var secondPeak = _sendChannel is OnboardChannel.Inside or OnboardChannel.Outside ? TakeSecond(x, n) : 0f;
+        peak = Math.Max(peak, secondPeak);
+
         var samples = new short[n];
         var sentPeak = 0f;
         for (var i = 0; i < n; i++)
         {
-            var y = SoftLimit(x[i] * _agc * send);
+            var y = SoftLimit(x[i] * send);
             sentPeak = Math.Max(sentPeak, Math.Abs(y));
             samples[i] = (short)Math.Clamp(y * 32767f, short.MinValue, short.MaxValue);
         }
@@ -292,7 +418,11 @@ public sealed class OnboardAudio : VoiceAudioBase, ISoundSettingsAudio
         RemoveVoices(_voices);
     }
 
-    protected override void Unsubscribe() => _server.OnboardAudioReceived -= Receive;
+    protected override void Unsubscribe()
+    {
+        _server.OnboardAudioReceived -= Receive;
+        StopSecondInput();
+    }
 }
 
 /// <summary>

@@ -58,6 +58,8 @@ public sealed class TrainRadioAudio : VoiceAudioBase, ISoundSettingsAudio
         _server.RadioAudioReceived += Receive;
     }
 
+    protected override string OutputDeviceId => _settings.RadioOutputDeviceId ?? "";
+
     /// <summary>無線機の画面から 50ms ごとに呼ぶ。状態に合わせてマイク・呼出音・声をそろえる。</summary>
     public void Synchronize(TrainRadioState? state, bool online, bool protectionAlarm)
     {
