@@ -2264,7 +2264,6 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 d.Log("5272B に列番を変えた");
                 return Task.CompletedTask;
             }),
-            new(17, "5272B が大道寺で出発要求をする", async d => d.Log($"出発要求: {await d.PlayerRequestDepartureAsync()}")),
             .. Every(17.1, 21, 0.1, "5272B の出発の進路を待つ（2095C の藤江の出発は開かない）", d => TurnbackWatchAsync(d, true)),
             new(21.5, "5272B に大道寺の出発の進路が出た", d =>
                 d.Recall("departed").Count > 0 ? Task.CompletedTask
@@ -3181,7 +3180,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
 
     /// <summary>
     /// 「ユーザーの列車の折り返しを単線区間で待つ」: 2095C の藤江の状態（"wait"）と、ユーザーの代わりの大道寺の状態を覚える。
-    /// 5272B に出発の進路が出るまで、2095C の藤江の出発が開いていたら失敗。renamed のあとは、5272B の大道寺の出発の進路が出たら
+    /// 5272B に出発の進路が出るまで、2095C の藤江の出発が開いていたら失敗。renamed のあとは、5272B の大道寺の出発の進路が出たら（ゲームに送ったら）
     /// 覚えて（"departed"）運転画面を出て、次に見たときに残る継続乗務の在線を消す（"cleared"）
     /// </summary>
     private static async Task TurnbackWatchAsync(Driver d, bool renamed)
@@ -3205,7 +3204,8 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             }
         if (await d.StatusAtAsync("2095C", "TH64") is { } fujie && fujie.Contains("出発開通"))
             throw new InvalidOperationException($"5272B が大道寺を出る前に、2095C の藤江の出発が開いています（{fujie}）");
-        if (renamed && await d.StatusAtAsync("5272B", "TH65") is { } daidoji && daidoji.Contains("出発開通"))
+        // 出発の進路をゲームに送ったら（「出発要求中」。ユーザーの代わりのゲームは開通を返さないので「出発開通」にならないこともある）
+        if (renamed && await d.StatusAtAsync("5272B", "TH65") is { } daidoji && (daidoji.Contains("出発開通") || daidoji.Contains("出発要求中")))
         {
             d.Remember("departed", "5272B", "TH65");
             d.LeavePlayer();
