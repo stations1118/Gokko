@@ -112,6 +112,9 @@ public sealed partial class RouteEngine
                         && basePlans.TryGetValue(p, out var pp) && pp.DepAt.TryGetValue(z, out var d2))
                         Max(d2, $"出発順序（{name} が先）");
             }
+            // まだ乗っていないユーザーの列車で、この駅から先に出る始発（運転の OrderHold と同じ。RouteEngine.UserStarts.cs）
+            foreach (var name in UserStartsBeforeDepart(r, st, st.DepartPath.Count == 0 ? null : Circuits(st.DepartPath).ToHashSet()))
+                Max(PendingTimeAt(name, z, depart: true, now), $"出発順序（{name}（乗務前）が先）");
             return m;
         }
     }

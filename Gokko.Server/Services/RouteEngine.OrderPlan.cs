@@ -384,6 +384,14 @@ public sealed partial class RouteEngine
             m = ld + gap;
             why?.Invoke($"{tl} が同じ番線を出てから");
         }
+        // まだ乗っていないユーザーの始発列車が、ダイヤで先にこの駅を発車する（その番線に入る・進路が重なる）なら、その発車のあと（運転の DiaStartFirstHold と同じ）
+        if (r.Dia != null && r.Stations.FirstOrDefault(s => s.St.Id == sid && !s.Done) is { IsStart: false, ArrivePath.Count: > 0 } rs
+            && UserStartFirst(r, rs, ot.Arr, Circuits(rs.ArrivePath).ToHashSet(), rs.Track) is { } user
+            && PendingTimeAt(user, z, depart: true, DateTime.UtcNow) is { } ud && (m == null || ud + gap > m))
+        {
+            m = ud + gap;
+            why?.Invoke($"{user}（乗務前）が先に発車してから");
+        }
         return m;
     }
 }

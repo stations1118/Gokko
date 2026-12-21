@@ -295,6 +295,8 @@ public sealed partial class RouteEngine
             // 同じ時刻も先（入換時刻は分まで。大道寺の 1781C は 17:05 入換で、4番線を 1603A が 17:05:00 に出てから入る）
             if (DiaSec(other, st.St.Id, depart: true) is { } theirs && theirs <= mine && !JamSkip(run, st, other, "番線を先に使う列車")) first.Add(other.Train);
         }
+        // まだ乗っていないユーザーの列車で、その番線から先に発車するもの（RouteEngine.UserStarts.cs）
+        if (UserStartFirst(run, st, mine.Value, new HashSet<string>(), to, orEqual: true) is { } user) first.Add($"{user}（乗務前）");
 
         return first.Count > 0 ? $"番線を先に使う列車待ち（{string.Join("・", first)} が {to}番線を出てから入換）" : null;
     }
@@ -440,6 +442,8 @@ public sealed partial class RouteEngine
                 && !JamSkip(run, st, other, "始発列車の発車待ち"))
                 return $"始発列車の発車待ち（{other.Train} が先）";
         }
+        // まだ乗っていないユーザーの始発列車も、ダイヤで先に発車するなら先（その番線に入る・進路が重なるとき。RouteEngine.UserStarts.cs）
+        if (UserStartFirst(run, st, mine, path, st.Track) is { } user) return $"始発列車の発車待ち（{user}（乗務前）が先）";
         return null;
     }
 
@@ -3294,18 +3298,19 @@ public sealed partial class RouteEngine
     /// </summary>
     private string? OrderHold(TrainRun run, StationRun st, List<RouteDef> path)
     {
-        if (EffectiveOrder(st.St.Id, run.Dir) is not { } order) return null;
-        var idx = order.ToList().IndexOf(run.Train);
-        if (idx <= 0) return null;
         var mine = Circuits(path).ToHashSet();
         var waiting = new List<string>();
-        foreach (var name in order.Take(idx))
+        var order = EffectiveOrder(st.St.Id, run.Dir) ?? [];
+        var idx = order.ToList().IndexOf(run.Train);
+        foreach (var name in order.Take(Math.Max(idx, 0)))
         {
             if (RunByTrain(name) is not { } p || OrderWaitsFor(run, st, p, mine) == null) continue; // 待たない例外は RouteEngine.OrderWaits.cs
             // 詰まり（先の列車が、まわりまわってこの列車を待っている輪）になっても、順序はダイヤと司令員が決めるので待ったまま
             // （進路を取る順番の表に「詰まり」と出る。司令員が直す）
             waiting.Add(name);
         }
+        // まだ乗っていないユーザーの列車で、この駅から先に出る始発（RouteEngine.UserStarts.cs）
+        waiting.AddRange(UserStartsBeforeDepart(run, st, mine).Select(n => $"{n}（乗務前）"));
 
         return waiting.Count > 0 ? $"出発順序待ち（{string.Join("・", waiting)} が先）" : null;
     }
