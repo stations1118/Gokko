@@ -317,9 +317,10 @@ public sealed partial class MainForm
     {
         var shared = _mode == ShareMode.Shared;
         var driver = _crewPanel != null && _role == CrewRole.Driver;
-        var table = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 3, Padding = new Padding(8, 8, 8, 4) };
-        for (var i = 0; i < 4; i++) table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
-        for (var i = 0; i < 3; i++) table.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / 3));
+        // キーは画面いっぱいに広げず、決まった大きさ（幅 150・高さ 46 の枠）で、上寄せ・左右の真ん中に並べる（圧迫感を出さない）
+        var table = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Anchor = AnchorStyles.Top, ColumnCount = 4, RowCount = 3, Margin = Padding.Empty };
+        for (var i = 0; i < 4; i++) table.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150));
+        for (var i = 0; i < 3; i++) table.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
 
         // 前からあるキー（押したときの動きは、はじめに決めてある）を、メニューの大きなキーにする
         Control Existing(Button key)
@@ -359,7 +360,15 @@ public sealed partial class MainForm
                      Existing(_menuButton), Existing(_clockButton), Existing(_backButton)
                  }.Select((c, i) => (c, i)))
             table.Controls.Add(key, i % 4, i / 4);
-        return table;
+
+        var host = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 2, Padding = new Padding(0, 12, 0, 0) };
+        host.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        host.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        host.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        host.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        host.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        host.Controls.Add(table, 1, 0);
+        return host;
     }
 
     // =====================================================================================
