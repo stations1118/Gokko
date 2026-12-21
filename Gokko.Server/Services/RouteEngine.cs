@@ -4300,11 +4300,10 @@ public sealed partial class RouteEngine
         // ユーザーの列車は、発車の前に列番を変えるまで前の列番のまま）。対向列車と同じに待つ（入っていくと、お互いに動けなくなる）。
         // 入換で番線を出る後運用（引上線へ）は、この区間を通らないので待たない
         var step = run.Dir.Step();
-        var ni = run.Stations.FindIndex(s => s.St.Id == next && !s.Done);
-        var fromZone = ni > 0 ? run.Stations[ni - 1].Zone : run.Front; // 区間へ出る駅
         foreach (var o in _runs.Values.Where(o => o != run && o.HasPosition && o.Dir == run.Dir && o.Dia != null))
         {
-            if ((o.Front - fromZone) * step < 0 || (o.Front - nextZone) * step > 0) continue; // 区間へ出る駅から next まで（next を過ぎていない）
+            // 自分より前を走っていて（同じ駅の構内なら先に着いた方。IsAheadOf）、next を過ぎていない列車だけ
+            if (!IsAheadOf(o, run) || (o.Front - nextZone) * step > 0) continue;
             if (TurnbackInto(o, next) is not { } after) continue;
             if (o.Stations.FirstOrDefault(s => s.St.Id == next && !s.Done) is not { } os || os.Track != track || IsCutOff(o, os)) continue;
             if (o.Front == nextZone && ElsewhereInStation(o, os.St, track)) continue;

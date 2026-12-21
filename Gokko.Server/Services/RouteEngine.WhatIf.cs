@@ -98,8 +98,9 @@ public sealed partial class RouteEngine
                         Max(p.Dir == r.Dir ? pp.DepAt.TryGetValue(z, out var d1) ? d1 : null : pp.ArrAt.TryGetValue(z, out var a1) ? a1 : null,
                             $"単線区間の走行順（{name} が先）");
                     // 出現前の自動運転列車が先なら、その列車のダイヤ（出す時刻のずれの分ずらす）の着・発のあと
-                    else if (RunByTrain(name) == null && TrainInfo(name) is { } ni)
-                        Max(PendingTimeAt(name, z, depart: ni.Dir == r.Dir, now), $"単線区間の走行順（{name}（出現前）が先）");
+                    else if (RunByTrain(name) == null && TrainInfo(name) is { } ni && !IsLaterPartOf(r, name))
+                        Max(PendingTimeAt(name, z, depart: ni.Dir == r.Dir, now),
+                            $"単線区間の走行順（{name}（{(UserPendingTrains().Any(p => p.Number == name) ? "乗務前" : "出現前")}）が先）");
 
             // 駅の出発順序: 先の列車がこの駅を出たあと。待たない例外は運転の OrderHold と同じ（RouteEngine.OrderWaits.cs）。
             // 出発の進路がまだ決まっていなければ、進路の重なりは見ない（重なるとみなす）

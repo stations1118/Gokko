@@ -26,10 +26,28 @@ public sealed partial class RouteEngine
         var pending = new Dictionary<string, bool>(); // 列番 → まだ乗っていないユーザーの列車か
         foreach (var p in OrderPendingTrains().Where(p => !p.Held && !p.Late)) pending.TryAdd(p.Number, p.User);
         before.AddRange(order.TakeWhile(t => t != run.Train)
-            .Where(t => RunByTrain(t) == null && pending.ContainsKey(t) && TrainInfo(t) is { } ti && ti.Dir != run.Dir)
+            .Where(t => RunByTrain(t) == null && pending.ContainsKey(t) && TrainInfo(t) is { } ti && ti.Dir != run.Dir && !IsLaterPartOf(run, t))
             .Select(t => pending[t] ? $"{t}（乗務前）" : $"{t}（出現前）"));
         var nextName = _data.Line.StationName(next);
         return new SectionOrderResult(before.Count > 0 ? $"走行順待ち（{st.St.Name}〜{nextName}: {string.Join("・", before)} が先）" : null);
+    }
+
+    /// <summary>
+    /// number が、走っている列車 run のこの先の列番（途中で変わる列番・折り返して次になる後運用・直接折返の先。いくつ先でも）か。
+    /// run の後運用は run が着かないと走れないので、走行順で先でも run は待たない（待つと、お互いに動けない）
+    /// </summary>
+    private bool IsLaterPartOf(TrainRun run, string number)
+    {
+        var d = run.Dia;
+        for (var k = 0; k < 10 && d != null; k++)
+        {
+            var nextNo = d.Next?.Number ?? _data.Turns.DirectOf(d.Number)?.Next
+                         ?? (_data.Turns.TurnOf(d) is { Kind: "折返", Number: { Length: > 0 } tn } ? tn : null);
+            if (nextNo == null) return false;
+            if (RailData.NormalizeTrain(nextNo) == number) return true;
+            d = _data.DiaOf(nextNo);
+        }
+        return false;
     }
 
     /// <summary>駅 st の出発順序と、その先の単線区間の走行順を、司令員が最後に変えた印（変えるたびに大きくなる）。</summary>

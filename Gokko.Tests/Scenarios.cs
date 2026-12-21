@@ -2230,8 +2230,11 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         // 対向の 2095C（藤江 22:46:05 発 → 大道寺4番線 22:48:50 着）の藤江の出発を開けて、単線区間の両端で互いに動けなくなった。
         // ダイヤでは 5272B が先（藤江で行き違う）。直したあとは、まだ乗っていない 5272B もダイヤの時刻で藤江〜大道寺の走行順に入り、
         // 大道寺4番線で折り返す 5273 は対向列車と同じに数えるので、2095C は 5272B が出るまで藤江の出発を開けない。
-        // ユーザーの代わりは走らないので、5272B に出発の進路が出たら運転画面を出て、残る継続乗務の在線を消す（2095C はそのあと大道寺へ）
-        new("ユーザーの列車の折り返しを単線区間で待つ", "22:30", 24, "ユーザーの代わりが 5273 で大道寺4番線にいる（後運用 5272B 22:43 発）。対向の 2095C は、5272B が出るまで藤江の出発を開けない。5272B に列番を変えると出発の進路が出る",
+        // 本番と同じく、列番を変えるのは 2095C の藤江の発車時刻（22:46:05）より後にする（それまで 2095C の藤江の出発が開かず、
+        // 「折り返す列車（5273 → 5272B）」か「走行順待ち（… 5272B（乗務前）が先）」で待つことを見る）。
+        // ユーザーの代わりは走らないので、5272B に出発の進路が出たら運転画面を出て、残る継続乗務の在線を消す（2095C はそのあと大道寺へ。
+        // 消したあと、自動運転の 5272B が大道寺に出ても、藤江で 2095C と行き違うので詰まらない）
+        new("ユーザーの列車の折り返しを単線区間で待つ", "22:30", 27, "ユーザーの代わりが 5273 で大道寺4番線にいる（後運用 5272B 22:43 発）。対向の 2095C は、5272B が出るまで藤江の出発を開けない。5272B に列番を変えると出発の進路が出る",
         [
             new(2.5, "5273 で大道寺4番線に出る（動かない）", async d =>
             {
@@ -2245,21 +2248,28 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 d.Log($"藤江〜大道寺の走行順: {string.Join("・", order)}");
                 var a = order.IndexOf("5272B");
                 var b = order.IndexOf("2095C");
-                if (a < 0 || b >= 0 && b < a) throw new InvalidOperationException($"5272B が 2095C より先に走行順に入っていません: {string.Join("・", order)}");
+                if (a < 0 || b < 0 || b < a) throw new InvalidOperationException($"5272B が 2095C より先に走行順に入っていません: {string.Join("・", order)}");
             }),
-            .. Every(5.2, 12.9, 0.1, "2095C の藤江の出発が開かない（5272B が先）", d => TurnbackWatchAsync(d, false)),
-            new(13, "5272B に列番を変える（大道寺4番線のまま）", d =>
+            .. Every(5.2, 16.4, 0.1, "2095C の藤江の出発が開かない（5272B が先）", d => TurnbackWatchAsync(d, false)),
+            new(16.45, "2095C は藤江で、折り返す 5273（5272B）を待っている", async d =>
+            {
+                var st = await d.StatusAtAsync("2095C", "TH64") ?? throw new InvalidOperationException("2095C の列車別設定に藤江がありません");
+                if (!st.Contains("5272B") && !st.Contains("5273"))
+                    throw new InvalidOperationException($"2095C の藤江の待ちが、5273（5272B）を待つものではありません: {st}（見た待ち: {string.Join("／", d.Recall("wait").Select(x => $"{x.Train}: {x.Station}"))}）");
+                d.Log($"2095C の藤江: {st}");
+            }),
+            new(16.5, "5272B に列番を変える（大道寺4番線のまま）", d =>
             {
                 d.RenamePlayer("5272B", ["TH65_12LT"]);
                 d.Log("5272B に列番を変えた");
                 return Task.CompletedTask;
             }),
-            new(13.5, "5272B が大道寺で出発要求をする", async d => d.Log($"出発要求: {await d.PlayerRequestDepartureAsync()}")),
-            .. Every(13.6, 18, 0.1, "5272B の出発の進路を待つ（2095C の藤江の出発は開かない）", d => TurnbackWatchAsync(d, true)),
-            new(18.5, "5272B に大道寺の出発の進路が出た", d =>
+            new(17, "5272B が大道寺で出発要求をする", async d => d.Log($"出発要求: {await d.PlayerRequestDepartureAsync()}")),
+            .. Every(17.1, 21, 0.1, "5272B の出発の進路を待つ（2095C の藤江の出発は開かない）", d => TurnbackWatchAsync(d, true)),
+            new(21.5, "5272B に大道寺の出発の進路が出た", d =>
                 d.Recall("departed").Count > 0 ? Task.CompletedTask
                     : throw new InvalidOperationException($"5272B に大道寺の出発の進路が出ません（見た待ち: {string.Join("／", d.Recall("wait").Select(x => $"{x.Train}: {x.Station}"))}）")),
-            new(23.5, "2095C は藤江を出た（詰まっていない）", d => PassedAsync(d, "2095C", "TH64"))
+            new(26.5, "2095C は藤江を出た（詰まっていない）", d => PassedAsync(d, "2095C", "TH64"))
         ]),
 
         // ダイヤ運転中、ダイヤの列車は、出発順序でダイヤのない列車を待たない（RouteEngine.DiaSkipsNoDia・DiaPassesNoDia）。
