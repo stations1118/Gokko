@@ -16,6 +16,9 @@
     <Compile Include="..\Gokko.Client\AutoDriver.cs" Link="Client\AutoDriver.cs" />
     <Compile Include="..\Gokko.Client\AutoConductor.cs" Link="Client\AutoConductor.cs" />
     <Compile Include="..\Gokko.Client\TciState.cs" Link="Client\TciState.cs" />
+    <Compile Include="..\Gokko.Client\Pantograph.cs" Link="Client\Pantograph.cs" />
+    <Compile Include="..\Gokko.Client\MonitorControl.cs" Link="Client\MonitorControl.cs" />
+    <EmbeddedResource Include="..\Gokko.Client\Data\Pantograph.csv" LogicalName="Pantograph.csv" />
     <Reference Include="TrainCrewInput">
       <HintPath>..\Gokko.Client\lib\TrainCrewInput.dll</HintPath>
     </Reference>

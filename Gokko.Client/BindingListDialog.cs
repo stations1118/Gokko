@@ -54,10 +54,7 @@ public abstract class BindingListDialog : Form
                 using var dialog = new KeyCaptureDialog(prompt(label));
                 if (topMost) dialog.TopMost = true;
                 if (dialog.ShowDialog(this) != DialogResult.OK || dialog.Selected is not { } chosen) return;
-                // キーはキー同士、ボタンはボタン同士で置き換える（両方を1つずつ持てる）
-                var isJoy = JoystickPoller.IsJoystick(chosen);
-                var kept = CrewController.SplitBindings(Result[name]).Where(x => JoystickPoller.IsJoystick(x) != isJoy);
-                Result[name] = string.Join("|", kept.Append(chosen));
+                Result[name] = Merge(Result[name], chosen);
                 ShowKeys();
                 _onChange?.Invoke(Result);
             };
@@ -101,8 +98,22 @@ public abstract class BindingListDialog : Form
     {
         foreach (var (name, b) in _buttons)
         {
-            var parts = CrewController.SplitBindings(Result[name]).Select(KeyCaptureDialog.BindingText).ToList();
-            b.Text = parts.Count > 0 ? string.Join(" ／ ", parts) : "（なし）";
+            b.Text = ShownText(Result[name]);
         }
+    }
+
+    /// <summary>押したものを加える。キーはキー同士、ボタンはボタン同士で置き換える（両方を1つずつ持てる）。</summary>
+    internal static string Merge(string current, string chosen)
+    {
+        var isJoy = JoystickPoller.IsJoystick(chosen);
+        var kept = CrewController.SplitBindings(current).Where(x => JoystickPoller.IsJoystick(x) != isJoy);
+        return string.Join("|", kept.Append(chosen));
+    }
+
+    /// <summary>割り当ての表示（なければ「（なし）」）。</summary>
+    internal static string ShownText(string bindings)
+    {
+        var parts = CrewController.SplitBindings(bindings).Select(KeyCaptureDialog.BindingText).ToList();
+        return parts.Count > 0 ? string.Join(" ／ ", parts) : "（なし）";
     }
 }

@@ -430,6 +430,12 @@ public sealed class ConductorPanelForm : Form
         UpdateView();
     }
 
+    /// <summary>閉・開をいま受けない理由（受けるなら null）。車両モニターが、断った理由を返すために使う。</summary>
+    public string? DoorRefusal(bool open) =>
+        open && _openLocked ? "運転士の列車が走っているので、止まるまで開けられません"
+        : DateTime.Now - _lastInput < Cooldown ? "続けて操作したので、実行しませんでした"
+        : null;
+
     /// <param name="needKey">false はスマホの運転士の画面から（鍵なしで扱う。走行中の開ロックは同じに効く）。</param>
     private void Door(bool left, bool open, bool needKey = true)
     {

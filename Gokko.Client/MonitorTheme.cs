@@ -26,7 +26,9 @@ internal static class Mon
     public static readonly Color Orange = Color.FromArgb(255, 136, 0);
     public static readonly Color Green = Color.FromArgb(26, 138, 58);
     public static readonly Color Yellow = Color.FromArgb(255, 240, 0);
-    public static readonly Color Field = Color.FromArgb(14, 16, 22);      // 入力欄の地
+    public static readonly Color Cyan = Color.FromArgb(92, 200, 255);     // 号車の表: 入・冷房自動
+    public static readonly Color Navy = Color.FromArgb(10, 31, 112);      // 号車の表: 強制冷房
+    public static readonly Color Field =Color.FromArgb(14, 16, 22);      // 入力欄の地
     public static readonly Color FieldPending = Color.FromArgb(70, 58, 0); // 確定していない入力欄
 
     /// <summary>白い地に合わせて選んだ色を、黒い地で読める色にする（通信状況の色など、ほかの画面と共通の色に使う）。</summary>
@@ -42,15 +44,16 @@ internal static class Mon
     /// <summary>キーと同じ描き方（白い枠・塗り・まん中の文字）。押せないときは暗くする。</summary>
     internal static void PaintKey(Graphics g, Rectangle r, string text, Font font, Color back, Color fore, bool enabled, bool focused)
     {
+        var z = MainForm.Zoom; // 画面の拡大率（枠の太さ・文字の余白に掛ける）
         using (var fill = new SolidBrush(enabled ? back : KeyOff)) g.FillRectangle(fill, r);
-        using (var pen = new Pen(enabled ? Line : LineOff, 2)) g.DrawRectangle(pen, r.X + 1, r.Y + 1, r.Width - 2, r.Height - 2);
+        using (var pen = new Pen(enabled ? Line : LineOff, Math.Max(1, (int)Math.Round(2 * z)))) g.DrawRectangle(pen, r.X + 1, r.Y + 1, r.Width - 2, r.Height - 2);
         if (focused)
         {
             using var dot = new Pen(Yellow, 1) { DashStyle = System.Drawing.Drawing2D.DashStyle.Dot };
             g.DrawRectangle(dot, r.X + 4, r.Y + 4, r.Width - 9, r.Height - 9);
         }
 
-        var inner = Rectangle.Inflate(r, -4, -2);
+        var inner = Rectangle.Inflate(r, -(int)Math.Round(4 * z), -(int)Math.Round(2 * z));
         TextRenderer.DrawText(g, text, font, inner, enabled ? fore : Dim,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
     }
@@ -107,7 +110,11 @@ internal sealed class MonitorKey : Button
         r.X += _gap;
         r.Width -= _gap;
         Mon.PaintKey(e.Graphics, r, Text, Font, back, fore, Enabled, Focused && ShowFocusCues);
+        Overlay?.Invoke(e.Graphics, r);
     }
+
+    /// <summary>文字のかわりに、キーの上へ図形を描く（三角など）。</summary>
+    public Action<Graphics, Rectangle>? Overlay { get; set; }
 }
 
 /// <summary>入・切のあるモニターのキー（継続乗務・車内放送など）。色は使う側が BackColor・ForeColor で決める。</summary>

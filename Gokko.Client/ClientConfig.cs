@@ -99,6 +99,9 @@ public sealed class ClientConfig
     /// <summary>放送装置のキー（"Inside"・"Outside"・"Intercom" → キーかコントローラーのボタン。"N|Joy0:5" のように両方も可）。押すたびに入・切。</summary>
     public Dictionary<string, string> OnboardKeys { get; set; } = new();
 
+    /// <summary>クライアント本体の画面の拡大率（1.0 = 100%。0.3〜2.0）。ゲームの画面にかぶせて使うときに縮める。</summary>
+    public double MainZoom { get; set; } = 1.0;
+
     /// <summary>乗務タブレットの窓の位置と大きさ（"x,y,幅,高さ"）。空なら画面の右に出す。</summary>
     public string TabletBounds { get; set; } = "";
 
@@ -107,6 +110,47 @@ public sealed class ClientConfig
 
     /// <summary>乗務タブレットの窓の拡大率（1.0 = 100%）。</summary>
     public double TabletZoom { get; set; } = 1.0;
+
+    /// <summary>乗務タブレットの2枚目の窓の位置と大きさ（"x,y,幅,高さ"）。空なら画面の左に出す。1枚目は TabletBounds・TabletTopMost・TabletZoom（前の設定をそのまま引き継ぐ）。</summary>
+    public string Tablet2Bounds { get; set; } = "";
+
+    /// <summary>乗務タブレットの2枚目の窓を、いつも最前面に出すか。</summary>
+    public bool Tablet2TopMost { get; set; } = true;
+
+    /// <summary>乗務タブレットの2枚目の窓の拡大率（1.0 = 100%）。</summary>
+    public double Tablet2Zoom { get; set; } = 1.0;
+
+    /// <summary>乗務タブレットの1枚目の窓で、最後に開いていたページ（合い札は含めない）。空なら乗務タブレットの最初の画面。</summary>
+    public string TabletLastUrl { get; set; } = "";
+
+    /// <summary>乗務タブレットの2枚目の窓で、最後に開いていたページ。</summary>
+    public string Tablet2LastUrl { get; set; } = "";
+
+    /// <summary>画面設定: 運転士で、5km/h を下回ったらドア操作の画面へ、上回ったら運転士の画面へ自動で切り替えるか。</summary>
+    public bool AutoDoorSwitch { get; set; }
+
+    /// <summary>車両モニターに登録した端末の期限（UTC）と、登録した社員番号。期限内なら、起動後に端末接続をつなぎ直す。</summary>
+    public DateTime MonitorDevicesUntil { get; set; }
+
+    public string MonitorDevicesCrew { get; set; } = "";
+
+    /// <summary>画面設定: 運転士の画面を、新しいモニター（monitor.html）で表示するか（試作）。</summary>
+    public bool NewMonitor { get; set; } = true;
+
+    /// <summary>見本の画像を作るときなど、保存しない設定（Save を何もしない）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool Ephemeral { get; set; }
+
+    // 乗務タブレットの窓を、枚（0・1）ごとに扱う
+    public string TabletBoundsOf(int slot) => slot == 0 ? TabletBounds : Tablet2Bounds;
+    public bool TabletTopMostOf(int slot) => slot == 0 ? TabletTopMost : Tablet2TopMost;
+    public double TabletZoomOf(int slot) => slot == 0 ? TabletZoom : Tablet2Zoom;
+    public string TabletLastUrlOf(int slot) => slot == 0 ? TabletLastUrl : Tablet2LastUrl;
+
+    public void SetTabletBounds(int slot, string v) { if (slot == 0) TabletBounds = v; else Tablet2Bounds = v; }
+    public void SetTabletTopMost(int slot, bool v) { if (slot == 0) TabletTopMost = v; else Tablet2TopMost = v; }
+    public void SetTabletZoom(int slot, double v) { if (slot == 0) TabletZoom = v; else Tablet2Zoom = v; }
+    public void SetTabletLastUrl(int slot, string v) { if (slot == 0) TabletLastUrl = v; else Tablet2LastUrl = v; }
 
     /// <summary>ロープレ時計の窓の位置と大きさ（"x,y,幅,高さ"）。空なら画面の右上に出す。</summary>
     public string ClockBounds { get; set; } = "";
@@ -225,6 +269,7 @@ public sealed class ClientConfig
     /// </summary>
     public void Save()
     {
+        if (Ephemeral) return;
         try
         {
             var json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
@@ -286,6 +331,18 @@ public sealed class RadioSettings
 
     /// <summary>入力デバイス（マイク）の ID。空なら Windows の既定のマイク。</summary>
     public string InputDeviceId { get; set; } = "";
+
+    /// <summary>列車無線の出力デバイス（受話を流すスピーカー）の ID。空なら Windows の既定のスピーカー。</summary>
+    public string RadioOutputDeviceId { get; set; } = "";
+
+    /// <summary>放送装置（車内放送・車外放送・インターホン）の出力デバイスの ID。空なら Windows の既定のスピーカー。</summary>
+    public string OnboardOutputDeviceId { get; set; } = "";
+
+    /// <summary>放送装置: 車内・車外放送とインターホン（連絡）に混ぜる、2つめの入力デバイスの ID。空なら使わない（録音した放送を仮想デバイスで流すときなど）。</summary>
+    public string OnboardSecondInputDeviceId { get; set; } = "";
+
+    /// <summary>放送装置: 2つめの入力の音量（0〜2。感度・自動音量はかけない）。</summary>
+    public float OnboardSecondInputGain { get; set; } = 1f;
 
     /// <summary>聞き専（声を出さず、ボタンと文字で列車無線を使う。ボタンで組んだ文は <see cref="TextVoice"/> の声で流れる）。</summary>
     public bool ListenOnly { get; set; }

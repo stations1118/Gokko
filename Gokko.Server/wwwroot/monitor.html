@@ -1,0 +1,1865 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>車両モニター</title>
+<style>
+@font-face{font-family:'DotGothic16';src:url('fonts/DotGothic16-Regular.ttf') format('truetype')}
+html,body{margin:0;padding:0;background:#000;width:100%;height:100%;overflow:hidden;user-select:none;touch-action:none}
+#stage{position:fixed;left:env(safe-area-inset-left,0px);top:env(safe-area-inset-top,0px);right:env(safe-area-inset-right,0px);bottom:env(safe-area-inset-bottom,0px)}
+canvas{display:block;image-rendering:pixelated;-webkit-touch-callout:none;touch-action:none}
+body{-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+#pw{position:absolute;display:none;box-sizing:border-box;margin:0;border:0;outline:0;background:#000;color:#fff;user-select:text;font-family:'DotGothic16',monospace}
+#pw::placeholder{color:#808080}
+</style>
+</head>
+<body>
+<div id="stage">
+<canvas id="c"></canvas>
+<input id="pw" type="password" maxlength="256" autocomplete="off" spellcheck="false" aria-label="合言葉">
+</div>
+<script>
+'use strict';
+// 660×480 を基準に（端末の縦向きは、画面の大きさに合わせた座標で）、単色だけで描く。文字は DotGothic16 の 16px のドットにして、拡大縮小する。
+// このページは「状態の JSON を受けて描く」「操作の JSON を送る」だけ。送受信は transport にまとめる。
+// 押せる条件はクライアントが決めて状態で渡し、操作の受け付けもクライアントが確かめる。
+const C = {k:'#000000', w:'#ffffff', b:'#0000ff', c:'#00ffff', n:'#000080', o:'#ff8000', g:'#00ff00', r:'#ff0000', m:'#006030', y:'#ffff00', gray:'#808080'};
+const FONT = "'DotGothic16', monospace";
+const W = 660, H = 480, HEADER_H = 74;
+const P_HEADER_H = 98, P_BAND_H = 48, P_KEYS_H = 120; // 端末の縦向き: 上段・帯・下のキーの高さ
+const cv = document.getElementById('c'), x = cv.getContext('2d');
+const tmp = document.createElement('canvas'), tc = tmp.getContext('2d', {willReadFrequently:true});
+
+// ---- 送受信（PC は WebView2、タブレット・スマホのブラウザは SignalR） ----
+
+const webview = window.chrome && window.chrome.webview;
+const remote = !webview; // 端末（ブラウザ）で表示している。操作できるのは、操作権があるときだけ（state.operable）
+const webViewTransport = () => ({
+  send(name, args = {}){ webview.postMessage({type:'cmd', name, args}); },
+  listen(fn){ webview.addEventListener('message', e => fn(e.data)); }
+});
+
+// 端末: サーバーの /monitor につなぎ、PC が送る状態を受ける。画面の切り替えはこの端末だけのもので、PC には「どの画面を出しているか」だけを伝える。
+// 操作は PC へ送り、結果を受け取る。実行してよいかは PC が判定する。自動では送り直さず、切れているあいだの操作はためない。
+// 端末から送る操作（ここにないものは送らない。押している間のキーは hold・release として別に送る）
+const DEVICE_COMMANDS = ['takeControl','acTarget','acCar','acOp','dispCell','dispGo','trainKey','trainPrefix','trainClear','trainBack','trainSet',
+  'track','routeToggle','depart','shunt','shuntCancel','ignoreAppear','restore','door'];
+const RESULT_WAIT_MS = 3000;
+function hubTransport(){
+  const TOKEN = 'gokkoMonitorToken';
+  const store = {
+    get(){ try { return localStorage.getItem(TOKEN) || ''; } catch (e) { return ''; } },
+    set(v){ try { v ? localStorage.setItem(TOKEN, v) : localStorage.removeItem(TOKEN); } catch (e) {} }
+  };
+  // QR コードの # の後ろのコードは、読んだらすぐアドレスから消す
+  function takeCode(){
+    const m = location.hash.match(/^#pair=([A-Za-z0-9_-]{16,64})$/);
+    if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+    return m ? m[1] : '';
+  }
+  let code = takeCode(), token = store.get();
+  let deliver = () => {}, conn = null, retry = 0;
+  let joined = false, hostOnline = false, stopped = false, number = '', error = '';
+  let last = null; // PC から届いた状態
+  const view = {screen:'driver', stateView:'Run', destMode:false, destPage:-1, help:false};
+  const dismissed = {incident:null, number:null};
+  let session = '', seq = 0, beat = 0; // 参加ごとの識別子・連番・最後に受け取ったサーバーの時刻
+  const waiting = new Map(); // 連番 → 結果を待つタイマー
+
+  const newSession = () => [...crypto.getRandomValues(new Uint8Array(9))].map(b => b.toString(16).padStart(2, '0')).join('');
+  const holdSeqs = new Map(); // 押している間のキーの「入」の連番 → {press, repeat}
+  // 「入」が断られたときだけ理由を出し、押している表示を戻す。再送の断りは、まだ押している押下だけ
+  function holdRefused(n, message){
+    const h = holdSeqs.get(n);
+    if (!h) return false;
+    holdSeqs.delete(n);
+    const wasHeld = endPress(h.press);
+    if (message && (wasHeld || !h.repeat)) showToast(message, true);
+    return true;
+  }
+  // 結果待ちは出さない。「切」は送れなくても、PC が再送の途絶で離す
+  function holdCommand(args){
+    if (conn?.state !== 'Connected' || !joined) return;
+    const release = !args.on, n = ++seq;
+    if (!release){
+      holdSeqs.set(n, {press:args.press, repeat:!!args.repeat});
+      if (holdSeqs.size > 64) holdSeqs.delete(holdSeqs.keys().next().value);
+    }
+    conn.invoke('Command', {session, seq:n, beat, name:release ? 'release' : 'hold', args:JSON.stringify(args)})
+      .then(r => { if (!r.ok && !release) holdRefused(n, r.message); })
+      .catch(() => {});
+  }
+  function forget(){
+    holdSeqs.clear();
+    for (const t of waiting.values()) clearTimeout(t);
+    waiting.clear();
+    setBusy(false);
+  }
+  function finish(n, ok, message){
+    if (!waiting.has(n)) return;
+    clearTimeout(waiting.get(n));
+    waiting.delete(n);
+    setBusy(waiting.size > 0);
+    if (message) showToast(message, !ok);
+  }
+  function command(name, args){
+    if (conn?.state !== 'Connected' || !joined || !hostOnline){ showToast('接続が切れているので、送れません', true); return; }
+    const n = ++seq;
+    waiting.set(n, setTimeout(() => {
+      waiting.delete(n);
+      setBusy(waiting.size > 0);
+      showToast('結果を確認できません', true); // このあとは、PC から届く状態で確かめる
+    }, RESULT_WAIT_MS));
+    setBusy(true);
+    conn.invoke('Command', {session, seq:n, beat, name, args:JSON.stringify(args)})
+      .then(r => { if (!r.ok) finish(n, false, r.message); })
+      .catch(() => {}); // 送れたか分からないときは、時間切れで知らせる
+  }
+
+  function notice(){
+    if (number) return {title:'PC で許可してください', lines:['確認番号'], number};
+    if (error) return {title:'車両モニター', lines:[error, stopped && token ? '画面を押すと、この端末で開き直します' : ''], reopen:stopped && !!token};
+    if (!token && !code) return {title:'車両モニター', lines:['PC の車両モニターの［メニュー］→［端末接続］で出る QR コードを読んでください']};
+    if (!conn || conn.state !== 'Connected') return {title:'車両モニター', lines:['サーバーにつながっていません']};
+    if (joined && !hostOnline) return {title:'車両モニター', lines:['PC とつながっていません']};
+    return {title:'車両モニター', lines:['接続しています…']};
+  }
+  function emit(){
+    if (!joined || !hostOnline || !last || number){ deliver({type:'notice', ...notice()}); return; }
+    const pops = last.pops || {};
+    if (!pops.incident) dismissed.incident = null;
+    if (!pops.number) dismissed.number = null;
+    const overlay = pops.incident && dismissed.incident !== pops.incident.text ? pops.incident
+      : pops.help ? pops.help
+      : pops.number && dismissed.number !== pops.number.text ? pops.number : null;
+    if (last.tooBig){ deliver({type:'state', screen:last.screen, body:{tooBig:true}, head:{keys:last.head.keys}}); return; } // 値は出さず、下のキーだけ
+    deliver({type:'state', screen:last.screen, body:last.body,
+      head:{...last.head, overlay, incident:!!pops.incident && overlay?.kind !== 'incident', operable:!!last.operable, stopped:!!last.stopped}});
+  }
+  const pushView = () => { if (joined && conn?.state === 'Connected') conn.invoke('SetView', view).catch(() => {}); };
+
+  async function join(){
+    const r = await conn.invoke('Join', token);
+    if (r.ok){ forget(); session = newSession(); seq = 0; joined = true; hostOnline = r.hostOnline; error = ''; pushView(); wake(); }
+    else {
+      error = r.message;
+      if (r.discard){ token = ''; store.set(''); }
+      else setTimeout(() => { if (conn?.state === 'Connected' && !joined && !stopped) join().catch(() => {}); }, 5000);
+    }
+    emit();
+  }
+  async function apply(){
+    const c = code; code = '';
+    const r = await conn.invoke('Apply', c, deviceName());
+    if (r.ok){ number = r.number; error = ''; emit(); return; }
+    error = r.message;
+    if (token) await join(); else emit();
+  }
+  async function connect(){
+    clearTimeout(retry);
+    if (stopped || !conn || conn.state !== 'Disconnected') return;
+    if (!token && !code){ emit(); return; }
+    try {
+      await conn.start();
+      if (code) await apply(); else await join();
+    } catch (e) {
+      emit();
+      if (conn.state === 'Disconnected') retry = setTimeout(connect, 3000);
+    }
+    emit();
+  }
+  function lost(){
+    const applying = !!number;
+    forget(); beat = 0;
+    joined = false; hostOnline = false; last = null; number = '';
+    if (applying) error = '接続が切れました。QR コードを読み直してください';
+    emit();
+    if (!stopped) retry = setTimeout(connect, 3000);
+  }
+  function load(){
+    const s = document.createElement('script');
+    s.src = 'https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.7/signalr.min.js';
+    s.onload = () => {
+      conn = new signalR.HubConnectionBuilder().withUrl('/monitor').build();
+      conn.on('ReceiveState', json => { last = JSON.parse(json); hostOnline = true; emit(); });
+      conn.on('ReceiveBeat', t => { beat = t; });
+      conn.on('ReceiveResult', r => { if (r.session === session && !(!r.ok && holdRefused(r.seq, r.message))) finish(r.seq, r.ok, r.message); });
+      conn.on('ReceiveApproved', t => { token = t; store.set(t); number = ''; error = ''; join().catch(() => {}); });
+      conn.on('ReceiveRejected', m => { number = ''; error = m; emit(); if (token) join().catch(() => {}); });
+      conn.on('ReceiveHost', on => { hostOnline = on; last = null; if (on) pushView(); emit(); });
+      conn.on('ReceiveRemoved', (m, discard) => {
+        forget();
+        stopped = true; joined = false; last = null; error = m;
+        if (discard){ token = ''; store.set(''); }
+        emit();
+        conn.stop();
+      });
+      conn.onclose(lost);
+      connect();
+    };
+    s.onerror = () => { s.remove(); error = '読み込めませんでした。通信を確かめてください'; emit(); setTimeout(() => { error = ''; load(); }, 5000); };
+    document.head.appendChild(s);
+  }
+
+  function deviceName(){
+    const ua = navigator.userAgent;
+    const kind = /iPad/.test(ua) || /Macintosh/.test(ua) && navigator.maxTouchPoints > 1 ? 'iPad' : /iPhone/.test(ua) ? 'iPhone'
+      : /Android/.test(ua) ? (/Mobile/.test(ua) ? 'Android スマホ' : 'Android タブレット') : /Windows/.test(ua) ? 'Windows PC' : /Macintosh/.test(ua) ? 'Mac' : '端末';
+    const browser = /Edg/.test(ua) ? 'Edge' : /Firefox|FxiOS/.test(ua) ? 'Firefox' : /Chrome|CriOS/.test(ua) ? 'Chrome' : /Safari/.test(ua) ? 'Safari' : '';
+    return browser ? `${kind}（${browser}）` : kind;
+  }
+
+  // 画面を消さない（使える端末だけ）
+  let lock = null;
+  async function wake(){
+    try {
+      if (joined && 'wakeLock' in navigator && !lock && !document.hidden){
+        lock = await navigator.wakeLock.request('screen');
+        lock.addEventListener('release', () => { lock = null; });
+      }
+    } catch (e) {}
+  }
+
+  addEventListener('hashchange', () => {
+    const c = takeCode();
+    if (!c) return;
+    code = c; stopped = false; error = '';
+    if (conn?.state === 'Connected') apply().catch(() => {}); else connect();
+  });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden){ wake(); connect(); } });
+  addEventListener('click', () => {
+    wake();
+    if (stopped && token){ stopped = false; error = ''; connect(); } // ほかの画面で開いたあと、この端末で開き直す
+  }, true);
+
+  return {
+    listen(fn){ deliver = fn; emit(); load(); },
+    // 表示の切り替えはここで扱い、操作（DEVICE_COMMANDS）は PC へ送る。ほかは何もしない
+    send(name, args = {}){
+      if (name === 'hold'){ holdCommand(args); return; }
+      if (!last) return;
+      if (['go','menuItem','commItem'].includes(name) || name === 'overlay' && args.action === 'go'){ releaseAll(); clearPick(); }
+      if (DEVICE_COMMANDS.includes(name)){ command(name, name === 'dispCell' ? {...args, dest:!!last.body.destMode} : args); return; }
+      const before = JSON.stringify(view);
+      const show = screen => { view.screen = screen; view.destPage = -1; };
+      switch (name){
+        case 'go': if (last.head.keys?.[args.page] !== false) show(args.page); break;
+        case 'menuItem': show(args.item); break;
+        case 'commItem': show(args.item); break;
+        case 'stateView': view.stateView = args.view; break;
+        case 'dispOpen': view.destMode = false; show('disp'); break;
+        case 'dispItem': view.destMode = !!args.dest; break;
+        case 'dispPage': view.destPage = Math.max(0, (last.body.page || 0) + args.delta); break;
+        case 'help': view.help = !view.help; break;
+        case 'incident': dismissed.incident = null; emit(); return;
+        case 'overlay':
+          if (args.action === 'go' && args.kind === 'number'){ dismissed.number = last.pops?.number?.text; show('train'); emit(); break; }
+          if (args.action !== 'close') return;
+          if (args.kind === 'help') view.help = false;
+          else { dismissed[args.kind] = last.pops?.[args.kind]?.text; emit(); return; }
+          break;
+        default: return;
+      }
+      if (JSON.stringify(view) !== before) pushView();
+    }
+  };
+}
+const transport = remote ? hubTransport() : webViewTransport();
+// 端末では、確認が要る操作は、確認の画面で［実行］してから送る
+const send = (name, args) => { if (!(remote && openConfirm(name, args))) transport.send(name, args); };
+const go = page => send('go', {page});
+
+let state = {};
+let k = 1, ox = 0, oy = 0; // 基準の座標から画面のピクセルへの倍率と余白
+// 端末の縦向き: 座標は画面の大きさに合わせる（幅 VW は 360〜480、高さ VH は 640 以上。1 が CSS の 1px 以上）
+let portrait = false, VW = W, VH = H;
+let hits = [];
+
+// ---- 端末の操作: 結果と結果待ちの表示、確認の画面 ----
+
+let toast = null, toastTimer = 0, busySince = 0, busyTimer = 0;
+// 操作の結果・断られた理由を、この端末の帯に短く出す。
+function showToast(text, bad){
+  clearTimeout(toastTimer);
+  toast = {text, bad};
+  toastTimer = setTimeout(() => { toast = null; redraw(); }, 4000);
+  redraw();
+}
+function setBusy(on){
+  if (on === !!busySince) return;
+  clearTimeout(busyTimer);
+  busySince = on ? performance.now() : 0;
+  if (on) busyTimer = setTimeout(redraw, 450); // すぐ返る操作では「結果待ち」を出さない
+  redraw();
+}
+
+const CONFIRM_MS = 10000;
+let ask = null, askTimer = 0; // {op, title, note, train, seen, run}
+function closeAsk(){ ask = null; clearTimeout(askTimer); redraw(); }
+// 確認に使う「いまの値」。押せない・画面が違うときは null（seen は PC が作る。列番とキーの状態が入っている）
+function seenNow(op){
+  if (!state.operable) return null;
+  if (op === 'restore') return state.overlay?.kind === 'incident' && state.overlay.canRestore ? state.overlay.seen : null;
+  if (state.screen !== 'route') return null;
+  const v = {shunt:state.shunt, shuntCancel:state.cancel, ignoreAppear:state.ignore, keep:state.keep}[op];
+  return v?.show && v.enabled ? v.seen : null;
+}
+function openConfirm(name, args){
+  const op = name === 'overlay' && args?.action === 'restore' ? 'restore'
+    : name === 'routeToggle' && args?.key === 'keep' ? 'keep'
+    : ['shunt','shuntCancel','ignoreAppear'].includes(name) ? name : null;
+  if (!op) return false;
+  const seen = seenNow(op);
+  if (seen == null) return true;
+  const title = {restore:'特発の復帰', shunt:String(state.shunt?.label || '').replace('\n', ' '), shuntCancel:'入換の取消',
+    keep:`継続乗務を${args?.on ? '入' : '切'}にする`, ignoreAppear:'出現待ちを無視して続ける'}[op];
+  const note = op === 'ignoreAppear' ? '続けると、在線や進路が乱れることがあります。' : '';
+  const run = op === 'restore' ? () => transport.send('restore', {seen}) : op === 'keep'
+    ? () => transport.send('routeToggle', {key:'keep', on:args.on, seen}) : () => transport.send(op, {seen});
+  closeAsk();
+  releaseAll();
+  clearPick();
+  // 出現待ちは、PC の確認と同じ理由を出す
+  const detail = op === 'restore' ? String(state.overlay.text || '').split('\n').map(s => s.trim()).filter(Boolean).join('\n')
+    : op === 'ignoreAppear' ? String(state.note || '') : '';
+  ask = {op, title, note, detail, train:state.train, seen, run};
+  askTimer = setTimeout(closeAsk, CONFIRM_MS);
+  redraw();
+  return true;
+}
+function drawConfirm(){
+  hits = []; // 確認のあいだは、下のキーは押せない
+  const w = portrait ? VW - 24 : 420;
+  // 特発の復帰では、下の画面が隠れるので、特発の内容も出す（4行まで）
+  const detail = wrapLines(ask.detail, w-24, 16, 4), d = detail.length ? detail.length*18 + 8 : 0;
+  const h = 232 + d, px = Math.round((VW - w)/2), py = Math.round((VH - h)/2);
+  rect(px-4, py-4, w+8, h+8, C.k);
+  rect(px, py, w, 40, C.b);
+  [0, 1].forEach(i => frame(px+i, py+i, w-2*i, h-2*i));
+  text(fitText(ask.title, w-16), VW/2, py+21, 16, C.w, 'center');
+  detail.forEach((s, i) => text(s, VW/2, py+56 + i*18, 16, C.r, 'center'));
+  text('列番', VW/2, py+d+60, 16, C.gray, 'center');
+  text(ask.train || '―', VW/2, py+d+90, 32, C.w, 'center');
+  wrapLines(ask.note, w-24, 16, 2).forEach((s, i) => text(s, VW/2, py+d+124 + i*18, 16, C.o, 'center'));
+  const kw = Math.floor((w-36)/2);
+  key('実行', px+12, py+h-72, kw, 60, false, () => { const run = ask.run; closeAsk(); run(); }, 16, {bg:C.o, fg:C.k});
+  key('やめる', px+24+kw, py+h-72, kw, 60, false, closeAsk, 16);
+}
+
+let flash = null, flashTimer = 0; // 押したキーの枠を光らせる（端末だけ）
+function showFlash(h){
+  clearTimeout(flashTimer);
+  flash = h;
+  flashTimer = setTimeout(() => { flash = null; redraw(); }, 180);
+  redraw();
+}
+
+// 帯の中身: この端末の操作の結果・結果待ち・PC のお知らせ。なければ画面名（呼んだ側で描く）。
+function bandNotice(left, top, height, room){
+  const busy = busySince && performance.now() - busySince >= 400;
+  const s = toast ? toast.text : busy ? '結果待ち…' : state.message;
+  if (!s) return false;
+  rect(0, top, VW, height, toast ? (toast.bad ? '#900000' : C.m) : busy ? C.b : C.m);
+  const lines = wrapLines('▶ ' + s, room, 16, 2);
+  lines.forEach((l, i) => text(l, left, top + height/2 + (i-(lines.length-1)/2)*16));
+  return true;
+}
+const needsTake = () => remote && !state.operable && !state.stopped;
+function controlStatus(px, py, align){
+  if (!remote) return;
+  text(state.operable ? '操作中' : state.stopped ? '表示のみ（停止中）' : '表示のみ', px, py, 16, state.operable ? C.g : C.o, align);
+}
+
+// ---- 共通の部品（座標は 660×480 基準） ----
+
+const X = px => ox + Math.round(px*k), Y = py => oy + Math.round(py*k);
+function rect(px, py, w, h, col){
+  if (w <= 0 || h <= 0) return;
+  x.fillStyle = col;
+  x.fillRect(X(px), Y(py), Math.max(1, X(px+w) - X(px)), Math.max(1, Y(py+h) - Y(py)));
+}
+function frame(px, py, w, h, col = C.w){ rect(px,py,w,1,col); rect(px,py+h-1,w,1,col); rect(px,py,1,h,col); rect(px+w-1,py,1,h,col); }
+function line(x0, y0, x1, y1, col = C.w){
+  x0 = Math.round(x0); y0 = Math.round(y0); x1 = Math.round(x1); y1 = Math.round(y1);
+  const dx = Math.abs(x1-x0), dy = -Math.abs(y1-y0), sx = x0<x1?1:-1, sy = y0<y1?1:-1;
+  let e = dx+dy;
+  for(;;){
+    rect(x0,y0,1,1,col);
+    if (x0===x1 && y0===y1) break;
+    const e2 = 2*e;
+    if (e2 >= dy){ e += dy; x0 += sx; }
+    if (e2 <= dx){ e += dx; y0 += sy; }
+  }
+}
+
+// 文字は 16px（1ドット = 基準の 1px）か、その整数倍。DotGothic16 にない字は、ある字に置き換える。
+const SUBST = {'↔':'⇔', '▶':'▷', '◀':'◁'};
+const glyphs = s => [...String(s)].map(c => SUBST[c] || c).join('');
+let fontOk = false; // DotGothic16 を読み込めた
+// DotGothic16 の1ドットは 16px で 1px だが、外形は半ドットずれた位置にもあり、そのまま描くと画素の境目にかかって2値化で字がつぶれる。
+// 8倍の大きさで描いて各ドットの中心を読み、1ドット = 1画素の字にする。横の位置は字の左端から決める。
+// 縦の位置はブラウザによって（ベースラインの扱いで）変わるので、「一」を描いて測る。
+const SS = 8, ROWS = 16;
+const dots = new Map(); // 字 → {adv: 字の幅（16px のとき）, on: 点く画素 [x, y]}
+let lift = null; // ベースラインに指定した位置と、描かれる位置の差（8倍の画素）
+function baselineShift(){
+  tmp.width = 20*SS; tmp.height = 20*SS;
+  tc.font = `${16*SS}px ${FONT}`; tc.textBaseline = 'alphabetic'; tc.fillStyle = '#fff';
+  tc.fillText('一', SS, 16*SS);
+  const p = tc.getImageData(0, 0, tmp.width, tmp.height).data;
+  // 「一」の上端は、ベースラインの 418/1000 上
+  for (let py = 0; py < tmp.height; py++)
+    for (let px = 0; px < tmp.width; px++) if (p[(py*tmp.width + px)*4 + 3] > 127) return fontOk ? py - Math.round(16*SS - .418*16*SS) : 0;
+  return 0;
+}
+function advance(c){
+  tc.font = `${16*SS}px ${FONT}`;
+  const w = tc.measureText(c).width / SS;
+  // 代替のフォントのときは、全角 16・半角 8 に収める
+  return Math.round(fontOk ? w : Math.min(w, c.charCodeAt(0) < 127 || c >= '｡' && c <= 'ﾟ' ? 8 : 16));
+}
+function glyph(c){
+  let g = dots.get(c);
+  if (g) return g;
+  const adv = advance(c);
+  lift ??= baselineShift();
+  tmp.width = (adv+2)*SS; tmp.height = 20*SS;
+  tc.font = `${16*SS}px ${FONT}`; tc.textBaseline = 'alphabetic'; tc.fillStyle = '#fff';
+  const base = 16*SS;
+  if (fontOk) tc.fillText(c, SS, base); else tc.fillText(c, SS, base, adv*SS);
+  const p = tc.getImageData(0, 0, tmp.width, tmp.height).data, on = [];
+  const ink = (px, py) => p[(py*tmp.width + px)*4 + 3] > 127;
+  let left = -1; // 字の左端
+  for (let px = 0; px < tmp.width && left < 0; px++)
+    for (let py = 0; py < tmp.height; py++) if (ink(px, py)){ left = px; break; }
+  if (left >= 0){
+    const first = Math.floor((left - SS)/SS + .4); // 左端の画素
+    // ドットの外形は1ドットより少し大きい（左端から中心まで約 4.6px）。一番下の段の中心は、ベースラインの 6.7px 下
+    for (let px = left + 4, i = first; px < tmp.width; px += SS, i++)
+      for (let row = 0; row < ROWS; row++){
+        const py = Math.round(base + lift + 6.7 - SS*(14-row));
+        if (py >= 0 && py < tmp.height && ink(px, py)) on.push([i, row]);
+      }
+  }
+  g = {adv, on};
+  dots.set(c, g);
+  return g;
+}
+function measure(s, size = 16){
+  return [...glyphs(s)].reduce((a, c) => a + glyph(c).adv, 0) * size/16;
+}
+
+// 1ドット = 1画素の文字列の画像（左右に 1px の余白）。
+const glyphCache = new Map();
+function textImage(s, col){
+  const id = `${s}\t${col}`;
+  let img = glyphCache.get(id);
+  if (img) return img;
+  img = document.createElement('canvas');
+  img.width = measure(s) + 2; img.height = ROWS;
+  const g = img.getContext('2d');
+  g.fillStyle = col;
+  let left = 1;
+  for (const c of glyphs(s)){
+    const {adv, on} = glyph(c);
+    on.forEach(([i, row]) => g.fillRect(left + i, row, 1, 1));
+    left += adv;
+  }
+  if (glyphCache.size > 600) glyphCache.clear();
+  img.scaled = new Map();
+  glyphCache.set(id, img);
+  return img;
+}
+// 倍率が端数のときの画像。画面のピクセルごとに、重なるドットの面積で濃さを決める（どのドットも抜けず、太さがそろう）。
+// 縮小は線が薄くなるので、濃くする。
+function resampled(img, scale){
+  let c = img.scaled.get(scale);
+  if (c) return c;
+  const w = Math.max(1, Math.round(img.width*scale)), h = Math.max(1, Math.round(img.height*scale));
+  const src = img.getContext('2d').getImageData(0, 0, img.width, img.height).data;
+  c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const g = c.getContext('2d'), out = g.createImageData(w, h);
+  const sx = img.width/w, sy = img.height/h, gain = scale < 1 ? 1.6 : 1;
+  for (let y = 0; y < h; y++)
+    for (let px = 0; px < w; px++){
+      let cover = 0, rgb = 0;
+      for (let j = Math.floor(y*sy); j < Math.min(img.height, (y+1)*sy); j++){
+        const fy = Math.min(j+1, (y+1)*sy) - Math.max(j, y*sy);
+        for (let i = Math.floor(px*sx); i < Math.min(img.width, (px+1)*sx); i++){
+          const at = (j*img.width + i)*4;
+          if (!src[at+3]) continue;
+          cover += fy * (Math.min(i+1, (px+1)*sx) - Math.max(i, px*sx));
+          rgb = at;
+        }
+      }
+      if (!cover) continue;
+      const to = (y*w + px)*4;
+      out.data[to] = src[rgb]; out.data[to+1] = src[rgb+1]; out.data[to+2] = src[rgb+2];
+      out.data[to+3] = Math.round(255 * Math.min(1, cover/(sx*sy) * gain));
+    }
+  g.putImageData(out, 0, 0);
+  img.scaled.set(scale, c);
+  return c;
+}
+// py は文字の上下中央。size は 16 の整数倍（ドットが size/16 倍になる）。
+function text(s, px, py, size = 16, col = C.w, align = 'left'){
+  if (!s) return;
+  const scale = size/16*k;
+  if (s === '◀' || s === '▶'){ triangle(px, py, size/2, s === '▶' ? 1 : -1, col); return; }
+  const img = textImage(String(s), col);
+  const w = Math.round(img.width*scale), h = Math.round(img.height*scale), pad = Math.round(scale);
+  const left = X(px) - (align === 'center' ? Math.round(w/2) : align === 'right' ? w - pad : pad);
+  const whole = Math.abs(scale - Math.round(scale)) < .01; // 整数なら、ドットをそのまま拡大する
+  x.imageSmoothingEnabled = false;
+  x.drawImage(whole ? img : resampled(img, scale), left, Y(py) - Math.round(7.5*scale), w, h);
+}
+// 塗りの三角（dir: 1 は右向き、-1 は左向き）。
+function triangle(cx, cy, r, dir, col){
+  for (let i = 0; i < r; i++) rect(cx + dir*(i - r/2) - (dir < 0 ? 1 : 0), cy - (r-1-i), 1, 2*(r-1-i)+1, col);
+}
+// 幅に収まらない文字は、末尾を「…」にする。
+function fitText(s, max, size = 16){
+  if (measure(s, size) <= max) return s;
+  const chars = [...s];
+  while (chars.length && measure(chars.join('') + '…', size) > max) chars.pop();
+  return chars.join('') + '…';
+}
+function hit(px, py, w, h, fn){ hits.push({px, py, w, h, fn}); }
+// 文字の行は '\n' で分ける。style: bg・fg・line（枠の色）
+function key(label, px, py, w, h, on, fn, size = 16, style = {}){
+  rect(px,py,w,h, style.bg || (on ? C.c : C.b));
+  frame(px,py,w,h,style.line); frame(px+1,py+1,w-2,h-2,style.line);
+  const rows = label.split('\n'), pitch = size + (rows.length > 2 ? 0 : 1);
+  rows.forEach((s, i) => text(s, px+w/2, py+h/2 + (i-(rows.length-1)/2)*pitch, size, style.fg || (on ? C.n : C.w), 'center'));
+  if (fn) hit(px, py, w, h, fn);
+}
+// 使えないキー（暗くする）。
+function offKey(label, px, py, w, h, size = 16){ key(label, px, py, w, h, false, null, size, {bg:C.n, fg:C.gray, line:C.gray}); }
+// 使えるかで出し分けるキー。
+function btn(label, px, py, w, h, enabled, on, fn, size = 16, style){
+  if (enabled) key(label, px, py, w, h, on, fn, size, style);
+  else offKey(label, px, py, w, h, size);
+}
+function cell(px, py, w, h, fill, s, col = C.w, size = 16){
+  if (fill) rect(px,py,w,h,fill);
+  frame(px,py,w,h);
+  if (!s) return;
+  const rows = String(s).split('\n');
+  rows.forEach((r, i) => text(r, px+w/2, py+h/2 + (i-(rows.length-1)/2)*16, size, col, 'center'));
+}
+// 0.5 秒ごとの点滅の、点いているほう。見本の画像では state.blink で決める。
+let blinked = false;
+const blinkOn = () => { blinked = true; return state.blink ?? Math.floor(Date.now()/500) % 2 === 0; };
+
+// 帯の画面名。16px の2倍で、字の間をあけて中央に置く。
+function bandText(s, cx, cy){
+  const chars = [...s], adv = chars.map((c, i) => i === 0 ? 64 : i < chars.length-1 ? 48 : 32);
+  let px = Math.round(cx - adv.reduce((a, b) => a+b, 0)/2);
+  chars.forEach((c, i) => { text(c, px, cy, 32); px += adv[i]; });
+}
+
+// ---- 上段・帯・下のキー ----
+
+const speedLine = () => `速度　${state.speed ? state.speed + 'km/h' : ''}${state.handle ? '　' + state.handle : ''}`;
+function lamps(list, py){
+  list.forEach(([s, px, col]) => {
+    if (col) rect(px, py-6, 11, 11, col);
+    text(s, px+17, py);
+  });
+}
+function header(){
+  const title = [state.train, state.disp].filter(Boolean).join('　');
+  const size = measure(title, 24) <= 400 ? 24 : 16;
+  text(fitText(title, 400, size), 14, 18, size);
+  text(fitText(state.info || '', 632), 14, 44, 16, state.alert ? C.r : C.w);
+  text(speedLine(), 14, 64);
+  controlStatus(300, 64);
+  text(state.clock, 648, 18, 24, C.w, 'right');
+  text('時刻', 544, 20, 16, C.w, 'right');
+  lamps([['サーバー', 488, state.server], ['ゲーム', 580, state.game]], 62);
+  hit(8, 4, 340, 28, () => go('train'));
+  hit(484, 50, 94, 24, () => send('link'));
+}
+function band(title){
+  // お知らせがあるあいだは、緑の帯でお知らせを出す。
+  rect(0, HEADER_H, W, 40, C.b);
+  const take = needsTake(), left = take ? 140 : 14;
+  if (!bandNotice(left, HEADER_H, 40, 544 - left)) bandText('◆' + title, 330, HEADER_H+20);
+  if (take) key('操作を取る', 6, HEADER_H+4, 126, 32, false, () => send('takeControl'), 16, {bg:C.o, fg:C.k});
+  if (state.incident) key('特発', 556, HEADER_H+8, 60, 24, false, () => send('incident'), 16, {bg:C.r});
+  frame(624, HEADER_H+8, 28, 24);
+  text('i', 638, HEADER_H+20, 16, C.w, 'center');
+  hit(624, HEADER_H+8, 28, 24, () => send('help'));
+}
+const MAIN_KEYS = [['運行設定','train'], ['運転情報','driver'], ['車掌情報','conductor'], ['空調設定','ac'], ['通信','comm'], ['メニュー','menu']];
+function bottomKeys(current){
+  MAIN_KEYS.forEach(([s, id], i) => btn(s, 658 - (6-i)*72 + 2, 436, 70, 38, state.keys?.[id] !== false, id === current, () => go(id)));
+}
+
+// ---- 号車の表（編成図と行） ----
+
+// 表の列。10両・12両でも同じ幅に収める。4両は6両と同じマス幅で中央に寄せる。
+const TX = 114, TW = 538;
+const CH = 32; // 編成図の車両と、運転情報のマスの高さ
+function columns(cars){
+  const n = cars.length, pitch = TW / Math.max(n, 6), w = Math.floor(pitch) - (n > 6 ? 8 : 10);
+  return {n, w, x: i => Math.round(TX + (TW - pitch*n)/2 + i*pitch + (pitch - w)/2)};
+}
+// パンタグラフ1基。下端が車体の上辺に接する。菱は ◇、シングルは左が ＜、右が ＞。
+function pantoMark(m, top, side, diamond){
+  m = Math.round(m);
+  if (diamond){
+    line(m, top-1, m-6, top-5); line(m-6, top-5, m, top-9); line(m, top-9, m+6, top-5); line(m+6, top-5, m, top-1);
+  } else {
+    const d = side === 'right' ? -1 : 1;
+    line(m+4*d, top-9, m-4*d, top-5); line(m-4*d, top-5, m+4*d, top-1);
+  }
+}
+function panto(px, w, top, mark){
+  if (!mark) return;
+  const at = {left:[['left', px+11]], right:[['right', px+w-12]], both:[['left', px+11], ['right', px+w-12]],
+    center:[['left', px+w/2]]}[mark.at] || [];
+  at.forEach(([side, m]) => pantoMark(m, top, side, mark.diamond));
+}
+// 編成図。上がパンタグラフ、下が車体（号車番号）。左の三角は進行方向（下りは左向き、上りは右向き）。
+// opt: top・h・noPanto・press(i)・fill(i)・col(i)
+function formation(cars, cols, opt = {}){
+  const top = opt.top || 128, h = opt.h || CH;
+  text('編成', 108, top + h/2, 16, C.w, 'right');
+  if (typeof state.down === 'boolean')
+    for (let i = 0; i < 8; i++) rect(state.down ? 56+i : 63-i, top+h/2-i, 1, 2*i+1, C.w);
+  cars.forEach((car, i) => {
+    const px = cols.x(i), fill = opt.fill && opt.fill(i);
+    if (fill) rect(px, top, cols.w, h, fill);
+    frame(px, top, cols.w, h);
+    text(String(i+1), px + cols.w/2, top + h/2, 16, opt.col ? opt.col(i) : C.w, 'center');
+    if (!opt.noPanto) panto(px, cols.w, top, car.panto);
+    if (opt.press) hit(px, top, cols.w, h, () => opt.press(i));
+  });
+}
+// fn は [地の色, 文字, 文字の色, 大きさ]。
+function row(name, py, cars, cols, fn, h = CH){
+  text(name, 108, py + h/2, 16, C.w, 'right');
+  cars.forEach((car, i) => {
+    const [fill, s, col, size] = fn(car, i);
+    cell(cols.x(i), py, cols.w, h, fill, s, col, size);
+  });
+}
+// 棒だけの行。マスの高さいっぱいを使う。
+function barRow(name, py, cars, cols, fn, h = CH){
+  text(name, 108, py + h/2, 16, C.w, 'right');
+  cars.forEach((car, i) => {
+    const v = fn(car, i), px = cols.x(i);
+    frame(px, py, cols.w, h);
+    if (!v) return;
+    const bh = Math.round((h-4) * Math.min(1, v.ratio));
+    rect(px+2, py+h-2-bh, cols.w-4, bh, v.col);
+  });
+}
+const doorCell = c => [c.door === '開' ? C.o : null, c.door];
+const fanCell = c => c.fan === '入' ? [C.c, '入', C.n] : [null, c.fan];
+const tempCell = name => c => [null, c[name]];
+// 号車の幅が狭いときは、4字のモード名を2行にする。
+const modeColor = m => m === '切' ? C.w : C.c;
+const acCell = cols => c => {
+  const m = c.mode || '', narrow = cols.w < 66 && m.length === 4;
+  return [null, narrow ? m.slice(0,2) + '\n' + m.slice(2) : m, modeColor(m)];
+};
+
+// ---- 押している間だけのキー（再開閉・乗降促進・ブザー） ----
+
+// 指ごとに名前・押下の番号・送り直しのタイマー。押している間は 300ms ごとに送り直す（届かなくなればクライアントが離す）。
+// 押下の番号は、「切」が「入」より先に処理される場合の対応に使う。
+const holds = new Map();
+let pressNo = 0;
+const isHeld = name => [...holds.values()].some(h => h.name === name);
+function startHold(pointer, name){
+  if (holds.has(pointer) || isHeld(name)) return;
+  const press = ++pressNo;
+  holds.set(pointer, {name, press, timer:setInterval(() => send('hold', {name, press, on:true, repeat:true}), 300)});
+  send('hold', {name, press, on:true, repeat:false});
+  redraw();
+}
+function endHold(pointer){
+  const h = holds.get(pointer);
+  if (!h) return;
+  clearInterval(h.timer);
+  holds.delete(pointer);
+  send('hold', {name:h.name, press:h.press, on:false});
+  redraw();
+}
+function releaseAll(){ for (const p of [...holds.keys()]) endHold(p); }
+function endPress(press){
+  const found = [...holds].find(([, h]) => h.press === press);
+  if (found) endHold(found[0]);
+  return !!found;
+}
+function dropHolds(){ for (const h of holds.values()) clearInterval(h.timer); holds.clear(); }
+
+// ---- ドアの閉・開の選択（選んで点滅 → 設定。もう一度押すか、5秒で取り消し） ----
+
+let pick = null, pickTimer = 0;
+function clearPick(){ pick = null; clearTimeout(pickTimer); }
+function pickDoor(name){
+  const same = pick === name;
+  clearPick();
+  if (same) return;
+  pick = name;
+  pickTimer = setTimeout(() => { clearPick(); redraw(); }, 5000);
+}
+// ドア操作のキーの色 [地, 文字]（conductor.html の運転士の画面と同じ）。
+const DK = {close:['#f5cfe6','#6a5a8a'], open:['#31b54a','#0d2a12'], locked:['#3a5a40','#6c8a70'], re:['#f5b321','#e0281e'], blue:['#1b3a8f','#ffffff'], buzzer:['#2b3f6e','#ffffff'], heldBlue:['#3d63c8','#ffffff']};
+const mul = (hex, m) => '#' + [1,3,5].map(i => Math.min(255, Math.round(parseInt(hex.slice(i,i+2),16)*m)).toString(16).padStart(2,'0')).join('');
+const dk = (name, m = 1) => ({bg:mul(DK[name][0],m), fg:mul(DK[name][1],m)});
+
+// ---- 進路情報の表示の状態（選んでいる駅・表のページ。このページだけが持つ） ----
+
+let routeStation = null, routeTop = 0;
+
+// 幅で折り返す（2行まで）。
+function wrapText(s, max, size = 16){
+  const chars = [...(s || '')];
+  let first = '';
+  while (chars.length && measure(first + chars[0], size) <= max) first += chars.shift();
+  return chars.length ? [first, fitText(chars.join(''), max, size)] : [first];
+}
+
+// 幅で折り返して行に分ける（改行はそのまま。max 行を超える分は、最後の行を「…」にする）。
+function wrapLines(s, width, size = 16, max = Infinity){
+  if (!s) return [];
+  const lines = [];
+  for (const para of String(s).split('\n')){
+    let line = '';
+    for (const ch of para){
+      // 句読点と閉じ括弧は行頭に置かない
+      if (line && !'、。）］」'.includes(ch) && measure(line + ch, size) > width){
+        // 英単語は、途中で折らない
+        const word = /[!-~]/.test(ch) ? line.match(/^(.* )([!-~]*)$/) : null;
+        lines.push(word ? word[1].trimEnd() : line);
+        line = word ? word[2] : '';
+      }
+      line += ch;
+    }
+    lines.push(line);
+  }
+  if (lines.length > max) lines.splice(max-1, lines.length, fitText(lines.slice(max-1).join(''), width, size));
+  return lines;
+}
+
+// 状態監視の3つの面 [棒の名前, 棒, 値の行]。
+const STATE_KEYS = [['走行','Run'], ['ブレーキ','Brake'], ['電源','Power']];
+function stateViews(){
+  const num = name => c => [null, c[name] == null ? '' : String(c[name])];
+  const notch = c => [null, c.notch];
+  const views = {
+    Run: ['電流', c => c.amp == null ? null : {ratio:Math.abs(c.amp)/state.ampMax, col:c.amp < 0 ? C.g : C.c},
+      [['モータ電流 A', num('amp')], ['架線電圧 V', num('volts')], ['ノッチ', notch]]],
+    Brake: ['BC圧', c => c.bc == null ? null : {ratio:Math.abs(c.bc)/state.bcMax, col:C.o},
+      [['BC圧 kPa', num('bc')], ['回生', c => [null, c.regen ? '動作' : '', C.g]], ['ノッチ', notch]]],
+    Power: ['出力', c => c.output == null ? null : {ratio:c.output/200, col:C.c},
+      [['出力電流 A', num('output')], ['出力電圧 V', c => [null, c.supply ? '440' : '']], ['周波数 Hz', c => [null, c.supply ? '60.0' : '']]]]
+  };
+  return views[state.view] || views.Run;
+}
+
+// 進路情報のキー（横向きと縦向きで共通）。
+const statusColor = s => s.includes('待') ? C.y : s.includes('開通') || s === '進路確定' ? C.g : C.w;
+function trackKey(station, track, px, py, w, h){
+  // 「打ち切り・入換」は、幅に入れば1行にする（3行だとキーの枠に触れる）
+  let label = track.replace('（', '\n').replace('）', '').replace('・', measure('打ち切り入換') <= w-6 ? '' : '\n');
+  if (label.split('\n').some(r => measure(r) > w-4)) label = label.replace('番線', '番');
+  if (!canOperate() && track !== station.track) offKey(label, px, py, w, h);
+  else key(label, px, py, w, h, track === station.track,
+    track === station.track ? null : () => send('track', {station:station.id, track}));
+}
+const ROUTE_TOGGLES = [['車掌乗務許可','permit'], ['自動車掌','auto'], ['継続乗務','keep']];
+function routeToggle(name, id, px, py, w, h){
+  const v = state[id];
+  if (v?.show) btn(name + '\n' + (v.on ? '入' : '切'), px, py, w, h, v.enabled, v.on, () => send('routeToggle', {key:id, on:!v.on}));
+}
+// 出発要求・X線入換など。幅に入らない文字は2行にする。
+function actionKey(v, name, px, py, w, h, style){
+  if (!v?.show) return;
+  let label = v.label;
+  if (!label.includes('\n') && measure(label) > w-6) label = label.slice(0, Math.ceil(label.length/2)) + '\n' + label.slice(Math.ceil(label.length/2));
+  btn(label, px, py, w, h, v.enabled, false, () => send(name), 16, style);
+}
+
+// ドア操作の表示とキー（横向きと縦向きで共通）。操作できないときは暗くする。
+const doorSide = name => c => c[name] && c[name] !== '閉' ? ['#f2c037', c[name], '#2a1f00'] : [null, c[name]];
+const doorReady = () => canOperate() && !!state.ready; // 端末は、操作権があるときだけ
+const doorDim = () => doorReady() ? 1 : .45;
+function holdKey(label, name, px, py, w, h, color, heldColor){
+  key(label, px, py, w, h, false, null, 16, isHeld(name) ? dk(heldColor, 1.5) : dk(color, doorDim()));
+  if (doorReady()) hits.push({px, py, w, h, hold:name});
+}
+// side は Left・Right、prefix は DoorCls（閉）・DoorOpn（開）。
+function doorKey(side, prefix, px, py, w, h){
+  const open = prefix === 'DoorOpn', id = prefix + side, off = open && !!state.locked, dim = doorDim();
+  const m = pick === id && !blinkOn() ? .45 : dim;
+  key(open ? '開' : '閉', px, py, w, h, false, off || !doorReady() ? null : () => pickDoor(id), 32, dk(off ? 'locked' : open ? 'open' : 'close', off ? dim : m));
+  if (!off && doorReady()) hits[hits.length-1].same = true; // 同じキーで押して離したときだけ
+}
+function setKey(px, py, w, h){
+  const dim = pick && !blinkOn() ? .45 : doorDim();
+  key('設定', px, py, w, h, false, pick && doorReady() ? () => { send('door', {name:pick}); clearPick(); } : null, 32, dk('blue', dim));
+  if (pick && doorReady()) hits[hits.length-1].same = true;
+}
+
+// 運行設定のキー。
+const DIGITS = ['7','8','9','4','5','6','1','2','3','CLR','0','SET'];
+const LETTERS = ['A','B','C','D','K','S','T','X','Y','Z'];
+function trainKey(s, px, py, w, h){
+  const prefix = '臨回試'.includes(s);
+  const fn = s === 'CLR' ? () => send('trainClear') : s === 'SET' ? () => send('trainSet') : s === '←' ? () => send('trainBack')
+    : prefix ? () => send('trainPrefix', {key:s}) : () => send('trainKey', {key:s});
+  // 確定していない入力があると、SET が白く点滅する
+  const style = s === 'SET' && state.pending && blinkOn() ? {bg:C.w, fg:C.k} : undefined;
+  btn(s, px, py, w, h, canOperate(), prefix && (state.prefixes || '').includes(s), fn, 32, style);
+}
+
+// 行先・種別の1マス。選んだものは点滅。
+function dispKey(s, px, py, w, h, now, pend, can){
+  const label = s.replace('↔', '\n↔'), white = s === pend && blinkOn();
+  const fn = can ? () => send('dispCell', {value:s}) : null;
+  if (white) key(label, px, py, w, h, false, fn, 16, {bg:C.w, fg:C.k});
+  else if (can || s === now) key(label, px, py, w, h, s === now, fn);
+  else offKey(label, px, py, w, h);
+}
+
+// ---- 画面（title: 帯の名前。key: 下のキーの水色にするもの。draw: 帯と下のキーの間） ----
+
+const EMPTY_CARS = Array.from({length:6}, () => ({}));
+const carList = () => state.cars || EMPTY_CARS;
+// 端末では、操作権があるときだけ押せる（押せる条件は、PC が状態に入れて送る）。
+const canOperate = () => !remote || !!state.operable;
+const SCREENS = {
+  driver: {title:'運転情報', key:'driver', draw(){
+    const cars = carList(), cols = columns(cars), at = i => 178 + i*52;
+    formation(cars, cols);
+    row('戸閉', at(0), cars, cols, doorCell);
+    barRow('モータ電流', at(1), cars, cols, c => c.amp == null ? null : {ratio:c.amp, col:c.regen ? C.g : C.c});
+    barRow('空制', at(2), cars, cols, c => c.bc == null ? null : {ratio:c.bc, col:C.o});
+    row('乗車率', at(3), cars, cols, c => [null, c.load]);
+    row('故障', at(4), cars, cols, () => [null, '']); // 枠だけ
+  }},
+
+  conductor: {title:'車掌情報', key:'conductor', draw(){
+    const cars = carList(), cols = columns(cars);
+    formation(cars, cols);
+    [
+      ['戸閉', doorCell],
+      ['乗車率', tempCell('load')],
+      ['室温', tempCell('temp')],
+      ['設定温度', tempCell('set')],
+      ['空調', acCell(cols)],
+      ['ラインデリア', fanCell]
+    ].forEach(([name, fn], i) => row(name, 182 + i*41, cars, cols, fn, 37));
+  }},
+
+  ac: {title:'空調設定', key:'ac', draw(){
+    const cars = carList(), cols = columns(cars), can = !!state.can;
+    // 個別設定で選んでいる号車は点滅
+    const lit = i => cars[i].sel && blinkOn();
+    formation(cars, cols, {
+      fill:i => lit(i) ? C.c : null, col:i => lit(i) ? C.n : C.w,
+      press:can && state.individual ? i => send('acCar', {car:i}) : null
+    });
+    row('空調', 164, cars, cols, acCell(cols), 36);
+    row('ラインデリア', 203, cars, cols, fanCell, 23);
+    row('室温', 228, cars, cols, tempCell('temp'), 23);
+    row('設定温度', 253, cars, cols, tempCell('set'), 23);
+    row('乗車率', 278, cars, cols, tempCell('load'), 23);
+
+    const group = (name, px, w) => {
+      frame(px, 326, w, 102);
+      rect(px + w/2 - name.length*8 - 5, 318, name.length*16 + 10, 17, C.k);
+      text(name, px + w/2, 326, 16, C.w, 'center');
+    };
+    group('対象', 6, 82); group('モード', 94, 338); group('温度', 438, 216);
+    const target = individual => () => send('acTarget', {individual});
+    btn('全車', 12, 336, 70, 42, can, can && !state.individual, target(false));
+    btn('個別設定', 12, 380, 70, 42, can, !!state.individual, target(!state.individual));
+    const op = (action, mode) => () => send('acOp', {action, mode});
+    [['冷房自動','CoolAuto'], ['強制冷房','CoolForce'], ['暖房自動','HeatAuto'], ['送風','Vent'], ['切','Off']].forEach(([s, m], i) =>
+      btn(s, 100 + (i%3)*110, 336 + Math.floor(i/3)*44, 106, 42, can, state.mode === m, op('Mode', m)));
+    btn('ラインデリア', 320, 380, 106, 42, can, !!state.fan, op('Fan'));
+    // 温度補正は、できる形式の車両があるときだけ
+    btn('温度 －', 444, 336, 66, 86, !!state.step, false, op('Down'));
+    btn('標準', 513, 336, 66, 86, !!state.step, false, op('Standard'));
+    btn('温度 ＋', 582, 336, 66, 86, !!state.step, false, op('Up'));
+  }},
+
+  menu: {title:'メニュー', key:'menu', draw(){
+    [
+      ['運転', 0, 1, [['進路情報','route'], ['ドア操作','door'], ['車掌スイッチ','switch']]],
+      ['車両', 1, 1, [['状態監視','state'], ['故障一覧','faults'], ['空調設定','ac']]],
+      ['通信', 2, 1, [['放送','broadcast'], ['列車無線','radio'], ['通信状況','link'], ['端末接続','pair']]],
+      ['設定', 3, 2, [['接続設定','settings'], ['キー設定','keys'], ['ブザー設定','buzzer'], ['画面設定','screen'],
+        ['モード選択','mode'], ['デジタル時計','clock'], ['タブレット','tablet'], ['ブラウザ\nメニュー','browser']]]
+    ].forEach(([name, col, span, items]) => {
+      const gx = 8 + col*130, gw = span*124 + (span-1)*6;
+      text(name, gx + gw/2, 133, 16, C.w, 'center');
+      rect(gx, 147, gw, 2, C.w);
+      items.forEach(([s, item], i) =>
+        btn(s, gx + (i%span)*130, 158 + Math.floor(i/span)*66, 124, 56, !!state.items?.[item], false, () => send('menuItem', {item})));
+    });
+  }},
+
+  state: {title:'状態監視', key:'', draw(){
+    const cars = carList(), cols = columns(cars);
+    formation(cars, cols);
+    const [name, bar, rows] = stateViews();
+    barRow(name, 182, cars, cols, bar, 90);
+    rows.forEach(([s, fn], i) => row(s, 276 + i*34, cars, cols, fn, 30));
+    STATE_KEYS.forEach(([s, view], i) => key(s, 228 + i*106, 386, 102, 40, state.view === view, () => send('stateView', {view})));
+    key('戻る', 556, 386, 102, 40, false, () => go('menu'));
+  }},
+
+  route: {title:'進路情報', key:'', draw(){
+    const COUNT = 7, TOP = 167, ROW = 22;
+    const msg = wrapText(state.note, 644);
+    msg.forEach((s, i) => text(s, 8, 123 + i*16, 16, state.rejected ? C.r : C.w));
+    const cols = [['駅',8,150], ['停車',158,72], ['番線',230,134], ['決め方',364,104], ['状態',468,184]];
+    cols.forEach(([s, px, w]) => text(s, px + w/2, 157, 16, C.w, 'center'));
+    const rows = state.rows || [];
+    routeTop = Math.max(0, Math.min(routeTop, rows.length - COUNT));
+    // 選んでいる駅がなくなったら、番線を選べる最初の駅にする
+    const picked = rows.find(r => r.id === routeStation) || rows.find(r => !r.fixed);
+    for (let i = 0; i < COUNT; i++){
+      const py = TOP + i*ROW, s = rows[routeTop + i], on = s && s === picked;
+      cols.forEach(([, px, w], c) => {
+        if (on && c < 4) rect(px, py, w+1, ROW+1, C.c);
+        frame(px, py, w+1, ROW+1);
+        if (!s) return;
+        let col = on && c < 4 ? C.n : C.w;
+        if (c === 2 && s.fixed && !on) col = C.gray;
+        if (c === 4) col = statusColor(s.status);
+        text(fitText([s.name, s.stop, s.track.replace('番線', ''), s.source, s.status][c], w-4), px + w/2, py + ROW/2, 16, col, 'center');
+      });
+      if (s) hit(8, py, 645, ROW, () => { routeStation = s.id; });
+    }
+    if (picked){
+      // 選択肢が多いときは、駅名の見出しを出さずに横幅を使う（選んでいる駅は表の水色の行）
+      const many = !picked.fixed && picked.options.length > 4, x0 = many ? 8 : 158;
+      if (!many) text(fitText(`${picked.name}の番線`, 140), 150, 350, 16, C.w, 'right');
+      if (picked.fixed) text('変更できません', 160, 350, 16, C.gray);
+      else {
+        const right = rows.length > COUNT ? 554 : 652, n = picked.options.length;
+        const w = Math.min(104, Math.floor((right - x0 - (n-1)*6) / Math.max(1, n)));
+        picked.options.forEach((o, i) => trackKey(picked, o, x0 + i*(w+6), 323, w, 56));
+      }
+    }
+    if (rows.length > COUNT){ // 表に入りきらないときのページ送り
+      btn('▲', 562, 328, 42, 46, routeTop > 0, false, () => { routeTop -= COUNT; routeStation = null; });
+      btn('▼', 610, 328, 42, 46, routeTop < rows.length - COUNT, false, () => { routeTop += COUNT; routeStation = null; });
+    }
+    ROUTE_TOGGLES.forEach(([name, id], i) => routeToggle(name, id, 8 + i*120, 382, 112, 46));
+    const {depart, shunt, cancel, ignore} = state;
+    const action = (v, name, px, w, style) => actionKey(v, name, px, 382, w, 46, style);
+    action(depart, 'depart', 368, 148, {bg:C.g, fg:C.k});
+    const orange = {bg:C.o, fg:C.k};
+    if (cancel?.show){ // 入換の途中: 出発要求の場所まで広げて、次にすることを出す
+      action(shunt, 'shunt', 368, ignore?.show ? 154 : 218, orange);
+      action(cancel, 'shuntCancel', ignore?.show ? 526 : 590, 62);
+      action(ignore, 'ignoreAppear', 590, 62, orange);
+    } else if (shunt?.show && ignore?.show){
+      action(shunt, 'shunt', 524, 62, orange);
+      action(ignore, 'ignoreAppear', 590, 62, orange);
+    } else {
+      action(shunt, 'shunt', 524, 128, orange);
+      action(ignore, 'ignoreAppear', 524, 128, orange);
+    }
+  }},
+
+  door: {title:'ドア操作', key:'', draw(){
+    const cars = carList(), cols = columns(cars), ready = !!state.ready, locked = !!state.locked;
+    text('戸閉保安装置', 108, 128, 16, C.w, 'right');
+    [['走行', ready && locked, '#28c86e', '#183c2a', '#5f7a68'], ['解錠', ready && !locked, '#ffa828', '#462e10', '#84704c']].forEach(([s, lit, col, bg, fg], i) => {
+      rect(cols.x(i), 118, cols.w, 20, lit ? col : bg);
+      text(s, cols.x(i) + cols.w/2, 128, 16, lit ? C.k : fg, 'center');
+    });
+    const side = doorSide;
+    row('左側', 142, cars, cols, side('left'), 24);
+    formation(cars, cols, {top:169, h:28, noPanto:true});
+    row('右側', 200, cars, cols, side('right'), 24);
+
+    [['Left', 8, '左側'], ['Right', 442, '右側']].forEach(([s, px, name]) => {
+      text(name, px + 105, 235, 16, C.w, 'center');
+      doorKey(s, 'DoorCls', px, 244, 210, 44);
+      doorKey(s, 'DoorOpn', px, 291, 210, 44);
+      holdKey('再開閉', s + 'ReOpen', px, 338, 210, 44, 're', 're');
+    });
+    holdKey('乗降促進', 'Joukou', 222, 244, 216, 44, 'blue', 'heldBlue');
+    setKey(222, 291, 216, 91);
+    holdKey('ブザー', 'Buzzer', 8, 386, 644, 46, 'buzzer', 'heldBlue');
+  }},
+
+  train: {title:'運行設定', key:'train', draw(){
+    const input = state.input || '', confirmed = state.confirmed || '';
+    text('列番', 12, 143);
+    frame(60, 122, 208, 42); frame(61, 123, 206, 40);
+    text(fitText(input, 196, 32), 164, 143, 32, C.w, 'center');
+    text('確定中の列番', 300, 143);
+    if (confirmed) text(confirmed, 412, 143, 32);
+    else text('（シナリオの列番）', 412, 143);
+    DIGITS.forEach((s, i) => {
+      trainKey(s, 12 + (i%3)*76, 176 + Math.floor(i/3)*52, 72, 48);
+    });
+    ['臨','回','試'].forEach((s, i) =>
+      trainKey(s, 252, 176 + i*52, 64, 48));
+    trainKey('←', 252, 332, 64, 48);
+    LETTERS.forEach((s, i) => trainKey(s, 340 + (i%5)*63, 176 + Math.floor(i/5)*52, 60, 48));
+    btn('行先・種別設定', 340, 332, 312, 48, !!state.canDisp, false, () => send('dispOpen'));
+  }},
+
+  disp: {title:'行先・種別設定', key:'train', draw(){
+    const dest = !!state.destMode, can = !!state.can;
+    key('種別', 8, 122, 176, 52, !dest, () => send('dispItem', {dest:false}));
+    key('行先', 8, 178, 176, 52, dest, () => send('dispItem', {dest:true}));
+    const wrap = s => (s || '').replace('↔', '\n↔');
+    [['列車番号', state.dispTrain, null], ['種別', state.type, state.pendType], ['行先', state.dest, state.pendDest]].forEach(([name, now, pend], i) => {
+      cell(8, 246 + i*43, 89, 44, null, name);
+      const white = pend != null && blinkOn();
+      cell(96, 246 + i*43, 88, 44, white ? C.w : C.b, wrap(pend ?? now), white ? C.k : C.w);
+    });
+    const values = state.values || [], now = dest ? state.dest : state.type, pend = dest ? state.pendDest : state.pendType;
+    for (let i = 0; i < (dest ? 14 : 16); i++){
+      const px = 192 + (i%4)*116, py = 122 + Math.floor(i/4)*54, s = values[i];
+      if (s === undefined){ offKey('', px, py, 112, 50); continue; }
+      dispKey(s, px, py, 112, 50, now, pend, can);
+    }
+    if (dest){
+      btn('◀', 476, 284, 64, 50, state.page > 0, false, () => send('dispPage', {delta:-1}));
+      text(`${state.page+1}/${state.pages}`, 564, 309, 16, C.w, 'center');
+      btn('▶', 588, 284, 64, 50, state.page < state.pages-1, false, () => send('dispPage', {delta:1}));
+    }
+    key('戻る', 228, 382, 100, 44, false, () => go('train'));
+    btn('起動', 332, 382, 100, 44, can && (state.pendType != null || state.pendDest != null), false, () => send('dispGo'));
+  }},
+
+  comm: {title:'通信', key:'comm', draw(){
+    const item = i => () => send('commItem', {item:i});
+    btn('放送', 8, 164, 319, 158, !!state.broadcast, false, item('broadcast'), 32);
+    key('列車無線', 333, 164, 319, 158, false, item('radio'), 32);
+  }},
+
+  broadcast: {title:'放送', key:'comm', draw(){
+    if (remote){ guide('放送は、乗務タブレットのページで扱います。', '乗務タブレットを開く', 'tablet.html'); return; }
+    const talk = !!state.talk;
+    const statusColor = {inside:C.c, outside:C.o, off:C.gray}[state.statusColor] || C.w;
+    text(fitText(state.status || '', 320), 8, 130, 16, statusColor);
+    wrapLines(state.members, 320, 16, 3).forEach((s, i) => text(s, 8, 147 + i*16, 16, C.gray));
+    if (talk){
+      [['車内放送','inside'], ['車外放送','outside'], ['連絡','intercom']].forEach(([s, id], i) => {
+        const v = state[id] || {};
+        btn(s, 8 + i*108, 190, 104, 44, !!v.enabled, !!v.on, () => send('onboard', {key:id}));
+      });
+    }
+    if (state.rider)
+      key(`乗客として乗る　${state.passenger ? '入' : '切'}`, 8, 190, 320, 44, !!state.passenger, () => send('passenger', {on:!state.passenger}));
+    frame(8, 252, 320, 10);
+    rect(9, 253, Math.round(318 * (state.mic || 0) / 100), 8, state.mic > 80 ? C.r : C.c);
+    text(fitText(state.send || '', 320), 8, 278, 16, state.sendAlert ? C.r : C.gray);
+    const volume = (label, id, value, py) => slider(label, 334, 404, py, 652, value, 200, v => send('volume', {key:id, value:v}));
+    volume('放送音量', 'broadcast', state.broadcastVolume, 122);
+    volume('連絡音量', 'intercom', state.intercomVolume, 174);
+    if (talk) volume('送る音量', 'send', state.sendVolume, 226);
+    wrapLines(state.model, 316, 16, 3).forEach((s, i) => text(s, 336, 292 + i*18, 16, C.gray));
+    const keys = [['放送装置', () => send('onboardPopup')], ['キー設定', () => send('onboardKeys')], ['音の設定', () => send('soundSettings')]];
+    if (talk) keys.push(['モニター', () => send('onboardMonitor', {on:!state.monitor}), !!state.monitor]);
+    keys.push(['戻る', () => go('comm')]);
+    const left = Math.round(330 - (keys.length*109 - 5)/2);
+    keys.forEach(([s, fn, on], i) => key(s, left + i*109, 382, 104, 44, !!on, fn));
+  }},
+
+  radio: {title:'列車無線', key:'comm', draw(){
+    if (remote){ guide('列車無線は、専用のページで扱います。', '列車無線を開く', 'radio.html'); return; }
+    key('無線機を開く', 8, 122, 319, 70, false, () => send('radioOpen'));
+    key('業務用携帯を開く', 333, 122, 319, 70, false, () => send('phoneOpen'));
+    const volume = id => v => send('volume', {key:id, value:v});
+    slider('話しているとき', 8, 176, 210, 652, state.volume, 100, volume('volume'));
+    slider('聞いているだけのとき', 8, 176, 262, 652, state.listen, 100, volume('listen'));
+    text('テキスト交信設定', 214, 338, 16, C.w, 'right');
+    text('応答する声', 232, 338);
+    select(316, 318, 336, 40, state.voice, d => send('radioVoice', {delta:d}));
+    key('聞き専', 228, 382, 100, 44, !!state.listenOnly, () => send('radioListen', {on:!state.listenOnly}));
+    key('戻る', 332, 382, 100, 44, false, () => go('comm'));
+  }},
+
+  settings: {title:'接続設定', key:'menu', draw(){
+    text('合言葉', 8, 142);
+    frame(88, 122, 564, 40); frame(89, 123, 562, 38);
+    const connect = state.connect || {};
+    btn(connect.label || '接続', 142, 172, 184, 44, !!connect.enabled, false, sendConnect);
+    btn(state.gameButton?.label || 'ゲーム接続', 334, 172, 184, 44, !!state.gameButton?.enabled, false, () => send('gameConnect'));
+    if (state.mode) text(fitText(state.mode.text, 644), 8, 240, 16, state.mode.color);
+    let py = 269;
+    for (const line of [state.serverLine, state.gameLine]){
+      if (!line) continue;
+      rect(9, py-6, 11, 11, line.color);
+      for (const s of wrapLines(line.text, 624, 16, 3)){ text(s, 28, py, 16, line.color); py += 18; }
+      py += 10;
+    }
+    key('戻る', 280, 382, 100, 44, false, () => go('menu'));
+  }},
+
+  screen: {title:'画面設定', key:'menu', draw(){
+    const items = state.items || [], SIZE = 2;
+    const pages = Math.max(1, Math.ceil(items.length / SIZE));
+    listPage = Math.max(0, Math.min(listPage, pages-1));
+    items.slice(listPage*SIZE, listPage*SIZE + SIZE).forEach((item, i) => {
+      const py = 122 + i*126, index = listPage*SIZE + i;
+      text(fitText(item.name, 540), 8, py+14);
+      wrapLines(item.description, 540, 16, 4).forEach((s, n) => text(s, 8, py+40 + n*18, 16, C.gray));
+      key(item.on ? '入' : '切', 560, py, 92, 80, item.on, () => send('screenSet', {index, on:!item.on}), 32);
+    });
+    pager(pages, 508, 382);
+    key('戻る', 280, 382, 100, 44, false, () => go('menu'));
+  }},
+
+  link: {title:'通信状況', key:'menu', draw(){
+    [['緑: よい',C.g,8], ['橙: 遅れ気味',C.o,108], ['赤: 途切れている・つながっていない',C.r,240]].forEach(([s, col, px]) => {
+      rect(px, 124, 11, 11, col); text(s, px+17, 130);
+    });
+    cell(8, 146, 221, 24, C.b, '項目'); cell(228, 146, 424, 24, C.b, '状態');
+    frame(8, 169, 221, 162); frame(228, 169, 424, 162);
+    // 相手ごとに見出しの行を入れる
+    const rows = [];
+    let group = null;
+    for (const item of state.items || []){
+      if (item.group !== group){ group = item.group; rows.push({head:group === '自分' ? '自分' : `相手: ${group}`}); }
+      rows.push(item);
+    }
+    const SIZE = 7, pages = Math.max(1, Math.ceil(rows.length / SIZE));
+    listPage = Math.max(0, Math.min(listPage, pages-1));
+    rows.slice(listPage*SIZE, listPage*SIZE + SIZE).forEach((r, i) => {
+      const py = 182 + i*22;
+      if (r.head){ text(fitText(r.head, 205), 16, py, 16, C.c); return; }
+      text(fitText(r.name, 197), 24, py);
+      const col = {Ok:C.g, Warn:C.o, Bad:C.r}[r.level] || C.gray;
+      rect(237, py-5, 11, 11, col);
+      text(fitText(r.value, 392), 254, py, 16, col);
+    });
+    text(fitText(state.log || '', 644), 8, 343, 16, C.gray);
+    pager(pages, 8, 352, 30);
+    key('記録のフォルダを開く', 464, 352, 188, 28, false, () => send('openLogFolder'));
+    key('戻る', 280, 384, 100, 44, false, () => send('detailBack'));
+  }},
+
+  keys: {title:'キー設定', key:'menu', draw(){
+    wrapLines(state.note, 652, 16, 3).forEach((s, i) => text(s, 4, 124 + i*16));
+    const rows = state.rows || [], SIZE = 6, pages = Math.max(1, Math.ceil(rows.length / SIZE));
+    listPage = Math.max(0, Math.min(listPage, pages-1));
+    const free = !state.capture;
+    rows.slice(listPage*SIZE, listPage*SIZE + SIZE).forEach((r, i) => {
+      const py = 169 + i*35, waiting = state.capture === r.name;
+      text(fitText(r.label, 180), 8, py+16);
+      key(waiting ? '登録待ち（キーかボタンを押してください）' : fitText(r.binding, 334), 192, py, 344, 31, false,
+        free ? () => send('keyCapture', {name:r.name}) : null, 16, waiting ? {bg:C.w, fg:C.k} : undefined);
+      key('なし', 540, py, 60, 31, false, free ? () => send('keyClear', {name:r.name}) : null);
+    });
+    btn('▲', 608, 169, 44, 102, listPage > 0, false, () => { listPage--; });
+    btn('▼', 608, 275, 44, 101, listPage < pages-1, false, () => { listPage++; });
+    key('戻る', 280, 382, 100, 44, false, () => send('detailBack'));
+  }},
+
+  buzzer: {title:'ブザー設定', key:'menu', draw(){
+    [['発車合図','depart',122], ['停車予告','stop',174]].forEach(([name, which, py]) => {
+      text(name, 8, py+22);
+      select(100, py, 360, 44, state[which], d => send('buzzer', {which, delta:d}));
+    });
+    wrapLines(state.note, 644, 16, 2).forEach((s, i) => text(s, 8, 246 + i*18, 16, C.gray));
+    key('戻る', 280, 382, 100, 44, false, () => send('detailBack'));
+  }}
+};
+
+// 端末の放送・列車無線: 今のブラウザのページの案内だけ。
+const openPage = page => () => window.open(page, '_blank', 'noopener');
+function guide(s, label, page){
+  wrapLines(s, 620).forEach((r, i) => text(r, 330, 150 + i*26, 16, C.w, 'center'));
+  key(label, 180, 270, 300, 60, false, openPage(page));
+  key('戻る', 280, 382, 100, 44, false, () => go('comm'));
+}
+
+// ---- 端末接続（PC だけ）: QR コードと、申請の許可、登録した端末 ----
+
+function drawQr(rows, px, py, size){
+  const n = rows.length, cell = Math.max(1, Math.floor(size*k / n)), side = cell*n;
+  const left = X(px) + Math.floor((size*k - side)/2), top = Y(py) + Math.floor((size*k - side)/2);
+  x.fillStyle = C.w;
+  x.fillRect(left, top, side, side);
+  x.fillStyle = C.k;
+  rows.forEach((r, j) => { for (let i = 0; i < n; i++) if (r[i] === '1') x.fillRect(left + i*cell, top + j*cell, cell, cell); });
+}
+SCREENS.pair = {title:'端末接続', key:'menu', draw(){
+  const req = state.request, seconds = state.seconds || 0;
+  if (req){
+    frame(8, 122, 270, 306, C.o);
+    wrapLines(req.name, 250, 16, 3).forEach((s, i) => text(s, 143, 144 + i*20, 16, C.w, 'center'));
+    text('をつなぎますか', 143, 212, 16, C.w, 'center');
+      text('確認番号（端末と同じか確かめる）', 143, 244, 16, C.gray, 'center');
+    text(req.number, 143, 296, 64, C.w, 'center');
+    key('許可', 20, 362, 118, 54, false, () => send('pairAnswer', {id:req.id, accept:true}), 32, {bg:C.g, fg:C.k});
+    key('断る', 148, 362, 118, 54, false, () => send('pairAnswer', {id:req.id, accept:false}), 32);
+  } else {
+    if (state.qr){
+      drawQr(state.qr, 8, 122, 270);
+      text(`残り ${Math.floor(seconds/60)}:${String(seconds%60).padStart(2, '0')}`, 12, 414);
+    } else frame(8, 122, 270, 270, C.gray);
+      btn('作り直す', 158, 396, 120, 36, !!state.canCreate, false, () => send('pairNew'));
+  }
+    wrapLines('端末のカメラで QR コードを読み、［許可］してください。', 360).forEach((s, i) => text(s, 292, 130 + i*18));
+  text('登録した端末（3台まで）', 292, 184, 16, C.gray);
+  const devices = state.devices || [];
+  btn(state.stopped ? '操作を許可' : '操作を止める', 516, 169, 136, 28, true, !!state.stopped, () => send('pairStop', {accept:!state.stopped}));
+  if (state.stopped) text('端末の操作を止めています', 292, 360, 16, C.o);
+    if (!devices.length) text('ありません', 292, 214, 16, C.gray);
+  devices.forEach((d, i) => {
+    const py = 200 + i*52;
+    frame(292, py, 360, 46);
+      text(fitText(d.name, 270), 300, py+14);
+    text(d.connected ? 'つながっています' : 'つながっていません', 300, py+32, 16, d.connected ? C.g : C.gray);
+    if (d.operating) text('操作中', 504, py+32, 16, C.c);
+    key('外す', 582, py+4, 64, 38, false, () => send('pairRemove', {id:d.id}));
+  });
+    wrapLines(state.status, 360, 16, 3).forEach((s, i) => text(s, 292, 372 + i*18, 16, C.o));
+}};
+
+// ---- 一覧のページ（このページだけが持つ。画面が替わったら先頭に戻す） ----
+
+let listPage = 0;
+// ◀ ▶ と「1/2」。ページが1つなら出さない。
+function pager(pages, px, py, h = 44){
+  if (pages < 2) return;
+  btn('◀', px, py, 44, h, listPage > 0, false, () => { listPage--; });
+  text(`${listPage+1}/${pages}`, px+70, py+h/2, 16, C.w, 'center');
+  btn('▶', px+96, py, 44, h, listPage < pages-1, false, () => { listPage++; });
+}
+// 音量など。－ 棒と% ＋。棒を押すと、その位置の値（5きざみ）にする。
+function slider(label, lx, px, py, right, value, max, set){
+  const v = value || 0, bx = px + 44, bw = right - 92 - bx, to = n => set(Math.max(0, Math.min(max, n)));
+  text(label, lx, py+20);
+  key('－', px, py, 40, 40, false, () => to(v - 5));
+  frame(bx, py+8, bw, 24);
+  rect(bx+2, py+10, Math.round((bw-4) * v/max), 20, C.c);
+  hit(bx, py+8, bw, 24, p => to(Math.round((p.px - bx - 2) / (bw-4) * max / 5) * 5));
+  key('＋', bx+bw+4, py, 40, 40, false, () => to(v + 5));
+  text(v + '%', right, py+20, 16, C.w, 'right');
+}
+// ◀ 値 ▶ の選択。
+function select(px, py, w, h, value, step){
+  key('◀', px, py, 44, h, false, () => step(-1));
+  frame(px+48, py, w-96, h);
+  text(fitText(value || '', w-104), px+w/2, py+h/2, 16, C.w, 'center');
+  key('▶', px+w-44, py, 44, h, false, () => step(1));
+}
+
+// ---- 合言葉の入力欄（接続設定の枠の位置に重ねる。値は接続のときだけ送る） ----
+
+const pw = document.getElementById('pw');
+function sendConnect(){
+  send('connect', pw.value ? {password:pw.value} : {});
+  pw.value = '';
+}
+function placePassword(){
+  const show = state.screen === 'settings' && !state.overlay;
+  if (!show){
+    if (document.activeElement === pw) pw.blur();
+    pw.style.display = 'none';
+    return;
+  }
+  const dpr = window.devicePixelRatio || 1, css = v => v/dpr + 'px';
+  Object.assign(pw.style, {display:'block', left:css(X(91)), top:css(Y(125)), width:css(X(649) - X(91)), height:css(Y(159) - Y(125)),
+    fontSize:css(16*k), padding:`0 ${css(6*k)}`});
+  pw.disabled = !state.canEdit;
+  pw.placeholder = state.hasPassword ? '保存済み' : '';
+}
+
+// ---- 重ねて出すポップ（説明・特発・列番の確認） ----
+
+// メニューの説明の終わりに出す、フォントの表記と、ライセンスの本文（fonts/OFL.txt）。
+const CREDIT = '画面の文字: DotGothic16 © 2020 The DotGothic16 Project Authors（SIL Open Font License 1.1）';
+let license = null; // ライセンスの本文を出しているあいだは、その文
+let licenseAsked = false;
+function showLicense(){
+  licenseAsked = true;
+  const show = s => { if (licenseAsked){ license = s; redraw(); } };
+  fetch('fonts/OFL.txt').then(r => r.ok ? r.text() : Promise.reject())
+    // 段落の中の改行は、画面の幅で折り返し直す
+    .then(s => show(s.replace(/\r/g, '').replace(/-{10,}/g, '----------').split(/\n{2,}/).map(p => p.replace(/\n/g, ' ')).join('\n\n')))
+    .catch(() => show('ライセンスの本文を読み込めませんでした。'));
+}
+function hideLicense(){ license = null; licenseAsked = false; }
+
+let overlayPage = 0, overlayText = '';
+function drawOverlay(o){
+  const menuHelp = o.kind === 'help' && state.screen === 'menu';
+  const reading = menuHelp && license != null;
+  const title = reading ? 'ライセンス' : o.title;
+  const body = reading ? license : menuHelp ? o.text + '\n\n' + CREDIT : o.text;
+  // 下の画面の中身は押せない（上の段・帯・下のキーは押せる）
+  const top = portrait ? P_HEADER_H + P_BAND_H : HEADER_H + 40, end = portrait ? mainKeysTop() : 434;
+  hits = hits.filter(h => h.py < top || h.py >= end);
+  rect(0, top, VW, end - top, C.k);
+  const color = o.kind === 'incident' ? C.r : o.kind === 'number' ? C.o : C.b;
+  const left = portrait ? 4 : 8, width = VW - 2*left;
+  [0, 1, 2].forEach(i => frame(left+i, top+4+i, width-2*i, end-top-8-2*i, color));
+  const head = portrait ? 36 : 30, bh = portrait ? 48 : 44, by = end - 12 - bh;
+  rect(left+3, top+7, width-6, head, color);
+  text(fitText(title, width-20), VW/2, top+7 + head/2, 16, o.kind === 'number' ? C.k : C.w, 'center');
+  const id = o.kind + '\t' + body;
+  if (id !== overlayText){ overlayText = id; overlayPage = 0; }
+  const pitch = 20, pad = left + (portrait ? 8 : 14);
+  const first = top + 7 + head + 14, lines = wrapLines(body, VW - 2*pad);
+  const SIZE = Math.max(1, Math.floor((by - 4 - first + pitch/2) / pitch));
+  const pages = Math.max(1, Math.ceil(lines.length / SIZE));
+  overlayPage = Math.min(overlayPage, pages-1);
+  lines.slice(overlayPage*SIZE, (overlayPage+1)*SIZE).forEach((s, i) =>
+    text(s, pad, first + i*pitch, 16, o.kind === 'incident' ? C.r : C.w));
+  if (pages > 1){
+    const w = portrait ? 48 : 44, gap = portrait ? 44 : 52, px = portrait ? 12 : 22;
+    btn('▲', px, by, w, bh, overlayPage > 0, false, () => { overlayPage--; });
+    text(`${overlayPage+1}/${pages}`, px + w + gap/2, by + bh/2, 16, C.w, 'center');
+    btn('▼', px + w + gap, by, w, bh, overlayPage < pages-1, false, () => { overlayPage++; });
+  }
+  const act = action => () => { hideLicense(); send('overlay', {kind:o.kind, action}); };
+  const [cx, cw] = portrait ? [VW - 92, 80] : [490, 148];
+  if (reading) key('戻る', cx, by, cw, bh, false, hideLicense);
+  else key('閉じる', cx, by, cw, bh, false, act('close'));
+  if (menuHelp && !reading) portrait ? key('ライセンス', VW - 204, by, 104, bh, false, showLicense) : key('ライセンス', 320, by, 150, bh, false, showLicense);
+  const [mx, mw] = portrait ? [VW - 204, 104] : [180, 290];
+  if (o.kind === 'incident'){
+    btn('復帰', mx, by, mw, bh, !!o.canRestore, false, act('restore'), 16, {bg:C.r});
+  } else if (o.kind === 'number'){
+    if (remote && !state.operable) text(fitText(o.go, portrait ? VW - 24 : 290), portrait ? VW/2 : 325, portrait ? by - 16 : by + 22, 16, C.gray, 'center');
+    else key(o.go, mx, by, mw, bh, false, act('go'), 16, {bg:C.g, fg:C.k});
+  }
+}
+
+// ---- 端末の案内（つながっていないあいだ。古い値は残さない） ----
+
+function drawNotice(n){
+  const width = portrait ? VW - 24 : 600;
+  let py = portrait ? Math.round(VH*.22) : 120;
+  text(n.title, VW/2, py, measure(n.title, 32) <= width ? 32 : 16, C.c, 'center');
+  py += 64;
+  (n.lines || []).forEach(line => {
+    wrapLines(line, width).forEach(s => { text(s, VW/2, py, 16, C.w, 'center'); py += 26; });
+    py += 8;
+  });
+  if (n.number) text(n.number, VW/2, py + 40, 64, C.w, 'center');
+}
+
+// ---- 端末の縦向き ----
+
+const mainKeysTop = () => VH - P_KEYS_H;
+const contentTop = P_HEADER_H + P_BAND_H;
+
+// キーを cols 列に並べる。list は [文字, 選択中, 押せる, 処理, 見た目]（null は空き）。
+function grid(list, left, top, cols, width, h){
+  const w = Math.floor((width - (cols-1)*8) / cols);
+  list.forEach((item, i) => {
+    if (!item) return;
+    const [s, on, enabled, fn, style] = item;
+    btn(s, left + (i%cols)*(w+8), top + Math.floor(i/cols)*(h+8), w, h, enabled, on, fn, 16, style);
+  });
+}
+
+function portraitHeader(){
+  const clock = String(state.clock || '');
+  text(fitText(state.train || '', VW - 16 - measure(clock, 24), 24), 8, 20, 24);
+  text(clock, VW - 8, 20, 24, C.w, 'right');
+  const lampX = VW - 150;
+  text(fitText(state.disp || '', lampX - 12), 8, 46);
+  lamps([['サーバー', lampX, state.server], ['ゲーム', lampX + 84, state.game]], 46);
+  text(fitText(state.info || '', VW - 16), 8, 66, 16, state.alert ? C.r : C.w);
+  text(speedLine(), 8, 86);
+  controlStatus(VW - 8, 86, 'right');
+  hit(0, 0, VW, 36, () => go('train'));
+}
+function portraitBand(title){
+  rect(0, P_HEADER_H, VW, P_BAND_H, C.b);
+  const take = needsTake(), right = state.incident ? 104 : 48, takeX = VW - right - 116;
+  const room = take ? takeX - 8 : VW - right - 8, cy = P_HEADER_H + P_BAND_H/2;
+  if (!bandNotice(8, P_HEADER_H, P_BAND_H, room - 8)){
+    const s = '◆' + title;
+    text(s, 2, cy, measure(s, 32) <= room ? 32 : 16);
+  }
+  if (take) key('操作を取る', takeX, P_HEADER_H, 112, P_BAND_H, false, () => send('takeControl'), 16, {bg:C.o, fg:C.k});
+  if (state.incident) key('特発', VW - 102, P_HEADER_H, 50, P_BAND_H, false, () => send('incident'), 16, {bg:C.r});
+  frame(VW - 42, P_HEADER_H + 8, 34, 32);
+  text('i', VW - 25, cy, 16, C.w, 'center');
+  hit(VW - 48, P_HEADER_H, 48, P_BAND_H, () => send('help'));
+}
+function portraitKeys(current){
+  grid(MAIN_KEYS.map(([s, id]) => [s, id === current, state.keys?.[id] !== false, () => go(id)]), 8, mainKeysTop() + 8, 3, VW - 16, 48);
+}
+
+// 号車の表（縦に号車、横に項目）。cols は {head, w（幅の比）, draw(car, i, px, py, w, h)}。
+// opt: minRow（行の高さの下限。入りきらないときはページに分ける）・headH・press(i)・fill(i)・col(i)
+function carTable(cars, cols, top, bottom, opt = {}){
+  const n = cars.length, headH = opt.headH || 36, minRow = opt.minRow || 17;
+  const per = Math.max(1, Math.min(n, Math.floor((bottom - top - headH) / minRow)));
+  const pages = Math.ceil(n / per);
+  listPage = Math.max(0, Math.min(listPage, pages-1));
+  const h = Math.min(48, Math.floor((bottom - top - headH) / per));
+  const numW = 44, total = cols.reduce((a, c) => a + c.w, 0), room = VW - 8 - numW;
+  let px = 4 + numW;
+  const at = cols.map(c => { const w = Math.floor(room * c.w / total), r = [px, w]; px += w; return r; });
+  // 進行方向（下りは1号車の側 = 上向き）
+  if (typeof state.down === 'boolean')
+    for (let i = 0; i < 8; i++){
+      const y = state.down ? top + headH/2 - 4 + i : top + headH/2 + 3 - i;
+      rect(4 + numW/2 - i, y, 2*i+1, 1, C.w);
+    }
+  cols.forEach((c, j) => {
+    const rows = c.head.split('\n');
+    rows.forEach((s, i) => text(s, at[j][0] + at[j][1]/2, top + headH/2 + (i-(rows.length-1)/2)*16, 16, C.w, 'center'));
+  });
+  cars.slice(listPage*per, (listPage+1)*per).forEach((car, r) => {
+    const i = listPage*per + r, py = top + headH + r*h, fill = opt.fill && opt.fill(i);
+    if (fill) rect(4, py, numW, h, fill);
+    frame(4, py, numW+1, h+1, C.gray);
+    text(String(i+1), car.panto ? 18 : 4 + numW/2, py + h/2 + 1, 16, opt.col ? opt.col(i) : C.w, 'center');
+    if (car.panto) pantoMark(38, py + h/2 + 5, car.panto.at === 'right' ? 'right' : 'left', car.panto.diamond);
+    cols.forEach((c, j) => c.draw(car, i, at[j][0], py, at[j][1], h));
+    if (opt.press) hit(4, py, VW - 8, h, () => opt.press(i));
+  });
+  return {pages, bottom: top + headH + Math.min(per, n)*h};
+}
+// 値のマス（横向きの row と同じ [地の色, 文字, 文字の色]）。行が低いときの2行の文字は、1行に詰める。
+const valueColumn = (head, w, fn) => ({head, w, draw(car, i, px, py, cw, h){
+  let [fill, s, col = C.w] = fn(car, i);
+  if (fill) rect(px, py, cw, h, fill);
+  frame(px, py, cw+1, h+1, C.gray);
+  if (s == null || s === '') return;
+  s = String(s);
+  if (measure(s) > cw-2 && h >= 34 && s.length === 4) s = s.slice(0,2) + '\n' + s.slice(2);
+  const rows = s.split('\n');
+  rows.forEach((r, n) => text(fitText(r, cw-1), px + cw/2, py + h/2 + 1 + (n-(rows.length-1)/2)*16, 16, col, 'center'));
+}});
+// 棒のマス（左から右へ伸ばす）。
+const barColumn = (head, w, fn) => ({head, w, draw(car, i, px, py, cw, h){
+  frame(px, py, cw+1, h+1, C.gray);
+  const v = fn(car, i);
+  if (v) rect(px+3, py+3, Math.round((cw-5) * Math.min(1, v.ratio)), h-5, v.col);
+}});
+// 号車の表のページ送り（表が分かれるときだけ）。
+function tablePager(pages, px, py, w){
+  if (pages > 1) key(`号車 ▷\n${listPage+1}/${pages}`, px, py, w, 48, false, () => { listPage = (listPage+1) % pages; });
+}
+const modeColumn = (head, w) => valueColumn(head, w, c => [null, c.mode || '', modeColor(c.mode)]);
+
+const PORTRAIT = {
+  driver(){
+    const t = carTable(carList(), [
+      valueColumn('戸閉', 1, doorCell),
+      barColumn('モータ\n電流', 1.6, c => c.amp == null ? null : {ratio:c.amp, col:c.regen ? C.g : C.c}),
+      barColumn('空制', 1.6, c => c.bc == null ? null : {ratio:c.bc, col:C.o}),
+      valueColumn('乗車率', 1.1, c => [null, c.load]),
+      valueColumn('故障', 1, () => [null, ''])
+    ], contentTop + 4, mainKeysTop() - 48);
+    tablePager(t.pages, VW - 120, mainKeysTop() - 48, 112);
+  },
+
+  conductor(){
+    const t = carTable(carList(), [
+      valueColumn('戸閉', 36, doorCell),
+      valueColumn('乗車\n率', 36, tempCell('load')),
+      valueColumn('室温', 44, tempCell('temp')),
+      valueColumn('設定\n温度', 44, tempCell('set')),
+      modeColumn('空調', 72),
+      valueColumn('ライン\nデリア', 54, fanCell)
+    ], contentTop + 4, mainKeysTop() - 48);
+    tablePager(t.pages, VW - 120, mainKeysTop() - 48, 112);
+  },
+
+  ac(){
+    const cars = carList(), can = !!state.can, keysTop = mainKeysTop() - 3*56;
+    const lit = i => cars[i].sel && blinkOn();
+    const selecting = can && !!state.individual; // 号車を押して選ぶあいだは、行を 48 以上にする
+    const t = carTable(cars, [
+      modeColumn('空調', 76),
+      valueColumn('ライン\nデリア', 56, fanCell),
+      valueColumn('室温', 48, tempCell('temp')),
+      valueColumn('設定\n温度', 48, tempCell('set')),
+      valueColumn('乗車\n率', 40, tempCell('load'))
+    ], contentTop + 2, keysTop - 6, {
+      headH:34, minRow:selecting ? 48 : 17,
+      fill:i => lit(i) ? C.c : null, col:i => lit(i) ? C.n : C.w,
+      press:selecting ? i => send('acCar', {car:i}) : null
+    });
+    const target = individual => () => send('acTarget', {individual});
+    const op = (action, mode) => () => send('acOp', {action, mode});
+    const mode = (s, m) => [s, state.mode === m, can, op('Mode', m)];
+    grid([
+      ['全車', can && !state.individual, can, target(false)], ['個別設定', !!state.individual, can, target(!state.individual)],
+      mode('送風', 'Vent'), mode('切', 'Off'),
+      mode('冷房自動', 'CoolAuto'), mode('強制冷房', 'CoolForce'), mode('暖房自動', 'HeatAuto'), ['ライン\nデリア', !!state.fan, can, op('Fan')],
+      ['温度 －', false, !!state.step, op('Down')], ['標準', false, !!state.step, op('Standard')], ['温度 ＋', false, !!state.step, op('Up')]
+    ], 8, keysTop, 4, VW - 16, 48);
+    const w = Math.floor((VW - 16 - 24) / 4);
+    tablePager(t.pages, 8 + 3*(w+8), keysTop + 2*56, w);
+  },
+
+  menu(){
+    const items = [['進路情報','route'], ['ドア操作','door'], ['状態監視','state'], ['空調設定','ac'], ['放送','broadcast'], ['列車無線','radio']];
+    const h = Math.min(96, Math.floor((mainKeysTop() - contentTop - 8) / 3) - 8);
+    grid(items.map(([s, item]) => [s, false, !!state.items?.[item], () => send('menuItem', {item})]), 8, contentTop + 8, 2, VW - 16, h);
+  },
+
+  state(){
+    const [name, bar, rows] = stateViews(), keysTop = mainKeysTop() - 56;
+    const heads = {'モータ電流 A':'モータ\n電流 A', '架線電圧 V':'架線\n電圧 V', 'BC圧 kPa':'BC圧\nkPa',
+      '出力電流 A':'出力\n電流 A', '出力電圧 V':'出力\n電圧 V', '周波数 Hz':'周波数\nHz'};
+    const t = carTable(carList(), [barColumn(name, 108, bar)].concat(rows.map(([s, fn]) => valueColumn(heads[s] || s, 68, fn))),
+      contentTop + 4, keysTop - 4);
+    if (t.pages > 1) tablePager(t.pages, VW - 120, t.bottom, 112);
+    grid(STATE_KEYS.map(([s, view]) => [s, state.view === view, true, () => send('stateView', {view})])
+      .concat([['戻る', false, true, () => go('menu')]]), 8, keysTop, 4, VW - 16, 48);
+  },
+
+  // 1駅を2行（駅・停車・番線 ／ 決め方・状態）にして、列は減らさない。
+  route(){
+    const rows = state.rows || [], bottom = mainKeysTop();
+    const actionsTop = bottom - 56, togglesTop = actionsTop - 56, tracksTop = togglesTop - 62; // 番線のキーは、3行の文字が枠に触れない高さ 56
+    let py = contentTop + 2;
+    wrapText(state.note, VW - 16).forEach(s => { if (s){ text(s, 8, py + 8, 16, state.rejected ? C.r : C.w); py += 16; } });
+    const top = py + 34, avail = tracksTop - 6 - top;
+    const count = Math.max(1, Math.floor(avail / 48)), h = Math.min(52, Math.floor(avail / count));
+    const listW = rows.length > count ? VW - 64 : VW - 8; // ページ送りがあるときは、右に ▲▼ の列をあける
+    const at = (f) => 4 + Math.round(listW*f);
+    [['駅', .23, 0], ['停車', .64, 0], ['番線', .87, 0], ['決め方', .17, 1], ['状態', .66, 1]].forEach(([s, f, line]) =>
+      text(s, at(f), py + 9 + line*16, 16, C.c, 'center'));
+    routeTop = Math.max(0, Math.min(routeTop, rows.length - count));
+    const picked = rows.find(r => r.id === routeStation) || rows.find(r => !r.fixed);
+    rows.slice(routeTop, routeTop + count).forEach((s, i) => {
+      const y = top + i*h, on = s === picked, col = on ? C.n : C.w;
+      if (on) rect(4, y, listW, h, C.c);
+      frame(4, y, listW+1, h+1, on ? C.w : C.gray);
+      const y1 = y + h/2 - 9, y2 = y + h/2 + 9;
+      text(fitText(s.name, listW*.46 - 4), at(.23), y1, 16, col, 'center');
+      text(fitText(s.stop, listW*.34), at(.64), y1, 16, col, 'center');
+      text(fitText(s.track.replace('番線', ''), listW*.24), at(.87), y1, 16, s.fixed && !on ? C.gray : col, 'center');
+      text(fitText(s.source, listW*.33), at(.17), y2, 16, col, 'center');
+      text(fitText(s.status, listW*.64), at(.66), y2, 16, on ? C.n : statusColor(s.status), 'center');
+      hit(4, y, listW, h, () => { routeStation = s.id; });
+    });
+    const pageH = Math.floor((count*h - 8) / 2);
+    if (rows.length > count){
+      btn('▲', VW - 52, top, 48, pageH, routeTop > 0, false, () => { routeTop -= count; routeStation = null; });
+      btn('▼', VW - 52, top + pageH + 8, 48, pageH, routeTop < rows.length - count, false, () => { routeTop += count; routeStation = null; });
+    }
+    if (picked){
+      if (picked.fixed) text(fitText(`${picked.name}の番線は変更できません`, VW - 16), 8, tracksTop + 26, 16, C.gray);
+      else {
+        const n = Math.max(1, picked.options.length), w = Math.min(112, Math.floor((VW - 16 - (n-1)*8) / n));
+        picked.options.forEach((o, i) => trackKey(picked, o, 8 + i*(w+8), tracksTop, w, 56));
+      }
+    }
+    const third = Math.floor((VW - 32) / 3);
+    ROUTE_TOGGLES.forEach(([name, id], i) => routeToggle(name, id, 8 + i*(third+8), togglesTop, third, 48));
+    const orange = {bg:C.o, fg:C.k};
+    const list = [[state.depart, 'depart', {bg:C.g, fg:C.k}], [state.shunt, 'shunt', orange],
+      [state.cancel, 'shuntCancel'], [state.ignore, 'ignoreAppear', orange]].filter(([v]) => v?.show);
+    // ［取消］は幅 64 にして、残りをほかのキーで分ける（「シナリオを終了」が入るように）
+    const fixed = list.some(([, name]) => name === 'shuntCancel') && list.length > 1 ? 64 : 0;
+    const rest = list.length - (fixed ? 1 : 0);
+    const w = Math.floor((VW - 16 - (list.length-1)*8 - fixed) / Math.max(1, rest));
+    let ax = 8;
+    list.forEach(([v, name, style]) => {
+      const kw = fixed && name === 'shuntCancel' ? fixed : w;
+      actionKey(v, name, ax, actionsTop, kw, 48, style);
+      ax += kw + 8;
+    });
+  },
+
+  // 表は、7両からは2つに分けて左右に並べる。キーは3列（左側・共通・右側）。
+  door(){
+    const cars = carList(), ready = !!state.ready, locked = !!state.locked, keysTop = mainKeysTop() - 4*56;
+    const top = contentTop + 2;
+    const two = cars.length > 6, rowsPer = two ? Math.ceil(cars.length/2) : cars.length;
+    const labelTop = keysTop - 24;
+    const h = Math.min(40, Math.floor((labelTop - 2 - top - 18) / rowsPer));
+    const groupW = Math.floor((VW - 8 - (two ? 8 : 0)) / (two ? 2 : 1));
+    cars.forEach((car, i) => {
+      const g = two ? Math.floor(i/rowsPer) : 0, r = i - g*rowsPer;
+      const px = 4 + g*(groupW+8), py = top + 18 + r*h, numW = 44, w = Math.floor((groupW - numW)/2);
+      if (r === 0) [['号車', px + numW/2], ['左側', px + numW + w/2], ['右側', px + numW + w*1.5]]
+        .forEach(([s, cx]) => text(s, cx, top + 9, 16, C.w, 'center'));
+      frame(px, py, numW+1, h+1, C.gray);
+      text(String(i+1), px + numW/2, py + h/2 + 1, 16, C.w, 'center');
+      ['left','right'].forEach((side, j) => valueColumn('', 1, doorSide(side)).draw(car, i, px + numW + j*w, py, w, h));
+    });
+    const w = Math.floor((VW - 32) / 3), col = i => 8 + i*(w+8), y = i => keysTop + i*56;
+    text('左側', col(0) + w/2, labelTop + 11, 16, C.w, 'center');
+    text('右側', col(2) + w/2, labelTop + 11, 16, C.w, 'center');
+    [['走行', ready && locked, '#28c86e', '#183c2a', '#5f7a68'], ['解錠', ready && !locked, '#ffa828', '#462e10', '#84704c']].forEach(([s, lit, on, bg, fg], i) => {
+      const lw = Math.floor((w-4)/2), px = col(1) + i*(lw+4);
+      rect(px, labelTop + 1, lw, 20, lit ? on : bg);
+      text(s, px + lw/2, labelTop + 11, 16, lit ? C.k : fg, 'center');
+    });
+    [['Left', 0], ['Right', 2]].forEach(([side, c]) => {
+      doorKey(side, 'DoorCls', col(c), y(0), w, 48);
+      doorKey(side, 'DoorOpn', col(c), y(1), w, 48);
+      holdKey('再開閉', side + 'ReOpen', col(c), y(2), w, 48, 're', 're');
+    });
+    holdKey('乗降促進', 'Joukou', col(1), y(0), w, 48, 'blue', 'heldBlue');
+    setKey(col(1), y(1), w, 104);
+    holdKey('ブザー', 'Buzzer', 8, y(3), VW - 16, 48, 'buzzer', 'heldBlue');
+  },
+
+  // 数字と英字が同時に入らない高さでは、切り替える。
+  train(){
+    const input = state.input || '', confirmed = state.confirmed || '', bottom = mainKeysTop();
+    let py = contentTop + 4;
+    text('列番', 8, py + 20);
+    frame(52, py, VW - 60, 40); frame(53, py+1, VW - 62, 38);
+    text(fitText(input, VW - 72, 32), 52 + (VW-60)/2, py + 20, 32, C.w, 'center');
+    text('確定中の列番', 8, py + 52);
+    text(fitText(confirmed || '（シナリオの列番）', VW - 128), 120, py + 52);
+    py += 66;
+    const all = bottom - py >= 7*56;
+    if (all || listPage === 0){
+      const w = Math.floor((VW - 40) / 4);
+      DIGITS.forEach((s, i) => trainKey(s, 8 + (i%3)*(w+8), py + Math.floor(i/3)*56, w, 48));
+      ['臨','回','試','←'].forEach((s, i) => trainKey(s, 8 + 3*(w+8), py + i*56, w, 48));
+    }
+    if (all || listPage === 1){
+      const w = Math.floor((VW - 48) / 5), top = py + (all ? 4*56 : 0);
+      LETTERS.forEach((s, i) => trainKey(s, 8 + (i%5)*(w+8), top + Math.floor(i/5)*56, w, 48));
+    }
+    const disp = ['行先・種別設定', false, !!state.canDisp, () => send('dispOpen')];
+    if (all) grid([disp], 8, py + 6*56, 1, VW - 16, 48);
+    else grid([[listPage ? '数字' : '英字', false, true, () => { listPage = listPage ? 0 : 1; }], disp], 8, bottom - 56, 2, VW - 16, 48);
+  },
+
+  disp(){
+    const dest = !!state.destMode, can = !!state.can, bottom = mainKeysTop();
+    let py = contentTop + 4;
+    grid([['種別', !dest, true, () => send('dispItem', {dest:false})], ['行先', dest, true, () => send('dispItem', {dest:true})]], 8, py, 2, VW - 16, 48);
+    py += 54;
+    const cw = Math.floor((VW - 16) / 3);
+    [['列車番号', state.dispTrain, null], ['種別', state.type, state.pendType], ['行先', state.dest, state.pendDest]].forEach(([name, now, pend], i) => {
+      const px = 8 + i*cw, white = pend != null && blinkOn();
+      cell(px, py, cw, 20, null, name);
+      cell(px, py+19, cw, 36, white ? C.w : C.b, String(pend ?? now ?? '').replace('↔', '\n↔'), white ? C.k : C.w);
+    });
+    py += 62;
+    // この端末で収まる数に分けて、PC のページ（行先）と合わせて送る
+    const values = state.values || [], now = dest ? state.dest : state.type, pend = dest ? state.pendDest : state.pendType;
+    const rows = Math.max(1, Math.floor((bottom - 56 - py) / 56)), per = rows*3;
+    const subs = Math.max(1, Math.ceil(values.length / per));
+    const id = `${dest}\t${state.page}`;
+    if (id !== dispShown){ dispSub = dispShown.startsWith(`${dest}\t`) && dispBack ? subs-1 : 0; dispShown = id; dispBack = false; }
+    dispSub = Math.min(dispSub, subs-1);
+    values.slice(dispSub*per, (dispSub+1)*per).forEach((s, i) => {
+      const w = Math.floor((VW - 32) / 3);
+      dispKey(s, 8 + (i%3)*(w+8), py + Math.floor(i/3)*56, w, 48, now, pend, can);
+    });
+    const hostPage = dest ? state.page || 0 : 0, hostPages = dest ? state.pages || 1 : 1;
+    const perHost = Math.ceil(14 / per), total = (hostPages-1)*perHost + (hostPage === hostPages-1 ? subs : perHost);
+    const by = bottom - 56;
+    if (total > 1){
+      btn('◀', 8, by, 48, 48, hostPage > 0 || dispSub > 0, false, () => {
+        if (dispSub > 0) dispSub--;
+        else { dispBack = true; send('dispPage', {delta:-1}); }
+      });
+      text(`${hostPage*perHost + dispSub + 1}/${total}`, 84, by + 24, 16, C.w, 'center');
+      btn('▶', 112, by, 48, 48, dispSub < subs-1 || hostPage < hostPages-1, false, () => {
+        if (dispSub < subs-1) dispSub++; else send('dispPage', {delta:1});
+      });
+    }
+    grid([['戻る', false, true, () => go('train')],
+      ['起動', false, can && (state.pendType != null || state.pendDest != null), () => send('dispGo')]], 168, by, 2, VW - 176, 48);
+  },
+
+  comm(){
+    const h = Math.floor((mainKeysTop() - contentTop - 24) / 2);
+    btn('放送', 8, contentTop + 8, VW - 16, h, !!state.broadcast, false, () => send('commItem', {item:'broadcast'}), 32);
+    key('列車無線', 8, contentTop + 16 + h, VW - 16, h, false, () => send('commItem', {item:'radio'}), 32);
+  },
+
+  broadcast(){ portraitGuide('放送は、乗務タブレットのページで扱います。', '乗務タブレットを開く', 'tablet.html'); },
+  radio(){ portraitGuide('列車無線は、専用のページで扱います。', '列車無線を開く', 'radio.html'); }
+};
+// 行先・種別の、この端末でのページ（PC のページの中をさらに分ける）
+let dispSub = 0, dispShown = '', dispBack = false;
+function portraitGuide(s, label, page){
+  wrapLines(s, VW - 24).forEach((r, i) => text(r, VW/2, contentTop + 32 + i*24, 16, C.w, 'center'));
+  grid([[label, false, true, openPage(page)], ['戻る', false, true, () => go('comm')]], 8, contentTop + 100, 1, VW - 16, 56);
+}
+
+// ---- 描画と入力 ----
+
+function draw(){
+  if (!ready) return; // フォントを読み込むまで描かない
+  hits = [];
+  blinked = false;
+  x.fillStyle = C.k;
+  x.fillRect(0, 0, cv.width, cv.height);
+  x.imageSmoothingEnabled = false;
+  if (state.notice){ drawNotice(state.notice); placePassword(); return; }
+  const screen = SCREENS[state.screen] || SCREENS.driver;
+  if (state.tooBig){
+    text('表示できません', VW/2, Math.round(VH*.4), 32, C.w, 'center');
+    if (portrait) portraitKeys(screen.key); else bottomKeys(screen.key);
+  } else if (portrait){
+    portraitHeader();
+    portraitBand(screen.title);
+    (PORTRAIT[state.screen] || PORTRAIT.driver)();
+    portraitKeys(screen.key);
+  } else {
+    header();
+    band(screen.title);
+    screen.draw();
+    bottomKeys(screen.key);
+  }
+  if (state.overlay) drawOverlay(state.overlay);
+  if (ask) drawConfirm();
+  if (flash) [1, 2].forEach(i => frame(flash.px-i, flash.py-i, flash.w+2*i, flash.h+2*i, C.y));
+  placePassword();
+}
+let pending = false, ready = false;
+function redraw(){
+  if (pending) return;
+  pending = true;
+  requestAnimationFrame(() => { pending = false; draw(); });
+}
+setInterval(() => { if (blinked) redraw(); }, 250);
+function fit(){
+  const dpr = window.devicePixelRatio || 1;
+  const area = document.getElementById('stage');
+  cv.width = Math.max(1, Math.round(area.clientWidth*dpr));
+  cv.height = Math.max(1, Math.round(area.clientHeight*dpr));
+  cv.style.width = cv.width/dpr + 'px'; cv.style.height = cv.height/dpr + 'px';
+  const wasPortrait = portrait;
+  portrait = remote && cv.height > cv.width;
+  if (portrait !== wasPortrait){ releaseAll(); clearPick(); } // 配置が変わるので離す
+  if (portrait){
+    // 幅を 360〜480 にする倍率（CSS の px）。高さが 640 に足りないときは、少し縮める
+    const w = cv.width/dpr, h = cv.height/dpr;
+    let s = w / Math.min(480, Math.max(360, w));
+    if (h/s < 640) s = Math.max(.875*Math.min(1, w/360), h/640);
+    k = s*dpr;
+    VW = Math.floor(cv.width/k); VH = Math.floor(cv.height/k);
+    ox = Math.floor((cv.width - VW*k)/2); oy = 0;
+  } else {
+    VW = W; VH = H;
+    k = Math.min(cv.width/W, cv.height/H);
+    ox = Math.floor((cv.width - W*k)/2); oy = Math.floor((cv.height - H*k)/2);
+  }
+  draw();
+}
+
+const toBase = e => {
+  const dpr = window.devicePixelRatio || 1, r = cv.getBoundingClientRect();
+  return {px:((e.clientX - r.left)*dpr - ox)/k, py:((e.clientY - r.top)*dpr - oy)/k};
+};
+const hitAt = ({px, py}) => hits.findLast(h => px >= h.px && px < h.px+h.w && py >= h.py && py < h.py+h.h);
+// ウィンドウの端（画面のピクセルで6px。角は12px）。ページが覆うので、大きさの変更もここから伝える。
+function edgeAt(e){
+  if (remote) return ''; // 端末には、枠なしウィンドウの操作（移動・大きさの変更・右クリックのメニュー）はない
+  const dpr = window.devicePixelRatio || 1;
+  const px = e.clientX*dpr, py = e.clientY*dpr, w = innerWidth*dpr, h = innerHeight*dpr;
+  const near = d => [px < d ? 'left' : px >= w-d ? 'right' : '', py < d ? 'top' : py >= h-d ? 'bottom' : ''];
+  const [cx, cy] = near(12);
+  if (cx && cy) return cy + cx;
+  const [ex, ey] = near(6);
+  return ey || ex;
+}
+const CURSORS = {left:'ew-resize', right:'ew-resize', top:'ns-resize', bottom:'ns-resize',
+  topleft:'nwse-resize', bottomright:'nwse-resize', topright:'nesw-resize', bottomleft:'nesw-resize'};
+
+let press = null, resized = false, downKey = null; // downKey: 1本目の指で押し始めたキー
+addEventListener('pointerdown', e => {
+  if (e.button !== 0) return;
+  const edge = edgeAt(e);
+  resized = !!edge;
+  press = null;
+  if (e.isPrimary) downKey = null;
+  if (edge){ send('resize', {edge}); return; }
+  const p = toBase(e);
+  if (p.py < (portrait ? P_HEADER_H : HEADER_H) && !ask){ if (!remote) press = {x:e.clientX, y:e.clientY}; return; }
+  const h = hitAt(p);
+  if (e.isPrimary) downKey = h || null;
+  if (remote && h?.fn) showFlash(h);
+  if (h && h.hold){
+    try { cv.setPointerCapture(e.pointerId); } catch (x) {}
+    startHold(e.pointerId, h.hold);
+  }
+});
+addEventListener('pointermove', e => {
+  cv.style.cursor = CURSORS[edgeAt(e)] || 'default';
+  // 上段は、少し動かしたらウィンドウの移動（動かさずに離せば、ふつうのクリック）。
+  if (press && (e.buttons & 1) && Math.max(Math.abs(e.clientX - press.x), Math.abs(e.clientY - press.y)) >= 4){
+    press = null;
+    send('drag');
+  }
+});
+addEventListener('pointerup', e => { press = null; endHold(e.pointerId); });
+addEventListener('pointercancel', e => { press = null; endHold(e.pointerId); });
+cv.addEventListener('lostpointercapture', e => endHold(e.pointerId));
+addEventListener('blur', releaseAll);
+addEventListener('pagehide', releaseAll);
+document.addEventListener('visibilitychange', () => { if (document.hidden){ releaseAll(); clearPick(); redraw(); } });
+addEventListener('pagehide', clearPick);
+addEventListener('click', e => {
+  if (resized) return;
+  const p = toBase(e), h = hitAt(p);
+  // 押している間のキーから指をずらして離しても、ほかのキーは実行しない
+  if (downKey?.hold) return;
+  if (h?.same && !(downKey && downKey.px === h.px && downKey.py === h.py && downKey.w === h.w)) return;
+  if (h && h.fn){ h.fn(p); redraw(); }
+});
+addEventListener('contextmenu', e => {
+  e.preventDefault();
+  if (!remote && toBase(e).py < HEADER_H) send('windowMenu');
+});
+
+addEventListener('resize', fit);
+transport.listen(m => {
+  if (m.type === 'reset'){ // クライアントが押下を離した。こちらは送らずに忘れる
+    dropHolds();
+    clearPick();
+  } else if (m.type === 'notice'){
+    releaseAll(); clearPick(); listPage = 0;
+    if (ask) closeAsk();
+    state = {notice:m};
+  } else if (m.type === 'state'){
+    if (m.screen !== state.screen){ releaseAll(); clearPick(); listPage = 0; }
+    if (m.head.overlay && !state.overlay){ releaseAll(); clearPick(); }
+    const wasLocked = !!state.locked;
+    state = {...m.head, ...m.body, screen:m.screen};
+    // 操作権を失った・操作できなくなったら離す
+    if (holds.size && !doorReady()) releaseAll();
+    if (!state.overlay) hideLicense();
+    // 確認を出したあとに、列番や押せる条件が変わったら閉じる
+    if (ask && (seenNow(ask.op) !== ask.seen || state.train !== ask.train)){
+      closeAsk();
+      showToast('状態が変わったので、確認を閉じました', true);
+    }
+    // 走り出した・止まった・操作できなくなったら、選んだ閉・開を取り消す
+    if (pick && (!doorReady() || !!state.locked !== wasLocked)) clearPick();
+  }
+  redraw();
+});
+fit();
+
+// フォントを読み込んでから最初の描画をする。読み込めない・遅いときは、代替のフォントで表示する。
+function fontLoaded(faces){
+  fontOk = !!faces?.length;
+  ready = true;
+  glyphCache.clear();
+  dots.clear();
+  lift = null;
+  redraw();
+}
+document.fonts.load('16px DotGothic16').then(fontLoaded, () => fontLoaded());
+setTimeout(() => { if (!ready) fontLoaded(); }, 8000);
+</script>
+</body>
+</html>

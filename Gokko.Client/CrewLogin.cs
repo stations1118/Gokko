@@ -57,6 +57,13 @@ internal static class CrewApi
     public static string TabletUrl(string? train, CrewSession? crew, bool remember = false) =>
         ServerAddress.Current.TrimEnd('/') + "/tablet.html" + (string.IsNullOrEmpty(train) ? "" : "?train=" + Uri.EscapeDataString(train)) + Handoff(crew, remember);
 
+    /// <summary>ドア操作（conductor.html を、運転士の画面だけの埋め込み表示 embed=1 で）の URL。クライアントの中のページに使う。</summary>
+    public static string ConductorUrl(CrewSession? crew) =>
+        ServerAddress.Current.TrimEnd('/') + "/conductor.html?embed=1" + Handoff(crew, true);
+
+    /// <summary>ログインの合い札を付ける（もう # が付いているときは、そのまま）。最後に開いていたページを、ログインしたまま開き直すときに使う。</summary>
+    public static string WithLogin(string url, CrewSession? crew) => url.Contains('#') ? url : url + Handoff(crew, true);
+
     /// <summary>乗務メニュー（menu.html）の URL。クライアントのログインを、そのブラウザのメニューのログインとして覚えさせる。</summary>
     public static string MenuUrl(CrewSession? crew) => ServerAddress.Current.TrimEnd('/') + "/menu.html" + Handoff(crew, true);
 

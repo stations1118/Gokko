@@ -344,6 +344,7 @@ public sealed partial class ServerLink
 
                 Crossings = result.Crossings;
                 OnboardSupported = result.Onboard;
+                MonitorSupported = result.Monitor;
                 _conn = conn;
                 _joined = true;
                 Status = ServerStatus.Connected;
@@ -362,6 +363,7 @@ public sealed partial class ServerLink
                 _conn = null;
                 _state = null;
                 _onboard = null;
+                MonitorSupported = false;
                 lock (_radioGate) _trainRadio = null;
             },
             attempting: () => Status = ServerStatus.Connecting,

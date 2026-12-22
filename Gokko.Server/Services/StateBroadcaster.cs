@@ -43,13 +43,15 @@ public sealed class StateBroadcaster : BackgroundService
     private readonly AiTrains _ai;
     private readonly ServerLoad _load;
     private readonly ConductorPersonas _personas;
+    private readonly CarMonitors _monitors;
 
     public StateBroadcaster(IHubContext<GameHub> hub, PlayerRegistry players, IncidentManager incidents, GameClock clock,
         GameData data, RouteEngine routes, SignalCalculator signals, ServerOptions options, CentralControl central, ProtectionRadio radio,
         CrewRelay crew, TrainRadio trainRadio, DispatcherProtection dispatcherProtection, BlockSignals blocks, OccupancyLog occupancy, OnboardAudio onboard,
-        AiTrains ai, ServerLoad load, StationStaffs staffs, ConductorPersonas personas, ILogger<StateBroadcaster> logger)
+        AiTrains ai, ServerLoad load, StationStaffs staffs, ConductorPersonas personas, CarMonitors monitors, ILogger<StateBroadcaster> logger)
     {
         _personas = personas;
+        _monitors = monitors;
         _staffs = staffs;
         _ai = ai;
         _load = load;
@@ -160,6 +162,7 @@ public sealed class StateBroadcaster : BackgroundService
         var conductorCount = conductors.Where(c => c.TrainNumber.Length > 0).GroupBy(c => c.TrainNumber).ToDictionary(g => g.Key, g => g.Count());
         var riderCount = riders.Where(c => c.TrainNumber.Length > 0).GroupBy(c => c.TrainNumber).ToDictionary(g => g.Key, g => g.Count());
         var driverStates = new Dictionary<string, ClientState>(); // 列番 → 運転士への配信（車掌へも同じものを送る）
+        var monitorByTrain = new Dictionary<string, TrainMonitorState?>(); // 列番 → 号車ごとの空調（同じ列番の分は1回だけ作る）
         var conductorDeletes = new Dictionary<string, List<RouteKey>>(); // 列番 → 車掌へ送る進路の取り消し（運転士の位置で決めた取り消しは除く）
 
         // 同じ列番の運転士・車掌・添乗の通信状況（クライアントの「通信状況」で、相手のようすを見せる）
@@ -313,6 +316,8 @@ public sealed class StateBroadcaster : BackgroundService
                 state.Conductors = conductorCount.GetValueOrDefault(p.TrainNumber);
                 state.Riders = riderCount.GetValueOrDefault(p.TrainNumber);
                 state.CrewPeers = PeersOf(p.ConnectionId, p.TrainNumber);
+                if (!monitorByTrain.TryGetValue(p.TrainNumber, out var monitor)) monitorByTrain[p.TrainNumber] = monitor = _monitors.ViewOf(p.TrainNumber);
+                state.Monitor = monitor;
                 if (p.Mode == ShareMode.Shared && driverStates.TryAdd(p.TrainNumber, state))
                     conductorDeletes[p.TrainNumber] = _routes.GetOutput(p.ConnectionId)?.ConductorDeletes ?? new List<RouteKey>();
             }

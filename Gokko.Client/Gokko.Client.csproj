@@ -58,6 +58,8 @@
     <PackageReference Include="org.k2fsa.sherpa.onnx" Version="2.0.4" />
     <!-- ログインのパスワードを記憶するときの暗号化（Windows の DPAPI） -->
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+    <!-- 車両モニターを端末につなぐときの QR コード（MIT ライセンス） -->
+    <PackageReference Include="QRCoder" Version="1.8.1" />
     <!-- 乗務タブレットを最前面の窓で開く（WebView2。Windows 10/11 の Edge の部品を使う。BSD 系のライセンス） -->
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
   </ItemGroup>
@@ -74,6 +76,13 @@
     <!-- 車掌用操作盤の車掌スイッチの絵（作者はこのソフトの利用者本人。4枚とも同じ大きさの透明な PNG） -->
     <!-- 列車無線の縦型受話器の絵（radio_vertical.png。作者は共同制作者） -->
     <EmbeddedResource Include="Images\*.png" />
+    <!-- 新しいモニターの画面（サーバーが配る monitor.html と同じファイル）と、パンタグラフの位置の一覧 -->
+    <EmbeddedResource Include="..\Gokko.Server\wwwroot\monitor.html" Link="monitor.html" LogicalName="monitor.html" />
+    <!-- モニターの文字のフォント（DotGothic16。SIL Open Font License 1.1。サーバーと同じファイル）と、ライセンスの表記 -->
+    <EmbeddedResource Include="..\Gokko.Server\wwwroot\fonts\DotGothic16-Regular.ttf" Link="fonts\DotGothic16-Regular.ttf" LogicalName="fonts/DotGothic16-Regular.ttf" />
+    <EmbeddedResource Include="..\Gokko.Server\wwwroot\fonts\OFL.txt" Link="fonts\OFL.txt" LogicalName="fonts/OFL.txt" />
+    <EmbeddedResource Include="..\Gokko.Server\THIRD-PARTY-NOTICES.md" Link="THIRD-PARTY-NOTICES.md" LogicalName="THIRD-PARTY-NOTICES.md" />
+    <EmbeddedResource Include="Data\Pantograph.csv" LogicalName="Pantograph.csv" />
   </ItemGroup>
 
   <ItemGroup>
