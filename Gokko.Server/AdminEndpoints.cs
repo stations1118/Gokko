@@ -1445,6 +1445,10 @@ public static class AdminEndpoints
 
         MapDiagramViews(g); // ダイヤグラムの表示（/diagram・/diagram/plan）
 
+        // 先の列車1本の◆と線（◆の窓で、まだ走っていない・指示の入っていない列車を開いている間だけ読む。指示の入った列車は /diagram に入る）
+        g.MapGet("/diagram/train", (string number, RouteEngine engine) =>
+            engine.FarTrain(number) is { } t ? Results.Ok(t) : Results.NotFound(new { message = "この列車は、もう走り終えたか、走っています" }));
+
         // スジずらし: ◆を横にずらして、その駅の発車時刻を決める（time が null なら指定解除）
         g.MapPost("/route/open-at", (OpenAtRequest req, CentralControl central) =>
         {
@@ -1677,16 +1681,24 @@ public static class AdminEndpoints
         // 路線の駅だけ（y はゾーン）。時刻はロープレ時刻 "HH:mm:ss"（書かれていなければ null）
         // 全ダイヤから作るので、後運用の差し替え・打ち切り・試運転の選択・催物用臨停設定（/diagram の turnVersion と同じ数）が変わるまで使い回す
         // （変わると開いている画面が一斉に読み直すので、そのたびに作っていた）
-        g.MapGet("/diagram/plan", (RailData rail, EventStops events, CentralControl central, ResponseCache cache) => cache.GetVersioned("diagram-plan",
+        g.MapGet("/diagram/plan", (RailData rail, EventStops events, CentralControl central, RouteEngine engine, ResponseCache cache) => cache.GetVersioned("diagram-plan",
             rail.Turns.Version + rail.TrialVersion + events.Version + central.CutVersion, () => new
         {
             // 折り返しの入換にかかる秒数（ゾーン → "から>へ" → 秒）
             shuntSeconds = rail.Stations.Values.Where(s => s.ShuntSeconds.Count > 0 && rail.Line.ZoneOfStation(s.Id) >= 0)
                 .ToDictionary(s => rail.Line.ZoneOfStation(s.Id).ToString(), s => s.ShuntSeconds),
-            trains = rail.Dia.Values.Where(t => !rail.IsIdleTrial(t)).Select(t => (t, cut: PlanCut(rail, central, t))).Select(x => new // 走らない試運転は引かない
+            // 先の列車の◆を画面で作るための、進路を扱う駅の選べる番線（ゾーン → 向き → 番線。start は始発駅〔出発だけ〕）
+            tracks = rail.Stations.Values.Where(s => s.RouteControl && rail.Line.ZoneOfStation(s.Id) >= 0)
+                .ToDictionary(s => rail.Line.ZoneOfStation(s.Id).ToString(), s => new[] { Dir.Down, Dir.Up }.ToDictionary(d => d.Label(), d => new
+                {
+                    all = s.Routes[d].Arrive.Keys.Concat(s.Routes[d].Depart.Keys).Distinct().Order().ToList(),
+                    start = s.Routes[d].Depart.Keys.Order().ToList()
+                })),
+            trains = rail.Dia.Values.Where(t => !rail.IsIdleTrial(t)).Select(t => (t, cut: PlanCut(rail, central, t), first: engine.FirstMarkStop(t))).Select(x => new // 走らない試運転は引かない
             {
                 train = x.t.Number,
                 type = x.t.Type,
+                end = x.t.TerminalId is { } endId ? rail.Line.ZoneOfStation(endId) : (int?)null, // 進路を扱う駅で終わるなら、その駅
                 next = x.cut.To == null ? x.t.Next?.Number : null,
                 // 終点で折り返して次の列車になる（運行のつなぎ）。time はその発車・入換の時刻、how は「発」か「入換」
                 // via は、入換で折り返すときに入る引上線などの段（TrackRoutes.json の shuntOut。着いた番線からの最初のもの。"5" や "Y"）
@@ -1706,7 +1718,9 @@ public static class AdminEndpoints
                         y = rail.Line.ZoneOfStation(y.s.StationId!),
                         arr = y.i == x.cut.From && x.cut.From > 0 ? null : y.ev?.Arr ?? y.s.Arr ?? (y.i == x.cut.To ? y.s.Dep : null),
                         dep = y.i == x.cut.To ? null : y.s.Dep,
-                        track = y.i == x.cut.To && x.cut.Mid is { } m1 ? m1.Track : y.i == x.cut.From && x.cut.Into is { } m2 ? m2.Track : y.s.Track
+                        track = y.i == x.cut.To && x.cut.Mid is { } m1 ? m1.Track : y.i == x.cut.From && x.cut.Into is { } m2 ? m2.Track : y.s.Track,
+                        // ◆: 1 = 始めの駅（発だけ）、2 = その先の進路を扱う駅、0 = 置かない
+                        mark = x.first < 0 || y.i < x.first || y.s.Stop == "運停" || !(rail.Stations.TryGetValue(y.s.StationId!, out var ys) && ys.RouteControl) ? 0 : y.i == x.first ? 1 : 2
                     }).ToList()
             }).Where(t => t.stops.Count >= 2).ToList()
         }));

@@ -124,7 +124,7 @@ public sealed partial class RouteEngine
                     unyo = r.Dia != null ? _data.Turns.UnyoOf(r.Dia) : null,
                     turn = DiaMode && r.Dia != null ? _data.Turns.View(r.Dia) : null
                 };
-            }).Cast<object>().Concat(PendingDiagram(now, runs, plans)).ToList();
+            }).Cast<object>().Concat(PendingDiagram(now, runs, plans)).Concat(FarDiagram(now, runs)).ToList();
         }
     }
 
@@ -149,143 +149,233 @@ public sealed partial class RouteEngine
     private IEnumerable<object> PendingDiagram(DateTime now, List<TrainRun> runs, Dictionary<TrainRun, PlanResult> plans)
     {
         if (!DiaMode) yield break;
+        foreach (var p in PendingTrains())
+        {
+            if (runs.Any(r => r.Train == p.Number) || _data.DiaOf(p.Number) is not { } dia) continue;
+            var from = dia.Stops.FindIndex(x => x.StationId == p.Station);
+            var status = p.Held ? "出現前（抑止中なので出しません。外すと出します）"
+                : p.Late ? "出現前（時刻を過ぎましたが、番線があかないので出せていません）" : null;
+            if (NotYetRunning(now, dia, p.Number, from, NearNow(DiaTime.DaySec(p.Due.TotalSeconds)), p.Track, p.TrackFixed, NearSec, runs, plans, status) is { } view)
+                yield return view;
+        }
+    }
+
+    // ---- 先の列車（走っても、出現前の一覧にも入っていない列車） ----
+    // ダイヤグラムでは、終日の列車に指示を入れられる。指示は列番と駅で覚えるので（CentralControl）、その列番が走り始めたときに効く。
+    // 図の◆は、指示のない列車は画面の側が計画の線（/diagram/plan）から作る。ここで作るのは、指示の入った列車（FarDiagram）と、◆の窓で開いた列車（FarTrain）だけ。
+    // 走行順・出発順序には入れない（入れるのは、これまでどおり出現前の一覧の60分先まで）
+
+    /// <summary>
+    /// ◆を置く始めの駅（ダイヤの stops の番号）: 進路を扱う駅で、番線を使わずに通過する駅を除いた最初の駅（自動運転列車を出す駅と同じ）。
+    /// 途中折返しで途中の駅から走る列車は、その駅。なければ -1
+    /// </summary>
+    public int FirstMarkStop(DiaTrain dia)
+    {
+        if (TrainInfo(dia.Number) is not { } info) return -1;
+        var into = _data.Turns.MidwayInto(dia.Number)?.Station;
+        var begin = into != null ? Math.Max(0, dia.Stops.FindIndex(s => s.StationId == into)) : 0;
+        return dia.Stops.FindIndex(begin, s => s.StationId != null && _data.Stations.TryGetValue(s.StationId, out var st) && st.RouteControl
+            && !(s.Stop == "通" && s.Track == null && st.Routes[info.Dir].Through.Count > 0));
+    }
+
+    /// <summary>指示の入っている先の列車（ダイヤグラムに、出現前の列車と同じ形で出す）。_lock の中で呼ぶ。</summary>
+    private IEnumerable<object> FarDiagram(DateTime now, List<TrainRun> runs)
+    {
+        if (!DiaMode) yield break;
+        var pending = PendingTrains().Select(p => p.Number).ToHashSet();
+        foreach (var number in _central.InstructedTrains().Order(StringComparer.Ordinal))
+            if (!pending.Contains(number) && FarView(now, number, runs, single: false) is { } view) yield return view;
+    }
+
+    /// <summary>先の列車1本（◆の窓で、指示のない列車を開いたとき）。走っている・出現前の一覧にある・もう走り終えた時刻の列車は null。</summary>
+    public object? FarTrain(string number)
+    {
+        lock (_lock)
+        {
+            var key = RailData.NormalizeTrain(number);
+            return !DiaMode || PendingTrains().Any(p => p.Number == key) ? null : FarView(DateTime.UtcNow, key, ForecastRuns(), single: true);
+        }
+    }
+
+    private object? FarView(DateTime now, string number, List<TrainRun> runs, bool single)
+    {
+        if (RunByTrain(number) != null || _data.DiaOf(number) is not { } dia || _data.IsIdleTrial(dia)) return null;
+        var from = FirstMarkStop(dia);
+        if (from < 0) return null;
+        // 走っている列車がこのあと受け持つ列車は、時刻を過ぎていても（遅れて）これから走る。
+        // それ以外は、運転日の時刻のまま比べる（NearNow は夜と朝のつなぎ目で前後の日に寄せるので、朝に見た夜の列車が前の日になる）
+        // （続きが1周して翌日の列車に戻る終夜運転では、朝の列車を「これから」としない。遅れは3時間まで見る）
+        var nowSec = NowSec();
+        var start = dia.Stops[from].Dep ?? dia.Stops[from].Arr;
+        var chained = NearSec(start) > nowSec - 3 * 3600 && runs.Any(r => IsLaterPartOf(r, number));
+        Func<string?, double?> sec = chained ? NearSec : DiaTime.DaySec;
+        if (sec(start) is not { } due) return null;
+        double? LastOf() => dia.Stops.Skip(from).Select(s => sec(s.Arr ?? s.Dep)).LastOrDefault(t => t != null);
+        // 3時〜4時の間、ダイヤグラムはもう次の1日を描いている（運転日の切り替わりは4時）。もう過ぎた列車は、次の日の列車として数える
+        if (!chained && nowSec >= DiaTime.Day + DiaTime.DiagramStart && Math.Max(LastOf() ?? due, due) < nowSec)
+        {
+            sec = t => DiaTime.DaySec(t) + DiaTime.Day;
+            due += DiaTime.Day;
+        }
+        var started = due < nowSec; // 始めの駅の時刻を過ぎている（消した列車・出せなかった列車など）
+        if (dia.Stops[from].StationId is { } sid && _central.OpenAt(number, sid) is { } at)
+            due = Math.Max(due, nowSec + (at - now).TotalSeconds * ClockSpeed);
+        if (!chained && Math.Max(LastOf() ?? due, due) < nowSec) return null;
+        var track = dia.Stops[from].StationId is { } id ? _central.TrackOverride(number, id) : null;
+        return NotYetRunning(now, dia, number, from, due, track ?? dia.Stops[from].Track, track != null, sec, runs, null,
+            chained ? "この列車になる前（前の列車が走っています）" : started ? "走っていません（始発の時刻を過ぎています）" : "まだ走っていません（先の列車）", withTurn: single);
+    }
+
+    /// <summary>
+    /// まだ走っていない列車を、走っている列車と同じ形（線と◆）にする。from は◆を置く始めの駅、due はそこを出る時刻（運転日の秒）、
+    /// sec はダイヤの時刻の読み方。plans は走っている列車の見込み（単線区間の対向列車を待つ線にする。null なら待たない）。
+    /// status は◆の説明（null なら、自動運転列車として出す時刻）
+    /// </summary>
+    private object? NotYetRunning(DateTime now, DiaTrain dia, string number, int from, double due, int? startTrack, bool trackFixed,
+        Func<string?, double?> sec, List<TrainRun> runs, Dictionary<TrainRun, PlanResult>? plans, string? status, bool withTurn = true)
+    {
         var nowSec = NowSec();
         var speed = ClockSpeed;
         DateTime UtcOf(double daySec) => now.AddSeconds((daySec - nowSec) / speed);
-        foreach (var p in PendingTrains())
+        if (from < 0 || TrainInfo(number) is not { } info || dia.Stops[from].StationId is not { } startId) return null;
+        if (!_data.Stations.TryGetValue(startId, out var st) || sec(dia.Stops[from].Dep ?? dia.Stops[from].Arr) is not { } diaDep) return null;
+        var leave = Math.Max(due, nowSec); // 時刻を過ぎても出せていなければ、今から
+        var shift = leave - diaDep;
+
+        // 線: 始発駅の発車から、ダイヤの時刻をずらして。
+        // 単線区間へ出る駅では、反対向きの走っている列車が区間にいる・この列車より先に区間に入る見込みなら、
+        // その列車がこの駅に着くまで待つ（走っている列車の線と、単線区間の中で交差させない）
+        var forecast = new List<object>();
+        var tracks = new List<object>();
+        var stationMarks = new List<object>(); // 始発駅の先の、進路を扱う駅の◆
+        var before = plans != null ? "出現前" : "先の列車";
+        for (var i = from; i < dia.Stops.Count; i++)
         {
-            if (runs.Any(r => r.Train == p.Number) || _data.DiaOf(p.Number) is not { } dia || TrainInfo(p.Number) is not { } info) continue;
-            if (!_data.Stations.TryGetValue(p.Station, out var st)) continue;
-            var from = dia.Stops.FindIndex(x => x.StationId == p.Station);
-            if (from < 0 || NearSec(dia.Stops[from].Dep ?? dia.Stops[from].Arr) is not { } diaDep) continue;
-            var due = NearNow(DiaTime.DaySec(p.Due.TotalSeconds));
-            var leave = Math.Max(due, nowSec); // 時刻を過ぎても出せていなければ、今から
-            var shift = leave - diaDep;
-
-            // 線: 始発駅の発車から、ダイヤの時刻をずらして。
-            // 単線区間へ出る駅では、反対向きの走っている列車が区間にいる・この列車より先に区間に入る見込みなら、
-            // その列車がこの駅に着くまで待つ（走っている列車の線と、単線区間の中で交差させない）
-            var forecast = new List<object>();
-            var tracks = new List<object>();
-            var stationMarks = new List<object>(); // 始発駅の先の、進路を扱う駅の◆
-            for (var i = from; i < dia.Stops.Count; i++)
+            var s = dia.Stops[i];
+            if (s.StationId == null || _data.Line.ZoneOfStation(s.StationId) is var z && z < 0) continue;
+            double? arrSec = i == from ? null : sec(s.Arr) + shift;
+            var depBase = i == from ? leave : sec(s.Dep) + shift;
+            // 遅れていれば、停車時間を最小（標準の停車時分）まで縮めて取り戻す（走っている列車の見込みと同じ。ダイヤより早くは出ない）
+            if (i != from && sec(s.Dep) is { } diaD && arrSec is { } ar && sec(s.Arr) is { } diaA)
             {
-                var s = dia.Stops[i];
-                if (s.StationId == null || _data.Line.ZoneOfStation(s.StationId) is var z && z < 0) continue;
-                double? arrSec = i == from ? null : NearSec(s.Arr) + shift;
-                var depBase = i == from ? leave : NearSec(s.Dep) + shift;
-                // 遅れていれば、停車時間を最小（標準の停車時分）まで縮めて取り戻す（走っている列車の見込みと同じ。ダイヤより早くは出ない）
-                if (i != from && NearSec(s.Dep) is { } diaD && arrSec is { } ar && NearSec(s.Arr) is { } diaA)
-                {
-                    depBase = Math.Max(diaD, ar + Math.Min(Math.Max(0, diaD - diaA), _data.DefaultDwellSeconds));
-                    shift = depBase.Value - diaD;
-                }
-                var depSec = depBase;
-                if (depSec != null && SingleTrackWait(p.Number, dia, i, z, info.Dir, depSec.Value, shift, plans, runs, UtcOf, speed, now) is { } wait && wait > 0)
-                {
-                    shift += wait;
-                    depSec += wait;
-                }
-                if (i == from) forecast.Add(new { t = UtcOf(leave), y = (double)z });
-                else if (arrSec is { } arr) forecast.Add(new { t = UtcOf(arr), y = (double)z });
-                if (depSec is { } dep && dep != (i == from ? leave : arrSec)) forecast.Add(new { t = UtcOf(dep), y = (double)z });
-                var track = i == from ? p.Track : _central.TrackOverride(p.Number, s.StationId) ?? s.Track;
-                if (track != null) tracks.Add(new { y = z, track });
-
-                // ◆: 始発駅の先の、進路を扱う駅にも置く（出る前から番線・発車時刻・抑止を入れておける。列番と駅で覚えるので、出たあとも効く）
-                if (i == from || !_data.Stations.TryGetValue(s.StationId, out var ms) || !ms.RouteControl || s.Stop == "運停") continue;
-                var mTime = arrSec ?? depBase;
-                if (mTime == null) continue;
-                var terminal = s.StationId == dia.TerminalId;
-                var mNext = dia.Stops.Skip(i + 1).Select(x => x.StationId)
-                    .FirstOrDefault(id => id != null && _data.Stations.TryGetValue(id, out var nd) && nd.RouteControl);
-                var mOptions = ms.Routes[info.Dir].Arrive.Keys.Concat(ms.Routes[info.Dir].Depart.Keys).Distinct().Order().ToList();
-                var mHold = _central.Hold(p.Number, s.StationId);
-                var mOverride = _central.TrackOverride(p.Number, s.StationId);
-                stationMarks.Add(new
-                {
-                    stationId = s.StationId,
-                    name = ms.Name,
-                    passingStation = _data.PassingStations.ContainsKey(s.StationId),
-                    y = (double)z,
-                    t = (DateTime?)UtcOf(mTime.Value),
-                    arriveAt = (DateTime?)UtcOf(mTime.Value),
-                    leaveAt = depSec is { } ld ? (DateTime?)UtcOf(ld) : null,
-                    stops = s.Stop == "停" || terminal,
-                    source = s.Stop == "停" || terminal ? "出現前・到着予想" : "出現前・通過予想",
-                    openAt = (DateTime?)null,
-                    openSource = "見込み",
-                    editable = true,
-                    draggable = !terminal,
-                    departAt = _central.OpenAt(p.Number, s.StationId),
-                    held = mHold != HoldKind.None,
-                    holdArrive = (mHold & HoldKind.Arrive) != 0,
-                    holdDepart = (mHold & HoldKind.Depart) != 0,
-                    stopOverride = _central.StopKind(p.Number, s.StationId),
-                    terminal,
-                    stopType = s.Stop == "停" ? "停車" : "通過",
-                    manual = new List<object>(),
-                    singleNext = mNext != null && _data.IsSingleTrack(s.StationId, mNext) ? mNext : null,
-                    status = $"出現前（{st.Name}に出す前の列車）",
-                    track = mOverride ?? s.Track,
-                    trackSource = mOverride != null ? "集中" : "ダイヤ",
-                    options = mOptions,
-                    changeable = mOptions.Count > 1
-                });
+                depBase = Math.Max(diaD, ar + Math.Min(Math.Max(0, diaD - diaA), _data.DefaultDwellSeconds));
+                shift = depBase.Value - diaD;
             }
-            if (forecast.Count < 2) continue;
-
-            string? next = dia.Stops.Skip(from + 1).Select(x => x.StationId)
-                .FirstOrDefault(id => id != null && _data.Stations.TryGetValue(id, out var nd) && nd.RouteControl);
-            var options = st.Routes[info.Dir].Depart.Keys.Order().ToList();
-            var status = p.Held ? "出現前（抑止中なので出しません。外すと出します）"
-                : p.Late ? "出現前（時刻を過ぎましたが、番線があかないので出せていません）"
-                : $"出現前（{_clock.TextAt(UtcOf(leave).AddSeconds(-120 / speed))}ごろ出します）";
-            var hold = _central.Hold(p.Number, p.Station);
-            var marker = new
+            // この駅の◆で発車時刻を決めていれば、その時刻まで待つ。延びた分は、この先の駅にも足す
+            var openAt = _central.OpenAt(number, s.StationId);
+            if (i != from && depBase is { } db && openAt is { } oa && nowSec + (oa - now).TotalSeconds * speed is var openSec && openSec > db)
             {
-                stationId = p.Station,
-                name = st.Name,
-                passingStation = _data.PassingStations.ContainsKey(p.Station),
-                y = (double)_data.Line.ZoneOfStation(p.Station),
-                t = (DateTime?)UtcOf(leave),
-                arriveAt = (DateTime?)UtcOf(leave),
-                leaveAt = (DateTime?)UtcOf(leave),
-                stops = false, // 始発駅は発の◆だけ
-                source = "出現前・発車",
+                shift += openSec - db;
+                depBase = openSec;
+            }
+            var cutHere = i != from && _central.StopKind(number, s.StationId) == "打ち切り"; // 打ち切った駅で線を切る（始めの駅で切ると、◆が図から消えて打ち切りを取り消せない）
+            var depSec = cutHere ? null : depBase;
+            if (plans != null && depSec != null && SingleTrackWait(number, dia, i, z, info.Dir, depSec.Value, shift, plans, runs, UtcOf, speed, now) is { } wait && wait > 0)
+            {
+                shift += wait;
+                depSec += wait;
+            }
+            if (i == from) forecast.Add(new { t = UtcOf(leave), y = (double)z });
+            else if (arrSec is { } arr) forecast.Add(new { t = UtcOf(arr), y = (double)z });
+            if (depSec is { } dep && dep != (i == from ? leave : arrSec)) forecast.Add(new { t = UtcOf(dep), y = (double)z });
+            var track = i == from ? startTrack : _central.TrackOverride(number, s.StationId) ?? s.Track;
+            if (track != null) tracks.Add(new { y = z, track });
+
+            // ◆: 始発駅の先の、進路を扱う駅にも置く（出る前から番線・発車時刻・抑止を入れておける。列番と駅で覚えるので、出たあとも効く）
+            if (i == from) continue;
+            if (!_data.Stations.TryGetValue(s.StationId, out var ms) || !ms.RouteControl || s.Stop == "運停") continue;
+            var mTime = arrSec ?? depBase;
+            if (mTime == null) continue;
+            var terminal = s.StationId == dia.TerminalId || cutHere;
+            var mNext = dia.Stops.Skip(i + 1).Select(x => x.StationId)
+                .FirstOrDefault(id => id != null && _data.Stations.TryGetValue(id, out var nd) && nd.RouteControl);
+            var mOptions = ms.Routes[info.Dir].Arrive.Keys.Concat(ms.Routes[info.Dir].Depart.Keys).Distinct().Order().ToList();
+            var mHold = _central.Hold(number, s.StationId);
+            var mOverride = _central.TrackOverride(number, s.StationId);
+            stationMarks.Add(new
+            {
+                stationId = s.StationId,
+                name = ms.Name,
+                passingStation = _data.PassingStations.ContainsKey(s.StationId),
+                y = (double)z,
+                t = (DateTime?)UtcOf(openAt != null && depSec is { } od ? od : mTime.Value), // 発車時刻を決めた駅は、走っている列車と同じく発車時刻に置く
+                arriveAt = (DateTime?)UtcOf(mTime.Value),
+                leaveAt = depSec is { } ld ? (DateTime?)UtcOf(ld) : null,
+                stops = s.Stop == "停" || terminal,
+                source = s.Stop == "停" || terminal ? $"{before}・到着予想" : $"{before}・通過予想",
                 openAt = (DateTime?)null,
                 openSource = "見込み",
                 editable = true,
-                draggable = true,
-                departAt = _central.OpenAt(p.Number, p.Station),
-                held = hold != HoldKind.None,
-                holdArrive = (hold & HoldKind.Arrive) != 0,
-                holdDepart = (hold & HoldKind.Depart) != 0,
-                stopOverride = (string?)null,
-                terminal = false,
-                stopType = dia.Stops[from].Stop == "停" ? "停車" : "通過",
+                draggable = !terminal,
+                departAt = openAt,
+                held = mHold != HoldKind.None,
+                holdArrive = (mHold & HoldKind.Arrive) != 0,
+                holdDepart = (mHold & HoldKind.Depart) != 0,
+                stopOverride = _central.StopKind(number, s.StationId),
+                terminal,
+                stopType = s.Stop == "停" ? "停車" : "通過",
                 manual = new List<object>(),
-                singleNext = next != null && _data.IsSingleTrack(p.Station, next) ? next : null,
-                status,
-                track = p.Track,
-                trackSource = p.TrackFixed ? "集中" : "ダイヤ",
-                options,
-                changeable = options.Count > 1
-            };
-            yield return new
-            {
-                train = p.Number,
-                type = info.Type,
-                direction = info.Dir.Label(),
-                pending = true,
-                history = new List<object>(),
-                forecast,
-                tracks,
-                markers = new List<object> { marker }.Concat(stationMarks).ToList(),
-                unyo = _data.Turns.UnyoOf(dia),
-                turn = _data.Turns.View(dia)
-            };
+                singleNext = mNext != null && _data.IsSingleTrack(s.StationId, mNext) ? mNext : null,
+                status = plans != null ? $"出現前（{st.Name}に出す前の列車）" : status,
+                track = mOverride ?? s.Track,
+                trackSource = mOverride != null ? "集中" : "ダイヤ",
+                options = mOptions,
+                changeable = mOptions.Count > 1
+            });
+            if (cutHere) break;
         }
+        if (forecast.Count < 2) return null;
+
+        string? next = dia.Stops.Skip(from + 1).Select(x => x.StationId)
+            .FirstOrDefault(id => id != null && _data.Stations.TryGetValue(id, out var nd) && nd.RouteControl);
+        var options = st.Routes[info.Dir].Depart.Keys.Order().ToList();
+        status ??= $"出現前（{_clock.TextAt(UtcOf(leave).AddSeconds(-120 / speed))}ごろ出します）";
+        var hold = _central.Hold(number, startId);
+        var marker = new
+        {
+            stationId = startId,
+            name = st.Name,
+            passingStation = _data.PassingStations.ContainsKey(startId),
+            y = (double)_data.Line.ZoneOfStation(startId),
+            t = (DateTime?)UtcOf(leave),
+            arriveAt = (DateTime?)UtcOf(leave),
+            leaveAt = (DateTime?)UtcOf(leave),
+            stops = false, // 始発駅は発の◆だけ
+            source = $"{before}・発車",
+            openAt = (DateTime?)null,
+            openSource = "見込み",
+            editable = true,
+            draggable = true,
+            departAt = _central.OpenAt(number, startId),
+            held = hold != HoldKind.None,
+            holdArrive = (hold & HoldKind.Arrive) != 0,
+            holdDepart = (hold & HoldKind.Depart) != 0,
+            stopOverride = _central.StopKind(number, startId),
+            terminal = false,
+            stopType = dia.Stops[from].Stop == "停" ? "停車" : "通過",
+            manual = new List<object>(),
+            singleNext = next != null && _data.IsSingleTrack(startId, next) ? next : null,
+            status,
+            track = startTrack,
+            trackSource = trackFixed ? "集中" : "ダイヤ",
+            options,
+            changeable = options.Count > 1
+        };
+        return new
+        {
+            train = number,
+            type = info.Type,
+            direction = info.Dir.Label(),
+            pending = true,
+            far = plans == null, // 先の列車（出現前の一覧に入っていない）
+            history = new List<object>(),
+            forecast,
+            tracks,
+            markers = new List<object> { marker }.Concat(stationMarks).ToList(),
+            unyo = _data.Turns.UnyoOf(dia),
+            // 後運用の差し替え先の一覧は1列車で20KBを超え、使うのは◆の窓だけ。毎秒の /diagram に載せる先の列車には付けない
+            turn = withTurn ? _data.Turns.View(dia) : null
+        };
     }
 
     /// <summary>
