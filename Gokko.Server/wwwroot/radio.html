@@ -54,6 +54,9 @@
   #callBtn.ringing { animation: blink 1s steps(2, start) infinite; }
   #endBtn { background: var(--ng); }
   #muteBtn.on { background: var(--warn); color: #111; }
+  #holdBtn { grid-column: 1 / -1; background: #2a3746; padding: 14px 8px; }
+  #holdBtn.on { background: var(--warn); color: #111; }
+  .lcd.held .status { color: #ffb347; }
   @keyframes blink { 50% { background: #157a40; } }
   .meters { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; align-items: center; font-size: 12.5px; color: var(--muted); }
   .meter { height: 8px; border-radius: 4px; background: #0d141b; overflow: hidden; }
@@ -138,6 +141,7 @@
     <div class="buttons">
       <button id="callBtn" disabled>司令呼出</button>
       <button id="endBtn" disabled>終 了</button>
+      <button id="holdBtn" disabled>保 留</button>
     </div>
     <div class="card" id="audioCard">
       <div class="meters">
@@ -232,10 +236,12 @@
   function setTextOnly(on) {
     textOnly = on;
     document.documentElement.classList.toggle("textonly", on);
-    for (const id of ["audioCard", "textPrefsBox", "extToggle", "audioNote"]) $(id).classList.toggle("hidden", on);
+    for (const id of ["holdBtn", "audioCard", "textPrefsBox", "extToggle", "audioNote"]) $(id).classList.toggle("hidden", on);
     if (on) $("extBox").classList.add("hidden");
     $("closeBtn").textContent = on ? "閉じる" : "受話器を閉じる";
   }
+  let answerChime = null; // 呼出に司令が応答したときのチャイム（PC の無線機と同じ音）
+  let held = false; // 保留: 通話はつないだまま、マイクの声を送らない。通話が終われば解除する
   let muted = false, gateUntil = 0, micLevel = 0, rxLevel = 0;
   // 話した人の接続ID ごとに展開して流す（voice.js）
   const voices = GokkoVoice.player({
@@ -259,6 +265,9 @@
     outGain = ctx.createGain(); outGain.gain.value = volume; outGain.connect(ctx.destination);
     voiceFx = GokkoVoiceFx.radio(ctx); voiceFx.output.connect(outGain); // 受けた声は無線風にしてから音量へ
     GokkoVoice.unlock(ctx); // 先に無音を鳴らして、iPhone で音が出る状態にする
+    const ac = ctx;
+    fetch("radio-call-chime.wav").then((r) => r.arrayBuffer()).then((b) => ac.decodeAudioData(b))
+      .then((b) => { answerChime = b; }).catch(() => {}); // 読めなければ、今までの電子音
 
     ({ stream, node: micNode, encoder, opus } = await GokkoVoice.openMic(ctx, onFrame));
     // iPhone では音声認識を始めるとマイクがとられることがある。とられたら音声認識をやめてボタンにする（声の送信を優先）
@@ -282,7 +291,7 @@
     const now = performance.now();
     if (peak >= GATE) gateUntil = now + GATE_HOLD;
     const call = myCall();
-    if (!call || muted || now >= gateUntil || !conn || conn.state !== signalR.HubConnectionState.Connected) return;
+    if (!call || muted || held || now >= gateUntil || !conn || conn.state !== signalR.HubConnectionState.Connected) return;
     let packet;
     try { packet = encoder.encodeFloat(pcm, { maxPacketBytes: MAX_PACKET }); } catch (e) { $("radioError").textContent = "音声を圧縮できません: " + e.message; return; }
     if (!packet || packet.length === 0) return;
@@ -345,12 +354,22 @@
       return;
     }
     const before = lastCallId;
+    const waiting = !!(status && status.linked && status.radio && status.radio.ownRequestPending); // 呼び出して応答を待っていた
     status = s;
     const call = myCall();
     lastCallId = call ? call.id : null;
-    if (call && before == null) { beep([880, 1320]); if (textOnly) vibrate([120, 60, 120]); }
+    if (call && before == null) { if (!(waiting && call.answeredId > 0 && playAnswerChime())) beep([880, 1320]); if (textOnly) vibrate([120, 60, 120]); }
     if (!call && before != null) { beep([660]); if (textOnly) vibrate([200]); }
     render();
+  }
+
+  function playAnswerChime() {
+    if (!ctx || !answerChime) return false;
+    const src = ctx.createBufferSource();
+    src.buffer = answerChime;
+    src.connect(outGain);
+    src.start();
+    return true;
   }
 
   function vibrate(pattern) { try { navigator.vibrate && navigator.vibrate(pattern); } catch (e) {} }
@@ -361,6 +380,7 @@
     const call = radio ? radio.myCall : null;
     const others = radio ? (radio.audible || []).filter((c) => !call || c.id !== call.id) : [];
     const other = others.find((c) => c.isBroadcast) || others[0];
+    if (!call) held = false;
     let text, detail, cls = "";
     if (!status) { text = "未接続"; detail = ""; cls = "off"; }
     else if (!status.linked) { text = "参加していません"; detail = status.message; cls = "off"; setLink("wait", "PC の参加を待っています"); }
@@ -372,10 +392,14 @@
       else if (other) { text = other.isBroadcast ? "一斉通告 受信中" : "共通受信"; detail = other.isBroadcast ? `${other.dispatcher.label}（「通告応答」で話せます）` : `${other.dispatcher.label} ⇔ ${other.caller.label}`; }
       else { text = "待 受"; detail = radio.dispatcherCount > 0 ? "「司令呼出」で司令を呼び出します" : "司令員が参加していません"; }
     }
+    if (held) { text = "保留中"; cls = "held"; }
+    $("holdBtn").disabled = !call;
+    $("holdBtn").textContent = held ? "保留解除" : "保 留";
+    $("holdBtn").classList.toggle("on", held);
     $("status").textContent = text;
     $("detail").textContent = detail;
     $("lcd").className = "lcd " + cls;
-    $("micText").textContent = textOnly ? "文字だけ（声と音は PC のまま）" : !call ? "MIC CLOSED" : muted ? "マイク 切（送っていません）" : "● MIC OPEN  /  話すと送ります";
+    $("micText").textContent = textOnly ? "文字だけ（声と音は PC のまま）" : !call ? "MIC CLOSED" : held ? "保留中（あなたの声は送っていません）" : muted ? "マイク 切（送っていません）" : "● MIC OPEN  /  話すと送ります";
 
     const busy = !radio;
     const canRespond = !busy && !call && !!broadcastCall();
@@ -404,6 +428,10 @@
     if (call) command("EndRadioCall", call.id);
     else command("CancelRadioCall");
   };
+  $("holdBtn").onclick = () => {
+    held = !held && !!myCall();
+    render();
+  };
   $("muteBtn").onclick = () => {
     muted = !muted;
     $("muteBtn").textContent = muted ? "マイク 切" : "マイク 入";
@@ -429,7 +457,7 @@
 
   function listening() {
     const radio = status && status.linked ? status.radio : null;
-    return !!(radio && radio.listenForVoice && radio.myCall && !muted && !textPrefs.listenOnly && !textOnly); // 文字だけのときは PC が聞き取る
+    return !!(radio && radio.listenForVoice && radio.myCall && !muted && !held && !textPrefs.listenOnly && !textOnly); // 文字だけのときは PC が聞き取る
   }
 
   function noteOwnVoice(peak) { if (peak >= GATE && rxLevel < 0.05) lastOwnVoice = performance.now(); }

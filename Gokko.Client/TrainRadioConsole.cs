@@ -24,6 +24,8 @@ public sealed class TrainRadioConsole : Form
     private readonly TrainRadioAudio _audio;
     private readonly RadioListener _listener;
     private RadioTextForm? _reportForm;
+    private long _viewCallId; // 司令員: 文字の画面で選んだ通話（0 なら自分の通話）
+    private long _shownCallId; // 司令員: 文字の画面に出している通話
     private bool _textWanted;   // 「文字」を押して開いた（通話が終わるまで出しておく）
     private long _textCallId;   // 文字の画面を出している通話（替わったら、×でしまったのを忘れる）
     private string _prefsSent = "";
@@ -35,6 +37,7 @@ public sealed class TrainRadioConsole : Form
     // 左の操作キー
     private readonly ConsoleButton _call = new() { Small = true, Accent = Color.FromArgb(225, 108, 49) };
     private readonly ConsoleButton _mode = new() { Small = true, Text = "共通" };
+    private readonly ConsoleButton _hold = new() { Small = true, Text = "保留" };
     private readonly ConsoleButton _cancel = new() { Small = true, Text = "取消" };
     private readonly VolumeKnob _volume = new();
     private readonly ConsoleButton _settingsButton = new() { Text = "音の設定", Small = true };
@@ -118,12 +121,16 @@ public sealed class TrainRadioConsole : Form
         Place(_mode, 89, 302, 48, 35);
         Place(_cancel, 89, dispatcher ? 345 : 302, 48, 35);
         _mode.Visible = dispatcher;
+        // 保留: 運転士・車掌は3段目のキー。司令機は3段とも使っているので、呼出キーの上
+        _hold.Text = "保留";
+        if (dispatcher) Place(_hold, 89, 223, 48, 29);
+        else Place(_hold, 89, 345, 48, 35);
         Place(_volume, 87, 145, 49, 49);
         _volume.Value = settings.Volume;
         Place(_settingsButton, 40, 650, 96, 26);
         Place(_textButton, 140, 650, 62, 26);
         Place(_pinButton, 206, 650, 114, 26);
-        Controls.AddRange([_call, _mode, _cancel, _volume, _settingsButton, _textButton, _pinButton]);
+        Controls.AddRange([_call, _mode, _cancel, _hold, _volume, _settingsButton, _textButton, _pinButton]);
 
         if (dispatcher)
         {
@@ -195,6 +202,11 @@ public sealed class TrainRadioConsole : Form
         _call.Click += async (_, _) => await CallOrAnswerAsync();
         _cancel.Click += async (_, _) => await HangUpAsync();
         _mode.Click += async (_, _) => await ToggleModeAsync();
+        _hold.Click += (_, _) =>
+        {
+            _audio.Hold = !_audio.Hold;
+            RefreshRadio();
+        };
         MouseClick += async (_, e) =>
         {
             if (!Handset.Contains(ToBase(e.Location))) return;
@@ -546,17 +558,38 @@ public sealed class TrainRadioConsole : Form
     private void RefreshReportButtons()
     {
         SyncTextPrefs();
-        if (_reportForm is { UserHidden: true }) _textWanted = false; // ×でしまった
+        if (_reportForm is { UserHidden: true }) // ×でしまった
+        {
+            _textWanted = false;
+            _viewCallId = 0;
+        }
         var my = _state?.MyCall;
         if (my?.Id != _textCallId)
         {
             _textCallId = my?.Id ?? 0;
+            _viewCallId = 0; // 自分の通話が始まった・終わったら、自分の通話に戻す
             if (_reportForm != null && my != null) _reportForm.UserHidden = false;
         }
         var server = _state?.ReportButtons ?? new();
         var noListener = _state is { ListenForVoice: true } && !_listener.Available;
         var lines = (IReadOnlyList<RadioTextLine>?)my?.Texts ?? Array.Empty<RadioTextLine>();
         var listenNote = _listener.Problem.Length > 0 ? $"（{_listener.Problem}）" : "（聞き取りのモデルがありません）";
+
+        _shownCallId = my?.Id ?? 0;
+        if (_dispatcher)
+        {
+            // 司令員は、ほかの通話（ほかの司令員の通話・個別通話・自動の司令の通話）の文字も選んで見られる
+            var audible = _state?.Audible ?? new();
+            if (server.Count > 0 || audible.All(c => c.Id != _viewCallId)) _viewCallId = 0; // 自分への報告ボタンが出たら戻す
+            var view = audible.FirstOrDefault(c => c.Id == _viewCallId) ?? (my == null && _textWanted && server.Count == 0 ? audible.FirstOrDefault() : null);
+            if (view != null && view.Id != my?.Id)
+            {
+                _shownCallId = view.Id;
+                if (!_textWanted) { HideTextForm(); return; }
+                ShowTextForm(false).SetViewOnly($"{CallLabel(view)} の文字（見るだけ）", view.Texts);
+                return;
+            }
+        }
 
         if (_dispatcher && my != null && _state!.TextButtons.Count > 0)
         {
@@ -608,6 +641,19 @@ public sealed class TrainRadioConsole : Form
         ShowTextForm(force).SetState(caption, lines, _state.TextButtons, _state.TextHead, _state.TextFree);
     }
 
+    private static string CallLabel(TrainRadioCall call) => call.Caller == null
+        ? $"一斉通告（{call.Dispatcher.Label}）"
+        : $"{call.Caller.Label} ⇔ {call.Dispatcher.Label}" + (call.IsPrivate ? "（個別）" : "（共通）");
+
+    /// <summary>司令員: 文字の画面の通話の選択欄をそろえる（自分の通話だけのときは出さない）。</summary>
+    private void RefreshTextCalls()
+    {
+        if (!_dispatcher || _reportForm == null || _reportForm.IsDisposed) return;
+        var audible = _state?.Audible ?? new();
+        var others = audible.Any(c => c.Id != _state?.MyCall?.Id);
+        _reportForm.SetCalls(others ? audible.Select(c => (c.Id, CallLabel(c))).ToList() : [], _shownCallId);
+    }
+
     /// <summary>文字の画面を出す（×でしまったあとは force のときだけ。しまったままでも中身は入れる）。</summary>
     private RadioTextForm ShowTextForm(bool force)
     {
@@ -619,6 +665,13 @@ public sealed class TrainRadioConsole : Form
                 CallId = _state?.MyCall?.Id ?? 0, Phrase = id, Source = RadioHeard.SourceButton
             });
             _reportForm.SendRequested += SendTextAsync;
+            _reportForm.CallSelected += id =>
+            {
+                _viewCallId = id;
+                _textWanted = true;
+                RefreshReportButtons();
+                RefreshTextCalls();
+            };
         }
         if (_reportForm.UserHidden && !force) return _reportForm; // 中身は入れておく（「文字」で開いたとき古くないように）
         if (force) _reportForm.UserHidden = false;
@@ -684,6 +737,7 @@ public sealed class TrainRadioConsole : Form
         _online = _server.IsJoined && _server.HasFreshState;
         _state = _online ? _server.TrainRadio : null;
         RefreshReportButtons();
+        RefreshTextCalls();
         UpdateProtectionMonitor();
         // 無線機を閉じて（隠して）いても、聞こえる通話・一斉通告・呼出音は流す（×で閉じたときは自分の通話だけ終える）
         _audio.Synchronize(_state, _online, _alarm() || _monitorUnconfirmed);
@@ -740,6 +794,10 @@ public sealed class TrainRadioConsole : Form
             _call.Enabled = _online && !_commandBusy && (incoming || canRespond || (my == null && _state?.DispatcherCount > 0 && _state?.OwnRequestPending != true));
             _cancel.Enabled = _online && !_commandBusy && (incoming || my != null || _state?.OwnRequestPending == true);
         }
+
+        _hold.Enabled = _online && my != null && _state?.PhoneLinked != true;
+        _hold.Text = _audio.Hold ? "解除" : "保留";
+        _hold.Accent = _audio.Hold ? Color.FromArgb(240, 150, 40) : Color.FromArgb(160, 172, 140);
 
         Invalidate();
     }
@@ -896,6 +954,7 @@ public sealed class TrainRadioConsole : Form
         if (!_online) return "未接続";
         if (_state?.Incoming != null) return "司令着信";
         if (_state?.Outgoing != null) return "列車呼出";
+        if (_audio.Hold) return "保留中";
         if (my is { IsBroadcast: true }) return _dispatcher ? "一斉通告" : "通告応答";
         if (_dispatcher)
         {
@@ -921,6 +980,7 @@ public sealed class TrainRadioConsole : Form
         if (_state?.Incoming is { } inc) return $"{inc.Label} から個別呼出。応答キー・受話器・F6 で応答";
         if (_state?.Outgoing is { } outg) return $"{outg.Label} を呼び出しています";
         if (_state?.PhoneLinked == true) return my != null ? "スマホで通話中（PC のマイクは使いません）" : "スマホの受話器につないでいます";
+        if (_audio.Hold) return "保留中（あなたの声は送っていません。解除キーで戻ります）";
         if (my is { IsBroadcast: true })
             return !_dispatcher ? "一斉通告に応答中（全員に聞こえます。取消で送話を終えます）"
                 : my.Responders.Count > 0 ? $"全員に聞こえています　応答: {RespondersText(my)}" : "全員に聞こえています";
@@ -948,13 +1008,6 @@ public sealed class TrainRadioConsole : Form
         g.TranslateTransform(_offset.X, _offset.Y);
         g.ScaleTransform(_scale, _scale);
         g.DrawImage(_face, new Rectangle(0, 0, 360, 700));
-        if (!_dispatcher)
-        {
-            // 運転士・車掌のキーは「呼出」「取消」の2つ。3段目のキーの穴を隠す
-            using var plate = new SolidBrush(Color.FromArgb(57, 63, 59));
-            g.FillRectangle(plate, 84, 340, 59, 47);
-        }
-
         using var small = new Font("Yu Gothic UI", 8f * _scale, FontStyle.Bold);
         using var mid = new Font("Yu Gothic UI", 10f * _scale, FontStyle.Bold);
         using var big = new Font("Yu Gothic UI", 14f * _scale, FontStyle.Bold);
@@ -973,7 +1026,7 @@ public sealed class TrainRadioConsole : Form
             DrawText(g, partner, small, LcdText, new(178, 160, 88, 18));
         }
 
-        DrawText(g, speaking ? (_audio.Transmitting ? "送話 ●" : "送話 ○") : "受話", small, Lcd, new(180, 178, 80, 18));
+        DrawText(g, _audio.Hold ? "保留" : speaking ? (_audio.Transmitting ? "送話 ●" : "送話 ○") : "受話", small, Lcd, new(180, 178, 80, 18));
 
         // ランプ: 防護受報（司令機は、運転士の F5 が1件でもあれば）・送話・受話・呼出
         // 司令機: 確認していない発報があれば速く点滅、確認ずみだけなら点けたまま

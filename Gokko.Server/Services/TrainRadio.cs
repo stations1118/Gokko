@@ -53,6 +53,7 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
         public required string Dispatcher;
         public string? Caller; // null なら一斉通告
         public bool Private;
+        public long AnsweredId; // 列車からの呼出に応答して始まった通話の、呼出の番号
         public bool DispatchNotice;
         public bool BroadcastSession; // 個別に切り替えた間も一斉通告の枠を確保する
 
@@ -176,9 +177,10 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
             if (PublicCall() != null) return null; // 共通の帯域が話し中
             var mine = _pending.TryGetValue(voiceId, out var own) ? own.Id : long.MaxValue;
             if (_pending.Any(p => p.Key != voiceId && p.Value.Id < mine)) return null; // 先に呼び出している人がいる
-            if (_pending.Remove(voiceId)) _revision++;
+            var answered = _pending.Remove(voiceId, out var request) ? request.Id : 0;
+            if (answered > 0) _revision++;
             foreach (var offer in _offers.Values.Where(o => o.Target == voiceId).ToList()) _offers.Remove(offer.Id);
-            var call = new Call { Dispatcher = AutoDispatcherId, Caller = voiceId };
+            var call = new Call { Dispatcher = AutoDispatcherId, Caller = voiceId, AnsweredId = answered };
             Renumber(call);
             return call.Id;
         }
@@ -548,7 +550,7 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
             if (caller == null) return Result(false, "この呼出は、ほかの司令員が応答したか、取り消されました");
             if (!privateCall && PublicCall() is { } busy) return Result(false, BusyMessage(busy, "個別で応答するか、終わってから応答してください"));
             _pending.Remove(caller);
-            var call = new Call { Dispatcher = id, Caller = caller, Private = privateCall };
+            var call = new Call { Dispatcher = id, Caller = caller, Private = privateCall, AnsweredId = requestId };
             Renumber(call);
             return Result(true, privateCall ? "個別通話を始めました" : "共通通話を始めました");
         }
@@ -858,7 +860,7 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
                 : new TrainRadioSpeaker { Id = id };
             var calls = _calls.Values.OrderBy(c => c.Id).Select(c => (Call: c, View: new TrainRadioCall
             {
-                Id = c.Id, DispatchNotice = c.DispatchNotice, IsPrivate = c.Private, BroadcastSession = c.BroadcastSession, Dispatcher = Speaker(c.Dispatcher), Caller = c.Caller == null ? null : Speaker(c.Caller),
+                Id = c.Id, AnsweredId = c.AnsweredId, DispatchNotice = c.DispatchNotice, IsPrivate = c.Private, BroadcastSession = c.BroadcastSession, Dispatcher = Speaker(c.Dispatcher), Caller = c.Caller == null ? null : Speaker(c.Caller),
                 Responders = c.Responders.Select(Speaker).OrderBy(s => s.Label, StringComparer.CurrentCulture).ToList(),
                 Texts = c.Texts.ToList()
             })).ToList();
