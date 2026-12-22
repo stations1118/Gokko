@@ -496,6 +496,9 @@ public static class AdminEndpoints
             var mine = id == null ? new List<string>() : players.CrewTrains().Where(x => x.CrewId == id).Select(x => x.Train).ToList();
             if (mine.Count > 0) crew.FollowTrain(id!, mine[0], roster);
             var duties = id == null ? null : crew.DutiesOf(id).Select(roster.DutyById).OfType<Duty>().ToList();
+            // 車掌として出勤している人には、その行路を出す（見るだけ。運転士の担当にはしない）
+            var conductorDuty = id == null ? null : crew.ConductorDutyOf(id);
+            if (duties is { Count: 0 } && roster.DutyById(conductorDuty ?? "") is { } cd) duties.Add(cd);
             var t = string.IsNullOrEmpty(train) && duties != null ? engine.CurrentTrainOf(duties) : train;
             // 運転している列車が特発臨（行路にない列番）なら、その列車を出す
             if (string.IsNullOrEmpty(train) && mine.FirstOrDefault(rinji.IsRinji) is { } rp)
@@ -506,7 +509,7 @@ public static class AdminEndpoints
             // 臨変で持っている行路（タブレットの行路の欄に「臨変」と出す）と、出勤しているか
             var node = System.Text.Json.JsonSerializer.SerializeToNode(v, WebJson)!;
             node["extras"] = System.Text.Json.JsonSerializer.SerializeToNode(id == null ? new List<string>() : crew.ExtrasOf(id));
-            node["attended"] = id != null && crew.AttendedAt(id) != null;
+            node["attended"] = id != null && (crew.AttendedAt(id) != null || conductorDuty != null); // ［退勤］を出すため
             node["rinji"] = System.Text.Json.JsonSerializer.SerializeToNode(rinji.TabletNotice(t), WebJson); // この列車から立てた特発臨（列番を入れ直してもらう）
             // この運行に割り当てた車両（形式・組成・編成番号）。ロープレ時刻を設定し直すたびに決め直す
             node["cars"] = cars.OfTrain(t, node["unyo"]?.ToString()) is { Parts.Count: > 0 } ca ? ca.Text : null;
@@ -525,6 +528,13 @@ public static class AdminEndpoints
             if (crew.CrewIdOf(http) is not { } id) return CrewAuth.LoginRequired();
             var (ok, error) = crew.AttendWithDuty(id, req.Duty, rosters.Current);
             return ok == null ? Results.Conflict(new { message = error }) : Results.Ok(new { duties = ok.Duties, assigned = ok.Assigned, message = ok.Message });
+        });
+        // 車掌として出勤（出勤簿の車掌の枠の［車掌で出勤］）。運転士の枠は使わない。車掌の操作の権限は付けない
+        view.MapPost("/crew/attend-conductor", (HttpRequest http, CrewAttendDutyRequest req, CrewRoster crew, DutyRosters rosters) =>
+        {
+            if (crew.CrewIdOf(http) is not { } id) return CrewAuth.LoginRequired();
+            var (ok, error) = crew.AttendAsConductor(id, req.Duty, rosters.Current);
+            return ok == null ? Results.Conflict(new { message = error }) : Results.Ok(new { conductorDuty = ok.Assigned, message = ok.Message });
         });
         // 退勤（タブレットの［退勤］）: 出勤を外し、担当していた行路（臨変も）を外す
         view.MapPost("/crew/leave", (HttpRequest http, CrewRoster crew) =>
@@ -639,6 +649,7 @@ public static class AdminEndpoints
             var l = LinkInfo(crew, u.Id);
             var duties = crew.DutiesOf(u.Id).Where(d => rosters.Current.DutyById(d) != null).ToList();
             return Results.Ok(new { id = u.Id, name = u.Name, depot = u.Depot, roles = u.Roles, attended = crew.AttendedAt(u.Id) != null, duties,
+                conductorDuty = crew.ConductorDutyOf(u.Id),
                 discordEnabled = l.Enabled, discordLinked = l.Linked, linkUntil = l.Until });
         });
         // プロフィールの変更（乗務メニュー）: ログインしている本人が、自分のユーザー名を変える（本物の合い札だけ。クライアントの仮の合い札では変えない）
@@ -667,7 +678,7 @@ public static class AdminEndpoints
 
         // 行路の一覧（乗務タブレットで、行路を選んで見るため）。あとから来た人が空いている行路を見つけられるよう、運転士・車掌の枠も付ける
         // ・運転士: その行路の担当者（勤怠管理・出勤で割り当てた人）と、臨変で持っている人。いまゲームでその行路の列車を運転しているかも付ける
-        // ・車掌: その行路のいま乗る列車に、運転士の許可を得て車掌として乗っている人
+        // ・車掌: 出勤簿でその行路の車掌として出勤した人と、その行路のいま乗る列車に、運転士の許可を得て車掌として乗っている人
         // 名前（ユーザー名）だけを出す（社員番号は出さない。この一覧はログインしなくても見られる）
         // 全員に同じ答えなので、2秒は使い回す（タブレット・出勤簿が5秒ごとに読む。出勤・割り当てなどの操作のあとは ResponseCache.Clear で作り直す）
         view.MapGet("/duties", (DutyRosters rosters, CrewRoster crew, CrewRelay relay, PlayerRegistry players, RouteEngine engine, ResponseCache cache) => cache.Get("tid-duties", TimeSpan.FromSeconds(2), () =>
@@ -683,6 +694,8 @@ public static class AdminEndpoints
             var attended = crew.Attended();
             var currents = engine.CurrentTrainsOf(roster.Duties); // 行路1本ずつではなく、1回のロックでまとめて
             var pickable = crew.PickableDuties(roster); // 出勤簿で選べる行路（空いていて、ほかの人の行路と列車が重ならない）
+            var booked = crew.Conductors().ToLookup(x => x.Attend.Duty, x => x.User);
+            var conductorPickable = crew.PickableConductorDuties(roster);
             return new
             {
                 file = roster.File,
@@ -694,8 +707,11 @@ public static class AdminEndpoints
                     var drivers = new List<object>();
                     if (assigned.TryGetValue(d.Id, out var a)) drivers.Add(Driver(a, false));
                     drivers.AddRange(extras[d.Id].Where(u => u != a).Distinct().Select(u => Driver(u, true)));
-                    var onboard = current == null ? new List<object>() : conductors[current].Select(c => (object)new { name = NameOf(c.CrewId, c.Name) }).ToList();
-                    return new { id = d.Id, trains, current, drivers, conductors = onboard, pickable = pickable.Contains(d.Id) };
+                    var riding = current == null ? [] : conductors[current].ToList();
+                    var guards = booked[d.Id].Select(u => (object)new { name = NameOf(u), attended = true, onTrain = riding.Any(c => c.CrewId == u) })
+                        .Concat(riding.Where(c => !booked[d.Id].Contains(c.CrewId)).Select(c => (object)new { name = NameOf(c.CrewId, c.Name), attended = false, onTrain = true }))
+                        .ToList();
+                    return new { id = d.Id, trains, current, drivers, conductors = guards, pickable = pickable.Contains(d.Id), conductorPickable = conductorPickable.Contains(d.Id) };
                 }),
                 waiting = attended.Where(x => !crew.DutiesOf(x.Key).Any(d => roster.DutyById(d) != null)).OrderBy(x => x.Value)
                     .Select(x => new { name = NameOf(x.Key), since = x.Value }),
@@ -990,9 +1006,9 @@ public static class AdminEndpoints
                     ? (object)new
                     {
                         id = u.Id, name = u.Name, joinYear = u.JoinYear, depot = u.Depot, discord = u.Discord, hasPassword = u.HasPassword, created = u.Created, roles = u.Roles,
-                        duties = crew.DutiesOf(u.Id), extras = crew.ExtrasOf(u.Id), attended = crew.AttendedAt(u.Id), online, train, last
+                        duties = crew.DutiesOf(u.Id), extras = crew.ExtrasOf(u.Id), attended = crew.AttendedAt(u.Id), conductorDuty = crew.ConductorDutyOf(u.Id), online, train, last
                     }
-                    : new { id = u.Id, name = u.Name, joinYear = u.JoinYear, depot = u.Depot, duties = crew.DutiesOf(u.Id), extras = crew.ExtrasOf(u.Id), attended = crew.AttendedAt(u.Id), online, train, last };
+                    : new { id = u.Id, name = u.Name, joinYear = u.JoinYear, depot = u.Depot, duties = crew.DutiesOf(u.Id), extras = crew.ExtrasOf(u.Id), attended = crew.AttendedAt(u.Id), conductorDuty = crew.ConductorDutyOf(u.Id), online, train, last };
             }).ToList();
             var duties = roster.Duties.Select(d => new
             {

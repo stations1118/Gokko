@@ -602,7 +602,7 @@
 
   // ---- 行路の一覧（運転士・車掌の枠） ----
   // 運転士の枠: 行路の担当者（臨変で持っている人も。いまその行路の列車を運転していれば緑の点）
-  // 車掌の枠: その行路のいま乗る列車に、車掌として乗っている人。だれもいない枠は「空き」
+  // 車掌の枠: その行路の車掌として出勤した人と、いま乗る列車に車掌として乗っている人。だれもいない枠は「空き」
   // 絞り込み: all=すべて、driver=運転士が空いている行路、conductor=車掌が空いている行路（端末に覚える）
   const dutyFilters = { all: ["すべての行路", () => true], driver: ["運転士が空き", (d) => !d.drivers.length], conductor: ["車掌が空き", (d) => !d.conductors.length] };
   let dutyFilter = "all";
@@ -619,7 +619,7 @@
     if (!duties.length) { box.innerHTML = "<span class='t-muted'>行路表（Duties.csv）はまだありません</span>"; return; }
     const slot = (kind, people) => people.length
       ? `<div class="slot"><span class="k">${kind}</span><span class="n">${people.map((p) =>
-          `${p.onTrain ? `<span class="dot ok" title="いま運転中"></span>` : ""}${esc(p.name)}${p.extra ? ` <span class="tag">臨変</span>` : ""}`).join("、")}</span></div>`
+          `${p.onTrain ? `<span class="dot ok" title="${kind === "車掌" ? "いま乗車中" : "いま運転中"}"></span>` : ""}${esc(p.name)}${p.extra ? ` <span class="tag">臨変</span>` : ""}`).join("、")}</span></div>`
       : `<div class="slot vacant"><span class="k">${kind}</span><span class="n">空き</span></div>`;
     const freeDrivers = duties.filter((d) => !d.drivers.length).length, freeConductors = duties.filter((d) => !d.conductors.length).length;
     const shown = duties.filter(dutyFilters[dutyFilter][1]);

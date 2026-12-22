@@ -205,7 +205,8 @@ crewRoster.CrewAutoLeft += (id, released) => incidentLog.Note($"乗務員 ID:{id
 var crewPlayers = app.Services.GetRequiredService<PlayerRegistry>();
 var crewIdleTimer = new System.Threading.Timer(_ =>
 {
-    try { crewRoster.ExpireIdleCrew(crewPlayers.CrewTrains().Select(x => x.CrewId).ToList()); }
+    try { crewRoster.ExpireIdleCrew(crewPlayers.CrewTrains().Select(x => x.CrewId).ToList(),
+        app.Services.GetRequiredService<CrewRelay>().ApprovedConductors().Select(x => x.CrewId).ToList()); }
     catch (Exception ex) { app.Logger.LogWarning(ex, "乗務員の自動退勤で失敗しました"); }
 }, null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
 app.Lifetime.ApplicationStopping.Register(() => crewIdleTimer.Dispose());
