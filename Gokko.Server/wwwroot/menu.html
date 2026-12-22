@@ -21,6 +21,8 @@
   .spacer { flex: 1; }
   .muted { color: var(--muted); font-size: 12px; }
   .clock { font-family: "BIZ UDGothic", "BIZ UDゴシック", "Yu Gothic UI", monospace; font-size: 18px; font-variant-numeric: tabular-nums; }
+  .temp { white-space: nowrap; }
+  .temp:empty { display: none; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
   .tile {
     display: grid; grid-template-columns: 56px 1fr; gap: 4px 14px; align-items: center;
@@ -93,6 +95,7 @@
   <span class="spacer"></span>
   <span class="muted" id="login"></span>
   <button type="button" class="link" id="logout" hidden>ログアウト</button>
+  <span class="temp" id="temp" title="平地の外気温"></span>
   <span class="clock" id="clock"></span>
 </div>
 
@@ -527,6 +530,16 @@
   const tick = () => { clock.textContent = new Date().toLocaleTimeString("ja-JP", { hour12: false }); };
   tick();
   setInterval(tick, 1000);
+
+  // 今の気温（平地の外気温。ロープレ時刻で変わるので1分ごとに読む）
+  const readTemp = async () => {
+    try {
+      const { outside } = await (await fetch("/api/clock", { cache: "no-store" })).json();
+      $("temp").textContent = outside == null ? "" : `気温 ${outside.toFixed(1)}℃`;
+    } catch (e) { /* 読めなければ前のまま */ }
+  };
+  readTemp();
+  setInterval(readTemp, 60000);
 </script>
 </body>
 </html>
