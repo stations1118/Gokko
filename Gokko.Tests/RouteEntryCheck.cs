@@ -93,6 +93,8 @@ public static class RouteEntryCheck
         foreach (var (key, route) in rail.Routes)
         {
             if (route.Circuits.Count == 0) continue;
+            need(route.Approach.Count == 0 || route.Approach.Any(adj[route.Circuits[0]].Contains),
+                $"前提: {route.Interlock} {route.Name} の接近の区間に、進路の最初の回路の隣の回路がある（ないと、どこからも入れない）");
             foreach (var from in route.Approach.Where(c => adj[route.Circuits[0]].Contains(c) && !route.Circuits.Contains(c)))
             {
                 entered++;
