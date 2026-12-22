@@ -33,6 +33,19 @@ internal static class Pantograph
     private static string Normalize(string? model) => (model ?? "").Trim().Replace("形", "").Replace("系", "");
 
     /// <summary>
+    /// 一覧の形式名。完全に一致するものがなければ、接尾辞の付いた形式（3300V など）とみて、先頭が一致する最も長いものを使う。
+    /// 4000R に接尾辞が付いても 4000 にはならない。桁の多い別の形式（33001 など）とは一致させない。なければ、渡された形式名のまま。
+    /// </summary>
+    private static string ListedModel(string? carModel, int cars)
+    {
+        var model = Normalize(carModel);
+        if (Table.Value.ContainsKey((model, cars))) return model;
+        return Table.Value.Keys
+            .Where(k => k.Cars == cars && model.Length > k.Model.Length && model.StartsWith(k.Model, StringComparison.Ordinal) && !char.IsDigit(model[k.Model.Length]))
+            .Select(k => k.Model).MaxBy(m => m.Length) ?? model;
+    }
+
+    /// <summary>
     /// 号車ごとの印（描かない号車は null）。HasPantograph が false の号車には描かない。
     /// 一覧で引けない、または一覧のその号車が空欄なら、中央に描く。
     /// </summary>
@@ -43,8 +56,8 @@ internal static class Pantograph
         {
             var end = start + 1;
             while (end < cars.Count && cars[end].Set == cars[start].Set) end++;
-            var model = Normalize(cars[start].Model);
-            var same = Enumerable.Range(start, end - start).All(i => Normalize(cars[i].Model) == model);
+            var model = ListedModel(cars[start].Model, end - start);
+            var same = Enumerable.Range(start, end - start).All(i => ListedModel(cars[i].Model, end - start) == model);
             var row = same ? Table.Value.GetValueOrDefault((model, end - start)) : null;
             for (var i = start; i < end; i++)
             {
