@@ -23,6 +23,7 @@ public sealed partial class MainForm
         public bool Individual;                 // 空調の個別設定
         public readonly HashSet<int> Cars = new(); // 個別設定で選んでいる号車（0 が 1号車）
         public Task Order = Task.CompletedTask; // 前の操作の処理を始めるまで待つ（続けて押した順に処理する）
+        public Task HoldOrder = Task.CompletedTask; // 同じく、押している間のキーの入と再送（ほかの操作を待たない）
     }
 
     private readonly MonitorControl _control = new();
@@ -47,6 +48,7 @@ public sealed partial class MainForm
             {
                 UpdateMonitorLink();
                 if (_control.Tick(Environment.TickCount64)) ResendDeviceStates();
+                SyncDeviceHolds();
                 SendDeviceStates();
             }
             catch (Exception ex)
@@ -168,6 +170,7 @@ public sealed partial class MainForm
         _control.Devices([], Environment.TickCount64);
         _pairRequests.Clear();
         _qr = null;
+        SyncDeviceHolds();
         if (link != null) _ = link.StopAsync();
     }
 
@@ -180,8 +183,14 @@ public sealed partial class MainForm
         var operating = _control.Operator;
         _control.Devices(devices.Select(d => (d.Id, d.Connected)).ToList(), Environment.TickCount64);
         if (operating != _control.Operator) ResendDeviceStates();
+        SyncDeviceHolds();
         SaveDeviceExpiry(devices.Count == 0 ? default : devices.Max(d => d.ExpiresUtc));
     }
+
+    /// <summary>操作権のない端末・切れた端末の押下を離す。PC の接続が切れている間は、すべての端末の押下を離す。</summary>
+    private void SyncDeviceHolds() =>
+        _crewPanel?.ReleaseDeviceHeld(id => _monitorLink is { IsHosted: true } && _control.IsOperator(id)
+                                             && _devices.Any(d => d.Id == id && d.Connected));
 
     /// <summary>操作権が変わったときは、間隔を待たずに送り直す。</summary>
     private void ResendDeviceStates()
@@ -274,6 +283,7 @@ public sealed partial class MainForm
         {
             if (accept is not { } stop) return;
             _control.Stop(stop); // 接続していなくても切り替える
+            SyncDeviceHolds();
             ResendDeviceStates();
             return;
         }

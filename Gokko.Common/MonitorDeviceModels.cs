@@ -19,6 +19,10 @@ public static class MonitorProtocol
     public const int MaxCommandLength = 2048;
     /// <summary>端末1台あたり、1秒に受ける操作の数。</summary>
     public const int MaxCommandsPerSecond = 20;
+    /// <summary>押している間のキーを離す操作の名前。離すのが遅れたり落ちたりしないように、サーバーは経過時間と <see cref="MaxCommandsPerSecond"/> を見ない。</summary>
+    public const string ReleaseCommand = "release";
+    /// <summary>端末1台あたり、1秒に受ける <see cref="ReleaseCommand"/> の数（通常の操作では達しない値）。</summary>
+    public const int MaxReleasesPerSecond = 100;
     /// <summary>サーバーが端末へ時刻（<see cref="ReceiveBeat"/>）を送る間隔。</summary>
     public const int BeatMs = 500;
     /// <summary>端末が最後に受け取ったサーバーの時刻から、この時間を超えた操作は実行しない。</summary>

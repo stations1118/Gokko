@@ -54,7 +54,7 @@ public sealed partial class MainForm
     }
 
     /// <summary>
-    /// 端末へ送る状態。operable（操作権がある端末）でなければ、操作のキーは押せない値にする。ドア操作は、まだ端末から押せない。
+    /// 端末へ送る状態。operable（操作権がある端末）でなければ、操作のキーは押せない値にする（ドア操作は、端末のページが operable を見る）。
     /// ポップは出すかを端末が決めるので、別に送る。
     /// </summary>
     private string RemoteMonitorJson(Snapshot snap, RemoteDevice device, bool operable)

@@ -77,6 +77,16 @@ public static class MonitorDevicesCheck
         need(passed == MonitorProtocol.MaxCommandsPerSecond, $"1秒に渡した数が上限と違う: {passed}");
         now += TimeSpan.FromSeconds(1);
         need(Relayed("t1", Command()), "1秒たっても操作が渡らない");
+
+        // 離す操作は、数の上限と経過時間に関係なく渡す
+        MonitorCommand Release(long beat) => new() { Session = "s", Seq = 2, Beat = beat, Name = MonitorProtocol.ReleaseCommand, Args = "{}" };
+        now += TimeSpan.FromSeconds(1);
+        for (var i = 0; i < MonitorProtocol.MaxCommandsPerSecond; i++) Relayed("t1", Command());
+        need(!Relayed("t1", Command()), "上限を超えた操作を渡した");
+        need(Relayed("t1", Release(devices.Ticks)), "上限のあとの離す操作が渡らない");
+        need(Relayed("t1", Release(devices.Ticks - MonitorProtocol.MaxCommandAgeMs - 1)) && Relayed("t1", Release(0)), "時刻の古い離す操作が渡らない");
+        need(!Relayed("t9", Release(devices.Ticks)), "登録していない接続の離す操作を渡した");
+        now += TimeSpan.FromSeconds(1);
         need(devices.BeatTargets().SequenceEqual(["t1"]), "時刻を送る先が参加中の端末でない");
 
         // ほかの社員番号の端末の操作は、その端末の PC にしか渡らない

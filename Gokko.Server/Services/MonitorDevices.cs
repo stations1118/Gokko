@@ -43,6 +43,7 @@ public sealed class MonitorDevices
     private readonly Func<DateTime> _now;
     private readonly Func<long> _ticks; // 操作の経過時間を測る時刻（ミリ秒。時計の修正の影響を受けないもの）
     private readonly Dictionary<string, Queue<long>> _commands = new(); // 端末の番号 → 直近1秒に受けた操作の時刻
+    private readonly Dictionary<string, Queue<long>> _releases = new(); // 同じく、離す操作（上限は別に数える）
     private readonly Dictionary<string, string> _hostOfCrew = new();   // 社員番号 → PC の接続
     private readonly Dictionary<string, string> _crewOfHost = new();   // PC の接続 → 社員番号
     private readonly Dictionary<string, Code> _codes = new();          // 社員番号 → 出しているコード
@@ -130,6 +131,7 @@ public sealed class MonitorDevices
             if (d == null) return (false, null);
             _devices.Remove(d);
             _commands.Remove(d.Id);
+            _releases.Remove(d.Id);
             return (true, d.Connection);
         }
     }
@@ -232,6 +234,7 @@ public sealed class MonitorDevices
     /// <summary>
     /// 端末の操作を渡してよいか。登録済みで参加中の端末から、その端末の PC へだけ。大きさ・1秒あたりの数・経過時間を見る
     /// （内容は見ない。実行してよいかは PC が判定する）。
+    /// 離す操作（<see cref="MonitorProtocol.ReleaseCommand"/>）は、経過時間を見ず、数の上限も別にする。
     /// </summary>
     public CommandOutcome Command(string connection, MonitorCommand? command)
     {
@@ -244,12 +247,15 @@ public sealed class MonitorDevices
                 || (long)command.Name.Length + command.Session.Length + command.Args.Length > MonitorProtocol.MaxCommandLength)
                 return Refused("操作の内容が正しくありません");
             var now = _ticks();
-            if (!_commands.TryGetValue(d.Id, out var recent)) _commands[d.Id] = recent = new Queue<long>();
+            var release = command.Name == MonitorProtocol.ReleaseCommand;
+            var counts = release ? _releases : _commands;
+            if (!counts.TryGetValue(d.Id, out var recent)) counts[d.Id] = recent = new Queue<long>();
             while (recent.Count > 0 && recent.Peek() <= now - 1000) recent.Dequeue();
-            if (recent.Count >= MonitorProtocol.MaxCommandsPerSecond) return Refused("操作が多すぎます。少し待ってください");
+            if (recent.Count >= (release ? MonitorProtocol.MaxReleasesPerSecond : MonitorProtocol.MaxCommandsPerSecond))
+                return Refused("操作が多すぎます。少し待ってください");
             recent.Enqueue(now);
             var age = now - command.Beat;
-            if (age < 0 || age > MonitorProtocol.MaxCommandAgeMs) return Refused("通信が遅れたため、実行しませんでした");
+            if (!release && (age < 0 || age > MonitorProtocol.MaxCommandAgeMs)) return Refused("通信が遅れたため、実行しませんでした");
             return new(new MonitorResult { Ok = true }, host, d.Id);
         }
 
@@ -303,7 +309,11 @@ public sealed class MonitorDevices
             var requests = _pending.Where(p => p.ExpiresUtc <= now).Select(p => (_hostOfCrew.GetValueOrDefault(p.CrewId), p.Id, p.Connection)).ToList();
             _pending.RemoveAll(p => p.ExpiresUtc <= now);
             var devices = _devices.Where(d => d.ExpiresUtc <= now).Select(d => (d.CrewId, d.Connection)).ToList();
-            foreach (var d in _devices.Where(d => d.ExpiresUtc <= now)) _commands.Remove(d.Id);
+            foreach (var d in _devices.Where(d => d.ExpiresUtc <= now))
+            {
+                _commands.Remove(d.Id);
+                _releases.Remove(d.Id);
+            }
             _devices.RemoveAll(d => d.ExpiresUtc <= now);
             return new(devices, requests);
         }

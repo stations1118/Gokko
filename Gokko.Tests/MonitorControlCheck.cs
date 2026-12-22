@@ -8,6 +8,8 @@ namespace Gokko.Tests;
 ///  ・操作できる端末は1台。参加で取得し、移し、切れて10秒で空け、PC から止められる
 ///  ・処理済みの連番と、届くまでに時間がかかった操作は実行しない
 ///  ・許可リストの外、型や範囲の合わない引数、押せない状態、確認のあとで列番が変わった操作は断る
+///  ・閉・開は左右のある名前だけ。走行中の開は断る
+///  ・押している間のキーは操作元ごとに持つ。「切」が先に届いた押下は受けず、再送が途切れたら1秒以内に離す
 /// </summary>
 public static class MonitorControlCheck
 {
@@ -19,6 +21,8 @@ public static class MonitorControlCheck
         {
             Operation(Need);
             Commands(Need);
+            Doors(Need);
+            Holds(Need);
         }
         catch (Exception e) { bad.Add(e.ToString()); }
         Console.WriteLine($"車両モニターの端末の操作: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
@@ -148,5 +152,121 @@ public static class MonitorControlCheck
         // 役やモードで使えないとき
         var off = now with { Ac = false, Display = false };
         need(Check("acOp", """{"action":"Fan"}""", at: off) != null && Check("dispGo", "{}", at: off) != null, "使えない役の空調・行先を受けた");
+    }
+
+    private static void Doors(Action<bool, string> need)
+    {
+        var stopped = new MonitorConditions(6, false, false, false, _ => default, Door: true);
+        string? Check(string name, string json, MonitorConditions? at = null, bool isOperator = true)
+        {
+            using var doc = JsonDocument.Parse(json);
+            return MonitorCommands.Check(name, doc.RootElement, isOperator, at ?? stopped);
+        }
+
+        foreach (var name in new[] { "DoorOpnLeft", "DoorClsLeft", "DoorOpnRight", "DoorClsRight" })
+            need(Check("door", $$"""{"name":"{{name}}"}""") == null, $"受けるはずの閉・開を断った: {name}");
+        foreach (var name in new[] { "DoorOpn", "DoorCls", "Buzzer", "LeftOpen", "ReOpenSW", "" })
+            need(Check("door", $$"""{"name":"{{name}}"}""") != null, $"左右のない名前・許可リストの外の名前を受けた: {name}");
+        need(Check("door", "{}") != null, "名前のない閉・開を受けた");
+
+        var moving = stopped with { Moving = true };
+        need(Check("door", """{"name":"DoorOpnLeft"}""", moving) != null && Check("door", """{"name":"DoorOpnRight"}""", moving) != null, "走行中の開を受けた");
+        need(Check("door", """{"name":"DoorClsLeft"}""", moving) == null, "走行中の閉を断った");
+
+        const string hold = """{"name":"Buzzer","press":1,"repeat":false}""";
+        need(Check("hold", hold) == null, "受けるはずの押下を断った");
+        foreach (var json in new[] { """{"name":"DoorOpnLeft","press":1,"repeat":false}""", """{"name":"Buzzer","repeat":false}""",
+                     """{"name":"Buzzer","press":0,"repeat":false}""", """{"name":"Buzzer","press":1}""" })
+            need(Check("hold", json) != null, $"断るはずの押下を受けた: {json}");
+        need(Check("hold", hold, stopped with { Door = false }) != null && Check("door", """{"name":"DoorClsLeft"}""", stopped with { Door = false }) != null,
+            "ドアを扱えないときに受けた");
+        need(Check("hold", hold, isOperator: false) != null && Check("door", """{"name":"DoorClsLeft"}""", isOperator: false) != null,
+            "操作権がない端末のドア操作を受けた");
+
+        // 操作権の移動・停止は、時刻の問い合わせの前後の比較で分かる
+        var c = new MonitorControl();
+        c.Devices([("a", true), ("b", true)], 0);
+        var g = c.Generation;
+        c.Devices([("a", true), ("b", true)], 100);
+        need(c.Generation == g, "操作権が変わらないのに、番号が増えた");
+        c.Take("b");
+        c.Take("a");
+        need(c.Generation != g, "操作権が移って戻ったことが分からない");
+        g = c.Generation;
+        c.Stop(true);
+        c.Stop(false);
+        need(c.Generation != g, "止めて許可したことが分からない");
+    }
+
+    private static void Holds(Action<bool, string> need)
+    {
+        var log = new List<string>();
+        var on = new HashSet<string>();
+        var held = new HeldKeys((name, value) =>
+        {
+            log.Add($"{name}{(value ? "+" : "-")}");
+            if (value) on.Add(name); else on.Remove(name);
+        });
+        string a = HeldKeys.Device("a"), b = HeldKeys.Device("b");
+
+        // 「切」が「入」より先に処理された
+        held.Release(a, "Buzzer", "s", 1);
+        need(!held.Press(a, "Buzzer", 0, "s", 1) && log.Count == 0, "「切」が先に届いた押下を実行した");
+        need(held.Press(a, "Buzzer", 0, "s", 2), "次の押下を受けない");
+        need(held.Press(a, "Joukou", 0, "s", 1), "ほかのキーの番号と混ざる");
+        held.ReleaseWhere(_ => true);
+        need(held.Press(a, "Buzzer", 0, "s2", 1), "参加し直した端末の番号を捨てた");
+        held.ReleaseWhere(_ => true);
+
+        // 再送の途絶
+        log.Clear();
+        need(held.Press(a, "Buzzer", 1000, "s", 3), "押下を受けない");
+        held.Expire(1000 + HeldKeys.HoldMs - 1);
+        need(on.Contains("Buzzer"), "1秒たつ前に離した");
+        need(held.Press(a, "Buzzer", 1300, "s", 3, repeat: true), "再送を受けない");
+        held.Expire(2000);
+        need(on.Contains("Buzzer"), "再送があるのに離した");
+        held.Expire(1300 + HeldKeys.HoldMs);
+        need(on.Count == 0 && log.SequenceEqual(["Buzzer+", "Buzzer-"]), "再送が途絶えて1秒で離さない");
+        need(!held.Press(a, "Buzzer", 2400, "s", 3, repeat: true) && on.Count == 0, "離したあとの再送で押し直した");
+        need(!held.Press(a, "Buzzer", 2400, "s", 4, repeat: true), "押していない押下の再送を受けた");
+
+        // 2台・PC・スマホ車掌盤が混ざる: どれかが押していれば入
+        log.Clear();
+        held.Press(a, "Buzzer", 5000, "s", 5);
+        held.Press(b, "Buzzer", 5000, "t", 1);
+        held.Press(HeldKeys.Phone, "Buzzer", 5000);
+        held.Press(HeldKeys.Pc, "Buzzer", 5000);
+        held.Release(a, "Buzzer", "s", 5);
+        held.ReleaseWhere(s => s == b);
+        held.Release(HeldKeys.Pc, "Buzzer");
+        need(on.Contains("Buzzer") && log.SequenceEqual(["Buzzer+"]), "ほかの押下が残っているのに切った");
+        held.Release(HeldKeys.Phone, "Buzzer");
+        need(on.Count == 0 && log.SequenceEqual(["Buzzer+", "Buzzer-"]), "すべて離れても切れない");
+
+        // 操作権の移動・停止・切断: 端末の分だけを離す
+        var control = new MonitorControl();
+        control.Devices([("a", true), ("b", true)], 0);
+        void Sync() => held.ReleaseWhere(s => HeldKeys.DeviceOf(s) is { } id && !control.IsOperator(id));
+        foreach (var (what, change) in new (string, Action)[]
+                 {
+                     ("移動", () => control.Take("b")),
+                     ("停止", () => control.Stop(true)),
+                     ("切断", () => { control.Devices([("a", false), ("b", true)], 0); control.Tick(MonitorControl.HoldMs); }),
+                     ("外した", () => control.Devices([("b", true)], 0))
+                 })
+        {
+            control.Stop(false);
+            control.Devices([("a", true), ("b", true)], 0);
+            control.Take("a");
+            held.ReleaseWhere(_ => true);
+            held.Press(a, "Joukou", 0);
+            held.Press(HeldKeys.Phone, "Buzzer", 0);
+            Sync();
+            need(on.SetEquals(["Joukou", "Buzzer"]), $"操作中の端末の押下を離した（{what}の前）");
+            change();
+            Sync();
+            need(on.SetEquals(["Buzzer"]), $"{what}で端末の押下を離さない、またはスマホの押下を切った");
+        }
     }
 }
