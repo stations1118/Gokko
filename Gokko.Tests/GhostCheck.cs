@@ -101,6 +101,7 @@ public static class GhostCheck
             need(own.All(train.Contains), $"引き継いだ列車は、自分の進路 {Text(own)} を持ち続ける（いま {Text(train)}）");
 
             Boundary(ai, rail, need);
+            Dispatched(central, players, routes, need);
         }
         finally
         {
@@ -146,5 +147,29 @@ public static class GhostCheck
             need(info.TrackCircuits.Contains(circuit), $"先頭が境の {step * 0.1:0.0}m にいる列車の在線が、盤の一覧から進路が外れても残る");
         }
         need(occupied > 0, "前提: 境を越えた列車は、進路の最初の回路にいる");
+    }
+
+    /// <summary>司令員が手動で取った進路は、列車が入ると一覧から外れる。信号制御盤の灯のために、列車が抜けるまでは開通した進路として数える。</summary>
+    private static void Dispatched(CentralControl central, PlayerRegistry players, RouteEngine routes, Action<bool, string> need)
+    {
+        const string conn = "dispatched", interlock = "大道寺連動装置", route = "8R";
+        players.Add(conn, ShareMode.Shared);
+        bool Open(string circuit, bool game)
+        {
+            players.ApplyReport(conn, new ClientReport
+            {
+                TrainNumber = "9998", TrainNumberTyped = true, TrainCrewConnected = true, InGame = true, TrackCircuits = [circuit],
+                GameRoutes = game ? [new RouteKey { Interlocking = interlock, RouteName = route }] : []
+            });
+            routes.Tick();
+            return central.AutoOpenRoutes!().Contains((interlock, route));
+        }
+        need(!Open("TH65_3RT", false), "前提: まだ取っていない");
+        var (ok, message) = routes.DispatchRoute(interlock, route, true);
+        need(ok, $"前提: 司令員が 8R を取れる（{message}）");
+        need(Open("TH65_3RT", true), "司令員の進路は、ゲームで開通したら開通した進路に数える");
+        need(Open("TH65_45T", true), "列車が入って一覧から外れても、開通した進路に数える");
+        need(Open("TH65_50イT", true), "列車が途中にいる間も、開通した進路に数える");
+        need(!Open("TH65_50イT", false), "ゲームで解けたら、開通した進路から外す");
     }
 }

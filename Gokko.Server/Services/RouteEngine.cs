@@ -88,7 +88,7 @@ public sealed partial class RouteEngine
             lock (_lock)
                 return _runs.Values.Where(r => r.HasPosition).SelectMany(r => r.Requests)
                     .Where(q => !q.Released && q.CancelledUtc == null && q.Seen).Select(q => (q.Def.Interlock, q.Def.Name))
-                    .Concat(_dispatch.Where(d => d.Seen).Select(d => (d.Def.Interlock, d.Def.Name))).Distinct().ToList();
+                    .Concat(_dispatch.Where(d => d.Seen).Select(d => d.Def).Concat(_dispatchEntered).Select(d => (d.Interlock, d.Name))).Distinct().ToList();
         };
         central.AutoHeldRoutes = () =>
         {
