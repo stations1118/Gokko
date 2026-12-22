@@ -503,7 +503,9 @@ function resampled(img, scale){
   img.scaled.set(scale, c);
   return c;
 }
-// py は文字の上下中央。size は 16 の整数倍（ドットが size/16 倍になる）。
+// py は文字の上下中央。size は 16 の整数倍（ドットが size/16 倍になる）か、号車の表の tableSize()（端数）。
+// 号車の表（横向き）の文字。ふつうの文字の 2/3。縮小しても画面で 32/3px を下回らないように、最大 16 まで大きくする。
+const tableSize = () => Math.min(16, 32/3 / Math.min(1, k/(window.devicePixelRatio || 1)));
 function text(s, px, py, size = 16, col = C.w, align = 'left'){
   if (!s) return;
   const scale = size/16*k;
@@ -547,7 +549,7 @@ function cell(px, py, w, h, fill, s, col = C.w, size = 16){
   frame(px,py,w,h);
   if (!s) return;
   const rows = String(s).split('\n');
-  rows.forEach((r, i) => text(r, px+w/2, py+h/2 + (i-(rows.length-1)/2)*16, size, col, 'center'));
+  rows.forEach((r, i) => text(r, px+w/2, py+h/2 + (i-(rows.length-1)/2)*size, size, col, 'center'));
 }
 // 0.5 秒ごとの点滅の、点いているほう。見本の画像では state.blink で決める。
 let blinked = false;
@@ -558,6 +560,7 @@ function bandText(s, cx, cy){
   const chars = [...s], adv = chars.map((c, i) => i === 0 ? 64 : i < chars.length-1 ? 48 : 32);
   let px = Math.round(cx - adv.reduce((a, b) => a+b, 0)/2);
   chars.forEach((c, i) => { text(c, px, cy, 32); px += adv[i]; });
+  return px; // 右端
 }
 
 // ---- 上段・帯・下のキー ----
@@ -582,11 +585,15 @@ function header(){
   hit(8, 4, 340, 28, () => go('train'));
   hit(484, 50, 94, 24, () => send('link'));
 }
+// 操作の遅延の、入の印と長押しの範囲（ドア操作の画面だけ）
+function lagDot(px, py){ if (lagOn && state.screen === 'door') rect(px, py, 3, 3, C.w); }
+function lagArea(px, py, w, h){ if (state.screen === 'door') hits.push({px, py, w, h, lag:true}); }
 function band(title){
   // お知らせがあるあいだは、緑の帯でお知らせを出す。
   rect(0, HEADER_H, W, 40, C.b);
   const take = needsTake(), left = take ? 140 : 14;
-  if (!bandNotice(left, HEADER_H, 40, 544 - left)) bandText('◆' + title, 330, HEADER_H+20);
+  if (!bandNotice(left, HEADER_H, 40, 544 - left)) lagDot(bandText('◆' + title, 330, HEADER_H+20) + 6, HEADER_H+32);
+  lagArea(left, HEADER_H, 544 - left, 40);
   if (take) key('操作を取る', 6, HEADER_H+4, 126, 32, false, () => send('takeControl'), 16, {bg:C.o, fg:C.k});
   if (state.incident) key('特発', 556, HEADER_H+8, 60, 24, false, () => send('incident'), 16, {bg:C.r});
   frame(624, HEADER_H+8, 28, 24);
@@ -627,29 +634,29 @@ function panto(px, w, top, mark){
 // opt: top・h・noPanto・press(i)・fill(i)・col(i)
 function formation(cars, cols, opt = {}){
   const top = opt.top || 128, h = opt.h || CH;
-  text('編成', 108, top + h/2, 16, C.w, 'right');
+  text('編成', 108, top + h/2, tableSize(), C.w, 'right');
   if (typeof state.down === 'boolean')
     for (let i = 0; i < 8; i++) rect(state.down ? 56+i : 63-i, top+h/2-i, 1, 2*i+1, C.w);
   cars.forEach((car, i) => {
     const px = cols.x(i), fill = opt.fill && opt.fill(i);
     if (fill) rect(px, top, cols.w, h, fill);
     frame(px, top, cols.w, h);
-    text(String(i+1), px + cols.w/2, top + h/2, 16, opt.col ? opt.col(i) : C.w, 'center');
+    text(String(i+1), px + cols.w/2, top + h/2, tableSize(), opt.col ? opt.col(i) : C.w, 'center');
     if (!opt.noPanto) panto(px, cols.w, top, car.panto);
     if (opt.press) hit(px, top, cols.w, h, () => opt.press(i));
   });
 }
-// fn は [地の色, 文字, 文字の色, 大きさ]。
+// fn は [地の色, 文字, 文字の色]。
 function row(name, py, cars, cols, fn, h = CH){
-  text(name, 108, py + h/2, 16, C.w, 'right');
+  text(name, 108, py + h/2, tableSize(), C.w, 'right');
   cars.forEach((car, i) => {
-    const [fill, s, col, size] = fn(car, i);
-    cell(cols.x(i), py, cols.w, h, fill, s, col, size);
+    const [fill, s, col] = fn(car, i);
+    cell(cols.x(i), py, cols.w, h, fill, s, col, tableSize());
   });
 }
 // 棒だけの行。マスの高さいっぱいを使う。
 function barRow(name, py, cars, cols, fn, h = CH){
-  text(name, 108, py + h/2, 16, C.w, 'right');
+  text(name, 108, py + h/2, tableSize(), C.w, 'right');
   cars.forEach((car, i) => {
     const v = fn(car, i), px = cols.x(i);
     frame(px, py, cols.w, h);
@@ -664,7 +671,7 @@ const tempCell = name => c => [null, c[name]];
 // 号車の幅が狭いときは、4字のモード名を2行にする。
 const modeColor = m => m === '切' ? C.w : C.c;
 const acCell = cols => c => {
-  const m = c.mode || '', narrow = cols.w < 66 && m.length === 4;
+  const m = c.mode || '', narrow = m.length === 4 && measure(m, tableSize()) > cols.w - 4;
   return [null, narrow ? m.slice(0,2) + '\n' + m.slice(2) : m, modeColor(m)];
 };
 
@@ -708,6 +715,28 @@ function pickDoor(name){
   if (same) return;
   pick = name;
   pickTimer = setTimeout(() => { clearPick(); redraw(); }, 5000);
+}
+// 隠し: 閉・開をわざと 3〜5 秒遅らせる（conductor.html の運転士の画面と同じ。入・切のキーも同じ名前で保存する）。
+// ドア操作の帯を2秒長押しで入・切。入のあいだは、帯の画面名の右に小さな点を出す。
+const LAG_KEY = 'gokkoDrvLag', LAG_MIN_MS = 3000, LAG_MAX_MS = 5000, LAG_PRESS_MS = 2000;
+let lagOn = (() => { try { return localStorage.getItem(LAG_KEY) === '1'; } catch (e) { return false; } })(), lagTimer = 0, lagPress = 0;
+function startLagPress(){
+  clearTimeout(lagPress);
+  lagPress = setTimeout(() => {
+    if (state.screen !== 'door') return;
+    lagOn = !lagOn;
+    try { localStorage.setItem(LAG_KEY, lagOn ? '1' : '0'); } catch (e) {}
+    if (remote && navigator.vibrate) navigator.vibrate(lagOn ? [30, 60, 30] : 30);
+    redraw();
+  }, LAG_PRESS_MS);
+}
+const cancelLagPress = () => clearTimeout(lagPress);
+// ［設定］: 選んだ閉・開を送る。遅らせている間に次の［設定］を押したら、前の分は送らない。
+// 待つ間に画面を替えても動かす（走り出していたら、開は PC が断る）。
+function sendDoor(name){
+  if (!lagOn){ send('door', {name}); return; }
+  clearTimeout(lagTimer);
+  lagTimer = setTimeout(() => send('door', {name, late:true}), LAG_MIN_MS + Math.random() * (LAG_MAX_MS - LAG_MIN_MS));
 }
 // ドア操作のキーの色 [地, 文字]（conductor.html の運転士の画面と同じ）。
 const DK = {close:['#f5cfe6','#6a5a8a'], open:['#31b54a','#0d2a12'], locked:['#3a5a40','#6c8a70'], re:['#f5b321','#e0281e'], blue:['#1b3a8f','#ffffff'], buzzer:['#2b3f6e','#ffffff'], heldBlue:['#3d63c8','#ffffff']};
@@ -795,16 +824,17 @@ function holdKey(label, name, px, py, w, h, color, heldColor){
   key(label, px, py, w, h, false, null, 16, isHeld(name) ? dk(heldColor, 1.5) : dk(color, doorDim()));
   if (doorReady()) hits.push({px, py, w, h, hold:name});
 }
+const doorKeySize = () => portrait ? 32 : tableSize()*2; // 閉・開・設定の文字。横向きは、号車の表と同じ割合で小さくする
 // side は Left・Right、prefix は DoorCls（閉）・DoorOpn（開）。
 function doorKey(side, prefix, px, py, w, h){
   const open = prefix === 'DoorOpn', id = prefix + side, off = open && !!state.locked, dim = doorDim();
   const m = pick === id && !blinkOn() ? .45 : dim;
-  key(open ? '開' : '閉', px, py, w, h, false, off || !doorReady() ? null : () => pickDoor(id), 32, dk(off ? 'locked' : open ? 'open' : 'close', off ? dim : m));
+  key(open ? '開' : '閉', px, py, w, h, false, off || !doorReady() ? null : () => pickDoor(id), doorKeySize(), dk(off ? 'locked' : open ? 'open' : 'close', off ? dim : m));
   if (!off && doorReady()) hits[hits.length-1].same = true; // 同じキーで押して離したときだけ
 }
 function setKey(px, py, w, h){
   const dim = pick && !blinkOn() ? .45 : doorDim();
-  key('設定', px, py, w, h, false, pick && doorReady() ? () => { send('door', {name:pick}); clearPick(); } : null, 32, dk('blue', dim));
+  key('設定', px, py, w, h, false, pick && doorReady() ? () => { sendDoor(pick); clearPick(); } : null, doorKeySize(), dk('blue', dim));
   if (pick && doorReady()) hits[hits.length-1].same = true;
 }
 
@@ -818,6 +848,14 @@ function trainKey(s, px, py, w, h){
   // 確定していない入力があると、SET が白く点滅する
   const style = s === 'SET' && state.pending && blinkOn() ? {bg:C.w, fg:C.k} : undefined;
   btn(s, px, py, w, h, canOperate(), prefix && (state.prefixes || '').includes(s), fn, 32, style);
+}
+
+// 列番の入力欄の文字と、キーボードの入力位置の線（caret・sel は PC が送る。入力を受け付けているあいだだけ点滅する）。
+function trainInput(s, cx, cy){
+  const left = cx - measure(s, 32)/2, chars = [...s], at = n => Math.round(left + measure(chars.slice(0, n).join(''), 32));
+  if (state.sel > 0) rect(at(state.caret), cy-16, at(state.caret + state.sel) - at(state.caret), 32, C.b); // 選んでいる文字
+  text(s, cx, cy, 32, C.w, 'center');
+  if (state.caret != null && blinkOn()) rect(at(state.caret + (state.sel || 0)), cy-16, 2, 32, C.w);
 }
 
 // 行先・種別の1マス。選んだものは点滅。
@@ -976,10 +1014,10 @@ const SCREENS = {
 
   door: {title:'ドア操作', key:'', draw(){
     const cars = carList(), cols = columns(cars), ready = !!state.ready, locked = !!state.locked;
-    text('戸閉保安装置', 108, 128, 16, C.w, 'right');
+    text('戸閉保安装置', 108, 128, tableSize(), C.w, 'right');
     [['走行', ready && locked, '#28c86e', '#183c2a', '#5f7a68'], ['解錠', ready && !locked, '#ffa828', '#462e10', '#84704c']].forEach(([s, lit, col, bg, fg], i) => {
       rect(cols.x(i), 118, cols.w, 20, lit ? col : bg);
-      text(s, cols.x(i) + cols.w/2, 128, 16, lit ? C.k : fg, 'center');
+      text(s, cols.x(i) + cols.w/2, 128, tableSize(), lit ? C.k : fg, 'center');
     });
     const side = doorSide;
     row('左側', 142, cars, cols, side('left'), 24);
@@ -1001,7 +1039,7 @@ const SCREENS = {
     const input = state.input || '', confirmed = state.confirmed || '';
     text('列番', 12, 143);
     frame(60, 122, 208, 42); frame(61, 123, 206, 40);
-    text(fitText(input, 196, 32), 164, 143, 32, C.w, 'center');
+    trainInput(fitText(input, 196, 32), 164, 143);
     text('確定中の列番', 300, 143);
     if (confirmed) text(confirmed, 412, 143, 32);
     else text('（シナリオの列番）', 412, 143);
@@ -1107,14 +1145,14 @@ const SCREENS = {
   }},
 
   screen: {title:'画面設定', key:'menu', draw(){
-    const items = state.items || [], SIZE = 2;
+    const items = state.items || [], SIZE = 3;
     const pages = Math.max(1, Math.ceil(items.length / SIZE));
     listPage = Math.max(0, Math.min(listPage, pages-1));
     items.slice(listPage*SIZE, listPage*SIZE + SIZE).forEach((item, i) => {
-      const py = 122 + i*126, index = listPage*SIZE + i;
-      text(fitText(item.name, 540), 8, py+14);
-      wrapLines(item.description, 540, 16, 4).forEach((s, n) => text(s, 8, py+40 + n*18, 16, C.gray));
-      key(item.on ? '入' : '切', 560, py, 92, 80, item.on, () => send('screenSet', {index, on:!item.on}), 32);
+      const py = 120 + i*86, index = listPage*SIZE + i;
+      text(fitText(item.name, 540), 8, py+10);
+      wrapLines(item.description, 540, 16, 3).forEach((s, n) => text(s, 8, py+30 + n*18, 16, C.gray));
+      key(item.on ? '入' : '切', 560, py, 92, 74, item.on, () => send('screenSet', {index, on:!item.on}), 32);
     });
     pager(pages, 508, 382);
     key('戻る', 280, 382, 100, 44, false, () => go('menu'));
@@ -1386,8 +1424,11 @@ function portraitBand(title){
   const room = take ? takeX - 8 : VW - right - 8, cy = P_HEADER_H + P_BAND_H/2;
   if (!bandNotice(8, P_HEADER_H, P_BAND_H, room - 8)){
     const s = '◆' + title;
-    text(s, 2, cy, measure(s, 32) <= room ? 32 : 16);
+    const size = measure(s, 32) <= room ? 32 : 16;
+    text(s, 2, cy, size);
+    lagDot(2 + measure(s, size) + 4, cy + 12);
   }
+  lagArea(0, P_HEADER_H, room, P_BAND_H);
   if (take) key('操作を取る', takeX, P_HEADER_H, 112, P_BAND_H, false, () => send('takeControl'), 16, {bg:C.o, fg:C.k});
   if (state.incident) key('特発', VW - 102, P_HEADER_H, 50, P_BAND_H, false, () => send('incident'), 16, {bg:C.r});
   frame(VW - 42, P_HEADER_H + 8, 34, 32);
@@ -1790,12 +1831,15 @@ addEventListener('pointerdown', e => {
     if (remote) showFlash(h);
     else transport.send('beep', {}); // 押した瞬間の「ピッ」は、クライアントが鳴らす（KeyBeep）
   }
+  cancelLagPress();
+  if (h?.lag) startLagPress();
   if (h && h.hold){
     try { cv.setPointerCapture(e.pointerId); } catch (x) {}
     startHold(e.pointerId, h.hold);
   }
 });
 addEventListener('pointermove', e => {
+  if (!hitAt(toBase(e))?.lag) cancelLagPress();
   cv.style.cursor = CURSORS[edgeAt(e)] || 'default';
   // 上段は、少し動かしたらウィンドウの移動（動かさずに離せば、ふつうのクリック）。
   if (press && (e.buttons & 1) && Math.max(Math.abs(e.clientX - press.x), Math.abs(e.clientY - press.y)) >= 4){
@@ -1803,8 +1847,8 @@ addEventListener('pointermove', e => {
     send('drag');
   }
 });
-addEventListener('pointerup', e => { press = null; endHold(e.pointerId); });
-addEventListener('pointercancel', e => { press = null; endHold(e.pointerId); });
+addEventListener('pointerup', e => { press = null; cancelLagPress(); endHold(e.pointerId); });
+addEventListener('pointercancel', e => { press = null; cancelLagPress(); endHold(e.pointerId); });
 cv.addEventListener('lostpointercapture', e => endHold(e.pointerId));
 addEventListener('blur', releaseAll);
 addEventListener('pagehide', releaseAll);
@@ -1817,6 +1861,8 @@ addEventListener('click', e => {
   if (downKey?.hold) return;
   if (h?.same && !(downKey && downKey.px === h.px && downKey.py === h.py && downKey.w === h.w)) return;
   if (h && h.fn){ h.fn(p); redraw(); }
+  // 運行設定では、どこを押したあともキーボードで列番を打てるようにする
+  if (!remote && state.screen === 'train') transport.send('trainFocus');
 });
 addEventListener('contextmenu', e => {
   e.preventDefault();
@@ -1828,6 +1874,7 @@ transport.listen(m => {
   if (m.type === 'reset'){ // クライアントが押下を離した。こちらは送らずに忘れる
     dropHolds();
     clearPick();
+    cancelLagPress();
   } else if (m.type === 'notice'){
     releaseAll(); clearPick(); listPage = 0;
     if (ask) closeAsk();

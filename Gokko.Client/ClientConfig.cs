@@ -129,6 +129,9 @@ public sealed class ClientConfig
     /// <summary>画面設定: 運転士で、5km/h を下回ったらドア操作の画面へ、上回ったら運転士の画面へ自動で切り替えるか。</summary>
     public bool AutoDoorSwitch { get; set; }
 
+    /// <summary>画面設定: クライアント本体のウィンドウを、いつも最前面に出すか。</summary>
+    public bool MainTopMost { get; set; }
+
     /// <summary>車両モニターに登録した端末の期限（UTC）と、登録した社員番号。期限内なら、起動後に端末接続をつなぎ直す。</summary>
     public DateTime MonitorDevicesUntil { get; set; }
 

@@ -436,6 +436,7 @@ public sealed partial class MainForm
         _trainBox.Text = "1215A";
         Screen(_trainPage, "train", six, 0);
         _trainBox.Text = "回1215A";
+        _trainBox.SelectionStart = _trainBox.TextLength;
         Screen(_trainPage, "train-pending", six, 0);
         _trainBox.Text = "1215A";
 
