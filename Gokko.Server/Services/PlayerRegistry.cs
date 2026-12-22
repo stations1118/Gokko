@@ -56,6 +56,9 @@ public sealed class PlayerInfo
     public string PlatformDir { get; set; } = "";
     public string PlatformTrack { get; set; } = "";
     public float PlatformRemaining { get; set; }
+
+    /// <summary>先頭から、この列車の両数の停止位置までの残り（m）。引き継ぎの会話の範囲に使う。分からなければ null。</summary>
+    public float? StopRemaining { get; set; }
     public bool DoorsOpen { get; set; }
 
     public float Speed { get; set; }
@@ -344,6 +347,14 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
     }
 
     private static string NormalizeTrainNumber(string number) => RailData.NormalizeTrain(number ?? "");
+
+    /// <summary>2つの列番が、同じ列番か、同じ編成で走る同じ運番か（引き継ぎの会話の相手を探す）。</summary>
+    public bool SameRun(string a, string b)
+    {
+        var (x, y) = (NormalizeTrainNumber(a), NormalizeTrainNumber(b));
+        if (x.Length == 0 || y.Length == 0) return false;
+        return x == y || UnyoOf(x) is { } unyo && UnyoOf(y) == unyo && DifferentCars?.Invoke(x, y) != true;
+    }
 
     /// <summary>
     /// 交代前: ダイヤ運転中、同じ列番・同じ運番の列車を、ほかの運転士がまだ運転画面で動かしている（在線に出ている）なら、その理由。
@@ -900,6 +911,7 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
                 p.PlatformDir = report.PlatformDir is "up" or "down" ? report.PlatformDir : "";
                 p.PlatformTrack = report.PlatformTrack is { Length: <= 4 } pt ? pt : "";
                 p.PlatformRemaining = float.IsFinite(report.PlatformRemaining) ? report.PlatformRemaining : 0;
+                p.StopRemaining = p.PlatformStation.Length > 0 && report.StopRemaining is { } sr && float.IsFinite(sr) ? sr : null;
                 p.DoorsOpen = report.DoorsOpen;
                 p.Speed = report.Speed;
                 p.GameRoutes = (report.GameRoutes ?? new List<RouteKey>()).Take(200)

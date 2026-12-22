@@ -1687,6 +1687,7 @@ public sealed partial class MainForm : Form
                 report.PlatformDir = platform.Dir;
                 report.PlatformTrack = platform.Track;
                 report.PlatformRemaining = (float)platform.Remaining;
+                report.StopRemaining = (float)platform.StopRemaining;
                 report.DoorsOpen = _crewPanel.DoorsClosed == false;
             }
             report.Stops = game.Stops;

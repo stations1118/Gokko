@@ -209,7 +209,7 @@ public sealed class OnboardPopupForm : Form
         _status.ForeColor = statusColor == MainForm.InsideColor ? Color.FromArgb(147, 197, 253)
             : statusColor == MainForm.OutsideColor ? Color.FromArgb(252, 211, 77)
             : statusColor == Color.Gray ? Muted : Color.White;
-        var canTalk = st?.CanTalk == true;
+        var canTalk = st is { CanTalk: true, HandoverOnly: false };
         var otherBroadcasting = st != null && st.Broadcast != OnboardChannel.None && st.BroadcasterId != st.SelfId;
         // 押されているボタンは水色（「入」とは書かない）
         PaintToggle(_inside, st is { Broadcast: OnboardChannel.Inside } && st.BroadcasterId == st.SelfId, canTalk && !otherBroadcasting, MainForm.PressedColor);

@@ -17,8 +17,10 @@ namespace Gokko.Server.Services;
 ///   駅係員の放送（<see cref="OnboardChannel.Station"/>）は、放送範囲のホームの範囲にいる列車の運転士・添乗（先頭が範囲の中）と車掌（最後尾が範囲の中）、
 ///   そのホームに立つ駅係員に届ける。範囲を出た人にも <see cref="Linger"/> の間は「範囲の外」の印を付けて送り続け、
 ///   聞く側が音量をゆっくり下げられるようにする
+/// ・引き継ぎの会話（<see cref="OnboardChannel.Handover"/>）: 駅で交代する運転士どうし・車掌どうし（<see cref="HandoverTalk"/>）と、乗客でない添乗だけに届ける。
+///   宛先に駅係員は入れない。ダイヤ運転中だけ（フリー運転は同じ列番の人が何人もいる）
 /// </summary>
-public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRoster crew, StationStaffs staffs, IHubContext<GameHub> hub, ILogger<OnboardAudio> logger)
+public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRoster crew, StationStaffs staffs, CentralControl central, IHubContext<GameHub> hub, ILogger<OnboardAudio> logger)
 {
     /// <summary>範囲を出た人に、範囲の外の印を付けて送り続ける時間（聞く側は約1秒で音量を下げる）。</summary>
     private static readonly TimeSpan Linger = TimeSpan.FromMilliseconds(1500);
@@ -45,6 +47,10 @@ public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRo
     private Dictionary<string, Person> _people = new();
     private DateTime _peopleAt = DateTime.MinValue;
 
+    // 引き継ぎの会話の組み合わせ（_people と一緒に作り直す）と、その中の車掌（乗務を許可される前の人は _people に入らない）
+    private List<HandoverPair> _handovers = new();
+    private Dictionary<string, Person> _handoverConductors = new();
+
     private static TrainRadioResult Result(bool ok, string message) => new() { Ok = ok, Message = message };
 
     /// <summary>放送装置を使える人（運転士・許可された車掌・添乗）。列番のない人は入れない。</summary>
@@ -53,18 +59,25 @@ public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRo
         var now = DateTime.UtcNow;
         if (!fresh && now - _peopleAt < TimeSpan.FromMilliseconds(300)) return _people;
         var list = new Dictionary<string, Person>();
-        foreach (var p in players.Snapshot())
+        var snapshot = players.Snapshot();
+        var conductors = relay.Conductors();
+        var riders = relay.Riders();
+        foreach (var p in snapshot)
         {
             if (PlayerRegistry.IsVirtual(p.ConnectionId) || p.TrainNumber.Length == 0) continue;
             list[p.ConnectionId] = new Person(p.ConnectionId, CrewRole.Driver, p.TrainNumber, p.CrewId, false);
         }
 
-        foreach (var c in relay.Conductors())
+        foreach (var c in conductors)
             if (c.TrainNumber.Length > 0 && relay.IsApprovedConductor(c.CrewId, c.TrainNumber))
                 list[c.ConnectionId] = new Person(c.ConnectionId, CrewRole.Conductor, c.TrainNumber, c.CrewId, false);
-        foreach (var r in relay.Riders())
+        foreach (var r in riders)
             if (r.TrainNumber.Length > 0)
                 list[r.ConnectionId] = new Person(r.ConnectionId, CrewRole.Rider, r.TrainNumber, r.CrewId, r.Passenger);
+
+        _handovers = central.DiaMode ? HandoverTalk.Find(snapshot, conductors, riders, relay.IsApprovedConductor, players.SameRun) : new List<HandoverPair>();
+        _handoverConductors = conductors.Where(c => _handovers.Any(h => h.Old == c.ConnectionId || h.New == c.ConnectionId))
+            .ToDictionary(c => c.ConnectionId, c => new Person(c.ConnectionId, CrewRole.Conductor, c.TrainNumber, c.CrewId, false));
 
         _people = list;
         _peopleAt = now;
@@ -74,7 +87,7 @@ public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRo
             if (!list.TryGetValue(b.Sender, out var who) || who.Train != train || who.Role == CrewRole.Rider)
                 _broadcasts.Remove(train);
         _intercom.RemoveWhere(id => !list.TryGetValue(id, out var who) || who.Role == CrewRole.Rider);
-        foreach (var id in _budgets.Keys.Where(id => !list.ContainsKey(id)).ToList()) _budgets.Remove(id);
+        foreach (var id in _budgets.Keys.Where(id => !list.ContainsKey(id) && !_handoverConductors.ContainsKey(id)).ToList()) _budgets.Remove(id);
         return list;
     }
 
@@ -242,6 +255,15 @@ public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRo
                 near.AddRange(staffList);
                 crewList = new List<string>();
             }
+            else if (packet.Channel == OnboardChannel.Handover)
+            {
+                // 引き継ぎの会話: 組になっている2人だけが話せる。スマホのマイクからは送らない（ミュートの設定が PC にあるため）
+                if (fromPhone || _handovers.FirstOrDefault(h => h.Old == id || h.New == id) is not { } pair) return OnboardRouting.None;
+                if ((people.GetValueOrDefault(id) ?? _handoverConductors.GetValueOrDefault(id)) is not { } talker || _phoneMics.ContainsKey(talker.CrewId)) return OnboardRouting.None;
+                if (!Spend(id)) return OnboardRouting.None;
+                packet.SenderId = id;
+                return new OnboardRouting([pair.Old == id ? pair.New : pair.Old, .. pair.Riders], [], [], []);
+            }
             else
             {
                 if (!people.TryGetValue(id, out var me) || me.Role == CrewRole.Rider) return OnboardRouting.None;
@@ -334,6 +356,20 @@ public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRo
                         PhoneMic = p.Role != CrewRole.Rider && _phoneMics.ContainsKey(p.CrewId),
                         Broadcast = b.Sender != null ? b.Channel : OnboardChannel.None, BroadcasterId = b.Sender ?? "", Members = members
                     };
+            }
+
+            // 引き継ぎの会話: 声が届く相手を入れる。乗務を許可される前の車掌には、会話だけができる状態を作る
+            foreach (var h in _handovers)
+            {
+                OnboardMember? MemberOf(string id) => (people.GetValueOrDefault(id) ?? _handoverConductors.GetValueOrDefault(id)) is { } p
+                    ? new OnboardMember { Id = p.Id, Role = h.Role, Key = p.CrewId, Name = NameOf(p.CrewId) } : null;
+                if (MemberOf(h.Old) is not { } from || MemberOf(h.New) is not { } to) continue;
+                if (!result.ContainsKey(h.New) && _handoverConductors.TryGetValue(h.New, out var waiting))
+                    result[h.New] = new OnboardState { TrainNumber = waiting.Train, SelfId = h.New, Role = CrewRole.Conductor, HandoverOnly = true, PhoneMic = _phoneMics.ContainsKey(waiting.CrewId) };
+                if (result.TryGetValue(h.Old, out var oldView)) oldView.HandoverMembers.Add(to);
+                if (result.TryGetValue(h.New, out var newView)) newView.HandoverMembers.Add(from);
+                foreach (var r in h.Riders)
+                    if (result.TryGetValue(r, out var riderView)) riderView.HandoverMembers.AddRange([from, to]);
             }
 
             // 駅係員: 自分の放送を流しているかと、スマホのマイク（列車の顔ぶれはない）

@@ -23,6 +23,9 @@ public sealed class ConductorInfo
 
     public bool TrainCrewConnected { get; set; }
 
+    /// <summary>踏んでいる軌道回路（車掌だけ。引き継ぎの会話の相手を探す）。</summary>
+    public List<string> TrackCircuits { get; set; } = new();
+
     /// <summary>クライアントが測った通信状況（最後の報告）。</summary>
     public LinkHealth? Link { get; set; }
 }
@@ -55,6 +58,7 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
             if (c.TrainNumber.Length > 64) c.TrainNumber = c.TrainNumber[..64];
             c.InGame = report.InGame;
             c.TraveledDistance = report.TraveledDistance;
+            c.TrackCircuits = report.InGame ? (report.TrackCircuits ?? new()).Where(x => x is { Length: > 0 and <= 64 }).Take(200).ToList() : new List<string>();
             c.TrainCrewConnected = report.TrainCrewConnected;
             c.Link = report.Link;
             c.LastReportUtc = DateTime.UtcNow;
@@ -74,6 +78,7 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
                 {
                     ConnectionId = c.ConnectionId, CrewId = c.CrewId, JoinedUtc = c.JoinedUtc, TrainNumber = c.TrainNumber, InGame = c.InGame,
                     TraveledDistance = c.TraveledDistance, LastReportUtc = c.LastReportUtc, Passenger = c.Passenger,
+                    TrackCircuits = c.TrackCircuits, // 報告ごとに新しいリストに置き換えるので、複製で共有してよい
                     TrainCrewConnected = c.TrainCrewConnected, Link = c.Link
                 });
         return list;

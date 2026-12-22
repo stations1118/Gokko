@@ -132,6 +132,7 @@ public sealed class OnboardAudio : VoiceAudioBase, ISoundSettingsAudio
         _sendChannel = s is not { CanTalk: true } || s.PhoneMic ? OnboardChannel.None // スマホのマイクで話している間は、PC のマイクは閉じる
             : s.BroadcasterId == s.SelfId && s.Broadcast != OnboardChannel.None ? s.Broadcast
             : s.Intercom ? OnboardChannel.Intercom
+            : s.CanHandover && !_settings.HandoverMute ? OnboardChannel.Handover // 引き継ぎの会話は、範囲にいる間は自動で入（放送・連絡を扱っていれば、そちらを優先）
             : OnboardChannel.None;
         var open = online && _sendChannel != OnboardChannel.None || _micTest;
         if (open && _mic == null && Environment.TickCount64 >= _micRetryTick) StartMicrophone("（Windows の設定で、マイクの使用を許可してください）");
@@ -260,7 +261,7 @@ public sealed class OnboardAudio : VoiceAudioBase, ISoundSettingsAudio
 
     /// <summary>種類ごとの音量 × 人ごとの音量（駅係員が聞く車内放送は小さめ）。</summary>
     private float VoiceGain((string Sender, OnboardChannel Channel) key, bool ranged, float broadcastGain, float intercomGain) =>
-        (key.Channel == OnboardChannel.Intercom ? intercomGain : broadcastGain) * SenderVolume(key.Sender)
+        (key.Channel is OnboardChannel.Intercom or OnboardChannel.Handover ? intercomGain : broadcastGain) * SenderVolume(key.Sender)
         * (ranged && key.Channel == OnboardChannel.Inside ? StaffInsideGain : 1f);
 
     /// <summary>人ごとの音量（社員番号ごと。なければ 1）。音の設定の画面が使う。</summary>
@@ -298,7 +299,7 @@ public sealed class OnboardAudio : VoiceAudioBase, ISoundSettingsAudio
 
     private float SenderVolume(string sender)
     {
-        var key = _state?.Members.FirstOrDefault(m => m.Id == sender)?.Key ?? "";
+        var key = _state?.Members.Concat(_state.HandoverMembers).FirstOrDefault(m => m.Id == sender)?.Key ?? "";
         return key.Length > 0 && _settings.SpeakerVolumes.TryGetValue(key, out var v) ? Math.Clamp(v, 0, 2) : 1f;
     }
 
@@ -368,7 +369,12 @@ public sealed class OnboardAudio : VoiceAudioBase, ISoundSettingsAudio
         if (_disposed || !_online) return;
         var state = _state;
         if (state == null || packet.Opus is not { Length: > 0 and <= TrainRadioFormat.MaxPacketBytes } || packet.SenderId == state.SelfId) return;
-        if (packet.Channel is not (OnboardChannel.Inside or OnboardChannel.Outside or OnboardChannel.Intercom or OnboardChannel.Station)) return;
+        if (packet.Channel is not (OnboardChannel.Inside or OnboardChannel.Outside or OnboardChannel.Intercom or OnboardChannel.Station or OnboardChannel.Handover)) return;
+        if (packet.Channel == OnboardChannel.Handover)
+        {
+            if (!packet.Ranged && state.HandoverMembers.Any(m => m.Id == packet.SenderId)) AddVoice((packet.SenderId, packet.Channel), packet.Opus);
+            return;
+        }
         if (packet.Channel == OnboardChannel.Intercom && (!state.HearsIntercom || packet.Ranged)) return; // 乗客には聞かせない（サーバーも送らない）
         // ホームと列車の間の音は、同じ列車の人でない（駅係員・ホームの範囲にいる列車）。それ以外は同じ列車の人からだけ
         if (packet.Ranged ? packet.Channel == OnboardChannel.Intercom : packet.Channel == OnboardChannel.Station || state.Members.All(m => m.Id != packet.SenderId)) return;
@@ -526,6 +532,8 @@ internal sealed class OnboardVoice : ISampleProvider
                 (new[] { Biquad.HighPass(p.OutsideLow, Rate), Biquad.HighPass(p.OutsideLow, Rate), Biquad.LowPass(oh, Rate), Biquad.LowPass(oh, Rate) },
                 new Reverb(channel == OnboardChannel.Station ? Reverb.Station : Reverb.Platform), p.OutsideDrive, p.Level),
             OnboardChannel.Inside => (new[] { Biquad.HighPass(p.InsideLow, Rate), Biquad.LowPass(ih, Rate) }, new Reverb(Reverb.Car), p.InsideDrive, p.Level),
+            // 引き継ぎの会話: 目の前の人の声（スピーカーや電話の音にしない）
+            OnboardChannel.Handover => (new[] { Biquad.HighPass(100, Rate) }, (Reverb?)null, 0f, 1f),
             _ => (new[] { Biquad.HighPass(300, Rate), Biquad.HighPass(300, Rate), Biquad.LowPass(3400, Rate), Biquad.LowPass(3400, Rate) }, (Reverb?)null, 1.6f, 1f)
         };
     }

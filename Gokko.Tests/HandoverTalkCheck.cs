@@ -1,0 +1,147 @@
+using Gokko.Common;
+using Gokko.Server;
+using Gokko.Server.Services;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Gokko.Tests;
+
+/// <summary>
+/// 引き継ぎの会話（駅で交代する運転士どうし・車掌どうし）の相手と宛先。サーバーは起動せず、参加者の報告を自分で入れて確かめる。--data で見る。
+///  ・停止位置の前後20m にいる、同じ運行番号の2人だけがつながる。乗客でない添乗には聞こえ、乗客・駅係員・運転士と車掌の間には届かない
+///  ・フリー運転・範囲の外・別の運行・別の場所・引き継ぎが済んだあとは、つながらない
+/// </summary>
+public static class HandoverTalkCheck
+{
+    public static int Run(string root)
+    {
+        var bad = new List<string>();
+        void Need(bool ok, string what) { if (!ok) bad.Add(what); }
+        try { Check(root, Need); }
+        catch (Exception e) { bad.Add(e.ToString()); }
+        Console.WriteLine($"引き継ぎの会話: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
+        foreach (var b in bad) Console.WriteLine($"  ✗ {b}");
+        return bad.Count == 0 ? 0 : 1;
+    }
+
+    private const string Here = "TH70_1RAT", Away = "TH65_XT";
+
+    private static void Check(string root, Action<bool, string> need)
+    {
+        var dir = Path.Combine(root, "Gokko.Server", "Data");
+        var temp = Directory.CreateTempSubdirectory("gokko-handover-");
+        try
+        {
+            var data = GameData.Load(dir);
+            var central = new CentralControl(new GameClock());
+            var players = new PlayerRegistry(data, central);
+            var hub = new CarMonitorsCheck.FakeHub();
+            var relay = new CrewRelay(hub, NullLogger<CrewRelay>.Instance);
+            var platforms = StationPlatforms.Load(dir, new StopTargetTable());
+            var staffs = new StationStaffs(players, platforms, NullLogger<StationStaffs>.Instance);
+            var onboard = new OnboardAudio(players, relay, new CrewRoster(temp.FullName), staffs, central, null!, NullLogger<OnboardAudio>.Instance);
+            central.SetDiaMode(true);
+
+            void Drive(string id, string train, float? remaining, string circuit = Here, bool inGame = true)
+            {
+                if (!players.IsJoined(id)) players.Add(id, ShareMode.Shared, "c-" + id);
+                players.ApplyReport(id, new ClientReport
+                {
+                    TrainNumber = train, TrainNumberTyped = true, TrainCrewConnected = true, InGame = inGame, TrackCircuits = inGame ? [circuit] : [],
+                    PlatformStation = "駅", StopRemaining = remaining
+                });
+            }
+            // 運転画面に入り直す（「交代前」かどうかは、入ったときに確かめる）
+            void Enter(string id, string train)
+            {
+                players.Remove(id, leaveGhost: false);
+                Drive(id, train, 0);
+            }
+            void Guard(string id, string train, string circuit = Here)
+            {
+                if (!relay.IsConductor(id)) relay.AddConductor(id, "c-" + id);
+                relay.UpdateConductor(id, new ClientReport { TrainNumber = train, TrainCrewConnected = true, InGame = true, TrackCircuits = [circuit] });
+            }
+            HashSet<string> Hears(string from, bool phone = false)
+            {
+                onboard.Views(); // 顔ぶれを作り直す
+                var r = onboard.Route(from, new OnboardPacket { Channel = OnboardChannel.Handover, Opus = [1] }, phone);
+                return [.. r.Crew, .. r.Near, .. r.Far, .. r.Leaving];
+            }
+            void Only(string from, string[] to, string what)
+            {
+                var got = Hears(from);
+                need(got.SetEquals(to), $"{what}: {from} の声が届くのは [{string.Join(" ", to)}] のはずが [{string.Join(" ", got)}]");
+            }
+
+            // 1282C と、折り返しの 1383C は同じ運行（82 運行）
+            Drive("old", "1282C", 5);
+            Drive("new", "1383C", 0);
+            Drive("late", "1383C", 0);
+            relay.AddRider("rider", "c-rider", false);
+            relay.UpdateRider("rider", new ClientReport { TrainNumber = "1282C", InGame = true });
+            relay.AddRider("passenger", "c-passenger", true);
+            relay.UpdateRider("passenger", new ClientReport { TrainNumber = "1282C", InGame = true, Passenger = true });
+            staffs.Add("staff", "c-staff");
+            need(staffs.SetPlatform("staff", platforms.All[0].Id).Ok, "前提: 駅係員がホームに立てる");
+
+            Only("old", ["new", "rider"], "運転士どうし");
+            Only("new", ["old", "rider"], "運転士どうし");
+            foreach (var id in new[] { "late", "rider", "passenger", "staff" }) Only(id, [], "話せない人");
+            need(Hears("old", phone: true).Count == 0, "スマホのマイクから引き継ぎの会話に入れる");
+            need(onboard.ViewOf("new") is { CanHandover: true, HandoverMembers: [{ Id: "old" }] }, "交代する運転士の状態に相手がいない");
+            need(onboard.ViewOf("rider") is { CanHandover: false, HandoverMembers.Count: 2 }, "添乗の状態に話し手がいない");
+            need(onboard.ViewOf("passenger") is { HandoverMembers.Count: 0 } && onboard.ViewOf("staff") is { HandoverMembers.Count: 0 }, "乗客か駅係員の状態に会話の相手がいる");
+
+            // 車掌どうし。運転士とは混ざらない
+            relay.JoinAsync("old", new CrewJoinRequest { Role = CrewRole.Driver, TrainNumber = "1282C", AllowConductor = true }, "c-old", "").Wait();
+            Guard("guard", "1282C");
+            Guard("guard2", "1282C");
+            Only("guard", [], "許可される前の車掌");
+            relay.JoinAsync("guard", new CrewJoinRequest { Role = CrewRole.Conductor, TrainNumber = "1282C" }, "c-guard", "").Wait();
+            relay.AnswerAsync("old", new ConductorAnswer { RequestId = hub.Request!.RequestId, Accept = true }).Wait();
+            Only("guard", ["guard2", "rider"], "車掌どうし");
+            Only("guard2", ["guard", "rider"], "車掌どうし");
+            Only("old", ["new", "rider"], "車掌がいるときの運転士");
+            need(onboard.ViewOf("guard2") is { HandoverOnly: true, CanHandover: true }, "交代を待つ車掌に、会話だけの状態がない");
+            need(!onboard.SetIntercom("guard2", true).Ok && !onboard.SetBroadcast("guard2", OnboardChannel.Inside).Ok, "許可されていない車掌が放送・連絡を使える");
+            Guard("guard2", "1282C", Away);
+            Only("guard", [], "別の場所の車掌");
+            Guard("guard2", "1282C");
+
+            // 範囲
+            foreach (var (m, on) in new (float?, bool)[] { (20, true), (-20, true), (20.5f, false), (-20.5f, false), (null, false), (float.NaN, false) })
+            {
+                Drive("old", "1282C", m);
+                need(Hears("old").Contains("new") == on && Hears("guard").Contains("guard2") == on, $"停止位置まで {m}m で会話が{(on ? "つながらない" : "つながる")}");
+            }
+            Drive("old", "1282C", 0);
+
+            // 別の場所・別の運行
+            Drive("late", "1383C", 0, inGame: false);
+            Drive("new", "1383C", 0, Away);
+            Only("old", [], "別の場所の運転士");
+            Enter("new", "1284C");
+            Only("old", [], "別の運行の運転士");
+            Enter("new", "1282C");
+            Only("old", ["new", "rider"], "同じ列番の運転士");
+
+            // フリー運転では、つながらない
+            central.SetDiaMode(false);
+            Only("old", [], "フリー運転");
+            Only("guard", [], "フリー運転");
+            central.SetDiaMode(true);
+            Enter("new", "1282C");
+            Only("old", ["new", "rider"], "ダイヤ運転に戻す");
+
+            // 前の運転士が運転画面を出たら終わる
+            Drive("old", "1282C", 0, inGame: false);
+            Only("old", [], "引き継ぎのあと");
+            Only("new", [], "引き継ぎのあと");
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            try { temp.Delete(true); } catch (IOException) { /* 使用中なら残す */ }
+        }
+    }
+}

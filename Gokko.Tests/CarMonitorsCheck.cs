@@ -358,7 +358,7 @@ public static class CarMonitorsCheck
     }
 
     /// <summary>乗務の中継のハブの代わり。運転士に届いた、車掌の申し込みだけを取っておく。</summary>
-    private sealed class FakeHub : IHubContext<CrewHub>, IHubClients, IGroupManager, IClientProxy
+    internal sealed class FakeHub : IHubContext<CrewHub>, IHubClients, IGroupManager, IClientProxy
     {
         public ConductorRequest? Request { get; private set; }
 
