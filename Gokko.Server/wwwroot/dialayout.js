@@ -301,7 +301,8 @@ window.GokkoLayout = (() => {
   // 欄を出す。el は欄そのもの・欄の中の要素のどちらでもよい。
   // もう出ていればその枠（ポップ）を前に出して光らせる。出ていなければ選んでいる枠に出す（固定していれば、固定していない枠に）。
   // 入れ替えた欄は、出したい欄がいた所（型より後ろの見えない枠）へ回す。枠が全部固定なら、ポップで出す
-  function show(el) {
+  // from: 押した要素。その欄が選んでいる枠にあるときは、ほかの枠（なければポップ）に出して、押した欄を残す
+  function show(el, from) {
     const sec = el && el.closest("main > section");
     if (!sec) return;
     const n = count(), shown = st.slots.slice(0, n);
@@ -309,7 +310,8 @@ window.GokkoLayout = (() => {
     if (st.pops[sec.id]) front(sec.id);
     else if (at >= 0) st.active = at;
     else {
-      const free = (i) => narrow.matches || n === 1 || !st.locks[i];
+      const src = from && n > 1 && !narrow.matches ? shown.indexOf(from.closest("main > section")?.id) : -1;
+      const free = (i) => narrow.matches || n === 1 || (!st.locks[i] && i !== src);
       const to = free(st.active) ? st.active : [...Array(n).keys()].find(free);
       if (to == null) { st.pops[sec.id] = {}; }
       else {

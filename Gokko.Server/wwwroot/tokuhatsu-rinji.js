@@ -113,7 +113,7 @@ window.GokkoRinji = (() => {
     let data = { candidates: [], list: [], types: [], stations: [] };
     const form = { train: "", depot: "", split: "", after: "", chain: false, couple: "", cars: 2, sets: [], station: "", type: "普通", number: "", numberTouched: false, dest: "", dep: "", linkTurn: true };
     let plan = null; // スジの案（表で直す）
-    const msg = (m) => onMessage && onMessage(m);
+    const msg = (m, ok) => onMessage && onMessage(m, ok); // ok: 断りではなく、結果・次の手順
 
     el.innerHTML = `<h2>${title}</h2>
       <div class="rj-form">
@@ -200,7 +200,7 @@ window.GokkoRinji = (() => {
       const html = form.sets.map((s, i) => `<button data-set="${i}" title="押すと差し替える編成を選べます" style="min-width:5.5em">${esc(s.set)}</button>`).join(" ")
         + (form.sets.length ? ` <button data-set="-1" title="枠を足す（併結する編成を選ぶ）">＋</button> <b>${setCars()}両</b>` : `<button data-set="-1">編成を選ぶ</button>`);
       const box = $("[data-sets]");
-      if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
+      GokkoDia.patch(box, html);
     }
     const setCars = () => form.sets.reduce((n, s) => n + s.cars, 0);
     function setSets(list) {
@@ -259,7 +259,7 @@ window.GokkoRinji = (() => {
     function drawList() {
       const html = data.list.length === 0 ? `<div class="muted">立てた特発臨はありません</div>`
         : `<table class="ft">${cols(76, 52, 92, 132, 104, 88, 0, 70)}<tr class="muted"><td>列番</td><td>種別</td><td>元の列車</td><td>発</td><td>行先</td><td>後運用</td><td>状態</td><td></td></tr>${data.list.map((r) => `
-          <tr><td><b>${esc(r.number)}</b></td><td>${esc(r.type)}</td><td>${esc(r.from)}${r.depot ? `<br><b>${(r.sets || []).length ? `${esc(setNames(r.sets))}・` : ""}${r.cars}両</b>` : ""}</td>
+          <tr data-k="${esc(r.number)}"><td><b>${esc(r.number)}</b></td><td>${esc(r.type)}</td><td>${esc(r.from)}${r.depot ? `<br><b>${(r.sets || []).length ? `${esc(setNames(r.sets))}・` : ""}${r.cars}両</b>` : ""}</td>
             <td>${esc(r.station)} ${r.track != null ? `${r.track}番線` : "（着いた番線）"}<br>${esc(r.dep)}</td><td>${esc(r.dest)}<br>${esc(r.arr)}着</td>
             <td>${r.couple ? `連結 ${esc(r.couple)}` : r.turn ? esc(r.turn) : `<span class="muted">なし</span>`}</td>
             <td><div class="two">${r.started ? `<span class="ok">${r.depot ? "出庫しました" : r.split ? "切り離して走り出しました" : r.after ? "折り返して走り出しました" : "列番を変えて走り出しました"}</span>`
@@ -269,7 +269,7 @@ window.GokkoRinji = (() => {
               : `<span class="muted">${esc(r.from)} が ${esc(r.station)} で変わるのを待っています</span>`}</div></td>
             <td><button data-cancel="${esc(r.number)}" class="danger">取消</button></td></tr>`).join("")}</table>`;
       const box = $("[data-list]");
-      if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
+      GokkoDia.patch(box, html);
     }
 
     const drawPlan = () => { $("[data-plan]").innerHTML = plan ? planTable(plan, form.number, form.linkTurn, "", form.couple, form.chain) : ""; };
@@ -345,12 +345,13 @@ window.GokkoRinji = (() => {
           + (form.couple ? `終点に着いたら連${form.couple}に変わり、${form.couple} に連結します。` : "")
           + (form.chain && !form.couple ? `立てたあと、${plan.stops[plan.stops.length - 1].name}で折り返す次の特発臨を続けて入れます。` : "")))) return;
         try {
+          const made = form.number;
           await api("POST", "/rinji", createBody(plan, form.number, form.linkTurn, form.couple));
           // 次運用も特発臨: 立てた特発臨の終点で折り返す次の特発臨を、続けて入れる（発駅はその終点。種別は引き継ぐ）
           const chainFrom = form.chain && !form.couple ? { number: form.number, station: plan.stops[plan.stops.length - 1].st } : null;
           plan = null; form.sets = []; drawSets(); form.couple = ""; form.chain = false; form.numberTouched = false; form.number = ""; f("number").value = ""; form.dep = ""; f("dep").value = "";
           if (chainFrom) { form.after = chainFrom.number; form.train = ""; form.depot = ""; form.split = ""; form.station = chainFrom.station; form.dest = ""; form.linkTurn = false; }
-          drawPlan(); msg(chainFrom ? `続けて、${chainFrom.number} の終点で折り返す特発臨の行先・列番を入れ、［時刻を引く］を押してください` : ""); await refresh();
+          drawPlan(); msg(chainFrom ? `特発臨 ${made} を立てました。続けて、終点で折り返す特発臨の行先・列番を入れ、［時刻を引く］を押してください` : `特発臨 ${made} を立てました`, true); await refresh();
         } catch (e) { msg(e.message); }
       } else if (b.dataset.cancel) {
         const r = data.list.find((x) => x.number === b.dataset.cancel);
