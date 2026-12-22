@@ -1,4 +1,6 @@
+using Gokko.Common;
 using Gokko.Server;
+using Gokko.Common;
 using Gokko.Server.Services;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -92,6 +94,24 @@ public static class RadioBandCheck
             radio.EndCallOf(b);
             need(radio.StartBroadcast("d3").Ok, "空いていれば一斉通告できる");
             need(radio.StartAutoCall(c) == null, "一斉通告のあいだは、自動の司令も応答しない");
+
+            // ---- 応答の番号（応答のチャイム）と、司令員が見られる通話の文字 ----
+            radio.EndCallOf("d3");
+            players.Add("p1", default);
+            need(radio.RequestCall(c).Ok, "呼び出せる");
+            var request = RequestOf("2060C");
+            need(radio.Answer("d1", request, true).Ok, "司令員1 が個別で応答できる");
+            TrainRadioCall Seen(string viewer) => radio.Views(fresh: true)[viewer].Audible.FirstOrDefault(x => x.Dispatcher.Id == "d1")!;
+            need(Seen("d1").AnsweredId == request, "呼出に応答した通話には、呼出の番号が入る");
+            radio.ChangeMode("d1", radio.CallIdOf("d1")!.Value, false);
+            need(Seen("d1").AnsweredId == request, "共通・個別を切り替えても、呼出の番号は変わらない");
+            radio.ChangeMode("d1", radio.CallIdOf("d1")!.Value, true);
+            need(radio.PostText("d1", "テスト"), "通話に文字を出せる");
+            need(Seen("d2").Texts.Any(t => t.Text == "テスト"), "ほかの司令員は、個別通話の文字も見られる");
+            need(Seen("p1") == null, "司令員でない人には、ほかの人の個別通話は配らない");
+            radio.EndCallOf("d1");
+            need(radio.CallTrain("d1", c).Ok, "司令員から呼び出せる");
+            need(Seen("d1").AnsweredId == 0, "司令員から呼び出した通話には、呼出の番号を入れない");
         }
         finally
         {

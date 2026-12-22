@@ -24,6 +24,10 @@ public sealed class RadioTextForm : Form
     private readonly TextBox _free = new() { Dock = DockStyle.Fill, MaxLength = RadioTextSend.MaxFree, PlaceholderText = "手打ちの文（司令員と話しているときだけ）" };
     private readonly Button _send = new() { Text = "送る", Dock = DockStyle.Right, Width = 72, FlatStyle = FlatStyle.Flat, BackColor = KeyOn };
     private readonly Button _clear = new() { Text = "消す", Dock = DockStyle.Right, Width = 60, FlatStyle = FlatStyle.Flat, BackColor = Key };
+    // 司令員: どの通話の文字を見るか（ほかの司令員の通話・個別通話も選べる）
+    private readonly ComboBox _calls = new() { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList, Visible = false };
+    private readonly Panel _bottom = new() { Dock = DockStyle.Bottom, Height = 112, Padding = new Padding(6, 0, 6, 6) };
+    private string _callsKey = "";
     private readonly SplitContainer _split = new() { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal, SplitterWidth = 5, BackColor = Back };
 
     private readonly List<RadioTextButton> _chosen = new();
@@ -37,6 +41,9 @@ public sealed class RadioTextForm : Form
 
     /// <summary>旧の報告ボタン（言い回しの ID）を押した。</summary>
     public event Action<string>? PhrasePressed;
+
+    /// <summary>見る通話を選んだ（通話の番号）。</summary>
+    public event Action<long>? CallSelected;
 
     public RadioTextForm()
     {
@@ -72,7 +79,7 @@ public sealed class RadioTextForm : Form
         _split.Panel1.Controls.Add(top);
         _split.Panel2.Controls.Add(_buttons);
 
-        var bottom = new Panel { Dock = DockStyle.Bottom, Height = 112, Padding = new Padding(6, 0, 6, 6) };
+        var bottom = _bottom;
         var row = new Panel { Dock = DockStyle.Bottom, Height = 32 };
         row.Controls.Add(_free);
         row.Controls.Add(_clear);
@@ -83,6 +90,8 @@ public sealed class RadioTextForm : Form
         Controls.Add(_split);
         Controls.Add(bottom);
         Controls.Add(_caption);
+        Controls.Add(_calls);
+        _calls.SelectionChangeCommitted += (_, _) => { if (_calls.SelectedItem is CallItem c) CallSelected?.Invoke(c.Id); };
         Shown += (_, _) => { try { _split.SplitterDistance = 180; } catch (InvalidOperationException) { } };
 
         _clear.Click += (_, _) => { _chosen.Clear(); _free.Clear(); UpdatePreview(); };
@@ -96,6 +105,41 @@ public sealed class RadioTextForm : Form
         };
     }
 
+    private sealed record CallItem(long Id, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
+    /// <summary>選べる通話と、いま表示している通話を入れる。空なら欄を出さない。</summary>
+    public void SetCalls(IReadOnlyList<(long Id, string Label)> calls, long shown)
+    {
+        if (_calls.DroppedDown) return; // 選んでいる途中は作り直さない
+        _calls.Visible = calls.Count > 0;
+        var key = string.Join("|", calls.Select(c => c.Id + ":" + c.Label));
+        if (key != _callsKey)
+        {
+            _callsKey = key;
+            _calls.Items.Clear();
+            foreach (var (id, label) in calls) _calls.Items.Add(new CallItem(id, label));
+        }
+        var index = calls.ToList().FindIndex(c => c.Id == shown);
+        if (_calls.SelectedIndex != index) _calls.SelectedIndex = index;
+    }
+
+    /// <summary>自分の入っていない通話の文字を見るだけにする（送る欄・ボタンは隠す。組みかけの文は残る）。</summary>
+    public void SetViewOnly(string caption, IReadOnlyList<RadioTextLine> lines)
+    {
+        _caption.Text = caption;
+        ShowInput(false);
+        SetLog(lines);
+    }
+
+    private void ShowInput(bool on)
+    {
+        _bottom.Visible = on;
+        _split.Panel2Collapsed = !on;
+    }
+
     private sealed record LogItem(string Text, bool FromDispatcher)
     {
         public override string ToString() => Text;
@@ -104,6 +148,7 @@ public sealed class RadioTextForm : Form
     /// <summary>通話の文字・文を組むボタン・文の頭・手打ちの可否を入れる（変わったところだけ作り直す）。</summary>
     public void SetState(string caption, IReadOnlyList<RadioTextLine> lines, IReadOnlyList<RadioTextButton> buttons, string head, bool free)
     {
+        ShowInput(true);
         _caption.Text = caption;
         _head = head;
         SetLog(lines);
@@ -125,6 +170,7 @@ public sealed class RadioTextForm : Form
     /// <summary>旧の報告ボタン（押したらすぐ送る言い回し）を出す。</summary>
     public void SetPhraseButtons(string caption, IReadOnlyList<RadioTextLine> lines, IReadOnlyList<RadioPhraseButton> buttons)
     {
+        ShowInput(true);
         _caption.Text = caption;
         _head = "";
         SetLog(lines);
