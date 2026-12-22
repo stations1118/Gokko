@@ -24,6 +24,10 @@
   * { box-sizing: border-box; }
   body { margin: 0; padding: 12px 16px; background: var(--panel); color: var(--text); font: 14px/1.5 "Yu Gothic UI", "Hiragino Sans", system-ui, sans-serif; }
   body.embed { padding: 0; }
+  /* 埋め込み: 上のボタンは3行に固定し、枠が細いときは、並びを変えずに縮める（下限75%。それより細ければ横に送る） */
+  body.embed #diagramFilter { display: block; overflow-x: auto; margin-bottom: 6px; }
+  body.embed .dg-line { display: flex; flex-wrap: nowrap; gap: 6px; margin-bottom: 4px; white-space: nowrap; }
+  body.embed .dg-group { flex: none; flex-wrap: nowrap; }
   input, button, select { font: inherit; color: inherit; }
   input, select { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
   button { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
@@ -79,6 +83,8 @@
     const f = $("diagramFilter");
     f.className = "row";
     $("main").insertBefore(f, $("diagram"));
+    const fit = () => { f.style.zoom = Math.min(1, Math.max(0.75, document.documentElement.clientWidth / 780)); };
+    window.addEventListener("resize", fit); fit();
     $("tools").remove();
     $("login").remove();
   } else {

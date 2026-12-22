@@ -15,10 +15,10 @@
     if (!res.ok || !json) return; // 読めないときは、上の接続の表示に任せる
     const t = json.tickets || [];
     const html = t.length === 0 ? `<div class="muted">今日の運転通告券はありません</div>`
-      : `<table><tr class="muted"><td>通告番号</td><td>列車</td><td>発令</td><td>本文</td><td>受領</td></tr>${t.map((n) => `
+      : `<table class="ft">${GokkoDia.cols(132, 72, 56, 0, 170)}<tr class="muted"><td>通告番号</td><td>列車</td><td>発令</td><td>本文</td><td>受領</td></tr>${t.map((n) => `
           <tr${n.cancelled ? ` style="opacity:.6"` : ""}><td style="white-space:nowrap">${esc(n.title)}</td><td><b>${esc(n.train)}</b></td><td>${esc(n.gameTime)}</td>
-            <td${n.cancelled ? ` style="text-decoration:line-through"` : ""}>${n.lines.map(esc).join("<br>")}</td>
-            <td style="white-space:nowrap">${[
+            <td class="wrap"${n.cancelled ? ` style="text-decoration:line-through"` : ""}>${n.lines.map(esc).join("<br>")}</td>
+            <td class="wrap">${[
               ...(n.cancelled ? [`<span class="muted">取消（第 ${esc(n.cancelledBy)} 号）</span>`] : []),
               ...n.receipts.map((r) => r.auto
                 ? `<span class="muted" title="自動運転列車あての券は、サーバーが受領にします">受領 ${esc(r.gameTime)} ${esc(r.name)}</span>`

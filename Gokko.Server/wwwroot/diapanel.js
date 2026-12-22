@@ -18,6 +18,71 @@
   const markText = (m) => (m ? `${m.label || ""} ${m.at ? hhmm(Date.parse(m.at), false) + "に入れた" : ""}`.trim() : "");
   const fixedText = (fixed, m) => (fixed ? "指定中" + (markText(m) ? "・" + markText(m) : "") : "自動・見込み順");
 
+  // ---- 配置の決まり: 文字の長さ・件数・状態で、ボタンの位置を動かさない ----
+  // .ft: 列の幅を決めた表（cols で幅を書く。0 は残り全部）。中の文字は改行せず、入らない分は「…」。.tall は2行ぶんの高さにそろえる
+  // .one: 1行だけ。.two: 長い文は2行まで。どちらも、入らないときはマウスを乗せると全文を出す（tips）
+  const cols = (...w) => `<colgroup>${w.map((x) => (x ? `<col style="width:${x}px">` : "<col>")).join("")}</colgroup>`;
+  function tips(doc) {
+    doc.addEventListener("mouseover", (ev) => {
+      const el = ev.target.closest && ev.target.closest(".one, .two, .ft td, h2");
+      if (!el || (el.title && !el.dataset.tip) || el.querySelector("button, select, input")) return;
+      const cut = el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1;
+      if (cut) { el.title = el.innerText.trim(); el.dataset.tip = "1"; } else if (el.dataset.tip) { el.removeAttribute("title"); delete el.dataset.tip; }
+    });
+  }
+  tips(document);
+
+  // 列車別設定の配置。文字の長さ・状態でボタンの位置が動かないように、列の幅と行の高さを決めておく（駅名・番線・ボタンの文字は改行しない。長い状態は2行まで）
+  const style = document.createElement("style");
+  style.textContent = `
+    .ft { table-layout: fixed; width: 100%; min-width: 620px; }
+    .ft td, .ft th { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .ft td.wrap { white-space: normal; overflow-wrap: anywhere; }
+    .ft.tall td { height: 42px; }
+    .ft button { white-space: nowrap; }
+    .one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    .two { font-size: 12px; line-height: 17px; max-height: 34px; min-width: 0; white-space: normal; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+    .row.fix { flex-wrap: nowrap; white-space: nowrap; }
+    section:not([data-fit]) .row.fix { flex-wrap: wrap; }
+    .dg-line { display: contents; }
+    .dg-group { flex-wrap: wrap; }
+    /* 縮小のない画面（管理画面）では、入りきらない表は欄の中で横に送る */
+    section:not([data-fit]):has(.te, .ft, .sm, .sm-g, .mrBar) { overflow-x: auto; }
+    .oe-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px 16px; }
+    .dl-wide .oe-cols, .wide .oe-cols { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+    .oe-col { min-width: 0; min-height: 312px; }
+    .oe-col select[data-pick-col] { flex: 0 1 280px; min-width: 0; }
+    .oe-top { display: grid; grid-template-columns: minmax(0, 1fr) 112px 100px; gap: 6px; align-items: center; margin: 4px 0; min-width: 0; }
+    .oe-top button { padding: 4px 0; white-space: nowrap; }
+    .oe-col .oe-list { height: 230px; overflow: auto; scrollbar-gutter: stable; }
+    .oe-col.oe-sec .oe-list { height: 470px; }
+    .oe-list select { width: 100%; padding: 4px 2px; }
+    .oe-list .ft { min-width: 600px; } /* 縦のスクロールバーの分だけ狭い */
+    .oe-list .ft td { height: 34px; padding: 2px 3px; }
+    .oe-list td button[data-up], .oe-list td button[data-down], .oe-list td button[data-sup], .oe-list td button[data-sdown] { width: 32px; padding: 3px 0; }
+    .oe-warn { color: #e07000; font-size: 12px; }
+    .sm { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; min-width: 620px; }
+    .sm-i { display: grid; grid-template-columns: 88px 96px minmax(0, 1fr); column-gap: 6px; align-items: center; height: 36px; white-space: nowrap; }
+    .sm-g { display: grid; grid-template-columns: 220px 40px minmax(0, 1fr); column-gap: 8px; align-items: center; height: 36px; white-space: nowrap; min-width: 620px; }
+    .te { min-width: 620px; }
+    .te .te-pick { width: 360px; }
+    .te .te-turn { min-height: 98px; margin: 6px 0 8px; }
+    .te .te-turn select { width: 360px; }
+    .te-head, .te-row { display: grid; grid-template-columns: 92px 100px 184px minmax(0, 1fr); column-gap: 8px; align-items: center; white-space: nowrap; border-bottom: 1px solid var(--line); }
+    .te-head { padding: 3px 4px; color: var(--muted); }
+    .te-row { grid-template-rows: 36px 34px; padding: 4px; }
+    .te-row.te-one { grid-template-rows: 36px; } /* 進路を扱わない駅は、ボタンの段がない */
+    .te-row > .te-name { font-weight: bold; }
+    .te-row select { width: 100%; min-width: 0; }
+    .te-row select.te-set { border-color: var(--accent); color: var(--accent); font-weight: bold; } /* 手で指定しているもの */
+    .te-row select option { color: var(--text); font-weight: normal; }
+    .te-row > .te-src { font-size: 12px; color: var(--muted); }
+    .te-row > .te-status { font-size: 12px; line-height: 17px; max-height: 34px; white-space: normal; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+    .te-row > .te-btns { grid-column: 2 / -1; display: grid; grid-template-columns: 88px 88px 80px 112px 116px; column-gap: 6px; align-items: center; }
+    .te-btns button { padding: 4px 0; white-space: nowrap; }
+  `;
+  document.head.append(style);
+
   // ---- 出発順序（駅）・走行順（単線区間）の表。seq は列番の並び（▲▼で入れ替える） ----
   function stationOrderHtml(ord, seq) {
     const info = Object.fromEntries(ord.trains.map((t) => [t.train, t]));
@@ -34,19 +99,23 @@
         <td class="muted">${esc(t.direction || "")}・${esc(t.stop || "")}</td>
         <td>${trackSel}</td>
         <td class="muted">${eta(t.eta)}</td>
-        <td style="white-space:nowrap" title="発車時刻を手で決める（この30秒前まで出発を開通させません）">${t.departable || t.departAt
-          ? `発 <input type="time" step="1" data-depart-train="${esc(tr)}" data-depart-station="${esc(ord.station)}" value="${t.departAt ? hhmm(Date.parse(t.departAt), true) : ""}" style="width:7.5em">${
-              t.departAt ? `<button data-depart-clear="${esc(tr)}" data-depart-station="${esc(ord.station)}" title="発車時刻の指定を外す">×</button>` : ""}` : ""}</td>
-        <td style="white-space:nowrap"><button data-up="${i}" ${i === 0 ? "disabled" : ""}>▲</button><button data-down="${i}" ${i === seq.length - 1 ? "disabled" : ""}>▼</button></td>
-      </tr>${t.warning ? `<tr><td></td><td colspan="5" style="color:#e07000; font-size:12px">⚠ ${esc(t.warning)}</td></tr>` : ""}`;
+        <td title="発車時刻を手で決める（この30秒前まで出発を開通させません）">${t.departable || t.departAt
+          ? `発 <input type="time" step="1" data-depart-train="${esc(tr)}" data-depart-station="${esc(ord.station)}" value="${t.departAt ? hhmm(Date.parse(t.departAt), true) : ""}" style="width:8em; padding:4px 2px">${
+              t.departAt ? ` <button data-depart-clear="${esc(tr)}" data-depart-station="${esc(ord.station)}" title="発車時刻の指定を外す" style="padding:3px 6px">×</button>` : ""}` : ""}</td>
+        <td><button data-up="${i}" ${i === 0 ? "disabled" : ""}>▲</button><button data-down="${i}" ${i === seq.length - 1 ? "disabled" : ""}>▼</button></td>
+        <td class="oe-warn"${t.warning ? ` title="${esc(t.warning)}"` : ""}>${t.warning ? "⚠" : ""}</td></tr>`;
     }).join("");
-    return `<div style="margin:4px 0"><b>${esc(ord.name)}の出発順序</b>
-        <span class="muted">（${esc(fixedText(ord.fixedOrder, ord.orderBy))}${ord.loopTrack ? "、待避線 " + esc(ord.loopTrack) : ""}）</span></div>
-      ${seq.length === 0 ? `<div class="muted">この駅を通る列車がいません</div>` : `<table style="font-size:12px">${rows}</table>`}
-      <div class="row" style="margin:6px 0 0">
-        <button data-order="set" class="primary" ${seq.length < 2 ? "disabled" : ""}>この順で決定</button>
-        <button data-order="clear" ${ord.fixedOrder ? "" : "disabled"}>自動に戻す</button></div>`;
+    // 警告の文は、行の間にはさむと下の行がずれるので、表の下にまとめる
+    const warns = seq.filter((tr) => (info[tr] || {}).warning).map((tr) => `<div class="oe-warn">⚠ ${esc(tr)}: ${esc(info[tr].warning)}</div>`).join("");
+    return `${orderTop(`${ord.name}の出発順序`, `${fixedText(ord.fixedOrder, ord.orderBy)}${ord.loopTrack ? "、待避線 " + ord.loopTrack : ""}`, "order", seq.length, ord.fixedOrder)}
+      <div class="oe-list">${seq.length === 0 ? `<div class="muted">この駅を通る列車がいません</div>`
+        : `<table class="ft" style="font-size:12px">${cols(22, 112, 82, 92, 62, 0, 72, 22)}${rows}</table>${warns}`}</div>`;
   }
+
+  // 順序の表の上の行（名前・決め方と、決定・自動に戻す）。本数でボタンが動かないように、表の上に置く
+  const orderTop = (name, how, data, count, fixed) => `<div class="oe-top"><div class="one"><b>${esc(name)}</b> <span class="muted">（${esc(how)}）</span></div>
+      <button data-${data}="set" class="primary" ${count < 2 ? "disabled" : ""}>この順で決定</button>
+      <button data-${data}="clear" ${fixed ? "" : "disabled"}>自動に戻す</button></div>`;
 
   // 入力したロープレ時刻 → 実際の時刻（ISO。サーバーに送る）
   function timeToIso(v) {
@@ -62,15 +131,12 @@
         <td style="color:${TYPE_COLORS[t.type] || "inherit"}"><b>${esc(tr)}</b> ${esc(t.type || "")}</td>
         <td class="muted">${esc(t.direction || "")}・${esc(t.from || "")}から</td>
         <td class="muted">${eta(t.eta)}</td>
-        <td style="white-space:nowrap"><button data-sup="${i}" ${i === 0 ? "disabled" : ""}>▲</button><button data-sdown="${i}" ${i === seq.length - 1 ? "disabled" : ""}>▼</button></td>
+        <td><button data-sup="${i}" ${i === 0 ? "disabled" : ""}>▲</button><button data-sdown="${i}" ${i === seq.length - 1 ? "disabled" : ""}>▼</button></td>
       </tr>`;
     }).join("");
-    return `<div style="margin:4px 0"><b>${esc(sec.name)}（単線）の走行順</b>
-        <span class="muted">（${esc(fixedText(sec.fixedOrder, sec.orderBy))}）</span></div>
-      ${seq.length === 0 ? `<div class="muted">この区間を通る列車がいません</div>` : `<table style="font-size:12px">${rows}</table>`}
-      <div class="row" style="margin:6px 0 0">
-        <button data-sorder="set" class="primary" ${seq.length < 2 ? "disabled" : ""}>この順で決定</button>
-        <button data-sorder="clear" ${sec.fixedOrder ? "" : "disabled"}>自動に戻す</button></div>`;
+    return `${orderTop(`${sec.name}（単線）の走行順`, fixedText(sec.fixedOrder, sec.orderBy), "sorder", seq.length, sec.fixedOrder)}
+      <div class="oe-list">${seq.length === 0 ? `<div class="muted">この区間を通る列車がいません</div>`
+        : `<table class="ft" style="font-size:12px">${cols(22, 130, 0, 90, 72)}${rows}</table>`}</div>`;
   }
 
   const swap = (arr, i, j) => { [arr[i], arr[j]] = [arr[j], arr[i]]; };
@@ -129,11 +195,11 @@
             `<button data-turn-direct="${k}" title="終点の ${k}番線に着けて、入換せずにそのまま ${esc(t.number || "")} で折り返す。着く列車と ${esc(t.number || "")} の番線を ${k}番線に指定します（取消で元に戻す）">${k}番線で直接折返</button>`).join("")}</div>`
         : "";
     return `<div>後運用 ${now}${unyo != null ? ` <span class="muted">（${unyo}運行）</span>` : ""}${
-        t.changed && t.direct == null ? ` <span style="color:#e07000">差し替え中（元 ${esc(t.original || "なし")}）</span>` : ""}</div>${direct}
+        t.changed && t.direct == null ? ` <span style="color:#e07000">差し替え中（元 ${esc(t.original || "なし")}）</span>` : ""}</div>
       <div class="row" style="margin:4px 0 0">${cands.length
         ? `<select data-turn-pick="1">${opts}</select><button data-turn-set="1" class="primary" ${pick ? "" : "disabled"}>差し替え</button>`
         : `<span class="muted">終点から出る列車で、差し替えられるものはありません</span>`}
-        ${t.cancelable ? `<button data-turn-cancel="1" title="いちばん新しい差し替えを取り消して、元の後運用に戻す">取消</button>` : ""}</div>`;
+        ${t.cancelable ? `<button data-turn-cancel="1" title="いちばん新しい差し替えを取り消して、元の後運用に戻す">取消</button>` : ""}</div>${direct}`;
   }
 
   // ---- 途中折返し（◆の窓。この駅で打ち切って、反対向きに出る列車に折り返す） ----
@@ -195,7 +261,7 @@
   // ポップアップを開けないときの、画面の右下の枠
   function framedWindow() {
     const box = document.createElement("div");
-    box.style.cssText = "position:fixed; right:16px; bottom:16px; z-index:40; width:min(500px, calc(100vw - 32px)); height:min(640px, calc(100vh - 32px));"
+    box.style.cssText = "position:fixed; right:16px; bottom:16px; z-index:40; width:min(670px, calc(100vw - 32px)); height:min(700px, calc(100vh - 32px));"
       + " display:flex; flex-direction:column; background:var(--panel, #fff); border:1px solid var(--line, #ccc); border-radius:8px; box-shadow:0 4px 16px rgba(0,0,0,.3); overflow:hidden";
     box.innerHTML = `<div style="display:flex; align-items:center; padding:4px 8px; border-bottom:1px solid var(--line, #ccc); font-size:12px; color:var(--muted, #666)">
         <span style="flex:1">列車の扱い（ポップアップが止められているので、この画面の中に出しています）</span>
@@ -212,7 +278,7 @@
   function popupWindow() {
     let win = popup && !winClosed(popup.win) ? popup.win : null;
     if (!win) {
-      try { win = window.open("", "gokkoMarker", "popup=yes,width=520,height=660"); } catch (e) { win = null; }
+      try { win = window.open("", "gokkoMarker", "popup=yes,width=690,height=720"); } catch (e) { win = null; }
       if (!win) win = framedWindow();
     }
     if (win.gokkoOwner !== window) {
@@ -222,11 +288,16 @@
       d.open();
       d.write(`<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>列車の扱い</title>${styles}
         <style>body { padding: 12px; } table { border-collapse: collapse; } td { padding: 2px 6px; vertical-align: middle; }
-          .grp { margin: 10px 0 0; border-top: 1px solid var(--line); padding-top: 8px; } .grp > .ttl { font-size: 12px; color: var(--muted); margin-bottom: 4px; }</style>
+          .grp { margin: 10px 0 0; border-top: 1px solid var(--line); padding-top: 8px; } .grp > .ttl { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+          #m { min-width: 640px; } .pg { display: grid; gap: 8px; min-height: 31px; align-items: center; } .pg button { padding: 4px 0; white-space: nowrap; } .grp select { max-width: 400px; }</style>
         </head><body><div id="m"></div></body></html>`);
       d.close();
       win.gokkoOwner = window;
       if (frame) win.gokkoFrame = frame;
+      tips(d);
+      // ウィンドウを細くしても、ボタンの並びは変えずに中身を縮める（下限75%。それより細ければ横に送る）
+      const fitWin = () => { d.body.style.zoom = Math.min(1, Math.max(0.75, (win.innerWidth - 18) / 664)); };
+      win.addEventListener("resize", fitWin); fitWin();
       const el = d.getElementById("m");
       el.addEventListener("click", onPopupClick);
       el.addEventListener("change", onPopupChange);
@@ -295,7 +366,7 @@
   }
 
   function popupHtml(p, { tr, m, ord, sec }) {
-    const err = p.error ? `<div style="color:var(--danger); margin-bottom:6px">${esc(p.error)}</div>` : "";
+    const err = `<div class="two" style="color:var(--danger); height:34px; margin-bottom:4px">${esc(p.error || "")}</div>`; // 出ていないときも高さを空けておく
     if (!m) return `${err}<div style="margin-bottom:8px; font-size:16px"><b>${esc(p.train)}</b></div>
       <div class="muted">${tr ? "この駅はもう過ぎたか、扱わない駅になりました" : "この列車は図にいません（運転を終えたか、在線を共有していません）"}。図の◆を押して選び直してください。</div>
       <div class="row" style="margin-top:10px"><button data-close="1">閉じる</button></div>`;
@@ -310,27 +381,28 @@
           <span class="muted" style="font-size:13px">${esc(tr.type || "")}・${esc(tr.direction || "")}</span>
           <b style="margin-left:6px">${esc(m.name)}</b></div>
         <div>${m.track == null ? "通過" : m.track + "番線"} <span class="muted">（${esc(m.trackSource)}）・${esc(m.source)} ${hhmm(new Date(m.t).getTime(), true)}</span></div>
-        <div class="muted" style="font-size:12px">${esc(m.status)}</div>
+        <div class="muted two" style="height:34px">${esc(m.status)}</div>
         <div class="grp"><div class="ttl">番線</div>
           ${m.changeable ? `<div class="row" style="margin:0">${m.options.map((o) => btn(`data-pick="${o}"`, o === m.track, `${o}番線`)).join("")}
               ${btn(`data-pick=""`, false, "所定に戻す")}</div>`
-            : `<div class="muted">${(m.options || []).length > 1 ? "列車がもうこの駅の進路に入っているので、変えられません" : "この駅で選べる番線はありません"}</div>`}</div>
+            : `<div class="muted" style="height:31px; line-height:31px">${(m.options || []).length > 1 ? "列車がもうこの駅の進路に入っているので、変えられません" : "この駅で選べる番線はありません"}</div>`}</div>
+        <div class="grp"><div class="ttl">抑止・開通</div><div class="pg" style="grid-template-columns:160px 160px 120px">
+          ${btn(`data-hold="arrive"`, m.holdArrive, m.holdArrive ? "場内抑止中（解除）" : "場内抑止", "場内信号を出させない。開通済みでも、列車がまだ接近していなければ取り消す", "danger")}
+          ${btn(`data-hold="depart"`, m.holdDepart, m.holdDepart ? "出発抑止中（解除）" : "出発抑止", "出発信号を出させない。開通済みでも、列車がまだ接近していなければ取り消す", "danger")}
+          <button class="${m.holdArrive || m.holdDepart ? "" : "primary"}" data-act="force" title="抑止を外し、安全を確認でき次第、自動で開通させる">自動開通</button></div></div>
+        <div class="grp"><div class="ttl">停車・通過（いまは${esc(m.stopType || "")}${stopNow ? `・${esc(stopNow)}の指定中` : ""}）</div>
+          <div class="pg" style="grid-template-columns:60px 172px 172px 84px 84px">${stopBtns}</div></div>
+        ${"" /* ここから下は、列車の状態で出たり消えたりする。上のボタンの位置が動かないように、あとに置く */}
         ${tr.turn ? `<div class="grp"><div class="ttl">後運用（遅れたときに、終点から別の運用につなぐ。運行番号ごと入れ替わります）</div>${turnHtml(tr.turn, tr.unyo, p.turnPick)}</div>` : ""}
         ${midTurnHtml(tr.turn, m.stationId, p.midPick)}
         ${stopNow === "打ち切り" && window.GokkoRinji && !(tr.turn && tr.turn.midway && tr.turn.midway.station === m.stationId) // 途中折返しで打ち切っている駅では、特発臨は立てない
           ? GokkoRinji.popupHtml(p, tr, m, () => updatePopup(p.diagram, true)) : ""}
-        <div class="grp"><div class="ttl">停車・通過（いまは${esc(m.stopType || "")}${stopNow ? `・${esc(stopNow)}の指定中` : ""}）</div>
-          <div class="row" style="margin:0">${stopBtns}</div></div>
         ${m.draggable || m.departAt ? `<div class="grp"><div class="ttl">発車時刻（この30秒前まで出発を開通させません。図の◆を横にずらしても決められます）</div>
           <div class="row" style="margin:0">発 <input type="time" step="1" data-depart="1" value="${m.departAt ? hhmm(Date.parse(m.departAt), true) : ""}" style="width:8em">
             ${m.departAt ? btn(`data-depart-off="1"`, false, "指定を外す") : ""}</div></div>` : ""}
         ${m.manual && m.manual.length ? `<div class="grp"><div class="ttl">駅扱い（連動に問題がなければ、抑止・待ちを無視して開通）</div>
           <div class="row" style="margin:0">${m.manual.map((x) => `<button data-manual="${esc(x.action)}" data-label="${esc(x.label)}">${esc(x.label)}</button>`).join("")}
             ${m.manualTaken ? `<button class="danger" data-manual-cancel="1" title="駅扱いで取った進路を取り消して、抑止にする（抑止を解くと、自動で取り直します）">駅扱いを取消</button>` : ""}</div></div>` : ""}
-        <div class="grp"><div class="ttl">抑止・開通</div><div class="row" style="margin:0">
-          ${btn(`data-hold="arrive"`, m.holdArrive, m.holdArrive ? "場内抑止中（解除）" : "場内抑止", "場内信号を出させない。開通済みでも、列車がまだ接近していなければ取り消す", "danger")}
-          ${btn(`data-hold="depart"`, m.holdDepart, m.holdDepart ? "出発抑止中（解除）" : "出発抑止", "出発信号を出させない。開通済みでも、列車がまだ接近していなければ取り消す", "danger")}
-          <button class="primary" data-act="force" title="抑止を外し、安全を確認でき次第、自動で開通させる">自動開通</button></div></div>
         ${ord ? `<div class="grp">${stationOrderHtml(ord, p.seq)}</div>` : ""}
         ${sec ? `<div class="grp">${sectionOrderHtml(sec, p.sseq)}</div>` : ""}
         <div class="row" style="margin-top:12px"><button data-close="1">閉じる</button></div>`;
@@ -432,8 +504,8 @@
         return `<option value="${esc(o.station)}" ${pick[d] === o.station ? "selected" : ""}>${esc(o.name)}（${n}本${fixed ? "・指定中" : ""}）</option>`;
       }).join("");
       const o = dirOrder(station(pick[d]), d);
-      return `<div data-col="${d}" style="min-width:0">
-          <div class="row"><b>${d}</b><select data-pick-col="${d}"><option value="">駅を選ぶ</option>${opts}</select>
+      return `<div class="oe-col" data-col="${d}">
+          <div class="row fix"><b>${d}</b><select data-pick-col="${d}"><option value="">駅を選ぶ</option>${opts}</select>
             ${dirty[d] ? `<span class="muted">並べ替え中</span>` : ""}</div>
           ${o ? stationOrderHtml(o, seq[d]) : ""}</div>`;
     }
@@ -441,8 +513,8 @@
     function secHtml() {
       const opts = (diagram.sections || []).map((s) => `<option value="${esc(s.a)}|${esc(s.b)}" ${pick.sec === `${s.a}|${s.b}` ? "selected" : ""}>${esc(s.name)}（${s.trains.length}本${s.fixedOrder ? "・指定中" : ""}）</option>`).join("");
       const s = section(pick.sec);
-      return `<div data-col="sec">
-          <div class="row"><select data-pick-col="sec"><option value="">単線区間を選ぶ</option>${opts}</select>
+      return `<div class="oe-col oe-sec" data-col="sec">
+          <div class="row fix"><select data-pick-col="sec"><option value="">単線区間を選ぶ</option>${opts}</select>
             ${dirty.sec ? `<span class="muted">並べ替え中</span>` : ""}</div>
           ${s ? sectionOrderHtml(s, seq.sec) : ""}</div>`;
     }
@@ -456,10 +528,10 @@
           .map((d) => `${o.name} ${d}${markText(d === "上り" ? o.orderByUp : o.orderByDown) ? "（" + markText(d === "上り" ? o.orderByUp : o.orderByDown) + "）" : ""}`)),
         ...(diagram.sections || []).filter((s) => s.fixedOrder).map((s) => `${s.name}${markText(s.orderBy) ? "（" + markText(s.orderBy) + "）" : ""}`)
       ];
-      el.innerHTML = `<div class="row">${tabBtn("dep", "出発順序（上下別）")}${tabBtn("sec", "単線区間の走行順（上下とも）")}</div>
-        <div class="muted" style="font-size:12px; margin:4px 0">手で決めた並び: ${fixedList.length ? esc(fixedList.join("・")) : "なし"}</div>
+      el.innerHTML = `<div class="row fix">${tabBtn("dep", "出発順序（上下別）")}${tabBtn("sec", "単線区間の走行順（上下とも）")}</div>
+        <div class="muted one" style="font-size:12px; margin:4px 0">手で決めた並び: ${fixedList.length ? esc(fixedList.join("・")) : "なし"}</div>
         ${tab === "dep"
-          ? `<div style="display:grid; gap:16px; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr))">${DIRS.map(colHtml).join("")}</div>`
+          ? `<div class="oe-cols">${DIRS.map(colHtml).join("")}</div>`
           : secHtml()}`;
     }
 
@@ -557,48 +629,50 @@
     }
 
     function table(t) {
-      return `<div class="scroll" style="overflow-x:auto"><table>
-        <thead style="white-space:nowrap"><tr><td class="muted">駅</td><td class="muted">停車</td><td class="muted">番線</td><td class="muted">決め方</td><td class="muted">状態</td><td></td></tr></thead>
-        <tbody>${withStopStations(t).map((s) => {
+      return `<div class="te-head"><span>駅</span><span>番線</span><span>停車</span><span>状態</span></div>${withStopStations(t).map((s) => {
           const st = esc(s.stationId);
-          const opts = [`<option value="">（指定なし）</option>`].concat(s.options.map((o) =>
-            `<option value="${o}" ${s.track === o && s.source === "集中" ? "selected" : ""}>${o}番線</option>`)).join("");
-          const manual = s.manual.length > 0
-            ? `<select data-manual-station="${st}"><option value="">駅扱い…</option>${s.manual.map((x) =>
-                `<option value="${esc(x.action)}">${esc(x.label)}</option>`).join("")}</select>` : "";
-          const stopSel = `<select data-stop-station="${st}" title="臨時停車・臨時通過・打ち切り（サーバーの扱いだけ。ゲームの停車駅は変わりません）">${
-              // 進路を扱わない駅（stopOnly）は、臨時停車・臨時通過だけ（打ち切りは進路を扱う駅で）
-              [["", "所定"], ["停車", "臨時停車（乗降扱い）"], ["運転停車", "臨時停車（運転停車）"], ["通過", "臨時通過"], ["打ち切り", "打ち切り"]]
-                .filter(([v]) => !s.stopOnly || v !== "打ち切り").map(([v, l]) =>
-                `<option value="${v}" ${(s.stopOverride || "") === v ? "selected" : ""}>${l}</option>`).join("")}</select>`;
+          // 番線・停車のプルダウンは、閉じているときに今の値を見せる。指定していないときの今の値は、選ぶ項目ではないので一覧には出さない（hidden）。
+          // 指定しているときは枠を青にし、一覧の先頭に元へ戻す項目を出す
+          const valueSel = (data, set, now, back, items, title) => `<select ${data} class="${set == null ? "" : "te-set"}" title="${esc(title)}">${
+            set == null ? `<option value="" selected hidden>${esc(now)}</option>` : `<option value="">${back}</option>`}${items.map(([v, l]) =>
+            `<option value="${esc(v)}" ${set === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
+          // 「通過（時刻表になし）」のただし書きは、停車の列に入らないので状態の頭に出す
+          const [, stopName, stopNote] = s.stopType.match(/^([^（]*)(?:（(.*)）)?$/) || ["", s.stopType, ""];
+          // 進路を扱わない駅（stopOnly）は、臨時停車・臨時通過だけ（打ち切りは進路を扱う駅で）
+          const stop = `<div>${valueSel(`data-stop-station="${st}"`, s.stopOverride || null, stopName, "所定に戻す",
+            [["停車", "臨時停車（乗降扱い）"], ["運転停車", "臨時停車（運転停車）"], ["通過", "臨時通過"], ["打ち切り", "打ち切り"]].filter(([v]) => !s.stopOnly || v !== "打ち切り"),
+            "臨時停車・臨時通過・打ち切り（サーバーの扱いだけ。ゲームの停車駅は変わりません）")}</div>`;
+          const status = [stopNote, s.status].filter(Boolean).join("・");
           // 進路を扱わない駅（羽衣橋など）: 停車の指定だけ（番線・抑止・駅扱いはない）
-          if (s.stopOnly) return `<tr>
-            <td>${esc(s.name)}</td>
-            <td style="white-space:nowrap">${esc(s.stopType)} ${stopSel}</td>
-            <td colspan="4" class="muted">進路を扱わない駅（停車の指定だけ）</td></tr>`;
-          return `<tr>
-            <td>${esc(s.name)}</td>
-            <td style="white-space:nowrap">${esc(s.stopType)} ${stopSel}</td>
-            <td>${s.track ?? "-"} ${s.options.length > 0 ? `<select data-track-station="${st}">${opts}</select>` : ""}</td>
-            <td class="muted">${esc(s.source)}${s.locked ? "・確定" : ""}</td>
-            <td>${esc(s.status)}</td>
-            <td style="white-space:nowrap">
+          if (s.stopOnly) return `<div class="te-row te-one" data-row="${st}"><div class="te-name">${esc(s.name)}</div><div></div>${stop}
+            <div class="te-status muted">${esc(stopNote || "")}</div></div>`;
+          const now = s.track == null ? "-" : `${s.track}番線`;
+          const src = `${esc(s.source)}${s.locked ? "・確定" : ""}`;
+          return `<div class="te-row" data-row="${st}">
+            <div class="te-name">${esc(s.name)}</div>
+            <div>${s.options.length > 0 ? valueSel(`data-track-station="${st}"`, s.source === "集中" && s.options.includes(s.track) ? s.track : null, now, "指定を外す",
+              s.options.map((o) => [o, `${o}番線`]), "番線を指定する") : esc(now)}</div>
+            ${stop}
+            <div class="te-status" title="${esc(status)}">${esc(status)}</div>
+            <div class="te-src" title="番線の決め方">${src}</div>
+            <div class="te-btns">
               <button data-hold="arrive" data-station="${st}" data-on="${s.holdArrive ? 1 : 0}" class="${s.holdArrive ? "danger" : ""}">${s.holdArrive ? "場内抑止中" : "場内抑止"}</button>
               <button data-hold="depart" data-station="${st}" data-on="${s.holdDepart ? 1 : 0}" class="${s.holdDepart ? "danger" : ""}">${s.holdDepart ? "出発抑止中" : "出発抑止"}</button>
-              <button class="primary" data-force="${st}">自動開通</button>
-              ${manual}
+              <button class="${s.holdArrive || s.holdDepart ? "" : "primary"}" data-force="${st}" title="抑止を外し、安全を確認でき次第、自動で開通させる">自動開通</button>
+              ${s.manual.length > 0 ? `<select data-manual-station="${st}"><option value="">駅扱い…</option>${s.manual.map((x) =>
+                `<option value="${esc(x.action)}">${esc(x.label)}</option>`).join("")}</select>` : "<span></span>"}
               ${s.manualTaken ? `<button class="danger" data-manual-cancel="${st}" title="駅扱いで取った進路を取り消して、抑止にする（抑止を解くと、自動で取り直します）">駅扱いを取消</button>` : ""}
-            </td></tr>`;
-        }).join("")}</tbody></table></div>`;
+            </div></div>`;
+        }).join("")}`;
     }
 
     function draw() {
       const t = trains.find((x) => x.train === pick);
       const opts = `<option value="">列車を選ぶ</option>` + trains.map((x) =>
         `<option value="${esc(x.train)}" ${x.train === pick ? "selected" : ""}>${esc(x.train)}（${esc(x.type)}・${esc(x.direction)}・${esc(x.position)}）</option>`).join("");
-      el.innerHTML = `<div class="row"><select data-pick-train>${opts}</select>
+      el.innerHTML = `<div class="te"><div class="row"><select class="te-pick" data-pick-train>${opts}</select>
           ${trains.length === 0 ? `<span class="muted">在線共有モードで運転中の列車はいません</span>` : ""}</div>
-        ${t && t.turn ? `<div style="margin:6px 0 8px">${turnHtml(t.turn, t.unyo, turnPick)}</div>` : ""}${t ? table(t) : ""}`;
+        ${t ? `<div class="te-turn">${t.turn ? turnHtml(t.turn, t.unyo, turnPick) : ""}</div>${table(t)}` : ""}</div>`;
     }
 
     el.addEventListener("pointerdown", () => { pressing = true; });
@@ -616,6 +690,7 @@
       } else if (s.dataset.trackStation) {
         await act("POST", "/route/track", { train: pick, station: s.dataset.trackStation, track: s.value === "" ? null : Number(s.value) });
       }
+      el.dataset.key = ""; // 断られたときも、次の読み込みで今の値に戻す
       s.blur();
     });
     el.addEventListener("click", async (ev) => {
@@ -739,21 +814,21 @@
     }
 
     const step = (k, label, unit) => `<span class="dg-set" title="${label}">${label}
-        <button data-dg-step="${k}" data-dg-dir="-1">−</button><b>${Math.round(cur()[k])}</b>${unit}<button data-dg-step="${k}" data-dg-dir="1">＋</button></span>`;
+        <button data-dg-step="${k}" data-dg-dir="-1">−</button><b style="display:inline-block; min-width:2em; text-align:center">${Math.round(cur()[k])}</b>${unit}<button data-dg-step="${k}" data-dg-dir="1">＋</button></span>`;
     // ボタンは、列車・表示・時間・大きさ・計画の線のグループに分けて、枠で囲んで並べる
-    const group = (label, body) => `<span style="display:inline-flex; flex-wrap:wrap; align-items:center; gap:4px; border:1px solid var(--line); border-radius:8px; padding:3px 8px">
+    const group = (label, body) => `<span class="dg-group" style="display:inline-flex; align-items:center; gap:4px; border:1px solid var(--line); border-radius:8px; padding:3px 8px">
         <span style="font-size:11px; color:var(--muted); margin-right:2px">${label}</span>${body}</span>`;
     const toggle = (data, on, text, title) => `<button ${data} class="${on ? "primary" : ""}" title="${title}">${text}</button>`;
     function drawFilter() {
       if (!filter) return;
-      filter.innerHTML = [
+      const lines = [[
         group("列車", ["全部", "上りのみ", "下りのみ"].map((f) => toggle(`data-filter="${f}"`, f === shown, f, `${f}の列車を出す`)).join("")),
         group("表示", toggle(`data-dg-detail="1"`, view.split, "詳細表示", "番線ごとの段に分け、番線の競合を見る")),
-        group("時間", `<button data-dg-now="1" class="${followOn() ? "primary" : ""}" title="今の時刻までスクロールする。押すと、時間が進むのに合わせて自動で追いかける（手でスクロール・拡大・縮小すると止まる）（3時〜翌4時を並べた図。3時台は左端と右端の両方に出す。図の何もない所をつかんで横に動かせる）">現在時刻</button>`),
+        group("時間", `<button data-dg-now="1" class="${followOn() ? "primary" : ""}" title="今の時刻までスクロールする。押すと、時間が進むのに合わせて自動で追いかける（手でスクロール・拡大・縮小すると止まる）（3時〜翌4時を並べた図。3時台は左端と右端の両方に出す。図の何もない所をつかんで横に動かせる）">現在時刻</button>`)], [
         group("大きさ", `<button data-dg-zoom="1.25" title="1分の幅・駅の間隔${view.split ? "・番線の段" : ""}をまとめて大きく（Ctrl+ホイールでも）">拡大</button>
           <button data-dg-zoom="0.8" title="まとめて小さく">縮小</button>
-          ${step("minPx", "1分の幅", "px")} ${step("stationPx", "駅の間隔", "px")} ${view.split ? step("trackPx", "番線の段", "px") : ""}
-          <button data-dg-reset="1" title="大きさの設定を最初に戻す">元に戻す</button>`),
+          ${step("minPx", "1分の幅", "px")} ${step("stationPx", "駅の間隔", "px")}
+          <button data-dg-reset="1" title="大きさの設定を最初に戻す">元に戻す</button> ${view.split ? step("trackPx", "番線の段", "px") : ""}`)], [
         readOnly || orderAllowed() ? group("内容", toggle(`data-dg-content="live"`, !simpleOn() && !orderOn(), "実績と見込み", "走っている列車の実績（実線）と見込み（点線）、時刻表の計画の線を出す")
           + (readOnly ? toggle(`data-dg-content="simple"`, simpleOn(), "時刻表だけ", "実績を出さず、時刻表の計画の線だけを引く") : "")
           + (orderAllowed() ? toggle(`data-dg-content="order"`, orderOn(), "進路の順番",
@@ -761,7 +836,8 @@
         (diaMode || readOnly) && api && !simpleOn() && !orderOn() ? group("計画", toggle(`data-dg-plan="1"`, planOn(), "計画の線", "時刻表にあって、いま走っていない列車の計画の線を薄く出す")
           + (planOn() ? toggle(`data-dg-dash="1"`, dashOn(), "つなぎ線を点線", "折り返しの運行どうしをつなぐ線を点線にする（重なった線を見分けやすく）") : ""))
           : simpleOn() || orderOn() ? group("計画", toggle(`data-dg-dash="1"`, dashOn(), "つなぎ線を点線", "折り返しの運行どうしをつなぐ線を点線にする（重なった線を見分けやすく）")) : ""
-      ].join("");
+      ]];
+      filter.innerHTML = lines.map((l) => `<span class="dg-line">${l.join("")}</span>`).join("");
     }
     if (filter) {
       filter.addEventListener("click", (ev) => {
@@ -1626,9 +1702,9 @@
         const html = `<div class="row" style="margin-bottom:4px"><b>進路を取る順番</b>
             ${help ? `<span class="muted">（取れずに待っているもの。上から順に取ります）</span>` : ""}
             <button data-log="1" style="margin-left:auto">${showLog ? "記録を閉じる" : "進路の記録を見る"}</button></div>
-          ${q.length === 0 ? `<div class="muted">待っている進路はありません</div>` : `<table>${q.map((x, i) =>
-            `<tr><td class="muted">${i + 1}</td><td><b>${esc(x.train)}</b></td><td>${esc(x.station)}</td><td>${esc(x.kind)}</td><td class="muted">${esc(x.wait)}${x.jam
-              ? `<br><b class="ng" title="互いに待って動けない列車の輪。出発順序・走行順・番線はサーバーが直さないので、司令員が直してください（人が入れた番線・接続は、司令員がいなければサーバーが直します）">詰まり: ${esc(x.jam)}</b>` : ""}</td></tr>`).join("")}</table>`}
+          ${q.length === 0 ? `<div class="muted">待っている進路はありません</div>` : `<table class="ft tall">${cols(28, 110, 110, 60, 0)}${q.map((x, i) =>
+            `<tr><td class="muted">${i + 1}</td><td><b>${esc(x.train)}</b></td><td>${esc(x.station)}</td><td>${esc(x.kind)}</td><td class="muted"><div class="two">${x.jam
+              ? `<b class="ng" title="互いに待って動けない列車の輪。出発順序・走行順・番線はサーバーが直さないので、司令員が直してください（人が入れた番線・接続は、司令員がいなければサーバーが直します）">詰まり: ${esc(x.jam)}</b><br>` : ""}${esc(x.wait)}</div></td></tr>`).join("")}</table>`}
           ${showLog ? `<div style="margin-top:8px"><b>進路の記録</b> ${help ? `<span class="muted">（新しい順。サーバーの logs フォルダにも日ごとに残ります）</span>` : ""}
             <pre style="max-height:240px;overflow:auto;font-size:12px;margin:4px 0 0">${esc(logLines.join("\n"))}</pre></div>` : ""}`;
         if (el.dataset.key === html) return;
@@ -1660,23 +1736,23 @@
           : `あと${Math.floor(left(x.until) / 60)}分${left(x.until) % 60}秒`;
         const html = `<div class="row" style="margin-bottom:4px"><b>継続乗務申請</b>
             ${help ? `<span class="muted">（運転画面を出たあとも在線を残している列車。同じ番線から次のシナリオを始めると、新しいシナリオの列番で始めます。ダイヤ運転中は必ず残し、消すまで残します）</span>` : ""}</div>
-          ${c.length === 0 ? `<div class="muted">継続乗務申請はありません</div>` : `<table>${c.map((x) =>
+          ${c.length === 0 ? `<div class="muted">継続乗務申請はありません</div>` : `<table class="ft">${cols(90, 100, 0, 200, 106)}${c.map((x) =>
             `<tr><td><b>${esc(x.train)}</b></td><td>${esc(x.name || "")}</td><td class="muted">${esc(x.circuits.join(" "))}</td>
-              <td>${hhmm(Date.parse(x.since), true)} から・${until(x)}</td>
+              <td style="font-size:12px">${hhmm(Date.parse(x.since), true)} から・${until(x)}</td>
               <td style="white-space:nowrap"><button class="danger" data-ghost="${esc(x.id)}" data-train="${esc(x.train)}">在線を消す</button></td></tr>`).join("")}</table>`}
           <div class="row" style="margin:8px 0 4px"><b>出現待ち</b>
             ${help ? `<span class="muted">（他の列車の在線・進路の上に現れた列車、ダイヤ運転中に列車番号を手入力していない列車。サーバーの列車として扱いません）</span>` : ""}</div>
-          ${a.length === 0 ? `<div class="muted">出現待ちの列車はいません</div>` : `<table>${a.map((x) =>
+          ${a.length === 0 ? `<div class="muted">出現待ちの列車はいません</div>` : `<table class="ft">${cols(110, 0)}${a.map((x) =>
             `<tr><td><b>${esc(x.train)}</b></td><td class="muted">${esc(x.reason)}</td></tr>`).join("")}</table>`}
           <div class="row" style="margin:8px 0 4px"><b>つながっている参加者</b>
             ${help ? `<span class="muted">（切断すると、その人のクライアントの接続を切ります。切断できるのは、在線を出している接続だけです）</span>` : ""}</div>
-          ${ps.length === 0 ? `<div class="muted">参加者はいません</div>` : `<table>${ps.map((p) => {
+          ${ps.length === 0 ? `<div class="muted">参加者はいません</div>` : `<table class="ft tall">${cols(170, 100, 100, 0, 64)}${ps.map((p) => {
             // 駅係員・司令員は列番がない。車掌・添乗は在線を出さないので、位置の代わりに運転画面の中か外か
             const onTrain = p.canKick || p.role.startsWith("車掌") || p.role.startsWith("添乗");
             const train = !onTrain ? "" : `<b>${esc(p.train || "（列番なし）")}</b>${p.train && !p.typed ? ` <span class="muted">（シナリオの列番）</span>` : ""}`;
             const state = !onTrain ? "" : !p.canKick ? (p.inGame ? "運転画面" : "運転画面の外")
               : `${esc(p.mode)}・${p.inGame ? esc(p.position || "位置不明") : "運転画面の外"}${p.appear ? "・出現待ち" : ""}${p.numberCheck ? ` <b class="ng" title="ほかの駅から走ってくる列番のまま、その終着駅の引上線などにいます（列番の打ち替え忘れの疑い）。進路は出しません">列番違い?</b>` : ""}`;
-            return `<tr><td>${train}</td><td style="white-space:nowrap">${esc(p.role)}</td><td>${esc(p.name)}</td><td class="muted">${state}</td>
+            return `<tr><td>${train}</td><td style="white-space:nowrap">${esc(p.role)}</td><td>${esc(p.name)}</td><td class="muted"><div class="two">${state}</div></td>
               <td style="white-space:nowrap">${p.canKick ? `<button class="danger" data-kick="${esc(p.id)}" data-train="${esc(p.train)}" data-name="${esc(p.name)}">切断</button>` : ""}</td></tr>`;
           }).join("")}</table>`}`;
         if (el.dataset.key === html) return;
@@ -1732,22 +1808,22 @@
       const label = (s) => s.forced ? "（強制進行中）" : s.trains.length ? `（停止: ${s.trains.join("・")}）` : s.lever ? "（停止: 方向てこ）" : "";
       const html = `<div class="row" style="margin-bottom:4px"><b>${esc(title)}</b>
           ${help ? `<span class="muted">（サーバーが在線から出している停止を外します）</span>` : ""}</div>
-        <div class="row" style="gap:6px;margin-bottom:6px;flex-wrap:wrap">
-          <span>定期解除: <b style="color:${data.sweepEnabled ? "inherit" : "#c62828"}">${data.sweepEnabled ? `入（${data.sweepSeconds}秒ごと）` : "切"}</b></span>
+        <div class="row" style="gap:6px;margin-bottom:6px">
+          <span style="width:190px">定期解除: <b style="color:${data.sweepEnabled ? "inherit" : "#c62828"}">${data.sweepEnabled ? `入（${data.sweepSeconds}秒ごと）` : "切"}</b></span>
           <button data-bs-sweep="${data.sweepEnabled ? "0" : "1"}">${data.sweepEnabled ? "切る" : "入れる"}</button>
           ${help ? `<span class="muted">（停止を出していない閉塞信号機に解除を送り直して、赤のまま残ったものを戻します。ゲームでおかしな動きが出たら切ってください）</span>` : ""}
         </div>
-        <div class="row" style="gap:6px;flex-wrap:wrap">
-          <select data-bs="1">${sigs.map((s) => `<option value="${esc(s.name)}"${s.name === chosen ? " selected" : ""}>${esc(s.name)}${esc(label(s))}</option>`).join("")}</select>
+        <div class="row fix" style="gap:6px">
+          <select data-bs="1" style="width:380px">${sigs.map((s) => `<option value="${esc(s.name)}"${s.name === chosen ? " selected" : ""}>${esc(s.name)}${esc(label(s))}</option>`).join("")}</select>
           <button class="danger" data-bs-force>強制進行にする</button>
         </div>
-        ${forced.length === 0 ? `<div class="muted" style="margin-top:4px">強制進行にしている閉塞信号機はありません</div>` : `<table style="margin-top:4px">${forced.map((s) =>
+        ${forced.length === 0 ? `<div class="muted" style="margin-top:4px">強制進行にしている閉塞信号機はありません</div>` : `<table class="ft" style="margin-top:4px">${cols(150, 190, 0, 60)}${forced.map((s) =>
           `<tr><td><b>${esc(s.name)}</b></td><td>${hhmm(Date.parse(s.forced), true)} から強制進行</td>
             <td class="muted">${s.trains.length ? `防護区間に ${esc(s.trains.join("・"))}` : ""}</td>
             <td><button data-bs-release="${esc(s.name)}">解除</button></td></tr>`).join("")}</table>`}
         <div class="row" style="margin:8px 0 4px"><b>停止にしている閉塞信号機</b>
           ${logEl ? "" : `<button data-bs-log style="margin-left:auto">${showLog ? "在線の記録を閉じる" : "在線の記録を見る"}</button>`}</div>
-        ${stopped.length === 0 ? `<div class="muted">ありません</div>` : `<table>${stopped.map((s) =>
+        ${stopped.length === 0 ? `<div class="muted">ありません</div>` : `<table class="ft">${cols(150, 200, 0)}${stopped.map((s) =>
           `<tr><td><b>${esc(s.name)}</b></td><td>${s.trains.length ? esc(s.trains.join("・")) : ""}${s.lever ? `${s.trains.length ? "・" : ""}方向てこ` : ""}</td>
             <td class="muted">${esc(s.protects.join(" "))}</td></tr>`).join("")}</table>`}
         ${showLog ? `<div style="margin-top:8px"><b>在線の記録</b> ${help ? `<span class="muted">（新しい順。回路が変わったときだけ。サーバーの logs フォルダにも occupancy-日付.log で残ります）</span>` : ""}
@@ -1805,18 +1881,19 @@
     return {
       update(d) {
         const html = (help ? `<div class="muted" style="margin-bottom:8px">集中扱いの駅は、列車ごとに「自動開通」を押すまで自動では開通させません。駅扱いの駅は、信号制御盤で進路を取れます（盤の解放の鍵が R のときだけ）。そのときは自動の進路から切り離し、手動（駅扱いの強制進路）でないと進路を取りません。</div>` : "")
-          + `<div class="row">${((d && d.stationModes) || []).map((s) => {
+          + `<div class="sm">${((d && d.stationModes) || []).map((s) => {
             const cur = s.mode || (s.central ? "central" : "train");
-            return `<label style="white-space:nowrap;margin-right:10px">${esc(s.name)}: <select data-mode-station="${esc(s.id)}"${cur !== "train" ? ` style="background:${cur === "local" ? "#ffe9c2" : "#ffd6d6"}"` : ""}>${STATION_MODES.map(([m, label]) =>
-              `<option value="${m}"${m === cur ? " selected" : ""}>${label}</option>`).join("")}</select>${releaseTag(s)}${s.graduate && s.switching ? ` <span style="color:#2b5cb0" title="人間卒業モードの申請と許可がそろいました。自動進路構成は新しい進路を取りません。すでに取った自動の進路を列車が通り終わったら、人間卒業モードの画面で扱えます">（人間卒業モード・切替中）</span>` : s.graduate ? ` <span style="color:#b85c00" title="人間卒業モードの申請と許可がそろっています。自動の進路から切り離し、人間卒業モードの画面から進路を取ります">（人間卒業モード）</span>` : s.panel && !s.release ? ` <span style="color:#b85c00" title="解放の鍵が R。自動の進路から切り離し、手動でないと進路を取りません">（盤で扱い中）</span>` : ""}</label>`;
+            const tag = releaseTag(s) + (s.graduate && s.switching ? ` <span style="color:#2b5cb0" title="人間卒業モードの申請と許可がそろいました。自動進路構成は新しい進路を取りません。すでに取った自動の進路を列車が通り終わったら、人間卒業モードの画面で扱えます">（人間卒業モード・切替中）</span>` : s.graduate ? ` <span style="color:#b85c00" title="人間卒業モードの申請と許可がそろっています。自動の進路から切り離し、人間卒業モードの画面から進路を取ります">（人間卒業モード）</span>` : s.panel && !s.release ? ` <span style="color:#b85c00" title="解放の鍵が R。自動の進路から切り離し、手動でないと進路を取りません">（盤で扱い中）</span>` : "");
+            return `<label class="sm-i"><span>${esc(s.name)}</span><select data-mode-station="${esc(s.id)}"${cur !== "train" ? ` style="background:${cur === "local" ? "#ffe9c2" : "#ffd6d6"};color:#1d2330"` : ""}>${STATION_MODES.map(([m, label]) =>
+              `<option value="${m}"${m === cur ? " selected" : ""}>${label}</option>`).join("")}</select><span class="two">${tag}</span></label>`;
           }).join("")}</div>`
           // 人間卒業モード: 区間ごとの許可（2人のときは 館浜〜大道寺・藤江〜三郷、1人のときは 館浜〜三郷）。在線位置の画面（人間卒業モード）からの申請とそろうと動き、その区間は自動の進路から切り離す。駅扱い（解放の鍵が R）の駅は信号制御盤だけで扱う
-          + (d && d.graduate && d.graduate.length ? `<div class="row" style="margin-top:6px"><b style="margin-right:8px">人間卒業モード</b>${d.graduate.map((g) =>
-            `<label style="white-space:nowrap;margin-right:12px"><input type="checkbox" data-graduate="${esc(g.id)}"${g.allowed ? " checked" : ""}> ${esc(g.name)}を許可</label><a href="tid.html?ctc=${encodeURIComponent(g.id)}" target="_blank" rel="noopener" style="margin-right:6px">画面</a>`
-            + (g.release === "auto" ? `<span style="color:#b85c00;margin-right:12px" title="司令員がいないときに画面から申請があり、自動の進路が全部解けたので、サーバーが許可しました（許可の運転通告書を出しています）。申請を取り下げると自動の進路に戻ります">（司令員不在で許可・動作中）</span>`
-              : g.release === "pending" ? `<span style="color:#2b5cb0;margin-right:12px" title="司令員がいないときの申請です。区間の自動の進路を止めていて、取ってある進路が全部解けたら自動で許可します">（申請あり・自動の進路が解けるのを待っています）</span>`
-              : (g.switching && g.switching.length ? `<span style="color:#2b5cb0;margin-right:12px" title="自動進路構成が取った進路を列車が通り終わるのを待っています">（切替中 ${g.switching.length}駅）</span>` : "")
-              + (g.active.length > ((g.switching && g.switching.length) || 0) ? `<span style="color:#b85c00;margin-right:12px">（動作中）</span>` : g.switching && g.switching.length ? "" : g.applied.length ? `<span style="color:#2b5cb0;margin-right:12px">（申請あり・許可待ち）</span>` : ""))).join("")}</div>` : "");
+          + (d && d.graduate && d.graduate.length ? `<div style="margin-top:8px"><b>人間卒業モード</b>${d.graduate.map((g) =>
+            `<div class="sm-g"><label><input type="checkbox" data-graduate="${esc(g.id)}"${g.allowed ? " checked" : ""}> ${esc(g.name)}を許可</label><a href="tid.html?ctc=${encodeURIComponent(g.id)}" target="_blank" rel="noopener">画面</a><div class="two">`
+            + (g.release === "auto" ? `<span style="color:#b85c00" title="司令員がいないときに画面から申請があり、自動の進路が全部解けたので、サーバーが許可しました（許可の運転通告書を出しています）。申請を取り下げると自動の進路に戻ります">（司令員不在で許可・動作中）</span>`
+              : g.release === "pending" ? `<span style="color:#2b5cb0" title="司令員がいないときの申請です。区間の自動の進路を止めていて、取ってある進路が全部解けたら自動で許可します">（申請あり・自動の進路が解けるのを待っています）</span>`
+              : (g.switching && g.switching.length ? `<span style="color:#2b5cb0" title="自動進路構成が取った進路を列車が通り終わるのを待っています">（切替中 ${g.switching.length}駅）</span>` : "")
+              + (g.active.length > ((g.switching && g.switching.length) || 0) ? `<span style="color:#b85c00">（動作中）</span>` : g.switching && g.switching.length ? "" : g.applied.length ? `<span style="color:#2b5cb0">（申請あり・許可待ち）</span>` : "")) + `</div></div>`).join("")}</div>` : "");
         if (el.dataset.key === html) return;
         el.dataset.key = html;
         el.innerHTML = html;
@@ -1848,15 +1925,17 @@
   }
 
   // ---- 確認の窓（「はい」「いいえ」）。はいなら true ----
+  // 箱の下端を画面の決まった高さにそろえる。説明の長さが違っても、［はい］［いいえ］の位置は同じ（説明は上に伸び、長ければ中で送る）
+  const ASK_BACK = "position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:50; display:flex; align-items:flex-end; justify-content:center; padding:16px 16px max(16px, calc(50vh - 90px))";
   function ask(message, detail) {
     return new Promise((resolve) => {
       const back = document.createElement("div");
-      back.style.cssText = "position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:50; display:flex; align-items:center; justify-content:center; padding:16px";
-      back.innerHTML = `<div role="dialog" aria-modal="true" style="background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:16px 18px; max-width:420px; width:100%; box-shadow:0 4px 16px rgba(0,0,0,.3)">
-          ${detail ? `<div class="muted" style="margin-bottom:8px">${esc(detail)}</div>` : ""}
+      back.style.cssText = ASK_BACK;
+      back.innerHTML = `<div role="dialog" aria-modal="true" style="background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:16px 18px; max-width:460px; width:100%; box-shadow:0 4px 16px rgba(0,0,0,.3)">
+          ${detail ? `<div class="muted" style="max-height:calc(50vh - 60px); overflow:auto; margin-bottom:8px">${esc(detail)}</div>` : ""}
           <div style="font-weight:bold; font-size:16px; margin-bottom:14px">${esc(message)}</div>
           <div class="row" style="justify-content:center; margin:0">
-            <button data-ans="yes" class="primary">はい</button><button data-ans="no">いいえ</button></div></div>`;
+            <button data-ans="yes" class="primary" style="min-width:88px">はい</button><button data-ans="no" style="min-width:88px">いいえ</button></div></div>`;
       const close = (ok) => { back.remove(); document.removeEventListener("keydown", onKey); resolve(ok); };
       const onKey = (ev) => { if (ev.key === "Escape") close(false); };
       back.addEventListener("click", (ev) => {
@@ -1875,11 +1954,11 @@
   function choose(message, detail, choices) {
     return new Promise((resolve) => {
       const back = document.createElement("div");
-      back.style.cssText = "position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:50; display:flex; align-items:center; justify-content:center; padding:16px";
+      back.style.cssText = ASK_BACK;
       back.innerHTML = `<div role="dialog" aria-modal="true" style="background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:16px 18px; max-width:460px; width:100%; box-shadow:0 4px 16px rgba(0,0,0,.3)">
-          ${detail ? `<div class="muted" style="margin-bottom:8px; white-space:pre-line">${esc(detail)}</div>` : ""}
+          ${detail ? `<div class="muted" style="max-height:calc(50vh - 60px); overflow:auto; margin-bottom:8px; white-space:pre-line">${esc(detail)}</div>` : ""}
           <div style="font-weight:bold; font-size:16px; margin-bottom:14px">${esc(message)}</div>
-          <div class="row" style="justify-content:center; margin:0">
+          <div style="display:grid; gap:8px">
             ${choices.map((c, i) => `<button data-ch="${i}"${c.primary ? ` class="primary"` : ""}>${esc(c.label)}</button>`).join("")}<button data-ch="no">やめる</button></div></div>`;
       const close = (v) => { back.remove(); document.removeEventListener("keydown", onKey); resolve(v); };
       const onKey = (ev) => { if (ev.key === "Escape") close(null); };
@@ -1909,9 +1988,10 @@
         ${map ? "" : `<span data-mr="result" class="muted"></span>`}</div>`;
     el.innerHTML = (help ? `<div class="muted" style="margin-bottom:8px">進路名を直接選んで、その列車のゲームに開通・取消させます。連動の確認も、列車が接近しているかの確認もしません（運営中に詰んだとき用の強制の操作）。取り消した駅は、自動で開き直さないように抑止になります。</div>` : "")
       + (map ? `<style>
-          .mrBar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-bottom: 8px; }
-          .mrMode { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
-          .mrMode button { border: none; border-radius: 0; padding: 3px 12px; background: transparent; font-weight: 700; }
+          .mrBar { display: grid; grid-template-columns: 178px 210px 60px minmax(0, 1fr); gap: 10px; align-items: center; height: 36px; margin-bottom: 6px; white-space: nowrap; min-width: 620px; }
+          .mrBar select { width: 170px; }
+          .mrMode { display: inline-grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
+          .mrMode button { border: none; border-radius: 0; padding: 3px 0; background: transparent; font-weight: 700; }
           .mrMode button + button { border-left: 1px solid var(--line); }
           .mrMode button.on[data-mr-mode="all"] { background: #2563eb; color: #fff; }
           .mrMode button.on[data-mr-mode="train"] { background: #7c3aed; color: #fff; }
@@ -1920,8 +2000,8 @@
           .mrResult { font-weight: 700; }
           .mrMap { width: 100%; height: 360px; border: 1px solid var(--line); border-radius: 6px; background: #fff; display: block; }
           .mrOther { margin-top: 8px; }
-          .mrGo { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; font-size: 12px; }
-          .mrGo button { padding: 1px 8px; border-radius: 999px; }
+          .mrGo { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; margin-bottom: 6px; min-width: 620px; min-height: 48px; font-size: 12px; }
+          .mrGo button { padding: 1px 0; white-space: nowrap; border-radius: 999px; }
           .mrOther summary { cursor: pointer; color: var(--muted); }
         </style>
         <div class="mrBar">
@@ -1929,14 +2009,14 @@
             <button data-mr-mode="all">手動介入</button><button data-mr-mode="train">手動強制</button></span>
           <label data-mr="trainLabel">列車 <select data-mr="train"></select></label>
           <button data-mr-act="arm">取消</button>
-          <span data-mr="result" class="mrResult muted"></span>
+          <span data-mr="result" class="mrResult muted two"></span>
         </div>
         <div class="mrGo" data-mr="go"></div>
         <iframe data-mr="map" class="mrMap" src="tid.html?manual=1&embed=1" title="手動進路構成の配線図"></iframe>
-        <div data-mr="game" class="muted" style="margin-top:6px"></div>
         <details class="mrOther"><summary>その他の進路（ボタンにない進路をプルダウンで選ぶ）</summary>
           ${pulldown}
-        </details>`
+        </details>
+        <div data-mr="game" class="muted" style="margin-top:6px"></div>`
       : pulldown + `<div data-mr="game" class="muted"></div>`);
     const q = (k) => el.querySelector(`[data-mr="${k}"]`);
     let catalog = null, trains = [], armed = false;
@@ -2030,7 +2110,7 @@
 
     function say(text, bad) {
       const r = q("result");
-      r.textContent = text;
+      r.textContent = text; r.title = text;
       if (map) r.style.color = bad ? "var(--danger)" : "";
     }
 
@@ -2266,16 +2346,16 @@
       <div class="row">
         <input data-ai="train" placeholder="列番（例: 1651）" size="12" title="打つと、下の一覧をその列番で絞り込みます">
         <input data-ai="cars" type="number" min="1" max="10" placeholder="運行" title="空なら運行ごとの両数（表にない運行は6両）" style="width:4em"><span>両</span>
-        <input data-ai="station" placeholder="出す駅（空なら次に発車する駅）" size="22">
+        <input data-ai="station" placeholder="出す駅（空なら次の駅）" title="空なら、次に発車する駅から出します" size="20">
         <button data-ai="add" class="primary">手で出す</button>
         <button data-ai="clear">全部消す</button>
       </div>
-      <div data-ai="msg" style="min-height:1.4em;margin:2px 0 6px;font-weight:bold;white-space:pre-wrap"></div>
-      <div class="muted" data-ai="candsHead"></div>
-      <div data-ai="cands" style="max-height:280px;overflow:auto;margin-bottom:8px"></div>
-      <div data-ai="carsProblems" class="muted"></div>
+      <div data-ai="msg" class="two" style="height:34px;margin:2px 0 6px;font-weight:bold"></div>
+      <div class="muted one" data-ai="candsHead"></div>
+      <div data-ai="cands" style="height:200px;overflow:auto;margin-bottom:8px"></div>
       <h3 style="margin:12px 0 4px">走っている自動運転列車</h3>
-      <div data-ai="list"></div>`;
+      <div data-ai="list"></div>
+      <div data-ai="carsProblems" class="muted" style="margin-top:8px"></div>`;
     const q = (k) => el.querySelector(`[data-ai="${k}"]`);
     let last = "", lastTrials = "", lastCands = "", cands = [];
 
@@ -2295,7 +2375,7 @@
       q("candsHead").textContent = cands.length === 0 ? "走らせられる列車はありません（ロープレ時刻が止まっている・これから1時間に発車する列車がない）"
         : `走らせられる列車（走っていない、これから1時間に発車する列車。早い順）${f ? `：「${f}」を含む ${shown.length}本` : `：${cands.length}本`}`;
       const html = shown.length === 0 ? (cands.length && f ? `<div class="muted">一覧にありません。列番を確かめて［手で出す］を押すと、出せない理由が出ます。</div>` : "")
-        : `<table>${shown.map((c) => `<tr><td><b>${esc(c.train)}</b></td><td class="muted">${esc(c.type)}</td>`
+        : `<table class="ft">${cols(80, 60, 0, 110, 46, 100, 78)}${shown.map((c) => `<tr><td><b>${esc(c.train)}</b></td><td class="muted">${esc(c.type)}</td>`
           + `<td>${esc(c.station)} ${esc(c.dep)}発</td><td class="muted">${esc(c.dest)}行</td><td class="muted">${c.cars}両</td>`
           + `<td class="muted">${c.pending ? "自動で出る予定" : ""}</td>`
           + `<td><button class="primary" data-ai-run="${esc(c.train)}" data-ai-station="${esc(c.station)}">走らせる</button></td></tr>`).join("")}</table>`;
@@ -2311,7 +2391,7 @@
       const key = JSON.stringify(trials);
       if (key !== lastTrials) {
         box.innerHTML = trials.length === 0 ? `<div class="muted">時刻表に試運転はありません</div>` : trials.map((t) =>
-          `<div><label><input type="checkbox" data-trial="${esc(t.unyo)}"> <b>運行${esc(t.unyo)}</b> ${esc(t.trains.join("・"))}`
+          `<div class="one"><label><input type="checkbox" data-trial="${esc(t.unyo)}"> <b>運行${esc(t.unyo)}</b> ${esc(t.trains.join("・"))}`
           + ` <span class="muted">${esc(t.from)} ${esc(t.dep || "")}発〜${esc(t.to)} ${esc(t.arr || "")}着</span></label></div>`).join("");
         lastTrials = key;
       }
@@ -2338,11 +2418,11 @@
         showCands();
         const list = d.trains || [];
         const html = list.length === 0 ? `<div class="muted">走っていません</div>`
-          : `<table>${list.map((t) => `<tr><td><b>${esc(t.train)}</b>${t.auto ? ` <span class="muted">自動</span>` : ""}</td><td class="muted">${t.cars}両</td>`
-            + `<td>${esc(t.where)}</td>${showSpeed ? `<td style="text-align:right">${Number(t.speedKmh).toFixed(0)}km/h</td>` : ""}`
-            + `<td class="muted">${esc(t.status)}</td>`
+          : `<table class="ft tall">${showSpeed ? cols(120, 44, 140, 64, 0, 110, 60) : cols(120, 44, 140, 0, 110, 60)}${list.map((t) => `<tr><td><b>${esc(t.train)}</b>${t.auto ? ` <span class="muted">自動</span>` : ""}</td><td class="muted">${t.cars}両</td>`
+            + `<td><div class="two">${esc(t.where)}</div></td>${showSpeed ? `<td style="text-align:right">${Number(t.speedKmh).toFixed(0)}km/h</td>` : ""}`
+            + `<td class="muted"><div class="two">${esc(t.status)}</div></td>`
             // 運休の候補: 遅れが10分を超えたが、司令員の出勤中なのでサーバーは消していない（AiTrains.RemoveIfLate）。消すかは司令員が決める
-            + `<td>${t.cancelCandidate ? `<b class="ng">運休の候補（${t.lateMinutes}分遅れ）</b>` : ""}</td>`
+            + `<td>${t.cancelCandidate ? `<div class="two"><b class="ng">運休の候補（${t.lateMinutes}分遅れ）</b></div>` : ""}</td>`
             + `<td><button data-ai-remove="${esc(t.id)}">消す</button></td></tr>`).join("")}</table>`;
         if (html !== last) { q("list").innerHTML = html; last = html; }
         if (onTrains) onTrains(list);
@@ -2405,5 +2485,5 @@
     return { refresh };
   }
 
-  window.GokkoDia = { openPopup, closePopup, isOpen: popupOpen, orderEditor, trainEditor, diagramView, queuePanel, continuePanel, blockSignalPanel, modePanel, stationModePanel, passingPanel, manualRoutePanel, aiTrainPanel, ask, TYPE_COLORS, esc, hhmm };
+  window.GokkoDia = { openPopup, closePopup, isOpen: popupOpen, orderEditor, trainEditor, diagramView, queuePanel, continuePanel, blockSignalPanel, modePanel, stationModePanel, passingPanel, manualRoutePanel, aiTrainPanel, ask, cols, TYPE_COLORS, esc, hhmm };
 })();
