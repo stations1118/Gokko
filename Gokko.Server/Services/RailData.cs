@@ -75,8 +75,9 @@ public sealed class StationDirRoutes
 /// 同じ元・同じ番線への入換が複数あれば、書いた順に優先する。RequireFree の回路に他の列車がいれば、その入換は使わない
 /// （例: 大道寺 Y線→E線→番線 を既定にし、E線がふさがっていれば Y線から直接）。
 /// Then は、途中の線（大道寺の X線・Y線）で向きを変えてから開ける2つ目の進路（大道寺 5番線 → X線 → 2番線 の 31LB）。なければ空。
+/// Manual は、その番線にいる終着・始発の列車に、向きによらず駅扱いの選択肢として出す入換（駒野の 5・6番線 → 1番線）。
 /// </summary>
-public sealed record ShuntDef(string FromLabel, int? From, string? FromCircuit, int To, List<RouteDef> Routes, List<string> RequireFree, string? Via, List<RouteDef>? Then = null)
+public sealed record ShuntDef(string FromLabel, int? From, string? FromCircuit, int To, List<RouteDef> Routes, List<string> RequireFree, string? Via, List<RouteDef>? Then = null, bool Manual = false)
 {
     public List<RouteDef> ThenRoutes => Then ?? [];
 }
@@ -728,7 +729,8 @@ public sealed class RailData
                             var label = Str(sh, "fromLabel") is { Length: > 0 } fl ? fl : from != null ? $"{from}番線" : fromCircuit ?? "?";
                             var via = Str(sh, "via") is { Length: > 0 } v ? v : null;
                             target.Shunts.Add(new ShuntDef(label, from, fromCircuit, sh.GetProperty("to").GetInt32(), Resolve(List(sh, "routes")),
-                                List(sh, "requireFree"), via, Resolve(List(sh, "then"))));
+                                List(sh, "requireFree"), via, Resolve(List(sh, "then")),
+                                sh.TryGetProperty("manual", out var manual) && manual.ValueKind == JsonValueKind.True));
                         }
                     if (e.TryGetProperty("shuntOut", out var outs))
                         foreach (var so in outs.EnumerateArray())

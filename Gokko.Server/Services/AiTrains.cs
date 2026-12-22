@@ -1112,6 +1112,20 @@ public sealed partial class AiTrains : BackgroundService
             return;
         }
 
+        // 始発の番線で発車を待つ間に、駅扱いで別の番線への入換（駒野の 5・6番線 → 1番線）が開いた: 発車時刻を待たずに動く
+        if (t.Dwelling && t.DwellIndex == 0 && t.PlanIndex == 0 && t.Speed == 0 && t.Received && PlatformShuntAhead(t))
+        {
+            (t.Dwelling, t.Shunting, t.PlatformShunt, t.ShuntStartHead, t.ShuntStation) = (false, true, true, t.Head, t.Plan[0]);
+            t.Status = "番線を移る入換中";
+            UpdateInfo(t);
+            return;
+        }
+
+        // 番線を移ったあと: 出発する番線への入換を、発車の少し前に要求する（ダイヤ運転中は自動で要求される）
+        if (t.PlatformShifted && !t.ShuntMoved && !t.DepartureAsked && !_central.DiaMode
+            && (nowGame is not { } shiftNow || t.Plan[0].Dep is not { } shiftDep || DiaTime.IsLater(shiftNow, shiftDep - TimeSpan.FromSeconds(RouteEngine.ManualShuntReturnSeconds))))
+            t.WantDeparture = t.DepartureAsked = true;
+
         // 止まっている（駅で）
         if (t.Dwelling)
         {
@@ -1310,7 +1324,8 @@ public sealed partial class AiTrains : BackgroundService
         // 入換（引上げ）: 引上線の奥で止まったら、折り返しの列番になる
         if (t.Shunting && t.Speed == 0 && t.Head - t.ShuntStartHead > 20 && t.PathEnd - t.Head < SignalMargin + 3)
         {
-            ShuntReverse(t);
+            if (t.PlatformShunt) PlatformShuntDone(t);
+            else ShuntReverse(t);
             UpdateInfo(t);
             return;
         }
@@ -1321,7 +1336,8 @@ public sealed partial class AiTrains : BackgroundService
         // 停止位置を少し過ぎて止まったときも、着いたとする
         // （大道寺の引上線から番線へ入った 1881C: 入換が遅れ、止まりかけた所で出発の 6L が開いて道筋が延び、停止位置を 1.3m 過ぎて止まった。
         //  先へは進めず、着いたことにもならず、出発の進路を開けたまま止まり続けて、後ろの列車が詰まった）
-        if (next != null && (stopX is { } at && t.Speed == 0 && (Math.Abs(t.Head - at) < 0.5 || t.Head > at && t.Head - at < OvershootMax) || atEnd))
+        if (next != null && (stopX is { } at && t.Speed == 0 && (Math.Abs(t.Head - at) < 0.5 || t.Head > at && t.Head - at < OvershootMax) || atEnd)
+            && !(t.PlatformShifted && !t.ShuntMoved)) // 番線を移っただけ。ここは出発する番線ではない（着いたことにすると、出発する番線に戻っても発車待ちにならない）
         {
             // 番線への入換で番線に入って止まり、出発の進路が入換で来た道を戻る（江ノ原信号場の 13番線 → 12番線 → 4L）:
             // 着いたことにする前に向きを変える（停止位置の表がない駅は、番線の回路の終わりで着いたことになり、向きを変えないまま出発の進路を待ち続ける）
@@ -1345,6 +1361,7 @@ public sealed partial class AiTrains : BackgroundService
             t.Dwelling = true;
             t.DwellIndex = t.Plan.IndexOf(next);
             t.DepartureAsked = false;
+            t.PlatformShifted = false;
             t.ArrivedUtc = utcNow;
         }
 
@@ -1492,6 +1509,27 @@ public sealed partial class AiTrains : BackgroundService
     {
         var tracks = st.TrackCircuit.Where(kv => kv.Value == circuit).Select(kv => kv.Key).ToList();
         return tracks.Count > 0 && !tracks.Any(k => TrackFitsDir(st, dir, k)) ? $"{st.Name} {tracks[0]}番線は{dir.Label()}の列車が使わない番線" : null;
+    }
+
+    /// <summary>道筋の次の区間が、始発の駅の、駅扱いで番線を移る入換（TrackRoutes.json の shunt の manual）の進路か。</summary>
+    private bool PlatformShuntAhead(Train t) =>
+        t.Path.FirstOrDefault(s => s.Start > t.Head)?.Route is { } next && t.Plan.Count > 0 && _rail.Stations.TryGetValue(t.Plan[0].StationId, out var st)
+        && st.Routes.Values.SelectMany(r => r.Shunts).Any(s => s.Manual && s.Routes.Contains(next));
+
+    /// <summary>
+    /// 番線を移る入換を終えて止まった: 列番はそのままで向きを変え、出発できる番線への入換を待つ（引上線で折り返したあとと同じ）。
+    /// 着いた駅の扱いにすると、次の停車駅（館浜）に着いたと取り違えて、そこで列番が変わる。
+    /// </summary>
+    private void PlatformShuntDone(Train t)
+    {
+        (t.Shunting, t.PlatformShunt, t.FromShunt, t.ShuntMoved, t.MidTurned, t.PlanIndex) = (false, false, true, false, false, 0);
+        t.PlatformShifted = true;
+        t.DepartureAsked = false;
+        // 通った入換の進路は、進路の判断が送らなくなるまで受け取り直さない（向きを変えたあとに入り直すと、解けずに残る）
+        foreach (var key in t.Info.GameRoutes) t.PassedRoutes.Add(key);
+        t.ShuntOrigin = Reverse(t);
+        t.Status = $"{t.Plan[0].Name} で番線を移りました。出発する番線への入換待ち";
+        _log.Note($"にぎやかし: {t.Number} は {t.Plan[0].Name} で番線を移りました（{t.ShuntOrigin}）");
     }
 
     /// <summary>今いる軌道回路から、反対向きに道筋を作り直す（列番・停車駅はそのまま）。その軌道回路を返す。</summary>
@@ -1642,6 +1680,7 @@ public sealed partial class AiTrains : BackgroundService
         var old = t.Number;
         t.Shunting = false;
         t.FromShunt = false;
+        (t.PlatformShunt, t.PlatformShifted) = (false, false);
         t.CoupleStage = 0;
         // 終着・線区の外へ出る列車として「終わり」の印が付いていたら外す（残すと、特発臨に変わったあと、しばらくして消してしまう）
         t.FinishedUtc = null;
@@ -1925,7 +1964,8 @@ public sealed partial class AiTrains : BackgroundService
     /// </summary>
     private List<string> RoutePath(RouteDef def, string from)
     {
-        var set = def.Circuits.Where(c => c != from).Distinct().ToHashSet();
+        var all = Joined(def.Circuits);
+        var set = all.Where(c => c != from).ToHashSet();
         if (set.Count == 0) return new List<string>();
         bool Near(string a, string b) => _adj.TryGetValue(a, out var n) && n.Contains(b);
 
@@ -1971,7 +2011,33 @@ public sealed partial class AiTrains : BackgroundService
             }
         }
 
-        return Order(def.Circuits, from);
+        return Order(all, from);
+    }
+
+    /// <summary>
+    /// 進路の軌道回路がつながっていないとき、両側に接する回路を間に足す。進路のデータには、列車が通るのに書かれていない回路がある
+    /// （駒野の 1RD5・1RD6 の 43ロT）。足さないと、列車がその上にいても在線にならない。
+    /// 足せる回路が1つに決まらなければ、書いてあるままにする。
+    /// </summary>
+    private List<string> Joined(IReadOnlyList<string> circuits)
+    {
+        var list = circuits.Distinct().ToList();
+        while (list.Count > 0)
+        {
+            // 初めの回路からたどれる回路と、残り
+            var reach = new HashSet<string> { list[0] };
+            var q = new Queue<string>(reach);
+            while (q.Count > 0)
+                foreach (var n in _adj.GetValueOrDefault(q.Dequeue()) ?? [])
+                    if (list.Contains(n) && reach.Add(n)) q.Enqueue(n);
+            if (reach.Count == list.Count) break;
+            var gaps = _adj.Where(kv => !list.Contains(kv.Key) && kv.Value.Overlaps(reach) && kv.Value.Any(c => list.Contains(c) && !reach.Contains(c)))
+                .Select(kv => kv.Key).ToList();
+            if (gaps.Count != 1) break;
+            list.Insert(list.FindLastIndex(reach.Contains) + 1, gaps[0]);
+        }
+
+        return list;
     }
 
     /// <summary>進路の行き先が軌道回路の名前なら、その回路（データには半角の「ﾛ」もあるので、全角にそろえて比べる）。</summary>
@@ -3294,6 +3360,8 @@ public sealed partial class AiTrains : BackgroundService
         public bool Shunting { get; set; }        // 入換（引上げ）中
         public double ShuntStartHead { get; set; }
         public PlanStop? ShuntStation { get; set; }
+        public bool PlatformShunt { get; set; }   // 入換（Shunting）が、駅扱いで番線を移るもの（列番は変えない）
+        public bool PlatformShifted { get; set; } // その入換を終え、出発する番線へ戻るのを待っている・戻っている
         public bool ShuntMoved { get; set; }      // 引上線から番線へ、道筋が延びた
         public bool FromShunt { get; set; }       // 引上線から折り返した（ホームへの入換を待つ。発車時刻まで止まらずに番線へ入る）
         public bool StableTurned { get; set; }    // 留置線へ入れる引上げで、引き上げた線（大道寺の X線）で向きを変えた（次に止まった所で列番を変える）

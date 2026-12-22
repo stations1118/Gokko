@@ -10,9 +10,9 @@ namespace Gokko.Tests;
 /// </summary>
 public static partial class RelayCheck
 {
-    private sealed record Link(string C, string A, string B, Dictionary<string, string> When);
+    internal sealed record Link(string C, string A, string B, Dictionary<string, string> When);
 
-    private static ILookup<string, Link> ReadLinks(string root)
+    internal static ILookup<string, Link> ReadLinks(string root)
     {
         using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "Gokko.Server", "wwwroot", "point-links.json")));
         return doc.RootElement.GetProperty("links").EnumerateArray()
@@ -22,7 +22,7 @@ public static partial class RelayCheck
     }
 
     /// <summary>進路の転てつ器の向きで、列車が通る回路の順。進路の回路（過走余裕を除く）を全部通り、進路にない回路は1つまで足す。決まらなければ null。</summary>
-    private static List<string>? TrainPath(RelayRoute r, ILookup<string, Link> links)
+    internal static List<string>? TrainPath(RelayRoute r, ILookup<string, Link> links)
     {
         var need = r.Circuits.Except(r.Overrun).ToList();
         if (need.Count == 1) return need;
@@ -53,6 +53,9 @@ public static partial class RelayCheck
             if (Walk([start]) is { } p) return p;
         return null;
     }
+
+    /// <summary>信号制御盤の駅データ。</summary>
+    internal static RelayStationData StationData(string root, string id) => new Board(root, id, false, "relaypanel").Data;
 
     /// <summary>ラインライトの検査で見なかった状態。</summary>
     private static readonly SortedSet<string> LampSkips = new(StringComparer.Ordinal);
