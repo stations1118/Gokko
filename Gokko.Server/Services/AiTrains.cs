@@ -171,6 +171,14 @@ public sealed partial class AiTrains : BackgroundService
     /// 走行順に入れておく長さ（始発駅のダイヤの発車時刻から）。これを過ぎてもユーザーが乗らなければ、走行順から外す（対向列車をずっと待たせない）
     /// </summary>
     public static readonly TimeSpan UserPendingGiveUp = WaitLimits.GiveUp;
+
+    /// <summary>
+    /// 発車時刻 due が、今（now）から12時間より先か。ダイヤグラムの1日（3時〜翌3時）の中で比べる。
+    /// 時刻を過ぎて WaitLimits.GiveUp たっていない列車（3時をまたいで、始発駅で待っている列車）は、先の列車としない
+    /// </summary>
+    public static bool IsFarAhead(TimeSpan due, TimeSpan now) =>
+        DiaTime.Mod(due.TotalSeconds - DiaTime.DiagramStart) - DiaTime.Mod(now.TotalSeconds - DiaTime.DiagramStart) > DiaTime.Day / 2
+        && DiaTime.Mod((now - due).TotalSeconds) > WaitLimits.GiveUp.TotalSeconds;
     private volatile IReadOnlyList<PendingTrain> _userPending = [];
 
     /// <summary>まだ乗っていないユーザーの列車（AutoSpawn が作り直す。ロックを取らずに読める）。自動では出さない。</summary>
@@ -2649,6 +2657,9 @@ public sealed partial class AiTrains : BackgroundService
                 // 司令員の指示（ダイヤグラムの◆）は、出現前でも列番で入れておける: 発車時刻（その時刻に合わせて出す）・抑止（外すまで出さない）・番線
                 var due = dep;
                 if (_central.OpenAt(number, startId) is { } openAt && DiaTime.Wrap(GameAt(openAt, n) - due) > TimeSpan.Zero) due = GameAt(openAt, n);
+                // 発車が12時間より先の列車（朝に見た夜の列車）は、まだ扱わない。時刻の差は ±12時間に収めて比べるので、そのままだと「もう過ぎた」と読み、
+                // 先の列車の抑止（ダイヤグラムでは終日の列車に入れられる）を、時刻を過ぎて抑止中と数えて、外したときにすぐ出してしまう。
+                if (!standing && !_heldSeen.ContainsKey(number) && IsFarAhead(due, n)) continue;
                 var held = _central.IsHeld(number, startId);
                 if (held) _heldSeen[number] = n;
                 // 始発駅で長く出せなかった列車は、もう出さない（抑止していた間は数えない）

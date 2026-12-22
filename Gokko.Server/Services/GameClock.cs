@@ -8,7 +8,8 @@ public sealed class GameClock
 {
     private readonly object _lock = new();
     private TimeSpan? _base;
-    private DateTime _setUtc;
+    private DateTime _setUtc = DateTime.UtcNow;
+    private long _elapsed; // _setUtc までに進んだ量（ElapsedCore）
     private bool _running;
     private double _speed = 1;
     private int _generation;
@@ -31,7 +32,7 @@ public sealed class GameClock
     {
         lock (_lock)
         {
-            if (NowCore() is { } now) { _base = now; _setUtc = DateTime.UtcNow; }
+            Rebase();
             _speed = Math.Clamp(speed, 0.1, 20);
         }
     }
@@ -40,8 +41,8 @@ public sealed class GameClock
     {
         lock (_lock)
         {
+            Rebase();
             _base = time;
-            _setUtc = DateTime.UtcNow;
             _running = running;
             _generation++;
         }
@@ -56,8 +57,8 @@ public sealed class GameClock
     {
         lock (_lock)
         {
+            Rebase();
             _base = time;
-            _setUtc = DateTime.UtcNow;
             _running = running;
             _speed = Math.Clamp(speed, 0.1, 20);
             _generation++;
@@ -69,16 +70,15 @@ public sealed class GameClock
     {
         lock (_lock)
         {
-            if (NowCore() is not { } now) return;
-            _base = now;
-            _setUtc = DateTime.UtcNow;
+            if (_base == null) return;
+            Rebase();
             _running = running;
         }
     }
 
     public void Clear()
     {
-        lock (_lock) { _base = null; _generation++; }
+        lock (_lock) { Rebase(); _base = null; _generation++; }
         Changed?.Invoke();
     }
 
@@ -115,10 +115,50 @@ public sealed class GameClock
         return TimeSpan.FromTicks(ticks).ToString(@"hh\:mm\:ss");
     }
 
-    private TimeSpan? NowCore()
+    /// <summary>
+    /// 実際の時刻（UTC）を、ロープレ時刻の進みで数えた位置（ticks。0時で回らず、時刻を設定し直しても続く）にする。
+    /// 先の時刻をこの形で持っておくと、途中で時計を止める・速さを変えても、<see cref="AtPosition"/> が同じロープレ時刻になる UTC を返す
+    /// </summary>
+    public long PositionOf(DateTime utc)
+    {
+        lock (_lock)
+        {
+            var now = DateTime.UtcNow;
+            return ElapsedCore(now) + (long)((utc - now).Ticks * AheadSpeed);
+        }
+    }
+
+    /// <summary><see cref="PositionOf"/> の位置に来る実際の時刻（UTC）。止めている間は、今から再開したとして数える。</summary>
+    public DateTime AtPosition(long position)
+    {
+        lock (_lock)
+        {
+            var now = DateTime.UtcNow;
+            return now.AddTicks((long)((position - ElapsedCore(now)) / AheadSpeed));
+        }
+    }
+
+    // ロープレ時刻がなければ、実際の時刻のまま数える
+    private double AheadSpeed => _base == null ? 1 : _speed;
+
+    private long ElapsedCore(DateTime utc) =>
+        _base != null && !_running ? _elapsed : _elapsed + (long)((utc - _setUtc).Ticks * AheadSpeed);
+
+    /// <summary>_lock の中で: 速さ・進む止めるを変える前に、ここまで進んだ分を確定する。</summary>
+    private void Rebase()
+    {
+        var utc = DateTime.UtcNow;
+        _elapsed = ElapsedCore(utc);
+        _base = NowCore(utc);
+        _setUtc = utc;
+    }
+
+    private TimeSpan? NowCore() => NowCore(DateTime.UtcNow);
+
+    private TimeSpan? NowCore(DateTime utc)
     {
         if (_base is not { } b) return null;
-        var t = _running ? b + TimeSpan.FromTicks((long)((DateTime.UtcNow - _setUtc).Ticks * _speed)) : b;
+        var t = _running ? b + TimeSpan.FromTicks((long)((utc - _setUtc).Ticks * _speed)) : b;
         var ticks = t.Ticks % TimeSpan.TicksPerDay;
         if (ticks < 0) ticks += TimeSpan.TicksPerDay;
         return TimeSpan.FromTicks(ticks);

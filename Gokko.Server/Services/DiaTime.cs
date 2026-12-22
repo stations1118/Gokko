@@ -15,6 +15,9 @@ internal static class DiaTime
     /// <summary>運転日の切り替わり（4時）。これより前の時刻は、前の日の 24時以降として数える。</summary>
     public const double DayStart = 4 * 3600;
 
+    /// <summary>ダイヤグラムの1日の始まり（3時。画面は3時〜翌4時を描く）。</summary>
+    public const double DiagramStart = 3 * 3600;
+
     /// <summary>"HH:mm:ss"・"HH:mm"（24時以降も可）→ 秒。秒の欄が読めなければ 0 秒。時・分が読めなければ null。</summary>
     public static double? Sec(string? text)
     {

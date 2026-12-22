@@ -34,7 +34,8 @@ public sealed class CentralControl(GameClock clock)
     private readonly HashSet<(string Train, string Station)> _forces = new();
     private readonly HashSet<string> _centralStations = new();
     private readonly HashSet<string> _localStations = new();
-    private readonly Dictionary<(string Train, string Station), DateTime> _openAt = new();
+    // 発車時刻は GameClock.PositionOf の位置で持つ。何時間も先の列車にも入れられるので、UTC のまま持つと、時計を止める・速さを変えたときにずれる
+    private readonly Dictionary<(string Train, string Station), long> _openAt = new();
     private readonly Dictionary<(string Station, Dir Dir), List<string>> _orders = new();
     private readonly Dictionary<(string A, string B), List<string>> _sectionOrders = new();
     private readonly Dictionary<(string Train, string Station), string> _manual = new();
@@ -225,7 +226,7 @@ public sealed class CentralControl(GameClock clock)
     /// <summary>ダイヤグラムで指定した発車時刻（UTC）。この時刻の30秒前まで、その駅の出発進路を開通させない。</summary>
     public DateTime? OpenAt(string train, string station)
     {
-        lock (_lock) return _openAt.TryGetValue((train, station), out var t) ? t : null;
+        lock (_lock) return _openAt.TryGetValue((train, station), out var t) ? clock.AtPosition(t) : null;
     }
 
     public void SetOpenAt(string train, string station, DateTime? utc, InstructionSource source)
@@ -234,8 +235,8 @@ public sealed class CentralControl(GameClock clock)
         lock (_lock)
         {
             var prev = _marks.GetValueOrDefault((MOpenAt, train, station));
-            var before = _openAt.TryGetValue((train, station), out var old) ? clock.TextAt(old) : null;
-            if (utc is { } t) _openAt[(train, station)] = t;
+            var before = _openAt.TryGetValue((train, station), out var old) ? clock.TextAt(clock.AtPosition(old)) : null;
+            if (utc is { } t) _openAt[(train, station)] = clock.PositionOf(t);
             else _openAt.Remove((train, station));
             Mark(MOpenAt, train, station, source, utc != null);
             change = Change(MOpenAt, train, station, before, utc is { } nt ? clock.TextAt(nt) : null, source, prev);
@@ -641,6 +642,14 @@ public sealed class CentralControl(GameClock clock)
         }
     }
 
+    /// <summary>列車ごとの指示（番線・抑止・開通指示・発車時刻・臨時停車など）が1つでも入っている列番。</summary>
+    public HashSet<string> InstructedTrains()
+    {
+        lock (_lock)
+            return _tracks.Keys.Concat(_holds.Keys).Concat(_forces).Concat(_openAt.Keys).Concat(_stops.Keys)
+                .Select(k => k.Train).ToHashSet(StringComparer.Ordinal);
+    }
+
     /// <summary>
     /// 手で入れた指示をまとめて取り消す（ロープレ時刻を設定したとき）: 列車ごとの指示（番線・抑止・開通指示・臨時停車など・
     /// 発車時刻・駅扱いの強制進路）と、出発順序・走行順。駅の扱い（列車扱い・集中扱い・駅扱い）と運転モードは残す。
@@ -687,7 +696,7 @@ public sealed class CentralControl(GameClock clock)
         foreach (var k in _forces) list.Add($"{k.Train} {k.Station} 開通指示{Who(_marks.GetValueOrDefault((MForce, k.Train, k.Station)))}");
         foreach (var (k, a) in _manual) list.Add($"{k.Train} {k.Station} 駅扱いの強制進路 {a}（まだ扱っていないもの）");
         // 発車時刻は実際の時刻で書く（呼ばれるのはロープレ時刻を設定し直したあとなので、ロープレ時刻にすると読み違える）
-        foreach (var (k, at) in _openAt) list.Add($"{k.Train} {k.Station} 発車時刻 実時刻{at.ToLocalTime():HH:mm:ss}{Who(_marks.GetValueOrDefault((MOpenAt, k.Train, k.Station)))}");
+        foreach (var (k, at) in _openAt) list.Add($"{k.Train} {k.Station} 発車時刻 実時刻{clock.AtPosition(at).ToLocalTime():HH:mm:ss}{Who(_marks.GetValueOrDefault((MOpenAt, k.Train, k.Station)))}");
         foreach (var (k, s) in _stops) list.Add($"{k.Train} {k.Station} {StopLabel(s)}{Who(_marks.GetValueOrDefault((MStop, k.Train, k.Station)))}");
         foreach (var (k, l) in _orders) list.Add($"{k.Station} {k.Dir.Label()}出発順序 {string.Join(" → ", l)}{Who(_marks.GetValueOrDefault((MOrder, k.Station, k.Dir.ToString())))}");
         foreach (var (k, l) in _sectionOrders) list.Add($"{k.A}〜{k.B} 走行順 {string.Join(" → ", l)}{Who(_marks.GetValueOrDefault((MSection, k.A, k.B)))}");
@@ -702,7 +711,7 @@ public sealed class CentralControl(GameClock clock)
             list.Add(new InstructionChange(what, a, b, before, null, source, _marks.GetValueOrDefault((what, a, b))));
         foreach (var (k, t) in _tracks) Add(MTrack, k.Train, k.Station, TrackText(t));
         foreach (var (k, h) in _holds) Add(MHold, k.Train, k.Station, HoldText(h));
-        foreach (var (k, at) in _openAt) Add(MOpenAt, k.Train, k.Station, clock.TextAt(at));
+        foreach (var (k, at) in _openAt) Add(MOpenAt, k.Train, k.Station, clock.TextAt(clock.AtPosition(at)));
         foreach (var (k, s) in _stops) Add(MStop, k.Train, k.Station, s);
         foreach (var (k, l) in _orders) Add(MOrder, k.Station, k.Dir.ToString(), OrderText(l));
         foreach (var (k, l) in _sectionOrders) Add(MSection, k.A, k.B, OrderText(l));
@@ -730,7 +739,7 @@ public sealed class CentralControl(GameClock clock)
             if (_holds.Remove(key, out var h)) parts.Add($"{HoldLabel(h)}{Who(_marks.GetValueOrDefault((MHold, train, station)))}");
             if (_forces.Remove(key)) parts.Add($"開通指示{Who(_marks.GetValueOrDefault((MForce, train, station)))}");
             if (_manual.Remove(key, out var m)) parts.Add($"駅扱いの強制進路 {m}（まだ扱っていないもの）");
-            if (_openAt.Remove(key, out var at)) parts.Add($"発車時刻 {clock.TextAt(at)}{Who(_marks.GetValueOrDefault((MOpenAt, train, station)))}");
+            if (_openAt.Remove(key, out var at)) parts.Add($"発車時刻 {clock.TextAt(clock.AtPosition(at))}{Who(_marks.GetValueOrDefault((MOpenAt, train, station)))}");
             foreach (var what in new[] { MTrack, MHold, MForce, MOpenAt }) _marks.Remove((what, train, station));
             if (parts.Count == 0) return null;
             detail = string.Join("・", parts);

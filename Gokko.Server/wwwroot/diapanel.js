@@ -208,8 +208,12 @@
       <button data-${data}="clear" ${fixed ? "" : "disabled"}>自動に戻す</button></div>`;
 
   // 入力したロープレ時刻 → 実際の時刻（ISO。サーバーに送る）
-  function timeToIso(v) {
-    return GokkoClock.isoFromGame(v);
+  // near は、その◆の今の時刻（ISO か ms）。渡せば、いちばん近い日の時刻にする（今から12時間より先の列車では、今に近いほうだと前の日になる）
+  function timeToIso(v, near) {
+    const iso = GokkoClock.isoFromGame(v), at = near == null ? NaN : new Date(near).getTime();
+    if (!iso || Number.isNaN(at)) return iso;
+    const day = 86400000 / GokkoClock.speed(), t = new Date(iso).getTime();
+    return new Date(t + Math.round((at - t) / day) * day).toISOString();
   }
 
   function sectionOrderHtml(sec, seq) {
@@ -560,7 +564,8 @@
     const inp = ev.target.closest("input[data-depart], input[data-depart-train]");
     if (!inp) return;
     const train = inp.dataset.departTrain || p.train, station = inp.dataset.departStation || (p.ctx && p.ctx.m && p.ctx.m.stationId);
-    const time = timeToIso(inp.value);
+    const own = !inp.dataset.departTrain && p.ctx && p.ctx.m; // 出発順序の表の列車は、近い時刻の列車だけ
+    const time = timeToIso(inp.value, own ? own.leaveAt ?? own.t : null);
     if (!station || (inp.value && !time)) return;
     inp.blur();
     await popupRun("POST", "/route/open-at", { train, station, time });
@@ -848,7 +853,7 @@
     const dayOn = () => true;
     let jumpNow = dayOn(); // 次に描いたあと、今の位置までスクロールする
     let lastL = null; // 前に描いたときの配置
-    let plan = null, planLoading = false, diaMode = false, shuntSec = {};
+    let plan = null, planLoading = false, diaMode = false, shuntSec = {}, planTracks = {};
     // 後運用を差し替えると /diagram の turnVersion が増えるので、計画の線（つなぎ線）を読み直す。読み終わるまでは前の線のまま
     let planVer = null, wantVer = null;
     async function loadPlan() {
@@ -859,6 +864,7 @@
         await GokkoClock.ready;
         const res = await api("GET", "/diagram/plan");
         shuntSec = res.shuntSeconds || {};
+        planTracks = res.tracks || {};
         plan = res.trains.map((t) => ({ ...t, direction: t.stops[t.stops.length - 1].y < t.stops[0].y ? "上り" : "下り" }));
         planVer = ver;
       } catch (e) { /* 読めなければ次の更新でまた読む */ }
@@ -878,12 +884,12 @@
     // 現在時刻に追従（読むだけの図・司令用の図とも）: 時間が進むのに合わせて、今の時刻を見える位置に保つ。手でスクロール・拡大・縮小すると止まり、「現在時刻」を押すと再開する
     const followOn = () => view.follow !== false;
     let autoLeft = 0; // 自動で動かしたあとのスクロール位置。これと違えば手で動かした
-    box.addEventListener("scroll", () => { if (followOn() && Math.abs(box.scrollLeft - autoLeft) > 2) { view.follow = false; save(); drawFilter(); } });
+    box.addEventListener("scroll", () => { queueFar(); if (followOn() && Math.abs(box.scrollLeft - autoLeft) > 2) { view.follow = false; save(); drawFilter(); } });
     function redraw() {
       let keep = null;
       if (lastL && lastL.day && dayOn() && !jumpNow) keep = lastL.t(box.scrollLeft + box.clientWidth / 2); // 前に描いたときの配置で読む
       save(); drawFilter(); box.dataset.html = ""; render(diagram);
-      if (keep != null && diagram) { box.scrollLeft = layout(diagram).x(keep) - box.clientWidth / 2; autoLeft = box.scrollLeft; }
+      if (keep != null && diagram) { box.scrollLeft = layout(diagram).x(keep) - box.clientWidth / 2; autoLeft = box.scrollLeft; drawFar(false); }
     }
     // 今の時刻を、見えている幅の左から 1/4 あたりに出す
     function scrollToNow() {
@@ -1095,7 +1101,8 @@
     function planLines(d, L) {
       const runBy = new Map(d.trains.map((t) => [t.train, t]));
       const running = new Set(runBy.keys());
-      for (const t of plan) if (t.next && runBy.has(t.next)) running.add(t.train);
+      const isFar = (no) => !!(runBy.get(no) || {}).far; // 先の列車（指示を入れた・◆の窓で開いている）。まだ走っていないので、前の列車の線もつなぎも残す
+      for (const t of plan) if (t.next && runBy.has(t.next) && !isFar(t.next)) running.add(t.train);
       const byNo = new Map(plan.map((t) => [t.train, t]));
       // 走っている列車のこのあと（まだ走っていないもの）
       const own = new Set();
@@ -1163,7 +1170,7 @@
       }
       for (const { a, b, end, start, x0, x1, xm, xp, via, dOut, dIn } of links) {
         const ra = runBy.get(a.train);
-        if ((running.has(a.train) && !ra) || running.has(b.train) || (!visible(a) && !visible(b))) continue;
+        if ((running.has(a.train) && !ra) || (running.has(b.train) && !isFar(b.train)) || (!visible(a) && !visible(b))) continue;
         const ya = L.y(end.y, end.track), yb = L.y(start.y, start.track);
         const here = ra && ra.forecast[0];
         let pts;
@@ -1181,6 +1188,93 @@
       out.push(`</g>`, ...outOwn, `</g>`);
       return out.join("");
     }
+    // ---- 先の列車の◆ ----
+    // 走っている列車・出現前の列車（d.trains）のほかも、これから通る駅には◆を置き、同じように操作できるようにする（指示は列番と駅で覚えるので、
+    // 走り始めたときに効く）。終日の列車の◆は数千個になるので、計画の線（1回だけ読む）から画面の側で作り、見えている所の前後だけを描く。
+    // 指示を入れた列車と、◆の窓で開いている列車は、サーバーが d.trains に入れて返す（far）
+    const farOn = () => !readOnly && diaMode && planWanted() && !orderOn() && !simpleOn();
+    let farBy = new Map(); // 列番 → 列車（d.trains と同じ形。◆だけ）
+    let farMarks = [];     // すべての◆ { tr, m, mi }（時刻の順）
+    let farDrawn = null;   // 描いてある横の範囲（図の座標）
+    let farQueued = false;
+    function buildFar(d, L) {
+      farBy = new Map();
+      farMarks = [];
+      if (!farOn() || !plan) return;
+      const byNo = new Map(plan.map((t) => [t.train, t]));
+      const name = new Map(d.stations.map((s) => [s.y, s]));
+      const real = d.trains.filter((t) => !t.far);
+      const skip = new Set(d.trains.map((t) => t.train));
+      for (const t of plan) if (t.next && real.some((r) => r.train === t.next)) skip.add(t.train); // 列番が変わる前。もう走り終えた
+      // 走っている列車がこのあと受け持つ列車は、時刻を過ぎていても（遅れて）これから走る
+      const chain = new Set();
+      for (const r of real)
+        for (let t = byNo.get(r.train), k = 0; t && k < 10; k++) {
+          const no = t.next || (t.turn && t.turn.number);
+          if (!no || chain.has(no)) break;
+          chain.add(no);
+          t = byNo.get(no);
+        }
+      const late = L.now - 3 * 3600000 / GokkoClock.speed(), dayMs = DAY * 1000 / GokkoClock.speed();
+      for (const t of plan) {
+        if (skip.has(t.train)) continue;
+        const marks = t.stops.filter((s) => s.mark);
+        if (!marks.length) continue;
+        const tr = { train: t.train, type: t.type, direction: t.direction, far: true, markers: [] };
+        let last = null, first = null;
+        const times = new Map();
+        for (const s of t.stops) {
+          const a = gameSec(s.arr), b = gameSec(s.dep);
+          if (a == null && b == null) continue;
+          const arr = last = follow(last, a ?? b), dep = last = follow(last, b ?? a);
+          times.set(s, [L.runMs(arr), L.runMs(dep)]);
+          if (s.mark && first == null) first = L.runMs(dep);
+        }
+        if (first == null) continue;
+        const own = chain.has(t.train) && first >= late;
+        for (const s of marks) {
+          const tm = times.get(s);
+          if (!tm) continue;
+          const start = s.mark === 1, terminal = s.y === t.end;
+          let [arr, dep] = start ? [tm[1], tm[1]] : tm;
+          // これから通る駅だけ。3時台は左端と右端の両方にあるので、過ぎた朝の3時台は、右端（翌朝）のほうに置く
+          if (dep < L.now && !own) { arr += dayMs; dep += dayMs; }
+          if (arr > L.t1) continue;
+          const st = name.get(s.y), o = ((planTracks[s.y] || {})[t.direction]) || { all: [], start: [] };
+          const options = start ? o.start : o.all;
+          const m = { stationId: st.id, name: st.name, y: s.y, t: arr, arriveAt: arr, leaveAt: terminal ? null : dep, stops: !start && (terminal || dep - arr >= 1),
+            source: "計画", editable: true, draggable: !terminal, terminal, track: s.track, trackSource: "ダイヤ", options, changeable: options.length > 1,
+            stopType: terminal || dep - arr >= 1 ? "停車" : "通過",
+            status: own ? "この列車になる前（前の列車が走っています）" : first < L.now && first + dayMs > L.t1 ? "走っていません（始発の時刻を過ぎています）" : "まだ走っていません（先の列車）" };
+          farMarks.push({ tr, m, mi: tr.markers.length });
+          tr.markers.push(m);
+        }
+        if (tr.markers.length) farBy.set(t.train, tr);
+      }
+      farMarks.sort((p, q) => p.m.t - q.m.t);
+    }
+    // 見えている所の前後だけ◆を描く（スクロールで描いた範囲を出たら描き直す）
+    function drawFar(force) {
+      const g = box.querySelector("g[data-far]"), L = lastL;
+      if (!g || !L || dragging) return;
+      const w = box.clientWidth, x0 = box.scrollLeft, x1 = x0 + w; // 図の座標は、スクロール位置と同じ
+      if (!force && farDrawn && x0 >= farDrawn[0] && x1 <= farDrawn[1]) return;
+      farDrawn = [x0 - w / 2, x1 + w / 2];
+      const ta = L.t(farDrawn[0]), tb = L.t(farDrawn[1]), out = [];
+      for (const { tr, m, mi } of farMarks) {
+        if (m.t > tb) break;
+        if ((m.leaveAt ?? m.t) < ta || !visible(tr)) continue;
+        markerSvg(out, tr, m, mi, 0, L);
+      }
+      const html = out.join("");
+      if (g.dataset.html !== html) { g.innerHTML = html; g.dataset.html = html; }
+    }
+    function queueFar() {
+      if (farQueued) return;
+      farQueued = true;
+      requestAnimationFrame(() => { farQueued = false; drawFar(false); });
+    }
+
     // 進路の順番の表示: 列車ごとの、後ろへずらす量（分）。遅れを5分きざみに切り上げ、いちばん大きかった値を覚えて固定する
     // （遅れが少し増えたり縮んだりしても、線は動かさない。5分の区切りを越えたときだけ、次の5分の位置へ移す）
     const heldShift = new Map();
@@ -1340,6 +1434,40 @@
       out.push(`<text transform="translate(${(L.x(at.t) + 4).toFixed(1)},${(at.y - 3).toFixed(1)})${ang ? ` rotate(${ang.toFixed(1)})` : ""}" font-size="9" fill="${color}">${esc(name)}</text>`);
     }
 
+    // ◆1つ（停車駅は着と発の2つ）の SVG を out に足す。o は描く位置のずらし（ms）、obstacles は列番を置くときに避けるもの（渡せば足す）
+    function markerSvg(out, tr, m, mi, o, L, obstacles) {
+      const ms = (t) => new Date(t).getTime();
+      const x = L.x(ms(m.t) + o), y = L.y(m.y, m.track);
+      const fill = m.held ? "#c62828" : !m.editable ? "#999" : m.departAt ? "#e0a800" : "#3aa0d8";
+      const dep = m.departAt ? `・発車時刻 ${hhmm(new Date(m.departAt).getTime(), true)}` : "";
+      const tipText = `${tr.train} ${m.name}: ${m.track == null ? "通過" : m.track + "番線"}（${m.trackSource}）・${m.source} ${hhmm(new Date(m.t).getTime(), true)}${dep}（${m.status}）`
+        + "　押すと別ウィンドウで番線・停車／通過・駅扱い・抑止・順序" + (m.draggable ? "　横にずらすと発車時刻（ダブルクリックで解除）" : "") + (view.split && m.changeable ? "　縦にずらすと番線" : "");
+      // 停車駅は、着の◆（左半分）と発の◆（右半分）に分けて描く（運転課のダイヤグラムと同じ）。通過駅・終点は1つの◆
+      const ta = m.arriveAt ? new Date(m.arriveAt).getTime() : null, td = m.leaveAt ? new Date(m.leaveAt).getTime() : null;
+      const split = m.stops && !m.terminal && ta != null && td != null && td - ta >= 1000;
+      const xa = split ? L.x(ta + o) : x, xd = split ? L.x(td + o) : x;
+      if (obstacles) obstacles.push({ x1: xa, y1: y, x2: xd, y2: y, r: 3.5 }); // 小さい◆の大きさ（線から少し離した列番なら、◆の横を通れる）
+      if (readOnly) return; // 読むだけの図は◆を出さない
+      // ◆の窓（別ウィンドウ）で選んでいる◆は、丸で囲む
+      if (popupOpen() && popup.train === tr.train && popup.stationId === m.stationId)
+        out.push(`<circle cx="${xd}" cy="${y}" r="8" fill="none" stroke="var(--accent, #2563eb)" stroke-width="2" pointer-events="none"/>`);
+      // ◆は小さく描き、押せる所（透明な◆）は前の大きさのまま。ずらすときは g ごと動かす。横にずらして発車時刻を決めるのは発の◆
+      const g = (gx, shape, drag, tip) => {
+        const hit = shape === "left" ? `M${gx},${y - 7} L${gx},${y + 7} L${gx - 7},${y} Z` : shape === "right" ? `M${gx},${y - 7} L${gx + 7},${y} L${gx},${y + 7} Z`
+          : `M${gx},${y - 7} L${gx + 6},${y} L${gx},${y + 7} L${gx - 6},${y} Z`;
+        const vis = shape === "left" ? `M${gx},${y - 4.5} L${gx},${y + 4.5} L${gx - 3.8},${y} Z` : shape === "right" ? `M${gx},${y - 4.5} L${gx + 3.8},${y} L${gx},${y + 4.5} Z`
+          : `M${gx},${y - 4.5} L${gx + 3.8},${y} L${gx},${y + 4.5} L${gx - 3.8},${y} Z`;
+        return `<g data-train="${esc(tr.train)}" data-station="${esc(m.stationId)}" data-mi="${mi}" data-drag="${drag ? 1 : 0}"
+          data-x="${gx}" data-y="${y}" data-off="${o}" data-tip="${esc(tip)}" style="cursor:${view.split && m.changeable ? "move" : drag ? "ew-resize" : "pointer"}">`
+          + `<path d="${hit}" fill="transparent"/>`
+          + `<path d="${vis}" fill="${fill}" stroke="var(--panel, #fff)" stroke-width="0.8" pointer-events="none"/></g>`;
+      };
+      if (split) {
+        out.push(g(xa, "left", false, `${tr.train} ${m.name}: 着 ${hhmm(ta, true)}　${tipText}`));
+        out.push(g(xd, "right", m.draggable, `${tr.train} ${m.name}: 発 ${hhmm(td, true)}　${tipText}`));
+      } else out.push(g(x, "full", m.draggable, tipText));
+    }
+
     function render(d) {
       if (!d) return;
       diagram = d;
@@ -1395,6 +1523,7 @@
       // 時刻表だけのときは、走っている列車がいないものとして、全部の列車の計画の線を引く。進路の順番のときは、順番どおりに並べ直した線
       const simple = simpleOn() || orderOn();
       if (planWanted() && plan) parts.push(orderOn() ? orderLines(d, L) : planLines(simpleOn() ? { ...d, trains: [] } : d, L));
+      parts.push(`<g data-far="1"></g>`); // 先の列車の◆（drawFar）。走っている列車の線・◆の下
 
       // 番線の競合（詳細表示のとき、その番線の段に赤い枠つきの帯。短い重なりでも見えるように前後を少し広げ、線と◆の上に描く）
       const found = view.split && !simple ? conflicts(d).filter((c) => c.end >= L.t0) : [];
@@ -1412,7 +1541,7 @@
       // 横にずらすと発車時刻（◆のずらし）、押すと◆の窓。サーバーが運転で使う順を、そのまま触れる（実績・見込みの線は引かない）
       const orderMarks = orderOn() && !simpleOn();
       const ms = (t) => new Date(t).getTime();
-      d.trains.forEach((tr, ti) => {
+      d.trains.forEach((tr) => {
         if ((simple && !orderMarks) || !visible(tr)) return;
         const color = TYPE_COLORS[tr.type] || "var(--text)";
         if (orderMarks) {
@@ -1444,38 +1573,7 @@
         tr.markers.forEach((m, mi) => drawMarkers(m, mi));
         function drawMarkers(m, mi) {
           const at = [m.t, m.arriveAt, m.leaveAt].filter((t) => t != null).map(ms);
-          for (const o of L.copies(Math.min(...at), Math.max(...at))) drawMarker(m, mi, o);
-        }
-        function drawMarker(m, mi, o) {
-          const x = L.x(ms(m.t) + o), y = L.y(m.y, m.track);
-          const fill = m.held ? "#c62828" : !m.editable ? "#999" : m.departAt ? "#e0a800" : "#3aa0d8";
-          const dep = m.departAt ? `・発車時刻 ${hhmm(new Date(m.departAt).getTime(), true)}` : "";
-          const tipText = `${tr.train} ${m.name}: ${m.track == null ? "通過" : m.track + "番線"}（${m.trackSource}）・${m.source} ${hhmm(new Date(m.t).getTime(), true)}${dep}（${m.status}）`
-            + "　押すと別ウィンドウで番線・停車／通過・駅扱い・抑止・順序" + (m.draggable ? "　横にずらすと発車時刻（ダブルクリックで解除）" : "") + (view.split && m.changeable ? "　縦にずらすと番線" : "");
-          // 停車駅は、着の◆（左半分）と発の◆（右半分）に分けて描く（運転課のダイヤグラムと同じ）。通過駅・終点は1つの◆
-          const ta = m.arriveAt ? new Date(m.arriveAt).getTime() : null, td = m.leaveAt ? new Date(m.leaveAt).getTime() : null;
-          const split = m.stops && !m.terminal && ta != null && td != null && td - ta >= 1000;
-          const xa = split ? L.x(ta + o) : x, xd = split ? L.x(td + o) : x;
-          obstacles.push({ x1: xa, y1: y, x2: xd, y2: y, r: 3.5 }); // 小さい◆の大きさ（線から少し離した列番なら、◆の横を通れる）
-          if (readOnly) return; // 読むだけの図は◆を出さない
-          // ◆の窓（別ウィンドウ）で選んでいる◆は、丸で囲む
-          if (popupOpen() && popup.train === tr.train && popup.stationId === m.stationId)
-            parts.push(`<circle cx="${xd}" cy="${y}" r="8" fill="none" stroke="var(--accent, #2563eb)" stroke-width="2" pointer-events="none"/>`);
-          // ◆は小さく描き、押せる所（透明な◆）は前の大きさのまま。ずらすときは g ごと動かす。横にずらして発車時刻を決めるのは発の◆
-          const g = (gx, shape, drag, tip) => {
-            const hit = shape === "left" ? `M${gx},${y - 7} L${gx},${y + 7} L${gx - 7},${y} Z` : shape === "right" ? `M${gx},${y - 7} L${gx + 7},${y} L${gx},${y + 7} Z`
-              : `M${gx},${y - 7} L${gx + 6},${y} L${gx},${y + 7} L${gx - 6},${y} Z`;
-            const vis = shape === "left" ? `M${gx},${y - 4.5} L${gx},${y + 4.5} L${gx - 3.8},${y} Z` : shape === "right" ? `M${gx},${y - 4.5} L${gx + 3.8},${y} L${gx},${y + 4.5} Z`
-              : `M${gx},${y - 4.5} L${gx + 3.8},${y} L${gx},${y + 4.5} L${gx - 3.8},${y} Z`;
-            return `<g data-train="${esc(tr.train)}" data-station="${esc(m.stationId)}" data-ti="${ti}" data-mi="${mi}" data-drag="${drag ? 1 : 0}"
-              data-x="${gx}" data-y="${y}" data-off="${o}" data-tip="${esc(tip)}" style="cursor:${view.split && m.changeable ? "move" : drag ? "ew-resize" : "pointer"}">`
-              + `<path d="${hit}" fill="transparent"/>`
-              + `<path d="${vis}" fill="${fill}" stroke="var(--panel, #fff)" stroke-width="0.8" pointer-events="none"/></g>`;
-          };
-          if (split) {
-            parts.push(g(xa, "left", false, `${tr.train} ${m.name}: 着 ${hhmm(ta, true)}　${tipText}`));
-            parts.push(g(xd, "right", m.draggable, `${tr.train} ${m.name}: 発 ${hhmm(td, true)}　${tipText}`));
-          } else parts.push(g(x, "full", m.draggable, tipText));
+          for (const o of L.copies(Math.min(...at), Math.max(...at))) markerSvg(parts, tr, m, mi, o, L, obstacles);
         }
       });
       for (const q of labelQueue) parts.push(placeLabel(q, L, obstacles));
@@ -1496,6 +1594,8 @@
       lastL = L;
       if (jumpNow) { jumpNow = false; if (L.day) scrollToNow(); }
       else if (followOn() && L.day && !panning) scrollToNow();
+      buildFar(d, L);
+      drawFar(true);
     }
 
     // 駅間のどこにいるか分からない列車（自動運転の列車など）は、駅間のまん中（奇数のゾーンちょうど）で記録される。
@@ -1607,7 +1707,7 @@
     // ◆の g から列車と◆を引く。添字だけで引くと、読み直しで並びが変わったとき（ずらしている間は描き直さない）別の列車になるので、
     // 列番と駅で確かめる（同じ駅を2回通る列車もあるので、添字の◆が同じ駅ならそれを使う）
     function markerOf(el) {
-      const tr = diagram && diagram.trains.find((t) => t.train === el.dataset.train);
+      const tr = diagram && (diagram.trains.find((t) => t.train === el.dataset.train) || farBy.get(el.dataset.train));
       if (!tr) return {};
       const at = tr.markers[Number(el.dataset.mi)];
       return { tr, m: at && at.stationId === el.dataset.station ? at : tr.markers.find((x) => x.stationId === el.dataset.station) };
@@ -1616,8 +1716,24 @@
     function open(el) {
       const { tr, m } = markerOf(el);
       if (!m) return;
-      openPopup({ train: tr.train, marker: m, diagram, act, api, onClose: () => { box.dataset.html = ""; render(diagram); } });
+      // 先の列車: まず計画の線の中身で窓を開き（クリックの中で開かないと、ポップアップが止められる）、サーバーから読んで描き直す
+      const far = farBy.get(tr.train) === tr;
+      openPopup({ train: tr.train, marker: m, diagram: far ? { ...diagram, trains: [...diagram.trains, tr] } : diagram, act, api, onClose: () => { box.dataset.html = ""; render(diagram); } });
+      if (tr.far) { act("GET", "/diagram"); return; } // 読み直すと update が窓の列車を足す
       box.dataset.html = ""; render(diagram); // 選んだ◆に印
+    }
+    // 毎秒の更新。◆の窓で先の列車を開いている間は、その列車も1本だけ読んで図に入れる
+    // （指示を入れた列車は、はじめから d.trains にあるが、後運用の差し替え先が付いていないので置き換える）
+    async function update(d) {
+      const no = !readOnly && api && popupOpen() && box.isConnected ? popup.train : null;
+      if (no && d.diaMode && !d.trains.some((t) => t.train === no && !t.far)) {
+        try {
+          const one = await api("GET", `/diagram/train?number=${encodeURIComponent(no)}`);
+          d.trains = d.trains.filter((t) => t.train !== no).concat(one);
+        }
+        catch (e) { /* もう走り終えた列車など。窓には「図にいません」と出る */ }
+      }
+      render(d);
     }
 
     // ◆を縦にずらしたとき: いちばん近い番線の段と、その番線に変えられるか
@@ -1757,7 +1873,7 @@
       act("POST", "/route/open-at", { train: m.dataset.train, station: m.dataset.station, time: null });
     });
 
-    return { update: render };
+    return { update };
   }
 
   // ---- 進路を取る順番（取れずに待っている場内・出発）と、進路を要求した記録 ----
