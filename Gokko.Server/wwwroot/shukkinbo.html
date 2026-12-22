@@ -118,7 +118,7 @@
   const tm = (iso) => `<span class="time">${GokkoClock.fmt(Date.parse(iso))}</span>`;
   const FREE = `<span class="free">空き</span>`;
   const filters = { all: ["すべての行路", () => true], pickable: ["選べる行路", (d) => d.pickable], taken: ["人のいる行路", (d) => d.drivers.length || d.conductors.length],
-    driver: ["運転士が空き", (d) => !d.drivers.length], conductor: ["車掌が空き", (d) => !d.conductors.length] };
+    driver: ["運転士が空き", (d) => !d.drivers.length], conductor: ["車掌が空き", (d) => !d.conductors.some((p) => p.attended || p.onTrain)] };
   let filter = "all";
   try { const f = localStorage.getItem("gokkoShukkinboFilter"); if (filters[f]) filter = f; } catch (e) {}
 
@@ -126,7 +126,7 @@
 
   function drawDuties(j) {
     const ds = j.duties || [];
-    const freeD = ds.filter((d) => !d.drivers.length).length, freeC = ds.filter((d) => !d.conductors.length).length;
+    const freeD = ds.filter((d) => !d.drivers.length).length, freeC = ds.filter(filters.conductor[1]).length;
     const attC = ds.reduce((n, d) => n + d.conductors.filter((p) => p.attended).length, 0);
     const att = ds.reduce((n, d) => n + d.drivers.filter((p) => p.attended).length, 0) + (j.waiting || []).length;
     setHtml($("dutySum"), `<span>全 <b>${ds.length}</b> 行路</span><span>運転士の空き <b>${freeD}</b></span><span>車掌の空き <b>${freeC}</b></span>

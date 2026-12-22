@@ -1006,9 +1006,9 @@ public static class AdminEndpoints
                     ? (object)new
                     {
                         id = u.Id, name = u.Name, joinYear = u.JoinYear, depot = u.Depot, discord = u.Discord, hasPassword = u.HasPassword, created = u.Created, roles = u.Roles,
-                        duties = crew.DutiesOf(u.Id), extras = crew.ExtrasOf(u.Id), attended = crew.AttendedAt(u.Id), online, train, last
+                        duties = crew.DutiesOf(u.Id), extras = crew.ExtrasOf(u.Id), attended = crew.AttendedAt(u.Id), conductorDuty = crew.ConductorDutyOf(u.Id), online, train, last
                     }
-                    : new { id = u.Id, name = u.Name, joinYear = u.JoinYear, depot = u.Depot, duties = crew.DutiesOf(u.Id), extras = crew.ExtrasOf(u.Id), attended = crew.AttendedAt(u.Id), online, train, last };
+                    : new { id = u.Id, name = u.Name, joinYear = u.JoinYear, depot = u.Depot, duties = crew.DutiesOf(u.Id), extras = crew.ExtrasOf(u.Id), attended = crew.AttendedAt(u.Id), conductorDuty = crew.ConductorDutyOf(u.Id), online, train, last };
             }).ToList();
             var duties = roster.Duties.Select(d => new
             {

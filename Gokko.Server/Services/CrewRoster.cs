@@ -763,7 +763,8 @@ public sealed class CrewRoster
             while (reader.Read())
             {
                 var user = reader.GetString(0);
-                if (_users.Any(u => u.Id == user)) // この表を知らない版で消した人の行は読まない
+                // この表を知らない版で消した人の行と、その版で運転士になった人の行は読まない（運転士を優先する）
+                if (_users.Any(u => u.Id == user) && !_attend.ContainsKey(user) && !_assign.ContainsValue(user) && !_extras.Any(x => x.User == user))
                     _conductors[user] = new ConductorAttend(reader.GetString(1), DateTimeValue(reader, 2));
             }
         }
@@ -1849,7 +1850,8 @@ public sealed class CrewRoster
     {
         lock (_lock)
         {
-            var n = _assign.Count + _extras.Count;
+            var n = _assign.Count + _extras.Count + _conductors.Count;
+            _conductors.Clear(); // 車掌の出勤も、行路番号の中身が変わるので外す
             _assign.Clear();
             _auto.Clear();
             _extras.Clear();
@@ -1858,6 +1860,7 @@ public sealed class CrewRoster
                 Execute(connection, transaction, "DELETE FROM assignments");
                 Execute(connection, transaction, "DELETE FROM auto_assignments");
                 Execute(connection, transaction, "DELETE FROM extras");
+                Execute(connection, transaction, "DELETE FROM conductor_attendance");
             });
             return n;
         }

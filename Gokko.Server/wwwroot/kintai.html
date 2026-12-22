@@ -396,7 +396,8 @@
       ${users.length === 0 ? `<tr><td colspan="11" class="muted">（登録されている乗務員はいません）</td></tr>` : userRows.map((u) => `<tr>
         <td class="mono">ID:${esc(u.id)}</td><td>${esc(u.name)}</td><td>${u.joinYear || ""}（${era(u.joinYear)}）</td><td>${esc(u.depot)}</td>
         <td>${(data.roleNames || []).map((r) => `<label><input type="checkbox" data-role="${esc(r)}" data-id="${esc(u.id)}" ${(u.roles || []).includes(r) ? "checked" : ""}> ${esc(r)}</label>`).join(" ")}</td>
-        <td>${u.attended ? `<span class="run">出勤</span> <span class="mono">${t(u.attended)}</span> <button class="small" data-attend="${esc(u.id)}" data-on="">取消</button>`
+        <td>${u.conductorDuty ? `<span class="run">車掌</span> <span class="mono">${esc(u.conductorDuty)}</span> <button class="small" data-attend="${esc(u.id)}" data-on="">取消</button>`
+          : u.attended ? `<span class="run">出勤</span> <span class="mono">${t(u.attended)}</span> <button class="small" data-attend="${esc(u.id)}" data-on="">取消</button>`
           : `<button class="small" data-attend="${esc(u.id)}" data-on="1">出勤</button>`}</td>
         <td class="mono">${u.duties.length ? u.duties.map((d) => (missingSet.has(d) ? `<span class="ng" title="行路表にない">${esc(d)}(行路表にない)</span>` : esc(d))
           + ((u.extras || []).includes(d) ? `<span class="ng">(臨変)</span>` : "")).join(", ") : `<span class="muted">なし</span>`}</td>

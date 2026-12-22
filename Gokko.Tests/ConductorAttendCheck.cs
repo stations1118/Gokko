@@ -57,6 +57,14 @@ public static class ConductorAttendCheck
             need(crew.Assign(second.Id, guard) != null && crew.AssignedTo(second.Id) == null, "勤怠管理で車掌に行路を割り当てられる");
             need(crew.SetAttend(guard, true) != null && crew.AttendedAt(guard) == null, "勤怠管理で車掌に運転士の出勤が付く");
 
+            // 列車が重なる行路は、ほかの車掌が選べない
+            if (roster.Duties.FirstOrDefault(d => d.Id != first.Id && d.Items.Any(a => first.Items.Any(b => a.Kind != "休憩" && a.Kind != "便乗"
+                    && b.Kind != "休憩" && b.Kind != "便乗" && a.Train == b.Train && roster.Overlaps(a, b)))) is { } overlap)
+                need(!crew.PickableConductorDuties(roster).Contains(overlap.Id) && crew.AttendAsConductor(other, overlap.Id, roster).Error != null,
+                    "列車が重なる行路を、2人の車掌が持てる");
+            need(crew.FollowTrain(guard, trains.First(), roster) == null && crew.DutiesOf(guard).Count == 0, "車掌が運転すると担当が付く");
+            need(crew.AutoAssignAttended(roster).All(x => x.User != guard), "車掌が自動割り当ての対象になる");
+
             // 車掌が先のあとに運転士。運転士は車掌で出勤できない
             need(crew.AttendWithDuty(driver, first.Id, roster).Ok != null, "車掌のいる行路に運転士で出勤できない");
             need(crew.AttendAsConductor(driver, second.Id, roster).Error != null, "運転士が車掌でも出勤できる");
@@ -70,6 +78,28 @@ public static class ConductorAttendCheck
             need(reloaded.ConductorDutyOf(guard) == null && reloaded.AssignedTo(first.Id) == driver, "車掌の退勤で運転士の担当が変わる");
             need(reloaded.AttendAsConductor(other, first.Id, roster).Ok != null, "運転士のいる行路に車掌で出勤できない");
             need(new CrewRoster(temp.FullName).ConductorDutyOf(guard) == null, "退勤が保存されない");
+
+            // この表を知らない版で運転士になった人は、運転士を優先する
+            Sql(temp.FullName, $"INSERT INTO conductor_attendance (user_id, duty, utc) VALUES ('{driver}', '{second.Id}', '2026-01-01T00:00:00.0000000Z')");
+            need(new CrewRoster(temp.FullName).ConductorDutyOf(driver) == null, "運転士の人が車掌としても読まれる");
+
+            // 社員番号の変更・行路番号の変更・行路の作り直し・削除
+            var renamed = new CrewRoster(temp.FullName);
+            var info = renamed.InfoOf(other)!;
+            var newId = "99999999";
+            need(renamed.Update(other, newId, info.Name, info.JoinYear, info.Depot) == null
+                 && new CrewRoster(temp.FullName).ConductorDutyOf(newId) == first.Id, "社員番号を変えると車掌の出勤が移らない");
+            renamed.RenameDuty(first.Id, "試車");
+            need(new CrewRoster(temp.FullName).ConductorDutyOf(newId) == "試車", "行路番号を変えると車掌の出勤が移らない");
+            need(renamed.Update(newId, other, info.Name, info.JoinYear, info.Depot) == null, "社員番号を戻せない");
+            renamed.ClearAssignments();
+            need(new CrewRoster(temp.FullName).Conductors().Count == 0, "行路の作り直しで車掌が残る");
+            renamed.AttendAsConductor(guard, second.Id, roster);
+            renamed.RemoveUser(guard);
+            need(new CrewRoster(temp.FullName).Conductors().Count == 0, "消した人の車掌の出勤が残る");
+            guard = renamed.AddUser("車掌の人", CrewRoster.JoinYears.To, CrewRoster.Depots[0], null).Id!;
+            reloaded = new CrewRoster(temp.FullName);
+            reloaded.AttendWithDuty(driver, first.Id, roster);
 
             // 全員の出勤を外すと、車掌も外れる
             reloaded.ClearAttendance();
