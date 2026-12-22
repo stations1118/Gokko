@@ -133,6 +133,7 @@ function hubTransport(){
     const overlay = pops.incident && dismissed.incident !== pops.incident.text ? pops.incident
       : pops.help ? pops.help
       : pops.number && dismissed.number !== pops.number.text ? pops.number : null;
+    if (last.tooBig){ deliver({type:'state', screen:last.screen, body:{tooBig:true}, head:{keys:last.head.keys}}); return; } // 値は出さず、下のキーだけ
     deliver({type:'state', screen:last.screen, body:last.body,
       head:{...last.head, overlay, incident:!!pops.incident && overlay?.kind !== 'incident', operable:!!last.operable, stopped:!!last.stopped}});
   }
@@ -319,7 +320,9 @@ function openConfirm(name, args){
   closeAsk();
   releaseAll();
   clearPick();
-  const detail = op === 'restore' ? String(state.overlay.text || '').split('\n').map(s => s.trim()).filter(Boolean).join('\n') : '';
+  // 出現待ちは、PC の確認と同じ理由を出す
+  const detail = op === 'restore' ? String(state.overlay.text || '').split('\n').map(s => s.trim()).filter(Boolean).join('\n')
+    : op === 'ignoreAppear' ? String(state.note || '') : '';
   ask = {op, title, note, detail, train:state.train, seen, run};
   askTimer = setTimeout(closeAsk, CONFIRM_MS);
   redraw();
@@ -1701,7 +1704,10 @@ function draw(){
   x.imageSmoothingEnabled = false;
   if (state.notice){ drawNotice(state.notice); placePassword(); return; }
   const screen = SCREENS[state.screen] || SCREENS.driver;
-  if (portrait){
+  if (state.tooBig){
+    text('表示できません', VW/2, Math.round(VH*.4), 32, C.w, 'center');
+    if (portrait) portraitKeys(screen.key); else bottomKeys(screen.key);
+  } else if (portrait){
     portraitHeader();
     portraitBand(screen.title);
     (PORTRAIT[state.screen] || PORTRAIT.driver)();

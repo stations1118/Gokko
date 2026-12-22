@@ -19,6 +19,8 @@ public static class MonitorProtocol
     public const int MaxCommandLength = 2048;
     /// <summary>端末1台あたり、1秒に受ける操作の数。</summary>
     public const int MaxCommandsPerSecond = 20;
+    /// <summary>端末の画面の指定（SetView）を PC へ渡す最短の間隔。早すぎる分は捨て、最後の指定だけを間隔のあとに渡す。</summary>
+    public const int ViewIntervalMs = 100;
     /// <summary>押している間のキーを離す操作の名前。離すのが遅れたり落ちたりしないように、サーバーは経過時間と <see cref="MaxCommandsPerSecond"/> を見ない。</summary>
     public const string ReleaseCommand = "release";
     /// <summary>端末1台あたり、1秒に受ける <see cref="ReleaseCommand"/> の数（通常の操作では達しない値）。</summary>
@@ -30,7 +32,10 @@ public static class MonitorProtocol
 
     // ---- PC → サーバー ----
 
-    /// <summary>引数はログインの合い札、戻り値 <see cref="MonitorHostResult"/>。</summary>
+    /// <summary>
+    /// 引数はログインの合い札、起動ごとの識別子、利用者が［端末接続］を開いたことによる要求か。戻り値 <see cref="MonitorHostResult"/>。
+    /// 利用者の要求なら、同じ社員番号の前の PC と入れ替える。自動のつなぎ直しは、前の PC がいないか、同じ識別子のときだけ受け付ける。
+    /// </summary>
     public const string Host = "Host";
     public const string CreateCode = "CreateCode";
     public const string CancelCode = "CancelCode";
@@ -39,7 +44,7 @@ public static class MonitorProtocol
     public const string RemoveDevice = "RemoveDevice";
     /// <summary>画面の状態（端末の番号、JSON の文字列）。</summary>
     public const string SendState = "SendState";
-    /// <summary>戻り値はサーバーの時刻（ミリ秒。<see cref="ReceiveBeat"/> と同じ基準）。操作の経過時間を判定するため。</summary>
+    /// <summary>戻り値はサーバーの時刻（ミリ秒。<see cref="ReceiveBeat"/> と同じ基準）。PC は接続の直後と30秒ごとに問い合わせて差を持ち、操作の経過時間を判定する。</summary>
     public const string ServerTime = "ServerTime";
     /// <summary>操作の結果（端末の番号、<see cref="MonitorCommandResult"/>）。</summary>
     public const string SendResult = "SendResult";
@@ -138,6 +143,8 @@ public class MonitorResult
 public sealed class MonitorHostResult : MonitorResult
 {
     public List<MonitorDeviceInfo> Devices { get; set; } = [];
+    /// <summary>ほかの PC が使っているので、自動のつなぎ直しを断った。</summary>
+    public bool InUse { get; set; }
 }
 
 public sealed class MonitorCodeResult : MonitorResult

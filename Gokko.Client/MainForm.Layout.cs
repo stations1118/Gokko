@@ -453,7 +453,7 @@ public sealed partial class MainForm
 
     /// <summary>端末接続の画面は新しいモニターで表示する。下の画面には案内だけを出す。</summary>
     private Control BuildPairPage() =>
-        Compose(new Label { Text = "端末接続は、新しいモニター（画面設定）で使います。", TextAlign = ContentAlignment.MiddleCenter, ForeColor = Mon.Caption },
+        Compose(new Label { Text = "端末接続は、新しいモニター（画面設定）で使います。\n\n使っていないあいだは、登録した端末も表示・操作できません。\n使う設定に戻すと、登録の期限内なら自動でつなぎ直します。", TextAlign = ContentAlignment.MiddleCenter, ForeColor = Mon.Caption },
             KeyStrip(Row(MakeKey("戻る", () => ShowPage(_menuPage)))));
 
     private Control BuildDetailPage() =>

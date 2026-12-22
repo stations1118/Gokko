@@ -14,7 +14,7 @@ public sealed partial class MainForm
 
     private async Task HandleDeviceCommandAsync(MonitorLink link, string deviceId, MonitorCommand command)
     {
-        // 離す操作は、登録・操作権・連番・経過時間を見ずに、時刻の問い合わせや前の操作を待たずに、すぐ処理する
+        // 離す操作は、登録・操作権・連番・経過時間を見ずに処理する
         if (command.Name == MonitorProtocol.ReleaseCommand)
         {
             ReleaseDeviceHold(deviceId, command);
@@ -25,45 +25,24 @@ public sealed partial class MainForm
         if (!_remoteDevices.TryGetValue(deviceId, out var device)) _remoteDevices[deviceId] = device = new RemoteDevice();
         if (!_control.Accept(deviceId, command.Session, command.Seq)) return; // 処理済みの番号
 
+        // 届いた順に、その場で経過時間を判定して実行する（待つと、短い押下の「入」が「切」のあとになる）
+        var fresh = link.Clock.Fresh(command.Beat);
+        const string late = "通信が遅れたため、実行しませんでした";
         if (command.Name == "hold")
         {
-            await HandleDeviceHoldAsync(link, deviceId, device, command);
+            // 結果は、断ったときだけ端末へ返す
+            var refusal = fresh ? RunDeviceHold(deviceId, command) : late;
+            if (refusal != null)
+                await link.SendResultAsync(deviceId, new MonitorCommandResult { Session = command.Session, Seq = command.Seq, Ok = false, Message = refusal });
             return;
         }
 
-        // 時刻の問い合わせの答えは順番どおりに戻るとは限らないので、前の操作を始めてから次を始める
-        var before = device.Order;
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        device.Order = started.Task;
-
-        var asked = Environment.TickCount64;
-        var door = command.Name == "door" ? DoorContext(deviceId) : default;
-        Task<(bool Ok, string Message)>? running = null;
-        (bool Ok, string Message) result = (false, "通信が遅れたため、実行しませんでした");
-        try
-        {
-            var serverNow = await link.ServerTimeAsync();
-            await before;
-            if (_closing || _monitorLink != link || _devices.All(d => d.Id != deviceId)) return;
-            if (serverNow is not { } now || !MonitorControl.Fresh(command.Beat, now, Environment.TickCount64 - asked))
-            {
-                // result のまま（通信が遅れた）
-            }
-            else if (command.Name == "door" && door != DoorContext(deviceId)) // 実行の直前に比べる
-                result = (false, "状態が変わったので、実行しませんでした");
-            else
-                running = RunDeviceCommandAsync(deviceId, device, command.Name, command.Args);
-        }
-        finally
-        {
-            started.TrySetResult(); // 結果は待たずに、次の操作へ進める
-        }
-
-        if (running != null)
+        (bool Ok, string Message) result = (false, late);
+        if (fresh)
         {
             try
             {
-                result = await running;
+                result = await RunDeviceCommandAsync(deviceId, device, command.Name, command.Args);
             }
             catch (Exception ex)
             {
@@ -80,38 +59,7 @@ public sealed partial class MainForm
         await link.SendResultAsync(deviceId, new MonitorCommandResult { Session = command.Session, Seq = command.Seq, Ok = result.Ok, Message = message });
     }
 
-    /// <summary>閉・開を受けたときの状態。時刻の問い合わせのあいだに変わっていたら実行しない。</summary>
-    private (bool Operator, long Control, CrewRole Role, string Train, long Door) DoorContext(string deviceId) =>
-        (_control.IsOperator(deviceId), _control.Generation, _role, MonitorTrain, _crewPanel?.MonitorDoorEpoch ?? 0);
-
-    /// <summary>押している間のキーの入と再送。結果は、断ったときだけ端末へ返す。</summary>
-    private async Task HandleDeviceHoldAsync(MonitorLink link, string deviceId, RemoteDevice device, MonitorCommand command)
-    {
-        var before = device.HoldOrder;
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        device.HoldOrder = started.Task;
-
-        var asked = Environment.TickCount64;
-        string? refusal = "通信が遅れたため、実行しませんでした";
-        try
-        {
-            var serverNow = await link.ServerTimeAsync();
-            await before;
-            if (_closing || _monitorLink != link) return;
-            var waited = Environment.TickCount64 - asked;
-            if (serverNow is { } now && MonitorControl.Fresh(command.Beat, now, waited) && waited < HeldKeys.HoldMs)
-                refusal = RunDeviceHold(deviceId, command, asked);
-        }
-        finally
-        {
-            started.TrySetResult();
-        }
-
-        if (refusal == null || _closing || IsDisposed || _monitorLink != link) return;
-        await link.SendResultAsync(deviceId, new MonitorCommandResult { Session = command.Session, Seq = command.Seq, Ok = false, Message = refusal });
-    }
-
-    private string? RunDeviceHold(string deviceId, MonitorCommand command, long seenMs)
+    private string? RunDeviceHold(string deviceId, MonitorCommand command)
     {
         try
         {
@@ -123,7 +71,7 @@ public sealed partial class MainForm
             // 「切」が先に届いた押下は、DeviceHold が何もせず null を返す
             if (MonitorCommands.Check("hold", args, _control.IsOperator(deviceId), conditions) is { } refusal) return refusal;
             if (_devices.All(d => d.Id != deviceId || !d.Connected)) return "いまは操作できません";
-            return _crewPanel!.DeviceHold(deviceId, command.Session, name!, press, Flag(args, "repeat") == true, seenMs);
+            return _crewPanel!.DeviceHold(deviceId, command.Session, name!, press, Flag(args, "repeat") == true);
         }
         catch (JsonException)
         {

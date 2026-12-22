@@ -15,15 +15,14 @@ public sealed partial class MainForm
     {
         public MonitorView View = new();
         public string Sent = "";
-        public long SentMs;
+        public long SentMs;             // 前に送った時刻（0 にすると、次の確認で送り直す）
+        public long LastMs;             // 実際に送った最後の時刻（送り直しの間隔の下限に使う）
 
         // 入力途中・選択途中の値は端末ごとに持つ（PC の画面の値は変えない）
         public string? TrainDraft;              // 列番の入力途中（null は確定中の列番）
         public string? PendType, PendDest;       // 行先・種別の選んで未確定のもの
         public bool Individual;                 // 空調の個別設定
         public readonly HashSet<int> Cars = new(); // 個別設定で選んでいる号車（0 が 1号車）
-        public Task Order = Task.CompletedTask; // 前の操作の処理を始めるまで待つ（続けて押した順に処理する）
-        public Task HoldOrder = Task.CompletedTask; // 同じく、押している間のキーの入と再送（ほかの操作を待たない）
     }
 
     private readonly MonitorControl _control = new();
@@ -34,7 +33,8 @@ public sealed partial class MainForm
     private List<MonitorDeviceInfo> _devices = [];
     private MonitorLink? _monitorLink;
     private int _pairPage = -1;
-    private bool _wasOnPair, _wantCode, _codeRequested, _monitorReplaced;
+    private bool _wasOnPair, _wantCode, _codeRequested, _monitorReplaced, _monitorByUser;
+    private readonly StateLimit _stateLimit = new();
     private string[]? _qr;          // QR コードのマス（1行ずつ、1 が黒）
     private DateTime _codeUntil;
     private string _pairMessage = "";
@@ -75,10 +75,13 @@ public sealed partial class MainForm
             {
                 _wantCode = true;
                 _monitorReplaced = false; // 開き直したら、こちらの PC で使う
-                if (_monitorLink is { Stopped: true }) StopMonitorLink();
+                _monitorByUser = true;    // 利用者の要求なので、ほかの PC と入れ替えてよい
+                if (_monitorLink is { IsHosted: false }) StopMonitorLink(); // 次の行で、利用者の要求としてつなぎ直す
             }
             else
             {
+                _monitorByUser = false;
+                if (_monitorLink != null) _monitorLink.ByUser = false;
                 if (_qr != null) _ = _monitorLink?.CancelCodeAsync();
                 _qr = null;
                 _wantCode = false;
@@ -87,7 +90,7 @@ public sealed partial class MainForm
 
         var expected = _config.MonitorDevicesCrew == _crew.Id && _config.MonitorDevicesUntil > DateTime.UtcNow;
         var online = _monitorLink == null ? _server.IsJoined : _server.Status is not (ServerStatus.Stopped or ServerStatus.Rejected);
-        var wanted = online && !_monitorReplaced && (onPair || _pairRequests.Count > 0 || expected);
+        var wanted = MonitorControl.LinkWanted(online, UseWebMonitor, _monitorReplaced, onPair, _pairRequests.Count > 0, expected);
         if (wanted && _monitorLink == null) StartMonitorLink();
         else if (!wanted && _monitorLink != null) StopMonitorLink();
 
@@ -102,7 +105,8 @@ public sealed partial class MainForm
 
     private void StartMonitorLink()
     {
-        var link = _monitorLink = new MonitorLink();
+        var link = _monitorLink = new MonitorLink { ByUser = _monitorByUser };
+        _monitorByUser = false;
         // 通知は SignalR のスレッドから来る。画面のスレッドで、今の接続のものだけを扱う
         void Post(Action action)
         {
@@ -128,6 +132,11 @@ public sealed partial class MainForm
             foreach (var d in _remoteDevices.Values) (d.Sent, d.SentMs) = ("", 0);
             OnMonitorDevices(r.Devices);
         });
+        link.InUse += () => Post(() =>
+        {
+            _pairMessage = "ほかの PC で端末接続を使っています。この PC で使うには、［端末接続］を開き直してください";
+            ShowMessage("ほかの PC で端末接続を使っています");
+        });
         link.DevicesChanged += d => Post(() => OnMonitorDevices(d));
         link.Requested += r => Post(() =>
         {
@@ -147,7 +156,7 @@ public sealed partial class MainForm
                 _control.Connected(id);
             }
 
-            SendDeviceStates(); // 画面を切り替えたときは、すぐ送る
+            SendDeviceStates(); // 画面を切り替えたときは、すぐ送る（直前に送っていれば、下限の間隔のあとにタイマーで送る）
         });
         link.CommandReceived += (id, command) => Post(() => _ = HandleDeviceCommandAsync(link, id, command));
         link.Replaced += () => Post(() =>
@@ -219,10 +228,13 @@ public sealed partial class MainForm
         {
             if (!info.Connected) continue;
             if (!_remoteDevices.TryGetValue(info.Id, out var d)) _remoteDevices[info.Id] = d = new RemoteDevice();
-            if (d.SentMs != 0 && now - d.SentMs < interval) continue;
-            var json = RemoteMonitorJson(snap ??= BuildSnapshot(), d, _control.IsOperator(info.Id));
-            if (json == d.Sent || json.Length > MonitorProtocol.MaxStateLength) continue;
-            (d.Sent, d.SentMs) = (json, now);
+            if (!MonitorControl.StateDue(d.SentMs, d.LastMs, now, interval)) continue;
+            var current = snap ??= BuildSnapshot();
+            var operable = _control.IsOperator(info.Id);
+            var json = _stateLimit.Fit(help => RemoteMonitorJson(current, d, operable, help), d.View.Help, () => TooBigJson(d),
+                length => Program.LogError("端末接続", new InvalidOperationException($"端末に送る状態が大きすぎます（{length}文字）")));
+            if (json == d.Sent) continue;
+            (d.Sent, d.SentMs, d.LastMs) = (json, now, now);
             _ = link.SendStateAsync(info.Id, json);
         }
     }
@@ -261,6 +273,7 @@ public sealed partial class MainForm
     {
         var request = _pairRequests.FirstOrDefault();
         var status = !_server.IsJoined && _monitorLink == null ? "接続設定でサーバーにつないでから使います"
+            : _monitorLink is { Stopped: true, Refused: true } ? _pairMessage
             : _monitorLink is { Stopped: true } ? _monitorLink.Message
             : _monitorLink is not { IsHosted: true } ? "サーバーにつないでいます…"
             : _pairMessage;

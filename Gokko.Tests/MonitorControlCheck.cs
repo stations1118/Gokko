@@ -1,12 +1,14 @@
 using System.Text.Json;
 using Gokko.Client;
+using Gokko.Common;
 
 namespace Gokko.Tests;
 
 /// <summary>
 /// 車両モニターの端末の操作を、PC 側で判定する決まり（MonitorControl.cs）。--data で見る。
 ///  ・操作できる端末は1台。参加で取得し、移し、切れて10秒で空け、PC から止められる
-///  ・処理済みの連番と、届くまでに時間がかかった操作は実行しない
+///  ・処理済みの連番と、届くまでに時間がかかった操作は実行しない（サーバーの時刻との差は PC があらかじめ持つ）
+///  ・新しいモニターを使わない PC はつながない。状態の送り直しには下限の間隔があり、大きすぎる状態は送らない
 ///  ・許可リストの外、型や範囲の合わない引数、押せない状態、確認のあとで列番が変わった操作は断る
 ///  ・閉・開は左右のある名前だけ。走行中の開は断る
 ///  ・押している間のキーは操作元ごとに持つ。「切」が先に届いた押下は受けず、再送が途切れたら1秒以内に離す
@@ -23,6 +25,9 @@ public static class MonitorControlCheck
             Commands(Need);
             Doors(Need);
             Holds(Need);
+            Clock(Need);
+            Link(Need);
+            States(Need);
         }
         catch (Exception e) { bad.Add(e.ToString()); }
         Console.WriteLine($"車両モニターの端末の操作: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
@@ -70,12 +75,6 @@ public static class MonitorControlCheck
         need(!c.Accept("a", "s1", 2) && !c.Accept("a", "s1", 1), "処理済みの番号を受けた");
         need(c.Accept("d", "s1", 1), "ほかの端末の番号と混ざる");
         need(c.Accept("a", "s2", 1), "参加し直した端末の番号を捨てた");
-
-        // 経過時間（サーバーの時刻だけで測る）
-        need(MonitorControl.Fresh(10_000, 11_500, 100), "新しい操作を断った");
-        need(!MonitorControl.Fresh(10_000, 12_100, 0), "2秒を超えた操作を受けた");
-        need(!MonitorControl.Fresh(10_000, 11_500, 600), "問い合わせの往復を足すと2秒を超える操作を受けた");
-        need(!MonitorControl.Fresh(20_000, 10_000, 0), "先の時刻の操作を受けた");
     }
 
     private static void Commands(Action<bool, string> need)
@@ -183,19 +182,6 @@ public static class MonitorControlCheck
         need(Check("hold", hold, isOperator: false) != null && Check("door", """{"name":"DoorClsLeft"}""", isOperator: false) != null,
             "操作権がない端末のドア操作を受けた");
 
-        // 操作権の移動・停止は、時刻の問い合わせの前後の比較で分かる
-        var c = new MonitorControl();
-        c.Devices([("a", true), ("b", true)], 0);
-        var g = c.Generation;
-        c.Devices([("a", true), ("b", true)], 100);
-        need(c.Generation == g, "操作権が変わらないのに、番号が増えた");
-        c.Take("b");
-        c.Take("a");
-        need(c.Generation != g, "操作権が移って戻ったことが分からない");
-        g = c.Generation;
-        c.Stop(true);
-        c.Stop(false);
-        need(c.Generation != g, "止めて許可したことが分からない");
     }
 
     private static void Holds(Action<bool, string> need)
@@ -268,5 +254,84 @@ public static class MonitorControlCheck
             Sync();
             need(on.SetEquals(["Buzzer"]), $"{what}で端末の押下を離さない、またはスマホの押下を切った");
         }
+    }
+
+    private static void Clock(Action<bool, string> need)
+    {
+        long now = 1000;
+        var clock = new ServerClock(() => now);
+        need(!clock.Fresh(50_000), "差がまだないのに受けた");
+        now += 300;
+        need(clock.Sample(1000, 50_200), "往復 300ms の答えを使わない"); // 差は 49_200
+        need(clock.Fresh(now + 49_200) && clock.Fresh(now + 49_200 - MonitorProtocol.MaxCommandAgeMs), "2秒以内の操作を断った");
+        need(!clock.Fresh(now + 49_200 - MonitorProtocol.MaxCommandAgeMs - 1), "2秒を超えた操作を受けた");
+        need(!clock.Fresh(now + 49_200 + 1000), "先の時刻の操作を受けた");
+        var asked = now;
+        now += ServerClock.MaxRoundTripMs + 1;
+        need(!clock.Sample(asked, 999_999) && clock.Fresh(now + 49_200), "往復が1秒を超えた答えを使った");
+        need(!clock.Sample(now, null) && clock.Fresh(now + 49_200), "答えがないのに差を変えた");
+        clock.Reset();
+        need(!clock.Fresh(now + 49_200), "接続し直したあとに、前の差を使った");
+        clock.Sample(now, now + 49_200);
+        now += ServerClock.MaxAgeMs + 1;
+        need(!clock.Fresh(now + 49_200), "古い差を使った");
+
+        // 短い押下: 届いた順にその場で処理するので、入と切の両方がその長さで出る（短・長・短）
+        now = 0;
+        clock.Sample(0, 10_000);
+        var log = new List<(long At, bool On)>();
+        var held = new HeldKeys((_, on) => log.Add((now, on)));
+        var press = 0;
+        foreach (var length in new[] { 50, 700, 50 })
+        {
+            press++;
+            now += 2000;
+            need(clock.Fresh(now + 10_000 - 500), "押下の操作を断った");
+            held.Press("a", "Buzzer", now, "s", press);
+            now += length;
+            held.Release("a", "Buzzer", "s", press);
+        }
+
+        need(log.Count == 6 && log[1].At - log[0].At == 50 && log[3].At - log[2].At == 700 && log[5].At - log[4].At == 50,
+            "短・長・短の押下の入と切が、長さどおりに出ない");
+    }
+
+    private static void Link(Action<bool, string> need)
+    {
+        need(MonitorControl.LinkWanted(true, true, false, false, false, true), "登録した端末があるのにつながない");
+        need(!MonitorControl.LinkWanted(true, false, false, true, true, true), "新しいモニターを使わないのにつなぐ");
+        need(!MonitorControl.LinkWanted(true, true, true, false, false, true) && !MonitorControl.LinkWanted(false, true, false, true, false, false)
+             && !MonitorControl.LinkWanted(true, true, false, false, false, false), "使わないときにつなぐ");
+
+        var retry = new HostRetry();
+        need(retry.Refused(1000) && retry.Refused(1000 + HostRetry.LimitMs - 1), "40秒たつ前にやめた");
+        need(!retry.Refused(1000 + HostRetry.LimitMs), "40秒を過ぎても試す");
+        retry.Reset();
+        need(retry.Refused(100_000), "数え直さない");
+
+        // 出現待ちの確認: 理由が変わったら実行しない
+        var reason = "理由1";
+        var now = new MonitorConditions(6, false, false, false, _ => new(true, true, false, MonitorKeyState.SeenOf("1001A", reason)));
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(new { seen = MonitorKeyState.SeenOf("1001A", reason) }));
+        need(MonitorCommands.Check("ignoreAppear", doc.RootElement, true, now) == null, "理由が同じ［確認］を断った");
+        reason = "理由2";
+        need(MonitorCommands.Check("ignoreAppear", doc.RootElement, true, now) != null, "理由が変わった［確認］を受けた");
+    }
+
+    private static void States(Action<bool, string> need)
+    {
+        need(MonitorControl.StateDue(0, 0, 5000, 1000), "初めの状態を送らない");
+        need(!MonitorControl.StateDue(0, 5000, 5000 + MonitorControl.MinStateGapMs - 1, 1000), "下限より短い間隔で送り直す");
+        need(MonitorControl.StateDue(0, 5000, 5000 + MonitorControl.MinStateGapMs, 1000), "下限のあとに送り直さない");
+        need(!MonitorControl.StateDue(5000, 5000, 5999, 1000) && MonitorControl.StateDue(5000, 5000, 6000, 1000), "ふだんの間隔が違う");
+
+        var logged = 0;
+        var limit = new StateLimit();
+        var big = new string('x', MonitorProtocol.MaxStateLength + 1);
+        string Fit(Func<bool, string> build, bool help) => limit.Fit(build, help, () => "toobig", _ => logged++);
+        need(Fit(_ => "ok", true) == "ok", "上限以内の状態を変えた");
+        need(Fit(help => help ? big : "nohelp", true) == "nohelp" && logged == 0, "説明を外して収めない");
+        need(Fit(_ => big, true) == "toobig" && Fit(_ => big, false) == "toobig", "大きすぎる状態を送る");
+        need(logged == 1, $"ログが1回でない: {logged}");
     }
 }

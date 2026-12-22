@@ -11,16 +11,19 @@ namespace Gokko.Server.Hubs;
 /// その端末の PC へだけ渡し、操作の結果はその端末へだけ返す。操作の内容はログに出さない。
 /// どのメソッドも、呼んだ接続が PC か端末かを <see cref="MonitorDevices"/> で確かめる。コードと合い札はログに出さない。
 /// </summary>
-public sealed class MonitorHub(MonitorDevices devices, CrewRoster crew, MonitorConnections connections, ILogger<MonitorHub> logger) : Hub
+public sealed class MonitorHub(MonitorDevices devices, CrewRoster crew, MonitorConnections connections, IHubContext<MonitorHub> hub,
+    ILogger<MonitorHub> logger) : Hub
 {
     // ---- PC ----
 
     [HubMethodName(MonitorProtocol.Host)]
-    public async Task<MonitorHostResult> Host(string? token)
+    public async Task<MonitorHostResult> Host(string? token, string? instance, bool byUser)
     {
         if (crew.UserOfToken(token) is not { } id || crew.InfoOf(id) == null)
             return new MonitorHostResult { Message = "ログインが切れました。ログインし直してください" };
-        var old = devices.AddHost(Context.ConnectionId, id);
+        if (instance is not { Length: > 0 and <= 64 }) return new MonitorHostResult { Message = "接続し直してください" };
+        if (!devices.AddHost(Context.ConnectionId, id, instance, byUser, out var old))
+            return new MonitorHostResult { InUse = true, Message = "ほかの PC で端末接続を使っています" };
         if (old != null) await Clients.Client(old).SendAsync(MonitorProtocol.ReceiveReplaced);
         logger.LogInformation("車両モニターの PC ID:{CrewId}{Old}", id, old != null ? "（前の PC と入れ替え）" : "");
         var list = devices.Devices(id);
@@ -108,9 +111,26 @@ public sealed class MonitorHub(MonitorDevices devices, CrewRoster crew, MonitorC
     public async Task<bool> SetView(MonitorView? view)
     {
         if (view?.Screen is not { Length: > 0 and <= 16 } || view.StateView is not { Length: <= 16 } || view.DestPage is < -1 or > 99) return false;
-        if (devices.ViewTarget(Context.ConnectionId) is not { } to) return false;
-        await Clients.Client(to.Host).SendAsync(MonitorProtocol.ReceiveView, to.DeviceId, view);
-        return true;
+        var outcome = devices.View(Context.ConnectionId, view);
+        if (outcome is { Host: { } host, DeviceId: { } deviceId })
+            await Clients.Client(host).SendAsync(MonitorProtocol.ReceiveView, deviceId, view);
+        else if (outcome is { DelayMs: > 0, DeviceId: { } waiting })
+            _ = SendViewLaterAsync(devices, hub, logger, waiting, outcome.DelayMs); // 待つあいだも、この端末の操作は受ける
+        return outcome.Ok;
+    }
+
+    private static async Task SendViewLaterAsync(MonitorDevices devices, IHubContext<MonitorHub> hub, ILogger logger, string deviceId, int delayMs)
+    {
+        try
+        {
+            await Task.Delay(delayMs);
+            if (devices.TakeView(deviceId) is { } next)
+                await hub.Clients.Client(next.Host).SendAsync(MonitorProtocol.ReceiveView, deviceId, next.View);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "車両モニターの画面の指定の中継");
+        }
     }
 
     [HubMethodName(MonitorProtocol.Command)]

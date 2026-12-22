@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Gokko.Common;
 using Microsoft.AspNetCore.SignalR.Client;
 
@@ -6,11 +7,17 @@ namespace Gokko.Client;
 /// <summary>
 /// 車両モニターを端末に表示するための接続（/monitor）。使うときだけつなぐ。
 /// 切れたらつなぎ直して、ログインの合い札で Host し直す。断られたら（合い札が使えないなど）つなぎ直さない。
+/// 自動のつなぎ直しは、ほかの PC が使っていれば取り返さない（<see cref="HostRetry"/> の間だけ試して、やめる）。
 /// 受け取ったものはイベントで知らせる（SignalR のスレッドから呼ばれる）。
 /// </summary>
 public sealed class MonitorLink
 {
+    /// <summary>起動ごとの識別子。サーバーが、同じ PC のつなぎ直しを見分ける。</summary>
+    private static readonly string Instance = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+
     private readonly CancellationTokenSource _cts = new();
+    private readonly HostRetry _retry = new();
+    private volatile bool _byUser;
     private volatile HubConnection? _conn;
     private volatile bool _hosted;
     private Task? _loop;
@@ -22,6 +29,21 @@ public sealed class MonitorLink
     public event Action<string, MonitorView>? ViewChanged;
     public event Action? Replaced;
     public event Action<string, MonitorCommand>? CommandReceived;
+    /// <summary>ほかの PC が使っているので、つなぐのをやめた。</summary>
+    public event Action? InUse;
+
+    /// <summary>次の Host が、利用者が［端末接続］を開いたことによる要求（ほかの PC と入れ替えてよい）。Host できたら false に戻る。</summary>
+    public bool ByUser
+    {
+        get => _byUser;
+        set => _byUser = value;
+    }
+
+    /// <summary>ほかの PC が使っているので、つなぐのをやめた。</summary>
+    public bool Refused { get; private set; }
+
+    /// <summary>サーバーの時刻との差。</summary>
+    internal ServerClock Clock { get; } = new(() => Environment.TickCount64);
 
     public bool IsHosted => _hosted && _conn?.State == HubConnectionState.Connected;
 
@@ -63,7 +85,7 @@ public sealed class MonitorLink
     public Task SendStateAsync(string deviceId, string json) => SendAsync(MonitorProtocol.SendState, deviceId, json);
 
     /// <summary>サーバーの時刻（分からなければ null）。</summary>
-    public async Task<long?> ServerTimeAsync() => await InvokeAsync<long?>(MonitorProtocol.ServerTime);
+    private async Task<long?> ServerTimeAsync() => await InvokeAsync<long?>(MonitorProtocol.ServerTime);
 
     public Task SendResultAsync(string deviceId, MonitorCommandResult result) => SendAsync(MonitorProtocol.SendResult, deviceId, result);
 
@@ -90,6 +112,12 @@ public sealed class MonitorLink
         catch { /* 切断は接続ループ側で扱う */ }
     }
 
+    private async Task<bool> SampleClockAsync()
+    {
+        var asked = Environment.TickCount64;
+        return Clock.Sample(asked, await ServerTimeAsync());
+    }
+
     private Task RunAsync(string url, string token, CancellationToken ct) =>
         HubReconnectLoop.RunAsync(url, ct,
             register: conn =>
@@ -109,18 +137,30 @@ public sealed class MonitorLink
             },
             connected: async (conn, untilClosed) =>
             {
-                var result = await conn.InvokeAsync<MonitorHostResult>(MonitorProtocol.Host, token, ct);
+                var result = await conn.InvokeAsync<MonitorHostResult>(MonitorProtocol.Host, token, Instance, ByUser, ct);
                 Message = result.Message;
                 if (!result.Ok)
                 {
+                    if (result.InUse && _retry.Refused(Environment.TickCount64)) return true; // 間隔を空けて、つなぎ直す
+                    Refused = result.InUse;
                     Stopped = true;
+                    if (result.InUse) InUse?.Invoke();
                     return false;
                 }
 
+                ByUser = false;
+                _retry.Reset();
+                Clock.Reset();
                 _conn = conn;
                 _hosted = true;
+                var sampled = await SampleClockAsync(); // 端末の操作が届く前に、差を持つ
                 Hosted?.Invoke(result);
-                await untilClosed;
+                while (!untilClosed.IsCompleted)
+                {
+                    await Task.WhenAny(untilClosed, Task.Delay(sampled ? ServerClock.RefreshMs : ServerClock.RetryMs, ct));
+                    if (!untilClosed.IsCompleted) sampled = await SampleClockAsync();
+                }
+
                 return true;
             },
             failed: () => Message = "サーバーにつながりません",
@@ -128,5 +168,6 @@ public sealed class MonitorLink
             {
                 _hosted = false;
                 _conn = null;
+                Clock.Reset();
             });
 }

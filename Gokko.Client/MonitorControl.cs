@@ -23,14 +23,7 @@ internal sealed class MonitorControl
 
     public bool IsOperator(string deviceId) => !Stopped && Operator == deviceId;
 
-    /// <summary>操作権の移動・［操作を止める］の切り替えのたびに増える。時刻の問い合わせの前後で比べる。</summary>
-    public long Generation { get; private set; }
-
-    private void SetOperator(string? deviceId)
-    {
-        if (Operator != deviceId) Generation++;
-        Operator = deviceId;
-    }
+    private void SetOperator(string? deviceId) => Operator = deviceId;
 
     /// <summary>端末の一覧（番号と、つながっているか）。操作中の端末がないときに参加した端末は、操作権を持つ。</summary>
     public void Devices(IReadOnlyList<(string Id, bool Connected)> devices, long nowMs)
@@ -78,7 +71,6 @@ internal sealed class MonitorControl
     /// <summary>PC の［操作を止める］・［操作を許可］。</summary>
     public void Stop(bool stop)
     {
-        if (Stopped != stop) Generation++;
         Stopped = stop;
     }
 
@@ -90,12 +82,110 @@ internal sealed class MonitorControl
         return true;
     }
 
+    /// <summary>端末へ状態を送り直すまでの、最短の間隔。端末が画面を続けて切り替えても、これより短くは作らない。</summary>
+    public const int MinStateGapMs = 100;
+
     /// <summary>
-    /// 操作が届くまでの時間が上限以内か。beat は端末が最後に受け取ったサーバーの時刻、serverNow はいま問い合わせたサーバーの時刻、
-    /// roundTripMs はその問い合わせの往復（答えが返るまでの時間を足して、長いほうに見積もる）。端末と PC の時計は使わない。
+    /// 端末へ状態を送る時期か。sentMs は前に送った時刻（0 なら間隔を待たない）、lastMs は実際に送った最後の時刻（0 はまだ送っていない）。
     /// </summary>
-    public static bool Fresh(long beat, long serverNow, long roundTripMs) =>
-        serverNow >= beat && serverNow - beat + roundTripMs <= MonitorProtocol.MaxCommandAgeMs;
+    public static bool StateDue(long sentMs, long lastMs, long nowMs, int intervalMs) =>
+        (lastMs == 0 || nowMs - lastMs >= MinStateGapMs) && (sentMs == 0 || nowMs - sentMs >= intervalMs);
+
+    /// <summary>
+    /// サーバーの /monitor につなぐか。新しいモニターを使っていない PC はつながない（端末の操作を止める・外す手段がないため）。
+    /// </summary>
+    public static bool LinkWanted(bool online, bool useMonitor, bool replaced, bool onPair, bool requested, bool registered) =>
+        online && useMonitor && !replaced && (onPair || requested || registered);
+}
+
+/// <summary>
+/// サーバーの時刻と PC の時刻（Environment.TickCount64）の差を持ち、端末の操作が届くまでの時間を、問い合わせを待たずに判定する。
+/// 差は「サーバーの答え − 問い合わせを始めた時刻」。往復の分だけ経過時間を長めに見積もる。端末と PC の時計は使わない。
+/// </summary>
+internal sealed class ServerClock(Func<long> ticks)
+{
+    public const int RefreshMs = 30_000;
+    /// <summary>答えを使えなかったときに、問い合わせ直すまでの時間。</summary>
+    public const int RetryMs = 3_000;
+    public const int MaxRoundTripMs = 1000;
+    /// <summary>差がこれより古ければ使わない（スリープからの復帰の直後など）。</summary>
+    public const int MaxAgeMs = 90_000;
+    private const int ResolutionMs = 100; // TickCount64 の分解能などで、経過時間がわずかに負になる分
+
+    private readonly object _lock = new();
+    private (long Offset, long AtMs)? _sample;
+
+    /// <summary>接続し直したら、前の接続の差は使わない。</summary>
+    public void Reset()
+    {
+        lock (_lock) _sample = null;
+    }
+
+    /// <summary>問い合わせの答えを受ける。askedMs は問い合わせを始めた時刻。往復が長すぎる答えは使わず、false。</summary>
+    public bool Sample(long askedMs, long? serverNow)
+    {
+        var now = ticks();
+        if (serverNow is not { } server || now - askedMs > MaxRoundTripMs) return false;
+        lock (_lock) _sample = (server - askedMs, now);
+        return true;
+    }
+
+    /// <summary>
+    /// 端末が最後に受け取ったサーバーの時刻（beat）から <see cref="MonitorProtocol.MaxCommandAgeMs"/> 以内か。差がなければ false。
+    /// </summary>
+    public bool Fresh(long beat)
+    {
+        var now = ticks();
+        lock (_lock)
+        {
+            if (_sample is not { } s || now - s.AtMs > MaxAgeMs) return false;
+            var age = now + s.Offset - beat;
+            return age is >= -ResolutionMs and <= MonitorProtocol.MaxCommandAgeMs;
+        }
+    }
+}
+
+/// <summary>
+/// 自動のつなぎ直しを、ほかの PC が使っているために断られたときに、続けるかを決める。
+/// 異常終了してすぐ起動し直すと、サーバーに前の接続が最大30秒残るので、40秒までは試す。
+/// </summary>
+internal sealed class HostRetry
+{
+    public const int LimitMs = 40_000;
+    private long? _since;
+
+    public void Reset() => _since = null;
+
+    /// <summary>断られた。もう一度試すなら true。</summary>
+    public bool Refused(long nowMs) => nowMs - (_since ??= nowMs) < LimitMs;
+}
+
+/// <summary>端末に送る状態の大きさの確認。上限を超える状態は、説明を外し、それでも超えれば「表示できません」の状態にする。</summary>
+internal sealed class StateLimit
+{
+    private bool _logged;
+
+    /// <param name="build">状態の JSON を作る（false なら説明を外す）</param>
+    /// <param name="tooBig">「表示できません」の状態を作る</param>
+    /// <param name="log">上限を超えたことを書く（最初の1回だけ呼ぶ。引数は超えた長さ）</param>
+    public string Fit(Func<bool, string> build, bool hasHelp, Func<string> tooBig, Action<int> log)
+    {
+        var json = build(true);
+        if (json.Length <= MonitorProtocol.MaxStateLength) return json;
+        if (hasHelp)
+        {
+            json = build(false);
+            if (json.Length <= MonitorProtocol.MaxStateLength) return json;
+        }
+
+        if (!_logged)
+        {
+            _logged = true;
+            log(json.Length);
+        }
+
+        return tooBig();
+    }
 }
 
 /// <summary>
@@ -166,7 +256,11 @@ internal sealed class HeldKeys(Action<string, bool> changed)
 }
 
 /// <summary>端末から操作できるキーの、PC のいまの状態。Seen は、端末の確認の画面が出ている間に変わっていないかを比べる値。</summary>
-internal readonly record struct MonitorKeyState(bool Show, bool Enabled, bool On = false, string Seen = "");
+internal readonly record struct MonitorKeyState(bool Show, bool Enabled, bool On = false, string Seen = "")
+{
+    /// <summary>確認の画面の比較に使う値: 列番と、確認に出す内容。</summary>
+    public static string SeenOf(string train, string detail) => $"{train}\n{detail}";
+}
 
 /// <summary>端末の操作を判定するときの、PC のいまの条件。PC がどの画面を出しているかは含まない。</summary>
 internal sealed record MonitorConditions(int Cars, bool Ac, bool TempStep, bool Display, Func<string, MonitorKeyState> Key,

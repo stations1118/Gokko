@@ -546,13 +546,6 @@ public sealed class CrewController
         }
         if (_role == CrewRole.Driver) DriverTick(s);
         else ConductorTick(s);
-        var doorState = (MonitorDoorReady, MonitorMoving);
-        if (doorState != _doorState)
-        {
-            _doorState = doorState;
-            MonitorDoorEpoch++;
-        }
-
         // 運転画面を出たら、PC のモニターと端末の押下は離す
         if (!MonitorDoorReady) _held.ReleaseWhere(source => source != HeldKeys.Phone);
         if (_role is CrewRole.Conductor or CrewRole.Driver) PhoneTick(s);
@@ -739,10 +732,6 @@ public sealed class CrewController
     // ---- 車両モニター（PC の画面と端末）のドア操作。扱い方はスマホの車掌盤と同じで、サーバーは通さない ----
 
     private TciState? _lastState;
-    private (bool Ready, bool Moving) _doorState;
-
-    /// <summary>ドアを操作できるか・走行中かが変わるたびに増える。端末の操作の、時刻の問い合わせの前後で比べる。</summary>
-    internal long MonitorDoorEpoch { get; private set; }
 
     /// <summary>モニターのドア操作の画面に出す値。</summary>
     internal readonly record struct MonitorDoor(bool Ready, bool Locked, bool AllClose, bool LeftOpen, bool RightOpen, bool Door34);
@@ -787,15 +776,15 @@ public sealed class CrewController
     }
 
     /// <summary>
-    /// 端末の再開閉・乗降促進・ブザーの入と再送。seenMs は操作が届いた時刻。
+    /// 端末の再開閉・乗降促進・ブザーの入と再送。
     /// 断ったときは理由。受けたとき、または「切」が先に届いていたときは null。
     /// </summary>
-    internal string? DeviceHold(string deviceId, string session, string name, long press, bool repeat, long seenMs)
+    internal string? DeviceHold(string deviceId, string session, string name, long press, bool repeat)
     {
         var source = HeldKeys.Device(deviceId);
         if (_held.WasReleased(source, name, session, press)) return null;
         if (!MonitorDoorReady) return "いまは操作できません";
-        return _held.Press(source, name, seenMs, session, press, repeat) ? null : "通信が途切れたので離しました。押し直してください";
+        return _held.Press(source, name, Environment.TickCount64, session, press, repeat) ? null : "通信が途切れたので離しました。押し直してください";
     }
 
     internal void DeviceRelease(string deviceId, string session, string name, long press) =>

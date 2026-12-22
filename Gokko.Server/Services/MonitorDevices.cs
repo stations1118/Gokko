@@ -7,8 +7,8 @@ namespace Gokko.Server.Services;
 /// <summary>
 /// 車両モニターの端末（/monitor）の登録と、接続の対応。メモリーだけで持ち、保存しない（サーバーを再起動したら登録し直し）。
 /// ・コードは1回限りで2分、端末の合い札は12時間で失効する。コードも合い札もハッシュだけを持つ
-/// ・PC（ホスト）は1人1台、端末は1人3台まで
-/// ・続けて間違えた接続は受け付けない。コードの失敗が全体で多いときは、しばらく申請を受け付けない（登録済みの端末の参加は止めない）
+/// ・PC（ホスト）は1人1台、端末は1人3台まで。自動のつなぎ直しは、ほかの PC と入れ替えない
+/// ・続けて間違えた接続は受け付けない（コードは128ビットの乱数なので、全体の上限は置かない。置くと、第三者が全員の登録を止められる）
 /// </summary>
 public sealed class MonitorDevices
 {
@@ -16,7 +16,6 @@ public sealed class MonitorDevices
     public const int MaxPendingPerCrew = 3;
     public const int MaxPending = 30;
     public const int MaxAttemptsPerConnection = 5;
-    public const int MaxFailuresPerMinute = 30;
     public static readonly TimeSpan CodeLifetime = TimeSpan.FromMinutes(2);
     public static readonly TimeSpan TokenLifetime = TimeSpan.FromHours(12);
 
@@ -28,6 +27,12 @@ public sealed class MonitorDevices
         public string? Connection;
     }
 
+    private sealed class ViewGate
+    {
+        public long SentMs;
+        public MonitorView? Waiting; // 間隔が空くのを待っている最後の指定
+    }
+
     private sealed record Code(byte[] Hash, DateTime ExpiresUtc);
     private sealed record Pending(string Id, string CrewId, string Connection, string Name, string Number, DateTime ExpiresUtc);
 
@@ -35,6 +40,8 @@ public sealed class MonitorDevices
     public sealed record AnswerOutcome(MonitorResult Result, string? DeviceConnection = null, string? Token = null);
     public sealed record JoinOutcome(MonitorJoinResult Result, string? CrewId = null, string? OldConnection = null, string? HostConnection = null);
     public sealed record CommandOutcome(MonitorResult Result, string? HostConnection = null, string? DeviceId = null);
+    /// <summary>画面の指定の扱い。Host があれば今渡す。DelayMs が正なら、その後に <see cref="TakeView"/> で取り出して渡す。</summary>
+    public sealed record ViewOutcome(bool Ok, string? Host = null, string? DeviceId = null, int DelayMs = 0);
     /// <summary>接続が切れたときに、知らせる相手。</summary>
     public sealed record Dropped(List<string> HostLost, List<string> Rejected, string? HostConnection = null, string? CancelledRequest = null, string? DeviceCrew = null);
     public sealed record Expired(List<(string Crew, string? Connection)> Devices, List<(string? Host, string Id, string Applicant)> Requests);
@@ -50,7 +57,8 @@ public sealed class MonitorDevices
     private readonly List<Pending> _pending = [];
     private readonly List<Device> _devices = [];
     private readonly Dictionary<string, int> _attempts = new();        // 接続 → 失敗した回数
-    private readonly Queue<DateTime> _failures = new();
+    private readonly Dictionary<string, string> _instanceOfHost = new(); // PC の接続 → 起動ごとの識別子
+    private readonly Dictionary<string, ViewGate> _views = new();      // 端末の番号 → 画面の指定を渡した時刻と、待たせている指定
 
     public MonitorDevices() : this(() => DateTime.UtcNow, () => Environment.TickCount64) { }
     public MonitorDevices(Func<DateTime> now) : this(now, () => (long)(now() - DateTime.UnixEpoch).TotalMilliseconds) { }
@@ -61,17 +69,30 @@ public sealed class MonitorDevices
 
     // ---- PC ----
 
-    /// <summary>PC を加える。同じ社員番号の前の PC があれば外して、その接続を返す。</summary>
-    public string? AddHost(string connection, string crewId)
+    /// <summary>
+    /// PC を加える。同じ社員番号の前の PC があるときは、利用者の要求なら入れ替えて、前の接続を old で返す。
+    /// 自動のつなぎ直しは、同じ識別子（同じ起動の PC）でなければ受け付けず false。
+    /// </summary>
+    public bool AddHost(string connection, string crewId, string instance, bool byUser, out string? old)
     {
         lock (_lock)
         {
+            old = null;
+            var current = _hostOfCrew.GetValueOrDefault(crewId);
+            var same = current != null && (current == connection || _instanceOfHost.GetValueOrDefault(current) == instance);
+            if (current != null && !same && !byUser) return false;
             if (_crewOfHost.TryGetValue(connection, out var before) && before != crewId) RemoveHostLocked(connection);
-            var old = _hostOfCrew.GetValueOrDefault(crewId);
-            if (old != null && old != connection) _crewOfHost.Remove(old);
+            if (current != null && current != connection)
+            {
+                _crewOfHost.Remove(current);
+                _instanceOfHost.Remove(current);
+                if (!same) old = current; // 同じ PC の前の接続には、入れ替えを知らせない
+            }
+
             _hostOfCrew[crewId] = connection;
             _crewOfHost[connection] = crewId;
-            return old == connection ? null : old;
+            _instanceOfHost[connection] = instance;
+            return true;
         }
     }
 
@@ -132,6 +153,7 @@ public sealed class MonitorDevices
             _devices.Remove(d);
             _commands.Remove(d.Id);
             _releases.Remove(d.Id);
+            _views.Remove(d.Id);
             return (true, d.Connection);
         }
     }
@@ -160,7 +182,7 @@ public sealed class MonitorDevices
     {
         lock (_lock)
         {
-            if (!MayTryLocked(connection) || _failures.Count >= MaxFailuresPerMinute)
+            if (!MayTryLocked(connection))
                 return new(new MonitorApplyResult { Message = "しばらく待ってから、やり直してください" });
             var now = _now();
             string? crew = null;
@@ -174,7 +196,6 @@ public sealed class MonitorDevices
             if (crew == null)
             {
                 FailLocked(connection);
-                _failures.Enqueue(now);
                 return new(new MonitorApplyResult { Message = "QR コードの期限が切れています。PC で作り直してください" });
             }
 
@@ -220,14 +241,47 @@ public sealed class MonitorDevices
         }
     }
 
-    /// <summary>端末の画面の指定を渡す先（PC の接続と端末の番号）。端末でない・期限切れ・PC がいなければ null。</summary>
-    public (string Host, string DeviceId)? ViewTarget(string connection)
+    /// <summary>
+    /// 端末の画面の指定を PC へ渡す時期。端末でない・期限切れ・PC がいなければ Ok が false。
+    /// 前に渡してから <see cref="MonitorProtocol.ViewIntervalMs"/> たっていなければ、最後の指定だけを持って、間隔のあとに渡す。
+    /// </summary>
+    public ViewOutcome View(string connection, MonitorView view)
     {
         lock (_lock)
         {
             var d = _devices.FirstOrDefault(x => x.Connection == connection);
-            if (d == null || d.ExpiresUtc <= _now() || !_hostOfCrew.TryGetValue(d.CrewId, out var host)) return null;
-            return (host, d.Id);
+            if (d == null || d.ExpiresUtc <= _now() || !_hostOfCrew.TryGetValue(d.CrewId, out var host)) return new(false);
+            var now = _ticks();
+            if (!_views.TryGetValue(d.Id, out var gate)) _views[d.Id] = gate = new ViewGate { SentMs = now - MonitorProtocol.ViewIntervalMs };
+            var wait = gate.SentMs + MonitorProtocol.ViewIntervalMs - now;
+            if (gate.Waiting != null) // 渡す予定がもうあるので、指定を差し替える
+            {
+                gate.Waiting = view;
+                return new(true);
+            }
+
+            if (wait > 0)
+            {
+                gate.Waiting = view;
+                return new(true, DeviceId: d.Id, DelayMs: (int)wait);
+            }
+
+            gate.SentMs = now;
+            return new(true, host, d.Id);
+        }
+    }
+
+    /// <summary>待たせていた指定を取り出す。端末がいない・PC がいなければ null。</summary>
+    public (string Host, MonitorView View)? TakeView(string deviceId)
+    {
+        lock (_lock)
+        {
+            if (!_views.TryGetValue(deviceId, out var gate) || gate.Waiting is not { } view) return null;
+            gate.Waiting = null;
+            var d = _devices.FirstOrDefault(x => x.Id == deviceId);
+            if (d?.Connection == null || d.ExpiresUtc <= _now() || !_hostOfCrew.TryGetValue(d.CrewId, out var host)) return null;
+            gate.SentMs = _ticks();
+            return (host, view);
         }
     }
 
@@ -313,6 +367,7 @@ public sealed class MonitorDevices
             {
                 _commands.Remove(d.Id);
                 _releases.Remove(d.Id);
+                _views.Remove(d.Id);
             }
             _devices.RemoveAll(d => d.ExpiresUtc <= now);
             return new(devices, requests);
@@ -321,6 +376,7 @@ public sealed class MonitorDevices
 
     private Dropped RemoveHostLocked(string connection)
     {
+        _instanceOfHost.Remove(connection);
         if (!_crewOfHost.Remove(connection, out var crew)) return new([], []);
         if (_hostOfCrew.GetValueOrDefault(crew) != connection) return new([], []);
         _hostOfCrew.Remove(crew);
@@ -332,12 +388,7 @@ public sealed class MonitorDevices
 
     private int CountLocked(string crew) => _devices.Count(d => d.CrewId == crew && d.ExpiresUtc > _now());
 
-    private bool MayTryLocked(string connection)
-    {
-        var limit = _now() - TimeSpan.FromMinutes(1);
-        while (_failures.Count > 0 && _failures.Peek() < limit) _failures.Dequeue();
-        return _attempts.GetValueOrDefault(connection) < MaxAttemptsPerConnection;
-    }
+    private bool MayTryLocked(string connection) => _attempts.GetValueOrDefault(connection) < MaxAttemptsPerConnection;
 
     private void FailLocked(string connection) => _attempts[connection] = _attempts.GetValueOrDefault(connection) + 1;
 

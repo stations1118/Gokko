@@ -57,7 +57,7 @@ public sealed partial class MainForm
     /// 端末へ送る状態。operable（操作権がある端末）でなければ、操作のキーは押せない値にする（ドア操作は、端末のページが operable を見る）。
     /// ポップは出すかを端末が決めるので、別に送る。
     /// </summary>
-    private string RemoteMonitorJson(Snapshot snap, RemoteDevice device, bool operable)
+    private string RemoteMonitorJson(Snapshot snap, RemoteDevice device, bool operable, bool withHelp = true)
     {
         var view = device.View;
         var screen = RemoteScreen(view.Screen);
@@ -89,9 +89,16 @@ public sealed partial class MainForm
                 canRestore = operable && RouteKey("restore").Enabled, seen = RouteKey("restore").Seen } : null,
             number = numberCheck == null ? null : new { kind = "number", title = "列車番号確認", text = numberCheck,
                 go = operable ? "運行設定へ" : "列車番号は PC で設定します", canRestore = false, seen = "" },
-            help = view.Help ? new { kind = "help", title = "説明　―　" + _pages[page].Title, text = HelpTextOf(page), go = "", canRestore = false, seen = "" } : null
+            help = view.Help ? new { kind = "help", title = "説明　―　" + _pages[page].Title, text = withHelp ? HelpTextOf(page) : "説明は PC で見てください", go = "", canRestore = false, seen = "" } : null
         };
         return JsonSerializer.Serialize(new { type = "state", screen, head = HeadState(snap, null), body, pops, operable, stopped = _control.Stopped });
+    }
+
+    /// <summary>状態が上限を超えるときに送る。値は入れず、下のキーでほかの画面へ移れるようにする。</summary>
+    private string TooBigJson(RemoteDevice device)
+    {
+        var screen = RemoteScreen(device.View.Screen);
+        return JsonSerializer.Serialize(new { type = "state", screen, tooBig = true, head = new { keys = MonitorKeys() } });
     }
 
     /// <summary>状態の色を、ページの色にする。</summary>
@@ -249,7 +256,7 @@ public sealed partial class MainForm
     private MonitorKeyState RouteKey(string key)
     {
         var crewKeys = _role == CrewRole.Driver && _crewPanel != null;
-        MonitorKeyState Of(bool show, Control c, bool on = false, string detail = "") => new(show, show && c.Enabled, on, $"{MonitorTrain}\n{detail}");
+        MonitorKeyState Of(bool show, Control c, bool on = false, string detail = "") => new(show, show && c.Enabled, on, MonitorKeyState.SeenOf(MonitorTrain, detail));
         return key switch
         {
             "permit" => Of(crewKeys, _allowConductorButton, _allowConductorButton.Checked),
@@ -258,7 +265,7 @@ public sealed partial class MainForm
             "depart" => Of(!_shuntBusy, _departButton),
             "shunt" => Of(_shuntShown, _shuntButton, detail: _shuntButton.Text),
             "shuntCancel" => Of(_shuntBusy, _shuntCancelButton, detail: $"{_shuntButton.Text}\n{_shuntCancelButton.Text}"),
-            "ignoreAppear" => Of(_ignoreShown, _ignoreAppearButton),
+            "ignoreAppear" => Of(_ignoreShown, _ignoreAppearButton, detail: _routeMessage.Text), // 理由が変わったら、確認を閉じて実行しない
             "restore" => new(_incidentActive, _incidentActive && CanRestore, false, $"{MonitorTrain}\n{_incidentLabel.Text}"),
             _ => default
         };
@@ -283,16 +290,20 @@ public sealed partial class MainForm
         {
             note = _routeMessage.Text,
             rejected = _routeMessage.ForeColor == Mon.Red,
-            rows = _planShown.Select(p => new
+            rows = _planShown.Select(p =>
             {
-                id = p.StationId,
-                name = p.Name,
-                stop = p.StopType,
-                track = CurrentTrackText(p),
-                source = p.TrackSource + (p.Locked ? "・確定" : ""),
-                status = p.Status,
-                @fixed = !shared || TrackReadOnly(p),
-                options = TrackItems(p).ToArray()
+                var rowFixed = !shared || TrackReadOnly(p);
+                return new
+                {
+                    id = p.StationId,
+                    name = p.Name,
+                    stop = p.StopType,
+                    track = CurrentTrackText(p),
+                    source = p.TrackSource + (p.Locked ? "・確定" : ""),
+                    status = p.Status,
+                    @fixed = rowFixed,
+                    options = rowFixed ? [] : TrackItems(p).ToArray() // 変更できない駅の番線の一覧はページで使わない（状態を小さくする）
+                };
             }).ToArray(),
             permit = Toggle("permit"),
             auto = Toggle("auto"),
