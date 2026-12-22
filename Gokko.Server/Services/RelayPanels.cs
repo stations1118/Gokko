@@ -86,6 +86,8 @@ public sealed class RelayBellIf
 {
     public List<string> Routes { get; set; } = new();
     public List<string> Circuits { get; set; } = new();
+    /// <summary>鳴り始めには使わず、鳴ったあと列車がここにいる間も接近中とみなす回路（隣の駅を出て駅間へ入るまで。鳴り直しを防ぐ）。</summary>
+    public List<string> Keep { get; set; } = new();
 }
 public sealed class RelayTimer { public int Sec { get; set; } }
 
@@ -244,7 +246,7 @@ public sealed class RelayStation
         return true;
     }
 
-    private sealed class Bell { public bool WasOcc, Ringing, Acked; }
+    private sealed class Bell { public bool WasOcc, Ringing, Acked, Direct; public bool[] When = [], In = []; }
 
     private readonly object _lock = new();
     private readonly Dictionary<string, RelayRoute> _routes;
@@ -312,14 +314,14 @@ public sealed class RelayStation
         _routes = data.Routes.ToDictionary(r => r.Name);
         _pointCircuit = data.Points.ToDictionary(p => p.N, p => p.All.ToList());
         _known = data.Routes.SelectMany(r => r.Circuits.Concat(r.Approach).Concat(r.ApproachIf.SelectMany(a => a.Circuits))).Concat(data.Points.SelectMany(p => p.All))
-            .Concat(data.ApproachBells.SelectMany(b => b.Circuits.Concat(b.When.SelectMany(w => w.Circuits))))
+            .Concat(data.ApproachBells.SelectMany(b => b.Circuits.Concat(b.When.SelectMany(w => w.Circuits.Concat(w.Keep)))))
             // ラインライトだけある回路（館浜の上り6T など、進路にも接近区間にも入らない駅の外の回路）も、在線を赤く点けるので受け取る
             .Concat(data.TrackLamps.Select(l => l.C)).ToHashSet();
         foreach (var l in data.SignalLevers) _sig[l.N] = "N";
         foreach (var p in data.Points) { _ptLever[p.N] = "A"; _point[p.N] = "N"; }
         foreach (var a in data.Areas) _area[a.Id] = "N";
         foreach (var d in data.Directions) _dir[d.N] = _dirSet[d.N] = d.InSide;   // 初めは受ける向き
-        foreach (var b in data.ApproachBells) _bells[b.Id] = new Bell();
+        foreach (var b in data.ApproachBells) _bells[b.Id] = new Bell { When = new bool[b.When.Count], In = new bool[b.When.Count] };
         lock (_lock) Update(Now());
     }
 
@@ -891,9 +893,24 @@ public sealed class RelayStation
         {
             var st = _bells[b.Id];
             // 鳴り始めは circuits か、when の進路が出ているときの回路。いちど鳴ったら、進路が消えても列車が接近の回路にいる間は続ける（鳴り直さない）
-            var occ = BellDirectOcc(b) || b.When.Any(w => w.Routes.Any(_otherRoutes.Contains) && w.Circuits.Any(_occ.Contains))
-                      || st.WasOcc && b.When.Any(w => w.Circuits.Any(_occ.Contains));
-            if (occ && !st.WasOcc) { st.Ringing = true; st.Acked = false; Event("bell", b.Id); }
+            // when は1つずつ見る。前の列車がまだ接近の回路にいても、別の when の列車が来たら鳴らす（江ノ原から出庫する列車）。
+            // circuits に入ったときは、when で鳴らした列車が進んできただけなら鳴り直さない
+            var before = st.When.Any(x => x);
+            var start = false;
+            for (var i = 0; i < b.When.Count; i++)
+            {
+                var w = b.When[i];
+                // 前の列車が keep に残っていても、次の列車が circuits に入れば鳴らす（藤江を続けて通る下り列車）
+                var inside = w.Circuits.Any(_occ.Contains) && (st.In[i] || w.Routes.Any(_otherRoutes.Contains));
+                start |= inside && !st.In[i];
+                st.In[i] = inside;
+                st.When[i] = inside || st.When[i] && w.Keep.Any(_occ.Contains);
+            }
+            var direct = BellDirectOcc(b);
+            start |= direct && !st.Direct && !before;
+            st.Direct = direct;
+            var occ = direct || st.When.Any(x => x);
+            if (start) { st.Ringing = true; st.Acked = false; Event("bell", b.Id); }
             if (!occ) { st.Ringing = false; st.Acked = false; }
             st.WasOcc = occ;
         }

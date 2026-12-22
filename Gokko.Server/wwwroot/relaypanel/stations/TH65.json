@@ -172,8 +172,8 @@
     {"routes": ["13LD"], "type": "4yg", "at": [3430, 281], "dir": -1}
   ],
   "approachBells": [
-    {"id": "up", "label": "館浜方", "at": [240, 1000], "circuits": ["上り156T"], "when": [{"routes": ["江ノ原信号場連動装置/1RC"], "circuits": ["TH67_SST", "上り136T", "上り142T", "上り146T", "TH66S_1RT", "TH66S_51ロT", "TH66S_52T", "TH66S_55T", "TH66S_1RCT"]}, {"routes": ["江ノ原信号場連動装置/2R"], "circuits": ["TH66S_13T", "TH66S_54T", "TH66S_55T", "TH66S_1RCT"]}]},
-    {"id": "down", "label": "新大路方", "at": [3482, 1000], "circuits": ["DF2T", "DF1T"], "when": [{"routes": ["藤江連動装置/12L", "藤江連動装置/13L"], "circuits": ["TH64_21T", "TH64_12LT", "TH64_13LT", "TH64_12RT", "TH64_15LT", "TH64_14RT", "TH64_15RT"]}]}
+    {"id": "up", "label": "館浜方", "at": [240, 1000], "circuits": ["上り156T"], "when": [{"routes": ["江ノ原信号場連動装置/1RC"], "circuits": ["TH66S_1RT", "TH66S_51ロT", "TH66S_52T", "TH66S_55T", "TH66S_1RCT"]}, {"routes": ["江ノ原信号場連動装置/2R"], "circuits": ["TH66S_13T", "TH66S_54T", "TH66S_55T", "TH66S_1RCT"]}]},
+    {"id": "down", "label": "新大路方", "at": [3482, 1000], "circuits": ["DF2T", "DF1T"], "when": [{"routes": ["藤江連動装置/14L"], "circuits": ["TH64_22T"], "keep": ["TH64_14RT", "TH64_12RT", "TH64_12LT", "TH64_21T"]}, {"routes": ["藤江連動装置/15L"], "circuits": ["TH64_22T"], "keep": ["TH64_15RT", "TH64_15LT", "TH64_13LT", "TH64_21T"]}]}
   ],
   "trackLamps": [
     {"c": "上り156T", "at": [110, 315]},
