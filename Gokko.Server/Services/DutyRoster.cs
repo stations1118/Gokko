@@ -173,6 +173,12 @@ public sealed class DutyRoster
             ? Sections()[x.Train].Where(o => o.Duty != duty && o.To == s.From).Select(o => o.Duty).ToHashSet()
             : new HashSet<string>();
 
+    /// <summary>x の終了駅で、この列車をほかの行路に渡す（箱ダイヤの「渡」）。</summary>
+    public bool HandsOver(string duty, DutyItem x) => HandOffTo(duty, x).Count > 0;
+
+    /// <summary>x の開始駅で、この列車をほかの行路から取る（箱ダイヤの「取」）。</summary>
+    public bool TakesOver(string duty, DutyItem x) => TakeFrom(duty, x).Count > 0;
+
     /// <summary>p の編成が、そのまま n になる（途中で列番が変わる・折返）。</summary>
     private bool SameSet(DutyItem p, DutyItem n)
     {
