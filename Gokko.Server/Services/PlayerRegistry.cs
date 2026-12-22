@@ -253,7 +253,14 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
             list.AddRange(_ghosts.Values.Select(g => g.Info.Clone()));
         }
 
-        if (virtualTrains && VirtualTrains?.Invoke() is { } ai) list.AddRange(ai);
+        if (virtualTrains && VirtualTrains?.Invoke() is { } ai)
+        {
+            // 自動運転の列車がもう引き継いだ在線は、外される前でも数えない（引き継ぎの瞬間に、在線が2本になったり途切れたりしない）
+            var trains = ai.ToList();
+            var taken = trains.Where(t => t.TakesOver != null).Select(t => t.TakesOver!).ToHashSet();
+            if (taken.Count > 0) list.RemoveAll(p => p.ConnectionId.StartsWith(GhostPrefix) && taken.Contains(p.ConnectionId));
+            list.AddRange(trains);
+        }
         return list;
     }
 
@@ -293,7 +300,11 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
     public const string GhostPrefix = "継続/";
     public static readonly TimeSpan GhostLife = TimeSpan.FromMinutes(5);
 
-    public sealed record Ghost(string Id, string Owner, PlayerInfo Info, DateTime SinceUtc, DateTime UntilUtc);
+    public sealed record Ghost(string Id, string Owner, PlayerInfo Info, DateTime SinceUtc, DateTime UntilUtc)
+    {
+        /// <summary>赤山町1番線に着いてゲームを終えた、三郷へ向かう上り列車（<see cref="ArrivedAtExit"/>）。乗務員を待たず、すぐに自動運転の列車が引き継ぐ。</summary>
+        public bool RunOn { get; init; }
+    }
 
     private readonly Dictionary<string, Ghost> _ghosts = new();
 
@@ -487,6 +498,7 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
     /// 線区の外（赤山町の先、三郷方面）へ出ていく列車か。上り列車（列番の数字の最後の桁が偶数）が、赤山町の1番線・2番線、
     /// またはそれより三郷寄り（赤山町〜三郷の駅間・三郷・路線データにない回路）にだけいるとき。
     /// こういう列車がシナリオを終えたときは、継続乗務の在線を残さない（ダイヤ運転中も。その先へ出て行った扱い）。
+    /// 例外は、1番線に着いてゲームを終えた、三郷へ向かう列車（<see cref="ArrivedAtExit"/>。自動運転の列車が引き継ぐ）。
     /// 2番線は下りの通過（新大路方から入ってくる列車）も使うので、上り列車に限る
     /// </summary>
     private bool LeavesLine(PlayerInfo p)
@@ -505,8 +517,27 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
     private const string ExitStation = "TH58";
     private static readonly HashSet<string> ExitTrackCircuits = ["TH58_2RAT", "TH58_2RBT"];
 
+    /// <summary>三郷へ向かう上り列車が使う、赤山町1番線の回路。</summary>
+    private const string ExitPlatform = "TH58_2RAT";
+
+    /// <summary>
+    /// この列番は、赤山町から三郷まで自動運転で走らせる列車か（AiTrains が入れる）。
+    /// 参加者のロックの中から呼ぶので、参加者・自動運転の列車のロックを取らずに答えること
+    /// </summary>
+    public Func<string, bool>? RunsOnFromExit { get; set; }
+
+    /// <summary>
+    /// 三郷へ向かう上り列車が、赤山町1番線に着いているか（最後の報告で、1番線に入りきって止まっている）。
+    /// ゲームはここでシナリオを終える。走っている途中や駅の手前で抜けた・ここで打ち切る列車は入らない。
+    /// ゲームの強制終了・接続が切れたときは、ゲームにつながっていない報告か退出になるので、呼ぶ側で除く
+    /// </summary>
+    private bool ArrivedAtExit(PlayerInfo p) =>
+        p.TrackCircuits is [ExitPlatform] && Math.Abs(p.ReportedSpeed) < 0.5 && !p.EndChoices.ContainsKey(ExitStation)
+        && p.TrainNumber.Length > 0 && RunsOnFromExit?.Invoke(p.TrainNumber) == true;
+
     /// <param name="shuntSpot">入換で動かすために残すなら、その場所の名前（X線など）。時間で消さず、自動運転の列車も引き継がない</param>
-    private void AddGhost(PlayerInfo from, string? shuntSpot = null)
+    /// <param name="runOn">赤山町1番線に着いてゲームを終えた列車（<see cref="Ghost.RunOn"/>）</param>
+    private void AddGhost(PlayerInfo from, string? shuntSpot = null, bool runOn = false)
     {
         var now = DateTime.UtcNow;
         var id = $"{GhostPrefix}{from.ConnectionId}/{now.Ticks}";
@@ -525,10 +556,10 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
         lock (_ghosts)
         {
             foreach (var old in _ghosts.Values.Where(g => g.Owner == from.ConnectionId).ToList()) _ghosts.Remove(old.Id);
-            _ghosts[id] = new Ghost(id, from.ConnectionId, info, now, central.DiaMode || shuntSpot != null ? DateTime.MaxValue : now + GhostLife);
+            _ghosts[id] = new Ghost(id, from.ConnectionId, info, now, central.DiaMode || shuntSpot != null ? DateTime.MaxValue : now + GhostLife) { RunOn = runOn };
         }
 
-        Changed?.Invoke(shuntSpot != null ? $"{shuntSpot}入換: {info.TrainNumber} の在線を{shuntSpot}に残します（ゲームの中だけで{shuntSpot}へ動かす間）"
+        Changed?.Invoke(runOn ? $"赤山町: {info.TrainNumber} は1番線に着いてゲームを終えたので、三郷まで自動運転の列車が引き継ぎます" : shuntSpot != null ? $"{shuntSpot}入換: {info.TrainNumber} の在線を{shuntSpot}に残します（ゲームの中だけで{shuntSpot}へ動かす間）"
             : central.DiaMode ? $"継続乗務: {info.TrainNumber} の在線を残します（ダイヤ運転中は消すまで残す）" : $"継続乗務: {info.TrainNumber} の在線を5分間残します");
     }
 
@@ -726,8 +757,11 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
         lock (_ghosts)
         {
             ExpireGhosts();
+            // 三郷へ自動運転で走る在線（RunOn）は、次に始める列車とは関係がない。同じ列番で始めたときだけ、2本にならないように外す
+            foreach (var g in _ghosts.Values.Where(g => g.RunOn && NormalizeTrainNumber(g.Info.TrainNumber) == NormalizeTrainNumber(number)).ToList())
+                _ghosts.Remove(g.Id);
             // 入換で動かすために残した在線は、ボタンでつなぎ直すまで引き継がない
-            var same = _ghosts.Values.Where(g => g.Info.ShuntMove != ShuntMoveState.Parked && g.Info.TrackCircuits.Any(p.TrackCircuits.Contains))
+            var same = _ghosts.Values.Where(g => !g.RunOn && g.Info.ShuntMove != ShuntMoveState.Parked && g.Info.TrackCircuits.Any(p.TrackCircuits.Contains))
                 .OrderByDescending(g => g.Owner == p.ConnectionId).FirstOrDefault();
             if (same != null)
             {
@@ -742,7 +776,7 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
             var unyo = UnyoOf(number);
             var mineNumber = NormalizeTrainNumber(number);
             // フリー運転は、同じシナリオの列番で何人も走るので見ない
-            var sameUnyo = !central.DiaMode ? new List<Ghost>() : _ghosts.Values.Where(g => g.Info.ShuntMove != ShuntMoveState.Parked
+            var sameUnyo = !central.DiaMode ? new List<Ghost>() : _ghosts.Values.Where(g => !g.RunOn && g.Info.ShuntMove != ShuntMoveState.Parked
                                                      && (NormalizeTrainNumber(g.Info.TrainNumber) == mineNumber || unyo != null && UnyoOf(g.Info.TrainNumber) == unyo && DifferentCars?.Invoke(mineNumber, g.Info.TrainNumber) != true)).ToList();
             if (sameUnyo.Count > 0)
             {
@@ -759,7 +793,7 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
                 return;
             }
 
-            var mine = _ghosts.Values.FirstOrDefault(g => g.Owner == p.ConnectionId && g.Info.ShuntMove != ShuntMoveState.Parked);
+            var mine = _ghosts.Values.FirstOrDefault(g => !g.RunOn && g.Owner == p.ConnectionId && g.Info.ShuntMove != ShuntMoveState.Parked);
             p.AppearReason = mine != null ? $"開始番線が違う（継続乗務 {mine.Info.TrainNumber} の在線が残っています）" : null;
         }
     }
@@ -789,6 +823,10 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
             if (wasIn && !nowIn && p.Mode == ShareMode.Shared && (leaving || p.ContinueDuty || report.ContinueDuty || central.DiaMode) && p.TrainNumber.Length > 0
                 && p.AppearReason == null && p.CoupledInto == null && !LeavesLine(p))
                 AddGhost(p, leaving ? p.ShuntSpot : null);
+            // 赤山町1番線に着いてゲームが終わった、三郷へ向かう上り列車: 在線を残して、自動運転の列車に引き継ぐ
+            else if (wasIn && !report.InGame && report.TrainCrewConnected && !leaving && p.Mode == ShareMode.Shared
+                     && p.AppearReason == null && p.CoupledInto == null && ArrivedAtExit(p))
+                AddGhost(p, runOn: true);
             // ボタンを押したあと、運転画面のまま動いてその場所を出たら取り消す
             if (leaving && nowIn && !(ShuntSpotOf(p.ShuntSpot) is { } ls && InSpot(ls, circuits))) p.ShuntMove = ShuntMoveState.None;
             p.ContinueDuty = report.ContinueDuty;
