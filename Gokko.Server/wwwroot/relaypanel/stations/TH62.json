@@ -49,8 +49,8 @@
     {"routes": ["15L"], "type": "3", "at": [1610, 458], "dir": -1}
   ],
   "approachBells": [
-    {"id": "up", "label": "館浜方", "at": [480, 1000], "circuits": ["MT2T", "MT1T"]},
-    {"id": "down", "label": "新大路方", "at": [1440, 1000], "circuits": ["TH1T", "TH2T"]}
+    {"id": "up", "label": "館浜方", "at": [480, 1000], "circuits": ["MT2T", "MT1T"], "when": [{"routes": ["水越連動装置/12R"], "circuits": ["TH63_21イT", "TH63_12RT"], "keep": ["TH63_22イT", "TH63_22ロT"]}, {"routes": ["水越連動装置/13R"], "circuits": ["TH63_21イT", "TH63_21ロT", "TH63_15LT"], "keep": ["TH63_22ロT"]}]},
+    {"id": "down", "label": "新大路方", "at": [1440, 1000], "circuits": ["TH1T", "TH2T"], "when": [{"routes": ["日野森連動装置/6L"], "circuits": ["TH61_6LT"], "keep": ["TH61_21ロT", "TH61_21イT", "TH61_2RT"]}]}
   ],
   "trackLamps": [
     {"c": "MT1T", "at": [188, 390]},

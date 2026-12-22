@@ -114,7 +114,7 @@
     {"routes": ["9LC"], "type": "4yg", "at": [3400, 938], "dir": -1}
   ],
   "approachBells": [
-    {"id": "up", "label": "館浜方", "at": [800, 1000], "circuits": ["上り8T", "上り6T"]},
+    {"id": "up", "label": "館浜方", "at": [800, 1000], "circuits": ["上り8T", "上り6T"], "when": [{"routes": ["館浜連動装置/1R"], "circuits": ["TH76_22T", "TH76_26ロT"]}, {"routes": ["館浜連動装置/2R"], "circuits": ["TH76_23T", "TH76_25T", "TH76_26イT", "TH76_26ロT"]}, {"routes": ["館浜連動装置/3R"], "circuits": ["TH76_21イT", "TH76_23T", "TH76_25T", "TH76_26イT", "TH76_26ロT"]}, {"routes": ["館浜連動装置/4R"], "circuits": ["TH76_21ロT", "TH76_24T", "TH76_23T", "TH76_25T", "TH76_26イT", "TH76_26ロT"]}]},
     {"id": "down", "label": "新大路方", "at": [3640, 1000], "circuits": ["下り27T", "下り35T"]}
   ],
   "trackLamps": [

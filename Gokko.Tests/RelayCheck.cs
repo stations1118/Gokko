@@ -48,6 +48,54 @@ public static partial class RelayCheck
             b.Need(b.Ringing("down"), "下りで来る列車で接近が鳴らない");
         });
 
+        // 鳴り始めと、鳴り直さないこと。steps は「開いている隣の駅の進路 | 在線 | この在線で新しく鳴る（*）か」
+        foreach (var (name, id, bell, dir, steps) in new (string, string, string, Dir, string[])[]
+        {
+            ("大道寺 館浜方の接近: 新野崎を出た時ではなく、江ノ原に入った時に鳴る", "TH65", "up", Dir.Up,
+                ["江ノ原信号場/1RC|TH67_SST 上り136T|", "江ノ原信号場/1RC|上り146T|", "江ノ原信号場/1RC|上り146T TH66S_1RT|*", "|TH66S_55T TH66S_1RCT|", "|上り156T|", "|TH65_1RT|"]),
+            ("大道寺 館浜方の接近: 前の列車がまだ接近区間にいても、江ノ原から出庫する列車で鳴る", "TH65", "up", Dir.Up,
+                ["|上り156T|*", "|上り156T TH66S_13T|", "江ノ原信号場/2R|上り156T TH66S_13T|*", "江ノ原信号場/2R|TH66S_54T TH66S_55T|", "|TH66S_1RCT 上り156T|", "|上り156T|", "||"]),
+            ("大道寺 館浜方の接近: 車庫へ入る列車では鳴らない", "TH65", "up", Dir.Up,
+                ["江ノ原信号場/1RA|上り146T TH66S_1RT|", "江ノ原信号場/1RA|TH66S_55T TH66S_54T|", "|TH66S_1RAT|"]),
+            ("大道寺 新大路方の接近: 下り列車が藤江の場内を踏んだ時に鳴り、出発の進路が開いても、藤江を出ても鳴り直さない（1番線）", "TH65", "down", Dir.Down,
+                ["藤江/14L|FMT|", "藤江/14L|FMT TH64_22T|*", "|TH64_14RT|", "|TH64_12RT|", "藤江/12L|TH64_12RT|", "藤江/12L|TH64_12LT TH64_21T|", "|TH64_21T DF2T|", "|DF1T|", "||"]),
+            ("大道寺 新大路方の接近: 藤江を通過する列車も、場内を踏んだ時に1回だけ鳴る（2番線）", "TH65", "down", Dir.Down,
+                ["藤江/15L 藤江/13L|FMT|", "藤江/15L 藤江/13L|FMT TH64_22T|*", "藤江/13L|TH64_15RT TH64_15LT|", "藤江/13L|TH64_13LT TH64_21T|", "|TH64_21T|", "|DF2T|", "||"]),
+            ("大道寺 新大路方の接近: 藤江で待つ上り列車がいても、下り列車の出発の進路が開いただけでは鳴らない", "TH65", "down", Dir.Down,
+                ["|TH64_12RT|", "藤江/15L 藤江/13L|TH64_12RT|", "藤江/15L 藤江/13L|TH64_12RT TH64_22T|*", "藤江/13L|TH64_12RT TH64_15LT|"]),
+            ("大道寺 新大路方の接近: 藤江を通る上り列車では鳴らない", "TH65", "down", Dir.Up,
+                ["藤江/12R|DF1T DF2T|", "藤江/12R|DF2T TH64_21T|", "|TH64_12LT TH64_12RT|", "藤江/14R|TH64_14RT TH64_22T|", "藤江/14R|TH64_22T FMT|", "||"]),
+            ("大道寺 新大路方の接近: 先行列車が藤江を出切る前でも、続く下り列車が場内を踏めば鳴る", "TH65", "down", Dir.Down,
+                ["藤江/15L|TH64_22T|*", "|TH64_13LT TH64_21T|", "藤江/15L|TH64_21T FMT|", "藤江/15L|TH64_21T TH64_22T|*", "藤江/15L|DF2T TH64_22T|", "|DF2T TH64_15RT|", "|TH64_13LT|", "|TH64_21T DF2T|", "||"]),
+            ("大道寺 新大路方の接近: 藤江に下り列車が止まっている間に上り列車が藤江を出ても、鳴り直さない", "TH65", "down", Dir.Down,
+                ["藤江/14L|TH64_22T|*", "|TH64_12RT TH64_15LT|", "藤江/15R|TH64_12RT TH64_15RT TH64_22T|", "|TH64_12RT FMT|", "藤江/12L|TH64_12RT|", "|TH64_12LT TH64_21T|", "|DF2T|", "||"]),
+            ("高見沢 館浜方の接近: 水越に着いた時に鳴り、水越を出た時には鳴り直さない（1番線側）", "TH62", "up", Dir.Up,
+                ["水越/12R|FMT|", "水越/12R|FMT TH63_21イT|*", "|TH63_12RT|", "水越/14R|TH63_12RT TH63_22イT|", "|TH63_22イT TH63_22ロT|", "|TH63_22ロT MT1T|", "|MT1T|", "||"]),
+            ("高見沢 館浜方の接近: 水越に着いた時に鳴り、水越を出た時には鳴り直さない（2番線側）", "TH62", "up", Dir.Up,
+                ["水越/13R|TH63_21イT TH63_21ロT|*", "|TH63_15LT|", "水越/15R|TH63_15LT TH63_22ロT|", "|TH63_22ロT MT1T|", "|MT2T|", "||"]),
+            ("高見沢 館浜方の接近: 水越に着いた下り列車では鳴らない", "TH62", "up", Dir.Down,
+                ["水越/14L|MT1T TH63_22ロT|", "|TH63_12RT|", "水越/12L|TH63_12RT TH63_21イT|", "|FMT|"]),
+            ("高見沢 新大路方の接近: 日野森に着いた時に鳴り、日野森を出た時には鳴り直さない", "TH62", "down", Dir.Down,
+                ["日野森/6L|下り249T|", "日野森/6L|下り249T TH61_6LT|*", "|TH61_6LT|", "日野森/4L|TH61_6LT TH61_21ロT|", "|TH61_2RT TH2T|", "|TH2T TH1T|", "||"]),
+            ("駒野 館浜方の接近: 館浜を出た時に鳴り、駅間へ入った時には鳴り直さない", "TH75", "up", Dir.Up,
+                ["館浜/1R|TH76_5LAT|", "館浜/1R|TH76_5LAT TH76_22T|*", "|TH76_26ロT|", "|TH76_26ロT 上り6T|", "|上り8T|", "||", "館浜/4R|TH76_5LDT TH76_21ロT|*"]),
+            ("駒野 館浜方の接近: 館浜に着く列車では鳴らない", "TH75", "up", Dir.Up,
+                ["館浜/5LA|下り7T TH76_27T|", "館浜/5LA|TH76_26イT TH76_25T TH76_22T|", "|TH76_5LAT|"]),
+        })
+            yield return (name, () =>
+            {
+                var b = Open(id);
+                b.SecDir = dir;
+                foreach (var step in steps)
+                {
+                    var p = step.Split('|');
+                    if (b.Ringing(bell)) b.Op("bell", bell);   // 確認を押して止めてから次へ。鳴れば新しく鳴ったもの
+                    b.Open(p[0].Length == 0 ? [] : p[0].Split(' ').Select(r => r.Replace("/", "連動装置/")).ToArray());
+                    b.Occ(p[1]); b.Wait(1);
+                    b.Need(b.Ringing(bell) == (p[2] == "*"), $"{step}: {(p[2] == "*" ? "鳴らない" : "鳴った")}");
+                }
+            });
+
         // ---- 方向てこ: 全駅共通で L = 下り、R = 上り ----
         foreach (var (screen, file) in new[] { "relaypanel", "denshirendo" }.SelectMany(s => Directory.GetFiles(Path.Combine(root, "Gokko.Server", "wwwroot", s, "stations"), "*.json").Select(f => (s, f))))
         {
@@ -448,6 +496,8 @@ public static partial class RelayCheck
         public Dictionary<(string, string), Dir> SectionDirs => _s.PanelSectionDirs().ToDictionary(x => x.Section, x => x.Dir);
         public List<((string, string) Section, Dir Dir, bool ByKey)> Levers => _s.PanelSectionDirs().ToList();
         public string DirLamp(string n) => _state.GetProperty("dirActual").GetProperty(n).GetString()!;
+        /// <summary>ゲームで開いている進路（"連動装置/進路"）。</summary>
+        public void Open(string[] routes) => _game = routes.ToHashSet();
         public bool Ringing(string bell) => _state.GetProperty("bells").GetProperty(bell).GetProperty("ringing").GetBoolean();
         private readonly RelayStation _s;
         private HashSet<string> _occ = new();

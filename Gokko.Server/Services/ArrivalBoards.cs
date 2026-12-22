@@ -116,7 +116,7 @@ public sealed class ArrivalBoards
             {
                 var data = JsonSerializer.Deserialize<RelayStationData>(File.ReadAllText(file), options);
                 if (data == null || string.IsNullOrEmpty(data.Id) || data.ApproachBells.Count == 0) continue;
-                map[data.Id] = data.ApproachBells.SelectMany(b => b.Circuits.Concat(b.When.SelectMany(w => w.Circuits))).ToHashSet();
+                map[data.Id] = data.ApproachBells.SelectMany(b => b.Circuits.Concat(b.When.SelectMany(w => w.Circuits.Concat(w.Keep)))).ToHashSet();
             }
             catch (Exception e)
             {
