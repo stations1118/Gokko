@@ -846,7 +846,7 @@ public static class AdminEndpoints
                 var r = rosters.Current;
                 return Results.Ok(new { ok = true, file, message = $"ブラウザに残していた {file} を戻し、行路表を切り替えました（行路 {r.Duties.Count} 件・注意 {r.Problems.Count} 件）" });
             });
-        // 行路を組む: 列車と列車の間（自動・休憩・交・待・換）を決める（Data/Duties.{名前}.csv に書いて読む。管理キーと司令員）
+        // 行路を組む: 列車と列車の間（自動・休憩・－・交・待・換）を決める（Data/Duties.{名前}.csv に書いて読む。管理キーと司令員）
         foreach (var g in new[] { admin, kintai })
             g.MapPost("/duties/gap", (HttpContext http, DutyGapRequest req, DutyRosters rosters, RailData rail) =>
             {
