@@ -361,6 +361,9 @@
         <span style="flex:1">列車の扱い（ポップアップが止められているので、この画面の中に出しています）</span>
         <button data-frame-close="1" title="閉じる" style="padding:0 8px">×</button></div>
       <iframe title="列車の扱い" style="flex:1; border:0; width:100%; background:var(--bg, #fff)"></iframe>`;
+    // 枠が◆にかぶっても、ダブルクリックの2回目が図に反映されるように（枠のボタンを押してしまわないように）、出した直後はクリックを枠の下に通す
+    box.style.pointerEvents = "none";
+    setTimeout(() => { box.style.pointerEvents = ""; }, 500);
     document.body.appendChild(box);
     box.querySelector("[data-frame-close]").addEventListener("click", () => closePopup());
     const win = box.querySelector("iframe").contentWindow;
@@ -1769,6 +1772,8 @@
     }
 
     let panning = null;
+    // 直前に押した◆。1回目で図を描き直して◆の要素が入れ替わり、ブラウザーの dblclick は◆には発生しないので、ダブルクリックは pointerup で判定する
+    let lastClick = null;
     box.addEventListener("pointermove", (ev) => {
       if (panning) { box.scrollLeft = panning.left - (ev.clientX - panning.x); return; }
       if (dragging) {
@@ -1821,7 +1826,7 @@
       m.setPointerCapture(ev.pointerId);
       dragging = { el: m, train: m.dataset.train, station: m.dataset.station, x0: Number(m.dataset.x), y0: Number(m.dataset.y), x: Number(m.dataset.x),
                    label: m.dataset.tip.split(":")[0], canDrag: m.dataset.drag === "1", off: Number(m.dataset.off) || 0, marker, mode: null,
-                   cx: ev.clientX, cy: ev.clientY };
+                   cx: ev.clientX, cy: ev.clientY, at: ev.timeStamp };
     });
     // 押している途中で取り消された（タッチのスクロール・ウィンドウの切り替えなど）: 元に戻す。
     // 前はここで dragging が残り、図が描き直されなくなることがあった
@@ -1842,8 +1847,9 @@
     box.addEventListener("pointerup", async () => {
       if (panning) { panning = null; box.style.cursor = ""; return; }
       if (!dragging) return;
-      const d = dragging;
+      const d = dragging, prev = lastClick;
       dragging = null;
+      lastClick = null;
       if (d.overlay) d.overlay.remove();
       // 縦: 番線を変える（変えられない段で離したら元に戻す）
       if (d.mode === "track") {
@@ -1860,17 +1866,20 @@
       // 動かさずに離したら、◆の窓（クリック）。ずらせない◆を横に動かしたときも窓
       if (!d.mode || !d.canDrag || Math.abs(d.x - d.x0) < 1) {
         d.el.removeAttribute("transform");
+        // 同じ◆を続けて押したらダブルクリック: 発車時刻の指定を外す（ウィンドウは1回目で開いている）
+        if (!d.mode && d.canDrag && prev && prev.train === d.train && prev.station === d.station
+            && d.at - prev.at < 500 && Math.hypot(d.cx - prev.cx, d.cy - prev.cy) < 6) {
+          box.dataset.html = "";
+          await act("POST", "/route/open-at", { train: d.train, station: d.station, time: null });
+          return;
+        }
+        if (!d.mode) lastClick = d;
         open(d.el);
         return;
       }
       const time = new Date(layout(diagram).t(d.x) - d.off).toISOString(); // 反対の端に出した◆なら、24時間のずらしを戻す
       box.dataset.html = "";
       await act("POST", "/route/open-at", { train: d.train, station: d.station, time });
-    });
-    box.addEventListener("dblclick", (ev) => {
-      const m = ev.target.closest("g[data-train]");
-      if (!m || m.dataset.drag !== "1") return;
-      act("POST", "/route/open-at", { train: m.dataset.train, station: m.dataset.station, time: null });
     });
 
     return { update };
