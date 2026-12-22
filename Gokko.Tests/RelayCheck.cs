@@ -97,6 +97,13 @@ public static partial class RelayCheck
                 foreach (var c in circuits.Split(' ')) { b.Occ(c); b.Wait(1); b.Need(b.Ringing(bell), $"{c} に来た列車で鳴らない"); }
                 b.Occ(""); b.Wait(1);
                 b.Need(!b.Ringing(bell), "列車が駅間を出ても鳴り続ける");
+                var c0 = circuits.Split(' ');
+                b.Occ(c0[0]); b.Wait(1); b.Op("bell", bell); b.Wait(1);
+                b.Need(!b.Ringing(bell), "接近確認を押しても鳴り止まない");
+                b.Occ(c0[1]); b.Wait(1);
+                b.Need(!b.Ringing(bell), "確認したあと、同じ列車でまた鳴った");
+                b.Occ(""); b.Wait(1); b.Occ(c0[0]); b.Wait(1);
+                b.Need(b.Ringing(bell), "次の列車で鳴らない");
             });
 
         // ---- 続けての入線（本番の3つ） ----
