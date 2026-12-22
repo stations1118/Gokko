@@ -18,8 +18,8 @@
   ],
   "statusLamps": [[90, 114], [200, 114], [300, 114]],
   "points": [
-    {"n": "21", "at": [470, 170], "circuit": "TH63_21イT"},
-    {"n": "22", "at": [1300, 170], "circuit": "TH63_22ロT"}
+    {"n": "21", "at": [470, 170], "circuits": ["TH63_21イT", "TH63_21ロT"]},
+    {"n": "22", "at": [1300, 170], "circuits": ["TH63_22ロT", "TH63_22イT"]}
   ],
   "signalLevers": [
     {"n": "12", "side": "LR", "kind": "main", "at": [772, 390]},
@@ -29,14 +29,14 @@
   ],
   "destButtons": [],
   "routes": [
-    {"name": "13R", "lever": "13", "side": "R", "points": {"21": "R"}, "circuits": ["TH63_21イT", "TH63_21ロT", "TH63_15LT"], "approach": ["TH64_21T", "TH62_21T", "TH64_13LT", "TH62_13LT", "TH64_15LT", "TH62_15LT", "TH64_14RT", "TH62_14RT", "TH64_15RT", "TH62_15RT", "TH64_22T", "TH62_22T", "FMT"], "approachTime": 60, "stops": ["12R", "15L", "12L"]},
-    {"name": "12R", "lever": "12", "side": "R", "points": {"21": "N"}, "circuits": ["TH63_21イT", "TH63_12RT", "TH63_21ロT"], "approach": ["TH64_21T", "TH62_21T", "TH64_13LT", "TH62_13LT", "TH64_15LT", "TH62_15LT", "TH64_14RT", "TH62_14RT", "TH64_15RT", "TH62_15RT", "TH64_22T", "TH62_22T", "FMT"], "approachTime": 60, "stops": ["13R", "14L", "13L"], "overrun": ["TH63_21ロT"]},
-    {"name": "14R", "lever": "14", "side": "R", "points": {"22": "R"}, "circuits": ["TH63_22イT", "TH63_22ロT"], "departure": true, "approach": ["TH64_14RT", "TH62_14RT", "TH64_15RT", "TH62_15RT", "TH64_22T", "TH62_22T", "FMT", "TH63_21イT", "TH63_12RT"], "approachTime": 60, "stops": ["15R", "15L", "12L"]},
-    {"name": "15R", "lever": "15", "side": "R", "points": {"22": "N"}, "circuits": ["TH63_22ロT"], "departure": true, "approach": ["TH64_14RT", "TH62_14RT", "TH64_15RT", "TH62_15RT", "TH64_22T", "TH62_22T", "FMT", "TH63_21イT", "TH63_21ロT", "TH63_15LT"], "approachTime": 60, "stops": ["14R", "14L", "13L"]},
-    {"name": "15L", "lever": "15", "side": "L", "points": {"22": "N"}, "circuits": ["TH63_22ロT", "TH63_15LT"], "approach": ["TH64_12LT", "TH62_12LT", "TH64_13LT", "TH62_13LT", "TH64_21T", "TH62_21T", "MT1T", "MT2T"], "approachTime": 60, "stops": ["13R", "14R", "14L"]},
-    {"name": "14L", "lever": "14", "side": "L", "points": {"22": "R"}, "circuits": ["TH63_22ロT", "TH63_22イT", "TH63_12RT"], "approach": ["TH64_12LT", "TH62_12LT", "TH64_13LT", "TH62_13LT", "TH64_21T", "TH62_21T", "MT1T", "MT2T"], "approachTime": 60, "stops": ["12R", "15R", "15L"]},
-    {"name": "12L", "lever": "12", "side": "L", "points": {"21": "N"}, "circuits": ["TH63_21イT", "TH63_21ロT"], "departure": true, "approach": ["MT2T", "MT1T", "TH63_22ロT", "TH63_22イT", "TH63_12RT"], "approachTime": 60, "stops": ["13R", "14R", "13L"], "overrun": ["TH63_21ロT"]},
-    {"name": "13L", "lever": "13", "side": "L", "points": {"21": "R"}, "circuits": ["TH63_21ロT", "TH63_21イT"], "departure": true, "approach": ["MT2T", "MT1T", "TH63_22ロT", "TH63_15LT"], "approachTime": 60, "stops": ["12R", "15R", "12L"]}
+    {"name": "13R", "lever": "13", "side": "R", "points": {"21": "R"}, "circuits": ["TH63_21イT", "TH63_21ロT", "TH63_15LT"], "approach": ["TH64_21T", "TH64_13LT", "TH64_15LT", "TH64_14RT", "TH64_15RT", "TH64_22T", "FMT"], "approachTime": 60, "stops": ["12R", "15L", "12L"], "approachIf": [{"circuits": ["TH64_21T", "TH64_13LT", "TH64_15LT"], "other": ["藤江連動装置/15R"]}, {"circuits": ["TH64_14RT", "TH64_15RT", "TH64_22T", "FMT"], "dir": "11R"}]},
+    {"name": "12R", "lever": "12", "side": "R", "points": {"21": "N"}, "circuits": ["TH63_21イT", "TH63_12RT", "TH63_21ロT"], "approach": ["TH64_21T", "TH64_13LT", "TH64_15LT", "TH64_14RT", "TH64_15RT", "TH64_22T", "FMT"], "approachTime": 60, "stops": ["13R", "14L", "13L"], "overrun": ["TH63_21ロT"], "approachIf": [{"circuits": ["TH64_21T", "TH64_13LT", "TH64_15LT"], "other": ["藤江連動装置/15R"]}, {"circuits": ["TH64_14RT", "TH64_15RT", "TH64_22T", "FMT"], "dir": "11R"}]},
+    {"name": "14R", "lever": "14", "side": "R", "points": {"22": "R"}, "circuits": ["TH63_22イT", "TH63_22ロT"], "departure": true, "approach": ["TH64_14RT", "TH64_15RT", "TH64_22T", "FMT", "TH63_21イT", "TH63_12RT"], "approachTime": 60, "stops": ["15R", "15L", "12L"], "approachIf": [{"circuits": ["TH64_14RT", "TH64_15RT", "TH64_22T", "FMT"], "signals": ["12R"]}, {"circuits": ["TH63_21イT"], "points": {"21": "N"}}]},
+    {"name": "15R", "lever": "15", "side": "R", "points": {"22": "N"}, "circuits": ["TH63_22ロT"], "departure": true, "approach": ["TH64_14RT", "TH64_15RT", "TH64_22T", "FMT", "TH63_21イT", "TH63_21ロT", "TH63_15LT"], "approachTime": 60, "stops": ["14R", "14L", "13L"], "approachIf": [{"circuits": ["TH64_14RT", "TH64_15RT", "TH64_22T", "FMT"], "signals": ["12R"]}, {"circuits": ["TH63_21イT", "TH63_21ロT"], "points": {"21": "R"}}, {"circuits": ["TH64_14RT", "TH64_15RT", "TH64_22T", "FMT"], "signals": ["13R"]}]},
+    {"name": "15L", "lever": "15", "side": "L", "points": {"22": "N"}, "circuits": ["TH63_22ロT", "TH63_15LT"], "approach": ["TH62_12LT", "TH62_13LT", "TH62_21T", "MT1T", "MT2T"], "approachTime": 60, "stops": ["13R", "14R", "14L"], "approachIf": [{"circuits": ["TH62_12LT", "TH62_13LT", "TH62_21T"], "dir": "16L"}]},
+    {"name": "14L", "lever": "14", "side": "L", "points": {"22": "R"}, "circuits": ["TH63_22ロT", "TH63_22イT", "TH63_12RT"], "approach": ["TH62_12LT", "TH62_13LT", "TH62_21T", "MT1T", "MT2T"], "approachTime": 60, "stops": ["12R", "15R", "15L"], "approachIf": [{"circuits": ["TH62_12LT", "TH62_13LT", "TH62_21T"], "dir": "16L"}]},
+    {"name": "12L", "lever": "12", "side": "L", "points": {"21": "N"}, "circuits": ["TH63_21イT", "TH63_21ロT"], "departure": true, "approach": ["MT2T", "MT1T", "TH63_22ロT", "TH63_22イT", "TH63_12RT"], "approachTime": 60, "stops": ["13R", "14R", "13L"], "overrun": ["TH63_21ロT"], "approachIf": [{"circuits": ["MT2T", "MT1T"], "signals": ["14L"]}, {"circuits": ["TH63_22ロT", "TH63_22イT"], "points": {"22": "R"}}]},
+    {"name": "13L", "lever": "13", "side": "L", "points": {"21": "R"}, "circuits": ["TH63_21ロT", "TH63_21イT"], "departure": true, "approach": ["MT2T", "MT1T", "TH63_22ロT", "TH63_15LT"], "approachTime": 60, "stops": ["12R", "15R", "12L"], "approachIf": [{"circuits": ["MT2T", "MT1T"], "signals": ["15L"]}, {"circuits": ["TH63_22ロT"], "points": {"22": "N"}}]}
   ],
   "signalHeads": [
     {"routes": ["12R"], "type": "3", "at": [320, 564], "dir": 1},

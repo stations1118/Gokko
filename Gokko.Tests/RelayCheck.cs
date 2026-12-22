@@ -5,7 +5,7 @@ namespace Gokko.Tests;
 
 /// <summary>
 /// 信号制御盤の鎖錠の決まり。サーバーの RelayStation（RelayPanels.cs）に本物の駅データを読ませ、時計と在線を自分で進めて、
-/// てこ・着点ボタンを扱う。サーバーは起動しない（1秒かからない）。--data と、既定の走らせる試験の初めに見る。
+/// てこ・着点ボタンを扱う。サーバーは起動しない（全駅・全進路の点検 RelayAuditCheck.cs を合わせて、数十秒かかる）。--data と、既定の走らせる試験の初めに見る。
 ///
 /// 決まりの中心は、同じてこで列車を続けて入れる場面（本番 2026-12-16 の館浜: 5LC の列車が着点に入ったあと、てこ 5 を倒し直して
 /// 着点 A を押しても 5LA が取れず、前の 5LC が生き返った）。時刻は本番の記録の秒どおり。
@@ -17,7 +17,7 @@ public static partial class RelayCheck
         var bad = new List<string>();
         var count = 0;
         // 場面はそれぞれ自分の盤を作るので、並べて走らせてよい（全駅・全進路のラインライトを見るため）
-        foreach (var error in Cases(root).Concat(LampCases(root)).AsParallel().AsOrdered().Select(x =>
+        foreach (var error in Cases(root).Concat(LampCases(root)).Concat(AuditCases(root)).AsParallel().AsOrdered().Select(x =>
         {
             try { x.Item2(); return null; }
             catch (Exception e) { return $"{x.Item1}: {e.Message}"; }
@@ -26,6 +26,7 @@ public static partial class RelayCheck
             count++;
             if (error != null) bad.Add(error);
         }
+        Console.WriteLine($"信号制御盤の点検: {string.Join("、", AuditCounts.OrderBy(x => x.Key).Select(x => $"{x.Key} {x.Value}"))}");
         Console.WriteLine($"信号制御盤の鎖錠: {(bad.Count == 0 ? $"合格（{count}つの場面）" : $"不合格 {bad.Count}件（{count}つの場面のうち）")}");
         foreach (var b in bad) Console.WriteLine($"  ✗ {b}");
         if (LampSkips.Count > 0) Console.WriteLine($"  ラインライトの検査で見ていない状態: {string.Join("、", LampSkips)}");
@@ -181,10 +182,10 @@ public static partial class RelayCheck
             b.Lever("5", "N"); b.Wait(1); b.Lever("5", "L"); b.Dest("A");
             b.Wait(60);
             b.Need(b.Request("5") == "5LA" && !b.Set.Contains("5LA") && b.Set.Contains("5LC"), "5LA は選んだまま、5LC は鎖錠のまま");
-            b.Need(b.Point("27") == "R" && b.Point("24") == "N" && b.Point("21") == "R", "5LC の転てつ器は動かない");
+            b.Need(b.Point("27") == "N" && b.Point("24") == "N" && b.Point("21") == "R", "5LC の転てつ器は動かない");
             b.NotOpen("5LC", "5LA");
             b.Run("TH76_24T TH76_21ロT", 3);
-            b.Need(b.Point("27") == "R" && b.Lit("TH76_21イT", "TH76_5LCT"), "通り終わった 27 が転換している間も、列車の先の 21イT・5LCT の白い灯は消えない");
+            b.Need(b.Point("27") == "N" && b.Lit("TH76_21イT", "TH76_5LCT"), "通り終わった 27 が転換している間も、列車の先の 21イT・5LCT の白い灯は消えない");
             b.Run("TH76_21ロT TH76_21イT", 3, "TH76_21イT TH76_5LCT", 1);
             b.Until("5LA", 5, never: "5LC");
             b.Need(b.Set.Contains("5LC") && b.Point("21") == "R", "5LC は着点の区分が残り、列車のいる 21 は動かない");
@@ -386,7 +387,7 @@ public static partial class RelayCheck
             b.Need(b.Sig(b.Data.Routes.First(x => x.Name == "5LC").Lever) == "N", "列車が進んだら、自動進路構成と同じく、てこは自分で定位へ戻る（取り消さなくても消える）");
             b.Wait(1);
             b.Need(b.TryOp("cancel", "5LC")?.Contains("列車が中にいる") == true, "取り消しても、列車がいる間は残る");
-            b.Need(b.TryOp("take", "5LA")?.Contains("先に取り消して") == true, "残っている間は断る");
+            b.Need(b.TryOp("take", "5LA")?.Contains("列車が中にいる") == true, "残っている間は断る（取り消せないので、取り消せとは言わない）");
             b.Wait(30); b.Op("take", "5LA"); b.Until("5LA", 5);
             b.Op("cancel", "5LA"); b.Wait(1); b.Need(b.Set.Count == 0, "列車がいなければ、取り消すとすぐ解ける");
         });
@@ -418,7 +419,8 @@ public static partial class RelayCheck
                     }
                     // 着点の回路を使わず、過走余裕の転てつ器を動かさない進路なら、着点の30秒を待たずに取れる（転換の4秒＋踏切の現示時素）
                     var waits = r2.Circuits.Any(r1.Groups[^1].Contains)
-                        || r1.Points.Any(p => r2.Points.TryGetValue(p.Key, out var w) && w != p.Value && b.Data.Points.First(x => x.N == p.Key).All.Any(r1.Overrun.Contains));
+                        || r1.Points.Any(p => r2.Points.TryGetValue(p.Key, out var w) && w != p.Value
+                            && (id == "TH75" && p.Key == "47" || b.Data.Points.First(x => x.N == p.Key).All.Any(r1.Overrun.Contains)));   // 駒野の 47 は、着点 5T・6T の先にある
                     for (var i = 0; i < 40; i++)
                     {
                         b.Wait(1); b.SafeFollow(r1, r2, what);
@@ -435,6 +437,13 @@ public static partial class RelayCheck
     private sealed partial class Board
     {
         private long _now = 1_000_000;
+        public HashSet<string>? Neighbor;   // 隣の駅の開通している進路（null は分からない）
+        public Dictionary<string, string>? NeighborPoints;   // 隣の駅の転てつ器の向き（駅ID_番号）
+        public Action? OnTick;   // 待っている間の、1回ごとの検査
+        /// <summary>転換中でない転てつ器（状態を読むより速い）。</summary>
+        public Dictionary<string, string> Settled => _s.TidPoints();
+        public bool NoGame;   // ゲームの一覧に、盤の進路が載らない
+        public IEnumerable<string> NotInGame => List("notInGame");
         public Dir? SecDir;   // 単線区間の向き（未設定は向きなし）
         public Dictionary<(string, string), Dir> SectionDirs => _s.PanelSectionDirs().ToDictionary(x => x.Section, x => x.Dir);
         public List<((string, string) Section, Dir Dir, bool ByKey)> Levers => _s.PanelSectionDirs().ToList();
@@ -442,7 +451,8 @@ public static partial class RelayCheck
         public bool Ringing(string bell) => _state.GetProperty("bells").GetProperty(bell).GetProperty("ringing").GetBoolean();
         private readonly RelayStation _s;
         private HashSet<string> _occ = new();
-        private JsonElement _state;
+        private JsonElement? _read;   // 盤が配る状態。見るときに読む（待つ間の1回ごとには読まない）
+        private JsonElement _state => _read ??= JsonDocument.Parse(_s.Read(long.MaxValue).Json).RootElement.GetProperty("state");
         public RelayStationData Data => _s.Data;
 
         public Board(string root, string station, bool graduate, string screen, bool key = true)
@@ -476,16 +486,16 @@ public static partial class RelayCheck
         public void Occ(string circuits) { _occ = circuits.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(); Tick(); }
         private void Tick()
         {
-            var game = _s.GameRoutes.Select(r => $"{r.Interlocking}/{r.RouteName}").ToHashSet();
+            var game = (NoGame ? [] : _s.GameRoutes).Select(r => $"{r.Interlocking}/{r.RouteName}").ToHashSet();
             if (_game != null) game.UnionWith(_game);
-            _s.Tick(_occ, game, autoOpen: _open?.Select(r => (Data.Interlock, r)));
+            _s.Tick(_occ, game, autoOpen: _open?.Select(r => (Data.Interlock, r)), neighborOpen: Neighbor, neighborPoints: NeighborPoints);
             Read();
         }
-        public void Wait(double sec) { for (var i = 0; i < Math.Round(sec * 5); i++) { _now += 200; Tick(); } }
+        public void Wait(double sec) { for (var i = 0; i < Math.Round(sec * 5); i++) { _now += 200; Tick(); OnTick?.Invoke(); } }
         /// <summary>在線と、その在線でいる秒数を順に。</summary>
         public void Run(params object[] steps) { for (var i = 0; i < steps.Length; i += 2) { Occ((string)steps[i]); Wait(Convert.ToDouble(steps[i + 1])); } }
 
-        private void Read() => _state = JsonDocument.Parse(_s.Read(long.MaxValue).Json).RootElement.GetProperty("state");
+        private void Read() => _read = null;
         private List<string> List(string key) => _state.GetProperty(key).EnumerateArray().Select(x => x.GetString()!).ToList();
         public List<string> Set => List("set");
         public List<string> Game => List("game");

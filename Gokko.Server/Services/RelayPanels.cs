@@ -89,15 +89,26 @@ public sealed class RelayBellIf
 }
 public sealed class RelayTimer { public int Sec { get; set; } }
 
-/// <summary>条件つきの接近区間。signal = この駅の進路が開通していてそのてこが倒れている（反位）とき、point/pos = 転てつ器がその向きのとき。
-/// other = ほかの駅の条件（この盤では分からないので、そろっているとみなす。長く鎖錠する側）。</summary>
+/// <summary>
+/// 接近区間の条件。circuits の回路は、書いてある条件が全部そろっているときだけ接近区間になる（approach にも書いてある回路も同じ。
+/// 1つの回路を複数の条件に書いたら、どれか1つがそろえばよい）。条件がないと、駅を出ていった列車やほかの番線の列車でも、
+/// 戻したてこが時素の間解けない。
+/// </summary>
 public sealed class RelayApproachIf
 {
     public List<string> Circuits { get; set; } = new();
-    public string? Signal { get; set; }
-    public string? Point { get; set; }
-    public string? Pos { get; set; }
-    public string? Other { get; set; }
+    /// <summary>この駅の進路が全部、開通していること（てこを戻しても、時素で解けるまでは開通とみなす）。</summary>
+    public List<string> Signals { get; set; } = new();
+    /// <summary>転てつ器が全部この向きであること。</summary>
+    public Dictionary<string, string> Points { get; set; } = new();
+    /// <summary>単線区間の向き。方向てこの番号と L・R（例: 1R）。</summary>
+    public string? Dir { get; set; }
+    /// <summary>この回路にも列車がいること。</summary>
+    public string? Occ { get; set; }
+    /// <summary>隣の駅の進路のどれかが開通していること（連動装置の名前/進路の名前）。</summary>
+    public List<string> Other { get; set; } = new();
+    /// <summary>隣の駅の転てつ器が全部この向きであること（駅ID_番号 → N・R）。</summary>
+    public Dictionary<string, string> OtherPoints { get; set; } = new();
 }
 
 /// <summary>盤に渡す列車1本の在線: いまいる回路と、少し前（60秒以内）からいままでに踏んだ回路。</summary>
@@ -139,6 +150,7 @@ public sealed class RelayRoute
     /// 列車は通るのに circuits（鎖錠の回路）に入っていない回路がある進路だけに書く（駒野の 1RD5・1RD6 は 43ロT を通る）。鎖錠には使わない
     /// </summary>
     public List<string> Path { get; set; } = new();
+    /// <summary>接近区間の回路（列車が進む順）。approachIf にも書いた回路は、その条件がそろっているときだけ接近区間になる。</summary>
     public List<string> Approach { get; set; } = new();
     public int? ApproachTime { get; set; }
     /// <summary>現示時素（秒）。進路ができてから、この秒数たってから信号を進行にする（踏切の警報時分のため）。</summary>
@@ -150,7 +162,7 @@ public sealed class RelayRoute
     public List<List<string>>? LockGroups { get; set; }
     /// <summary>区分ごとの時間解錠（秒、0 = なし）。列車がその区分に入ってからこの秒数たつと、まだ在線していても解ける（{1RAT if 30秒} など）。</summary>
     public List<int>? GroupTimes { get; set; }
-    /// <summary>条件つきの接近区間（{68T 74T if(1RB)} など）。条件がそろっているときだけ、approach に足す。</summary>
+    /// <summary>接近区間の条件（{68T 74T if(1RB)} など）。</summary>
     public List<RelayApproachIf> ApproachIf { get; set; } = new();
 
     [JsonIgnore] public List<List<string>> Groups { get; set; } = new();
@@ -227,7 +239,7 @@ public sealed class RelayStation
         public long GoAfter;   // 現示時素: この時刻を過ぎてから進行にする（ゲームで開通を確かめたら、そこから数え直す）
         public bool Seen;      // ゲームで開通したのを確かめた（現示時素をそこから数えた）
         public long[] OccSince = [];   // 区分に列車が入った時刻（時間解錠に使う。0 = まだ）
-        public bool Spent;             // 列車が入ったあとにてこを戻した進路（着点ボタン式だけ）。てこを倒し直しても生き返らず、通り終わった区分から解けるのを待つだけ
+        public bool Spent;             // 列車が入ったあとにてこを戻した進路（進路てこ式は、解けた区分があるとき）。てこを倒し直しても生き返らず、通り終わった区分から解けるのを待つだけ
         public bool Hold;              // 総括制御で開通させた進路: てこが定位でも、列車が入るまで保つ
     }
 
@@ -347,18 +359,32 @@ public sealed class RelayStation
         return t > 0 && s.OccSince[i] > 0 && _now >= s.OccSince[i] + t * 1000L;
     }
 
-    // 接近区間（条件つきの区間は、条件がそろっているときだけ）
-    private IEnumerable<string> ApproachOf(RelayRoute r)
+    // 接近区間に列車がいるか（条件つきの回路は、条件がそろっているときだけ）
+    private bool TrainNear(RelayRoute r) =>
+        r.Approach.Any(c => _occ.Contains(c) && !r.ApproachIf.Any(a => a.Circuits.Contains(c)))
+        || r.ApproachIf.Any(a => a.Circuits.Any(_occ.Contains) && Holds(a));
+
+    private bool Holds(RelayApproachIf a) =>
+        // 手前の進路は、てこを戻しても、時素で解けるまでは条件に入れる（止まりきれない列車が来るかもしれない間に、この進路だけ先に解けないように）
+        a.Signals.All(n => _set.TryGetValue(n, out var s) ? !Back(_routes[n]) || !s.Entered : AutoOpen(_routes[n]))
+        && a.Points.All(p => _point[p.Key] == p.Value && !_moving.ContainsKey(p.Key))
+        && (a.Dir == null || SectionToward(a.Dir))
+        && (a.Occ == null || _occ.Contains(a.Occ))
+        // 隣の駅の進路や転てつ器の向きが分からない（渡されていない・転換中）ときは、そろっているとみなす（長く鎖錠する側）
+        && (a.Other.Count == 0 || _neighborOpen == null || a.Other.Any(_neighborOpen.Contains))
+        && a.OtherPoints.All(p => _neighborPoints?.GetValueOrDefault(p.Key, p.Value) != Opposite(p.Value));
+
+    private static string Opposite(string pos) => pos == "N" ? "R" : "N";
+
+    // 単線区間が、この方向てこの向き（番号＋L・R）か。区間の向きが分からないときは、その向きとみなす（長く鎖錠する側）
+    private bool SectionToward(string lever)
     {
-        foreach (var c in r.Approach) yield return c;
-        foreach (var a in r.ApproachIf)
-        {
-            var ok = a.Other != null
-                || (a.Signal != null && _routes.TryGetValue(a.Signal, out var sr) && _set.ContainsKey(a.Signal) && !Back(sr))
-                || (a.Point != null && _point.GetValueOrDefault(a.Point) == a.Pos && !_moving.ContainsKey(a.Point));
-            if (ok) foreach (var c in a.Circuits) yield return c;
-        }
+        var d = Data.Directions.First(x => x.N == lever[..^1]);
+        return _sectionDir(d.Key) is { } a ? d.LeverOf(a) == lever[^1..] : d.Section.Count == 2 || _dirSet[d.N] == lever[^1..];
     }
+
+    private HashSet<string>? _neighborOpen;   // 全駅の、開通している進路（連動装置の名前/進路の名前）。接近区間の条件に使う
+    private IReadOnlyDictionary<string, string>? _neighborPoints;   // 全駅の転てつ器の向き（駅ID_番号 → N・R）。同じく条件に使う
 
     private IEnumerable<string> LiveCircuits(RelayRoute r, SetRoute s)
     {
@@ -475,6 +501,8 @@ public sealed class RelayStation
         }
     }
 
+    // 過走余裕の回路は、在線だけを見て、ほかの進路が使っていても構わない（続きの出発進路は、先に取っても後に取っても両立する。
+    // 反対向きや分岐の違う進路とは、転てつ器の向きと stops で競合する）
     private bool UsedByOther(string c, RelayRoute self) =>
         _set.Any(kv => kv.Key != self.Name && LiveCircuits(_routes[kv.Key], kv.Value).Contains(c));
 
@@ -565,13 +593,13 @@ public sealed class RelayStation
         if (!DirectionOk(r) || !SectionOk(r)) return false;
         if (_set.ContainsKey(r.Name)) return false;   // 同じ進路の前の列車がまだ通り終わっていない（Spent）
         foreach (var (p, need) in r.Points) if (_point[p] != need || _moving.ContainsKey(p)) return false;
-        if (r.Circuits.Any(c => _occ.Contains(c) || UsedByOther(c, r))) return false;
+        if (r.Circuits.Any(c => _occ.Contains(c) || !r.Overrun.Contains(c) && UsedByOther(c, r))) return false;
         return !StoppedBy(r);
     }
 
     private bool Feasible(RelayRoute r, Dictionary<string, string> claims)
     {
-        if (r.Circuits.Any(c => _occ.Contains(c) || UsedByOther(c, r)) || StoppedBy(r) || !SectionOk(r)) return false;
+        if (r.Circuits.Any(c => _occ.Contains(c) || !r.Overrun.Contains(c) && UsedByOther(c, r)) || StoppedBy(r) || !SectionOk(r)) return false;
         foreach (var (p, need) in r.Points)
         {
             var lev = _ptLever[p];
@@ -662,7 +690,7 @@ public sealed class RelayStation
     {
         foreach (var r in Data.Routes)
         {
-            var miss = Data.Interlock.Length > 0 && Ready(r) && !InGame(r) && r.Approach.Any(_occ.Contains);
+            var miss = Data.Interlock.Length > 0 && Ready(r) && !InGame(r) && TrainNear(r);
             if (!miss) _missSince.Remove(r.Name);
             else _missSince.TryAdd(r.Name, now);
         }
@@ -719,10 +747,12 @@ public sealed class RelayStation
         _wasGraduate = grad;
         var local = Local();
 
-        // 方向てこ: てこの向きに変えるのは、駅間に列車がいなくて、その方向の進路（選んで待っているものも）がないときだけ
+        // 方向てこ: てこの向きに変えるのは、駅間に列車がいなくて、今の向きの進路（選んで待っているものも）がないときだけ。
+        // 新しい向きを待っている進路は数えない（数えると、進路は向きを、向きは進路を待って、てこを戻すまで動かなくなる）
         foreach (var d in Data.Directions)
             if (_dirSet[d.N] != _dir[d.N] && (!local || !d.Circuits.Any(_occ.Contains)
-                    && !_set.Keys.Concat(_request.Values).Any(n => d.Out.Contains(n) || d.In.Contains(n))))
+                    && !_set.Keys.Any(n => d.Out.Contains(n) || d.In.Contains(n))
+                    && !_request.Values.Any(n => (_dirSet[d.N] == d.OutSide ? d.Out : d.In).Contains(n))))
                 _dirSet[d.N] = _dir[d.N];
         foreach (var lever in _request.Keys.ToList())
             if (_sig[lever] == "N" || !local) _request.Remove(lever);
@@ -779,13 +809,14 @@ public sealed class RelayStation
                 if ((Data.AutoCancel || Graduate()) && _sig.GetValueOrDefault(r.Lever) == r.Side) { _sig[r.Lever] = "N"; Event("lever", "s" + r.Lever); }
             }
             // 列車が入ったあとにてこを戻したら、倒し直しても生き返らせない（館浜で 5LC の列車のあとに 5LA を取ろうとすると、前の 5LC が生き返って
-            // 5LA を選べなかった。2026-12-16）。進路てこ式は着点で選び分けないので、もとのとおり倒し直すと続く
-            if (s.Entered && !r.ByLever && Back(r)) s.Spent = true;
+            // 5LA を選べなかった。2026-12-16）。進路てこ式は着点で選び分けないので、どの区分もまだ解けていなければ、倒し直すと続く。
+            // 解けた区分があれば、その転てつ器はもう動かせる（違う向きに転換したまま、列車が抜けたあとに信号が開いた）ので、新しく取り直す
             for (var i = 0; i < occG.Length; i++)
             {
                 if (occG[i]) { s.WasOcc[i] = true; if (s.OccSince[i] == 0) s.OccSince[i] = now; }
                 else if (s.WasOcc[i]) s.Passed[i] = true;
             }
+            if (s.Entered && Back(r) && (!r.ByLever || Enumerable.Range(0, occG.Length).Any(i => !GroupLive(r, s, i)))) s.Spent = true;
             if (!Back(r))
             {
                 // 接近鎖錠の時素の間にてこを倒し直しただけでは、進路は戻らない。同じ進路の着点ボタンを押すと戻る（取り直し）
@@ -816,7 +847,7 @@ public sealed class RelayStation
             }
             if (s.ReleaseUntil == null)
             {
-                if (ApproachOf(r).Any(_occ.Contains))
+                if (TrainNear(r))
                 {
                     s.ReleaseSec = r.ApproachTime ?? Data.ApproachTime;
                     s.ReleaseUntil = now + s.ReleaseSec * 1000L;
@@ -964,16 +995,10 @@ public sealed class RelayStation
         }
     }
 
-    /// <summary>
-    /// 在線位置の画面用: 盤の転てつ器の今の向き（転換中のものは除く）。進路のない在線を、列車がいる枝に塗るため。
-    /// 番号は point-links.json に合わせる: 電子連動装置の駅は渡り線の両端を 52イ・52ロ と分けて数えるので、向きがそろっていれば 52 とする
-    /// </summary>
+    /// <summary>在線位置の画面と、隣の駅の接近区間の条件に使う: 盤の転てつ器の今の向き（転換中のものは除く）。番号は point-links.json と同じ。</summary>
     public Dictionary<string, string> TidPoints()
     {
-        lock (_lock)
-            return _point.GroupBy(kv => kv.Key.TrimEnd('イ', 'ロ'))
-                .Where(g => g.All(kv => !_moving.ContainsKey(kv.Key) && kv.Value == g.First().Value))
-                .ToDictionary(g => g.Key, g => g.First().Value);
+        lock (_lock) return _point.Where(kv => !_moving.ContainsKey(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value);
     }
 
     // 盤で進路を取れるのは、管理画面で駅扱いになっていて、盤の解放の鍵が R のときだけ。
@@ -1057,10 +1082,10 @@ public sealed class RelayStation
         foreach (var x in second == null ? [r] : new[] { r, second })
         {
             var other = _set.Keys.Concat(_request.Values).Concat(_through.Keys).FirstOrDefault(n => n != x.Name && _routes[n].Lever == x.Lever && _routes[n].Side == x.Side);
-            if (other != null) return $"同じ信号機の進路 {other} が取ってあります。先に取り消してください";
+            if (other != null) return Stuck(other) ?? $"同じ信号機の進路 {other} が取ってあります。先に取り消してください";
             // てこが反対に倒れている（三郷の 12R と 12L のように、1本のてこの左右で別の信号機）: 倒し直すと、取ってある進路が解けてしまう
             var opposite = _set.Keys.Concat(_request.Values).Concat(_through.Keys).FirstOrDefault(n => _routes[n].Lever == x.Lever && _routes[n].Side != x.Side);
-            if (opposite != null) return $"進路 {opposite} が取ってあります。先に取り消してください";
+            if (opposite != null) return Stuck(opposite) ?? $"進路 {opposite} が取ってあります。先に取り消してください";
         }
         if (_sig[r.Lever] != r.Side) { _sig[r.Lever] = r.Side; _revAt[r.Lever] = Now(); Event("lever", "s" + r.Lever); }
         if (_set.TryGetValue(r.Name, out var s) && !s.Spent)
@@ -1092,11 +1117,18 @@ public sealed class RelayStation
         // てこはもう定位で、何も変わらない: 解けない理由を返す（成功にすると記録に「取り消す」と出るのに進路が残り、消えないように見える。2026-12-10 本番の新野崎 3L）
         foreach (var r in names.Select(n => _routes[n]))
         {
-            if (!_set.TryGetValue(r.Name, out var s)) continue;
-            if (s.Entered) return $"進路 {r.Name} は列車が中にいるので、列車が通り終わるまで解けません";
-            if (s.ReleaseUntil is { } until) return $"進路 {r.Name} は接近鎖錠の時素で解ける途中です（あと {Math.Max(0, (until - Now() + 999) / 1000)} 秒）";
+            if (Stuck(r.Name) is { } why) return why;
         }
         return $"進路 {id} は取ってありません";
+    }
+
+    /// <summary>取り消しても（もう取り消してあっても）すぐには解けない進路の、解けない理由。取り消せる進路は null。</summary>
+    private string? Stuck(string name)
+    {
+        if (!_set.TryGetValue(name, out var s)) return null;
+        if (s.Entered) return $"進路 {name} は列車が中にいるので、列車が通り終わるまで解けません";
+        if (s.ReleaseUntil is { } until) return $"進路 {name} は接近鎖錠の時素で解ける途中です（あと {Math.Max(0, (until - Now() + 999) / 1000)} 秒）";
+        return null;
     }
 
     private string? AreaOfLever(string n) => Data.SignalLevers.FirstOrDefault(l => l.N == n)?.Area;
@@ -1121,6 +1153,8 @@ public sealed class RelayStation
         go = GoRoutes().ToList(),   // 信号表示灯（信号が開いている進路）
         notInGame = _notInGame,   // 盤で取ったのに、列車が近づいてもゲームの一覧に載らない進路（転てつ不良の灯・信号表示灯の点滅）
         game = _gameRoutes.Select(r => r.RouteName).ToList(),   // 全員のゲームに送っている進路
+        // 列車が接近区間に来た進路（電子連動装置の画面が点滅させる）
+        near = _set.Keys.Where(n => TrainNear(_routes[n])).ToList(),
         timers = _set.Where(kv => kv.Value.ReleaseUntil != null).ToDictionary(kv => kv.Key, kv => new { until = kv.Value.ReleaseUntil, sec = kv.Value.ReleaseSec }),
         area = _area,
         local = Local(),
@@ -1233,11 +1267,14 @@ public sealed class RelayStation
 
     public void Tick(HashSet<string> gameOcc, HashSet<string>? gameRoutes = null, IReadOnlyList<RelayTrain>? trains = null,
         IEnumerable<(string Interlock, string Route)>? autoRequests = null, IEnumerable<(string Interlock, string Route)>? autoHeld = null,
-        IEnumerable<(string Interlock, string Route)>? autoOwned = null, IEnumerable<(string Interlock, string Route)>? autoOpen = null)
+        IEnumerable<(string Interlock, string Route)>? autoOwned = null, IEnumerable<(string Interlock, string Route)>? autoOpen = null,
+        HashSet<string>? neighborOpen = null, IReadOnlyDictionary<string, string>? neighborPoints = null)
     {
         lock (_lock)
         {
             _otherRoutes = gameRoutes ?? new();
+            _neighborOpen = neighborOpen;
+            _neighborPoints = neighborPoints;
             _autoRequests = (autoRequests ?? Array.Empty<(string, string)>()).Where(a => a.Interlock == Data.Interlock).Select(a => a.Route).ToHashSet();
             _autoHeld = (autoHeld ?? Array.Empty<(string, string)>()).Where(a => a.Interlock == Data.Interlock).Select(a => a.Route).ToHashSet();
             _autoOwned = (autoOwned ?? Array.Empty<(string, string)>()).Where(a => a.Interlock == Data.Interlock).Select(a => a.Route).ToHashSet();
@@ -1509,8 +1546,7 @@ public sealed class RelayPanels : IDisposable
                     var data = JsonSerializer.Deserialize<RelayStationData>(text, options);
                     if (data == null || string.IsNullOrEmpty(data.Id)) continue;
                     var id = data.Id;
-                    // 在線位置の画面に渡す進路の転てつ器の向きは、信号制御盤の駅データから（共通の表 point-links.json と同じ番号。
-                    // 電子連動装置の駅データは、渡り線の両端を 52イ・52ロ のように分けて数えるので、表と合わない）
+                    // 在線位置の画面に渡す進路の転てつ器の向き（番号は、共通の表 point-links.json と同じ）
                     if (dir.EndsWith("stations") && dir.Contains("relaypanel"))
                         _routePoints[id] = data.Routes.GroupBy(r => r.Name).ToDictionary(g => g.Key, g => g.First().Points);
                     var interlock = data.Interlock;
@@ -1579,10 +1615,14 @@ public sealed class RelayPanels : IDisposable
             var held = _central.AutoHeldRoutes();
             var owned = _central.AutoOwnedRoutes();
             var open = _central.AutoOpenRoutes();
+            // 隣の駅の進路が開通しているか（接近区間の条件）: ゲームの一覧・サーバーが持っている進路・盤が進行にしている進路のどれかにあるもの
+            var anyOpen = routes.Concat(open.Select(o => $"{o.Interlock}/{o.Route}"))
+                .Concat(_stations.Values.SelectMany(st => st.GameRoutes).Select(r => $"{r.Interlocking}/{r.RouteName}")).ToHashSet();
+            var points = _stations.SelectMany(kv => kv.Value.TidPoints().Select(p => (Key: $"{kv.Key}_{p.Key}", p.Value))).ToDictionary(p => p.Key, p => p.Value);
             // 1駅が例外を出しても、ほかの駅は続ける（後ろに並ぶ駅が毎回飛ばされないように）
             foreach (var (id, s) in _stations)
             {
-                try { s.Tick(occ, routes, trains, auto, held, owned, open); }
+                try { s.Tick(occ, routes, trains, auto, held, owned, open, anyOpen, points); }
                 catch (Exception e) { LogError(id, e); }
             }
         }
