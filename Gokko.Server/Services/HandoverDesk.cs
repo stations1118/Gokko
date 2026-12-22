@@ -17,6 +17,10 @@ public sealed class HandoverDesk(PlayerRegistry players, CrewRelay relay, Centra
     private readonly HashSet<string> _pressed = new(); // 交代ボタンを押している人（接続ID）
     private List<HandoverPair> _pairs = new(); // ボタンを押せる組
     private Dictionary<string, HandoverState> _views = new();
+    private readonly Dictionary<string, DateTime> _completed = new(); // 交代した人（接続ID）→ お知らせを出し終える時刻
+
+    /// <summary>成立を知らせ続ける時間（配信を1回落としても届くように）。</summary>
+    private static readonly TimeSpan CompletedTime = TimeSpan.FromSeconds(5);
 
     /// <summary>交代ボタンを押す・取り消す。戻り値は結果のお知らせ。</summary>
     public string Press(string id, bool on)
@@ -75,6 +79,7 @@ public sealed class HandoverDesk(PlayerRegistry players, CrewRelay relay, Centra
                 {
                     _pressed.Remove(h.Old);
                     _pressed.Remove(h.New);
+                    _completed[h.New] = DateTime.UtcNow + CompletedTime;
                     continue;
                 }
 
@@ -83,6 +88,11 @@ public sealed class HandoverDesk(PlayerRegistry players, CrewRelay relay, Centra
                 views[h.New].WatchTrain = old.TrainNumber;
                 if (h.InRange) views[h.Old] = View(h.Old, h.New, next.CrewId, h, blocked);
             }
+
+            foreach (var (id, until) in _completed.ToList())
+                if (until < DateTime.UtcNow) _completed.Remove(id);
+                else if (views.TryGetValue(id, out var v)) v.Completed = true;
+                else views[id] = new HandoverState { Completed = true };
 
             _pairs = pairs;
             _views = views;

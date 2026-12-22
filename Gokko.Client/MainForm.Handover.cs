@@ -20,7 +20,7 @@ public sealed partial class MainForm
             KeyBeep.Notice();
             ShowMessage(now!.FollowTrain!.Length > 0 ? $"交代しました。列番 {now.FollowTrain} に追従します" : "交代しました。運転画面を出ると、次の乗務を始められます");
         }
-        else if (before is { WatchTrain: not null, Pressed: true } && now == null && state.RouteMessage?.StartsWith("出現待ち", StringComparison.Ordinal) != true)
+        else if (now is { Completed: true } && before?.Completed != true)
         {
             KeyBeep.Notice();
             ShowMessage("交代しました。ここからは自分で運転してください");

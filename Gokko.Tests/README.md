@@ -227,3 +227,4 @@ dotnet run --project Gokko.Tests -- --data
 
 交代ボタンは `HandoverDeskCheck.cs` で見る（`--handover` で会話と交代だけを走らせられる）。双方が押し、停車してブレーキが入っているときだけ成立し、
 在線と進路が交代した人へ移って、同じ列車が2本にならないこと。
+実際のサーバーのハブを通した交代・追従・つなぎ直しは、場面「乗務員の交代」（`HandoverScenario.cs`）で見る。

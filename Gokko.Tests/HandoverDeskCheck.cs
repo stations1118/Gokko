@@ -131,7 +131,7 @@ public static class HandoverDeskCheck
         w.Turn();
         need(!w.Players.IsJoined("old") && w.Players.Ghosts().Count == 0, "前の運転士の在線が残っている");
         need(w.Players.Get("new") is { AppearReason: null }, "交代した人が出現待ちのまま");
-        need(w.Desk.ViewOf("old") is { FollowTrain: train } && w.Desk.ViewOf("new") == null, "前の運転士が追従しない");
+        need(w.Desk.ViewOf("old") is { FollowTrain: train } && w.Desk.ViewOf("new") is { Completed: true, WatchTrain: null, Partner: "" }, "前の運転士が追従しない");
         need(w.Routes.GetOutput("old") == null && w.Routes.GetOutput("new") != null, "進路の扱いが交代した人へ移っていない");
         need(own.SetEquals((w.Routes.GetOutput("new")?.Routes ?? []).Select(r => (r.Interlocking, r.RouteName))), "交代した人の列車が、前の列車と同じ進路を持っていない");
         for (var i = 0; i < 3; i++) { w.Drive("new", train, null); w.Turn(); }

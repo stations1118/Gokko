@@ -25,6 +25,9 @@ public static class HandoverTalk
 
     public static bool InRange(float? remaining) => remaining is { } r && Math.Abs(r) <= Range;
 
+    /// <summary>会話と交代ができる位置にいるか。停止位置が分からなくても、交代したばかりで止まっていればよい。</summary>
+    private static bool Talks(PlayerInfo p) => InRange(p.StopRemaining) || p.TookOver && Math.Abs(p.ReportedSpeed) < StoppedKmh;
+
     /// <param name="players">参加者（<see cref="PlayerRegistry.Snapshot()"/>）</param>
     /// <param name="conductors">車掌（<see cref="CrewRelay.Conductors"/>）</param>
     /// <param name="riders">添乗（<see cref="CrewRelay.Riders"/>）</param>
@@ -37,7 +40,8 @@ public static class HandoverTalk
         var pairs = new List<HandoverPair>();
         var conductorIds = conductors.Select(c => c.ConnectionId).ToHashSet(); // 自動運転の車掌は参加者にも入っているが、運転士とは数えない
         var arrived = players.Where(p => !PlayerRegistry.IsVirtual(p.ConnectionId) && !conductorIds.Contains(p.ConnectionId)
-                                         && p.HandoverTalk && p.CountsAsOnTrack && p.AppearReason == null).OrderBy(p => p.JoinedUtc).ToList();
+                                         && p.HandoverTalk && p.CountsAsOnTrack && p.AppearReason == null)
+            .OrderByDescending(Talks).ThenBy(p => p.JoinedUtc).ToList();
         if (arrived.Count == 0) return pairs;
 
         List<string> Riders(string oldTrain, string newTrain) =>
@@ -48,7 +52,7 @@ public static class HandoverTalk
                                          && Math.Abs(p.ReportedSpeed) < StoppedKmh).OrderBy(p => p.JoinedUtc).ToList();
         foreach (var old in arrived)
         {
-            var inRange = InRange(old.StopRemaining) || old.TookOver && Math.Abs(old.ReportedSpeed) < StoppedKmh;
+            var inRange = Talks(old);
             var next = waiting.FirstOrDefault(w => !used.Contains(w.ConnectionId) && sameRun(old.TrainNumber, w.TrainNumber) && w.TrackCircuits.Any(old.TrackCircuits.Contains));
             if (next != null)
             {

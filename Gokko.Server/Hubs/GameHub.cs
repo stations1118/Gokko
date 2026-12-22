@@ -186,7 +186,8 @@ public sealed partial class GameHub(
             return true;
         }
 
-        return players.ApplyReport(Context.ConnectionId, report);
+        // 受け取っている間に交代が成立して添乗の扱いになっていたら、次の報告から扱う（false を返すと、クライアントがつなぎ直してしまう）
+        return players.ApplyReport(Context.ConnectionId, report) || relay.IsRider(Context.ConnectionId);
     }
 
     /// <summary>防護無線の発報・解除（トグル）。押した時点の位置を一緒に受け取り、その位置で発報する。受け付けたら true。</summary>

@@ -194,8 +194,8 @@ public sealed partial class CrewController
         _keyBuzzer = false;
         _buzzerDown.Clear();
         await _crew.StopAsync();
+        if (_role != _baseRole) SwitchRole(_baseRole); // 交代の途中で抜けた: 映していたノッチを残さない
         ReleaseControl();
-        _role = _baseRole;
         ClosePanel();
         CloseLog();
     }
@@ -345,6 +345,7 @@ public sealed partial class CrewController
         _timer.Stop();
         _keyHook?.Dispose();
         _keyHook = null;
+        if (_role != _baseRole) SwitchRole(_baseRole);
         ReleaseControl();
         ClosePanel();
         CloseLog();
@@ -2148,7 +2149,7 @@ public sealed partial class CrewController
     /// </summary>
     private double Gap(DriverInput input, TciState? s, long ageMs)
     {
-        if (s != null && input.NextStation.Length > 0 && input.NextStation == s.NextStation && input.NextStation != _gapSkipStation)
+        if (s != null && input.NextStation.Length > 0 && input.NextStation == s.NextStation && !_biasPending)
             return StationGap(input, s, ageMs) - _gapBias;
 
         return (_game.Latest?.TraveledDistance ?? 0) - input.TraveledDistance - _driverShift;

@@ -12,7 +12,7 @@ public sealed partial class CrewController
     /// <summary>運転士の操作がこれだけ途切れたら、送り元が替わったかもしれないので、番号の大小を見ずに受け取る。</summary>
     private const int SenderGapMs = 1500;
 
-    /// <summary>追従を始めたときの、次の駅までの距離の差がこれより大きければ、同じ駅を指していないとみなす（m）。</summary>
+    /// <summary>次の駅までの距離で比べたずれと、走った距離で比べたずれの差がこれより大きければ、同じ駅を指していないとみなす（m）。</summary>
     private const double StationGapMax = 45;
 
     private readonly CrewRole _baseRole;
@@ -22,7 +22,7 @@ public sealed partial class CrewController
     private bool _calibrate;
     private double _driverShift; // 走った距離の差（自分 - 運転士）
     private double _gapBias; // 追従: 次の駅までの距離で比べたときの、始めのずれ
-    private string _gapSkipStation = ""; // 追従: この駅までの距離では比べない
+    private bool _biasPending; // 追従: _gapBias がまだ決まっていない（次の駅までの距離では比べない）
     private float? _driverTraveled;
 
     /// <summary>自分のゲームでブレーキが入っているか。</summary>
@@ -94,15 +94,18 @@ public sealed partial class CrewController
         CloseLog();
         ForgetDriverShift();
         _role = role;
-        _calibrate = Following;
+        _calibrate = _biasPending = Following;
+        if (!Following) return;
+        // 交代した運転士の操作が届くまで、常用最大で止めておく（届かないままでも走り出さないように）
+        _tci.SetNotch(0, ServiceMaxBrake, force: true);
+        _haveDriver = _linkBrake = true;
     }
 
     private void ForgetDriverShift()
     {
         _driverShift = _gapBias = 0;
-        _gapSkipStation = "";
         _driverTraveled = null;
-        _calibrate = false;
+        _calibrate = _biasPending = false;
     }
 
     /// <summary>
@@ -113,13 +116,20 @@ public sealed partial class CrewController
     {
         var jumped = _driverTraveled is { } before && Math.Abs(input.TraveledDistance - before) > 200 && s.Speed < 1;
         _driverTraveled = input.TraveledDistance;
-        if (!_calibrate && !jumped || _game.Latest is not { } game) return;
-        _calibrate = false;
-        _driverShift = game.TraveledDistance - input.TraveledDistance;
-        if (!Following || input.NextStation != s.NextStation) return;
-        var gap = StationGap(input, s, ageMs);
-        if (Math.Abs(gap) <= StationGapMax) _gapBias = gap;
-        else _gapSkipStation = input.NextStation;
+        if (_game.Latest is not { } game) return;
+        if (_calibrate || jumped)
+        {
+            _calibrate = false;
+            _driverShift = game.TraveledDistance - input.TraveledDistance;
+            _biasPending = Following;
+        }
+
+        // 次の駅までの距離に切り替えるときに、ずれの値が飛ばないようにする（飛ぶと、差を詰めようとして急に加減速する）
+        if (!_biasPending || input.NextStation.Length == 0 || input.NextStation != s.NextStation) return;
+        var bias = StationGap(input, s, ageMs) - (game.TraveledDistance - input.TraveledDistance - _driverShift);
+        if (Math.Abs(bias) > StationGapMax) return; // 同じ駅を指していない。次の駅で決め直す
+        _gapBias = bias;
+        _biasPending = false;
     }
 
     /// <summary>次の駅までの残り距離で比べた位置のずれ（m。自分が前にいればプラス）。</summary>

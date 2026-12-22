@@ -18,6 +18,9 @@ public sealed class HandoverState
     /// <summary>まだ成立できない理由（停車していないなど）。空なら、双方が押せば成立する。</summary>
     public string Blocked { get; set; } = "";
 
+    /// <summary>交代した人へ: 交代が成立した（成立から数秒の間だけ true。お知らせに使う）。</summary>
+    public bool Completed { get; set; }
+
     /// <summary>交代を待つ人へ: 到着する列車の列番。自分のゲームのブレーキとドアを、この列車の運転士に合わせる。なければ null。</summary>
     public string? WatchTrain { get; set; }
 

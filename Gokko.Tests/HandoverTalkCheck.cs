@@ -155,6 +155,19 @@ public static class HandoverTalkCheck
             Only("old", [], "自動運転の車掌");
             relay.RemoveConductor("new");
 
+            // 同じ回路に、範囲の外で止まっている同じ運行の列車が先にいても、範囲の中の人がつながる
+            Drive("old", "1282C", 60);
+            players.Add("near", ShareMode.Shared, "c-near");
+            players.ApplyReport("near", new ClientReport
+            {
+                TrainNumber = "1282C", TrainNumberTyped = true, TrainCrewConnected = true, InGame = true, TrackCircuits = [Here], PlatformStation = "駅", StopRemaining = 3, HandoverTalk = true
+            });
+            players.IgnoreAppearCheck("near");
+            Drive("near", "1282C", 3);
+            Only("near", ["new", "rider"], "範囲の外の列車が先にいるとき");
+            players.Remove("near", leaveGhost: false);
+            Drive("old", "1282C", 0);
+
             // 別の場所・別の運行
             Drive("new", "1383C", 0, Away);
             Only("old", [], "別の場所の運転士");

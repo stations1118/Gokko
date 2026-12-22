@@ -45,6 +45,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         list.Add(CrossingProtect(false));
         list.Add(CrossingProtect(true));
         list.Add(KintaiRoles());
+        list.Add(HandoverScenario.Create());
         return list;
     }
 
@@ -3317,6 +3318,9 @@ public sealed record StationInfo(string Id, string Name, string StopType, int? T
 public sealed class Driver(HttpClient http, string url, Action<string> log, IReadOnlySet<string> doubleTrack, Action<string, JsonElement>? onPost = null,
     Func<string, string>? readLog = null, Func<IReadOnlyList<(string Train, string Station, string At, double Sec)>>? departures = null) : IAsyncDisposable
 {
+    /// <summary>試験のサーバーのアドレス。</summary>
+    public string Url => url;
+
     private FakePlayer? _player;
     private string? _dispatcherToken;
     private string? _dispatcherId;
