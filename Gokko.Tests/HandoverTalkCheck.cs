@@ -63,6 +63,7 @@ public static class HandoverTalkCheck
             }
             HashSet<string> Hears(string from, bool phone = false)
             {
+                Thread.Sleep(45);   // 音声の1パケット（40ms）より空ける。続けて送ると、送りすぎとして捨てられる
                 onboard.Views(); // 顔ぶれを作り直す
                 var r = onboard.Route(from, new OnboardPacket { Channel = OnboardChannel.Handover, Opus = [1] }, phone);
                 return [.. r.Crew, .. r.Near, .. r.Far, .. r.Leaving];
