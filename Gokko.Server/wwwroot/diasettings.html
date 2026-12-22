@@ -261,7 +261,7 @@
     <div id="suggest" class="muted">読み込み中…</div>
   </section>
   <!-- 通告: 発行待ちと受領を1つの欄に左右に並べる（それぞれの中で縦に送る） -->
-  <section id="noticeSection" class="dl-pair" data-fit="650" data-fit-wide="1300" data-group="運行" data-title="通告">
+  <section id="noticeSection" class="dl-pair" data-fit="670" data-fit-wide="1340" data-group="運行" data-title="通告">
     <div class="dl-half">
       <h2>通告の発行待ち</h2>
       <div id="noticeWaiting"></div>
@@ -621,6 +621,11 @@
     head.style.display = rings.length ? "inline-block" : "none";
     head.textContent = rings.length ? `⚠ 詰まり ${rings.length}件: ${rings.join("／")}` : "";
   }
+  // 警告が「…」で切れるときも、マウスを乗せれば全文を読める（説明の前に付ける）
+  for (const id of ["jamAlert", "lateAlert", "connAlert", "noticeAlert"]) {
+    const help = $(id).title;
+    $(id).addEventListener("mouseenter", () => { $(id).title = `${$(id).textContent}\n\n${help}`; });
+  }
   $("jamAlert").onclick = () => GokkoLayout.show($("queue"));
 
   // ---- 運転整理の案（サーバーが2分ごとに裏で計算した案。/api/dia/auto-dispatch）。出すだけで、押すまで何も変えない ----
@@ -844,7 +849,7 @@
       const inc = await api("GET", "/incidents");
       renderIncidents(inc.incidents, inc.protections || [], inc.reports || [], inc.radioVoice || [], inc.manualProtections || [], inc.areaProtections || []);
       renderCrossings(await api("GET", "/crossings"));
-      $("conn").textContent = key || !crewToken ? "接続中" : "司令員のログインで接続中"; $("conn").className = "status ok one";
+      $("conn").textContent = key || !crewToken ? "接続中" : "司令員で接続中"; $("conn").className = "status ok one";
       $("error").textContent = "";
     } catch (e) {
       $("conn").textContent = e.login ? "ログインが必要です" : "接続できません"; $("conn").className = "status ng one";
@@ -865,7 +870,7 @@
     // 埋め込みの配線の中ボタンでつかんで縦に送る・Ctrl＋ホイールで欄の拡大・縮小（tid.html）
     if (ev.origin === location.origin && ev.data && (ev.data.gokkoTidPanY || ev.data.gokkoTidZoom)) {
       const f = [...document.querySelectorAll("iframe")].find((x) => x.contentWindow === ev.source), sec = f && f.closest("section");
-      if (sec && ev.data.gokkoTidPanY) sec.scrollTop += ev.data.gokkoTidPanY * (parseFloat(getComputedStyle(f).zoom) || 1); // 図の中の長さを、縮めた分だけ直す
+      if (sec && ev.data.gokkoTidPanY) sec.scrollTop += ev.data.gokkoTidPanY * (f.currentCSSZoom || parseFloat(getComputedStyle(f).zoom) || 1); // 図の中の長さを、縮めた分だけ直す
       if (sec && ev.data.gokkoTidZoom && window.GokkoLayout) GokkoLayout.zoomBy(sec, ev.data.gokkoTidZoom);
     }
     if (ev.origin === location.origin && ev.data && ev.data.gokkoDiagramHeight) $("diagramFrame").style.height = ev.data.gokkoDiagramHeight + "px"; // ダイヤグラム（diagrammarker.html）

@@ -24,7 +24,7 @@
   const cols = (...w) => `<colgroup>${w.map((x) => (x ? `<col style="width:${x}px">` : "<col>")).join("")}</colgroup>`;
   function tips(doc) {
     doc.addEventListener("mouseover", (ev) => {
-      const el = ev.target.closest && ev.target.closest(".one, .two, .ft td");
+      const el = ev.target.closest && ev.target.closest(".one, .two, .ft td, h2");
       if (!el || (el.title && !el.dataset.tip) || el.querySelector("button, select, input")) return;
       const cut = el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1;
       if (cut) { el.title = el.innerText.trim(); el.dataset.tip = "1"; } else if (el.dataset.tip) { el.removeAttribute("title"); delete el.dataset.tip; }
@@ -43,16 +43,21 @@
     .one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
     .two { font-size: 12px; line-height: 17px; max-height: 34px; min-width: 0; white-space: normal; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
     .row.fix { flex-wrap: nowrap; white-space: nowrap; }
+    section:not([data-fit]) .row.fix { flex-wrap: wrap; }
     .dg-line { display: contents; }
+    .dg-group { flex-wrap: wrap; }
+    /* 縮小のない画面（管理画面）では、入りきらない表は欄の中で横に送る */
+    section:not([data-fit]):has(.te, .ft, .sm, .sm-g, .mrBar) { overflow-x: auto; }
     .oe-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px 16px; }
     .dl-wide .oe-cols, .wide .oe-cols { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
     .oe-col { min-width: 0; min-height: 312px; }
-    .oe-col select[data-pick-col] { width: 280px; }
+    .oe-col select[data-pick-col] { flex: 0 1 280px; min-width: 0; }
     .oe-top { display: grid; grid-template-columns: minmax(0, 1fr) 112px 100px; gap: 6px; align-items: center; margin: 4px 0; min-width: 0; }
     .oe-top button { padding: 4px 0; white-space: nowrap; }
     .oe-col .oe-list { height: 230px; overflow: auto; scrollbar-gutter: stable; }
     .oe-col.oe-sec .oe-list { height: 470px; }
     .oe-list select { width: 100%; padding: 4px 2px; }
+    .oe-list .ft { min-width: 600px; } /* 縦のスクロールバーの分だけ狭い */
     .oe-list .ft td { height: 34px; padding: 2px 3px; }
     .oe-list td button[data-up], .oe-list td button[data-down], .oe-list td button[data-sup], .oe-list td button[data-sdown] { width: 32px; padding: 3px 0; }
     .oe-warn { color: #e07000; font-size: 12px; }
@@ -667,7 +672,7 @@
         `<option value="${esc(x.train)}" ${x.train === pick ? "selected" : ""}>${esc(x.train)}（${esc(x.type)}・${esc(x.direction)}・${esc(x.position)}）</option>`).join("");
       el.innerHTML = `<div class="te"><div class="row"><select class="te-pick" data-pick-train>${opts}</select>
           ${trains.length === 0 ? `<span class="muted">在線共有モードで運転中の列車はいません</span>` : ""}</div>
-        ${t && t.turn ? `<div class="te-turn">${turnHtml(t.turn, t.unyo, turnPick)}</div>` : ""}${t ? table(t) : ""}</div>`;
+        ${t ? `<div class="te-turn">${t.turn ? turnHtml(t.turn, t.unyo, turnPick) : ""}</div>${table(t)}` : ""}</div>`;
     }
 
     el.addEventListener("pointerdown", () => { pressing = true; });
