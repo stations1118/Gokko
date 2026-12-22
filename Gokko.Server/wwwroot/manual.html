@@ -129,7 +129,7 @@
     <li>クライアントを起動すると、新しい版があるかを確かめます。「新しいクライアントがあります」と出たら<span class="btn">［はい］</span>を押すと、自動で入れ替わって起動し直します。いまの版は、ログインの画面に「ver261214_01」のような形で出ます。</li>
     <li>「乗務員ログイン」が出たら、<span class="btn">［Discord でログイン］</span>で入ります。「ログインを記憶する」に印を付けると、次からは<span class="btn">［ID:○○ で続ける］</span>で入れます。</li>
     <li>「接続のモード」で<b>「在線を共有する（集中モード）」</b>を選びます。シナリオを始める前に起動しておいてください。あとで<span class="btn">メニューの［モード選択］</span>から選び直せます。</li>
-    <li>［接続設定］画面で合言葉を入れて<span class="btn">［接続］</span>を押します。「● サーバー: 接続済み」「● TRAIN CREW: 接続済み」になれば準備できています。</li>
+    <li>［接続設定］画面で合言葉を入れて<span class="btn">［接続］</span>を押します。「サーバー: 接続済み」「TRAIN CREW: 接続済み」になれば準備できています。接続すると、運転士は［進路情報］、車掌は［車掌情報］の画面になります。</li>
   </ol>
   <table>
     <tr><th>接続のモード</th><th>使う人</th></tr>
@@ -145,6 +145,28 @@
   <figure class="shot narrow"><a href="manual/client-settings.jpg" target="_blank"><img src="manual/client-settings.jpg" alt="［接続設定］画面。合言葉を入れて［接続］" loading="lazy"></a><figcaption>［接続設定］画面。合言葉を入れて［接続］</figcaption></figure>
   </div>
 
+  <h3 id="screens">クライアントの画面（車両モニター）</h3>
+  <p>下の6つのキーで画面を切り替えます。役割や接続のモードによって使えないキーは、暗くなります。</p>
+  <table>
+    <tr><th>キー</th><th>出る画面</th></tr>
+    <tr><td>運行設定</td><td>列番の入力と、行先・種別の設定</td></tr>
+    <tr><td>運転情報</td><td>号車ごとの戸閉・モータ電流・空制・乗車率</td></tr>
+    <tr><td>車掌情報</td><td>号車ごとの戸閉・乗車率・室温・設定温度・空調・ラインデリア</td></tr>
+    <tr><td>空調設定</td><td>空調の操作</td></tr>
+    <tr><td>通信</td><td>放送・列車無線</td></tr>
+    <tr><td>メニュー</td><td>進路情報・ドア操作・状態監視・端末接続・各種の設定など</td></tr>
+  </table>
+  <ul>
+    <li>［メニュー］の<span class="btn">［進路情報］</span>は、この先の駅の番線と進路の状態を出し、出発要求をする画面です。［運転情報］とは別の画面です。</li>
+    <li>画面の上の列番を押すと［運行設定］が開きます。帯の<span class="btn">［i］</span>で、いまの画面の説明が出ます。</li>
+    <li>上の「サーバー」「ゲーム」のランプは、状態を色で示します。「サーバー」を押すと［通信状況］が開きます。</li>
+    <li>前の画面に戻すには、［メニュー］→<span class="btn">［画面設定］</span>の「新しいモニターで表示する」を切にします。切のあいだは、タブレット・スマホ（<a href="#device">端末接続</a>）からの表示と操作はできません。このマニュアルの画面の名前は、入のときのものです。</li>
+  </ul>
+  <div class="shots">
+  <figure class="shot narrow"><a href="manual/client-driver.jpg" target="_blank"><img src="manual/client-driver.jpg" alt="［運転情報］画面。号車ごとの戸閉・モータ電流・空制・乗車率" loading="lazy"></a><figcaption>［運転情報］画面。号車ごとの戸閉・モータ電流・空制・乗車率</figcaption></figure>
+  <figure class="shot narrow"><a href="manual/client-menu.jpg" target="_blank"><img src="manual/client-menu.jpg" alt="［メニュー］画面" loading="lazy"></a><figcaption>［メニュー］画面</figcaption></figure>
+  </div>
+
   <h3>2. 出勤して行路を持つ</h3>
   <ul>
     <li>乗務メニューの<b>出勤簿</b>で、空いている行路の<span class="btn">［この行路で出勤］</span>を押します（先着順）。</li>
@@ -155,38 +177,49 @@
 
   <h3>3. 列番を入れて運転する</h3>
   <ol class="steps">
-    <li>クライアントの［運行設定］画面のテンキーで列車番号を入れて確定します。「臨」「回」「試」は押すたびに頭に付け外し、英字（A・B・C など）は列番の終わりに付けます。「←」で1字、「CLR」で全部消し、「SET」で確定します。空欄のまま確定すると、シナリオの列番を使います。</li>
+    <li>クライアントの下の<span class="btn">［運行設定］</span>を押し、テンキーで列車番号を入れて確定します。「臨」「回」「試」は押すたびに頭に付け外し、英字（A・B・C など）は列番の終わりに付けます。「←」で1字、「CLR」で全部消し、「SET」で確定します。空欄のまま確定すると、シナリオの列番を使います。</li>
     <li>TRAIN CREW で同じ列番のシナリオを始め、運転画面へ進みます。つないでいる間は、110km/h の照査（フリーモードの頭打ち照査）がゲームの設定によらず入り、館浜で過走しても停止位置へ自動では戻りません。</li>
-    <li>走っている間は、クライアントの［運転情報］画面に、この先の駅ごとの「駅／停車／番線／決め方／状態」が出ます。番線は手前の駅を通過するまで選べます（ダイヤ運転中は自動）。</li>
+    <li>走っている間は、［メニュー］の<span class="btn">［進路情報］</span>画面に、この先の駅ごとの「駅／停車／番線／決め方／状態」が出ます。番線は、駅の行を押して、下に出る番線のキーで選びます。手前の駅を通過するまで選べます（ダイヤ運転中は自動）。</li>
   </ol>
-  <h3>［運転情報］画面のボタン</h3>
+  <h3>［進路情報］画面のボタン</h3>
   <div class="shots">
   <figure class="shot narrow"><a href="manual/client-number.jpg" target="_blank"><img src="manual/client-number.jpg" alt="［運行設定］画面。列番を入れて SET" loading="lazy"></a><figcaption>［運行設定］画面。列番を入れて SET</figcaption></figure>
-  <figure class="shot narrow"><a href="manual/client-driver.jpg" target="_blank"><img src="manual/client-driver.jpg" alt="［運転情報］画面。この先の駅と番線・進路の状態" loading="lazy"></a><figcaption>［運転情報］画面。この先の駅と番線・進路の状態</figcaption></figure>
+  <figure class="shot narrow"><a href="manual/client-route.jpg" target="_blank"><img src="manual/client-route.jpg" alt="［進路情報］画面。この先の駅と番線・進路の状態" loading="lazy"></a><figcaption>［進路情報］画面。この先の駅と番線・進路の状態</figcaption></figure>
   </div>
   <ul>
     <li><span class="btn">［出発要求］</span>：出発信号機の進路を要求します。</li>
     <li><span class="btn">［継続乗務］</span>：入れたまま運転画面を出ると、在線位置を5分間残します。同じ番線から次のシナリオを始めると、その列番で続けます。</li>
     <li><span class="btn">［自動車掌］</span>：車掌がいないとき、ドアを自動で扱います（次の「自動ツーマン」）。</li>
+    <li><span class="btn">［車掌乗務許可］</span>：入れているときだけ、車掌の乗務の申し込みが届きます。</li>
     <li><span class="btn">［確認］</span>：在線の報告を受け付けていないときに出ます。押すと、そのまま続けるかを選べます。</li>
-    <li>上のランプは「サーバー」「ゲーム」「通信」「特発」。「特発」を押すと、作動中の特発の一覧が出ます。</li>
+    <li>特発が作動すると、画面に重ねて内容が出ます。<span class="btn">［閉じる］</span>で閉じたあとは、帯の<span class="btn">［特発］</span>でまた開けます。復帰させるときは<span class="btn">［復帰］</span>を押します。</li>
     <li><kbd>F5</kbd> で防護無線を発報（もう一度 <kbd>F5</kbd> で解除）、<kbd>F6</kbd> で司令を呼び出します（<a href="#radio">列車無線</a>）。</li>
     <li>［メニュー］の<span class="btn">［キー設定］</span>：ゲームで使っているキーやコントローラーのボタンを登録すると、乗っている車掌のゲームでも同じボタンを押します。</li>
   </ul>
 
-  <h3 id="monitor">車両のモニター（空調）</h3>
+  <h3 id="door">ドア操作（運転士）</h3>
+  <ul>
+    <li>［メニュー］の<span class="btn">［ドア操作］</span>で開きます。<span class="btn">［閉］［開］</span>を押すと点滅し、<span class="btn">［設定］</span>で動きます。同じキーをもう一度押すか、5秒たつと取り消しです。走行中は開けられません。</li>
+    <li><span class="btn">［再開閉］［乗降促進］［ブザー］</span>：押している間だけ効きます。</li>
+    <li>［画面設定］の「停車でドア操作に切り替える」を入れると、［運転情報］を出していて止まったときはドア操作に、走り出したら［運転情報］に切り替わります。</li>
+  </ul>
+  <div class="shots">
+  <figure class="shot narrow"><a href="manual/client-door.jpg" target="_blank"><img src="manual/client-door.jpg" alt="［ドア操作］画面。閉・開を選んで［設定］" loading="lazy"></a><figcaption>［ドア操作］画面。閉・開を選んで［設定］</figcaption></figure>
+  </div>
+
+  <h3 id="monitor">車両の様子と空調</h3>
   <div class="shots">
   <figure class="shot narrow"><a href="manual/client-aircon.jpg" target="_blank"><img src="manual/client-aircon.jpg" alt="［空調設定］画面" loading="lazy"></a><figcaption>［空調設定］画面</figcaption></figure>
   </div>
   <ul>
-    <li><b>［運転士］［車掌］画面</b>：戸閉・乗車率などを、1両ごとに出します。電流やブレーキの数値は、［メニュー］の<span class="btn">［状態監視］</span>で見られます。</li>
-    <li><b>［空調設定］画面</b>：押すと全車が変わります。1両だけ変えるときは<span class="btn">［個別設定］</span>を押して号車を選びます。温度は<span class="btn">［温度補正］</span>を押して<span class="btn">［－］［標準］［＋］</span>で変えます。設定は編成ごとに残り、運転士と車掌のどちらからでも変えられます。</li>
+    <li><b>［運転情報］［車掌情報］画面</b>：戸閉・乗車率などを、1両ごとに出します。電流やブレーキの数値は、［メニュー］の<span class="btn">［状態監視］</span>で見られます。</li>
+    <li><b>［空調設定］画面</b>：押すと全車が変わります。1両だけ変えるときは<span class="btn">［個別設定］</span>を押して号車を選びます。温度は<span class="btn">［温度 －］［標準］［温度 ＋］</span>で変えます（温度を変えられる形式の車両があるときだけ）。設定は編成ごとに残り、運転士と車掌のどちらからでも変えられます。</li>
   </ul>
 
   <h3 id="autotwoman">自動ツーマン（自動車掌）</h3>
   <p>車掌がいない列車で、運転士の PC クライアントがドアを自動で扱います。ゲームはワンマンのままです。</p>
   <ul>
-    <li>入・切は、クライアントの［運転情報］画面の<span class="btn">［自動車掌］</span>か、ブラウザの車掌盤の［運転士］画面の「自動ツーマン」<span class="btn">［入／切］</span>で。2つは連動します。</li>
+    <li>入・切は、クライアントの［進路情報］画面の<span class="btn">［自動車掌］</span>か、ブラウザの車掌盤の［運転士］画面の「自動ツーマン」<span class="btn">［入／切］</span>で。2つは連動します。</li>
     <li>止まると、開く側のドアを開けます。運転停車・通過では開けません。終着では開けたままにします。</li>
     <li>発車時刻が近づき、出発信号が停止でなければ「乗降促進 → 閉 → 全閉 → ブザー（発車合図）」と進みます。乗降が終わるまで待ちます。</li>
     <li>止まる駅の手前で、ブザーで停車予告をします。</li>
@@ -216,9 +249,59 @@
   <p>出勤簿か乗務タブレットの<span class="btn">［退勤］</span>を押します。持っていた行路は外れ、ほかの人が選べるようになります。</p>
 </section>
 
+<section id="device">
+  <h2>端末接続（タブレット・スマホに車両モニターを出す）</h2>
+  <p>PC のクライアントの車両モニターを、タブレット・スマホのブラウザにも出して操作できます。［画面設定］の「新しいモニターで表示する」が入で、サーバーにつないでいるときに使います。</p>
+
+  <h3>つなぐ</h3>
+  <ol class="steps">
+    <li>PC の［メニュー］→<span class="btn">［端末接続］</span>を開くと、QR コードが出ます。</li>
+    <li>タブレット・スマホのカメラで読み、開いたページを表示します。</li>
+    <li>PC と端末に出る4桁の番号が同じかを確かめて、PC の<span class="btn">［許可］</span>を押します。</li>
+  </ol>
+  <ul>
+    <li>QR コードは1回限りで、2分で使えなくなります。<span class="btn">［作り直す］</span>で出し直せます。</li>
+    <li>登録は12時間、3台までです。外すときは、PC の［端末接続］でその端末の<span class="btn">［外す］</span>を押します。</li>
+    <li>サーバーが再起動すると、QR コードを読むところからやり直しです。</li>
+  </ul>
+  <div class="shots">
+  <figure class="shot narrow"><a href="manual/client-pair.jpg" target="_blank"><img src="manual/client-pair.jpg" alt="［端末接続］画面（QR コードは見本です）" loading="lazy"></a><figcaption>［端末接続］画面（QR コードは見本です）</figcaption></figure>
+  <figure class="shot narrow"><a href="manual/client-phone-driver.jpg" target="_blank"><img src="manual/client-phone-driver.jpg" alt="スマホを縦向きにした［運転情報］画面" loading="lazy"></a><figcaption>スマホを縦向きにした［運転情報］画面</figcaption></figure>
+  </div>
+
+  <h3>操作する端末</h3>
+  <ul>
+    <li>操作できる端末は1台で、ほかは「表示のみ」です。操作する端末を替えるには、使いたい端末で<span class="btn">［操作を取る］</span>を押します。</li>
+    <li>PC の［端末接続］の<span class="btn">［操作を止める］</span>を押すと、すべての端末が表示のみになります（<span class="btn">［操作を許可］</span>で戻ります）。</li>
+  </ul>
+  <table>
+    <tr><th></th><th>内容</th></tr>
+    <tr><td>端末から操作できる</td><td>列番、行先・種別、番線、出発要求、車掌乗務許可、自動車掌、継続乗務、X線入換と取消、出現待ちの［確認］、特発の復帰、空調、ドア操作（運転士）</td></tr>
+    <tr><td>端末から操作できない</td><td>ノッチ・ブレーキ・レバーサー、接続設定・キー設定・ブザー設定・画面設定などの設定、モード選択</td></tr>
+  </table>
+  <ul>
+    <li>特発の復帰、X線入換と取消、継続乗務、出現待ちの［確認］は、確認の画面が出ます。<span class="btn">［実行］</span>で決まり、10秒たつと閉じます。</li>
+    <li>ドアの閉・開は、PC と同じで、選んでから<span class="btn">［設定］</span>です。5秒で取り消され、走行中は開けられません。</li>
+    <li>再開閉・乗降促進・ブザーは、押している間だけ効きます。通信が切れると、約1秒で離したことになります。</li>
+    <li>通信が遅れて届いた操作は、実行しません。</li>
+    <li>放送と列車無線の画面は、端末では使えず、乗務タブレットと列車無線のページを開くキーが出ます。</li>
+  </ul>
+  <div class="shots">
+  <figure class="shot narrow"><a href="manual/client-phone-door.jpg" target="_blank"><img src="manual/client-phone-door.jpg" alt="スマホを縦向きにした［ドア操作］画面" loading="lazy"></a><figcaption>スマホを縦向きにした［ドア操作］画面</figcaption></figure>
+  </div>
+
+  <h3>車掌盤との使い分け</h3>
+  <table>
+    <tr><th>画面</th><th>使い方</th></tr>
+    <tr><td>端末接続の車両モニター</td><td>QR コードでつなぎます。PC の画面と同じ内容で、進路情報、空調、行先・種別などを扱います。</td></tr>
+    <tr><td><a href="#conductor">ブラウザの車掌盤</a></td><td>乗務メニューからログインして開きます。車掌スイッチ、停目のバー、時刻表、放送・列車無線を扱います。</td></tr>
+  </table>
+  <p>車掌で参加するときは、1台をモニター、もう1台を車掌盤にすると、両方を同時に使えます。</p>
+</section>
+
 <section id="tablet">
   <h2>乗務タブレット</h2>
-  <p>運転士と車掌が乗務中に見る画面です。クライアントの左下の<span class="btn">［タブレット］</span>を押すとクライアントの中のウィンドウで自分の列番が開きます（上に「最前面」<span class="btn">［再読み込み］</span>「－／＋」の拡大縮小）。スマホやタブレットでは乗務メニューの「乗務タブレット」から開けます。</p>
+  <p>運転士と車掌が乗務中に見る画面です。クライアントの［メニュー］の<span class="btn">［タブレット］</span>を押すとクライアントの中のウィンドウで自分の列番が開きます（上に「最前面」<span class="btn">［再読み込み］</span>「－／＋」の拡大縮小）。スマホやタブレットでは乗務メニューの「乗務タブレット」から開けます。</p>
   <figure class="shot"><a href="manual/tablet.jpg" target="_blank"><img src="manual/tablet.jpg" alt="乗務タブレット。左に次の駅と時刻表、右に行路" loading="lazy"></a><figcaption>乗務タブレット。左に次の駅と時刻表、右に行路</figcaption></figure>
   <h3>画面に出るもの</h3>
   <ul>
@@ -264,9 +347,9 @@
     <li>クライアントの「接続のモード」で<b>「車掌として乗る（在線共有）」</b>を選びます。</li>
     <li>TRAIN CREW は<b>運転士のフリー運転</b>で、運転士と同じシナリオを始めます。</li>
     <li>列番を入れて確定すると、その列番の運転士に乗務を申し込みます。</li>
-    <li>運転士が<span class="btn">［車掌乗務許可］</span>を入れていると「○○さんが、列番 ○○ に車掌として乗務します。よろしいですか？」と出るので、運転士が<span class="btn">［はい］</span>を押せば乗れます。断られたときは、確定し直すともう一度申し込みます。</li>
+    <li>運転士が［進路情報］画面の<span class="btn">［車掌乗務許可］</span>を入れていると「○○さんが、列番 ○○ に車掌として乗務します。よろしいですか？」と出るので、運転士が<span class="btn">［はい］</span>を押せば乗れます。断られたときは、確定し直すともう一度申し込みます。</li>
   </ol>
-  <figure class="shot"><a href="manual/client-driver.jpg" target="_blank"><img src="manual/client-driver.jpg" alt="運転士のクライアントの［運転情報］画面。［車掌乗務許可］はここ" loading="lazy"></a><figcaption>運転士のクライアントの［運転情報］画面。［車掌乗務許可］はここ</figcaption></figure>
+  <figure class="shot narrow"><a href="manual/client-route.jpg" target="_blank"><img src="manual/client-route.jpg" alt="運転士のクライアントの［進路情報］画面。［車掌乗務許可］はここ" loading="lazy"></a><figcaption>運転士のクライアントの［進路情報］画面。［車掌乗務許可］はここ</figcaption></figure>
 
   <h3>2. 車掌用操作盤（PC）</h3>
   <ul>
@@ -299,6 +382,7 @@
   <figure class="shot narrow"><a href="manual/conductor-web-driver.jpg" target="_blank"><img src="manual/conductor-web-driver.jpg" alt="車掌盤の［運転士］画面" loading="lazy"></a><figcaption>車掌盤の［運転士］画面</figcaption></figure>
   </div>
   <div class="tip">スマホのマイク（放送・無線）は、https で開いたときだけ使えます。</div>
+  <p>PC の車両モニターと同じ画面をスマホに出す<a href="#device">端末接続</a>とは、別のものです。車掌のときは、1台をモニター、もう1台を車掌盤にして、同時に使えます。</p>
 </section>
 
 <section id="station">
@@ -577,13 +661,26 @@
   <h3>司令用管理画面・信号制御盤のタイルが出ない</h3>
   <p>役職が付いていません。勤怠管理の担当者（管理者）に役職を付けてもらってください。</p>
   <h3>車掌の申し込みが運転士に届かない</h3>
-  <p>運転士の<span class="btn">［車掌乗務許可］</span>が入っているか、運転士と車掌で列番が同じかを確かめてください。車掌のゲームは運転士のフリー運転で始めます（運転士で始めていないと「ゲームを運転士モードにしてください」と出ます）。</p>
+  <p>運転士の［進路情報］画面の<span class="btn">［車掌乗務許可］</span>が入っているか、運転士と車掌で列番が同じかを確かめてください。車掌のゲームは運転士のフリー運転で始めます（運転士で始めていないと「ゲームを運転士モードにしてください」と出ます）。</p>
   <h3>車掌盤に「PC から届きません」と出る</h3>
   <p>PC のクライアントで、車掌か運転士として乗っているか確かめてください。スマホと PC は同じ社員番号でログインします。</p>
   <h3>タブレットの［通告券］が点滅している</h3>
   <p>まだ受け取っていない運転通告券があります。押して内容を確かめ、<span class="btn">［受領］</span>を押してください。</p>
   <h3>スマホの無線や放送でマイクが使えない</h3>
   <p>https で開いているか確かめてください。画面を消したり、ほかのアプリに切り替えたりすると止まります。</p>
+  <h3>端末（タブレット・スマホ）がつながらない</h3>
+  <ul>
+    <li>「QR コードの期限が切れています。PC で作り直してください」：PC の<span class="btn">［作り直す］</span>を押して、読み直します。</li>
+    <li>「PC で許可してください」のまま：PC の［端末接続］で<span class="btn">［許可］</span>を押します。</li>
+    <li>「この端末の登録は使えません」「登録の期限が切れました」：サーバーの再起動や12時間の期限切れです。PC の QR コードを読み直します。</li>
+    <li>「端末は3台までです」：PC の一覧で使わない端末を<span class="btn">［外す］</span>で外します。</li>
+    <li>「ほかの画面で開いたので、この画面は切りました」：使いたいほうの画面を押すと、その画面で開き直します。</li>
+    <li>PC に「ほかの PC で端末接続を使っています」と出る：使う PC で［端末接続］を開き直します。</li>
+  </ul>
+  <h3>端末に「表示のみ」と出る</h3>
+  <p>ほかの端末が操作中です。<span class="btn">［操作を取る］</span>を押してください。「表示のみ（停止中）」のときは、PC の［端末接続］で<span class="btn">［操作を許可］</span>を押します。</p>
+  <h3>端末に「PC とつながっていません」と出る</h3>
+  <p>PC のクライアントが起動してサーバーにつながっているか、［画面設定］の「新しいモニターで表示する」が入になっているかを確かめてください。「サーバーにつながっていません」と出るときは、端末の通信を確かめてください。</p>
   <h3>朝の時刻に戻したのに、車両の割り当てが次の日にならない</h3>
   <p>0時を越えて進めたあとは、朝の時刻にしても「前へ戻した」ことになりません。ロープレ時刻を一度 22:00 などの夜の時刻にしてから、朝の時刻にしてください。</p>
   <h3>クライアントを更新できない</h3>
