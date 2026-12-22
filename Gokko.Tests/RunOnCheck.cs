@@ -23,6 +23,7 @@ public static class RunOnCheck
         {
             Skipped(root, Need);
             Takeover(root, Need);
+            Redone(root, Need);
             RunsToMisato(root, Need);
         }
         catch (Exception e) { bad.Add(e.ToString()); }
@@ -140,6 +141,15 @@ public static class RunOnCheck
         Gone("ダイヤにない列番", w => { w.Arrive("9998"); w.Report("9998", [], inGame: false); });
         Gone("フリー運転", w => { w.Arrive(); w.Report(Train, [], inGame: false); }, dia: false);
 
+        // 同じ列番の自動運転の列車がもう走っている: 2本目を出さない
+        using (var twice = new World(root))
+        {
+            var (ok, message) = twice.Ai.Add(Train, 0, "日野森");
+            need(ok, $"前提: 自動運転の {Train} が日野森にいる（{message}）");
+            twice.Arrive(); twice.Report(Train, [], inGame: false); twice.Turn(); twice.TakeOver();
+            need(twice.Ai.List().Count == 1 && twice.On(Platform) == 0 && twice.Players.Ghosts().Count == 0, "同じ列番の自動運転の列車がいれば、2本目を出さずに在線を消す");
+        }
+
         // 途中の駅で抜けた列車は、今までどおり継続乗務の在線が残る（すぐには引き継がない）
         using var mid = new World(root);
         mid.Report(Train, ["TH70_1RAT"]); mid.Turn();
@@ -182,6 +192,20 @@ public static class RunOnCheck
         again.Report(Train, ["TH70_1RAT"]);
         again.TakeOver();
         need(again.Players.Get(Conn) is { AppearReason: null } && again.Players.Ghosts().Count == 0 && again.Ai.List().Count == 0, "同じ列番をやり直したら、着いた列車は残らない");
+    }
+
+    /// <summary>自動運転の列車が引き継いだあとに、ユーザーが同じ列番をやり直した: 自動運転の列車は消える（同じ列番が2本にならない）。</summary>
+    private static void Redone(string root, Action<bool, string> need)
+    {
+        using var w = new World(root);
+        w.Arrive();
+        w.Report(Train, [], inGame: false); w.Turn(); w.TakeOver();
+        need(w.Ai.List().Count == 1, "前提: 自動運転の列車が引き継いだ");
+        w.Report(Train, ["TH70_1RAT"]);
+        w.Ai.StartAsync(default).Wait();
+        SpinWait.SpinUntil(() => w.Ai.List().Count == 0, TimeSpan.FromSeconds(5));
+        w.Ai.StopAsync(default).Wait();
+        need(w.Ai.List().Count == 0 && w.Players.Get(Conn) is { AppearReason: null }, "引き継いだあとに同じ列番をやり直したら、ユーザーの列車だけになる");
     }
 
     /// <summary>発車時刻まで1番線で待ち、三郷を通って線区の外へ出て消える（時計を速めて、実際の周期で動かす）。遅れて着いた列車も消されない。</summary>

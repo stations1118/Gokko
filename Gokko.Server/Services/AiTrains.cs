@@ -2483,10 +2483,17 @@ public sealed partial class AiTrains : BackgroundService
         if (!_routes.HasRun(g.Id) && DateTime.UtcNow - g.SinceUtc < WaitLimits.GhostTakeOver) return;
         var number = RailData.NormalizeTrain(g.Info.TrainNumber);
         // 残してから引き継ぐまでの間に、打ち切り・運休・フリー運転に変わったら走らせない
-        var (ok, message) = RunsOnToMisato(number)
-            ? Add(number, g.Info.CarModels.Length, _rail.Stations[StandInStation].Name, true, RunOnTrack, g.Info, runOn: true)
-            : (false, "三郷へ行かない列車になりました");
-        _players.TakeGhost(g.Id);
+        var (ok, message) = (false, "三郷へ行かない列車になりました");
+        try
+        {
+            // 残した在線の進路は RouteEngine が書き換えることがあるので、複製から引き継ぐ
+            if (_players.SnapshotWithoutVirtualTrains().FirstOrDefault(p => p.ConnectionId == g.Id) is not { } info) return; // もう外れている
+            if (RunsOnToMisato(number)) (ok, message) = Add(number, info.CarModels.Length, _rail.Stations[StandInStation].Name, true, RunOnTrack, info, runOn: true);
+        }
+        finally
+        {
+            _players.TakeGhost(g.Id); // 引き継ぎで例外が出ても、番線に在線を残さない
+        }
         if (!ok) _log.Note($"にぎやかし: {g.Info.TrainNumber} を赤山町から引き継げないので、在線を消しました（{message}）");
     }
 

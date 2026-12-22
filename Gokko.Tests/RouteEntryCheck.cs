@@ -49,8 +49,8 @@ public static class RouteEntryCheck
             central.SetDiaMode(true);
             clock.Set(new TimeSpan(11, 42, 0), false);
             // 公開の Add は、作っていない部品（ユーザーの列車の一覧）を見る。自動で出すときの Add を使う
-            var add = typeof(AiTrains).GetMethods(Any).Single(m => m.Name == "Add" && m.GetParameters().Length == 7);
-            var (ok, message) = ((bool, string))add.Invoke(ai, ["1199C", 0, "大道寺", true, null, null, false])!;
+            var add = typeof(AiTrains).GetMethods(Any).Single(m => m.Name == "Add" && m.GetParameters().Length == 8);
+            var (ok, message) = ((bool, string))add.Invoke(ai, ["1199C", 0, "大道寺", true, null, null, false, false])!;
             need(ok, $"前提: 1199C を大道寺に出せる（{message}）");
             if (!ok) return;
             var train = new Probe(ai, rail);
