@@ -147,6 +147,21 @@ public sealed partial class CarAssign
 
     // ---- 日の進め方 ----
 
+    private int _dayChanges;
+
+    /// <summary>起動してから日が変わった回数（次の日へ進んだ・1日目からやり直した）。日ごとに捨てるものがある所が、変わったかを見るのに使う。</summary>
+    public int DayChanges
+    {
+        get
+        {
+            lock (_lock)
+            {
+                Refresh();
+                return _dayChanges;
+            }
+        }
+    }
+
     private void OnClockChanged()
     {
         lock (_lock) Refresh();
@@ -254,6 +269,7 @@ public sealed partial class CarAssign
             Refresh();
             EndRinji(_state!);
             _state = new DayState { LastGameTime = _clock.Now?.ToString(@"hh\:mm\:ss"), TrialsOn = [] };
+            _dayChanges++;
             var problems = new List<string>();
             Fixup(problems);
             Build();
@@ -299,6 +315,7 @@ public sealed partial class CarAssign
     {
         var st = _state!;
         var newDay = st.Day + 1;
+        _dayChanges++;
         _returnLap.Clear();
         var random = Random.Shared;
         // 週予定（確定の予定）の明日の分を先に作る（状態を変える前）。次の日の輪の運行・検査の入場は、この予定のとおりにする
