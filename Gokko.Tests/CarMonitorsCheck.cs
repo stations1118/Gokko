@@ -42,9 +42,11 @@ public static class CarMonitorsCheck
         var train = w.Train.Number;
         var toHakama = new DisplayCommand { Dest = "館浜" };
         bool Can(string id) => w.Monitors.SetAc(id, Off) == "" && w.Monitors.SetDisplay(id, toHakama) == "";
-        bool Cannot(string id) => w.Monitors.SetAc(id, Off) != "" && w.Monitors.SetDisplay(id, toHakama) != "";
+        // 断った理由も見る（回数の上限などで断ったものを、合格にしない）
+        bool Refused(string reason) => reason is "乗務中の運転士・車掌だけが操作できます" or "列車に乗っていません";
+        bool Cannot(string id) => Refused(w.Monitors.SetAc(id, Off)) && Refused(w.Monitors.SetDisplay(id, toHakama));
 
-        w.Drive("driver", train);
+        w.Drive("driver", train, crewId: "1");
         w.Monitors.Tick();
         need(Can("driver"), "乗務中の運転士が操作できない");
 
@@ -68,8 +70,30 @@ public static class CarMonitorsCheck
         need(Can("conductor"), "許可された車掌が操作できない");
         w.Relay.UpdateConductor("conductor", new ClientReport { TrainNumber = w.Other.Number });
         need(Cannot("conductor"), "許可された列番と違う列番で、車掌が操作できる");
+        w.Relay.UpdateConductor("conductor", new ClientReport { TrainNumber = train });
+        w.Relay.LeaveAsync("crew-d").Wait();
+        need(Cannot("conductor"), "運転士が中継から抜けたあと、車掌が操作できる");
 
-        // 自動運転の車掌は、中継の許可がなくても運転士と同じ
+        // 断られた車掌
+        w.Relay.AddConductor("declined", "5");
+        w.Relay.UpdateConductor("declined", new ClientReport { TrainNumber = train });
+        w.Join("crew-c", CrewRole.Conductor, "", "2");
+        w.Join("crew-d", CrewRole.Driver, train, "1");
+        w.Join("crew-e", CrewRole.Conductor, train, "5");
+        w.Relay.AnswerAsync("crew-d", new ConductorAnswer { RequestId = w.Hub.Request?.RequestId ?? "", Accept = false }).Wait();
+        need(w.Hub.Request?.CrewId == "5" && Cannot("declined"), "断られた車掌が操作できる");
+
+        // 表記だけが違う列番（全角）で、自分が運転士と車掌になって許可しても、本物の列車は操作できない
+        var wide = string.Concat(train.Select(ch => ch is > ' ' and <= '~' ? (char)(ch + 0xFEE0) : ch));
+        w.Join("fake-d", CrewRole.Driver, wide, "6");
+        w.Join("fake-c", CrewRole.Conductor, wide, "6");
+        w.Relay.AnswerAsync("fake-d", new ConductorAnswer { RequestId = w.Hub.Request?.RequestId ?? "", Accept = true }).Wait();
+        w.Relay.AddConductor("fake", "6");
+        w.Relay.UpdateConductor("fake", new ClientReport { TrainNumber = wide });
+        need(w.Relay.IsApprovedConductor("6", wide) && Cannot("fake"), "表記だけが違う列番で自分に許可した車掌が操作できる");
+
+        // 自動運転の車掌（同じ列番に運転士がいない）は、中継の許可がなくても運転士と同じ
+        w.Players.Remove("driver", leaveGhost: false);
         w.Relay.AddConductor("auto", "3");
         w.Relay.UpdateConductor("auto", new ClientReport { TrainNumber = train });
         w.Drive("auto", train);
@@ -242,7 +266,9 @@ public static class CarMonitorsCheck
         Mode(AcMode.CoolForce);
         w.Monitors.Tick();
         need(Saved() == AcMode.Off, "間隔が過ぎる前に、次の操作を保存した");
+        w.Monitors.SetDisplay("driver", new DisplayCommand { Dest = "三番街" });
         w.Monitors.StopAsync(CancellationToken.None).Wait();
+        need(w.Reload().Data.Disp.GetValueOrDefault("試1F")?.Dest == "三番街", "サーバーを止めるときに、行先表示の操作が保存されない");
         need(Saved() == AcMode.CoolForce, "サーバーを止めるときに、保存していない操作が保存されない");
         Mode(AcMode.Vent);
         need(Saved() == AcMode.Vent, "サーバーを止めるときの保存のあとに届いた操作が、保存されない");
@@ -301,9 +327,9 @@ public static class CarMonitorsCheck
 
         public TrainMonitorState View(DiaTrain d) => Monitors.ViewOf(d.Number) ?? throw new InvalidOperationException($"{d.Number} のモニターがない");
 
-        public void Drive(string id, string train, string[]? models = null, float[]? loads = null)
+        public void Drive(string id, string train, string[]? models = null, float[]? loads = null, string crewId = "")
         {
-            if (!Players.IsJoined(id)) Players.Add(id, ShareMode.Shared);
+            if (!Players.IsJoined(id)) Players.Add(id, ShareMode.Shared, crewId);
             Report(id, train, true, models, loads);
         }
 

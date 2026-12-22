@@ -535,10 +535,18 @@ public sealed class CarMonitors : BackgroundService
         var p = _players.Get(connectionId);
         if (p != null && IsHumanDriver(p)) return (Key(p.TrainNumber), true);
         if (_relay.Conductors().FirstOrDefault(c => c.ConnectionId == connectionId) is { } c && c.TrainNumber.Length > 0)
-            return (Key(c.TrainNumber), _relay.IsApprovedConductor(c.CrewId, c.TrainNumber));
+            return (Key(c.TrainNumber), Approved(c));
         if (_relay.Riders().FirstOrDefault(c => c.ConnectionId == connectionId) is { } r && r.TrainNumber.Length > 0) return (Key(r.TrainNumber), false);
         return p is { TrainNumber.Length: > 0 } ? (Key(p.TrainNumber), false) : null;
     }
+
+    /// <summary>
+    /// その列車を実際に運転している運転士が許可した車掌か。中継（/crew）は列番の文字をそのまま比べるので、大文字・小文字などの表記だけが違う列番で
+    /// 運転士と車掌の両方になって自分で許可した人を、ここで除く。
+    /// </summary>
+    private bool Approved(ConductorInfo c) =>
+        _relay.DriverOfApproved(c.CrewId, c.TrainNumber) is { Length: > 0 } driver
+        && _players.SnapshotWithoutVirtualTrains().Any(p => p.CrewId == driver && IsHumanDriver(p) && Key(p.TrainNumber) == Key(c.TrainNumber));
 
     /// <summary>操作の回数を1つ使う（空調と行先表示で共通）。残っていなければ false。</summary>
     private bool Spend(string connectionId)

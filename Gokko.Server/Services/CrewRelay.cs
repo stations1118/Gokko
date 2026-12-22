@@ -135,6 +135,10 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
         crewId.Length > 0 && train.Length > 0
                           && _members.Values.Any(x => x.Role == CrewRole.Conductor && x.Approval == ApprovalState.Approved && x.CrewId == crewId && x.TrainNumber == train);
 
+    /// <summary>車掌が許可されて乗っている列番の、運転士の社員番号（中継 /crew の側で）。許可されていないか、運転士がいなければ null。</summary>
+    public string? DriverOfApproved(string crewId, string train) =>
+        IsApprovedConductor(crewId, train) ? _members.Values.FirstOrDefault(x => x.Role == CrewRole.Driver && x.TrainNumber == train)?.CrewId : null;
+
     // ---- 中継（/crew） ----
     //
     // 車掌は、運転士の許可を得てから乗務に入る（いきなり乗り込まれると、運転士が戸惑うため）。
