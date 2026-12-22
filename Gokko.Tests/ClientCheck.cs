@@ -32,6 +32,16 @@ public static class ClientCheck
             Expect(At(noSet) == "both,center", $"パンタグラフ: 編成番号がなければ列車全体で引く（{At(noSet)}）");
             var unknown = Pantograph.Marks([Car(null, "9999形"), Car(null, "9999形", false)]);
             Expect(At(unknown) == "center,-", $"パンタグラフ: 一覧になければ中央（{At(unknown)}）");
+            var suffix = Pantograph.Marks([Car("A", "3300V"), Car("A", "3300V", false), Car("A", "3300V")]);
+            Expect(At(suffix) == "left◇,-,left◇", $"パンタグラフ: 接尾辞の付いた形式も一覧で引く（{At(suffix)}）");
+            var mixed = Pantograph.Marks([Car("A", "3300V"), Car("A", "3300", false), Car("A", "3300W")]);
+            Expect(At(mixed) == "left◇,-,left◇", $"パンタグラフ: 接尾辞だけの違いは同じ形式とみる（{At(mixed)}）");
+            string Six(string model) => At(Pantograph.Marks(Enumerable.Range(1, 6).Select(n => Car("A", model, n is 1 or 3 or 6)).ToList()));
+            Expect(Six("4000") == "right◇,-,left◇,-,-,left◇", $"パンタグラフ: 4000（{Six("4000")}）");
+            foreach (var r in new[] { "4000R", "4000RV" })
+                Expect(Six(r) == "right,-,left,-,-,left", $"パンタグラフ: {r} は 4000 と混ざらない（{Six(r)}）");
+            var longer = Pantograph.Marks([Car("A", "33001"), Car("A", "33001"), Car("A", "33001")]);
+            Expect(At(longer) == "center,center,center", $"パンタグラフ: 桁の多い形式は別の形式とみる（{At(longer)}）");
         }
 
         Expect(!StopDistance.StoppedAt("新野崎", 0, 0.07, "新野崎", 359.29), "引上線にいる（ゲームの残り 359m）のに、新野崎に止まっていることにしない");
