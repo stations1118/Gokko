@@ -727,12 +727,13 @@ public static class AdminEndpoints
             Results.Ok(stopTargets ??= StopTargets.Build(ai, markers, rail)));
 
         // ロープレ時刻（画面で、サーバーの実際の時刻をロープレ時刻に直して出すため）。daySec はその日の秒（設定していなければ null）
-        app.MapGet("/api/clock", (GameClock clock) => Results.Ok(new
+        app.MapGet("/api/clock", (GameClock clock, CarMonitors monitors) => Results.Ok(new
         {
             serverUtc = DateTime.UtcNow,
             daySec = clock.Now?.TotalSeconds,
             speed = clock.Speed, // 止めているときも、前後の時刻は進む速さで直す（今がロープレ時刻の今になるように、5秒ごとに読み直す）
-            running = clock.IsRunning
+            running = clock.IsRunning,
+            outside = Math.Round(monitors.OutsideNow(), 1) // 平地の外気温（標高の差は足さない）
         }));
 
         // 在線位置の画面（tid.html）・信号制御盤・タブレットが、開いている画面ごとに1秒に1回読む（11/22 のデバッグ運転で1分に約650回、
