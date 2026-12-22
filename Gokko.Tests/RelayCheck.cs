@@ -86,6 +86,39 @@ public static partial class RelayCheck
                 }
             });
         }
+        yield return ("方向てこ: 両端の駅が駅扱いなら、てこがそろうまで区間の向きは変わらない（高見沢〜水越）", () =>
+        {
+            Board a = Open("TH62"), c = Open("TH63");
+            Dir? now = Dir.Down;
+            void Turn()
+            {
+                for (var i = 0; i < 5; i++)
+                {
+                    var dirs = RelayPanels.AgreedDirs([.. a.Levers, .. c.Levers], _ => now);
+                    if (dirs.TryGetValue(("TH62", "TH63"), out var d) || dirs.TryGetValue(("TH63", "TH62"), out d)) now = d;
+                    a.SecDir = c.SecDir = now;
+                    a.Wait(0.2); c.Wait(0.2);
+                }
+            }
+            a.Op("area", "98", "R"); a.Op("direction", "11", "R"); Turn();
+            a.Need(now == Dir.Up, "片方だけ駅扱いなら、その駅のてこで変わる");
+            c.Op("area", "99", "R"); c.Op("direction", "16", "L"); Turn();
+            a.Need(now == Dir.Up, "水越だけ L に倒しても上りのまま");
+            a.Need(a.DirLamp("11") == "R" && c.DirLamp("16") == "R", "灯は両駅とも今の向き（上り）");
+            a.Lever("12", "L"); a.Wait(15);
+            a.Need(!a.Set.Contains("12L"), "そろう前に、高見沢から下りが出られる");
+            a.Lever("12", "N"); a.Op("direction", "11", "L"); Turn();
+            a.Need(now == Dir.Down && a.DirLamp("11") == "L" && c.DirLamp("16") == "L", "両駅とも L にそろったら下り");
+            a.Lever("12", "L"); a.Wait(15);
+            a.Need(a.Set.Contains("12L"), "そろったら、高見沢から下りが出られる");
+        });
+        yield return ("方向てこ: 人間卒業モードの駅（てこを倒せない）は、そろうかどうかに数えない", () =>
+        {
+            var b = Open("TH62");
+            var dirs = RelayPanels.AgreedDirs([(("TH62", "TH61"), Dir.Down, true), (("TH61", "TH62"), Dir.Up, false)], _ => Dir.Up);
+            b.Need(dirs.Count == 1 && dirs.Values.Single() == Dir.Down, "鍵で駅扱いにしている駅のてこで決まる");
+            b.Need(RelayPanels.AgreedDirs([(("TH62", "TH61"), Dir.Down, true), (("TH61", "TH62"), Dir.Up, true)], _ => null).Count == 0, "まだ向きが決まっていない区間は、そろうまで決まらない");
+        });
         foreach (var (id, bell, circuits, coming) in new[] { ("TH61", "up", "TH2T TH1T", Dir.Up), ("TH59", "down", "NA1T NA2T", Dir.Down) })
             yield return ($"{id} 電子連動装置の接近音: こちらへ来る列車が駅間にいる間だけ鳴る", () =>
             {
@@ -397,6 +430,7 @@ public static partial class RelayCheck
         private long _now = 1_000_000;
         public Dir? SecDir;   // 単線区間の向き（未設定は向きなし）
         public Dictionary<(string, string), Dir> SectionDirs => _s.PanelSectionDirs().ToDictionary(x => x.Section, x => x.Dir);
+        public List<((string, string) Section, Dir Dir, bool ByKey)> Levers => _s.PanelSectionDirs().ToList();
         public string DirLamp(string n) => _state.GetProperty("dirActual").GetProperty(n).GetString()!;
         public bool Ringing(string bell) => _state.GetProperty("bells").GetProperty(bell).GetProperty("ringing").GetBoolean();
         private readonly RelayStation _s;
