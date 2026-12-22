@@ -354,10 +354,11 @@
       return;
     }
     const before = lastCallId;
+    const waiting = !!(status && status.linked && status.radio && status.radio.ownRequestPending); // 呼び出して応答を待っていた
     status = s;
     const call = myCall();
     lastCallId = call ? call.id : null;
-    if (call && before == null) { if (!(call.answeredId > 0 && playAnswerChime())) beep([880, 1320]); if (textOnly) vibrate([120, 60, 120]); }
+    if (call && before == null) { if (!(waiting && call.answeredId > 0 && playAnswerChime())) beep([880, 1320]); if (textOnly) vibrate([120, 60, 120]); }
     if (!call && before != null) { beep([660]); if (textOnly) vibrate([200]); }
     render();
   }

@@ -157,7 +157,8 @@ public sealed class TrainRadioAudio : VoiceAudioBase, ISoundSettingsAudio
         var open = _micWanted || _micTest;
         if (open && _mic == null && Environment.TickCount64 >= _micRetryTick) StartMicrophone("（Windows の設定で、マイクの使用を許可してください）");
         if (!open && _mic != null) StopMicrophone();
-        if (_state?.MyCall == null || _state.PhoneLinked) _held = false; // 通話が終わったら（切断・スマホへの切り替えも）保留を解除する
+        // 通話が終わったら（スマホへの切り替えも）保留を解除する。状態が一時的に届かないだけでは解除しない（切断は Suspend で解除）
+        if (_state != null && (_state.MyCall == null || _state.PhoneLinked)) _held = false;
         if (!_micWanted || _held) _transmitting = false;
     }
 
@@ -278,6 +279,7 @@ public sealed class TrainRadioAudio : VoiceAudioBase, ISoundSettingsAudio
     /// <summary>切断したとき: マイクと受話を止める。</summary>
     public void Suspend()
     {
+        _held = false;
         Synchronize(null, false, false);
         RemoveVoices(_voices);
     }

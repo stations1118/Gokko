@@ -123,7 +123,7 @@ public sealed class TrainRadioConsole : Form
         _mode.Visible = dispatcher;
         // 保留: 運転士・車掌は3段目のキー。司令機は3段とも使っているので、呼出キーの上
         _hold.Text = "保留";
-        if (dispatcher) Place(_hold, 89, 220, 48, 31);
+        if (dispatcher) Place(_hold, 89, 223, 48, 29);
         else Place(_hold, 89, 345, 48, 35);
         Place(_volume, 87, 145, 49, 49);
         _volume.Value = settings.Volume;
@@ -558,7 +558,11 @@ public sealed class TrainRadioConsole : Form
     private void RefreshReportButtons()
     {
         SyncTextPrefs();
-        if (_reportForm is { UserHidden: true }) _textWanted = false; // ×でしまった
+        if (_reportForm is { UserHidden: true }) // ×でしまった
+        {
+            _textWanted = false;
+            _viewCallId = 0;
+        }
         var my = _state?.MyCall;
         if (my?.Id != _textCallId)
         {
@@ -577,7 +581,7 @@ public sealed class TrainRadioConsole : Form
             // 司令員は、ほかの通話（ほかの司令員の通話・個別通話・自動の司令の通話）の文字も選んで見られる
             var audible = _state?.Audible ?? new();
             if (server.Count > 0 || audible.All(c => c.Id != _viewCallId)) _viewCallId = 0; // 自分への報告ボタンが出たら戻す
-            var view = audible.FirstOrDefault(c => c.Id == _viewCallId) ?? (my == null && _textWanted ? audible.FirstOrDefault() : null);
+            var view = audible.FirstOrDefault(c => c.Id == _viewCallId) ?? (my == null && _textWanted && server.Count == 0 ? audible.FirstOrDefault() : null);
             if (view != null && view.Id != my?.Id)
             {
                 _shownCallId = view.Id;

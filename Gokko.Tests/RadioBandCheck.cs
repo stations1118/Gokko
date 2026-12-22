@@ -1,6 +1,5 @@
 using Gokko.Common;
 using Gokko.Server;
-using Gokko.Common;
 using Gokko.Server.Services;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -112,6 +111,10 @@ public static class RadioBandCheck
             radio.EndCallOf("d1");
             need(radio.CallTrain("d1", c).Ok, "司令員から呼び出せる");
             need(Seen("d1").AnsweredId == 0, "司令員から呼び出した通話には、呼出の番号を入れない");
+            radio.EndCallOf("d1");
+            radio.AutoAnswer = true;
+            need(radio.RequestCall("p1").Ok && radio.StartAutoCall("p1") != null, "自動の司令が応答する");
+            need(radio.Views(fresh: true)["p1"].MyCall!.AnsweredId > 0, "自動の司令の応答にも、呼出の番号が入る");
         }
         finally
         {
