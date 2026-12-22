@@ -10,20 +10,25 @@ namespace Gokko.Tests;
 /// 決まりの中心は、同じてこで列車を続けて入れる場面（本番 2026-12-16 の館浜: 5LC の列車が着点に入ったあと、てこ 5 を倒し直して
 /// 着点 A を押しても 5LA が取れず、前の 5LC が生き返った）。時刻は本番の記録の秒どおり。
 /// </summary>
-public static class RelayCheck
+public static partial class RelayCheck
 {
     public static int Run(string root)
     {
         var bad = new List<string>();
         var count = 0;
-        foreach (var (name, body) in Cases(root))
+        // 場面はそれぞれ自分の盤を作るので、並べて走らせてよい（全駅・全進路のラインライトを見るため）
+        foreach (var error in Cases(root).Concat(LampCases(root)).AsParallel().AsOrdered().Select(x =>
+        {
+            try { x.Item2(); return null; }
+            catch (Exception e) { return $"{x.Item1}: {e.Message}"; }
+        }))
         {
             count++;
-            try { body(); }
-            catch (Exception e) { bad.Add($"{name}: {e.Message}"); }
+            if (error != null) bad.Add(error);
         }
         Console.WriteLine($"信号制御盤の鎖錠: {(bad.Count == 0 ? $"合格（{count}つの場面）" : $"不合格 {bad.Count}件（{count}つの場面のうち）")}");
         foreach (var b in bad) Console.WriteLine($"  ✗ {b}");
+        if (LampSkips.Count > 0) Console.WriteLine($"  ラインライトの検査で見ていない状態: {string.Join("、", LampSkips)}");
         return bad.Count == 0 ? 0 : 1;
     }
 
@@ -335,7 +340,7 @@ public static class RelayCheck
     }
 
     /// <summary>1駅の盤と、自分で進める時計・在線。ゲームの進路の一覧には、盤が送った進路がそのまま載るとみなす。</summary>
-    private sealed class Board
+    private sealed partial class Board
     {
         private long _now = 1_000_000;
         public Dir? SecDir;   // 単線区間の向き（未設定は向きなし）
@@ -345,14 +350,15 @@ public static class RelayCheck
         private JsonElement _state;
         public RelayStationData Data => _s.Data;
 
-        public Board(string root, string station, bool graduate, string screen)
+        public Board(string root, string station, bool graduate, string screen, bool key = true)
         {
             var text = File.ReadAllText(Path.Combine(root, "Gokko.Server", "wwwroot", screen, "stations", station + ".json"));
             var data = JsonSerializer.Deserialize<RelayStationData>(text, new JsonSerializerOptions
                 { PropertyNameCaseInsensitive = true, ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true })!;
             _s = new RelayStation(data, text, () => !graduate, sectionDir: _ => SecDir, graduateAllowed: () => graduate, clock: () => _now);
+            ReadLamps(text);
             if (graduate) Op("graduate", "on");
-            else { Op("key", "insert"); Op("key", "turn", "R"); }
+            else if (key) { Op("key", "insert"); Op("key", "turn", "R"); }
             Wait(0.2);
         }
 
@@ -375,7 +381,9 @@ public static class RelayCheck
         public void Occ(string circuits) { _occ = circuits.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(); Tick(); }
         private void Tick()
         {
-            _s.Tick(_occ, _s.GameRoutes.Select(r => $"{r.Interlocking}/{r.RouteName}").ToHashSet());
+            var game = _s.GameRoutes.Select(r => $"{r.Interlocking}/{r.RouteName}").ToHashSet();
+            if (_game != null) game.UnionWith(_game);
+            _s.Tick(_occ, game, autoOpen: _open?.Select(r => (Data.Interlock, r)));
             Read();
         }
         public void Wait(double sec) { for (var i = 0; i < Math.Round(sec * 5); i++) { _now += 200; Tick(); } }
