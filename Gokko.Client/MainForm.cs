@@ -137,7 +137,8 @@ public sealed partial class MainForm : Form
         _zoomValue = Math.Clamp(Math.Round(_config.MainZoom, 1), MinZoom, MaxZoom);
         Zoom = _zoomValue;
         ClientSize = new Size((int)Math.Round(660 * _zoomValue), (int)Math.Round(480 * _zoomValue));
-        MinimumSize = MinimumWindowSize(_zoomValue);
+        _aspectShape = UseWebMonitor;
+        MinimumSize = WindowMinimumSize(_zoomValue);
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font(PreviewFont ?? "Yu Gothic UI", 10f);
 
@@ -1748,6 +1749,12 @@ public sealed partial class MainForm : Form
     protected override void WndProc(ref Message m)
     {
         if (BorderlessWindow.TryHitTest(this, ref m, GripWidth)) return; // 縁なし: 端で大きさを変える
+        if (m.Msg == WM_SIZING && UseWebMonitor)
+        {
+            KeepAspect(ref m); // 新しいモニター: 縦横比を保つ
+            return;
+        }
+
         if (m.Msg == ProtectionRadioHotKey.Message && m.WParam.ToInt32() == ProtectionRadioHotKey.Id)
         {
             _ = ToggleProtectionRadioAsync();

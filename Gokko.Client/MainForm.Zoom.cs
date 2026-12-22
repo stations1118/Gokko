@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+
 namespace Gokko.Client;
 
 /// <summary>
@@ -31,6 +33,50 @@ public sealed partial class MainForm
     private readonly Dictionary<(string, float, FontStyle), Font> _zoomFonts = new();
 
     private Size MinimumWindowSize(double z) => SizeFromClientSize(new Size(MinClientWidth, (int)Math.Round(BaseClientHeight * z)));
+
+    /// <summary>最小サイズ。新しいモニターのときは、拡大率によらずクライアント領域 198×144（比 660:480）。</summary>
+    private Size WindowMinimumSize(double z) => UseWebMonitor
+        ? SizeFromClientSize(new Size(AspectResize.MinClientWidth, AspectResize.HeightFor(AspectResize.MinClientWidth)))
+        : MinimumWindowSize(z);
+
+    /// <summary>いまの最小サイズと大きさを、新しいモニター用にそろえてある。</summary>
+    private bool _aspectShape;
+
+    /// <summary>
+    /// 新しいモニターの入・切が変わったら、最小サイズと大きさをそろえる（左上の位置は変えない）。
+    /// 最小化している間は何もせず、元の大きさに戻ったときにそろえる。
+    /// </summary>
+    private void SyncWindowShape()
+    {
+        var web = UseWebMonitor;
+        if (web == _aspectShape || WindowState != FormWindowState.Normal) return;
+        _aspectShape = web; // 大きさを変えると ClientSizeChanged でまた呼ばれるので、先に入れる
+        var height = ClientSize.Height; // 最小サイズを入れると WinForms が大きさを変えるので、先に取る
+        MinimumSize = WindowMinimumSize(_zoomValue);
+        if (web)
+        {
+            var width = Math.Max(AspectResize.MinClientWidth, ClientSize.Width);
+            ClientSize = new Size(width, AspectResize.HeightFor(width));
+        }
+        else if (height < (int)Math.Round(BaseClientHeight * _zoomValue))
+        {
+            ClientSize = new Size((int)Math.Round(BaseClientWidth * _zoomValue), (int)Math.Round(BaseClientHeight * _zoomValue));
+        }
+    }
+
+    private const int WM_SIZING = 0x0214;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SizingRect { public int Left, Top, Right, Bottom; }
+
+    /// <summary>端・角をつかんで大きさを変えている間の矩形を、比 660:480 にする。</summary>
+    private void KeepAspect(ref Message m)
+    {
+        var s = Marshal.PtrToStructure<SizingRect>(m.LParam);
+        var r = AspectResize.Apply(Rectangle.FromLTRB(s.Left, s.Top, s.Right, s.Bottom), m.WParam.ToInt32(), SizeFromClientSize(Size.Empty));
+        Marshal.StructureToPtr(new SizingRect { Left = r.Left, Top = r.Top, Right = r.Right, Bottom = r.Bottom }, m.LParam, false);
+        m.Result = 1;
+    }
 
     /// <summary>拡大率を変える（右クリックのメニューから）。覚えておき、次の起動でも同じにする。ウィンドウの大きさも比率に合わせて変える。</summary>
     private void SetMainZoom(double zoom)
@@ -71,7 +117,7 @@ public sealed partial class MainForm
             Padding = Sc(root.Padding, z);
             foreach (Control c in Controls)
                 if (c != _monitorWeb) ScaleControl(c, z, old); // 新しいモニターは、ページがウィンドウに合わせて縮尺を変える
-            MinimumSize = MinimumWindowSize(z);
+            MinimumSize = WindowMinimumSize(z);
         }
         finally
         {
@@ -81,8 +127,9 @@ public sealed partial class MainForm
         if (resizeWindow && WindowState == FormWindowState.Normal)
         {
             var r = z / old;
-            var target = new Size(Math.Max(MinClientWidth, (int)Math.Round(oldClient.Width * r)), (int)Math.Round(oldClient.Height * r));
-            ClientSize = target;
+            var width = Math.Max(UseWebMonitor ? AspectResize.MinClientWidth : MinClientWidth, (int)Math.Round(oldClient.Width * r));
+            // 新しいモニターは、幅から高さを決めて比を保つ
+            ClientSize = new Size(width, UseWebMonitor ? AspectResize.HeightFor(width) : (int)Math.Round(oldClient.Height * r));
         }
 
         PerformLayoutAll(this);
