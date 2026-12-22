@@ -39,10 +39,10 @@ public static class Program
     {
         Console.OutputEncoding = Encoding.UTF8;
         // データの突き合わせだけ（サーバーは起動しない。数秒）
-        // クライアントの自動運転の決まり（ClientCheck.cs）・信号制御盤の鎖錠の決まり（RelayCheck.cs）・残した在線の進路（GhostCheck.cs）・接近案内の並び（ArrivalsCheck.cs）・
-        // 車両モニターの端末の登録（MonitorDevicesCheck.cs）・端末の操作（MonitorControlCheck.cs）・号車ごとの空調と行先表示（CarMonitorsCheck.cs）も一緒に見る（数秒）
-        if (args.Contains("--relay")) return Math.Max(RelayCheck.Run(FindRoot()), GhostCheck.Run(FindRoot()));   // 信号制御盤と、盤の進路へ入る列車だけ（盤を直している間に使う）
-        if (args.Contains("--data")) return new[] { ClientCheck.Run(), RelayCheck.Run(FindRoot()), GhostCheck.Run(FindRoot()), ArrivalsCheck.Run(FindRoot()), TokuhatsuRecordCheck.Run(FindRoot()), RadioBandCheck.Run(FindRoot()), DutyEditCheck.Run(FindRoot()), MonitorDevicesCheck.Run(), MonitorControlCheck.Run(), CarMonitorsCheck.Run(FindRoot()), DataCheck.Run(FindRoot()) }.Max();
+        // クライアントの自動運転の決まり（ClientCheck.cs）・信号制御盤の鎖錠の決まり（RelayCheck.cs）・残した在線の進路（GhostCheck.cs）・進路に入る向き（RouteEntryCheck.cs）・接近案内の並び（ArrivalsCheck.cs）・
+        // 車両モニターの端末の登録（MonitorDevicesCheck.cs）・端末の操作（MonitorControlCheck.cs）・号車ごとの空調と行先表示（CarMonitorsCheck.cs）・ウィンドウの縦横比（AspectResizeCheck.cs）も一緒に見る（数秒）
+        if (args.Contains("--relay")) return Math.Max(RelayCheck.Run(FindRoot()), Math.Max(GhostCheck.Run(FindRoot()), RouteEntryCheck.Run(FindRoot())));   // 信号制御盤と、盤の進路へ入る列車だけ（盤を直している間に使う）
+        if (args.Contains("--data")) return new[] { ClientCheck.Run(), RelayCheck.Run(FindRoot()), GhostCheck.Run(FindRoot()), RouteEntryCheck.Run(FindRoot()), ArrivalsCheck.Run(FindRoot()), TokuhatsuRecordCheck.Run(FindRoot()), RadioBandCheck.Run(FindRoot()), DutyEditCheck.Run(FindRoot()), MonitorDevicesCheck.Run(), MonitorControlCheck.Run(), CarMonitorsCheck.Run(FindRoot()), AspectResizeCheck.Run(), DataCheck.Run(FindRoot()) }.Max();
         // 今ある食い違いを、data-known.txt に書く形（タブ区切り）で出す（わざとと決めたものを写すため）
         if (args.Contains("--data-list"))
         {
@@ -53,7 +53,7 @@ public static class Program
 
         var opt = Options.Parse(args);
         if (opt == null) return 2;
-        if (ClientCheck.Run() != 0 || RelayCheck.Run(FindRoot()) != 0 || GhostCheck.Run(FindRoot()) != 0) return 1;
+        if (ClientCheck.Run() != 0 || RelayCheck.Run(FindRoot()) != 0 || GhostCheck.Run(FindRoot()) != 0 || RouteEntryCheck.Run(FindRoot()) != 0) return 1;
 
         var root = FindRoot();
         CleanOldTemp();

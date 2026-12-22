@@ -67,7 +67,12 @@ public sealed partial class MainForm
                 if (popup.Visible) ReleaseMonitorKeys();
                 UpdateWebMonitor();
             };
-        ClientSizeChanged += (_, _) => { if (_monitorWeb != null) _monitorWeb.Bounds = ClientRectangle; };
+        ClientSizeChanged += (_, _) =>
+        {
+            if (_monitorWeb != null) _monitorWeb.Bounds = ClientRectangle;
+            // 最小化している間に入・切が変わった分は、元の大きさに戻ったあとでそろえる
+            if (_aspectShape != UseWebMonitor && WindowState == FormWindowState.Normal && IsHandleCreated) BeginInvoke(SyncWindowShape);
+        };
         Deactivate += (_, _) => ReleaseMonitorKeys(); // ほかのウィンドウに移ったら、押しているものを離す
         // 列番の入力（キーボードでも打てる）は、打つたびに反映する
         _trainBox.TextChanged += (_, _) => { if (_pageIndex == _trainPage) UpdateWebMonitor(); };
@@ -76,6 +81,7 @@ public sealed partial class MainForm
 
     private void UpdateWebMonitor(Snapshot? snap = null)
     {
+        SyncWindowShape();
         var want = !_closing && UseWebMonitor && MonitorScreen() != null;
         if (want && _monitorWeb == null) CreateMonitorWeb();
         if (_monitorWeb is not { } web) return;
