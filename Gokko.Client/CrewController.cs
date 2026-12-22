@@ -474,7 +474,11 @@ public sealed class CrewController
 
     private void OnPanelDoor(string action)
     {
-        if (_role == CrewRole.Driver) NoteManualDoor();
+        if (_role == CrewRole.Driver)
+        {
+            NoteManualDoor();
+            _openDoors.Note(action, Environment.TickCount64);
+        }
         _lastPanelDoorMs = Environment.TickCount64;
         _ = _tci.PressAsync(action, 50);
         SendConductor(action);
@@ -746,9 +750,11 @@ public sealed class CrewController
         var allClose = _lastState is { InGame: true, AllClose: true };
         if (allClose) _driverLeftOpen = _driverRightOpen = false;
         var panel = _panel?.Snapshot();
-        return new(MonitorDoorReady, panel?.OpenLocked == true || MonitorMoving, allClose,
-            panel?.LeftOpen ?? _driverLeftOpen, panel?.RightOpen ?? _driverRightOpen, panel?.Door34 == true);
+        var (left, right) = _role == CrewRole.Driver ? (_openDoors.Left, _openDoors.Right) : (panel?.LeftOpen ?? false, panel?.RightOpen ?? false);
+        return new(MonitorDoorReady, panel?.OpenLocked == true || MonitorMoving, allClose, left, right, panel?.Door34 == true);
     }
+
+    private readonly OpenDoorSides _openDoors = new(); // 運転士: モニターに出す、ドアが開いている側
 
     /// <summary>
     /// モニターと端末の閉・開（「設定」を押したあと）。名前は DoorOpnLeft などの左右のある名前だけ。走行中の開は効かせない。
@@ -802,6 +808,7 @@ public sealed class CrewController
     /// <summary>運転士: 扱ったドアの側を覚える（自分・車掌のどちらが扱っても）。</summary>
     private void NoteDriverDoor(string action)
     {
+        _openDoors.Note(action, Environment.TickCount64);
         switch (action)
         {
             case "DoorOpnLeft": _driverLeftOpen = true; break;
@@ -945,17 +952,15 @@ public sealed class CrewController
         if (signal != DriverSignal.None) _conductor.Signal(signal, now);
 
         var list = raw.stationList;
-        var index = list == null || stop.Kind == StopDistanceKind.None ? -1
-            : list.FindIndex(x => GameStop.KeyOf(x.Name, x.StopPosName) == stop.Key);
+        var index = StationIndex(raw, stop);
         var here = index >= 0 ? list![index] : null;
         var terminal = index >= 0 && list!.FindLastIndex(x => x.stopType != StopType.Passing) == index;
         var kind = here == null ? "" : PlanKind(stop.Station) ?? (here.stopType == StopType.StopForOperation ? "運転停車" : here.stopType == StopType.Passing ? "通過" : "停車");
         var depTime = here == null ? (TimeSpan?)null : _diaMode ? PlanDepTime(stop.Station) : here.DepTime > TimeSpan.Zero ? here.DepTime : null;
 
-        // 開く側: 入った番線が確定しているときだけ表から引く
         string? side = null;
         bool? within = null;
-        if (here != null && stop.Kind == StopDistanceKind.Confirmed && _stopTable?.FindDoor(stop.Dir, stop.Station, stop.Track) is { } door)
+        if (PlatformDoor(raw, stop) is { } door)
         {
             side = door.Side;
             // 表の幅（駅ごと。今は前後 2m）の中に止まっていれば（信号機から出した値・ゲームの距離から出した値のどちらかが入れば）開ける。外なら運転士に任せ、表の幅の中へ戻って止まれば開け直す（AutoConductor）
@@ -967,6 +972,15 @@ public sealed class CrewController
         _conductor.Step(new AutoConductorInput(s.InGame, s.Speed, s.AllClose, raw.NowTime, here == null ? "" : stop.Key, stop.Station, kind, depTime,
             terminal, side, within, clear, stop.Kind == StopDistanceKind.None ? null : stop.Remaining, s.CarOccupancy), now);
     }
+
+    /// <summary>停目を出している駅の、ゲームの停車駅の一覧での番号（なければ -1）。</summary>
+    private static int StationIndex(TrainState raw, StopDistanceResult stop) =>
+        raw.stationList == null || stop.Kind == StopDistanceKind.None ? -1
+            : raw.stationList.FindIndex(x => GameStop.KeyOf(x.Name, x.StopPosName) == stop.Key);
+
+    /// <summary>開く側（ホームのある側）。入った番線が確定しているときだけ表から引く。自動車掌とモニターの表示で使う。</summary>
+    private DoorSide? PlatformDoor(TrainState raw, StopDistanceResult stop) =>
+        stop.Kind == StopDistanceKind.Confirmed && StationIndex(raw, stop) >= 0 ? _stopTable?.FindDoor(stop.Dir, stop.Station, stop.Track) : null;
 
     // ---- 運転士 ----
 
@@ -988,6 +1002,7 @@ public sealed class CrewController
         {
             var signals = _tci.Signals();
             _lastDriverStop = UpdateStop(s, raw, signals); // スマホの車掌盤の停目にも使う
+            _openDoors.Update(s.AllClose, PlatformDoor(raw, _lastDriverStop)?.Side, now);
             if (_trainChanged is { } why)
             {
                 // 列車が替わった: 自動車掌も初めから（前の列車の終着のまま止まらないように）
@@ -1034,6 +1049,7 @@ public sealed class CrewController
 
         if (s == null || !s.InGame)
         {
+            _openDoors.Clear();
             CloseLog(); // 運転画面を出たら、次のシナリオは別のファイルにする
             DropKeyEventsOutsideGame();
             StopConductor();
