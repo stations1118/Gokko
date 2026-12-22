@@ -86,6 +86,7 @@ builder.Services.AddSingleton<Gokko.Server.Services.RadioVoice.RadioTextService>
 builder.Services.AddSingleton<RadioActions>(); // 列車無線の操作の受け口（PC の GameHub・スマホの PhoneHub で共通）
 builder.Services.AddSingleton<RadioActions>(); // 列車無線の操作の受け口（PC の GameHub・スマホの PhoneHub で共通）
 builder.Services.AddSingleton<CrewRelay>();
+builder.Services.AddSingleton<HandoverDesk>(); // 駅での運転士の交代（交代ボタン）
 builder.Services.AddSingleton<OnboardAudio>(); // 列車ごとの放送装置（車内放送・車外放送・インターホン）
 // 駅係員が立てるホーム（Data/StationPlatforms.csv。番線の回路を停目の表の駅・番線に読み替える）と、駅係員
 builder.Services.AddSingleton(sp => StationPlatforms.Load(dataDir, StopTargets.Build(sp.GetRequiredService<AiTrains>(), stopMarkers, rail)));

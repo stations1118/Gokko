@@ -44,14 +44,16 @@ public sealed class StateBroadcaster : BackgroundService
     private readonly ServerLoad _load;
     private readonly ConductorPersonas _personas;
     private readonly CarMonitors _monitors;
+    private readonly HandoverDesk _handover;
 
     public StateBroadcaster(IHubContext<GameHub> hub, PlayerRegistry players, IncidentManager incidents, GameClock clock,
         GameData data, RouteEngine routes, SignalCalculator signals, ServerOptions options, CentralControl central, ProtectionRadio radio,
         CrewRelay crew, TrainRadio trainRadio, DispatcherProtection dispatcherProtection, BlockSignals blocks, OccupancyLog occupancy, OnboardAudio onboard,
-        AiTrains ai, ServerLoad load, StationStaffs staffs, ConductorPersonas personas, CarMonitors monitors, ILogger<StateBroadcaster> logger)
+        AiTrains ai, ServerLoad load, StationStaffs staffs, ConductorPersonas personas, CarMonitors monitors, HandoverDesk handover, ILogger<StateBroadcaster> logger)
     {
         _personas = personas;
         _monitors = monitors;
+        _handover = handover;
         _staffs = staffs;
         _ai = ai;
         _load = load;
@@ -109,6 +111,8 @@ public sealed class StateBroadcaster : BackgroundService
             try
             {
                 var started = last = System.Diagnostics.Stopwatch.GetTimestamp();
+                try { _handover.Step(); } // 運転士の交代。進路の処理の直前に、在線を入れ替える
+                catch (Exception ex) { _logger.LogError(ex, "交代の処理でエラー"); } // 進路の処理と配信は続ける
                 _routes.Tick();
                 var tickMs = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                 BuildViews();
@@ -236,6 +240,7 @@ public sealed class StateBroadcaster : BackgroundService
                 ProtectionRadioSending = radioSenders.Contains(p.ConnectionId),
                 TrainRadio = radioViews.GetValueOrDefault(p.ConnectionId),
                 Onboard = onboardViews.GetValueOrDefault(p.ConnectionId),
+                Handover = ai ? null : _handover.ViewOf(p.ConnectionId),
                 GameTime = gameTime,
                 Position = ai ? null : _data.Line.DescribeZones(p.Zones),
                 ActiveCrossings = activeNames,
@@ -350,6 +355,8 @@ public sealed class StateBroadcaster : BackgroundService
 
             state.TrainRadio = radioViews.GetValueOrDefault(c.ConnectionId); // 列車無線は、車掌自身から見たもの（乗客として乗る添乗には届かない）
             state.Onboard = onboardViews.GetValueOrDefault(c.ConnectionId);
+            state.Handover = _handover.ViewOf(c.ConnectionId);
+            if (state.Handover is { FollowTrain: "" }) state.RouteMessage = "交代しました。運転画面を出ると、次の乗務を始められます";
             state.CrewPeers = PeersOf(c.ConnectionId, c.TrainNumber); // 運転士の配信の複製なので、自分から見たものに置き換える
             if (rider && c.Passenger) state.ProtectionRadioReceiving = false; // 乗客には、運転台の防護無線の警報は聞かせない
             Send(c.ConnectionId, state);

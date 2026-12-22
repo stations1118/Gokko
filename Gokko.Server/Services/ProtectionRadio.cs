@@ -94,6 +94,12 @@ public sealed class ProtectionRadio(GameData data, PlayerRegistry players, Incid
         }
     }
 
+    /// <summary>この参加者が発報しているか。</summary>
+    public bool IsSending(string connectionId)
+    {
+        lock (_lock) return _active.ContainsKey(connectionId);
+    }
+
     /// <summary>発報者が退出した（その発報を解除）。</summary>
     public void Remove(string connectionId)
     {

@@ -38,6 +38,12 @@ public static class Protocol
     /// <summary>在線の報告を受け付けていない理由（ワープの疑い・交代前）を無視して続ける（「無視して続ける」ボタン）。戻り値 string（結果のお知らせ）。</summary>
     public const string IgnoreAppearCheck = "IgnoreAppearCheck";
 
+    /// <summary>駅での乗務員の交代ボタン。引数 bool（押す・取り消す）、戻り値 string（結果のお知らせ）。</summary>
+    public const string PressHandover = "PressHandover";
+
+    /// <summary>交代したあとの追従を終える。戻り値 string（結果のお知らせ）。</summary>
+    public const string EndHandoverFollow = "EndHandoverFollow";
+
     /// <summary>TRAIN CREW の SetRoute の結果を知らせる（在線共有モード）。引数 string（"連動装置_進路 is OK" など）。</summary>
     public const string RouteResult = "RouteResult";
 

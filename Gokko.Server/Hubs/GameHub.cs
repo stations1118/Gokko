@@ -22,6 +22,7 @@ public sealed partial class GameHub(
     StationStaffs staffs,
     ServerOptions options,
     CrewRoster crew,
+    HandoverDesk handover,
     RunCurves runCurves,
     ILogger<GameHub> logger) : Hub
 {
@@ -44,6 +45,19 @@ public sealed partial class GameHub(
         if (crew.UserOfClientToken(request.CrewToken) is not { } crewId)
             return new JoinResult { Message = "ログインが切れました。クライアントを起動し直して、ログインしてください" };
         crew.ConfirmToken(request.CrewToken); // 合言葉が合ったので、クライアントの仮の合い札を本物にする（タブレットなどでも使えるようになる）
+
+        // 交代したあと追従している人がつなぎ直した: 追従の続きにする（運転士に戻すと、前の列車が在線に出てしまう）
+        if (request.FollowTrain is { Length: <= 64 } follow && request.Mode == ShareMode.Shared && request.Role == CrewRole.Driver)
+        {
+            if (!relay.IsRider(Context.ConnectionId))
+            {
+                relay.AddFollower(Context.ConnectionId, crewId, request.Role, follow);
+                logger.LogInformation("参加 {ConnectionId}（交代のあとの追従）", Context.ConnectionId);
+            }
+
+            broadcaster.Trigger();
+            return new JoinResult { Ok = true, Crossings = data.Crossings.ToList(), Onboard = true, Monitor = true };
+        }
 
         // 司令員は在線として数えない（TRAIN CREW なしで参加し、列車無線と区間防護を扱う）。役職がなければ断る
         if (request.Role == CrewRole.Dispatcher)
@@ -161,6 +175,14 @@ public sealed partial class GameHub(
         if (relay.IsRider(Context.ConnectionId))
         {
             relay.UpdateRider(Context.ConnectionId, report);
+            // 交代を終えた人が運転画面を出た: 元の役に戻す（次の乗務を始められるように）
+            if (relay.FollowEnded(Context.ConnectionId, DateTime.UtcNow) is var (_, crewId))
+            {
+                players.Add(Context.ConnectionId, ShareMode.Shared, crewId);
+                relay.RemoveRider(Context.ConnectionId);
+                players.ApplyReport(Context.ConnectionId, report);
+                broadcaster.Trigger();
+            }
             return true;
         }
 
@@ -248,6 +270,24 @@ public sealed partial class GameHub(
     {
         if (NotDriver()) return "運転士が扱います";
         var message = players.IgnoreAppearCheck(Context.ConnectionId);
+        broadcaster.Trigger();
+        return message;
+    }
+
+    /// <summary>駅での乗務員の交代ボタン（押す・取り消す）。双方が押すと、次の配信の周期で交代する。</summary>
+    [HubMethodName(Protocol.PressHandover)]
+    public string PressHandover(bool on)
+    {
+        var message = handover.Press(Context.ConnectionId, on);
+        broadcaster.Trigger();
+        return message;
+    }
+
+    /// <summary>交代したあとの追従を終える。</summary>
+    [HubMethodName(Protocol.EndHandoverFollow)]
+    public string EndHandoverFollow()
+    {
+        var message = handover.EndFollow(Context.ConnectionId);
         broadcaster.Trigger();
         return message;
     }

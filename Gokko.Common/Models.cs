@@ -29,6 +29,9 @@ public sealed class JoinRequest
     /// <summary>添乗: 乗客として乗る（放送だけが聞こえる。インターホン・列車無線は聞こえない）。報告の <see cref="ClientReport.Passenger"/> で切り替えられる。</summary>
     public bool Passenger { get; set; }
 
+    /// <summary>交代したあとにつなぎ直した人: 追従していた列車の列番（<see cref="HandoverState.FollowTrain"/>）。交代していなければ null。</summary>
+    public string? FollowTrain { get; set; }
+
     /// <summary>サンドボックス用のクライアントの「名前/版」。ふつうのクライアントは空。サンドボックスのサーバーだけが見る。</summary>
     public string ClientBuild { get; set; } = "";
 }
@@ -143,6 +146,9 @@ public sealed class ClientReport
     /// <summary>引き継ぎの会話に対応したクライアントか（対応していない相手とつなぐと、片方だけマイクが開くため）。</summary>
     public bool HandoverTalk { get; set; }
 
+    /// <summary>運転士: ブレーキが入っているか（交代を成立させてよいかを見る）。</summary>
+    public bool BrakeOn { get; set; }
+
     /// <summary>扉が開いているか（駅係員の画面の在線と、駅係員が聞く車内放送のこもり方に使う）。運転士と、自動運転の車掌が送る。</summary>
     public bool DoorsOpen { get; set; }
 }
@@ -255,6 +261,9 @@ public sealed class ClientState
 
     /// <summary>列車ごとの放送装置の状態（その人から見たもの）。列番がなければ null。</summary>
     public OnboardState? Onboard { get; set; }
+
+    /// <summary>駅での乗務員の交代の状態（その人から見たもの）。交代に関わっていなければ null。</summary>
+    public HandoverState? Handover { get; set; }
 
     /// <summary>運転士・車掌・添乗へ: 号車ごとの空調。列番か両数が分からなければ null。自動運転列車・司令員・駅係員へは作らない。</summary>
     public TrainMonitorState? Monitor { get; set; }
