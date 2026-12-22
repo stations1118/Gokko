@@ -18,7 +18,7 @@
   /* ヘッダー: 1段目は決まった列、2段目は警告とエラーの場所（出ていないときも高さを空けておき、下の枠が動かないようにする）。細いウィンドウでは縮める（--shell。dialayout.js） */
   header { zoom: var(--shell, 1); padding: 8px 16px 6px; overflow-x: auto; overflow-y: hidden; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 1; }
   header h1 { font-size: 16px; margin: 0 8px 0 0; }
-  .hd-main { display: grid; grid-template-columns: auto auto auto auto auto minmax(60px, 1fr) minmax(170px, 390px) 290px; gap: 12px; align-items: center; height: 34px; white-space: nowrap; }
+  .hd-main { display: grid; grid-template-columns: auto auto auto auto auto minmax(60px, 1fr) minmax(170px, 390px) 330px; gap: 12px; align-items: center; height: 34px; white-space: nowrap; }
   .hd-alert { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(0, 1.6fr); gap: 8px; align-items: center; height: 26px; margin-top: 4px; }
   .hd-alert > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #msg { grid-column: 5; display: grid; grid-template-columns: minmax(0, 1fr) 24px; gap: 4px; align-items: center; } #jamAlert { grid-column: 1; } #lateAlert { grid-column: 2; } #connAlert { grid-column: 3; } #noticeAlert { grid-column: 4; }
@@ -145,6 +145,7 @@
   .rpclock { margin-left: auto; display: flex; align-items: baseline; gap: 6px; }
   #rpClock { font-family: "BIZ UDGothic", "BIZ UDゴシック", "Yu Gothic UI", monospace; font-size: 20px; font-weight: bold; font-variant-numeric: tabular-nums; }
   #rpClockNote { font-size: 12px; }
+  #rpTemp { white-space: nowrap; }
   input, select { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
   button { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
@@ -226,7 +227,7 @@
   <button id="saveKey">保存</button>
   <span id="conn" class="status muted one">未接続</span>
   <span id="chime" class="one"></span>
-  <span class="rpclock" title="ロープレ時刻（管理画面で設定する時刻）"><span id="rpClockNote" class="muted"></span><span id="rpClock">--:--:--</span></span>
+  <span class="rpclock" title="ロープレ時刻（管理画面で設定する時刻）"><span id="rpTemp" title="平地の外気温（標高による差は入れない）"></span><span id="rpClockNote" class="muted"></span><span id="rpClock">--:--:--</span></span>
   </div>
   <div class="hd-alert">
   <div id="msg" role="status"><span id="error" class="one"></span><button id="msgClose" title="この表示を消す" aria-label="この表示を消す" style="visibility:hidden">✕</button></div>
@@ -469,6 +470,8 @@
     const tick = () => {
       document.getElementById("rpClock").textContent = GokkoClock.fmt(GokkoClock.now(), true);
       document.getElementById("rpClockNote").textContent = GokkoClock.isSet() ? "ロープレ時刻" : "実時刻（ロープレ時刻 未設定）";
+      const outside = GokkoClock.raw()?.outside;
+      document.getElementById("rpTemp").textContent = outside == null ? "" : `気温 ${outside.toFixed(1)}℃`;
     };
     GokkoClock.ready.then(tick); setInterval(tick, 250);
   })();
