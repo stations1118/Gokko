@@ -70,6 +70,7 @@ public sealed partial class MainForm : Form
     private readonly Label _serverLabel = new();
     private readonly Label _gameLabel = new();
     private readonly Label _infoLabel = new();
+    private string? _shownPosition; // _infoLabel に出している現在地
     private readonly Label _incidentLabel = new();
     private readonly Button _restoreButton = new MonitorKey { Text = "復帰" };
     private readonly Label _messageLabel = new();
@@ -139,6 +140,7 @@ public sealed partial class MainForm : Form
         ClientSize = new Size((int)Math.Round(660 * _zoomValue), (int)Math.Round(480 * _zoomValue));
         _aspectShape = UseWebMonitor;
         MinimumSize = WindowMinimumSize(_zoomValue);
+        TopMost = _config.MainTopMost;
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font(PreviewFont ?? "Yu Gothic UI", 10f);
 
@@ -1445,6 +1447,7 @@ public sealed partial class MainForm : Form
         var sending = state?.ProtectionRadioSending == true;
         _crewPanel?.SetConductorPersona(state?.ConductorPersona); // 自動車掌の性格（サーバーが行路ごとに決めたもの）
         var info =$"現在地　{state?.Position ?? "不明"}" + (_crewPanel?.Summary ?? "") + (sending ? "　◆防護無線 発報中（F5 で解除）" : "");
+        _shownPosition = state?.Position;
         SetText(_infoLabel, info);
         _infoLabel.ForeColor = sending ? Mon.Red : Mon.Text;
         if (_tips.GetToolTip(_infoLabel) != info) _tips.SetToolTip(_infoLabel, info);

@@ -65,7 +65,7 @@ public sealed partial class MainForm
         if (RunPopupCommand(name, args)) return;
         // ポップを重ねている間は、下の画面の操作は受けない（押しているものを離すのは受ける）
         if (MonitorOverlay() != null && name is not ("go" or "link" or "help" or "incident" or "drag" or "resize" or "windowMenu")
-            && !(name == "hold" && Flag(args, "on") == false)) return;
+            && !(name == "hold" && Flag(args, "on") == false) && !LateDoor(name, args)) return;
         if (RunSettingsCommand(screen, name, args)) return;
         switch (name)
         {
@@ -117,7 +117,7 @@ public sealed partial class MainForm
             case "ignoreAppear" when screen == "route":
                 if (RouteKey(name).Enabled) _ = IgnoreAppearFromKeyAsync();
                 break;
-            case "door" when screen == "door":
+            case "door" when screen == "door" || LateDoor(name, args):
                 if (Str(args, "name") is { } door) _crewPanel?.MonitorDoorPress(door); // 走行中の開・名前は CrewController が確かめる
                 break;
             case "trainKey" when screen == "train":
@@ -128,6 +128,7 @@ public sealed partial class MainForm
                 break;
             case "trainClear" when screen == "train": TypeTrainFromMonitor(_trainBox.Clear); break;
             case "trainBack" when screen == "train": TypeTrainFromMonitor(BackspaceTrain); break;
+            case "trainFocus" when screen == "train": _trainBox.Focus(); break; // ページを押したあとも、キーボードで打てるように
             case "trainSet" when screen == "train": _ = ConfirmTrainAsync(); break;
             case "dispOpen" when screen == "train":
                 if (DispKeysEnabled) OpenDispPage();
@@ -146,6 +147,9 @@ public sealed partial class MainForm
                 break;
         }
     }
+
+    /// <summary>ドア操作の画面で［設定］を押し、わざと遅らせて届いた閉・開。待つ間に画面を替えても受ける。</summary>
+    private static bool LateDoor(string name, JsonElement args) => name == "door" && Flag(args, "late") == true;
 
     /// <summary>下のキー・上の段・画面の［戻る］での切り替え。</summary>
     private void MonitorGo(string? page)

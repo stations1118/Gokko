@@ -28,11 +28,22 @@ public static class MonitorControlCheck
             Clock(Need);
             Link(Need);
             States(Need);
+            Position(Need);
         }
         catch (Exception e) { bad.Add(e.ToString()); }
         Console.WriteLine($"車両モニターの端末の操作: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
         foreach (var b in bad) Console.WriteLine($"  ✗ {b}");
         return bad.Count == 0 ? 0 : 1;
+    }
+
+    private static void Position(Action<bool, string> need)
+    {
+        foreach (var (text, down, want) in new (string, bool?, string)[]
+                 {
+                     ("藤江〜大道寺", false, "大道寺〜藤江"), ("藤江〜大道寺", true, "藤江〜大道寺"), ("藤江〜大道寺", null, "藤江〜大道寺"),
+                     ("大道寺", false, "大道寺"), ("藤江・藤江〜大道寺", false, "大道寺〜藤江・藤江")
+                 })
+            need(PositionText.InTravelOrder(text, down) == want, $"現在地「{text}」（下り {down}）の並びが {want} にならない");
     }
 
     private static void Operation(Action<bool, string> need)
