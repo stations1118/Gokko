@@ -568,13 +568,13 @@ function lamps(list, py){
 }
 function header(){
   const title = [state.train, state.disp].filter(Boolean).join('　');
-  const size = measure(title, 32) <= 400 ? 32 : 16;
+  const size = measure(title, 24) <= 400 ? 24 : 16;
   text(fitText(title, 400, size), 14, 18, size);
   text(fitText(state.info || '', 632), 14, 44, 16, state.alert ? C.r : C.w);
   text(speedLine(), 14, 64);
   controlStatus(300, 64);
-  text(state.clock, 648, 20, 32, C.w, 'right');
-  text('時刻', 508, 22, 16, C.w, 'right');
+  text(state.clock, 648, 18, 24, C.w, 'right');
+  text('時刻', 544, 20, 16, C.w, 'right');
   lamps([['サーバー', 488, state.server], ['ゲーム', 580, state.game]], 62);
   hit(8, 4, 340, 28, () => go('train'));
   hit(484, 50, 94, 24, () => send('link'));
@@ -1367,8 +1367,8 @@ function grid(list, left, top, cols, width, h){
 
 function portraitHeader(){
   const clock = String(state.clock || '');
-  text(fitText(state.train || '', VW - 16 - measure(clock, 32), 32), 8, 20, 32);
-  text(clock, VW - 8, 20, 32, C.w, 'right');
+  text(fitText(state.train || '', VW - 16 - measure(clock, 24), 24), 8, 20, 24);
+  text(clock, VW - 8, 20, 24, C.w, 'right');
   const lampX = VW - 150;
   text(fitText(state.disp || '', lampX - 12), 8, 46);
   lamps([['サーバー', lampX, state.server], ['ゲーム', lampX + 84, state.game]], 46);
