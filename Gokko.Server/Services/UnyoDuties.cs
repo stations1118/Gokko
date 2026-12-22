@@ -7,7 +7,7 @@ namespace Gokko.Server.Services;
 /// 漏れなく拾い、いちばん少ない運転士で受け持つように行路を組む（Cover）。
 /// ・同じ編成の続き（終点の折返・途中の列番変更）には、そのまま乗り続けられる。
 /// ・着いた駅から出るほかの列車にも乗り換えられる（換。赤山町は5分、ほかの駅は3分以上あと。換の上限（既定30分）まで。短いほどよい）。
-///   同じ編成の折返しを待つ間は「待」（待たざるを得ないので長さは問わない）。どちらも行路表では休憩の行に「換22分」「待16分」と書く。
+///   同じ編成の折返しを待つ間は「－」（待たざるを得ないので長さは問わない）。どちらも行路表では休憩の行に「換22分」「－16分」と書く。
 ///   例: 特急で赤山町まで行き、赤山町から普通で戻る（赤換）／館浜に着いた特急から、館浜を出る特急へ乗り換える（館交）。館浜〜駒野の回送は回送だけの行路になる。
 /// ・人数が同じなら、待ちが短い・同じ編成に乗り続ける・特急と普通、営業と回送をまたがない組み方を選ぶ。
 /// ・行路番号は、運行番号の順に 道1, 道2, …。特急の列車に乗る行路は 駒1, 駒2, …（駒列）。
@@ -98,10 +98,10 @@ public static class UnyoDuties
             Seg? prev = null;
             foreach (var s in chain)
             {
-                // 乗っていない間: 同じ編成の折返しを待つのは「待」、降りてほかの列車に移るのは「換」（種別は休憩の行。備考に書く）
+                // 乗っていない間: 同じ編成の折返しを待つのは「－」、降りてほかの列車に移るのは「換」（種別は休憩の行。備考に書く）
                 var same = prev != null && next.GetValueOrDefault(prev.Dia.Number) == s.Dia.Number;
                 if (prev != null && (!same || s.Dep - prev.Arr >= minTurnSec))
-                    csv.AppendLine($"{id},{++order},休憩,,{prev.To},,{(same ? DutyEdit.GapWait : DutyEdit.GapTransfer)}{(s.Dep - prev.Arr + 59) / 60}分");
+                    csv.AppendLine($"{id},{++order},休憩,,{prev.To},,{(same ? DutyEdit.GapKeep : DutyEdit.GapTransfer)}{(s.Dep - prev.Arr + 59) / 60}分");
                 csv.AppendLine($"{id},{++order},乗務,{s.Dia.Number},{s.From},{s.To},{(prev == null && unyo != null ? $"{unyo}運行" : "")}");
                 prev = s;
             }

@@ -143,8 +143,9 @@ public sealed class DutyRoster
     }
 
     /// <summary>行路の切れ目の記号: 交（別の乗務員と担当列車を取り替える）・渡（別の乗務員に担当列車を渡す。次が休憩や退勤）・
-    /// 取（別の乗務員から担当列車を取る。前が出勤や休憩）・待（ホームで次列車を待つ。渡＋取で相手が別の人も）・換（運転してきた列車を降り、次に運転する列車に移る）。</summary>
-    public const string MarkExchange = "交", MarkHand = "渡", MarkTake = "取", MarkWait = "待", MarkTransfer = "換";
+    /// 取（別の乗務員から担当列車を取る。前が出勤や休憩）・待（担当列車を別の乗務員に渡し、次に乗る列車を待って受け取る）・
+    /// －（同じ編成の折返しを、そのまま続けて受け持つ）・換（運転してきた列車を降り、次に運転する列車に移る）。</summary>
+    public const string MarkExchange = "交", MarkHand = "渡", MarkTake = "取", MarkWait = "待", MarkKeep = "－", MarkTransfer = "換";
 
     private ILookup<string, (string Duty, int From, int To)>? _sections;
 
@@ -182,8 +183,8 @@ public sealed class DutyRoster
 
     /// <summary>
     /// 行路の各行の、切れ目の記号（In＝その行の前の切れ目、Out＝その行のあとで休憩か退勤になるときの「渡」）。休憩の行は (null, null)。
-    /// 列車と列車の間: 休憩の行の備考が 交・待・換 なら、それ（勤怠管理で手で選んだもの）。行がなければ自動で、
-    /// 渡す相手と取る相手が同じ行路なら 交、どちらかに相手がいれば 待（渡＋取は待）、相手がいなければ同じ編成の折返しなら 待、ほかは 換。
+    /// 列車と列車の間: 休憩の行の備考が －・交・待・換 なら、それ（勤怠管理で手で選んだもの）。行がなければ自動で、
+    /// 渡す相手と取る相手が同じ行路なら 交、どちらかに相手がいれば 待（渡＋取は待）、相手がいなければ同じ編成の折返しなら －、ほかは 換。
     /// 行路の始まり・休憩のあと: 取る相手がいれば 取。行路の終わり・休憩の前: 渡す相手がいれば 渡。
     /// </summary>
     public (string? In, string? Out)[] MarksOf(Duty d)
@@ -207,7 +208,7 @@ public sealed class DutyRoster
                 var take = TakeFrom(d.Id, x);
                 @in = hand.Count > 0 && take.Count > 0 ? (hand.Overlaps(take) ? MarkExchange : MarkWait)
                     : hand.Count > 0 || take.Count > 0 ? MarkWait
-                    : SameSet(items[p], x) ? MarkWait : MarkTransfer;
+                    : SameSet(items[p], x) ? MarkKeep : MarkTransfer;
             }
             var joined = Drive(i + 1) || (Joins(i + 1) && Drive(i + 2));
             marks[i] = (@in, !joined && HandOffTo(d.Id, x).Count > 0 ? MarkHand : null);

@@ -148,7 +148,7 @@
   .duty-item .k { color: var(--muted); }
   .duty-item.cur { background: var(--info); color: #fff; }
   .duty-item.cur .k { color: #dfe9f7; }
-  /* 行路の切れ目の記号（交・渡・取・待・換） */
+  /* 行路の切れ目の記号（－・交・渡・取・待・換） */
   .duty-item .mk { display: inline-block; min-width: 1.2em; padding: 0 3px; margin-right: 4px; border: 1px solid currentColor; border-radius: 3px; font-weight: bold; text-align: center; }
   .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 
@@ -537,7 +537,7 @@
   function duty() {
     if (!data || !data.duty) return "";
     const d = data.duty;
-    // 切れ目の記号: 列車の前に 交・取・待・換、休憩・退勤の前の「渡」は後ろ。手で選んだ交・待・換の間の行は、次の列車の記号で出すので出さない
+    // 切れ目の記号: 列車の前に －・交・取・待・換、休憩・退勤の前の「渡」は後ろ。手で選んだ－・交・待・換の間の行は、次の列車の記号で出すので出さない
     const mk = (m) => m ? `<b class="mk">${esc(m)}</b>` : "";
     const items = d.items.filter((x) => !(x.kind === "休憩" && x.gap && x.gap !== "休憩")).map((x) => `<div class="duty-item ${x.current ? "cur" : ""}"><span class="k">${esc(x.kind)}</span>
       <span>${x.kind === "休憩" ? esc((x.from || "") + " " + (x.note || "")) : `${mk(x.mark)}<b class="mono">${esc(x.train)}</b>　${esc(x.from || "")} ${esc((x.dep || "").slice(0, 5))} → ${esc(x.to || "")} ${esc((x.arr || "").slice(0, 5))}${x.note ? "　" + esc(x.note) : ""}${x.markOut ? "　" + mk(x.markOut) : ""}${x.cancel ? `　<span class="cancel-mark${x.cancel.endsWith("（差し替え）") ? " swap" : ""}">${esc(x.cancel)}</span>` : ""}`}</span></div>`).join("");

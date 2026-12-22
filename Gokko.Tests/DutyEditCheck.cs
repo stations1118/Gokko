@@ -64,17 +64,17 @@ public static class DutyEditCheck
                     var v = JsonSerializer.SerializeToElement(routes.DutyView(new Duty("試待", items), null, sample), new JsonSerializerOptions(JsonSerializerDefaults.Web));
                     return v.GetProperty("handleMinutes").GetInt32();
                 }
-                var (brk, transfer, oldTransfer, wait, oldWait, exchange) = (Handle("10分"), Handle("換10分"), Handle("渡り10分"), Handle("待10分"), Handle("待機10分"), Handle("交10分"));
-                need(brk == transfer && brk == oldTransfer && wait > brk && wait == oldWait && wait == exchange,
-                    $"ハンドル: 休憩 {brk}分・換 {transfer}分（渡り {oldTransfer}分）・待 {wait}分（待機 {oldWait}分）・交 {exchange}分（待・交だけ間の分が増えるはず）");
+                var (brk, transfer, oldTransfer, wait, oldWait, exchange, keep) = (Handle("10分"), Handle("換10分"), Handle("渡り10分"), Handle("待10分"), Handle("待機10分"), Handle("交10分"), Handle("－10分"));
+                need(brk == transfer && brk == oldTransfer && wait > brk && wait == oldWait && wait == exchange && wait == keep,
+                    $"ハンドル: 休憩 {brk}分・換 {transfer}分（渡り {oldTransfer}分）・待 {wait}分（待機 {oldWait}分）・交 {exchange}分・－ {keep}分（待・交・－だけ間の分が増えるはず）");
             }
             else need(false, "見本の行路表に 例1（入換で始まる行路）がない");
 
             // 休憩の行の備考の読み方: 記号と分数だけを間の種類にし、手で書いた備考は休憩のまま
             foreach (var (note, want) in new[] { ("27分", "休憩"), ("仮眠", "休憩"), ("待ち合わせ", "休憩"), ("交代休憩", "休憩"), ("待16分", "待"), ("待機16分", "待"),
-                         ("交5分", "交"), ("換22分", "換"), ("渡り22分", "換"), ("待", "待") })
+                         ("交5分", "交"), ("換22分", "換"), ("渡り22分", "換"), ("待", "待"), ("－16分", "－"), ("－", "－") })
                 need(DutyEdit.GapKindOf(note) == want, $"備考「{note}」が {DutyEdit.GapKindOf(note)}（{want} のはず）");
-            foreach (var (kind, want) in new[] { ("自動", ""), ("-", ""), ("待機", "待"), ("渡り", "換"), ("交", "交"), ("x", null) })
+            foreach (var (kind, want) in new[] { ("自動", ""), ("-", ""), ("－", "－"), ("待機", "待"), ("渡り", "換"), ("交", "交"), ("x", null) })
                 need(DutyEdit.GapOf(kind) == want, $"間のセルの「{kind}」が {DutyEdit.GapOf(kind) ?? "null"}（{want ?? "null"} のはず）");
             var roster = DutyRoster.Load(temp.FullName, rail);
             var range = DutyDiagram.RangeIds(rail).ToHashSet();
@@ -92,6 +92,28 @@ public static class DutyEditCheck
             roster = DutyRoster.Load(temp.FullName, rail, file);
             var front = roster.DutyById(duty.Id)!.Items.Single(x => x.Train == item.Train);
             need(front.To == at && front.Note.Contains($"{at}で交代"), $"交代した行が {front.From}〜{front.To}「{front.Note}」（{at} まで・「{at}で交代」のはず）");
+
+            // 同じ編成の折返しを続けて受け持つ間は、自動で「－」。手で「待」「－」を選ぶと、書いて読み直してもそのまま
+            {
+                var turn = rail.Dia.Values.First(d => d.Next?.Number is { } nx && rail.DiaOf(nx) != null && !roster.Duties.Any(r => r.Items.Any(x => x.Train == d.Number || x.Train == RailData.NormalizeTrain(nx))));
+                var pair = new Duty("試折1", [new(1, "乗務", turn.Number, null, null, ""), new(2, "乗務", RailData.NormalizeTrain(turn.Next!.Value.Number), null, null, "")]);
+                need(roster.MarksOf(pair)[1].In == DutyRoster.MarkKeep, $"同じ編成の折返し {turn.Number} → {turn.Next.Value.Number} が「{roster.MarksOf(pair)[1].In}」（－ のはず）");
+                foreach (var kind in new[] { "待", "－" })
+                {
+                    var manual = pair with { Items = [pair.Items[0], new(2, "休憩", "", null, null, kind + "9分"), pair.Items[1] with { Order = 3 }] };
+                    need(roster.MarksOf(manual)[2].In == kind, $"手で選んだ「{kind}」が「{roster.MarksOf(manual)[2].In}」になる");
+                }
+                var gd = roster.Duties.First(d => d.Items.Zip(d.Items.Skip(1)).Any(z => z.First.Kind == "乗務" && z.Second.Kind == "乗務"));
+                var ga = gd.Items.Zip(gd.Items.Skip(1)).First(z => z.First.Kind == "乗務" && z.Second.Kind == "乗務").First.Train;
+                var (gf, ge) = DutyEdit.SetGap(temp.FullName, rail, roster, gd.Id, ga, "－", "testgap");
+                need(gf != null, $"間を「－」にできない: {ge}");
+                if (gf != null)
+                {
+                    var again = DutyRoster.Load(temp.FullName, rail, gf).DutyById(gd.Id)!;
+                    var gi = again.Items.FindIndex(x => x.Train == ga);
+                    need(again.Items[gi + 1].Kind == "休憩" && DutyEdit.GapKindOf(again.Items[gi + 1].Note) == "－", $"「－」が残らない（{again.Items[gi + 1].Note}）");
+                }
+            }
 
             // 残りの区間が「未割り当て」に出る
             var dia = JsonSerializer.SerializeToElement(DutyDiagram.Build(rail, roster, _ => null, _ => new()), new JsonSerializerOptions(JsonSerializerDefaults.Web));
