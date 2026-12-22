@@ -56,6 +56,7 @@
   button:disabled { opacity: .5; cursor: default; }
   button.pick { background: var(--ok); border-color: var(--ok); color: #fff; font-weight: 700; }
   button.pick:hover { background: #24a05a; }
+  button.boxbtn { font-weight: 700; font-size: 14px; }
   .flash { margin-top: 8px; padding: 6px 10px; border-radius: 8px; background: #1d3a2b; border: 1px solid var(--ok); }
   .flash.ng { background: #3a1d1d; border-color: #b94a48; }
   @media (max-width: 600px) { body { padding: 10px; } td.cur { display: none; } th.cur { display: none; } }
@@ -64,11 +65,12 @@
 <script src="crewsession.js"></script>
 <script src="menulink.js"></script>
 <script src="gameclock.js"></script>
+<script src="boxdia.js" defer></script>
 </head>
 <body>
 <div class="header">
   <h1>出勤簿</h1>
-  <span class="muted">行路と運転士・車掌、各駅の信号扱い、司令員</span>
+  <span class="muted">行路と運転士・車掌、各駅の信号扱い、司令員（行路番号を押すと箱ダイヤ）</span>
   <span class="spacer"></span>
   <a href="menu.html" data-menu-link>乗務メニューへ</a>
   <span class="clock" id="clock"></span>
@@ -136,7 +138,7 @@
     const freeDriver = (d) => !d.pickable ? `<span class="free off" title="ほかの人の行路と列車が重なるため、選べません">空き（列車が重なる）</span>`
       : canPick ? `${FREE} <button class="pick" data-pick="${esc(d.id)}">この行路で出勤</button>` : FREE;
     setHtml($("duties"), !ds.length ? `<tr><td colspan="4" class="none">行路表（Duties.csv）はまだありません</td></tr>`
-      : shown.map((d) => `<tr><td class="id">${esc(d.id)}${dep && d.id.includes(dep) ? ` <span class="tag dep" title="自分の所属の行路">所属</span>` : ""}</td><td class="cur">${esc(d.current || "")}</td>
+      : shown.map((d) => `<tr><td class="id"><button type="button" class="boxbtn" data-box="${esc(d.id)}" title="箱ダイヤを表示">${esc(d.id)}</button>${dep && d.id.includes(dep) ? ` <span class="tag dep" title="自分の所属の行路">所属</span>` : ""}</td><td class="cur">${esc(d.current || "")}</td>
           <td>${d.drivers.length ? d.drivers.map(driver).join("") : freeDriver(d)}</td>
           <td>${d.conductors.length ? d.conductors.map((p) => `<span class="who"><span class="n">${esc(p.name)}</span></span>`).join("") : FREE}</td></tr>`).join("")
         || `<tr><td colspan="4" class="none">${filters[filter][0]}の行路はありません</td></tr>`);

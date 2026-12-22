@@ -25,6 +25,9 @@
   .card .sets { font-size: 15px; margin-top: 2px; word-break: break-all; }
   .card .formation { color: var(--muted); font-size: 12px; }
   input { background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
+  .boxsec { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; margin-bottom: 16px; }
+  .boxsec h2 { margin: 0; font-size: 16px; display: inline; }
+  .boxsec select { font: inherit; margin-left: 10px; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
 </style>
 </head>
 <body>
@@ -35,8 +38,25 @@
   <span class="spacer"></span>
   <input id="filter" placeholder="運行番号・編成番号で絞る" size="22">
 </div>
+<section class="boxsec">
+  <h2>行路の箱ダイヤ</h2>
+  <select id="boxSelect" aria-label="行路"><option value="">行路を選ぶ</option></select>
+  <div id="boxView"></div>
+</section>
 <div id="list" class="grid"><span class="muted">読み込み中…</span></div>
 <script src="common.js"></script>
+<script src="boxdia.js"></script>
+<script>
+  // 箱ダイヤ: 行路の番号は開いたときに1回だけ読み、選んだ行路の分だけ読む（定期的には読み直さない）
+  (async () => {
+    const sel = document.getElementById("boxSelect"), view = document.getElementById("boxView");
+    sel.addEventListener("change", () => { if (sel.value) GokkoBoxDia.show(view, sel.value); else { delete view.dataset.boxId; view.innerHTML = ""; } });
+    try {
+      const j = await (await fetch("/api/tid/duties", { cache: "no-store" })).json();
+      sel.insertAdjacentHTML("beforeend", j.duties.map((d) => `<option>${Gokko.esc(d.id)}</option>`).join(""));
+    } catch (e) { view.textContent = "行路の一覧を読めませんでした"; }
+  })();
+</script>
 <script>
   // 運行番号ごとの車両（/api/tid/cars。ログインなしで見られる）。ロープレ時刻を設定し直すたびにサーバーが決め直すので、30秒ごとに読み直す
   (() => {
