@@ -733,10 +733,12 @@ function startLagPress(){
 const cancelLagPress = () => clearTimeout(lagPress);
 // ［設定］: 選んだ閉・開を送る。遅らせている間に次の［設定］を押したら、前の分は送らない。
 // 待つ間に画面を替えても動かす（走り出していたら、開は PC が断る）。
+// 端末の画面を消すとタイマーが止まる。画面をつけ直したときに遅れて動かないよう、予定の時刻を大きく過ぎていたら送らない。
 function sendDoor(name){
   if (!lagOn){ send('door', {name}); return; }
   clearTimeout(lagTimer);
-  lagTimer = setTimeout(() => send('door', {name, late:true}), LAG_MIN_MS + Math.random() * (LAG_MAX_MS - LAG_MIN_MS));
+  const wait = LAG_MIN_MS + Math.random() * (LAG_MAX_MS - LAG_MIN_MS), due = Date.now() + wait;
+  lagTimer = setTimeout(() => { if (Date.now() - due < 2000) send('door', {name, late:true}); }, wait);
 }
 // ドア操作のキーの色 [地, 文字]（conductor.html の運転士の画面と同じ）。
 const DK = {close:['#f5cfe6','#6a5a8a'], open:['#31b54a','#0d2a12'], locked:['#3a5a40','#6c8a70'], re:['#f5b321','#e0281e'], blue:['#1b3a8f','#ffffff'], buzzer:['#2b3f6e','#ffffff'], heldBlue:['#3d63c8','#ffffff']};
