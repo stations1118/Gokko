@@ -38,6 +38,13 @@ public sealed class TempTrains
     private readonly ILogger<TempTrains>? _log;
     private List<Group> _groups = new();
     private int _seq;
+    private long _version;
+
+    /// <summary>グループの内容の版。変更のたびに増える。</summary>
+    public long Version => Interlocked.Read(ref _version);
+
+    /// <summary>所定の列車の発車の時刻（BaseStart）と、運行番号ごとの所定の列車。所定のダイヤは読み込んだあと変わらないので、1回だけ作る。</summary>
+    private readonly Lazy<(Dictionary<string, double?> Starts, ILookup<string, DiaTrain> ByUnyo)> _base;
 
     public sealed class FileShape
     {
@@ -168,6 +175,9 @@ public sealed class TempTrains
         _path = Path.Combine(dataDir, FileName);
         _rail = rail;
         _log = log;
+        _base = new(() => (
+            rail.BaseDia.ToDictionary(kv => kv.Key, kv => kv.Value.Stops.Select(s => DaySec(s.Dep ?? s.Arr)).FirstOrDefault(x => x != null)),
+            rail.BaseDia.Values.Where(d => d.Unyo != null).ToLookup(d => d.Unyo!)));
         try
         {
             if (File.Exists(_path) && JsonSerializer.Deserialize<FileShape>(File.ReadAllText(_path), Json) is { } f)
@@ -204,6 +214,7 @@ public sealed class TempTrains
     /// <summary>保存する（_lock の中で）。書けなければ理由を返す（呼ぶ側は変更を戻して、その理由を画面へ返す）。</summary>
     private string? Save()
     {
+        Interlocked.Increment(ref _version); // 書けずに変更を戻すときも、同じ _lock の中なので、戻す前の内容は読まれない
         try
         {
             var tmp = _path + ".tmp";
@@ -234,6 +245,12 @@ public sealed class TempTrains
     public List<Group> Groups()
     {
         lock (_lock) return _groups.Select(Clone).ToList();
+    }
+
+    /// <summary>司令用管理画面に出すグループ（承認したものと適用中のもの）。</summary>
+    public List<Group> ApprovedGroups()
+    {
+        lock (_lock) return _groups.Where(g => g.Status == Approved || g.Applied).Select(Clone).ToList();
     }
 
     public Group? Get(string? id)
@@ -681,7 +698,7 @@ public sealed class TempTrains
 
     /// <summary>所定の列車の、最初に時刻の書かれた駅の時刻（運転日の秒）。なければ null。</summary>
     private double? BaseStart(string number) =>
-        _rail.BaseDia.TryGetValue(number, out var d) ? d.Stops.Select(s => DaySec(s.Dep ?? s.Arr)).FirstOrDefault(x => x != null) : null;
+        _base.Value.Starts.GetValueOrDefault(number);
 
     /// <summary>所定の列車の発車の時刻（運転日の秒。並べる用。なければ 0）。</summary>
     public double BaseStartOf(string number) => BaseStart(number) ?? 0;
@@ -722,8 +739,8 @@ public sealed class TempTrains
                 if (d != root || after == null || at == null || ids.IndexOf(at) > ids.IndexOf(after)) Push(child.Number);
             }
             if (d.Unyo is { } u && BaseStart(d.Number) is { } t0)
-                foreach (var o in _rail.BaseDia.Values)
-                    if (o.Unyo == u && BaseStart(o.Number) is { } t1 && t1 > t0) Push(o.Number);
+                foreach (var o in _base.Value.ByUnyo[u])
+                    if (BaseStart(o.Number) is { } t1 && t1 > t0) Push(o.Number);
         }
         return result.OrderBy(n => BaseStart(n) ?? 0).ToList();
     }

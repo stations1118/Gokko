@@ -160,9 +160,10 @@ public static class UntenkaEndpoints
         });
 
         // ---- 司令用管理画面: 承認したグループの適用・取消 ----
-        dia.MapGet("/temptrains", (TempTrains temp) => Results.Ok(new
+        // グループを変えるまで同じ内容なので、変わるか、何かの操作で ResponseCache.Clear されるまで使い回す（権限は dia のフィルターが要求ごとに先に確かめる）
+        dia.MapGet("/temptrains", (TempTrains temp, ResponseCache cache) => cache.GetVersioned("temptrains", temp.Version, () => new
         {
-            groups = temp.Groups().Where(x => x.Status == TempTrains.Approved || x.Applied).Select(x => new
+            groups = temp.ApprovedGroups().Select(x => new
             {
                 id = x.Id, name = x.Name, applied = x.Applied, owner = x.OwnerName, approvedBy = x.ApprovedBy, off = x.OffUnyo,
                 trains = x.Trains.Where(t => !t.IsCancel).Select(t => new

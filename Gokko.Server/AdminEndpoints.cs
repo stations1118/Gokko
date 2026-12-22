@@ -460,7 +460,7 @@ public static class AdminEndpoints
             }
             return Results.Ok(new { ok = true, enabled = random.Enabled });
         });
-        dia.MapGet("/load", (ServerLoad load) => Results.Ok(load.View())); // サーバーの負荷（見るだけ）
+        dia.MapGet("/load", (ServerLoad load, ResponseCache cache) => cache.GetVersioned("load", load.Version, load.View)); // サーバーの負荷（見るだけ）
 
         // 列車走行位置（passenger.html。お客様向け）。見るだけで、合言葉なしで誰でも見られる。信号場の発車案内は出さない
         app.MapGet("/api/passenger/train", (string train, RouteEngine engine) =>
@@ -930,7 +930,7 @@ public static class AdminEndpoints
                     : new { found = false, dir = d == Dir.Up ? "up" : "down", station, track }),
             });
         });
-        admin.MapGet("/load", (ServerLoad load) => Results.Ok(load.View())); // サーバーの負荷（直近1時間）
+        admin.MapGet("/load", (ServerLoad load, ResponseCache cache) => cache.GetVersioned("load", load.Version, load.View)); // サーバーの負荷（直近1時間）
 
         // 勤怠管理で作った行路表の一覧と、消す（管理画面だけ。管理キーで。もとからある行路表は出さず、消さない）
         admin.MapGet("/duties/kintai-files", (DutyRosters rosters) =>
@@ -1285,7 +1285,9 @@ public static class AdminEndpoints
 
         // にぎやかしの列車（サーバーだけで走る列車）。出す・消す・一覧
         // 一覧と、自動運転列車のアリ/ナシ（アリなら、ダイヤの列車を時刻に合わせて自動で出す。ユーザーの列車は出さない）
-        g.MapGet("/ai-trains", (AiTrains ai, RailData rail) => Results.Ok(new
+        // 開いている画面ごとに1秒に1回読まれ、全ダイヤから候補を作り直すので、1秒キャッシュする
+        // （管理画面・司令用管理画面・司令員で同じ内容。権限はグループのフィルターが要求ごとに先に確かめる。操作の直後は ResponseCache.Clear で作り直す）
+        g.MapGet("/ai-trains", (AiTrains ai, RailData rail, ResponseCache cache) => cache.Get("ai-trains", TimeSpan.FromSeconds(1), () => new
         {
             enabled = ai.Enabled,
             trains = ai.List(),
