@@ -41,13 +41,13 @@ public static class HandoverTalkCheck
             var onboard = new OnboardAudio(players, relay, new CrewRoster(temp.FullName), staffs, central, null!, NullLogger<OnboardAudio>.Instance);
             central.SetDiaMode(true);
 
-            void Drive(string id, string train, float? remaining, string circuit = Here, bool inGame = true)
+            void Drive(string id, string train, float? remaining, string circuit = Here, bool inGame = true, float speed = 0, bool supported = true)
             {
                 if (!players.IsJoined(id)) players.Add(id, ShareMode.Shared, "c-" + id);
                 players.ApplyReport(id, new ClientReport
                 {
                     TrainNumber = train, TrainNumberTyped = true, TrainCrewConnected = true, InGame = inGame, TrackCircuits = inGame ? [circuit] : [],
-                    PlatformStation = "駅", StopRemaining = remaining
+                    PlatformStation = "駅", StopRemaining = remaining, Speed = speed, HandoverTalk = supported
                 });
             }
             // 運転画面に入り直す（「交代前」かどうかは、入ったときに確かめる）
@@ -56,10 +56,10 @@ public static class HandoverTalkCheck
                 players.Remove(id, leaveGhost: false);
                 Drive(id, train, 0);
             }
-            void Guard(string id, string train, string circuit = Here)
+            void Guard(string id, string train, string circuit = Here, bool supported = true)
             {
                 if (!relay.IsConductor(id)) relay.AddConductor(id, "c-" + id);
-                relay.UpdateConductor(id, new ClientReport { TrainNumber = train, TrainCrewConnected = true, InGame = true, TrackCircuits = [circuit] });
+                relay.UpdateConductor(id, new ClientReport { TrainNumber = train, TrainCrewConnected = true, InGame = true, TrackCircuits = [circuit], HandoverTalk = supported });
             }
             HashSet<string> Hears(string from, bool phone = false)
             {
@@ -117,8 +117,45 @@ public static class HandoverTalkCheck
             }
             Drive("old", "1282C", 0);
 
-            // 別の場所・別の運行
+            // 交代する側は、停止位置までの距離が取れなくても（次の駅までの距離でも）、止まっていればつながる
+            foreach (var m in new float?[] { null, 900 })
+            {
+                Drive("new", "1383C", m);
+                Only("old", ["new", "rider"], $"交代する側の残りが {m?.ToString() ?? "不明"}");
+            }
             Drive("late", "1383C", 0, inGame: false);
+            Drive("new", "1383C", 0, speed: 20);
+            Only("old", [], "走っている運転士");
+            Drive("new", "1383C", 0);
+
+            // 対応していない古いクライアント・スマホのマイクを使っている人
+            Drive("new", "1383C", 0, supported: false);
+            Only("old", [], "古いクライアントの運転士");
+            Drive("new", "1383C", 0);
+            Guard("guard2", "1282C", supported: false);
+            Only("guard", [], "古いクライアントの車掌");
+            Guard("guard2", "1282C");
+            onboard.SetPhoneMic("c-old", "phone", true);
+            Only("old", [], "スマホのマイクを使っている運転士");
+            onboard.SetPhoneMic("c-old", "phone", false);
+
+            // 運転士に断られた車掌は、ほかの車掌の会話に入れない
+            relay.JoinAsync("new", new CrewJoinRequest { Role = CrewRole.Driver, TrainNumber = "1383C", AllowConductor = true }, "c-new", "").Wait();
+            relay.JoinAsync("guard2", new CrewJoinRequest { Role = CrewRole.Conductor, TrainNumber = "1383C" }, "c-guard2", "").Wait();
+            Guard("guard2", "1383C");
+            Only("guard", ["guard2", "rider"], "許可を待っている車掌");
+            relay.AnswerAsync("new", new ConductorAnswer { RequestId = hub.Request!.RequestId, Accept = false }).Wait();
+            Only("guard", [], "断られた車掌");
+            relay.LeaveAsync("guard2").Wait();
+            relay.LeaveAsync("new").Wait();
+            Guard("guard2", "1282C");
+
+            // 自動運転の車掌（参加者にも入っている）は、交代する運転士にしない
+            relay.AddConductor("new", "c-new");
+            Only("old", [], "自動運転の車掌");
+            relay.RemoveConductor("new");
+
+            // 別の場所・別の運行
             Drive("new", "1383C", 0, Away);
             Only("old", [], "別の場所の運転士");
             Enter("new", "1284C");

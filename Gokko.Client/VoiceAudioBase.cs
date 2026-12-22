@@ -47,6 +47,9 @@ public abstract class VoiceAudioBase : IDisposable
     /// <summary>いま声を送っているか（ノイズゲートが開いている）。</summary>
     public bool Transmitting => _transmitting;
 
+    /// <summary>マイクを開いているか。</summary>
+    public bool MicOpen => _mic != null;
+
     // ---- 受話の出力 ----
 
     /// <summary>この音の出力デバイスの ID（空なら Windows の既定のスピーカー）。変わったら、出力を開き直す。</summary>

@@ -59,6 +59,9 @@ public sealed class PlayerInfo
 
     /// <summary>先頭から、この列車の両数の停止位置までの残り（m）。引き継ぎの会話の範囲に使う。分からなければ null。</summary>
     public float? StopRemaining { get; set; }
+
+    /// <summary>引き継ぎの会話に対応したクライアントか（最後の報告）。</summary>
+    public bool HandoverTalk { get; set; }
     public bool DoorsOpen { get; set; }
 
     public float Speed { get; set; }
@@ -888,6 +891,7 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
             p.LastReportUtc = DateTime.UtcNow;
             p.Link = report.Link;
             p.ReportedSpeed = report.Speed;
+            p.HandoverTalk = report.HandoverTalk;
 
             // データにない回路だけを踏んでいるときは、前の位置を保つ（運転画面を出たら消す）
             if (zones.Count > 0 || !report.InGame || circuits.Count == 0)

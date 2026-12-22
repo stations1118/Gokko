@@ -26,6 +26,9 @@ public sealed class ConductorInfo
     /// <summary>踏んでいる軌道回路（車掌だけ。引き継ぎの会話の相手を探す）。</summary>
     public List<string> TrackCircuits { get; set; } = new();
 
+    /// <summary>引き継ぎの会話に対応したクライアントか（車掌だけ）。</summary>
+    public bool HandoverTalk { get; set; }
+
     /// <summary>クライアントが測った通信状況（最後の報告）。</summary>
     public LinkHealth? Link { get; set; }
 }
@@ -59,6 +62,7 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
             c.InGame = report.InGame;
             c.TraveledDistance = report.TraveledDistance;
             c.TrackCircuits = report.InGame ? (report.TrackCircuits ?? new()).Where(x => x is { Length: > 0 and <= 64 }).Take(200).ToList() : new List<string>();
+            c.HandoverTalk = report.HandoverTalk;
             c.TrainCrewConnected = report.TrainCrewConnected;
             c.Link = report.Link;
             c.LastReportUtc = DateTime.UtcNow;
@@ -78,7 +82,7 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
                 {
                     ConnectionId = c.ConnectionId, CrewId = c.CrewId, JoinedUtc = c.JoinedUtc, TrainNumber = c.TrainNumber, InGame = c.InGame,
                     TraveledDistance = c.TraveledDistance, LastReportUtc = c.LastReportUtc, Passenger = c.Passenger,
-                    TrackCircuits = c.TrackCircuits, // 報告ごとに新しいリストに置き換えるので、複製で共有してよい
+                    HandoverTalk = c.HandoverTalk, TrackCircuits = c.TrackCircuits, // 報告ごとに新しいリストに置き換えるので、複製で共有してよい
                     TrainCrewConnected = c.TrainCrewConnected, Link = c.Link
                 });
         return list;
@@ -139,6 +143,10 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
     public bool IsApprovedConductor(string crewId, string train) =>
         crewId.Length > 0 && train.Length > 0
                           && _members.Values.Any(x => x.Role == CrewRole.Conductor && x.Approval == ApprovalState.Approved && x.CrewId == crewId && x.TrainNumber == train);
+
+    /// <summary>社員番号の人が、その列番の運転士に車掌の乗務を断られたままか（引き継ぎの会話の相手にしない）。</summary>
+    public bool IsDeclinedConductor(string crewId, string train) =>
+        _members.Values.Any(x => x.Role == CrewRole.Conductor && x.Approval == ApprovalState.Declined && x.CrewId == crewId && x.TrainNumber == train);
 
     /// <summary>車掌が許可されて乗っている列番の、運転士の社員番号（中継 /crew の側で）。許可されていないか、運転士がいなければ null。</summary>
     public string? DriverOfApproved(string crewId, string train) =>

@@ -39,6 +39,9 @@ public sealed class OnboardAudio : VoiceAudioBase, ISoundSettingsAudio
 
     private volatile bool _doorsClosed;
 
+    /// <summary>引き継ぎの会話のマイクを止めておくか（列車無線・内線電話で話している間。その声が引き継ぎの相手に流れないように）。</summary>
+    public bool HandoverHold { get; set; }
+
     /// <summary>送っている先（放送・インターホン。マイクを開いていなければ None）。</summary>
     public OnboardChannel SendChannel => _sendChannel;
 
@@ -132,7 +135,7 @@ public sealed class OnboardAudio : VoiceAudioBase, ISoundSettingsAudio
         _sendChannel = s is not { CanTalk: true } || s.PhoneMic ? OnboardChannel.None // スマホのマイクで話している間は、PC のマイクは閉じる
             : s.BroadcasterId == s.SelfId && s.Broadcast != OnboardChannel.None ? s.Broadcast
             : s.Intercom ? OnboardChannel.Intercom
-            : s.CanHandover && !_settings.HandoverMute ? OnboardChannel.Handover // 引き継ぎの会話は、範囲にいる間は自動で入（放送・連絡を扱っていれば、そちらを優先）
+            : s.CanHandover && !_settings.HandoverMute && !HandoverHold ? OnboardChannel.Handover // 引き継ぎの会話は、範囲にいる間は自動で入（放送・連絡を扱っていれば、そちらを優先）
             : OnboardChannel.None;
         var open = online && _sendChannel != OnboardChannel.None || _micTest;
         if (open && _mic == null && Environment.TickCount64 >= _micRetryTick) StartMicrophone("（Windows の設定で、マイクの使用を許可してください）");
