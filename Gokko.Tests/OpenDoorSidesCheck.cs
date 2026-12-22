@@ -53,6 +53,25 @@ public static class OpenDoorSidesCheck
         d.Update(false, "Left", 700);
         Is(d, true, false, "閉めている途中で反対側を開けた");
 
+        d = new OpenDoorSides();
+        d.Update(false, "Left", 0);
+        d.Note("DoorClsLeft", 100);
+        d.Note("DoorClsRight", 100);
+        d.Update(false, "Left", 200);
+        Is(d, true, false, "閉を左右とも扱った（開いていたのは左だけ）");
+        d.Clear();
+        d.Note("DoorOpnRight", 300);
+        d.Note("DoorOpnLeft", 300);
+        Is(d, true, true, "運転画面を出たあとに、前の閉の扱いが残らない");
+
+        d = new OpenDoorSides();
+        d.Note("DoorClsLeft", 0);
+        d.Update(false, null, 100);
+        Is(d, false, false, "側が分からないまま閉を扱った");
+        d.Note("DoorOpnLeft", 1000);
+        d.Update(true, null, 1000 + OpenDoorSides.OpenSettleMs - 1);
+        Is(d, true, false, "開を押して、動き出すのを待っている");
+
         Console.WriteLine($"ドアが開いている側: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
         foreach (var b in bad) Console.WriteLine($"  ✗ {b}");
         return bad.Count == 0 ? 0 : 1;

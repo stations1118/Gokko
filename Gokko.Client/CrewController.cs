@@ -998,11 +998,12 @@ public sealed class CrewController
             _panel?.SyncDoors(s.AllClose, s.DoorSide); // 運転台の車掌スイッチの絵をゲームのドアに合わせる
             _panel?.SetOpenLocked(s.Speed > 0.05f);   // 走っている間は開をロック（戸閉保安装置の表示灯も）
         }
+        string? platform = null;
         if (s is { InGame: true, IsDriver: true } && _tci.LastRaw is { } raw)
         {
             var signals = _tci.Signals();
             _lastDriverStop = UpdateStop(s, raw, signals); // スマホの車掌盤の停目にも使う
-            _openDoors.Update(s.AllClose, PlatformDoor(raw, _lastDriverStop)?.Side, now);
+            platform = PlatformDoor(raw, _lastDriverStop)?.Side;
             if (_trainChanged is { } why)
             {
                 // 列車が替わった: 自動車掌も初めから（前の列車の終着のまま止まらないように）
@@ -1016,6 +1017,7 @@ public sealed class CrewController
             AutoConductorTick(s, raw, signals, _lastDriverStop, now);
             Record("manual", s, raw, _lastDriverStop, signals, 0, 0, now);
         }
+        if (s is { InGame: true }) _openDoors.Update(s.AllClose, platform, now);
 
         foreach (var (binding, down) in _joystick.Poll()) OnDriverInputDevice(binding, down); // コントローラーのボタン
         while (_fromConductor.TryDequeue(out var c))
@@ -1073,6 +1075,7 @@ public sealed class CrewController
                 else
                 {
                     _ = _tci.PressAsync(_lastOpenAction, 50);
+                    _openDoors.Note(_lastOpenAction, now);
                 }
                 _lastDoorFixMs = now;
                 _doorMismatchSinceMs = 0;
