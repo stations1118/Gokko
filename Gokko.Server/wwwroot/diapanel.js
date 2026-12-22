@@ -18,6 +18,28 @@
   const markText = (m) => (m ? `${m.label || ""} ${m.at ? hhmm(Date.parse(m.at), false) + "に入れた" : ""}`.trim() : "");
   const fixedText = (fixed, m) => (fixed ? "指定中" + (markText(m) ? "・" + markText(m) : "") : "自動・見込み順");
 
+  // 列車別設定の配置。文字の長さ・状態でボタンの位置が動かないように、列の幅と行の高さを決めておく（駅名・番線・ボタンの文字は改行しない。長い状態は2行まで）
+  const style = document.createElement("style");
+  style.textContent = `
+    .te { min-width: 620px; }
+    .te .te-pick { width: 360px; }
+    .te .te-turn { min-height: 98px; margin: 6px 0 8px; }
+    .te .te-turn select { width: 360px; }
+    .te-head, .te-row { display: grid; grid-template-columns: 92px 100px 184px minmax(0, 1fr); column-gap: 8px; align-items: center; white-space: nowrap; border-bottom: 1px solid var(--line); }
+    .te-head { padding: 3px 4px; color: var(--muted); }
+    .te-row { grid-template-rows: 36px 34px; padding: 4px; }
+    .te-row.te-one { grid-template-rows: 36px; } /* 進路を扱わない駅は、ボタンの段がない */
+    .te-row > .te-name { font-weight: bold; }
+    .te-row select { width: 100%; min-width: 0; }
+    .te-row select.te-set { border-color: var(--accent); color: var(--accent); font-weight: bold; } /* 手で指定しているもの */
+    .te-row select option { color: var(--text); font-weight: normal; }
+    .te-row > .te-src { font-size: 12px; color: var(--muted); }
+    .te-row > .te-status { font-size: 12px; line-height: 17px; max-height: 34px; white-space: normal; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+    .te-row > .te-btns { grid-column: 2 / -1; display: grid; grid-template-columns: 88px 88px 80px 112px 116px; column-gap: 6px; align-items: center; }
+    .te-btns button { padding: 4px 0; white-space: nowrap; }
+  `;
+  document.head.append(style);
+
   // ---- 出発順序（駅）・走行順（単線区間）の表。seq は列番の並び（▲▼で入れ替える） ----
   function stationOrderHtml(ord, seq) {
     const info = Object.fromEntries(ord.trains.map((t) => [t.train, t]));
@@ -129,11 +151,11 @@
             `<button data-turn-direct="${k}" title="終点の ${k}番線に着けて、入換せずにそのまま ${esc(t.number || "")} で折り返す。着く列車と ${esc(t.number || "")} の番線を ${k}番線に指定します（取消で元に戻す）">${k}番線で直接折返</button>`).join("")}</div>`
         : "";
     return `<div>後運用 ${now}${unyo != null ? ` <span class="muted">（${unyo}運行）</span>` : ""}${
-        t.changed && t.direct == null ? ` <span style="color:#e07000">差し替え中（元 ${esc(t.original || "なし")}）</span>` : ""}</div>${direct}
+        t.changed && t.direct == null ? ` <span style="color:#e07000">差し替え中（元 ${esc(t.original || "なし")}）</span>` : ""}</div>
       <div class="row" style="margin:4px 0 0">${cands.length
         ? `<select data-turn-pick="1">${opts}</select><button data-turn-set="1" class="primary" ${pick ? "" : "disabled"}>差し替え</button>`
         : `<span class="muted">終点から出る列車で、差し替えられるものはありません</span>`}
-        ${t.cancelable ? `<button data-turn-cancel="1" title="いちばん新しい差し替えを取り消して、元の後運用に戻す">取消</button>` : ""}</div>`;
+        ${t.cancelable ? `<button data-turn-cancel="1" title="いちばん新しい差し替えを取り消して、元の後運用に戻す">取消</button>` : ""}</div>${direct}`;
   }
 
   // ---- 途中折返し（◆の窓。この駅で打ち切って、反対向きに出る列車に折り返す） ----
@@ -330,7 +352,7 @@
         <div class="grp"><div class="ttl">抑止・開通</div><div class="row" style="margin:0">
           ${btn(`data-hold="arrive"`, m.holdArrive, m.holdArrive ? "場内抑止中（解除）" : "場内抑止", "場内信号を出させない。開通済みでも、列車がまだ接近していなければ取り消す", "danger")}
           ${btn(`data-hold="depart"`, m.holdDepart, m.holdDepart ? "出発抑止中（解除）" : "出発抑止", "出発信号を出させない。開通済みでも、列車がまだ接近していなければ取り消す", "danger")}
-          <button class="primary" data-act="force" title="抑止を外し、安全を確認でき次第、自動で開通させる">自動開通</button></div></div>
+          <button class="${m.holdArrive || m.holdDepart ? "" : "primary"}" data-act="force" title="抑止を外し、安全を確認でき次第、自動で開通させる">自動開通</button></div></div>
         ${ord ? `<div class="grp">${stationOrderHtml(ord, p.seq)}</div>` : ""}
         ${sec ? `<div class="grp">${sectionOrderHtml(sec, p.sseq)}</div>` : ""}
         <div class="row" style="margin-top:12px"><button data-close="1">閉じる</button></div>`;
@@ -557,48 +579,50 @@
     }
 
     function table(t) {
-      return `<div class="scroll" style="overflow-x:auto"><table>
-        <thead style="white-space:nowrap"><tr><td class="muted">駅</td><td class="muted">停車</td><td class="muted">番線</td><td class="muted">決め方</td><td class="muted">状態</td><td></td></tr></thead>
-        <tbody>${withStopStations(t).map((s) => {
+      return `<div class="te-head"><span>駅</span><span>番線</span><span>停車</span><span>状態</span></div>${withStopStations(t).map((s) => {
           const st = esc(s.stationId);
-          const opts = [`<option value="">（指定なし）</option>`].concat(s.options.map((o) =>
-            `<option value="${o}" ${s.track === o && s.source === "集中" ? "selected" : ""}>${o}番線</option>`)).join("");
-          const manual = s.manual.length > 0
-            ? `<select data-manual-station="${st}"><option value="">駅扱い…</option>${s.manual.map((x) =>
-                `<option value="${esc(x.action)}">${esc(x.label)}</option>`).join("")}</select>` : "";
-          const stopSel = `<select data-stop-station="${st}" title="臨時停車・臨時通過・打ち切り（サーバーの扱いだけ。ゲームの停車駅は変わりません）">${
-              // 進路を扱わない駅（stopOnly）は、臨時停車・臨時通過だけ（打ち切りは進路を扱う駅で）
-              [["", "所定"], ["停車", "臨時停車（乗降扱い）"], ["運転停車", "臨時停車（運転停車）"], ["通過", "臨時通過"], ["打ち切り", "打ち切り"]]
-                .filter(([v]) => !s.stopOnly || v !== "打ち切り").map(([v, l]) =>
-                `<option value="${v}" ${(s.stopOverride || "") === v ? "selected" : ""}>${l}</option>`).join("")}</select>`;
+          // 番線・停車のプルダウンは、閉じているときに今の値を見せる。指定していないときの今の値は、選ぶ項目ではないので一覧には出さない（hidden）。
+          // 指定しているときは枠を青にし、一覧の先頭に元へ戻す項目を出す
+          const valueSel = (data, set, now, back, items, title) => `<select ${data} class="${set == null ? "" : "te-set"}" title="${esc(title)}">${
+            set == null ? `<option value="" selected hidden>${esc(now)}</option>` : `<option value="">${back}</option>`}${items.map(([v, l]) =>
+            `<option value="${esc(v)}" ${set === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
+          // 「通過（時刻表になし）」のただし書きは、停車の列に入らないので状態の頭に出す
+          const [, stopName, stopNote] = s.stopType.match(/^([^（]*)(?:（(.*)）)?$/) || ["", s.stopType, ""];
+          // 進路を扱わない駅（stopOnly）は、臨時停車・臨時通過だけ（打ち切りは進路を扱う駅で）
+          const stop = `<div>${valueSel(`data-stop-station="${st}"`, s.stopOverride || null, stopName, "所定に戻す",
+            [["停車", "臨時停車（乗降扱い）"], ["運転停車", "臨時停車（運転停車）"], ["通過", "臨時通過"], ["打ち切り", "打ち切り"]].filter(([v]) => !s.stopOnly || v !== "打ち切り"),
+            "臨時停車・臨時通過・打ち切り（サーバーの扱いだけ。ゲームの停車駅は変わりません）")}</div>`;
+          const status = [stopNote, s.status].filter(Boolean).join("・");
           // 進路を扱わない駅（羽衣橋など）: 停車の指定だけ（番線・抑止・駅扱いはない）
-          if (s.stopOnly) return `<tr>
-            <td>${esc(s.name)}</td>
-            <td style="white-space:nowrap">${esc(s.stopType)} ${stopSel}</td>
-            <td colspan="4" class="muted">進路を扱わない駅（停車の指定だけ）</td></tr>`;
-          return `<tr>
-            <td>${esc(s.name)}</td>
-            <td style="white-space:nowrap">${esc(s.stopType)} ${stopSel}</td>
-            <td>${s.track ?? "-"} ${s.options.length > 0 ? `<select data-track-station="${st}">${opts}</select>` : ""}</td>
-            <td class="muted">${esc(s.source)}${s.locked ? "・確定" : ""}</td>
-            <td>${esc(s.status)}</td>
-            <td style="white-space:nowrap">
+          if (s.stopOnly) return `<div class="te-row te-one" data-row="${st}"><div class="te-name">${esc(s.name)}</div><div></div>${stop}
+            <div class="te-status muted">${esc(stopNote || "")}</div></div>`;
+          const now = s.track == null ? "-" : `${s.track}番線`;
+          const src = `${esc(s.source)}${s.locked ? "・確定" : ""}`;
+          return `<div class="te-row" data-row="${st}">
+            <div class="te-name">${esc(s.name)}</div>
+            <div>${s.options.length > 0 ? valueSel(`data-track-station="${st}"`, s.source === "集中" && s.options.includes(s.track) ? s.track : null, now, "指定を外す",
+              s.options.map((o) => [o, `${o}番線`]), "番線を指定する") : esc(now)}</div>
+            ${stop}
+            <div class="te-status" title="${esc(status)}">${esc(status)}</div>
+            <div class="te-src" title="番線の決め方">${src}</div>
+            <div class="te-btns">
               <button data-hold="arrive" data-station="${st}" data-on="${s.holdArrive ? 1 : 0}" class="${s.holdArrive ? "danger" : ""}">${s.holdArrive ? "場内抑止中" : "場内抑止"}</button>
               <button data-hold="depart" data-station="${st}" data-on="${s.holdDepart ? 1 : 0}" class="${s.holdDepart ? "danger" : ""}">${s.holdDepart ? "出発抑止中" : "出発抑止"}</button>
-              <button class="primary" data-force="${st}">自動開通</button>
-              ${manual}
+              <button class="${s.holdArrive || s.holdDepart ? "" : "primary"}" data-force="${st}" title="抑止を外し、安全を確認でき次第、自動で開通させる">自動開通</button>
+              ${s.manual.length > 0 ? `<select data-manual-station="${st}"><option value="">駅扱い…</option>${s.manual.map((x) =>
+                `<option value="${esc(x.action)}">${esc(x.label)}</option>`).join("")}</select>` : "<span></span>"}
               ${s.manualTaken ? `<button class="danger" data-manual-cancel="${st}" title="駅扱いで取った進路を取り消して、抑止にする（抑止を解くと、自動で取り直します）">駅扱いを取消</button>` : ""}
-            </td></tr>`;
-        }).join("")}</tbody></table></div>`;
+            </div></div>`;
+        }).join("")}`;
     }
 
     function draw() {
       const t = trains.find((x) => x.train === pick);
       const opts = `<option value="">列車を選ぶ</option>` + trains.map((x) =>
         `<option value="${esc(x.train)}" ${x.train === pick ? "selected" : ""}>${esc(x.train)}（${esc(x.type)}・${esc(x.direction)}・${esc(x.position)}）</option>`).join("");
-      el.innerHTML = `<div class="row"><select data-pick-train>${opts}</select>
+      el.innerHTML = `<div class="te"><div class="row"><select class="te-pick" data-pick-train>${opts}</select>
           ${trains.length === 0 ? `<span class="muted">在線共有モードで運転中の列車はいません</span>` : ""}</div>
-        ${t && t.turn ? `<div style="margin:6px 0 8px">${turnHtml(t.turn, t.unyo, turnPick)}</div>` : ""}${t ? table(t) : ""}`;
+        ${t && t.turn ? `<div class="te-turn">${turnHtml(t.turn, t.unyo, turnPick)}</div>` : ""}${t ? table(t) : ""}</div>`;
     }
 
     el.addEventListener("pointerdown", () => { pressing = true; });
@@ -616,6 +640,7 @@
       } else if (s.dataset.trackStation) {
         await act("POST", "/route/track", { train: pick, station: s.dataset.trackStation, track: s.value === "" ? null : Number(s.value) });
       }
+      el.dataset.key = ""; // 断られたときも、次の読み込みで今の値に戻す
       s.blur();
     });
     el.addEventListener("click", async (ev) => {

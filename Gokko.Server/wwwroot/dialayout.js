@@ -104,7 +104,21 @@ window.GokkoLayout = (() => {
 
   // ---- 枠への割り付け ----
   let guts = [], bars = [];
-  function setZoom(sec, pct) { sec.style.setProperty("--z", String(pct / 100)); }
+  // 欄の縮小: data-fit（中身に要る幅 px）を持つ欄は、枠がそれより細いと、並びを変えずに中身を縮める。
+  // 下限（75%）より細い枠では、縮小を止めて欄の中を横に送る。人が決めた拡大率（帯の％）は、これに掛ける
+  const FIT_MIN = 0.75;
+  function setZoom(sec, pct) { sec.style.setProperty("--z", String((pct / 100) * (sec.gokkoFit || 1))); }
+  function fit(sec) {
+    const cs = getComputedStyle(sec), w = sec.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    if (w <= 0) return; // 隠している欄
+    const f = Math.min(1, Math.max(FIT_MIN, w / Number(sec.dataset.fit)));
+    if (f === sec.gokkoFit) return;
+    sec.gokkoFit = f; setZoom(sec, st.zoom[sec.id] || 100);
+  }
+  const fitRo = new ResizeObserver((list) => { for (const e of list) fit(e.target); });
+  const fitAll = () => { for (const s of sections) if (s.dataset.fit) fit(s); };
+  for (const s of sections) if (s.dataset.fit) fitRo.observe(s);
+  window.addEventListener("resize", fitAll);
   // 帯（枠の右上の帯・ポップの帯）。data-sec に欄の id、枠の帯は data-slot に枠の番号
   function zoomHtml(id) {
     const pct = st.zoom[id] || 100;
@@ -241,6 +255,7 @@ window.GokkoLayout = (() => {
       placePop(id); b.style.zIndex = (+byId[id].style.zIndex || popZ) + 1;
     }
     for (const [id, b] of Object.entries(items)) b.classList.toggle("popped", !!st.pops[id]);
+    fitAll();
     save();
     // 隠していた欄を出したとき: canvas・iframe が大きさを測り直せるように
     requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
