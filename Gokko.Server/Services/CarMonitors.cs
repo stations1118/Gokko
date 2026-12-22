@@ -85,12 +85,29 @@ public sealed class CarMonitors : BackgroundService
     private readonly Dictionary<string, double> _km = new();
     private MonitorData _data = new();
     private Dictionary<string, Layout> _layouts = new();
-    private DateTime _savedUtc = DateTime.UtcNow;
-    private bool _tempDirty;
+    private readonly TimeProvider _time;
+    private long _savedAt;      // 最後に保存した（しようとした）とき
+    private bool _tempDirty;    // 室温などが変わった（1分ごとに保存）
+    private bool _commandDirty; // 操作で設定が変わった（SaveInterval ごとにまとめて保存）
+    private bool _stopped;      // サーバーを止めるときの保存が済んだ（このあとの操作は、すぐ保存する）
     private long _lastStep;
+    private int _dayChanges;
 
-    public CarMonitors(PlayerRegistry players, CarAssign cars, GameClock clock, RailData rail, CrewRelay relay, string dataDir, ILogger<CarMonitors> log)
+    /// <summary>操作で変わった設定を保存する間隔の下限。</summary>
+    public static readonly TimeSpan SaveInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan TempSaveInterval = TimeSpan.FromSeconds(60);
+
+    /// <summary>1つの接続が続けてできる操作の回数と、1秒ごとに戻る回数（設定温度のキーの連打では届かない）。</summary>
+    public const int CommandBurst = 20;
+    public const int CommandsPerSecond = 5;
+    private const string TooMany = "操作が多すぎます。少し待ってから操作してください";
+    private const string NotCrew = "乗務中の運転士・車掌だけが操作できます";
+    private readonly Dictionary<string, (double Left, long At)> _budgets = new(); // 接続ID → 残りの回数（これ自体をロックする）
+
+    public CarMonitors(PlayerRegistry players, CarAssign cars, GameClock clock, RailData rail, CrewRelay relay, string dataDir, ILogger<CarMonitors> log, TimeProvider? time = null)
     {
+        _time = time ?? TimeProvider.System;
+        _savedAt = _time.GetTimestamp();
         _players = players;
         _cars = cars;
         _clock = clock;
@@ -116,6 +133,9 @@ public sealed class CarMonitors : BackgroundService
         try
         {
             _data = JsonSerializer.Deserialize<MonitorData>(File.ReadAllText(_path, Encoding.UTF8), Json) ?? new MonitorData();
+            // 項目が null のファイルでも動くようにする
+            _data.Sets = (_data.Sets ?? new()).Where(kv => kv.Value != null).ToDictionary(kv => kv.Key, kv => kv.Value);
+            _data.Disp = (_data.Disp ?? new()).Where(kv => kv.Value != null).ToDictionary(kv => kv.Key, kv => kv.Value);
         }
         catch (Exception ex)
         {
@@ -128,21 +148,45 @@ public sealed class CarMonitors : BackgroundService
     /// <summary>書き出す（<see cref="Lock"/> の中で呼ぶ）。</summary>
     public void Save()
     {
+        _savedAt = _time.GetTimestamp(); // 失敗しても、次の間隔まで待ってからやり直す
         try
         {
             var tmp = _path + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(_data, Json), new UTF8Encoding(false));
             File.Move(tmp, _path, overwrite: true);
-            _savedUtc = DateTime.UtcNow;
-            _tempDirty = false;
+            _tempDirty = _commandDirty = false;
         }
         catch (Exception ex) { _log.LogWarning(ex, "{File} に保存できませんでした", FileName); }
     }
 
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
-        await base.StopAsync(cancellationToken);
-        lock (_lock) Save();
+        try { await base.StopAsync(cancellationToken); }
+        finally
+        {
+            lock (_lock)
+            {
+                _stopped = true;
+                Save();
+            }
+        }
+    }
+
+    /// <summary>操作で設定が変わった（<see cref="Lock"/> の中で呼ぶ）。保存は <see cref="Flush"/> でまとめてする。</summary>
+    private void CommandChanged()
+    {
+        _commandDirty = true;
+        if (_stopped) Save();
+    }
+
+    /// <summary>保存していない変更があり、間隔が過ぎていれば保存する。</summary>
+    private void Flush()
+    {
+        lock (_lock)
+        {
+            var elapsed = _time.GetElapsedTime(_savedAt);
+            if (_commandDirty && elapsed >= SaveInterval || _tempDirty && elapsed >= TempSaveInterval) Save();
+        }
     }
 
     // ---- 外気温 ----
@@ -319,17 +363,30 @@ public sealed class CarMonitors : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
-        while (await timer.WaitForNextTickAsync(stoppingToken))
-        {
-            try { Step(); }
-            catch (Exception ex) { _log.LogError(ex, "空調の室温の処理でエラー"); }
-        }
+        while (await timer.WaitForNextTickAsync(stoppingToken)) Tick();
+    }
+
+    /// <summary>1秒ごとの処理（室温・行先表示・保存）。</summary>
+    public void Tick()
+    {
+        try { Step(); }
+        catch (Exception ex) { _log.LogError(ex, "空調の室温の処理でエラー"); }
+        Flush();
+        PurgeBudgets();
     }
 
     private void Step()
     {
-        var now = System.Diagnostics.Stopwatch.GetTimestamp();
-        var dt = _lastStep == 0 ? 1 : Math.Clamp(System.Diagnostics.Stopwatch.GetElapsedTime(_lastStep, now).TotalSeconds, 0, 10);
+        // 日が変わったら、号車の並びを作り直す前に仮の置き場を捨てる
+        var dayChanges = _cars.DayChanges;
+        if (dayChanges != _dayChanges)
+        {
+            _dayChanges = dayChanges;
+            OnNewDay();
+        }
+
+        var now = _time.GetTimestamp();
+        var dt = _lastStep == 0 ? 1 : Math.Clamp(_time.GetElapsedTime(_lastStep, now).TotalSeconds, 0, 10);
         _lastStep = now;
         var layouts = new Dictionary<string, Layout>();
         foreach (var g in _players.Snapshot().Where(IsHumanDriver).GroupBy(p => Key(p.TrainNumber)))
@@ -356,8 +413,6 @@ public sealed class CarMonitors : BackgroundService
                     if (slot.Set != null) _tempDirty = true;
                 }
             }
-
-            if (_tempDirty && DateTime.UtcNow - _savedUtc > TimeSpan.FromSeconds(60)) Save();
         }
     }
 
@@ -446,10 +501,11 @@ public sealed class CarMonitors : BackgroundService
     public string SetDisplay(string connectionId, DisplayCommand? cmd)
     {
         if (cmd == null) return "操作が空です";
+        if (!Spend(connectionId)) return TooMany;
         if (cmd.Type != null && !TrainDisplay.Types.Contains(cmd.Type)) return "種別が分かりません";
         if (cmd.Dest != null && !TrainDisplay.Dests.Any(d => d.Name == cmd.Dest)) return "行先が分かりません";
         if (TrainOf(connectionId) is not { } who) return "列車に乗っていません";
-        if (!who.Crew) return "乗務員だけが操作できます";
+        if (!who.Crew) return NotCrew;
         lock (_lock)
         {
             if (!_layouts.TryGetValue(who.Train, out var layout)) return "列車の情報がまだありません";
@@ -463,28 +519,65 @@ public sealed class CarMonitors : BackgroundService
                 persist |= !key.StartsWith(TempPrefix, StringComparison.Ordinal);
             }
 
-            if (persist) Save();
+            if (persist) CommandChanged();
             return "";
         }
     }
 
     // ---- 操作 ----
 
-    /// <summary>接続の列車（運転士・車掌なら乗務員。添乗は乗務員でない）。</summary>
+    /// <summary>
+    /// 接続の列車と、操作できる乗務員か。乗務員は、在線を共有して運転画面にいる運転士（自動運転の車掌も）と、運転士が許可した車掌だけ。
+    /// 列番を入れただけの人（在線を共有していない運転士・許可待ちの車掌）と添乗は、乗務員でない。
+    /// </summary>
     public (string Train, bool Crew)? TrainOf(string connectionId)
     {
-        if (_players.Get(connectionId) is { } p && p.TrainNumber.Length > 0) return (Key(p.TrainNumber), true);
-        if (_relay.Conductors().FirstOrDefault(c => c.ConnectionId == connectionId) is { } c && c.TrainNumber.Length > 0) return (Key(c.TrainNumber), true);
+        var p = _players.Get(connectionId);
+        if (p != null && IsHumanDriver(p)) return (Key(p.TrainNumber), true);
+        if (_relay.Conductors().FirstOrDefault(c => c.ConnectionId == connectionId) is { } c && c.TrainNumber.Length > 0)
+            return (Key(c.TrainNumber), Approved(c));
         if (_relay.Riders().FirstOrDefault(c => c.ConnectionId == connectionId) is { } r && r.TrainNumber.Length > 0) return (Key(r.TrainNumber), false);
-        return null;
+        return p is { TrainNumber.Length: > 0 } ? (Key(p.TrainNumber), false) : null;
+    }
+
+    /// <summary>
+    /// その列車を実際に運転している運転士が許可した車掌か。中継（/crew）は列番の文字をそのまま比べるので、大文字・小文字などの表記だけが違う列番で
+    /// 運転士と車掌の両方になって自分で許可した人を、ここで除く。
+    /// </summary>
+    private bool Approved(ConductorInfo c) =>
+        _relay.DriverOfApproved(c.CrewId, c.TrainNumber) is { Length: > 0 } driver
+        && _players.SnapshotWithoutVirtualTrains().Any(p => p.CrewId == driver && IsHumanDriver(p) && Key(p.TrainNumber) == Key(c.TrainNumber));
+
+    /// <summary>操作の回数を1つ使う（空調と行先表示で共通）。残っていなければ false。</summary>
+    private bool Spend(string connectionId)
+    {
+        lock (_budgets)
+        {
+            var now = _time.GetTimestamp();
+            var left = _budgets.TryGetValue(connectionId, out var b)
+                ? Math.Min(CommandBurst, b.Left + _time.GetElapsedTime(b.At, now).TotalSeconds * CommandsPerSecond)
+                : CommandBurst;
+            var ok = left >= 1;
+            _budgets[connectionId] = (ok ? left - 1 : left, now);
+            return ok;
+        }
+    }
+
+    /// <summary>しばらく操作のない接続の記録を消す（回数が上限まで戻っているので、消しても結果は同じ）。</summary>
+    private void PurgeBudgets()
+    {
+        lock (_budgets)
+            foreach (var id in _budgets.Where(kv => _time.GetElapsedTime(kv.Value.At).TotalSeconds * CommandsPerSecond >= CommandBurst).Select(kv => kv.Key).ToList())
+                _budgets.Remove(id);
     }
 
     /// <summary>空調の操作（運転士・車掌だけ）。戻り値は、空なら成功、ほかは断った訳。</summary>
     public string SetAc(string connectionId, AcCommand? cmd)
     {
         if (cmd == null) return "操作が空です";
+        if (!Spend(connectionId)) return TooMany;
         if (TrainOf(connectionId) is not { } who) return "列車に乗っていません";
-        if (!who.Crew) return "乗務員だけが操作できます";
+        if (!who.Crew) return NotCrew;
         double outside = OutsideNow();
         lock (_lock)
         {
@@ -522,7 +615,7 @@ public sealed class CarMonitors : BackgroundService
                     return "操作が分かりません";
             }
 
-            if (idx.Any(i => layout.Slots[i].Set != null)) Save();
+            if (idx.Any(i => layout.Slots[i].Set != null)) CommandChanged();
             return "";
         }
     }
