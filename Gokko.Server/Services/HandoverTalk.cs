@@ -3,8 +3,8 @@ using Gokko.Common;
 namespace Gokko.Server.Services;
 
 /// <summary>引き継ぎの会話の1組。Old は乗ってきた人、New は交代する人、Riders は聞くだけの添乗（どれも接続ID）。
-/// InRange は、停止位置の前後 <see cref="HandoverTalk.Range"/> m にいて、会話と交代ができるか（false なら、同じ軌道回路に入ってきただけ）。</summary>
-public sealed record HandoverPair(CrewRole Role, string Old, string New, IReadOnlyList<string> Riders, bool InRange);
+/// Train は乗ってきた列車の運転士。InRange は、停止位置の前後 <see cref="HandoverTalk.Range"/> m にいて、会話と交代ができるか（false なら、同じ軌道回路に入ってきただけ）。</summary>
+public sealed record HandoverPair(CrewRole Role, string Old, string New, IReadOnlyList<string> Riders, string Train, bool InRange);
 
 /// <summary>
 /// 駅で交代する運転士どうし・車掌どうしの会話の組み合わせ（ダイヤ運転中だけ）。
@@ -57,7 +57,7 @@ public static class HandoverTalk
             if (next != null)
             {
                 used.Add(next.ConnectionId);
-                pairs.Add(new HandoverPair(CrewRole.Driver, old.ConnectionId, next.ConnectionId, Riders(old.TrainNumber, next.TrainNumber), inRange));
+                pairs.Add(new HandoverPair(CrewRole.Driver, old.ConnectionId, next.ConnectionId, Riders(old.TrainNumber, next.TrainNumber), old.ConnectionId, inRange));
             }
 
             if (conductors.FirstOrDefault(c => c.HandoverTalk && !used.Contains(c.ConnectionId) && c.TrainNumber == old.TrainNumber && c.CrewId.Length > 0 && approved(c.CrewId, old.TrainNumber)) is not { } from) continue;
@@ -67,7 +67,7 @@ public static class HandoverTalk
             if (to == null) continue;
             used.Add(from.ConnectionId);
             used.Add(to.ConnectionId);
-            pairs.Add(new HandoverPair(CrewRole.Conductor, from.ConnectionId, to.ConnectionId, Riders(old.TrainNumber, to.TrainNumber), inRange));
+            pairs.Add(new HandoverPair(CrewRole.Conductor, from.ConnectionId, to.ConnectionId, Riders(old.TrainNumber, to.TrainNumber), old.ConnectionId, inRange));
         }
 
         return pairs;

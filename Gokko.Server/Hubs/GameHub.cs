@@ -46,8 +46,8 @@ public sealed partial class GameHub(
             return new JoinResult { Message = "ログインが切れました。クライアントを起動し直して、ログインしてください" };
         crew.ConfirmToken(request.CrewToken); // 合言葉が合ったので、クライアントの仮の合い札を本物にする（タブレットなどでも使えるようになる）
 
-        // 交代したあと追従している人がつなぎ直した: 追従の続きにする（運転士に戻すと、前の列車が在線に出てしまう）
-        if (request.FollowTrain is { Length: <= 64 } follow && request.Mode == ShareMode.Shared && request.Role == CrewRole.Driver)
+        // 交代したあと追従している人がつなぎ直した: 追従の続きにする（元の役に戻すと、前の列車が在線に出たり、交代した人と乗務がぶつかったりする）
+        if (request.FollowTrain is { Length: <= 64 } follow && request.Mode == ShareMode.Shared && request.Role is CrewRole.Driver or CrewRole.Conductor)
         {
             if (!relay.IsRider(Context.ConnectionId))
             {
@@ -176,11 +176,13 @@ public sealed partial class GameHub(
         {
             relay.UpdateRider(Context.ConnectionId, report);
             // 交代を終えた人が運転画面を出た: 元の役に戻す（次の乗務を始められるように）
-            if (relay.FollowEnded(Context.ConnectionId, DateTime.UtcNow) is var (_, crewId))
+            if (relay.FollowEnded(Context.ConnectionId, DateTime.UtcNow) is var (origin, crewId))
             {
-                players.Add(Context.ConnectionId, ShareMode.Shared, crewId);
+                if (origin == CrewRole.Conductor) relay.AddConductor(Context.ConnectionId, crewId);
+                else players.Add(Context.ConnectionId, ShareMode.Shared, crewId);
                 relay.RemoveRider(Context.ConnectionId);
-                players.ApplyReport(Context.ConnectionId, report);
+                if (origin == CrewRole.Conductor) relay.UpdateConductor(Context.ConnectionId, report);
+                else players.ApplyReport(Context.ConnectionId, report);
                 broadcaster.Trigger();
             }
             return true;

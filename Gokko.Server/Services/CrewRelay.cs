@@ -243,6 +243,17 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
                 _approved.Add((newTrain, driver, c.CrewId));
     }
 
+    /// <summary>
+    /// 車掌の交代: 交代した車掌（社員番号 conductor）を、列車の運転士の許可済みにする。折り返しで列番が変わるときは、
+    /// 前の列番の運転士がそのまま折り返す場合にも効くように、両方の列番の運転士で覚える。
+    /// </summary>
+    public void ApproveSuccessor(string oldTrain, string newTrain, string conductor)
+    {
+        lock (_joinLock)
+            foreach (var d in _members.Values.Where(x => x.Role == CrewRole.Driver && x.TrainNumber.Length > 0 && (x.TrainNumber == oldTrain || x.TrainNumber == newTrain)))
+                _approved.Add((newTrain, d.CrewId, conductor));
+    }
+
     private static string Group(string train, CrewRole role) =>
         $"{role switch { CrewRole.Driver => "d", CrewRole.Rider => "r", CrewRole.StationStaff => "s", _ => "c" }}:{train}";
 
