@@ -213,11 +213,13 @@ internal sealed class RingTone : ISampleProvider
     }
 }
 
-/// <summary>一斉通告の開始チャイム（同梱の「ピン・ポン・パーン」。約3.6秒）。<see cref="Start"/> で頭から1回鳴らす。</summary>
+/// <summary>一斉通告の開始チャイム（同梱の「ピン・ポン・パーン」。約3.6秒）。<see cref="Start"/> で頭から1回鳴らす。
+/// 呼出に司令が応答したときは <see cref="StartAnswer"/>（呼出音の「ピン・ポン」を1回）。</summary>
 internal sealed class ChimeTone : ISampleProvider
 {
     private static readonly float[] Ordinary = Load("broadcast_chime.wav");
     private static readonly float[] Dispatch = Load("dispatch_broadcast_chime.wav");
+    private static readonly float[] Answer = Load("private_call_chime.wav");
     private readonly object _sync = new();
     private float[] _samples = Ordinary;
     private int _position = int.MaxValue;
@@ -255,6 +257,22 @@ internal sealed class ChimeTone : ISampleProvider
             _samples = dispatchNotice ? Dispatch : Ordinary;
             _position = 0;
         }
+    }
+
+    /// <summary>呼出に司令が応答したときのチャイムを、頭から鳴らす。</summary>
+    public void StartAnswer()
+    {
+        lock (_sync)
+        {
+            _samples = Answer;
+            _position = 0;
+        }
+    }
+
+    /// <summary>鳴っている途中か。</summary>
+    public bool Playing
+    {
+        get { lock (_sync) return _position < _samples.Length; }
     }
 
     public int Read(float[] buffer, int offset, int count)
