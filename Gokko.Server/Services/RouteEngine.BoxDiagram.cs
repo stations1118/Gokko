@@ -49,14 +49,14 @@ public sealed partial class RouteEngine
 
                 // 入換: 同じ編成をそのまま受け持つ折返しで、時刻表の折返しが「入換」のもの（番線に止めたままの折返しは入れない）
                 string? shunt = null;
-                if (mark == DutyRoster.MarkKeep && prevItem != null && prev!.To == from
+                if (mark == DutyRoster.MarkKeep && prevItem != null && prevItem.Kind != "便乗" && x.Kind != "便乗" && prev!.To == from
                     && (CancelledBase(prevItem.Train) ?? _data.DiaOf(prevItem.Train)) is { } pd
                     && _data.Turns.TurnOf(pd) is { Kind: "折返", How: "入換", Number: { } n } turn
                     && RailData.NormalizeTrain(n) == x.Train && !_data.StaysOnTrack(pd))
                     shunt = turn.Time;
 
                 var row = new BoxRow(x.Kind, x.Train, Text("type"), from, to, Text("dep"), Text("arr"), v["depIsArr"]?.GetValue<bool>() ?? false,
-                    mark, wait, gap?["note"]?.GetValue<string>().StartsWith("仮眠") ?? false,
+                    mark, wait, gap?["note"]?.GetValue<string>().Contains("仮眠") ?? false,
                     roster.TakesOver(duty.Id, x), roster.HandsOver(duty.Id, x), shunt, Text("cancel"));
                 rows.Add(row);
                 prev = row;

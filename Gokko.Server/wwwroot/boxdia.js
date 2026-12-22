@@ -47,10 +47,13 @@
     let y = head + 26, out = "", prev = null;
     const rows = [];
     for (const r of d.rows) {
+      const a = X(r.from), b = X(r.to), rev = b < a;
+      // 短い線は「取」「渡」の箱が列番を隠すので、列番を箱の上に上げる分だけ行をあける
+      const lift = (r.take || r.hand) && Math.abs(a - b) < 80 ? 16 : 0;
       // 前の列車との間
       if (prev) {
         const join = prev.to === r.from && r.mark !== "休憩";
-        const extra = r.mark === "休憩" ? 30 : r.shunt ? 22 : join ? 0 : 8;
+        const extra = (r.mark === "休憩" ? 30 : r.shunt ? 22 : join ? 0 : 8) + lift;
         const y0 = y - 36, y1 = y + extra;
         const min = r.wait != null ? `${r.wait}分` : "";
         const label = r.mark === "休憩" ? `${r.nap ? "仮眠" : "休憩"} ${min}` : r.mark === "－" || !r.mark ? "" : `${r.mark} ${min}`;
@@ -58,18 +61,17 @@
         else {
           const x = X(r.from), left = x > width / 2;
           if (join) out += `<line class="join${r.mark === "－" ? "" : " other"}" x1="${x}" y1="${y0}" x2="${x}" y2="${y1}"/>`;
-          const lx = join ? x + (left ? -6 : 6) : width / 2;
+          const lx = join ? x + (left ? -14 : 14) : width / 2; // 「取」「渡」の箱の外に出す
           const anchor = join ? (left ? "end" : "start") : "middle";
-          if (label) out += text(lx, (y0 + y1) / 2 + 4, "gap", label, anchor);
+          if (label) out += text(lx, lift ? y0 + 16 : (y0 + y1) / 2 + 4, "gap", label, anchor);
           if (r.shunt) {
             const bx = x + (left ? -70 : 70), by = (y0 + y1) / 2;
             out += `${text(bx + (left ? 24 : -24), by + 4, "tm", hm(r.shunt), left ? "start" : "end")}<g class="badge"><rect x="${bx - 18}" y="${by - 9}" width="36" height="18" rx="3"/>${text(bx, by + 4, "", "入換")}</g>`;
           }
         }
         y += extra;
-      }
+      } else y += lift;
 
-      const a = X(r.from), b = X(r.to), rev = b < a;
       const cls = r.cancel ? " off" : r.kind === "便乗" ? " ride" : r.kind === "入換" ? " shunt" : "";
       if (a === b) out += `<circle cx="${a}" cy="${y}" r="4" fill="${r.kind === "入換" ? "#35b86b" : "#4aa3ff"}"/>`;
       else out += `<line class="run${cls}" x1="${a}" y1="${y}" x2="${b}" y2="${y}"/>`;
@@ -79,7 +81,7 @@
       out += text(b + (rev ? -5 : 5), y + (same ? 18 : 4), "tm", hm(r.arr), rev ? "end" : "start");
       const no = r.train + (r.kind === "便乗" ? "（便）" : r.kind === "入換" ? "（入換）" : "");
       const mid = Math.min(width - 30, Math.max(30, (a + b) / 2));
-      out += text(mid, y - 7, "no", no);
+      out += text(mid, y - 7 - (lift ? 18 : 0), "no", no);
       if (r.cancel) out += text(mid, y + 15, "off-t", r.cancel);
       if (r.take) out += box(a, y - 12, "取");
       if (r.hand) out += box(b, y - 12, "渡");
@@ -120,6 +122,7 @@
     const body = el.querySelector(".bx-body");
     const draw = () => { body.innerHTML = d.rows.length ? svg(d, Math.max(300, body.clientWidth)) : `<span class="bx-none">列車がありません</span>`; };
     draw();
+    draw(); // 1回目で縦のスクロールバーが出ると幅が変わるので、その幅で描き直す
     el.boxDraw = draw;
   }
 

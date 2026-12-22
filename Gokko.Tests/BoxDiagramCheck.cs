@@ -55,6 +55,14 @@ public static class BoxDiagramCheck
                         need(rail.DiaOf(r.Train) == null || (r.Dep != null && r.Arr != null), $"{at} {r.Train}: 時刻がない");
                     }
 
+                    // 並びは左が館浜の側。便乗の列車との間に入換は出さない
+                    int At(string name) => box.Stations.IndexOf(name);
+                    need(At("館浜") <= 0, $"{at}: 館浜がいちばん左にない");
+                    need(At("大道寺") < 0 || At("赤山町") < 0 || At("大道寺") < At("赤山町"), $"{at}: 大道寺と赤山町の左右が逆");
+                    need(At("江原検") < 0 || At("大道寺") < 0 || At("江原検") < At("大道寺"), $"{at}: 江原検が大道寺の右にある");
+                    for (var i = 1; i < box.Rows.Count; i++)
+                        need(box.Rows[i].Shunt == null || (box.Rows[i].Kind != "便乗" && box.Rows[i - 1].Kind != "便乗"), $"{at} {box.Rows[i].Train}: 便乗との間に入換が出る");
+
                     shunts += box.Rows.Count(r => r.Shunt != null);
                     takes += box.Rows.Count(r => r.Take);
                     hands += box.Rows.Count(r => r.Hand);
