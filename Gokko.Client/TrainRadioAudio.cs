@@ -22,14 +22,24 @@ public sealed class TrainRadioAudio : VoiceAudioBase, ISoundSettingsAudio
     private readonly RingTone _ring = new();
     private readonly ChimeTone _chime = new();
     private long _chimeCallId;
+    private readonly ChimeTone _answerChime = new();
+    private string _answerKey = "";
 
     private volatile bool _micWanted;
+    private volatile bool _held;
     private volatile bool _micTest;
 
     private volatile TrainRadioState? _state;
     private volatile float _duck = 1f;
     private volatile float _micLevel;
     private volatile string _micKind = "";
+
+    /// <summary>保留: 通話はつないだまま、自分の声だけ送らない（受話はそのまま）。通話が終われば解除する。</summary>
+    public bool Hold
+    {
+        get => _held;
+        set => _held = value && _state is { MyCall: not null, PhoneLinked: false };
+    }
 
     /// <summary>聞き取り（自動の相手と話すとき）。無線機の画面が入れる。null なら聞き取らない。</summary>
     public RadioListener? Listener { get; set; }
@@ -69,7 +79,7 @@ public sealed class TrainRadioAudio : VoiceAudioBase, ISoundSettingsAudio
         _duck = protectionAlarm ? .18f : 1f;
         _micLevel *= .8f;
 
-        EnsureOutput("受話の音を出せません: ", _ring, _chime);
+        EnsureOutput("受話の音を出せません: ", _ring, _chime, _answerChime);
         var volume = Math.Clamp(_settings.Volume, 0, 1);
 
         // 声: 聞こえる通話の話し手だけ残す。人ごとの音量・無線風をかけ直す
@@ -124,19 +134,32 @@ public sealed class TrainRadioAudio : VoiceAudioBase, ISoundSettingsAudio
         }
 
         _chime.Gain = volume * _duck; // 防護受報中は小さく（防護の警報を優先）
+
+        // 列車からの呼出に司令が応答した: 呼んだ人と応答した司令員で1回鳴らす（スマホが受話器なら、スマホで鳴る）
+        if (_state is { MyCall: { AnsweredId: > 0 } answered } s0
+            && (answered.Caller?.Id == s0.SelfId || answered.Dispatcher.Id == s0.SelfId)
+            && $"{s0.SelfId}/{answered.AnsweredId}" is var key && key != _answerKey)
+        {
+            _answerKey = key;
+            if (!s0.PhoneLinked) _answerChime.StartAnswer();
+        }
+
+        _answerChime.Gain = volume * _duck;
         var myBroadcast = _state?.MyCall is { IsBroadcast: true };
 
         // 呼出音: 司令員に、応答待ちの呼出があるとき（通話中は小さく。一斉通告中は鳴らさない）
         // 運転士・車掌には、司令員からの個別呼出の着信音
         var ringing = online && ((_state is { IsDispatcher: true, Requests.Count: > 0 } && !myBroadcast) || _state?.Incoming != null);
-        _ring.Gain = ringing ? (_state!.MyCall != null ? .18f : .65f) * volume * _duck : 0f;
+        _ring.Gain = ringing && !_answerChime.Playing ? (_state!.MyCall != null ? .18f : .65f) * volume * _duck : 0f;
 
         // マイク: 自分が通話の当事者のとき（一斉通告なら司令員だけ。チャイムを待たずにすぐ開く）。音の設定のテスト中も開く
         _micWanted = online && _state?.MyCall != null && !_state.PhoneLinked; // スマホを受話器にしているあいだは開かない
         var open = _micWanted || _micTest;
         if (open && _mic == null && Environment.TickCount64 >= _micRetryTick) StartMicrophone("（Windows の設定で、マイクの使用を許可してください）");
         if (!open && _mic != null) StopMicrophone();
-        if (!_micWanted) _transmitting = false;
+        // 通話が終わったら（スマホへの切り替えも）保留を解除する。状態が一時的に届かないだけでは解除しない（切断は Suspend で解除）
+        if (_state != null && (_state.MyCall == null || _state.PhoneLinked)) _held = false;
+        if (!_micWanted || _held) _transmitting = false;
     }
 
     private static IEnumerable<TrainRadioSpeaker> Speakers(TrainRadioCall call)
@@ -188,7 +211,7 @@ public sealed class TrainRadioAudio : VoiceAudioBase, ISoundSettingsAudio
         var now = Environment.TickCount64;
         if (peak >= _settings.Gate) _gateOpenUntil = now + (long)GateHold.TotalMilliseconds;
         var open = now < _gateOpenUntil;
-        _transmitting = open && _micWanted;
+        _transmitting = open && _micWanted && !_held;
         if (!_transmitting)
         {
             Listener?.End(); // ひとことが終わった: 聞き取った文を送る
@@ -256,6 +279,7 @@ public sealed class TrainRadioAudio : VoiceAudioBase, ISoundSettingsAudio
     /// <summary>切断したとき: マイクと受話を止める。</summary>
     public void Suspend()
     {
+        _held = false;
         Synchronize(null, false, false);
         RemoveVoices(_voices);
     }
