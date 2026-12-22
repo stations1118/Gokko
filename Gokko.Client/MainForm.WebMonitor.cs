@@ -75,7 +75,12 @@ public sealed partial class MainForm
         };
         Deactivate += (_, _) => ReleaseMonitorKeys(); // ほかのウィンドウに移ったら、押しているものを離す
         // 列番の入力（キーボードでも打てる）は、打つたびに反映する
-        _trainBox.TextChanged += (_, _) => { if (_pageIndex == _trainPage) UpdateWebMonitor(); };
+        void TrainInputChanged() { if (_pageIndex == _trainPage) UpdateWebMonitor(); }
+        _trainBox.TextChanged += (_, _) => TrainInputChanged();
+        // 入力位置の線も、動かしたとき・入力できなくなったときにすぐ反映する
+        _trainBox.KeyUp += (_, _) => TrainInputChanged();
+        _trainBox.GotFocus += (_, _) => TrainInputChanged();
+        _trainBox.LostFocus += (_, _) => TrainInputChanged();
         SetupMonitorDevices();
     }
 

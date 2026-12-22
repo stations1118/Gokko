@@ -23,7 +23,7 @@ public sealed partial class MainForm
             "state" => StateScreenState(snap, _stateView),
             "route" => RouteState(),
             "door" => DoorState(snap),
-            "train" => TrainInputState(_trainBox.Text),
+            "train" => TrainInputState(_trainBox.Text, _trainBox.Focused || _previewMode),
             "disp" => DispState(_dispDestMode, _dispDestPage, _dispPendType, _dispPendDest, DispKeysEnabled),
             "comm" => new { broadcast = _broadcastPage >= 0 },
             "pair" => PairState(),
@@ -115,7 +115,7 @@ public sealed partial class MainForm
         {
             train,
             disp = _dispTitle.Text,
-            info = _infoLabel.Text,
+            info = MonitorInfo,
             alert = _infoLabel.ForeColor == Mon.Red,
             speed = speed is { } v ? Math.Round(v).ToString("0") : "",
             handle = NotchText(snap),
@@ -129,6 +129,11 @@ public sealed partial class MainForm
             blink = _previewBlink // 見本の画像だけ。ふだんはページが 0.5 秒ごとに点滅させる
         };
     }
+
+    /// <summary>上の段の現在地の行。現在地だけ、駅を列車の走る順に並べる（今の画面の表示は変えない）。</summary>
+    private string MonitorInfo => _shownPosition is { Length: > 0 } p
+        ? _infoLabel.Text.Replace($"現在地　{p}", $"現在地　{PositionText.InTravelOrder(p, MonitorDown)}")
+        : _infoLabel.Text;
 
     private string MonitorTrain => _trainTitle.Text == "―" ? "" : _trainTitle.Text;
 
@@ -320,7 +325,8 @@ public sealed partial class MainForm
         var door = _crewPanel?.MonitorDoorState() ?? default;
         if (_previewMode) // 見本の画像: 左が開いている（走っていれば開は押せない）
             door = new(_role == CrewRole.Driver, _previewSpeed > 0.5f, _previewSpeed > 0.5f, !(_previewSpeed > 0.5f), false, false);
-        if (door.AllClose) _monitorDoorSides = (false, false);
+        if (_role == CrewRole.Driver) _monitorDoorSides = (door.LeftOpen, door.RightOpen); // 運転士は OpenDoorSides が閉まりきるまで保持している
+        else if (door.AllClose) _monitorDoorSides = (false, false);
         else if (door.LeftOpen || door.RightOpen) _monitorDoorSides = (door.LeftOpen, door.RightOpen);
         var any = !_monitorDoorSides.Left && !_monitorDoorSides.Right; // 開けた側が分からなければ両側に出す
 
@@ -329,11 +335,14 @@ public sealed partial class MainForm
         return new { down = MonitorDown, ready = door.Ready, locked = door.Locked, cars };
     }
 
-    private object TrainInputState(string input)
+    /// <summary>typing はキーボードの入力を受け付けているか（PC だけ）。そのあいだは、入力位置（caret）と選んでいる文字数（sel）も送る。</summary>
+    private object TrainInputState(string input, bool typing = false)
     {
         return new
         {
             input,
+            caret = typing ? _trainBox.SelectionStart : (int?)null,
+            sel = typing ? _trainBox.SelectionLength : 0,
             confirmed = _confirmedTrain,
             pending = input.Trim() != _confirmedTrain,
             prefixes = string.Concat(input.TakeWhile(c => TrainPrefixes.Contains(c.ToString()))),
