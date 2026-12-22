@@ -83,6 +83,13 @@ public sealed partial class RouteEngine
                 return _runs.Values.SelectMany(r => r.Requests.Where(q => StillHeld(r, q)))
                     .Select(q => (q.Def.Interlock, q.Def.Name)).Distinct().ToList();
         };
+        central.AutoOpenRoutes = () =>
+        {
+            lock (_lock)
+                return _runs.Values.Where(r => r.HasPosition).SelectMany(r => r.Requests)
+                    .Where(q => !q.Released && q.CancelledUtc == null && q.Seen).Select(q => (q.Def.Interlock, q.Def.Name))
+                    .Concat(_dispatch.Where(d => d.Seen).Select(d => (d.Def.Interlock, d.Def.Name))).Distinct().ToList();
+        };
         central.AutoHeldRoutes = () =>
         {
             var now = DateTime.UtcNow;

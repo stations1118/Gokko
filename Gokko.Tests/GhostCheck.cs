@@ -99,11 +99,52 @@ public static class GhostCheck
             var train = Held(PlayerRegistry.AiPrefix);
             need(!train.Contains(Panel), $"てこを戻したら、引き継いだ列車からも 8R が消える（いま {Text(train)}）");
             need(own.All(train.Contains), $"引き継いだ列車は、自分の進路 {Text(own)} を持ち続ける（いま {Text(train)}）");
+
+            Boundary(ai, rail, need);
         }
         finally
         {
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             try { temp.Delete(true); } catch (IOException) { /* 使用中なら残す */ }
         }
+    }
+
+    /// <summary>
+    /// 盤の進路へ入る境で、在線が出たり消えたりしない。列車の在線が進路の回路に出ると、盤は進路を一覧から外す。そのとき列車が
+    /// 「まだ入っていない」とみなすと、道筋を縮めて在線が消え、てこが倒れたままの進路ができ直して、在線と信号が点滅する。
+    /// </summary>
+    private static void Boundary(AiTrains ai, RailData rail, Action<bool, string> need)
+    {
+        const System.Reflection.BindingFlags Any = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static
+            | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+        var type = typeof(AiTrains);
+        var t = ((System.Collections.IDictionary)type.GetField("_trains", Any)!.GetValue(ai)!).Values.Cast<object>().First();
+        T Get<T>(string name) => (T)t.GetType().GetProperty(name, Any)!.GetValue(t)!;
+        var path = Get<System.Collections.IList>("Path");
+        var info = Get<PlayerInfo>("Info");
+        var panel = Get<HashSet<(string, string)>>("PanelRoutes");
+        var route = rail.Routes[Panel];
+        var circuit = route.Circuits[0];
+        var start = Get<double>("PathEnd");
+        var before = path.Count;
+        var occupied = 0;
+        for (var step = -20; step <= 10; step++)
+        {
+            while (path.Count > before) path.RemoveAt(before);
+            var circuits = Activator.CreateInstance(type.GetNestedType("SegCircuit", Any)!, circuit, start, start + 100)!;
+            var list = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(circuits.GetType()))!;
+            list.Add(circuits);
+            path.Add(Activator.CreateInstance(type.GetNestedType("Seg", Any)!, "8R", route, start, start + 100, list));
+            info.GameRoutes.Add(Panel); panel.Add(Panel);
+            t.GetType().GetProperty("Head", Any)!.SetValue(t, start + step * 0.1);
+            void Update() => type.GetMethod("UpdateInfo", Any)!.Invoke(ai, [t]);
+            Update();
+            if (!info.TrackCircuits.Contains(circuit)) continue;
+            occupied++;
+            type.GetMethod("SyncPanelRoutes", Any)!.Invoke(null, [t, new HashSet<(string, string)>()]);   // 列車が入ったので、盤の一覧から外れた
+            Update();
+            need(info.TrackCircuits.Contains(circuit), $"先頭が境の {step * 0.1:0.0}m にいる列車の在線が、盤の一覧から進路が外れても残る");
+        }
+        need(occupied > 0, "前提: 境を越えた列車は、進路の最初の回路にいる");
     }
 }
