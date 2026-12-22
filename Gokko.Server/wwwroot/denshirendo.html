@@ -93,6 +93,7 @@
     <button class="sub" id="popUrl" title="ほかの画面を小窓で開く">ほか…</button>
     <button class="sub" id="clockBtn" title="時計を出す・しまう">時計</button>
     <button class="sub" id="phoneBtn" title="内線電話機を出す・しまう">電話</button>
+    <button class="sub" id="soundBtn" title="黄色のときは、押すと接近音が鳴るようになります">音</button>
     <button class="sub" id="who">ログイン</button>
     <button class="sub" data-menu-link onclick="location.href='menu.html'">メニュー</button>
   </footer>
@@ -219,9 +220,9 @@
     // 選んである発点から、この着点までの進路（サーバーも同じ選び方: いちばん新しく倒したてこ）
     const r = ST[d.st].data.routes.find(r => r.dest === d.id && selected(d.st, r.lever, r.side));
     if (!r) return;
-    // 単線区間の向きは自動で合わせる（出す進路は R、受ける進路は L）
+    // 単線区間の向きは自動で合わせる（てこは L = 下り、R = 上り。駅データの outSide が、出す向き）
     for (const dr of ST[d.st].data.directions || []) {
-      const want = dr.out.includes(r.name) ? 'R' : dr.in.includes(r.name) ? 'L' : null;
+      const outSide = dr.outSide || 'R', want = dr.out.includes(r.name) ? outSide : dr.in.includes(r.name) ? (outSide === 'R' ? 'L' : 'R') : null;
       if (want && s.dir[dr.n] !== want) await send(d.st, 'direction', dr.n, want);
     }
     await send(d.st, 'dest', d.id);
@@ -428,8 +429,7 @@
 
     for (const { d, t } of dirEls) {
       const a = S(d.st)?.dirActual?.[d.n];
-      const right = a === 'L' ? d.L === 'R' : a === 'R' ? d.L !== 'R' : null;
-      t.textContent = right == null ? '' : right ? '▶' : '◀';
+      t.textContent = a === 'R' ? '▶' : a === 'L' ? '◀' : '';   // R = 上り（右）、L = 下り（左）
     }
 
     // 列番: 列車が踏んでいる回路のうち、画面にあるものの上（上り線）か下（下り線）に箱
@@ -461,15 +461,54 @@
       : anySel ? '着点を選んでください' : L.stations.some(local) ? '発点を選んでください' : '';
   }
 
+  // ---- 接近音 ----
+  // 画面の両端の駅間に、こちらへ向かう列車が入ってから出るまで鳴らす（鳴っているかはサーバーが決める。駅データの approachBells）。
+  // 音は1秒。後ろに2秒の無音を付けた3秒の音をくり返して、3秒ごとに鳴らす（タイマーで鳴らすと、裏のタブで間隔が延びる）
+  const CHIME = { up: 'denshirendo/sounds/denshi_up.wav', down: 'denshirendo/sounds/denshi_down.wav' }, CHIME_EVERY = 3;
+  const Chime = (() => {
+    let ctx = null;
+    const bufs = {}, playing = {}, want = {};
+    function init() {
+      ctx = new (window.AudioContext || window.webkitAudioContext)();
+      ctx.onstatechange = apply;
+      for (const [id, url] of Object.entries(CHIME))
+        fetch(url).then(r => r.ok ? r.arrayBuffer() : Promise.reject(r.status)).then(a => ctx.decodeAudioData(a)).then(b => {
+          const loop = ctx.createBuffer(b.numberOfChannels, Math.round(ctx.sampleRate * CHIME_EVERY), ctx.sampleRate);
+          for (let c = 0; c < b.numberOfChannels; c++) loop.copyToChannel(b.getChannelData(c).subarray(0, loop.length), c);
+          bufs[id] = loop; apply();
+        }).catch(e => console.warn('接近音を読めません', url, e));
+    }
+    function apply() {
+      if (!ctx) return;
+      const run = ctx.state === 'running';
+      document.getElementById('soundBtn').classList.toggle('on', !run);
+      for (const id in CHIME) {
+        if (want[id] && run && bufs[id] && !playing[id]) {
+          const s = playing[id] = ctx.createBufferSource();
+          s.buffer = bufs[id]; s.loop = true; s.connect(ctx.destination); s.start();
+        } else if (!want[id] && playing[id]) { playing[id].stop(); delete playing[id]; }
+      }
+    }
+    const unlock = () => { if (ctx && ctx.state !== 'running') ctx.resume().then(apply).catch(() => {}); };
+    // ブラウザは、画面を一度操作するまで音を出さない
+    for (const e of ['pointerdown', 'keydown']) window.addEventListener(e, unlock, true);
+    return { init, set(map) { for (const id in CHIME) want[id] = !!map[id]; apply(); }, get playing() { return Object.keys(playing); } };
+  })();
+  function drawBells() {
+    const map = {};
+    for (const st of L.stations) for (const [id, b] of Object.entries(S(st)?.bells || {})) if (b.ringing && ST[st].live) map[id] = true;
+    Chime.set(map);
+  }
+
   // ---- つなぐ ----
   // 左上の ＊: どの駅ともつながっているときだけ点滅
   function beat() { document.getElementById('beat').classList.toggle('live', L.stations.every(s => ST[s]?.live)); }
 
   function connect(st) {
     const es = new EventSource(`/api/relay/${st}/events`);
-    es.onmessage = e => { const m = JSON.parse(e.data); ST[st].S = m.state; ST[st].live = true; document.getElementById('lost').style.display = 'none'; beat(); draw(); };
+    es.onmessage = e => { const m = JSON.parse(e.data); ST[st].S = m.state; ST[st].live = true; document.getElementById('lost').style.display = 'none'; beat(); draw(); drawBells(); };
     es.onerror = () => {
-      ST[st].live = false; document.getElementById('lost').style.display = 'block'; beat();
+      ST[st].live = false; document.getElementById('lost').style.display = 'block'; beat(); drawBells();
       // ブラウザがつなぎ直しをやめた（サーバーがエラーを返したなど）ときは、少し待って自分でつなぎ直す
       if (es.readyState === EventSource.CLOSED) { es.close(); setTimeout(() => connect(st), 3000); }
     };
@@ -500,6 +539,7 @@
       return;
     }
     build();
+    Chime.init();
     for (const st of L.stations) connect(st);
     pollTid();
     draw();
