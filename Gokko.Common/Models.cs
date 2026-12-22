@@ -137,6 +137,12 @@ public sealed class ClientReport
 
     public float PlatformRemaining { get; set; }
 
+    /// <summary>先頭から、この列車の両数の停止位置までの残り（m。過ぎたら負）。引き継ぎの会話の範囲に使う。駅が分からない・古いクライアントなら null。</summary>
+    public float? StopRemaining { get; set; }
+
+    /// <summary>引き継ぎの会話に対応したクライアントか（対応していない相手とつなぐと、片方だけマイクが開くため）。</summary>
+    public bool HandoverTalk { get; set; }
+
     /// <summary>扉が開いているか（駅係員の画面の在線と、駅係員が聞く車内放送のこもり方に使う）。運転士と、自動運転の車掌が送る。</summary>
     public bool DoorsOpen { get; set; }
 }

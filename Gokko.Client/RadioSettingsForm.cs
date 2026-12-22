@@ -97,6 +97,11 @@ public sealed class RadioSettingsForm : Form
         mic.Controls.Add(Hint("縦の線より大きい音だけを送ります。声を出してもメーターが線に届かないなら、感度（ブースト）を上げるか線を下げてください。話していないときに線を越えるなら、線を上げてください。"));
         mic.Controls.Add(_micState);
 
+        // ---- 引き継ぎの会話 ----
+        var handover = NewCard(page, "引き継ぎの会話", "ダイヤ運転中、駅の停止位置の前後20mで、交代する運転士どうし・車掌どうしが話せます。範囲にいる間は自動で入になります。");
+        AddCheck(handover, "自分の声をミュートする", "引き継ぎの会話では、マイクの声を送りません。相手の声は聞こえます（音量は連絡音量と同じ）。",
+            settings.HandoverMute, v => settings.HandoverMute = v);
+
         // ---- 出力デバイス ----
         var output = NewCard(page, "出力デバイス", "受話の声を流すスピーカー。列車無線と放送装置（車内放送・車外放送・インターホン）で別々に選べます。選んだデバイスが見つからないときは、Windows の既定のスピーカーを使います。");
         AddDeviceBox(output, "列車無線の出力デバイス", "Windows の既定のスピーカー", "選んでいたデバイスは、今はつながっていません", RadioMicrophone.OutputDevices,

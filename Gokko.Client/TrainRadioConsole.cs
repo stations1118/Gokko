@@ -1107,6 +1107,9 @@ public sealed class TrainRadioConsole : Form
     // ---- 終わり ----
 
     /// <summary>サーバーから抜けたとき: マイクと受話を止める。</summary>
+    /// <summary>通話のマイクを開いているか（その声を、引き継ぎの会話へ送らないため）。</summary>
+    public bool MicOpen => _audio.MicOpen;
+
     public void StopForDisconnect() => _audio.Suspend();
 
     protected override async void OnFormClosing(FormClosingEventArgs e)

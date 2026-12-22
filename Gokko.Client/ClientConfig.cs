@@ -317,6 +317,9 @@ public sealed class RadioSettings
     /// <summary>列車の放送装置: 送る声の音量（0〜2。マイクの感度をかけたあとに、さらにかける。放送・連絡で共通）。</summary>
     public float OnboardSendGain { get; set; } = 1f;
 
+    /// <summary>引き継ぎの会話（駅で交代する相手と、範囲にいる間は自動で入）で、自分の声を送らない（ミュート。相手の声は聞こえる）。</summary>
+    public bool HandoverMute { get; set; }
+
     /// <summary>列車の放送装置: 自分が話した声を、スピーカー越しの音にして自分でも聞く（モニター。音量の確認用）。</summary>
     public bool OnboardMonitor { get; set; }
 

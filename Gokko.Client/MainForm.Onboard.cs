@@ -284,8 +284,20 @@ public sealed partial class MainForm
 
     private static string ChannelName(OnboardChannel c) => c switch
     {
-        OnboardChannel.Inside => "車内放送", OnboardChannel.Outside => "車外放送", OnboardChannel.Intercom => "連絡", OnboardChannel.Station => "駅の放送", _ => ""
+        OnboardChannel.Inside => "車内放送", OnboardChannel.Outside => "車外放送", OnboardChannel.Intercom => "連絡", OnboardChannel.Station => "駅の放送", OnboardChannel.Handover => "引き継ぎ", _ => ""
     };
+
+    private bool _handoverTold; // 引き継ぎの会話が始まったことを知らせたか
+
+    /// <summary>引き継ぎの会話で、自分の声が送られているか・送られていない理由。</summary>
+    private string HandoverNote(OnboardState st) =>
+        !st.CanHandover ? ""
+        : st.PhoneMic ? "（スマホのマイクを使っている間は話せません）"
+        : st.Intercom ? "（話すには連絡を切ってください）"
+        : st.Broadcast != OnboardChannel.None && st.BroadcasterId == st.SelfId ? "（話すには放送を切ってください）"
+        : _config.Radio.HandoverMute ? "（ミュート中）"
+        : _onboardAudio?.HandoverHold == true ? "（無線・電話の間は声を送りません）"
+        : "（マイク入）";
 
     private void UpdateOnboard()
     {
@@ -302,7 +314,17 @@ public sealed partial class MainForm
             _onboardAudio.Occupancy = seat >= 0 && seat < occupancy.Count ? occupancy[seat] : -1;
             _onboardAudio.DoorsClosed = _crewPanel?.DoorsClosed == true; // ドアが閉まっていれば、駅係員の放送をこもらせる
         }
+        if (_onboardAudio != null) _onboardAudio.HandoverHold = _voiceConsole?.MicOpen == true || _extPhone?.MicOpen == true;
         _onboardAudio?.Synchronize(st, online);
+
+        // 引き継ぎの会話は自動で入になるので、始まったことを音とお知らせで伝える
+        var handover = st?.CanHandover == true;
+        if (handover && !_handoverTold)
+        {
+            KeyBeep.Notice();
+            ShowMessage($"引き継ぎの会話ができます{HandoverNote(st!)}");
+        }
+        _handoverTold = handover;
 
         // 状態
         if (!_server.IsJoined) SetOnboardStatus("サーバーに接続すると使えます", Color.Gray);
@@ -314,6 +336,8 @@ public sealed partial class MainForm
             var who = st.BroadcasterId == st.SelfId ? "自分" : st.Members.FirstOrDefault(m => m.Id == st.BroadcasterId)?.Label ?? "";
             SetOnboardStatus($"列番 {st.TrainNumber}　● {ChannelName(st.Broadcast)}", st.Broadcast == OnboardChannel.Outside ? OutsideColor : InsideColor);
         }
+        else if (st.HandoverMembers.Count > 0)
+            SetOnboardStatus($"引き継ぎの会話　{string.Join("・", st.HandoverMembers.Select(m => m.Label))}" + HandoverNote(st), Color.FromArgb(32, 36, 44));
         else SetOnboardStatus($"列番 {st.TrainNumber}　", Color.FromArgb(32, 36, 44));
 
         // 乗っている人
@@ -328,13 +352,13 @@ public sealed partial class MainForm
             var speaking = _onboardAudio?.Speaking ?? [];
             if (speaking.Count > 0)
                 members += "\n受話中: " + string.Join("、", speaking.Select(k =>
-                    $"{st.Members.FirstOrDefault(m => m.Id == k.Sender)?.Label ?? (k.Channel == OnboardChannel.Station ? "駅係員" : "")}（{ChannelName(k.Channel)}）"));
+                    $"{st.Members.Concat(st.HandoverMembers).FirstOrDefault(m => m.Id == k.Sender)?.Label ?? (k.Channel == OnboardChannel.Station ? "駅係員" : "")}（{ChannelName(k.Channel)}）"));
         }
 
         if (_onboardMembers.Text != members) _onboardMembers.Text = members;
 
         // ボタン
-        var canTalk = st?.CanTalk == true;
+        var canTalk = st is { CanTalk: true, HandoverOnly: false };
         var otherBroadcasting = st != null && st.Broadcast != OnboardChannel.None && st.BroadcasterId != st.SelfId;
         // 車内・車外・連絡はどれか1つ（押すと、ほかの2つは切れる。サーバーが切り替える）
         SetToggle(_insideButton, st is { Broadcast: OnboardChannel.Inside } && st.BroadcasterId == st.SelfId, canTalk && !otherBroadcasting, PressedColor);

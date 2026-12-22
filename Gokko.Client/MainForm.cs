@@ -1665,6 +1665,7 @@ public sealed partial class MainForm : Form
             TrainNumberTyped = _confirmedTrain.Length > 0, // 入力欄の列番か（ダイヤ運転中は手入力が要る）
             Passenger = _role == CrewRole.Rider && _config.Passenger,
             AutoDriving = _role == CrewRole.Conductor && _crewPanel?.AutoDriving == true,
+            HandoverTalk = _onboardAudio != null,
             Link = _link.Health
         };
         if (shared && gameConnected && game != null)
@@ -1687,6 +1688,7 @@ public sealed partial class MainForm : Form
                 report.PlatformDir = platform.Dir;
                 report.PlatformTrack = platform.Track;
                 report.PlatformRemaining = (float)platform.Remaining;
+                report.StopRemaining = (float)platform.StopRemaining;
                 report.DoorsOpen = _crewPanel.DoorsClosed == false;
             }
             report.Stops = game.Stops;

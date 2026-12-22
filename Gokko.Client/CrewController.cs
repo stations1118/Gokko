@@ -1414,10 +1414,10 @@ public sealed class CrewController
     private StopDistance _platformDistance = new(null, true, PlatformPassedBeyond);
 
     /// <summary>
-    /// 近づいている（止まっている・過ぎたばかりの）駅と、先頭から6両停目までの残り（m）。運転士と、自動運転の車掌が出す（サーバーへの報告に載せる）。
+    /// 近づいている（止まっている・過ぎたばかりの）駅と、先頭から6両停目までの残り（m。StopRemaining はこの列車の両数の停目まで）。運転士と、自動運転の車掌が出す（サーバーへの報告に載せる）。
     /// 分からなければ null。
     /// </summary>
-    public (string Station, string Dir, string Track, double Remaining)? Platform { get; private set; }
+    public (string Station, string Dir, string Track, double Remaining, double StopRemaining)? Platform { get; private set; }
     private StopTargetTable? _stopTable; // 停目の表（乗務を始めたときにサーバーから読む。読めなければ null。運転士は読めるまで読み直す）
     private bool _stopTableLoading;
     private long _stopTableTriedMs;
@@ -1509,7 +1509,7 @@ public sealed class CrewController
             _game.Latest?.TrackCircuits ?? []);
         // ホームの位置（駅係員の放送の範囲）: 6両停目までの残り
         var p = _platformDistance.Update(input);
-        Platform = p.Kind == StopDistanceKind.None || p.Station.Length == 0 ? null : (p.Station, p.Dir, p.Track, _platformDistance.SixCarRemaining(p, cars));
+        Platform = p.Kind == StopDistanceKind.None || p.Station.Length == 0 ? null : (p.Station, p.Dir, p.Track, _platformDistance.SixCarRemaining(p, cars), p.Remaining);
         return _stopDistance.Update(input);
     }
 

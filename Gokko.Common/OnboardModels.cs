@@ -21,7 +21,10 @@ public enum OnboardChannel
     /// <summary>
     /// 駅係員の放送（ホームの拡声器）。放送範囲（スイッチ）のホームの範囲にいる列車の運転士・車掌・添乗と、そのホームに立つ駅係員に聞こえる。
     /// </summary>
-    Station = 4
+    Station = 4,
+
+    /// <summary>引き継ぎの会話（駅で交代する運転士どうし・車掌どうし。乗客でない添乗にも聞こえる）。範囲にいる間、自動で入になる。</summary>
+    Handover = 5
 }
 
 /// <summary>放送装置の音声 40ms 分。</summary>
@@ -107,6 +110,15 @@ public sealed class OnboardState
 
     /// <summary>同じ列車に乗っている人（自分も入る）。</summary>
     public List<OnboardMember> Members { get; set; } = new();
+
+    /// <summary>引き継ぎの会話の声が届く相手（自分は入れない。空なら会話の範囲にいない）。添乗には、話している人が入る。</summary>
+    public List<OnboardMember> HandoverMembers { get; set; } = new();
+
+    /// <summary>引き継ぎの会話だけができる（交代を待っている、まだ乗務を許可されていない車掌）。放送・連絡は使えない。</summary>
+    public bool HandoverOnly { get; set; }
+
+    /// <summary>引き継ぎの会話で話せるか（交代する2人だけ。添乗は聞くだけ）。</summary>
+    public bool CanHandover => HandoverMembers.Count > 0 && Role is (CrewRole.Driver or CrewRole.Conductor);
 
     /// <summary>自分が話せるか（運転士と、乗務を許可された車掌）。</summary>
     public bool CanTalk => Role is CrewRole.Driver or CrewRole.Conductor or CrewRole.StationStaff;
