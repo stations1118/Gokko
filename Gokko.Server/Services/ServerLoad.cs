@@ -87,6 +87,14 @@ public sealed class ServerLoad(PlayerRegistry players, ILogger<ServerLoad>? logg
             .Take(count)
             .ToList();
 
+    private long _version;
+
+    /// <summary>View の内容の版。5秒ごとに測るたびに増える（増えるまで View の内容は変わらない）。</summary>
+    public long Version => Interlocked.Read(ref _version);
+
+    /// <summary>グラフの1点。画面が使う項目だけにする（Sample の全項目を720件返すと、応答が 200KB を超える）。</summary>
+    public sealed record HistoryPoint(double CpuPercent, double ProcessMb, double? MachineAvailableMb, double BroadcastAvgMs, double BroadcastMaxMs);
+
     public object View()
     {
         lock (_lock)
@@ -95,7 +103,7 @@ public sealed class ServerLoad(PlayerRegistry players, ILogger<ServerLoad>? logg
                 cores = Environment.ProcessorCount,
                 intervalSeconds = (int)SampleInterval.TotalSeconds,
                 current = _history.Count > 0 ? _history[^1] : null,
-                history = _history.ToList(),
+                history = _history.Select(s => new HistoryPoint(s.CpuPercent, s.ProcessMb, s.MachineAvailableMb, s.BroadcastAvgMs, s.BroadcastMaxMs)).ToList(),
                 work = Top(_workHistory, 20), // 直近1分の、画面の API・ハブの呼び出し（時間の多い順）
             };
     }
@@ -151,6 +159,7 @@ public sealed class ServerLoad(PlayerRegistry players, ILogger<ServerLoad>? logg
                     if (_history.Count > HistoryCount) _history.RemoveAt(0);
                     _workHistory.Enqueue(work);
                     while (_workHistory.Count > WorkHistoryCount) _workHistory.Dequeue();
+                    Interlocked.Increment(ref _version);
                     if (_minute.Count > 0 && _minute[0].Utc.ToLocalTime().Minute != s.Utc.ToLocalTime().Minute)
                     {
                         minute = _minute.ToList();
