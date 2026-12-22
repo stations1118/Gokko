@@ -6,7 +6,7 @@
 <title>出勤簿</title>
 <style>
   /* 出勤簿: 上から 自分の出勤 → 行路と担当する運転士・車掌 → 各駅の信号扱い → 司令員。一覧はログインなしで見られる（名前だけを出す）
-     ログインしていれば、空いている行路を選んで出勤・退勤できる
+     ログインしていれば、空いている行路を選んで運転士か車掌で出勤・退勤できる
      色は乗務タブレット・乗務メニューにそろえる */
   :root {
     --bg: #1b2533; --panel: #22304a; --bar: #26354b; --fg: #e8eef6; --muted: #93a3b8; --line: #33445c;
@@ -109,7 +109,8 @@
 <script>
   // 行路の一覧（/api/tid/duties）と、司令員・信号扱いの出勤（/api/tid/crew/role-attendance）を5秒ごとに読む
   // 運転士: 行路の担当者（臨変も）。乗務の［出勤］をしていれば「出勤」、していなければ「未出勤」。いまその行路の列車を運転していれば緑の点
-  // 車掌: その行路のいま乗る列車に、車掌として乗っている人
+  // 車掌: 車掌として出勤した人（「出勤」。いま車掌として乗っていれば緑の点）と、その行路のいま乗る列車に車掌として乗っている人
+  // ログインしていて運転士でも車掌でもなく、車掌の枠が空いていれば［車掌で出勤］を出す（運転士の有無は問わない。列車の車掌の操作には、今までどおり運転士の許可が要る）
   // ログインしていて行路を持っていなければ、選べる行路（空いていて、ほかの人の行路と列車が重ならない）に［この行路で出勤］を出す
   // （同時に選んだときは先着。2人目にはサーバーが断りを返すので、知らせて読み直す）。選ばずにタブレットの［出勤］を押せば、今までどおりランダム
   const $ = (id) => document.getElementById(id);
@@ -126,21 +127,30 @@
   function drawDuties(j) {
     const ds = j.duties || [];
     const freeD = ds.filter((d) => !d.drivers.length).length, freeC = ds.filter((d) => !d.conductors.length).length;
+    const attC = ds.reduce((n, d) => n + d.conductors.filter((p) => p.attended).length, 0);
     const att = ds.reduce((n, d) => n + d.drivers.filter((p) => p.attended).length, 0) + (j.waiting || []).length;
     setHtml($("dutySum"), `<span>全 <b>${ds.length}</b> 行路</span><span>運転士の空き <b>${freeD}</b></span><span>車掌の空き <b>${freeC}</b></span>
-      <span>出勤している運転士 <b>${att}</b> 名</span><span class="spacer"></span>
+      <span>出勤している運転士 <b>${att}</b> 名・車掌 <b>${attC}</b> 名</span><span class="spacer"></span>
       <select id="filter">${Object.entries(filters).map(([k, [l]]) => `<option value="${k}"${k === filter ? " selected" : ""}>${l}</option>`).join("")}</select>`);
     const driver = (p) => `<span class="who">${p.onTrain ? `<span class="dot" title="いま運転中"></span>` : ""}<span class="n">${esc(p.name)}</span>${
       p.attended ? `<span class="tag att">出勤</span>` : `<span class="tag no">未出勤</span>`}${p.extra ? `<span class="tag rin">臨変</span>` : ""}</span>`;
     const shown = ds.filter(filters[filter][1]);
-    const canPick = !!(me && !me.duties.length); // ログインしていて、行路を持っていない
+    const canPick = !!(me && !me.duties.length && !me.conductorDuty); // ログインしていて、行路を持っておらず、車掌でもない
+    const canRide = !!(me && !me.duties.length && !me.attended && !me.conductorDuty);
+    const conductor = (p) => `<span class="who">${p.onTrain ? `<span class="dot" title="いま乗車中"></span>` : ""}<span class="n">${esc(p.name)}</span>${
+      p.attended ? `<span class="tag att">出勤</span>` : ""}</span>`;
+    // 出勤していない乗車中の人がいても、車掌で出勤した人がいなければ枠は空いている
+    const guardCell = (d) => d.conductors.map(conductor).join("")
+      + (d.conductors.some((p) => p.attended) ? ""
+        : canRide && d.conductorPickable ? `${d.conductors.length ? "" : FREE} <button class="pick" data-conductor="${esc(d.id)}">車掌で出勤</button>`
+        : d.conductors.length ? "" : d.conductorPickable === false ? `<span class="free off" title="ほかの車掌の行路と列車が重なるため、選べません">空き（列車が重なる）</span>` : FREE);
     const dep = me && me.depot ? me.depot[0] : "";
     const freeDriver = (d) => !d.pickable ? `<span class="free off" title="ほかの人の行路と列車が重なるため、選べません">空き（列車が重なる）</span>`
       : canPick ? `${FREE} <button class="pick" data-pick="${esc(d.id)}">この行路で出勤</button>` : FREE;
     setHtml($("duties"), !ds.length ? `<tr><td colspan="4" class="none">行路表（Duties.csv）はまだありません</td></tr>`
       : shown.map((d) => `<tr><td class="id"><button type="button" class="boxbtn" data-box="${esc(d.id)}" title="箱ダイヤを表示">${esc(d.id)}</button>${dep && d.id.includes(dep) ? ` <span class="tag dep" title="自分の所属の行路">所属</span>` : ""}</td><td class="cur">${esc(d.current || "")}</td>
           <td>${d.drivers.length ? d.drivers.map(driver).join("") : freeDriver(d)}</td>
-          <td>${d.conductors.length ? d.conductors.map((p) => `<span class="who"><span class="n">${esc(p.name)}</span></span>`).join("") : FREE}</td></tr>`).join("")
+          <td>${guardCell(d)}</td></tr>`).join("")
         || `<tr><td colspan="4" class="none">${filters[filter][0]}の行路はありません</td></tr>`);
     setHtml($("waiting"), `<span class="muted">出勤していて行路のない運転士: </span>${(j.waiting || []).length
       ? j.waiting.map((p) => `<span class="who"><span class="n">${esc(p.name)}</span>${tm(p.since)}</span>`).join("") : `<span class="none">いません</span>`}`);
@@ -171,15 +181,16 @@
   }
   function drawMe() {
     if (!me) {
-      setHtml($("me"), `<span class="none">行路を選んで出勤するには、乗務メニューでログインしてから、乗務メニューの［出勤簿］で開いてください。</span>`);
+      setHtml($("me"), `<span class="none">行路を選んで運転士か車掌で出勤するには、乗務メニューでログインしてから、乗務メニューの［出勤簿］で開いてください。</span>`);
       return;
     }
     const who = `<span class="n">${esc(me.name || me.id)}</span>${me.depot ? `<span class="muted">（${esc(me.depot)}）</span>` : ""}`;
-    const state = me.duties.length ? `<span class="tag att">出勤</span> 行路 <b>${me.duties.map(esc).join("・")}</b> を担当しています`
+    const state = me.conductorDuty ? `<span class="tag att">出勤</span> 行路 <b>${esc(me.conductorDuty)}</b> の車掌です。列車の車掌の操作には、乗るときに運転士の許可が要ります`
+      : me.duties.length ? `<span class="tag att">出勤</span> 行路 <b>${me.duties.map(esc).join("・")}</b> を担当しています`
       : me.attended ? `<span class="tag att">出勤</span> 行路はまだありません。下の一覧で［この行路で出勤］を押すと、その行路を担当します`
-      : `<span class="tag no">未出勤</span> 下の一覧で［この行路で出勤］を押すと、その行路で出勤します（タブレットの［出勤］なら、空いている行路がランダムに決まります）`;
+      : `<span class="tag no">未出勤</span> 下の一覧で［この行路で出勤］（運転士）か［車掌で出勤］を押します（タブレットの［出勤］なら、運転士として空いている行路がランダムに決まります）`;
     setHtml($("me"), `${who}<span>${state}</span><span class="spacer"></span>${
-      me.attended || me.duties.length ? `<button id="leave">退勤</button>` : ""}<a href="tablet.html">乗務タブレットへ</a>`);
+      me.attended || me.duties.length || me.conductorDuty ? `<button id="leave">退勤</button>` : ""}<a href="tablet.html">乗務タブレットへ</a>`);
   }
   function flash(text, ng) { $("flash").innerHTML = text ? `<div class="flash${ng ? " ng" : ""}">${esc(text)}</div>` : ""; }
   async function post(path, body) {
@@ -187,12 +198,13 @@
   }
   let busy = false;
   document.addEventListener("click", async (ev) => {
-    const b = ev.target.closest("button[data-pick], button#leave");
+    const b = ev.target.closest("button[data-pick], button[data-conductor], button#leave");
     if (!b || busy) return;
-    const duty = b.dataset.pick;
-    if (duty ? !confirm(`行路 ${duty} で出勤しますか？`) : !confirm("退勤しますか？\n担当している行路は外れ、ほかの人が選べるようになります。")) return;
+    const duty = b.dataset.pick || b.dataset.conductor;
+    const guard = !!b.dataset.conductor;
+    if (duty ? !confirm(`行路 ${duty} の${guard ? "車掌" : "運転士"}として出勤しますか？`) : !confirm("退勤しますか？\n担当している行路は外れ、ほかの人が選べるようになります。")) return;
     busy = true; b.disabled = true;
-    try { flash((await post(duty ? "/crew/attend-duty" : "/crew/leave", duty ? { duty } : {})).message); }
+    try { flash((await post(!duty ? "/crew/leave" : guard ? "/crew/attend-conductor" : "/crew/attend-duty", duty ? { duty } : {})).message); }
     catch (e) { flash(e.message, true); }
     finally {
       // 断られたときも押せるように戻す（表の中身が変わらないと作り直されず、ボタンが押せないまま残っていた）
@@ -204,12 +216,12 @@
 
   async function refresh() {
     $("clock").textContent = GokkoClock.fmt(GokkoClock.now());
-    let msg = "";
+    const failed = []; // 両方読めないとき（サーバーが止まっているなど）は両方を出す
     await loadMe();
     drawMe();
-    try { drawDuties(await (await fetch("/api/tid/duties", { cache: "no-store" })).json()); } catch (e) { msg = "行路の一覧を読めませんでした"; }
-    try { drawRoles(await (await fetch("/api/tid/crew/role-attendance", { cache: "no-store" })).json()); } catch (e) { msg = "出勤者を読めませんでした"; }
-    $("err").textContent = msg;
+    try { drawDuties(await (await fetch("/api/tid/duties", { cache: "no-store" })).json()); } catch (e) { failed.push("行路の一覧"); }
+    try { drawRoles(await (await fetch("/api/tid/crew/role-attendance", { cache: "no-store" })).json()); } catch (e) { failed.push("出勤者"); }
+    $("err").textContent = failed.length ? failed.join("と") + "を読めませんでした" : "";
   }
   document.addEventListener("change", (ev) => {
     if (ev.target.id !== "filter") return;

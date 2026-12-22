@@ -64,6 +64,8 @@ public sealed class CrewRoster
     private Dictionary<string, CrewUser>? _byToken;
     private Dictionary<string, string> _assign = new(); // 行路番号 → 社員番号
     private Dictionary<string, DateTime> _attend = new(); // 出勤した人（社員番号 → 出勤した時刻 UTC）
+    // 車掌の出勤（社員番号 → 行路と出勤した時刻）。運転士の出勤（_attend・_assign）とは別に持ち、運転士の担当を見る処理には入らない
+    private Dictionary<string, ConductorAttend> _conductors = new();
     private Dictionary<string, Dictionary<string, RoleAttend>> _roleAttend = new(); // 役職の出勤（司令員・信号扱い → 社員番号 → 出勤した時刻・駅）。乗務の出勤とは別
     private Dictionary<string, string> _lastDuty = new(); // 社員番号 → 前回割り当てた行路番号（自動割り当てで同じ行路を避ける）
     private HashSet<string> _auto = new(); // 自動で割り当てた行路番号（手で選び直すと消える）
@@ -222,6 +224,7 @@ public sealed class CrewRoster
             _users = new();
             _assign = new();
             _attend = new();
+            _conductors = new();
             _roleAttend = new();
             _lastDuty = new();
             _auto = new();
@@ -248,6 +251,7 @@ public sealed class CrewRoster
             // メモリ上の現行状態をDBへ反映するため、関連テーブルを一度に置き換える。
             // DELETEとINSERTが途中で失敗した場合も、トランザクションで元の状態を保つ。
             Execute(connection, transaction, "DELETE FROM applications");
+            Execute(connection, transaction, "DELETE FROM conductor_attendance");
             Execute(connection, transaction, "DELETE FROM role_attendance");
             Execute(connection, transaction, "DELETE FROM extras");
             Execute(connection, transaction, "DELETE FROM auto_assignments");
@@ -302,6 +306,8 @@ public sealed class CrewRoster
                 Execute(connection, transaction,
                     "INSERT INTO attendance (user_id, utc) VALUES ($user_id, $utc)",
                     ("$user_id", user), ("$utc", DateTimeText(at)));
+            foreach (var (user, conductor) in _conductors)
+                WriteConductor(connection, transaction, user, conductor);
             foreach (var (user, duty) in _lastDuty)
                 Execute(connection, transaction,
                     "INSERT INTO last_duties (user_id, duty) VALUES ($user_id, $duty)",
@@ -452,7 +458,7 @@ public sealed class CrewRoster
             foreach (var duty in duties)
                 Execute(connection, transaction, "DELETE FROM auto_assignments WHERE duty = $duty", ("$duty", duty));
             // 外部キーでも消えるが、念のため明示して消す（同じ社員番号で作り直した人に、役職や合い札が残らないように）
-            foreach (var table in new[] { "roles", "token_hashes", "assignments", "attendance", "last_duties", "extras", "role_attendance" })
+            foreach (var table in new[] { "roles", "token_hashes", "assignments", "attendance", "last_duties", "extras", "role_attendance", "conductor_attendance" })
                 Execute(connection, transaction, $"DELETE FROM {table} WHERE user_id = $id", ("$id", id));
             Execute(connection, transaction, "DELETE FROM users WHERE id = $id", ("$id", id));
         });
@@ -481,6 +487,8 @@ public sealed class CrewRoster
                 ("$new_id", newId), ("$old_id", oldId));
             Execute(connection, transaction, "UPDATE role_attendance SET user_id = $new_id WHERE user_id = $old_id",
                 ("$new_id", newId), ("$old_id", oldId));
+            Execute(connection, transaction, "UPDATE conductor_attendance SET user_id = $new_id WHERE user_id = $old_id",
+                ("$new_id", newId), ("$old_id", oldId));
         });
     }
 
@@ -504,6 +512,16 @@ public sealed class CrewRoster
             Execute(connection, transaction,
                 "INSERT INTO attendance (user_id, utc) VALUES ($id, $utc)",
                 ("$id", id), ("$utc", DateTimeText(at.Value)));
+    }
+
+    /// <summary>車掌の出勤を DB に書く（conductor が null なら外す）。</summary>
+    private static void WriteConductor(SqliteConnection connection, SqliteTransaction transaction, string id, ConductorAttend? conductor)
+    {
+        Execute(connection, transaction, "DELETE FROM conductor_attendance WHERE user_id = $id", ("$id", id));
+        if (conductor != null)
+            Execute(connection, transaction,
+                "INSERT INTO conductor_attendance (user_id, duty, utc) VALUES ($id, $duty, $utc)",
+                ("$id", id), ("$duty", conductor.Duty), ("$utc", DateTimeText(conductor.Utc)));
     }
 
     /// <summary>役職の出勤を DB に書く（attendance が null なら外す）。役職の出勤の書き込みはすべてここを通す。</summary>
@@ -614,6 +632,12 @@ public sealed class CrewRoster
                 station TEXT NOT NULL,
                 PRIMARY KEY (role, user_id),
                 FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+            -- 車掌の出勤。外部キーは付けない（この表を知らない版に戻して社員番号を変えても、更新が失敗しないように）
+            CREATE TABLE IF NOT EXISTS conductor_attendance (
+                user_id TEXT PRIMARY KEY,
+                duty TEXT NOT NULL,
+                utc TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS applications (
                 key TEXT PRIMARY KEY,
@@ -730,6 +754,18 @@ public sealed class CrewRoster
                 User = reader.GetString(1),
                 Utc = DateTimeValue(reader, 2)
             });
+        }
+        _conductors.Clear();
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = "SELECT user_id, duty, utc FROM conductor_attendance";
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                var user = reader.GetString(0);
+                if (_users.Any(u => u.Id == user)) // この表を知らない版で消した人の行は読まない
+                    _conductors[user] = new ConductorAttend(reader.GetString(1), DateTimeValue(reader, 2));
+            }
         }
         _roleAttend.Clear();
         using (var command = connection.CreateCommand())
@@ -1329,6 +1365,7 @@ public sealed class CrewRoster
                 if (_seen.Remove(u.Id, out var seen)) _seen[nid] = seen;
                 if (_crewActive.Remove(u.Id, out var active)) _crewActive[nid] = active;
                 if (_attend.Remove(u.Id, out var at)) _attend[nid] = at;
+                if (_conductors.Remove(u.Id, out var conductor)) _conductors[nid] = conductor;
                 if (_lastDuty.Remove(u.Id, out var ld)) _lastDuty[nid] = ld;
                 if (_lastAction.Remove(u.Id, out var la)) _lastAction[nid] = la; // 最後の操作（出勤中の司令員が、番号を変えただけで自動退勤にならないように）
                 if (_followSeen.Remove(u.Id, out var fs)) _followSeen[nid] = fs;
@@ -1442,6 +1479,7 @@ public sealed class CrewRoster
             foreach (var d in mine) { _assign.Remove(d); _auto.Remove(d); }
             _seen.Remove(u.Id);
             _attend.Remove(u.Id);
+            _conductors.Remove(u.Id);
             _lastDuty.Remove(u.Id);
             foreach (var att in _roleAttend.Values) att.Remove(u.Id);
             _extras.RemoveAll(x => x.User == u.Id);
@@ -1464,6 +1502,7 @@ public sealed class CrewRoster
             else
             {
                 if (Find(user) is not { } u) return $"{user} という社員番号の人はいません";
+                if (_conductors.TryGetValue(u.Id, out var c)) return $"その人は行路 {c.Duty} の車掌として出勤しています。退勤してから割り当ててください";
                 resolvedUser = u.Id;
                 _followHold.Add(u.Id);
                 _assign[duty] = u.Id;
@@ -1572,6 +1611,7 @@ public sealed class CrewRoster
         {
             if (Find(id) is not { } u) return "その人はいません";
             if (!on) { LeaveLocked(u); return null; }
+            if (ConductorBlock(u.Id) is { } block) return block;
             _attend.TryAdd(u.Id, DateTime.UtcNow);
             SetAttendance(u.Id, _attend[u.Id]);
             return null;
@@ -1593,10 +1633,11 @@ public sealed class CrewRoster
         }
     }
 
-    /// <summary>退勤の中身（ロックの中で呼ぶ）。出勤・担当の行路・臨変を外す。外した行路番号を返す。</summary>
+    /// <summary>退勤の中身（ロックの中で呼ぶ）。出勤（運転士・車掌）・担当の行路・臨変を外す。外した行路番号を返す。</summary>
     private List<string> LeaveLocked(CrewUser u)
     {
         var released = DutiesOfLocked(u.Id);
+        if (_conductors.Remove(u.Id, out var conductor)) released.Add(conductor.Duty);
         var owned = _assign.Where(x => x.Value == u.Id).Select(x => x.Key).ToList(); // 臨変の行路は、本来の担当者のものなので外さない
         foreach (var d in owned) { _assign.Remove(d); _auto.Remove(d); }
         _extras.RemoveAll(x => x.User == u.Id);
@@ -1606,6 +1647,7 @@ public sealed class CrewRoster
         ExecuteUpdate((connection, transaction) =>
         {
             WriteAttendance(connection, transaction, u.Id, null);
+            WriteConductor(connection, transaction, u.Id, null);
             Execute(connection, transaction, "DELETE FROM extras WHERE user_id = $id", ("$id", u.Id));
             Execute(connection, transaction, "DELETE FROM assignments WHERE user_id = $id", ("$id", u.Id));
             foreach (var duty in owned)
@@ -1615,7 +1657,7 @@ public sealed class CrewRoster
     }
 
     /// <summary>
-    /// 全員の出勤を外す（運転会のおわりに）。外すのは、乗務（運転士）の出勤と、行路の割り当て（臨変も）だけ。
+    /// 全員の出勤を外す（運転会のおわりに）。外すのは、乗務（運転士・車掌）の出勤と、行路の割り当て（臨変も）だけ。
     /// 出勤していた人は退勤と同じに外し、出勤していない人に残っている割り当ても外す。
     /// 司令員・信号扱いなど、役職の出勤は外さない。外した出勤の人数を返す。
     /// </summary>
@@ -1623,12 +1665,13 @@ public sealed class CrewRoster
     {
         lock (_lock)
         {
-            var n = _attend.Count;
-            foreach (var uid in _attend.Keys.ToList())
+            var n = _attend.Count + _conductors.Count;
+            foreach (var uid in _attend.Keys.Concat(_conductors.Keys).ToList())
                 if (Find(uid) is { } u) LeaveLocked(u);
             foreach (var uid in _assign.Values.Concat(_extras.Select(x => x.User)).Distinct().ToList())
                 _followHold.Add(uid); // 外された人も、運転したままの列車の行路を取り直さない（Assign で外したときと同じ）
             _attend.Clear();
+            _conductors.Clear();
             _assign.Clear();
             _auto.Clear();
             _extras.Clear();
@@ -1636,6 +1679,7 @@ public sealed class CrewRoster
             ExecuteUpdate((connection, transaction) =>
             {
                 Execute(connection, transaction, "DELETE FROM attendance");
+                Execute(connection, transaction, "DELETE FROM conductor_attendance");
                 Execute(connection, transaction, "DELETE FROM assignments");
                 Execute(connection, transaction, "DELETE FROM auto_assignments");
                 Execute(connection, transaction, "DELETE FROM extras");
@@ -1657,15 +1701,18 @@ public sealed class CrewRoster
     /// <summary>
     /// 乗務員の自動退勤（サーバーが1分ごとに呼ぶ）。driving はいまゲームで運転している乗務員の社員番号（運転していれば数え直す）。
     /// 出勤・タブレットを開いた・運転していた・サーバーの起動のうち遅いほうから CrewIdleLimit たった人を退勤させ、行路を外す。
+    /// 車掌の出勤も同じ。riding はいま車掌として列車に乗っている人（車掌の出勤だけを数え直す。運転士の出勤は数え直さない）。
     /// </summary>
-    public void ExpireIdleCrew(IEnumerable<string> driving)
+    public void ExpireIdleCrew(IEnumerable<string> driving, IEnumerable<string>? riding = null)
     {
         var gone = new List<(string Id, List<string> Released)>();
         lock (_lock)
         {
             var now = DateTime.UtcNow;
             foreach (var id in driving) _crewActive[id] = now;
-            foreach (var (uid, at) in _attend.ToList())
+            foreach (var id in riding ?? [])
+                if (_conductors.ContainsKey(id)) _crewActive[id] = now;
+            foreach (var (uid, at) in _attend.Select(x => (x.Key, x.Value)).Concat(_conductors.Select(x => (x.Key, x.Value.Utc))).ToList())
             {
                 var last = new[] { at, _startUtc, _crewActive.GetValueOrDefault(uid) }.Max();
                 if (now - last < CrewIdleLimit || Find(uid) is not { } u) continue;
@@ -1823,6 +1870,7 @@ public sealed class CrewRoster
         {
             if (_assign.Remove(from, out var user)) _assign[to] = user;
             if (_auto.Remove(from)) _auto.Add(to);
+            foreach (var k in _conductors.Where(x => x.Value.Duty == from).Select(x => x.Key).ToList()) _conductors[k] = _conductors[k] with { Duty = to };
             foreach (var x in _extras.Where(x => x.Duty == from)) x.Duty = to;
             foreach (var k in _lastDuty.Where(x => x.Value == from).Select(x => x.Key).ToList()) _lastDuty[k] = to;
             Save(); // たまにしかしない操作で、移し先がもうある場合などの食い違いを避けるため、全部書き直す
@@ -1949,6 +1997,7 @@ public sealed class CrewRoster
         lock (_lock)
         {
             if (Find(id) is not { } u) return (null, "ユーザーがいません");
+            if (ConductorBlock(u.Id) is { } block) return (null, block);
             _attend.TryAdd(u.Id, DateTime.UtcNow);
             _crewActive[u.Id] = DateTime.UtcNow;
             string? picked = null;
@@ -1991,6 +2040,7 @@ public sealed class CrewRoster
         lock (_lock)
         {
             if (Find(id) is not { } u) return (null, "ユーザーがいません");
+            if (ConductorBlock(u.Id) is { } block) return (null, block);
             if (HasDuty(u.Id, roster))
                 return (null, $"すでに行路 {string.Join("・", DutiesOfLocked(u.Id))} を持っています。選び直すときは、いったん退勤してください");
             if (_assign.ContainsKey(duty.Id) || _extras.Any(x => x.Duty == duty.Id))
@@ -2015,6 +2065,72 @@ public sealed class CrewRoster
         }
     }
 
+    // ---- 車掌の出勤（出勤簿で行路の車掌の枠を選ぶ。列車の車掌の操作の権限は付かない。乗るときは今までどおり運転士の許可が要る） ----
+
+    /// <summary>車掌の出勤1件（行路と、出勤した時刻）。</summary>
+    public sealed record ConductorAttend(string Duty, DateTime Utc);
+
+    private string? ConductorBlock(string id) =>
+        _conductors.TryGetValue(id, out var c) ? $"行路 {c.Duty} の車掌として出勤しています。先に退勤してください" : null;
+
+    /// <summary>車掌として出勤している行路（出勤していなければ null）。</summary>
+    public string? ConductorDutyOf(string id)
+    {
+        lock (_lock) return _conductors.TryGetValue(id, out var c) ? c.Duty : null;
+    }
+
+    /// <summary>車掌として出勤している人（社員番号と出勤の中身。出勤した順）。</summary>
+    public List<(string User, ConductorAttend Attend)> Conductors()
+    {
+        lock (_lock) return _conductors.OrderBy(x => x.Value.Utc).ThenBy(x => x.Key, StringComparer.Ordinal).Select(x => (x.Key, x.Value)).ToList();
+    }
+
+    /// <summary>ほかの車掌が乗務する行（列番ごと）。</summary>
+    private ILookup<string, DutyItem> ConductorTrains(DutyRoster roster) =>
+        _conductors.Values.Select(x => x.Duty).Distinct().Select(roster.DutyById).OfType<Duty>()
+            .SelectMany(d => d.Items.Where(IsDriving)).ToLookup(x => x.Train);
+
+    /// <summary>車掌の枠を選べる行路（車掌がおらず、ほかの車掌の行路と列車が重ならないもの。運転士の有無は問わない）の番号。</summary>
+    public HashSet<string> PickableConductorDuties(DutyRoster roster)
+    {
+        lock (_lock)
+        {
+            var taken = ConductorTrains(roster);
+            var used = _conductors.Values.Select(x => x.Duty).ToHashSet();
+            return roster.Duties.Where(d => !used.Contains(d.Id) && !d.Items.Any(x => Clashes(roster, x, taken)))
+                .Select(d => d.Id).ToHashSet();
+        }
+    }
+
+    /// <summary>
+    /// 出勤簿で行路を選んで、車掌として出勤する。運転士の担当・出勤は変えない（運転士が先でも後でもよい）。
+    /// 1つの行路の車掌は1人まで（同時に選んだときは先着）。運転士として出勤中・行路を持っている人は選べない。
+    /// </summary>
+    public (AttendResult? Ok, string? Error) AttendAsConductor(string id, string? dutyId, DutyRoster roster)
+    {
+        if (roster.DutyById(dutyId ?? "") is not { } duty) return (null, $"行路 {dutyId} はいまの行路表にありません");
+        lock (_lock)
+        {
+            if (Find(id) is not { } u) return (null, "ユーザーがいません");
+            if (_attend.ContainsKey(u.Id) || HasDuty(u.Id, roster))
+                return (null, "運転士として出勤しているか、行路を持っています。車掌で出勤するときは、いったん退勤してください");
+            if (_conductors.TryGetValue(u.Id, out var mine) && roster.DutyById(mine.Duty) != null)
+                return (null, ConductorBlock(u.Id));
+            if (_conductors.Any(x => x.Key != u.Id && x.Value.Duty == duty.Id))
+                return (null, $"行路 {duty.Id} の車掌は、ほかの人が先に選びました。ほかの行路を選んでください");
+            var taken = ConductorTrains(roster);
+            if (duty.Items.FirstOrDefault(x => Clashes(roster, x, taken)) is { } clash)
+                return (null, $"行路 {duty.Id} の {clash.Train} は、ほかの車掌の行路と重なっています。ほかの行路を選んでください");
+
+            var conductor = new ConductorAttend(duty.Id, DateTime.UtcNow);
+            _conductors[u.Id] = conductor;
+            _crewActive[u.Id] = conductor.Utc;
+            _log?.LogInformation("乗務員 ID:{Id} が行路 {Duty} の車掌として出勤しました", u.Id, duty.Id);
+            ExecuteUpdate((connection, transaction) => WriteConductor(connection, transaction, u.Id, conductor));
+            return (new AttendResult(u.Id, [], duty.Id, $"行路 {duty.Id} の車掌として出勤しました"), null);
+        }
+    }
+
     /// <summary>
     /// 列番を入れて開いたとき: まだ行路がなければ、その列車を受け持つ行路を割り当てる（出勤も付ける）。
     /// 空いている行路（ほかの人と列車が重ならないもの。所属が合うものから）があればそれ。なければ、その列車の最初の行路を臨変で持つ。
@@ -2027,6 +2143,8 @@ public sealed class CrewRoster
         lock (_lock)
         {
             if (Find(id) is not { } u) return (null, "ユーザーがいません");
+            if (_conductors.ContainsKey(u.Id)) // 車掌の人は、列番を入れて開いても運転士にしない（見るだけ）
+                return (new AttendResult(u.Id, DutiesOfLocked(u.Id), null, ""), null);
             var has = HasDuty(u.Id, roster);
             if (has || candidates.Count == 0)
             {
