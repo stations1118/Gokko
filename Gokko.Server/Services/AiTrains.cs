@@ -1822,13 +1822,20 @@ public sealed partial class AiTrains : BackgroundService
             // 江ノ原の 13番線は、信号機のつながりでは入換11R の次が入換13R だけで、出発2R が出てこない。2R の接近の区間は 13T
             if (ahead is { Count: > 0 } && d.Kind is "出発信号機" or "場内信号機" && !ahead.Contains(d.Signal) && !d.Approach.Contains(lastCircuit)) continue;
             if (t.Path.Any(s => s.Route == d) || d.Circuits.Any(inPath.Contains)) continue;
-            if (!near.Contains(d.Circuits[0]) && !near.Contains(d.Circuits[^1])) continue;
+            if (!near.Contains(d.Circuits[0]) || !EntersFrom(d, lastCircuit)) continue;
             if (RoutePath(d, lastCircuit) is not { Count: > 0 } path || !Continues(t, lastCircuit, d, path)) continue;
             return MakeSeg(d.Signal, d, path, last.End);
         }
 
         return null;
     }
+
+    /// <summary>
+    /// from が、進路の始まりの側の回路か。進路の回路は始まりから順に書いてあり、接近の区間は始まりの側にだけある。
+    /// 終わりの側からは入らない（大道寺の4番線で 6L を待つ 1199C が、盤で開けた 13LD に着点の 44T から入って戻った）。
+    /// 1回路の進路は両側が最初の回路の隣なので、接近の区間で見分ける。接近の区間が書かれていない進路は見分けられないので、入れるとみなす
+    /// </summary>
+    private static bool EntersFrom(RouteDef route, string from) => route.Approach.Count == 0 || route.Approach.Contains(from);
 
     /// <summary>道筋に足す進路の回路が、今の最後の回路の隣から始まっているか（足す回路がなければ続いているとみなす）。続かなければ一度だけ記録する。</summary>
     private bool Continues(Train t, string from, RouteDef route, List<string> path)
