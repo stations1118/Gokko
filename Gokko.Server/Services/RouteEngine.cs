@@ -1512,6 +1512,12 @@ public sealed partial class RouteEngine
         lock (_lock) return _runs.TryGetValue(connId, out var run) ? OwnKeys(run) : new();
     }
 
+    /// <summary>その接続IDの列車（進路・駅の状態）を扱っているか。</summary>
+    public bool HasRun(string connId)
+    {
+        lock (_lock) return _runs.ContainsKey(connId);
+    }
+
     private static HashSet<(string Interlock, string Route)> OwnKeys(TrainRun run) =>
         run.Requests.Where(r => !r.Released).Select(r => (r.Def.Interlock, r.Def.Name)).ToHashSet();
 
