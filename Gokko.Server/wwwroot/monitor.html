@@ -1786,7 +1786,10 @@ addEventListener('pointerdown', e => {
   if (p.py < (portrait ? P_HEADER_H : HEADER_H) && !ask){ if (!remote) press = {x:e.clientX, y:e.clientY}; return; }
   const h = hitAt(p);
   if (e.isPrimary) downKey = h || null;
-  if (remote && h?.fn) showFlash(h);
+  if (h?.fn){
+    if (remote) showFlash(h);
+    else transport.send('beep', {}); // 押した瞬間の「ピッ」は、クライアントが鳴らす（KeyBeep）
+  }
   if (h && h.hold){
     try { cv.setPointerCapture(e.pointerId); } catch (x) {}
     startHold(e.pointerId, h.hold);

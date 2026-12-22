@@ -35,6 +35,12 @@ public sealed partial class MainForm
             // 離す操作は、ページを隠したあとに届いても受ける
             var release = name == "hold" && Flag(args, "on") == false;
             if (!release && _monitorWeb is not { Visible: true }) return;
+            if (name == "beep") // キーを押した瞬間の「ピッ」。操作は、離したときに別の通知で届く
+            {
+                KeyBeep.Play();
+                return;
+            }
+
             RunMonitorCommand(name, args);
             if (!_closing && !IsDisposed) RefreshMonitor();
         }
