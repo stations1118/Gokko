@@ -97,7 +97,7 @@ public sealed class RelayTimer { public int Sec { get; set; } }
 public sealed class RelayApproachIf
 {
     public List<string> Circuits { get; set; } = new();
-    /// <summary>この駅の進路が全部、開通していててこが倒れている（反位）こと。</summary>
+    /// <summary>この駅の進路が全部、開通していること（てこを戻しても、時素で解けるまでは開通とみなす）。</summary>
     public List<string> Signals { get; set; } = new();
     /// <summary>転てつ器が全部この向きであること。</summary>
     public Dictionary<string, string> Points { get; set; } = new();
@@ -365,7 +365,8 @@ public sealed class RelayStation
         || r.ApproachIf.Any(a => a.Circuits.Any(_occ.Contains) && Holds(a));
 
     private bool Holds(RelayApproachIf a) =>
-        a.Signals.All(n => _set.ContainsKey(n) ? !Back(_routes[n]) : AutoOpen(_routes[n]))
+        // 手前の進路は、てこを戻しても、時素で解けるまでは条件に入れる（止まりきれない列車が来るかもしれない間に、この進路だけ先に解けないように）
+        a.Signals.All(n => _set.TryGetValue(n, out var s) ? !Back(_routes[n]) || !s.Entered : AutoOpen(_routes[n]))
         && a.Points.All(p => _point[p.Key] == p.Value && !_moving.ContainsKey(p.Key))
         && (a.Dir == null || SectionToward(a.Dir))
         && (a.Occ == null || _occ.Contains(a.Occ))

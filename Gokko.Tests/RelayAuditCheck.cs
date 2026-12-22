@@ -122,8 +122,9 @@ public static partial class RelayCheck
                     }
                     foreach (var a in r.ApproachIf)
                     foreach (var c in a.Circuits)
-                    foreach (var hold in new[] { true, false })
+                    foreach (var (hold, back) in new[] { (true, false), (true, true), (false, false) })   // back: 手前の信号のてこを先に戻す
                     {
+                        if (back && a.Signals.Count == 0) continue;
                         Count("接近区間の条件");
                         var b = Open();
                         b.Neighbor = hold ? a.Other.ToHashSet() : [];
@@ -131,8 +132,9 @@ public static partial class RelayCheck
                         var why = string.Join("・", a.Signals.Concat(a.Points.Select(p => p.Key + p.Value)).Concat(a.Other).Concat(a.OtherPoints.Select(p => p.Key + p.Value)).Append(a.Dir).Append(a.Occ).Where(x => x != null));
                         foreach (var d in b.Data.Directions.Where(d => a.Dir?[..^1] == d.N))
                             b.SecDir = d.DirOf(hold ? a.Dir![^1..] : a.Dir!.EndsWith('L') ? "R" : "L");
-                        // 出る向きの区間からは、受ける進路は初めから取れない（方向てこの鎖錠）。三郷側のように区間のない方向てこは、てこの向きだけで見る
-                        if (!hold && a.Dir != null && b.Data.Directions.Any(d => a.Dir[..^1] == d.N && d.In.Contains(r.Name))) continue;
+                        // 受ける進路は、出す向きの区間では初めから取れない（方向てこの鎖錠）。取ってから区間の向きを変える
+                        var flip = !hold && a.Dir != null ? b.SecDir : null;
+                        if (flip != null && b.Data.Directions.Any(d => a.Dir![..^1] == d.N && d.In.Contains(r.Name))) b.SecDir = flip == Dir.Up ? Dir.Down : Dir.Up;
                         var signals = a.Signals.Select(n => b.Data.Routes.First(x => x.Name == n)).ToList();
                         if (hold && signals.Any(s => s.Stops.Contains(r.Name))) continue;   // 組で取る進路（新野崎の 25LC と 21L）は、盤では別々に取らない
                         if (hold) foreach (var s in signals) { b.Directions(s); b.Take(s); }
@@ -142,11 +144,13 @@ public static partial class RelayCheck
                             b.Op("point", p, (hold ? pos : pos == "N" ? "R" : "N") == "N" ? "L" : "R");
                         }
                         b.Wait(6); b.Directions(r); b.Take(r);
+                        if (flip != null) { b.SecDir = flip; b.Wait(0.2); }
                         b.Occ(hold && a.Occ != null ? $"{c} {a.Occ}" : c); b.Wait(0.2);
+                        if (back) foreach (var s in signals) b.Lever(s.Lever, "N");
                         b.Lever(r.Lever, "N"); b.Wait(1);
                         // 同じ回路が別の条件にもあって、そちらがそろっていれば、かかってよい
                         var others = r.ApproachIf.Any(o => o != a && o.Circuits.Contains(c));
-                        if (hold && !b.Timer(r.Name)) bad.Add($"{r.Name}: {why} がそろって {c} に列車がいるのに、すぐ解ける");
+                        if (hold && !b.Timer(r.Name)) bad.Add($"{r.Name}: {why} がそろって{(back ? "（先にてこを戻した）" : "")} {c} に列車がいるのに、すぐ解ける");
                         if (!hold && !others && b.Set.Contains(r.Name) && !a.Points.Keys.Any(r.Points.ContainsKey)) bad.Add($"{r.Name}: {why} がそろっていないのに、{c} の列車で時素がかかる");
                     }
                 }
@@ -240,6 +244,27 @@ public static partial class RelayCheck
                 b.Op("take", r2.Name); b.Until(r2.Name, 10);
             }
         });
+        yield return ("進路てこ式: 列車が抜けた区分の転てつ器を転換してからてこを倒し直しても、違う向きのまま信号が開かず、向きがそろってから開く", () =>
+        {
+            var n = 0;
+            foreach (var (id, screen) in UsedStations(root))
+            foreach (var r in AuditBoard(root, id, screen).Data.Routes.Where(r => r.ByLever && r.Points.Count > 0 && r.Groups.Count > 1))
+            {
+                var b = AuditBoard(root, id, screen);
+                b.Directions(r); b.Take(r);
+                foreach (var g in r.Groups.Where(g => !g.All(r.Overrun.Contains))) { b.Occ(g[0]); b.Wait(2); }
+                b.Lever(r.Lever, "N"); b.Wait(40);
+                var turned = r.Points.Where(p => b.TryOp("point", p.Key, p.Value == "N" ? "R" : "L") == null).Select(p => p.Key).ToList();
+                b.Wait(6);
+                if (turned.All(p => b.Point(p) == r.Points[p])) continue;   // どの区分もまだ解けていない
+                n++;
+                b.Lever(r.Lever, r.Side); b.Occ("");
+                for (var i = 0; i < 10; i++) { b.Wait(1); b.Need(!b.Go(r.Name) || r.Points.All(p => b.Point(p.Key) == p.Value), $"{id} {r.Name}: 転てつ器の向きが違うまま信号が開いた"); }
+                foreach (var p in turned) while (b.PtLever(p) != "A") b.Op("point", p, b.PtLever(p) == "N" ? "R" : "L");
+                b.Until(r.Name, 40);
+            }
+            if (n == 0) throw new InvalidOperationException("転換できた進路が1つもない");
+        });
         yield return ("人間卒業モード: 解ける途中の進路があるときは、取り消せとは言わず、解けるまでの秒数を返す", () =>
         {
             var b = new Board(root, "TH76", true, "relaypanel");
@@ -301,6 +326,14 @@ public static partial class RelayCheck
                 var occ = trains.SelectMany(t => t.At >= t.Path.Count ? t.Path.TakeLast(1) : t.Path.Skip(Math.Max(0, t.At - 1)).Take(t.At == 0 ? 1 : 2)).ToHashSet();
                 b.Occ(string.Join(' ', occ));
             }
+            var still = data.Points.Select(p => p.N).ToHashSet();
+            b.OnTick = () =>
+            {
+                var now = b.Settled;
+                foreach (var p in data.Points.Where(p => !now.ContainsKey(p.N) && still.Contains(p.N)))
+                    b.Need(!p.All.Any(b.NowOcc.Contains), $"列車のいる転てつ器 {p.N} が転換を始めた{Where()}");
+                still = now.Keys.ToHashSet();
+            };
             void Check()
             {
                 Count("乱数の操作の手順");
@@ -382,7 +415,7 @@ public static partial class RelayCheck
             foreach (var l in data.SignalLevers) b.Lever(l.N, "N");
             foreach (var p in data.Points) while (b.PtLever(p.N) != "A") b.Op("point", p.N, b.PtLever(p.N) == "N" ? "R" : "L");
             b.Wait(65);
-            foreach (var n in b.Set.ToList()) { b.Lever(routes[n].Lever, routes[n].Side); b.Lever(routes[n].Lever, "N"); }   // 総括制御で保っている進路は、そのてこを扱って戻す
+            foreach (var n in b.Set.Where(n => data.Routes.Any(q => q.Through.ContainsValue(n))).ToList()) { b.Lever(routes[n].Lever, routes[n].Side); b.Lever(routes[n].Lever, "N"); }   // 総括制御で保っている進路は、そのてこを扱って戻す
             b.Wait(65); Say("全部戻す"); Check();
             b.Need(b.Set.Count == 0 && b.LitCount == 0 && data.SignalLevers.All(l => b.Request(l.N) == ""), $"全部戻しても {string.Join("・", b.Set)} が残る{Where()}");
             foreach (var r in data.Routes)
@@ -395,6 +428,7 @@ public static partial class RelayCheck
 
     private sealed partial class Board
     {
+        public HashSet<string> NowOcc => _occ;
         public int LitCount => _state.GetProperty("route").GetArrayLength();
         public List<string> LitList => List("route");
         public List<string> OccList => List("occ");

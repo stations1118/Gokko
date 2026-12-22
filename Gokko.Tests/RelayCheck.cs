@@ -5,7 +5,7 @@ namespace Gokko.Tests;
 
 /// <summary>
 /// 信号制御盤の鎖錠の決まり。サーバーの RelayStation（RelayPanels.cs）に本物の駅データを読ませ、時計と在線を自分で進めて、
-/// てこ・着点ボタンを扱う。サーバーは起動しない（1秒かからない）。--data と、既定の走らせる試験の初めに見る。
+/// てこ・着点ボタンを扱う。サーバーは起動しない（全駅・全進路の点検 RelayAuditCheck.cs を合わせて、数十秒かかる）。--data と、既定の走らせる試験の初めに見る。
 ///
 /// 決まりの中心は、同じてこで列車を続けて入れる場面（本番 2026-12-16 の館浜: 5LC の列車が着点に入ったあと、てこ 5 を倒し直して
 /// 着点 A を押しても 5LA が取れず、前の 5LC が生き返った）。時刻は本番の記録の秒どおり。
@@ -439,6 +439,9 @@ public static partial class RelayCheck
         private long _now = 1_000_000;
         public HashSet<string>? Neighbor;   // 隣の駅の開通している進路（null は分からない）
         public Dictionary<string, string>? NeighborPoints;   // 隣の駅の転てつ器の向き（駅ID_番号）
+        public Action? OnTick;   // 待っている間の、1回ごとの検査
+        /// <summary>転換中でない転てつ器（状態を読むより速い）。</summary>
+        public Dictionary<string, string> Settled => _s.TidPoints();
         public bool NoGame;   // ゲームの一覧に、盤の進路が載らない
         public IEnumerable<string> NotInGame => List("notInGame");
         public Dir? SecDir;   // 単線区間の向き（未設定は向きなし）
@@ -488,7 +491,7 @@ public static partial class RelayCheck
             _s.Tick(_occ, game, autoOpen: _open?.Select(r => (Data.Interlock, r)), neighborOpen: Neighbor, neighborPoints: NeighborPoints);
             Read();
         }
-        public void Wait(double sec) { for (var i = 0; i < Math.Round(sec * 5); i++) { _now += 200; Tick(); } }
+        public void Wait(double sec) { for (var i = 0; i < Math.Round(sec * 5); i++) { _now += 200; Tick(); OnTick?.Invoke(); } }
         /// <summary>在線と、その在線でいる秒数を順に。</summary>
         public void Run(params object[] steps) { for (var i = 0; i < steps.Length; i += 2) { Occ((string)steps[i]); Wait(Convert.ToDouble(steps[i + 1])); } }
 
