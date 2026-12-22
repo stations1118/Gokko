@@ -325,7 +325,8 @@ public sealed partial class MainForm
         var door = _crewPanel?.MonitorDoorState() ?? default;
         if (_previewMode) // 見本の画像: 左が開いている（走っていれば開は押せない）
             door = new(_role == CrewRole.Driver, _previewSpeed > 0.5f, _previewSpeed > 0.5f, !(_previewSpeed > 0.5f), false, false);
-        if (door.AllClose) _monitorDoorSides = (false, false);
+        if (_role == CrewRole.Driver) _monitorDoorSides = (door.LeftOpen, door.RightOpen); // 運転士は OpenDoorSides が閉まりきるまで保持している
+        else if (door.AllClose) _monitorDoorSides = (false, false);
         else if (door.LeftOpen || door.RightOpen) _monitorDoorSides = (door.LeftOpen, door.RightOpen);
         var any = !_monitorDoorSides.Left && !_monitorDoorSides.Right; // 開けた側が分からなければ両側に出す
 
