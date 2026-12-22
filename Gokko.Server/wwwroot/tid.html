@@ -604,6 +604,26 @@
     return (orderedPath(seq, true) || orderedPath(seq))?.get(c) || null;
   }
 
+  // 列車がいる回路（occ）に挟まれているのに、在線の一覧にない回路。列車は途中の回路を飛ばせないので、そこにもいるとして塗る
+  // （塗らないと、赤の間に進路の緑が残る）。routes は、その列車の進路と、盤の進路（列車の名前がない）。others はほかの列車がいる回路。
+  // 進路の端は、すぐ外側の回路にいるかで見る。結果は 回路 → 線の並び。在線の回路がひと続きなら抜けはないので、何も足さない
+  function gapLines(routes, occ, others) {
+    const out = new Map();
+    const reach = new Set(occ.slice(0, 1));
+    for (const c of reach) for (const n of nearOf?.get(c) || []) if (occ.includes(n)) reach.add(n);
+    if (occ.every((c) => reach.has(c))) return out;
+    for (const { map, whole } of routes) {
+      const path = whole || map, order = [...path.keys()];
+      if (order.length === 0) continue;
+      const outside = (c) => occ.some((o) => !order.includes(o) && nearOf && nearOf.get(c)?.has(o));
+      const at = order.map((c, i) => (occ.includes(c) ? i : -1)).filter((i) => i >= 0);
+      const lo = outside(order[0]) ? -1 : at[0], hi = outside(order[order.length - 1]) ? order.length : at[at.length - 1];
+      if (lo === undefined || hi === undefined) continue;
+      for (const c of order.slice(lo + 1, Math.max(lo + 1, hi))) if (!occ.includes(c) && !others.has(c)) out.set(c, map.get(c) || path.get(c));
+    }
+    return out;
+  }
+
   // 列車の名札を置く位置: 列車を描いた線の、中ほどの点
   function trainAnchor(lines) {
     const all = [];
@@ -850,6 +870,8 @@
         lines.push(...((pn && pn.controlled ? panelLines(c) || own : own || panelLines(c)) || pointOccLines(pn, c, occ, t.recent || [])
           || byPath?.get(c) || occMap.get(c) || layout.circuits[c]));
       }
+      const others = new Set(s.tid.trains.flatMap((x) => (x === t ? [] : x.circuits)));
+      for (const l of gapLines(mine.concat(routeMaps.filter((x) => x.panel)), occ, others).values()) lines.push(...l);
       trainLines.set(t.train, lines);
       p.push(poly("occ", lines));
     }

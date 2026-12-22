@@ -904,6 +904,8 @@ public sealed partial class RouteEngine
         /// </summary>
         public ShuntDef? ManualShuntFrom { get; set; }
         public string ManualShuntFromWait { get; set; } = "";
+        /// <summary>始発の列車に、駅扱いで開けた、番線を移る入換の進路。残っている間は、番線からの出発の進路を取らない。移ったあとは <see cref="ManualShuntHold"/>。</summary>
+        public List<RouteDef> ManualShuntTaken { get; set; } = new();
 
         /// <summary>入換で経由する線路（"E線" など。直接なら null）。</summary>
         public string? ShuntVia { get; set; }
@@ -2435,6 +2437,7 @@ public sealed partial class RouteEngine
                     (st.ShuntFrom, st.ShuntRequested, st.Shunt, st.ShuntWait, st.ForceShunt, st.ShuntVia) = (null, false, GroupState.None, "", false, null);
                     (st.ShuntThenPath, st.ShuntThenAt, st.ShuntThen, st.ShuntThenWait) = (null, null, GroupState.None, "");
                     (st.Locked, st.ManualUsed, st.ShuntStoppedUtc) = (false, false, null);
+                    st.ManualShuntTaken = [];
                     st.ShuntOverhangCircuit = inFully ? null : shTc;
                     if (inFully) _log.Note($"入換終わり: {run.Train} {st.St.Name} {shTo}番線に入りました（ここから先は自動で進路を扱います）");
                     else RunLog(now, run, $"{st.St.Name} の入換を終えました（{shTo}番線に入りきらずに止まった。ここから先は自動で進路を扱います）");
@@ -2988,23 +2991,46 @@ public sealed partial class RouteEngine
         var outs = ShuntOutOptions(run, st);
         for (var i = 0; i < outs.Count; i++) list.Add(($"shuntout:{i}", $"入換をする（{st.Track}番線→{outs[i].Label}）"));
 
-        // 引き上げた線（大道寺の X線）にいる終着の列車: その線から番線への入換
+        // 引き上げた線（大道寺の X線）にいる終着の列車と、駒野の 5・6番線にいる列車: そこから番線への入換
         foreach (var sh in ShuntsFromHere(run, st))
             list.Add(($"shuntfrom:{sh.To}", $"入換 {sh.FromLabel}→{sh.To}番線"));
         return list;
     }
 
+    /// <summary>番線を移った列車を、出発する番線へ戻す入換を、自動で開ける時期（発車の何秒前から）。</summary>
+    public const double ManualShuntReturnSeconds = 180;
+
+    /// <summary>
+    /// 駅扱いで番線を移した始発の列車（駒野の 5・6番線 → 1番線）は、出発する番線への入換を、発車の少し前まで自動では開けない
+    /// （開けると、移した直後に元の番線へ戻る）。先に戻すときは駅扱い（入換）で開ける。
+    /// </summary>
+    private string? ManualShuntHold(TrainRun run, StationRun st) =>
+        DiaMode && st.ManualShuntTaken.Count > 0 && _central.OpenAt(run.Train, st.St.Id) == null && DiaSec(run, st.St.Id, depart: true) is { } t && Until(t) > ManualShuntReturnSeconds
+            ? $"駅扱いで番線を移した列車（{DiaTime.Format(t)} 発の {ManualShuntReturnSeconds / 60:0}分前に、出発する番線への入換を開通）" : null;
+
     /// <summary>
     /// 終着の列車が今いる線（引上げ先の X線など）から出る入換（上り・下りの shunt。行き先の番線ごとに最初のもの）。
+    /// Manual の入換（駒野の 5・6番線 → 1番線）は、出発の進路を取っていない始発の列車にも出す。
+    /// 自動運転の終着の列車には出さない（折り返しの列番に変わって始発になってから動ける）。
     /// 列車がその線にいなければ空。始発の入換（ShuntFrom。始発の列車が引上線などにいる）は、ManualOptions の始発の入換で出すので除く。
     /// </summary>
     private static List<ShuntDef> ShuntsFromHere(TrainRun run, StationRun st)
     {
-        if (st.IsStart && st.ShuntFrom != null || !(st.Terminal || IsTurnbackTrack(run, st)) || run.Player.TrackCircuits.Count == 0) return [];
+        if (st.IsStart && st.ShuntFrom != null || run.Player.TrackCircuits.Count == 0) return [];
+        var ends = st.Terminal || IsTurnbackTrack(run, st);
+        if (!ends && (!st.IsStart || st.Depart == GroupState.Requested)) return [];
         return st.St.Routes.Values.SelectMany(r => r.Shunts)
-            .Where(s => s.FromCircuit != null && s.Then is not { Count: > 0 } && s.Via == null && run.Player.TrackCircuits.Contains(s.FromCircuit))
+            .Where(s => (ends && !(s.Manual && run.ConnId.StartsWith(PlayerRegistry.AiPrefix)) || s.Manual && !ends) && s.Then is not { Count: > 0 } && s.Via == null && OnShuntSource(run, st, s))
             .GroupBy(s => s.To).Select(g => g.First()).OrderBy(s => s.To).ToList();
     }
+
+    /// <summary>
+    /// 列車が、入換の元の線にいるか。番線から出る入換（Manual）は、番線に入りきってから
+    /// （入りきる前は、着いた場内の進路が残っていて、入換の進路は取れない）。
+    /// </summary>
+    private static bool OnShuntSource(TrainRun run, StationRun st, ShuntDef s) =>
+        s.FromCircuit is { } c ? run.Player.TrackCircuits.Contains(c)
+            : s.Manual && s.From is { } f && st.St.TrackCircuit.TryGetValue(f, out var tc) && run.Player.TrackCircuits.Count > 0 && run.Player.TrackCircuits.All(x => x == tc);
 
     /// <summary>
     /// 駅扱いの指示を適用する。番線を変え（開通済みでまだ入っていない進路は取り消す）、その進路を
@@ -3065,7 +3091,7 @@ public sealed partial class RouteEngine
                 (st.ShuntOutChoice, st.ShuntOut, st.ForceShuntOut) = (idx, GroupState.None, true);
                 return;
             case "shuntfrom" when track is { } shTo && ShuntsFromHere(run, st).FirstOrDefault(s => s.To == shTo) is { } fromHere:
-                // 引き上げた線から番線への入換: 連動の確認だけで開通させる（Process）
+                // 引き上げた線・着いた番線から番線への入換: 連動の確認だけで開通させる（Process）
                 (st.ManualShuntFrom, st.ManualShuntFromWait) = (fromHere, "");
                 return;
             default:
@@ -3568,10 +3594,10 @@ public sealed partial class RouteEngine
             && st.ShuntThen != GroupState.Requested)
             RequestThen(run, st, outThen, outAt, departure: true, occupied, now);
 
-        // 駅扱いの、引き上げた線（X線）から番線への入換。列車がその線を出ていれば取りやめる
+        // 駅扱いの、引き上げた線（X線）・着いた番線から番線への入換。列車がその線を出ていれば取りやめる
         if (st.ManualShuntFrom is { } msf)
         {
-            if (msf.FromCircuit is not { } mfc || !run.Player.TrackCircuits.Contains(mfc)) st.ManualShuntFrom = null;
+            if (!OnShuntSource(run, st, msf) || st.IsStart && st.Depart == GroupState.Requested) st.ManualShuntFrom = null;
             else if (InterlockConflict(run, msf.Routes, occupied) is { } msfWait)
             {
                 ShuntWaitLog(now, run, st, "入換（駅扱い）", st.ManualShuntFromWait, msfWait);
@@ -3584,8 +3610,16 @@ public sealed partial class RouteEngine
                     run.Requests.Add(new RouteReq { Def = r, Id = ++_seq, Station = st, Departure = true, RequestedUtc = now });
                 _log.Note($"入換: {run.Train} {st.St.Name} {msf.FromLabel}→{msf.To}番線（駅扱い。{string.Join("・", msf.Routes.Select(x => x.Name))}）");
                 (st.ManualShuntFrom, st.ManualShuntFromWait) = (null, "");
+                if (st.IsStart)
+                {
+                    // 確定した番線・出発を忘れる（残すと、移った先でも元の番線からの出発の進路を取る）
+                    st.ManualShuntTaken = msf.Routes;
+                    st.DepartureRequested = false;
+                    Untrigger(st);
+                }
             }
         }
+        if (st.IsStart && OpenRequests(run, st).Any(r => st.ManualShuntTaken.Contains(r.Def))) return;
 
         // 前を走る同じ方向の列車がこの駅をまだ通っていないのに、後ろの自分が先に進路を取っていたら、譲る（まだ進路に入っていなければ取り消す）
         // 駅扱い（強制進路）で開通させた進路は譲らない
@@ -3640,7 +3674,7 @@ public sealed partial class RouteEngine
             var wait = st.ForceShunt ? InterlockConflict(run, path, occupied, st.CouplePartner)
                 : PanelControlled(run, st) ? PanelWait
                 : _central.IsHeld(run.Train, st.St.Id) ? "抑止（集中扱い）"
-                : DiaShuntHold(run, st) ?? AfterHold(run, st, path) ?? DiaShuntTrackHold(run, st, to)
+                : DiaShuntHold(run, st) ?? ManualShuntHold(run, st) ?? AfterHold(run, st, path) ?? DiaShuntTrackHold(run, st, to)
                   ?? DepartFirstHold(run, st, path.Concat(choice.ThenRoutes))
                   ?? (st.CoupleWaiting is { } cw ? $"増結車（{cw}）が番線に入るまで" : null)
                   ?? (st.CouplePartner is { } cpart ? InterlockConflict(run, path, occupied, cpart) : Conflict(run, st, path, occupied, departure: false));

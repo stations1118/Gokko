@@ -8,13 +8,23 @@
   const SIZE = { COLW: 34, COMBOW: 58, ROWH: 24, GAP: 2, TIP: 5 };
   const near = (a, b) => Math.abs(a[0] - b[0]) < 0.05 && Math.abs(a[1] - b[1]) < 0.05;
 
+  // 点 p が、線分 a–b の上にあるか
+  const between = (p, a, b) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1], n = dx * dx + dy * dy;
+    const t = n ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / n)) : 0;
+    return near(p, [a[0] + dx * t, a[1] + dy * t]);
+  };
+
   // 進路の始まり（信号機の場所）を、在線位置の画面の線から探す: 進路の最初の回路の端のうち、接近区間の回路に接する端。
   // 見つからなければ、次の回路に接しない端のうち、R の進路は左端・L の進路は右端。
   function signalPoint(r, layout) {
     const lines = (c) => layout.circuits[c] || [];
     const first = r.circuits.find((c) => lines(c).length);
     if (!first) return null;
-    const ends = lines(first).flatMap((l) => [l[0], l[l.length - 1]]);
+    // 接近区間の線が、最初の回路の線の途中につながる所も端に数える（駒野の 25R。5番線は、6番線から上がる渡り線の途中につながる）
+    const on = (p) => lines(first).some((l) => l.slice(1).some((b, i) => between(p, l[i], b)));
+    const joins = (r.approach || []).flatMap(lines).flatMap((l) => [l[0], l[l.length - 1]]).filter(on);
+    const ends = lines(first).flatMap((l) => [l[0], l[l.length - 1]]).concat(joins);
     const touch = (p, cs) => cs.some((c) => lines(c).some((l) => l.some((q) => near(p, q))));
     const pick = (ps) => ps.length ? ps.reduce((a, b) => (r.side === "L" ? b[0] > a[0] : b[0] < a[0]) ? b : a) : null;
     const others = r.circuits.filter((c) => c !== first);

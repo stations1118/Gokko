@@ -102,6 +102,8 @@ public static class GhostCheck
 
             Boundary(ai, rail, need);
             Dispatched(central, players, routes, need);
+            Paths(root, ai, rail, need);
+            PlatformShunt(clock, central, players, routes, need);
         }
         finally
         {
@@ -171,5 +173,82 @@ public static class GhostCheck
         need(Open("TH65_45T", true), "列車が入って一覧から外れても、開通した進路に数える");
         need(Open("TH65_50イT", true), "列車が途中にいる間も、開通した進路に数える");
         need(!Open("TH65_50イT", false), "ゲームで解けたら、開通した進路から外す");
+    }
+
+    /// <summary>
+    /// 自動運転の列車の在線に、途中の回路の抜けがない。全駅・全進路の道筋の回路が、続けて隣り合い、
+    /// 転てつ器の向きで決まる通り道のうち、列車が入る所から出る所までを全部含むことを見る。
+    /// 駒野の 1RD5・1RD6 は進路のデータに 43ロT がなく、その上にいても在線にならず、在線位置の画面で赤の間に緑が残った（2026-12-22）。
+    /// </summary>
+    private static void Paths(string root, AiTrains ai, RailData rail, Action<bool, string> need)
+    {
+        const System.Reflection.BindingFlags Any = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var routePath = typeof(AiTrains).GetMethod("RoutePath", Any)!;
+        var adj = (Dictionary<string, HashSet<string>>)typeof(AiTrains).GetField("_adj", Any)!.GetValue(ai)!;
+        bool Near(string a, string b) => adj.TryGetValue(a, out var n) && n.Contains(b);
+        var links = RelayCheck.ReadLinks(root);
+        var panels = Directory.GetFiles(Path.Combine(root, "Gokko.Server", "wwwroot", "relaypanel", "stations"), "*.json")
+            .Select(f => RelayCheck.StationData(root, Path.GetFileNameWithoutExtension(f)))
+            .SelectMany(d => d.Routes.Select(r => (Key: (d.Interlock, r.Name), Route: r))).ToDictionary(x => x.Key, x => x.Route);
+        var (seen, compared) = (0, 0);
+        foreach (var def in rail.Routes.Values.Where(d => d.Circuits.Count > 0))
+        {
+            var from = def.Approach.Where(a => def.Circuits.Any(c => Near(a, c))).DefaultIfEmpty("").ToList();
+            foreach (var f in from)
+            {
+                var path = (List<string>)routePath.Invoke(ai, [def, f])!;
+                var name = $"{def.Interlock} {def.Name}（{f} から）";
+                seen++;
+                for (var i = 0; i + 1 < path.Count; i++)
+                    need(Near(path[i], path[i + 1]), $"{name}: {path[i]} の次の {path[i + 1]} が隣の回路でない");
+                if (!panels.TryGetValue((def.Interlock, def.Name), out var r) || RelayCheck.TrainPath(r, links) is not { } want) continue;
+                compared++;
+                var at = want.Select((c, i) => path.Contains(c) ? i : -1).Where(i => i >= 0).ToList();
+                if (at.Count == 0) { need(false, $"{name}: 通り道と重なる回路がない"); continue; }
+                foreach (var c in want.Skip(at[0]).Take(at[^1] - at[0]).Where(c => !path.Contains(c)))
+                    need(false, $"{name}: 通り道の途中の {c} が在線にならない");
+            }
+        }
+        need(seen >= rail.Routes.Count && compared > 150, $"前提: 全進路を見た（{seen} とおり、通り道と比べたのは {compared}）");
+    }
+
+    /// <summary>駒野の 5・6番線にいる列車（着いた列車と、折り返しの始発の列車）に、駅扱いで 1番線への入換（25R・26R）を取れる。</summary>
+    private static void PlatformShunt(GameClock clock, CentralControl central, PlayerRegistry players, RouteEngine routes, Action<bool, string> need)
+    {
+        const string conn = "shunt", station = "TH75", interlock = "駒野連動装置";
+        players.Add(conn, ShareMode.Shared);
+        List<string> Tick(string train, string[] on, params string[] game)
+        {
+            players.ApplyReport(conn, new ClientReport
+            {
+                TrainNumber = train, TrainNumberTyped = true, TrainCrewConnected = true, InGame = true, TrackCircuits = [.. on],
+                GameRoutes = game.Select(r => new RouteKey { Interlocking = interlock, RouteName = r }).ToList()
+            });
+            routes.Tick();
+            return (routes.GetOutput(conn)?.Routes ?? []).Where(r => r.Interlocking == interlock).Select(r => r.RouteName).ToList();
+        }
+        bool Take(string train, string[] on, string route)
+        {
+            Tick(train, on); Tick(train, on);
+            central.RequestManual(train, station, "shuntfrom:1", "1番線へ");
+            var got = Tick(train, on);
+            return got.Contains(route);
+        }
+        need(!Take("回1504A", ["TH75_44T", "TH75_5T"], "25R"), "番線に入りきる前は、駒野 25R を取らない");
+        need(Take("回1504A", ["TH75_5T"], "25R"), "駒野 5番線に着いた列車が、駅扱いで 25R（1番線へ）を取れる");
+        need(Take("回1522A", ["TH75_6T"], "26R"), "駒野 6番線に着いた列車が、駅扱いで 26R（1番線へ）を取れる");
+        need(Take("回1723A", ["TH75_5T"], "25R"), "駒野 5番線の始発の下り列車が、駅扱いで 25R（1番線へ）を取れる");
+        need(!Tick("回1723A", ["TH75_5T"], "25R").Contains("3L"), "25R を取っている間は、出発の 3L を取らない");
+
+        // 1番線に移ったあと: 元の番線からの出発は取らず、発車（17:50）の3分前に、出発する番線への入換を取る
+        clock.Set(new TimeSpan(17, 45, 0), false);
+        need(Take("回1723A", ["TH75_6T"], "26R"), "駒野 6番線の始発の下り列車が、駅扱いで 26R（1番線へ）を取れる");
+        Tick("回1723A", ["TH75_46ロT", "TH75_5RAT"], "26R");
+        var moved = Enumerable.Range(0, 4).SelectMany(_ => Tick("回1723A", ["TH75_5RAT"])).ToList();
+        need(!moved.Any(r => r is "3L" or "4L" or "15LD5" or "15LD6"), $"1番線に移ったら、発車の3分前まで進路を取らない（いま {string.Join("・", moved)}）");
+        clock.Set(new TimeSpan(17, 47, 30), false);
+        var back = Enumerable.Range(0, 3).SelectMany(_ => Tick("回1723A", ["TH75_5RAT"])).ToList();
+        need(back.Contains("15LD6") && !back.Contains("4L"), $"発車の3分前になったら、6番線への入換 15LD6 を取る（いま {string.Join("・", back)}）");
+        need(!Take("回1423A", ["TH75_4T"], "24R"), "駅扱いで出すのは、5・6番線からだけ");
     }
 }
