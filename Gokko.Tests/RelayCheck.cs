@@ -47,6 +47,58 @@ public static partial class RelayCheck
             b.Need(b.Ringing("down"), "下りで来る列車で接近が鳴らない");
         });
 
+        // ---- 方向てこ: 全駅共通で L = 下り、R = 上り ----
+        foreach (var (screen, file) in new[] { "relaypanel", "denshirendo" }.SelectMany(s => Directory.GetFiles(Path.Combine(root, "Gokko.Server", "wwwroot", s, "stations"), "*.json").Select(f => (s, f))))
+        {
+            var id = Path.GetFileNameWithoutExtension(file);
+            if (Open(id, screen: screen).Data.Directions.Count == 0) continue;
+            yield return ($"{id} 方向てこ: 倒した向きに区間が開き、その向きの進路だけが開通する（{screen}）", () =>
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(file));
+                foreach (var d in Open(id, screen: screen).Data.Directions)
+                {
+                    if (d.Section[1] != "")
+                    {
+                        var first = Open(id, screen: screen);
+                        if (d.Area != null) { first.Op("area", d.Area, "R"); first.Wait(1); }
+                        var coming = first.Data.Routes.First(r => r.Name == d.In[0]).Side == "L" ? Dir.Down : Dir.Up;
+                        first.Need(first.SectionDirs[d.Key] == coming, $"てこ {d.N} は、初めは受ける向き");
+                    }
+                    foreach (var (lever, dir) in new[] { ("L", Dir.Down), ("R", Dir.Up) })
+                    foreach (var name in d.Out.Concat(d.In))
+                    {
+                        var b = Open(id, screen: screen);
+                        if (d.Area != null) b.Op("area", d.Area, "R");   // 駅扱いてこが駅扱のときだけ効く
+                        b.Op("direction", d.N, lever); b.Wait(1);
+                        if (d.Section[1] != "") b.Need(b.SectionDirs[d.Key] == dir, $"てこ {d.N} を {lever} に倒したら {dir.Label()}");
+                        b.Need(b.DirLamp(d.N) == lever, $"てこ {d.N} を {lever} に倒したら、{lever} の灯が点く");
+                        var route = b.Data.Routes.First(r => r.Name == name);
+                        b.Lever(route.Lever, route.Side);
+                        if (route.Dest != null) b.Dest(route.Dest);
+                        b.Wait(15);
+                        b.Need(b.Set.Contains(name) == (route.Side == lever), $"てこ {d.N} が {lever} のとき、{name} が開通{(route.Side == lever ? "しない" : "する")}");
+                    }
+                    // 灯（＜ ＞）は、てこの倒れる側にある
+                    var json = doc.RootElement.GetProperty("directions").EnumerateArray().First(x => x.GetProperty("n").GetString() == d.N);
+                    if (!json.TryGetProperty("at", out var at)) continue;
+                    if (json.GetProperty("lampsL").EnumerateArray().Any(l => l[0].GetDouble() >= at[0].GetDouble())) throw new InvalidOperationException($"てこ {d.N} の L の灯が左にない");
+                    if (json.GetProperty("lampsR").EnumerateArray().Any(l => l[0].GetDouble() <= at[0].GetDouble())) throw new InvalidOperationException($"てこ {d.N} の R の灯が右にない");
+                }
+            });
+        }
+        foreach (var (id, bell, circuits, coming) in new[] { ("TH61", "up", "TH2T TH1T", Dir.Up), ("TH59", "down", "NA1T NA2T", Dir.Down) })
+            yield return ($"{id} 電子連動装置の接近音: こちらへ来る列車が駅間にいる間だけ鳴る", () =>
+            {
+                var b = Open(id, screen: "denshirendo");
+                b.SecDir = coming == Dir.Up ? Dir.Down : Dir.Up; b.Occ(circuits); b.Wait(1);
+                b.Need(!b.Ringing(bell), "出ていく列車で鳴った");
+                b.Occ(""); b.Wait(1);
+                b.SecDir = coming;
+                foreach (var c in circuits.Split(' ')) { b.Occ(c); b.Wait(1); b.Need(b.Ringing(bell), $"{c} に来た列車で鳴らない"); }
+                b.Occ(""); b.Wait(1);
+                b.Need(!b.Ringing(bell), "列車が駅間を出ても鳴り続ける");
+            });
+
         // ---- 続けての入線（本番の3つ） ----
         yield return ("館浜 5LC → 5LA（1283C のあとに 回1213A）", () =>
         {
@@ -344,6 +396,8 @@ public static partial class RelayCheck
     {
         private long _now = 1_000_000;
         public Dir? SecDir;   // 単線区間の向き（未設定は向きなし）
+        public Dictionary<(string, string), Dir> SectionDirs => _s.PanelSectionDirs().ToDictionary(x => x.Section, x => x.Dir);
+        public string DirLamp(string n) => _state.GetProperty("dirActual").GetProperty(n).GetString()!;
         public bool Ringing(string bell) => _state.GetProperty("bells").GetProperty(bell).GetProperty("ringing").GetBoolean();
         private readonly RelayStation _s;
         private HashSet<string> _occ = new();
@@ -374,7 +428,7 @@ public static partial class RelayCheck
         public void Directions(RelayRoute r)
         {
             foreach (var d in Data.Directions)
-                if (d.Out.Contains(r.Name) || d.In.Contains(r.Name)) Op("direction", d.N, d.Out.Contains(r.Name) ? "R" : "L");
+                if (d.Out.Contains(r.Name) || d.In.Contains(r.Name)) Op("direction", d.N, d.Out.Contains(r.Name) ? d.OutSide : d.InSide);
             Wait(0.2);
         }
 

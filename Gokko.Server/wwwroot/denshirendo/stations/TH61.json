@@ -8,7 +8,10 @@
   "approachTime": 60,
   "releaseKey": {},
   "directions": [
-    {"n": "D1", "section": ["TH61", "TH62"], "L": "上り", "circuits": ["TH1T", "TH2T"], "out": ["3L", "4L"], "in": ["2RA", "2RB"]}
+    {"n": "D1", "section": ["TH61", "TH62"], "outSide": "L", "circuits": ["TH1T", "TH2T"], "out": ["3L", "4L"], "in": ["2RA", "2RB"]}
+  ],
+  "approachBells": [
+    {"id": "up", "circuits": ["TH2T", "TH1T"]}
   ],
   "points": [
     {"n": "21", "circuit": "TH61_21イT"},

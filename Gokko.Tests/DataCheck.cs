@@ -376,6 +376,12 @@ public static class DataCheck
                 foreach (var c in Arr(x, "circuits").Where(c => !circuits.Contains(c))) Err("回路の名前", id, c, "盤の方向てこの回路が、回路の一覧にありません");
                 foreach (var n in Arr(x, "out").Concat(Arr(x, "in")).Where(n => !panelRoutes.Contains(n)))
                     Err("盤の部品", id, n, "盤の方向てこが指す進路が、盤の進路にありません");
+                // 当駅から出す向き。書き忘れや取り違えは、その駅だけ逆向きに開通する
+                var side = Str(x, "outSide");
+                if (side is not ("L" or "R")) Err("方向てこの向き", id, Str(x, "n"), "outSide（当駅から出すときのてこの向き）が L か R ではありません");
+                foreach (var r in Items(d, "routes"))
+                    if (Arr(x, "out").Contains(Str(r, "name")) && Str(r, "side") != side || Arr(x, "in").Contains(Str(r, "name")) && Str(r, "side") == side)
+                        Err("方向てこの向き", id, Str(r, "name"), $"方向てこ {Str(x, "n")} の outSide（{side}）と、進路のてこの向きが合いません");
             }
         }
         foreach (var (id, sd) in stations.Where(s => s.Value.Control && !panels.ContainsKey(s.Key)))

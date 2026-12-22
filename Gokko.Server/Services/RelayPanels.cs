@@ -44,8 +44,9 @@ public sealed class RelayStationData
 
 public sealed class RelayArea { public string Id { get; set; } = ""; }
 public sealed class RelayTrackLamp { public string C { get; set; } = ""; }
-/// <summary>単線の方向てこ。L = 隣の駅から当駅へ（受ける）、R = 当駅から隣の駅へ（出す）。
-/// area の駅扱いてこが R（駅扱）のときだけ効き、out の進路は R、in の進路は L でないと開通しない。集中（N）のときは CTC が決めるので、倒しても効き目がない。
+/// <summary>単線の方向てこ。倒した向きに区間が開く: L = 下り、R = 上り（盤の左が下り方、右が上り方。全駅共通）。
+/// 当駅から隣の駅へ出す向きは outSide（駅の左の区間は L、右の区間は R）。
+/// area の駅扱いてこが R（駅扱）のときだけ効き、out の進路は出す向き、in の進路は受ける向きでないと開通しない。集中（N）のときは CTC が決めるので、倒しても効き目がない。
 /// 駅間の回路（circuits）に列車がいるときと、out・in の進路があるときは、向きを変えられない。</summary>
 public sealed class RelayDirection
 {
@@ -54,12 +55,14 @@ public sealed class RelayDirection
     public List<string> Circuits { get; set; } = new();
     public List<string> Out { get; set; } = new();
     public List<string> In { get; set; } = new();
-    /// <summary>単線区間（RouteRules.json の singleTrackSections の駅ID 2つ）と、L のときの列車の向き（"下り" か "上り"）。</summary>
+    /// <summary>単線区間（RouteRules.json の singleTrackSections の駅ID 2つ）。</summary>
     public List<string> Section { get; set; } = new();
-    public string L { get; set; } = "下り";
+    /// <summary>当駅から隣の駅へ出すときの、てこの向き（L か R）。受けるときは反対。</summary>
+    public string OutSide { get; set; } = "R";
+    public string InSide => OutSide == "R" ? "L" : "R";
     public (string, string) Key => (Section.ElementAtOrDefault(0) ?? "", Section.ElementAtOrDefault(1) ?? "");
-    public Dir DirOf(string lever) => (lever == "L") == (L == "下り") ? Dir.Down : Dir.Up;
-    public string LeverOf(Dir d) => (d == Dir.Down) == (L == "下り") ? "L" : "R";
+    public Dir DirOf(string lever) => lever == "L" ? Dir.Down : Dir.Up;
+    public string LeverOf(Dir d) => d == Dir.Down ? "L" : "R";
 }
 /// <summary>転てつ器。circuit は てっ査の回路。2動の転てつ器などで回路が2つ以上あるときは circuits に並べる。</summary>
 public sealed class RelayPoint
@@ -236,7 +239,7 @@ public sealed class RelayStation
         foreach (var d in Data.Directions)
         {
             if (d.Section.Count != 2 || !b.Circuits.Any(d.Circuits.Contains)) continue;
-            if (_sectionDir(d.Key) is { } a && a != d.DirOf("L")) return false;
+            if (_sectionDir(d.Key) is { } a && a != d.DirOf(d.InSide)) return false;
         }
         return true;
     }
@@ -264,7 +267,7 @@ public sealed class RelayStation
     private string _keyPos = "N";
     private string? _keyBy;
     private string _allStop = "N";
-    private readonly Dictionary<string, string> _dir = new();       // 方向てこの位置 L（受ける）/ R（出す）。てこはいつでも倒せる
+    private readonly Dictionary<string, string> _dir = new();       // 方向てこの位置 L（下り）/ R（上り）。てこはいつでも倒せる
     private readonly Dictionary<string, string> _dirSet = new();    // 方向てこで決まっている向き。駅間に列車がいる・その方向の進路があるうちは、てこを倒しても変わらない
     private readonly Dictionary<string, Bell> _bells = new();
 
@@ -315,7 +318,7 @@ public sealed class RelayStation
         foreach (var l in data.SignalLevers) _sig[l.N] = "N";
         foreach (var p in data.Points) { _ptLever[p.N] = "A"; _point[p.N] = "N"; }
         foreach (var a in data.Areas) _area[a.Id] = "N";
-        foreach (var d in data.Directions) _dir[d.N] = _dirSet[d.N] = "L";
+        foreach (var d in data.Directions) _dir[d.N] = _dirSet[d.N] = d.InSide;   // 初めは受ける向き
         foreach (var b in data.ApproachBells) _bells[b.Id] = new Bell();
         lock (_lock) Update(Now());
     }
@@ -514,8 +517,8 @@ public sealed class RelayStation
             if (d.Area != null && _area.GetValueOrDefault(d.Area) != "R") continue;
             // いまの区間方向（隣の駅とてこがそろって変わった向き）で見る。分からなければてこの向き
             var actual = ActualDir(d);
-            if (d.Out.Contains(r.Name) && actual != "R") return false;
-            if (d.In.Contains(r.Name) && actual != "L") return false;
+            if (d.Out.Contains(r.Name) && actual != d.OutSide) return false;
+            if (d.In.Contains(r.Name) && actual != d.InSide) return false;
         }
         return true;
     }
@@ -541,7 +544,7 @@ public sealed class RelayStation
         foreach (var d in Data.Directions)
         {
             if (!d.Out.Contains(r.Name) || d.Section.Count != 2) continue;
-            var dir = d.DirOf("R");
+            var dir = d.DirOf(d.OutSide);
             if (!_claims.Free(d.Key, dir, Data.Id)) return false;
             if (d.Circuits.Any(_occ.Contains) && _sectionDir(d.Key) != dir) return false;
         }
@@ -552,7 +555,7 @@ public sealed class RelayStation
     private bool ClaimSections(RelayRoute r)
     {
         foreach (var d in Data.Directions)
-            if (d.Out.Contains(r.Name) && d.Section.Count == 2 && !_claims.TryClaim(d.Key, d.DirOf("R"), Data.Id)) return false;
+            if (d.Out.Contains(r.Name) && d.Section.Count == 2 && !_claims.TryClaim(d.Key, d.DirOf(d.OutSide), Data.Id)) return false;
         return true;
     }
 
