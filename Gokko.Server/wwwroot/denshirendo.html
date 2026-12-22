@@ -490,8 +490,8 @@
       }
     }
     const unlock = () => { if (ctx && ctx.state !== 'running') ctx.resume().then(apply).catch(() => {}); };
-    // ブラウザは、画面を一度操作するまで音を出さない
-    for (const e of ['pointerdown', 'keydown']) window.addEventListener(e, unlock, true);
+    // ブラウザは、画面を一度操作するまで音を出さない（指の操作は、離したときに初めて操作と数えるブラウザがある）
+    for (const e of ['pointerdown', 'pointerup', 'click', 'keydown']) window.addEventListener(e, unlock, true);
     return { init, set(map) { for (const id in CHIME) want[id] = !!map[id]; apply(); }, get playing() { return Object.keys(playing); } };
   })();
   function drawBells() {

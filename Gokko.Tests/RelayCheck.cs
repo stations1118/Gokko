@@ -47,23 +47,31 @@ public static class RelayCheck
         {
             var id = Path.GetFileNameWithoutExtension(file);
             if (Open(id, screen: screen).Data.Directions.Count == 0) continue;
-            yield return ($"{id} 方向てこ: 倒した向きに区間が開き、その向きの出発だけが開通する（{screen}）", () =>
+            yield return ($"{id} 方向てこ: 倒した向きに区間が開き、その向きの進路だけが開通する（{screen}）", () =>
             {
                 using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(file));
                 foreach (var d in Open(id, screen: screen).Data.Directions)
                 {
+                    if (d.Section[1] != "")
+                    {
+                        var first = Open(id, screen: screen);
+                        if (d.Area != null) { first.Op("area", d.Area, "R"); first.Wait(1); }
+                        var coming = first.Data.Routes.First(r => r.Name == d.In[0]).Side == "L" ? Dir.Down : Dir.Up;
+                        first.Need(first.SectionDirs[d.Key] == coming, $"てこ {d.N} は、初めは受ける向き");
+                    }
                     foreach (var (lever, dir) in new[] { ("L", Dir.Down), ("R", Dir.Up) })
+                    foreach (var name in d.Out.Concat(d.In))
                     {
                         var b = Open(id, screen: screen);
                         if (d.Area != null) b.Op("area", d.Area, "R");   // 駅扱いてこが駅扱のときだけ効く
                         b.Op("direction", d.N, lever); b.Wait(1);
                         if (d.Section[1] != "") b.Need(b.SectionDirs[d.Key] == dir, $"てこ {d.N} を {lever} に倒したら {dir.Label()}");
                         b.Need(b.DirLamp(d.N) == lever, $"てこ {d.N} を {lever} に倒したら、{lever} の灯が点く");
-                        var outgoing = b.Data.Routes.First(r => r.Name == d.Out[0]);
-                        b.Lever(outgoing.Lever, outgoing.Side);
-                        if (outgoing.Dest != null) b.Dest(outgoing.Dest);
+                        var route = b.Data.Routes.First(r => r.Name == name);
+                        b.Lever(route.Lever, route.Side);
+                        if (route.Dest != null) b.Dest(route.Dest);
                         b.Wait(15);
-                        b.Need(b.Set.Contains(outgoing.Name) == (outgoing.Side == lever), $"てこ {d.N} が {lever} のとき、{outgoing.Name} が開通{(outgoing.Side == lever ? "しない" : "する")}");
+                        b.Need(b.Set.Contains(name) == (route.Side == lever), $"てこ {d.N} が {lever} のとき、{name} が開通{(route.Side == lever ? "しない" : "する")}");
                     }
                     // 灯（＜ ＞）は、てこの倒れる側にある
                     var json = doc.RootElement.GetProperty("directions").EnumerateArray().First(x => x.GetProperty("n").GetString() == d.N);
