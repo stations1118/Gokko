@@ -15,13 +15,20 @@
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 "Yu Gothic UI", "Hiragino Sans", system-ui, sans-serif; }
-  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 1; }
-  header h1 { font-size: 16px; margin: 0 12px 0 0; }
+  /* ヘッダー: 1段目は決まった列、2段目は警告とエラーの場所（出ていないときも高さを空けておき、下の枠が動かないようにする）。細いウィンドウでは縮める（--shell。dialayout.js） */
+  header { zoom: var(--shell, 1); padding: 8px 16px 6px; overflow-x: auto; overflow-y: hidden; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 1; }
+  header h1 { font-size: 16px; margin: 0 8px 0 0; }
+  .hd-main { display: grid; grid-template-columns: auto auto auto auto auto minmax(60px, 1fr) minmax(170px, 390px) 290px; gap: 12px; align-items: center; height: 34px; white-space: nowrap; }
+  .hd-alert { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(0, 1.6fr); gap: 8px; align-items: center; height: 26px; margin-top: 4px; }
+  .hd-alert > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #msg { grid-column: 5; display: grid; grid-template-columns: minmax(0, 1fr) 24px; gap: 4px; align-items: center; } #jamAlert { grid-column: 1; } #lateAlert { grid-column: 2; } #connAlert { grid-column: 3; } #noticeAlert { grid-column: 4; }
+  .hd-alert > * { grid-row: 1; }
+  @media (max-width: 800px) and (pointer: coarse) { .hd-main { display: flex; flex-wrap: wrap; height: auto; } .hd-alert { display: flex; flex-wrap: wrap; height: auto; min-height: 26px; } .hd-alert > span, #error { white-space: normal; } #msg { flex: 1 1 100%; } }
   /* 画面いっぱいを、左のメニューと枠（1〜4面）で分ける。ページ全体は送らず、枠の中だけで送る */
   html, body { height: 100%; }
   body { display: flex; flex-direction: column; overflow: hidden; }
   .dl-shell { flex: 1; min-height: 0; display: flex; }
-  #dlMenu { width: 216px; flex: none; overflow-y: auto; background: var(--panel); border-right: 1px solid var(--line); padding: 10px 8px 16px; }
+  #dlMenu { zoom: var(--shell, 1); width: 216px; flex: none; overflow-y: auto; background: var(--panel); border-right: 1px solid var(--line); padding: 10px 8px 16px; }
   body.dl-menu-off #dlMenu { display: none; }
   #dlMenu .dl-layouts { display: flex; gap: 4px; margin: 0 2px 6px; }
   #dlMenu .dl-layouts button { flex: 1; padding: 5px 0; display: grid; place-items: center; }
@@ -59,10 +66,11 @@
   body.dl-dragging iframe { pointer-events: none; }
   main > section.dl-off { display: none; }
   /* 欄ごとの拡大・縮小（--z は dialayout.js が入れる）。欄の枠と余白はそのまま、中身だけを拡大・縮小する */
-  main > section > *:not(h2):not(.pin) { zoom: var(--z, 1); } /* 見出しは縮めない（縮めると、張り付いた見出しの上に中身がはみ出る） */
-  /* 手動進路構成は、配線図（.mrMap。diapanel.js の manualRoutePanel）だけを拡大・縮小する。ボタン類は縮めない */
-  #manualSec > * { zoom: 1; }
-  #manualSec .mrMap { zoom: var(--z, 1); }
+  main > section > *:not(h2):not(.pin) { zoom: var(--z, 1); }
+  main > section > .pin { zoom: var(--fit, 1); } /* 上に残す行は、枠に合わせた縮小だけ（人が決めた拡大率は掛けない） */ /* 見出しは縮めない（縮めると、張り付いた見出しの上に中身がはみ出る） */
+  /* 手動進路構成は、配線図（.mrMap。diapanel.js の manualRoutePanel）だけを拡大・縮小する。ボタン類は、枠に合わせた縮小だけ */
+  #manualSec > *:not(h2) { zoom: var(--fit, 1); }
+  #manualSec .mrMap { zoom: var(--u, 1); }
   /* 枠の右上の帯（見出しの横）: 固定と拡大・縮小 */
   .dl-bar { display: flex; align-items: center; gap: 4px; font-size: 12px; }
   .dl-bar button { border: 0; background: none; padding: 0 6px; line-height: 22px; border-radius: 6px; }
@@ -70,6 +78,8 @@
   .dl-zoom { display: flex; align-items: center; gap: 2px; }
   .dl-zoom .dl-zpct { min-width: 44px; font-variant-numeric: tabular-nums; color: var(--muted); }
   .dl-zoom input[type=range] { width: 90px; padding: 0; border: 0; background: none; accent-color: var(--accent); }
+  /* 細いウィンドウでは、枠の帯の拡大率のつまみを省いて（－・＋は残る）、見出しの場所を空ける */
+  @media (max-width: 1200px) { .dl-framebar .dl-zoom input[type=range] { display: none; } main > section h2, main > section.dl-pair .dl-half h2 { padding-right: 160px !important; } }
   .dl-framebar { align-self: start; justify-self: end; z-index: 5; margin: 5px 18px 0 0; background: var(--panel); border-radius: 999px; padding: 1px 4px;
     opacity: .55; transition: opacity .15s; }
   .dl-framebar:hover, .dl-framebar:focus-within { opacity: 1; }
@@ -84,12 +94,12 @@
   .dl-popbar .dl-poptitle { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
   #dlMenu .dl-item.popped { background: color-mix(in srgb, var(--accent) 12%, transparent); }
   #dlMenu .dl-item.popped .dl-name::after { content: " ↗"; color: var(--accent); }
-  @media (max-width: 800px) { .dl-bar { display: none; } }
+  @media (max-width: 800px) and (pointer: coarse) { .dl-bar { display: none; } }
   main > section.dl-active { box-shadow: 0 0 0 2px var(--accent); }
   @keyframes dlFlash { from { box-shadow: 0 0 0 4px var(--accent); } }
   main > section.dl-flash { animation: dlFlash .8s ease-out; }
   #dlMenuToggle { padding: 2px 8px; }
-  @media (max-width: 800px) {
+  @media (max-width: 800px) and (pointer: coarse) {
     body { overflow: auto; display: block; height: auto; } html { height: auto; }
     .dl-shell { display: block; }
     #dlMenu { width: auto; border-right: 0; border-bottom: 1px solid var(--line); max-height: 40vh; }
@@ -97,31 +107,34 @@
     main { display: block; padding: 10px; }
     main > section.dl-on { height: calc(100vh - 120px); }
   }
-  h2 { font-size: 14px; margin: 0 0 10px; }
+  h2 { font-size: 14px; margin: 0 0 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 0; padding: 12px 14px; min-width: 0; }
   /* 欄は枠いっぱいの大きさ。中身が増えたり文字が大きくなったりしても、欄の中だけで縦に送る */
-  main > section { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+  /* 縦のスクロールバーの分はいつも空けておく（件数が増えてバーが出ても、中身の幅が変わらないように） */
+  main > section { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
   /* 1つの欄の中を左右に分ける（通告の発行待ち｜受領）。左右それぞれの中で送る */
-  /* 左右に並べる欄。枠が細い（左右・4面の並び）ときは上下に積む（画面の幅ではなく、枠の幅で決まる） */
-  main > section.dl-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); grid-auto-rows: minmax(0, 1fr); gap: 0; padding: 0; overflow: hidden; }
+  /* 横いっぱいの枠（dl-wide）では左右、ほかの枠では上下に並べる。枠の幅では変えない */
+  main > section.dl-pair { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: minmax(0, 1fr); gap: 0; padding: 0; overflow: hidden; }
+  main > section.dl-pair.dl-wide { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   main > section.dl-pair.dl-off { display: none; }
-  .dl-half { min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 14px 12px; }
+  .dl-half { min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 0 14px 12px; }
   .dl-half + .dl-half { border-left: 1px solid var(--line); border-top: 1px solid var(--line); }
-  main > section.dl-pair .dl-half h2 { position: sticky; top: 0; margin: 0 -14px 10px; padding: 12px 14px 6px; }
-  @media (max-width: 800px) { main > section.dl-pair { grid-template-columns: 1fr; overflow: auto; } .dl-half { overflow: visible; } .dl-half + .dl-half { border-left: 0; border-top: 1px solid var(--line); } }
+  main > section.dl-pair .dl-half h2 { position: sticky; top: 0; margin: 0 -14px 10px; padding: 12px 250px 6px 14px; }
+  @media (max-width: 800px) and (pointer: coarse) { main > section.dl-pair { grid-template-columns: 1fr; overflow: auto; } .dl-half { overflow: visible; } .dl-half + .dl-half { border-left: 0; border-top: 1px solid var(--line); } }
   /* 見出しと、その下の入力・ボタンの行は、送っても上に残す */
-  main > section h2 { position: sticky; top: -12px; z-index: 2; background: var(--panel); margin: -12px -14px 10px; padding: 12px 14px 6px; }
+  main > section h2 { position: sticky; top: -12px; z-index: 2; background: var(--panel); margin: -12px -14px 10px; padding: 12px 250px 6px 14px; } /* 右は、枠の帯（固定・拡大率）の分を空ける */
   main > section .pin { position: sticky; top: 27px; z-index: 2; background: var(--panel); padding-bottom: 4px; }
   main > section table { width: 100%; }
-  .load-tiles { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
+  .load-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
   .load-tiles div { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; min-height: 52px; }
   .load-tiles b { display: block; font-size: 18px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .load-tiles span { color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .dl-wide .load-tiles { grid-template-columns: repeat(6, minmax(0, 1fr)); }
   .load-charts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
   .load-charts figure { margin: 0; }
   .load-charts figcaption { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .load-charts canvas { width: 100%; height: 90px; display: block; border-bottom: 1px solid var(--line); }
-  @media (max-width: 800px) { .load-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } .load-charts { grid-template-columns: 1fr; } }
+  @media (max-width: 800px) and (pointer: coarse) { .load-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } .load-charts { grid-template-columns: 1fr; } }
   #randomState { display: inline-block; min-width: 4.5em; }
   /* 特発手動動作: 管理画面の「踏切」の表と同じ見た目 */
   #triggerSec th, #triggerSec td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
@@ -144,28 +157,60 @@
   .ok { color: var(--ok); } .ng { color: var(--danger); }
   table { border-collapse: collapse; }
   td { padding: 3px 4px; border-bottom: 1px solid var(--line); }
-  #error { color: var(--danger); }
+  #error { color: var(--danger); } #error.ok { color: var(--ok); }
+  #msgClose { padding: 0; line-height: 22px; border: 0; background: none; color: var(--muted); }
   #lateAlert { display: none; background: var(--danger); color: #fff; border-radius: 6px; padding: 2px 10px; font-weight: bold; cursor: pointer; animation: connBlink 1s step-end infinite; }
   #jamAlert { display: none; background: var(--danger); color: #fff; border-radius: 6px; padding: 2px 10px; font-weight: bold; cursor: pointer; animation: connBlink 1s step-end infinite; }
   #connAlert { display: none; background: var(--danger); color: #fff; border-radius: 6px; padding: 2px 10px; font-weight: bold; cursor: pointer; animation: connBlink 1s step-end infinite; }
   @keyframes connBlink { 50% { opacity: .55; } }
-  section.conn-alert { border: 2px solid var(--danger); }
-  tr.conn-alert td { background: color-mix(in srgb, var(--danger) 14%, transparent); }
-  tr.conn-cut td { opacity: .55; }
-  section.suggest-on { border: 2px solid var(--accent); }
+  section.conn-alert { border-color: var(--danger); outline: 1px solid var(--danger); outline-offset: -2px; }
+  /* 接続待ち: 1組を高さの決まった2段にする（上: 列車・時刻、下: 状態）。駅名・時刻・ボタンの文字は改行しない。状態は2行まで */
+  .cn { min-width: 620px; }
+  .cn-head, .cn-row { display: grid; grid-template-columns: 92px 168px 168px minmax(0, 1fr); column-gap: 8px; align-items: center; white-space: nowrap; border-bottom: 1px solid var(--line); }
+  .cn-head { padding: 3px 4px; color: var(--muted); }
+  .cn-row { grid-template-rows: 24px 36px; padding: 4px; }
+  .cn-row > .cn-st { grid-row: 1 / 3; font-weight: bold; }
+  .cn-row > .cn-state { grid-column: 2 / 4; grid-row: 2; font-size: 12px; line-height: 17px; max-height: 34px; white-space: normal; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .cn-row > .cn-btns { grid-column: 4; grid-row: 1 / 3; display: grid; grid-template-columns: 90px 70px; column-gap: 6px; }
+  .cn-btns button { padding: 4px 0; white-space: nowrap; }
+  .cn-row.conn-alert { background: color-mix(in srgb, var(--danger) 14%, transparent); }
+  .cn-row.conn-cut > :not(.cn-btns) { opacity: .55; }
+  section.suggest-on { border-color: var(--accent); outline: 1px solid var(--accent); outline-offset: -2px; }
   #suggest ol { margin: 4px 0 8px; padding-left: 1.6em; }
   #suggest details { margin-top: 8px; }
   #suggest .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  main > section[data-fit] .row { flex-wrap: nowrap; white-space: nowrap; } /* 入りきらないときは折り返さず、縮小か横スクロール */
+  /* 特発臨の入力: 2段＋出庫の編成・解放の両数の1段（使わないときも空けておく） */
+  .rj-form { display: grid; grid-template-columns: 196px 170px 90px minmax(0, 1fr); gap: 8px; align-items: center; min-width: 620px; white-space: nowrap; }
+  #rinji [data-list] .ft, #triggerSec .ft, #incidents .ft { min-width: 740px; }
+  .rj-form select, .rj-form label { min-width: 0; }
+  .rj-form label { display: flex; align-items: center; gap: 6px; } .rj-form label input { flex: 1; min-width: 0; width: 0; }
+  .rj-form button { white-space: nowrap; }
+  .rj-sub { grid-column: 1 / -1; height: 34px; display: flex; align-items: center; }
+  .rj-sub label input { flex: none; }
+  /* 特発動作監視のボタン */
+  .in-ext, .in-voice { display: grid; gap: 5px; } .in-ext { grid-template-columns: 58px 58px 100px; } .in-voice { grid-template-columns: 48px 74px 48px 116px 116px; }
+  .in-ext button, .in-voice button, .ft.act td:last-child > button { padding: 4px 0; } .ft.act td:last-child > button { width: 100%; }
+  .in-list { min-height: 128px; } /* 3件分。1〜3件目が出ても、下の表は動かない */
+  /* 車両の割り当て: 編成3本・＋・戻す の列 */
+  .ft.ca { min-width: 860px; }
+  .ca-btns { display: grid; grid-template-columns: 224px 32px 50px; gap: 4px; align-items: start; }
+  .ca-parts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+  .ca-btns button { padding: 4px 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  #carWarn { height: 42px; overflow: auto; font-size: 12px; line-height: 20px; color: #c62828; margin-bottom: 6px; }
+  .tt-head { display: grid; grid-template-columns: minmax(0, 1fr) 60px 64px; gap: 8px; align-items: center; height: 36px; margin-bottom: 4px; min-width: 620px; }
+  .tt-head button { padding: 4px 0; }
+  .sg-head { display: grid; grid-template-columns: minmax(0, 1fr) 128px; gap: 8px; align-items: center; height: 42px; margin-bottom: 8px; min-width: 620px; }
+  #restartErr { min-height: 1.6em; }
   /* 通告の発行待ち（D6）。見本は運転通告券（タブレット）と同じ、黒い地に緑と水色の枠・変えた値は黄・所定は灰 */
   #noticeAlert { display: none; background: #b45309; color: #fff; border-radius: 6px; padding: 2px 10px; font-weight: bold; cursor: pointer; animation: connBlink 1s step-end infinite; }
-  section.notice-on { border: 2px solid #b45309; }
+  section.notice-on { border-color: #b45309; outline: 1px solid #b45309; outline-offset: -2px; }
   /* 通告の発行待ち: 相手列番｜通告内容｜発行｜発行しない の表 */
   #noticeWaiting table { width: 100%; }
   #noticeWaiting th { text-align: left; font-weight: normal; color: var(--muted); font-size: 12px; padding: 3px 4px; border-bottom: 1px solid var(--line); white-space: nowrap; }
   #noticeWaiting td { vertical-align: top; }
-  #noticeWaiting td.nw-to { white-space: nowrap; font-weight: bold; }
-  #noticeWaiting td.nw-body { width: 100%; }
-  #noticeWaiting td.nw-btn { white-space: nowrap; width: 1%; }
+  #noticeWaiting td.nw-to { font-weight: bold; }
+  #noticeWaiting td button { width: 100%; padding: 4px 0; }
 </style>
 <script src="common.js"></script>
 <script src="menulink.js"></script>
@@ -173,19 +218,23 @@
 </head>
 <body>
 <header>
+  <div class="hd-main">
   <button id="dlMenuToggle" title="欄のメニューを畳む・出す" aria-label="欄のメニュー">☰</button>
   <a href="menu.html" data-menu-link style="color:inherit">‹ メニュー</a>
   <h1>司令用管理画面</h1>
   <label>合言葉 <input id="key" type="password" size="16" autocomplete="off"></label>
   <button id="saveKey">保存</button>
-  <span id="conn" class="status muted">未接続</span>
-  <span id="error"></span>
-  <span id="chime"></span>
+  <span id="conn" class="status muted one">未接続</span>
+  <span id="chime" class="one"></span>
+  <span class="rpclock" title="ロープレ時刻（管理画面で設定する時刻）"><span id="rpClockNote" class="muted"></span><span id="rpClock">--:--:--</span></span>
+  </div>
+  <div class="hd-alert">
+  <div id="msg" role="status"><span id="error" class="one"></span><button id="msgClose" title="この表示を消す" aria-label="この表示を消す" style="visibility:hidden">✕</button></div>
   <span id="jamAlert" title="押すと進路を取る順番の欄へ。互いに待って動けない列車の輪です。出発順序・走行順・番線はサーバーが直しません。司令員の出勤中は接続も直さないので、順序・走行順・番線・接続を直してください"></span>
   <span id="lateAlert" title="押すと自動運転列車の欄へ。遅れが10分を超えた自動運転列車です。司令員の出勤中はサーバーが消さないので、運休にするなら［消す］を押してください"></span>
   <span id="connAlert" title="押すと接続待ちの欄へ"></span>
   <span id="noticeAlert" title="押すと通告の発行待ちの欄へ。司令員の出勤中に出た運転整理の通告の下書きです。［発行］か［発行しない］を選んでください"></span>
-  <span class="rpclock" title="ロープレ時刻（管理画面で設定する時刻）"><span id="rpClockNote" class="muted"></span><span id="rpClock">--:--:--</span></span>
+  </div>
 </header>
 
 <div class="dl-shell">
@@ -196,41 +245,42 @@
     <h2>ダイヤグラム</h2>
     <iframe id="diagramFrame" src="diagrammarker.html?scope=dia&embed=1" title="ダイヤグラム" style="width:100%; height:480px; border:0; display:block"></iframe>
   </section>
-  <section id="trainSec" data-group="運行" data-title="列車別設定">
+  <section id="trainSec" data-fit="620" data-group="運行" data-title="列車別設定">
     <h2>列車別設定</h2>
     <div id="trains"></div>
   </section>
-  <section id="orderSec" data-group="運行" data-title="出発順序・走行順">
+  <section id="orderSec" data-fit="620" data-fit-wide="1256" data-group="運行" data-title="出発順序・走行順">
     <h2>出発順序・走行順</h2>
     <div id="orders"></div>
   </section>
-  <section id="connSection" data-group="運行" data-title="接続待ち">
+  <section id="connSection" data-fit="620" data-group="運行" data-title="接続待ち">
     <h2>接続待ち</h2>
     <div id="connections"></div>
   </section>
-  <section id="suggestSection" data-group="ログ" data-title="運転整理の案">
+  <section id="suggestSection" data-fit="620" data-group="ログ" data-title="運転整理の案">
     <h2>運転整理の案 <span id="suggestNote" class="muted"></span></h2>
     <div id="suggest" class="muted">読み込み中…</div>
   </section>
   <!-- 通告: 発行待ちと受領を1つの欄に左右に並べる（それぞれの中で縦に送る） -->
-  <section id="noticeSection" class="dl-pair" data-group="運行" data-title="通告">
+  <section id="noticeSection" class="dl-pair" data-fit="670" data-fit-wide="1340" data-group="運行" data-title="通告">
     <div class="dl-half">
       <h2>通告の発行待ち</h2>
       <div id="noticeWaiting"></div>
     </div>
     <div class="dl-half">
-      <h2>運転通告券の受領 <span class="muted">（タブレットで乗務員が［受領］を押したもの。前の日・運転通告書は <a href="notice-history.html" target="_blank" style="color:inherit">通告の履歴</a>）</span></h2>
+      <h2>運転通告券の受領</h2>
+      <div class="muted one" style="margin-bottom:6px"><a href="notice-history.html" target="_blank" style="color:inherit">通告の履歴</a>（前の日・運転通告書）・タブレットで乗務員が［受領］を押したものを出します</div>
       <div id="ticketReceipts" class="muted">読み込み中…</div>
     </div>
   </section>
-  <section id="rinjiSection" data-group="運行" data-title="特発臨">
+  <section id="rinjiSection" data-fit="740" data-group="運行" data-title="特発臨">
     <div id="rinji"></div>
   </section>
-  <section id="eventStopSection" data-group="運行" data-title="催物用臨停設定">
+  <section id="eventStopSection" data-fit="720" data-group="運行" data-title="催物用臨停設定">
     <h2>催物用臨停設定</h2>
-    <div class="row pin">
-      <label>駅 <select id="esStation"></select></label>
-      <label>種別 <select id="esKind"></select></label>
+    <div class="row fix pin">
+      <label>駅 <select id="esStation" style="width:130px"></select></label>
+      <label>種別 <select id="esKind" style="width:130px"></select></label>
       <select id="esDir" title="臨時停車させる向き"><option value="上下">上下</option><option value="上り">上り</option><option value="下り">下り</option></select>
       <label>開始 <input id="esFrom" placeholder="11:00" size="6"></label>
       <label>終了 <input id="esTo" placeholder="未指定" size="6" title="空なら終わりなし"></label>
@@ -243,63 +293,65 @@
     <h2>TID</h2>
     <iframe id="circuitMap" src="tid.html?names=1&embed=1" title="軌道回路名つきの配線" style="width:100%; height:320px; border:1px solid var(--line); border-radius:6px; background:#fff"></iframe>
   </section>
-  <section id="manualSec" data-group="進路・信号" data-title="手動進路構成">
+  <section id="manualSec" data-fit="620" data-group="進路・信号" data-title="手動進路構成">
     <h2>手動進路構成</h2>
     <div id="manual"></div>
   </section>
-  <section id="queueSec" data-group="ログ" data-title="進路を取る順番">
+  <section id="queueSec" data-fit="620" data-group="ログ" data-title="進路を取る順番">
     <div id="queue"></div>
   </section>
-  <section id="continueSec" data-group="ログ" data-title="継続乗務申請">
+  <section id="continueSec" data-fit="620" data-group="ログ" data-title="継続乗務申請">
     <div id="continues"></div>
   </section>
-  <section id="aiTrainSec" data-group="サーバー設定" data-title="自動運転列車">
+  <section id="aiTrainSec" data-fit="620" data-group="サーバー設定" data-title="自動運転列車">
     <div id="aiTrains"></div>
   </section>
-  <section id="tempTrainSection" data-group="サーバー設定" data-title="催物用臨時列車">
+  <section id="tempTrainSection" data-fit="620" data-group="サーバー設定" data-title="催物用臨時列車">
     <h2>催物用臨時列車</h2>
     <div id="tempTrains" class="muted">読み込み中…</div>
   </section>
-  <section id="carAssignSec" data-group="運行" data-title="車両の割り当て">
+  <section id="carAssignSec" data-fit="860" data-group="運行" data-title="車両の割り当て">
     <h2>車両の割り当て</h2>
-    <div id="carAssignError" style="color:#c62828;font-weight:bold;margin-bottom:6px" hidden></div>
+    <div id="carWarn"><div id="carAssignError" style="font-weight:bold" hidden></div><div id="carProblems"></div></div>
     <div id="carAssign" class="muted">読み込み中…</div>
     <details id="carFleetBox" style="margin-top:8px"><summary>編成の様子（走行キロ・検査・修繕）</summary><div id="carFleet" class="muted">読み込み中…</div></details>
     <details id="carLogBox" style="margin-top:4px"><summary>入場・出場の記録</summary><div id="carLog" class="muted"></div></details>
   </section>
-  <section id="blockSec" data-group="進路・信号" data-title="閉塞信号機強制進行">
+  <section id="blockSec" data-fit="620" data-group="進路・信号" data-title="閉塞信号機強制進行">
     <div id="blockSignals"></div>
   </section>
-  <section id="occLogSec" data-group="ログ" data-title="在線の記録">
-    <h2>在線の記録 <span class="muted">（新しい順。回路が変わったときだけ。サーバーの logs フォルダにも occupancy-日付.log で残ります）</span></h2>
+  <section id="occLogSec" data-fit="620" data-group="ログ" data-title="在線の記録">
+    <h2>在線の記録</h2>
+    <div class="muted" style="margin-bottom:6px">新しい順。回路が変わったときだけ。サーバーの logs フォルダにも occupancy-日付.log で残ります</div>
     <div id="occLog" class="muted">読み込み中…</div>
   </section>
-  <section id="tokuLogSec" data-group="ログ" data-title="特発動作記録">
-    <h2>特発動作記録 <span class="muted">（新しい順。画面はサーバーを起動してからの分。サーバーの logs フォルダにも tokuhatsu-日付.log で残ります）</span></h2>
+  <section id="tokuLogSec" data-fit="620" data-group="ログ" data-title="特発動作記録">
+    <h2>特発動作記録</h2>
+    <div class="muted" style="margin-bottom:6px">新しい順。画面はサーバーを起動してからの分。サーバーの logs フォルダにも tokuhatsu-日付.log で残ります</div>
     <div id="tokuLog" class="muted">読み込み中…</div>
   </section>
-  <section id="incidentSec" data-group="運行" data-title="特発動作監視">
+  <section id="incidentSec" data-fit="740" data-group="運行" data-title="特発動作監視">
     <h2>特発動作監視</h2>
     <div id="incidents"></div>
   </section>
-  <section id="randomSec" data-group="サーバー設定" data-title="特発動作設定">
+  <section id="randomSec" data-fit="620" data-group="サーバー設定" data-title="特発動作設定">
     <h2>特発動作設定</h2>
     <div class="row"><span id="randomState" class="status muted">-</span>
       <button id="randomOn" class="primary">開始</button><button id="randomOff">停止</button></div>
   </section>
-  <section id="triggerSec" data-group="サーバー設定" data-title="特発手動動作">
+  <section id="triggerSec" data-fit="740" data-group="サーバー設定" data-title="特発手動動作">
     <h2>特発手動動作 <span id="activeCount" class="muted"></span></h2>
     <div class="row">
-      <label>理由 <select id="reasonSelect"></select></label>
-      <input id="reasonText" placeholder="自由入力（入れるとこちらを優先）" size="30">
+      <label>理由 <select id="reasonSelect" style="width:180px"></select></label>
+      <input id="reasonText" placeholder="自由入力（入れるとこちらを優先）" style="width:260px">
       <button id="releaseAll" class="danger">すべて復帰</button>
     </div>
-    <div class="scroll"><table>
+    <div><table class="ft tall act"><colgroup><col style="width:122px"><col style="width:164px"><col><col style="width:130px"><col style="width:64px"></colgroup>
       <thead><tr><th>踏切</th><th>区間</th><th>状態</th><th>理由</th><th></th></tr></thead>
       <tbody id="crossings"></tbody>
     </table></div>
   </section>
-  <section id="clockSec" data-group="サーバー設定" data-title="ロープレ時刻・運転モード">
+  <section id="clockSec" data-fit="620" data-group="サーバー設定" data-title="ロープレ時刻・運転モード">
     <h2>ロープレ時刻・運転モード</h2>
     <div class="row"><span id="gameTime" class="clock">--:--:--</span><span id="clockState" class="muted"></span></div>
     <div class="row">
@@ -314,20 +366,20 @@
     </div>
     <div id="mode" style="margin-top:12px; padding-top:10px; border-top:1px solid var(--line); min-height:32px"></div>
   </section>
-  <section id="stationModeSec" data-group="進路・信号" data-title="駅解放切替">
+  <section id="stationModeSec" data-fit="620" data-group="進路・信号" data-title="駅解放切替">
     <h2>駅解放切替</h2>
     <div id="stationModes"></div>
   </section>
-  <section id="passingSec" data-group="サーバー設定" data-title="自動退避設定">
+  <section id="passingSec" data-fit="620" data-group="サーバー設定" data-title="自動退避設定">
     <h2>自動退避設定</h2>
     <div id="passing"></div>
   </section>
-  <section id="restartSec" data-group="サーバー設定" data-title="サーバーの再起動">
+  <section id="restartSec" data-fit="620" data-group="サーバー設定" data-title="サーバーの再起動">
     <h2>サーバーの再起動</h2>
     <p class="muted" style="margin:0 0 8px">サーバーの調子がおかしいとき、とりあえず入れ直して戻らないか試すためのものです。保存すべきものを書き出してから終わり、すぐに起動し直します。押せるのは役職「管理者」の人だけです。</p>
     <div class="row"><button id="restartOpen" class="danger">サーバーを再起動…</button><span id="restartNote" class="muted"></span></div>
   </section>
-  <section id="loadSec" data-group="ログ" data-title="サーバーの負荷">
+  <section id="loadSec" data-fit="620" data-group="ログ" data-title="サーバーの負荷">
     <h2>サーバーの負荷 <span id="loadNote" class="muted"></span></h2>
     <div id="loadTiles" class="load-tiles"></div>
     <div class="load-charts">
@@ -350,7 +402,7 @@
   .rs-dialog::backdrop { background: rgba(0,0,0,.4); }
   .rs-dialog h3 { margin: 0 0 10px; font-size: 18px; }
   .rs-dialog p { margin: 0 0 10px; line-height: 1.6; }
-  .rs-dialog p:empty { display: none; }
+  .rs-dialog p:empty:not(#restartErr) { display: none; }
   .rs-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
   .rs-btns button { padding: 6px 16px; }
 </style>
@@ -434,10 +486,23 @@
   // URL を直接開いたタブでは引き継がないので、合言葉か、乗務メニューからのログインが要る
   const crewToken = GokkoCrew.token();
 
-  // 中身が変わったときだけ描き直す（毎秒作り直すと、押している途中のボタンが消えて押し損ねるため）
-  function setHtml(el, html) {
-    if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
-  }
+  const setHtml = GokkoDia.patch; // 変わった所だけ描き直す（diapanel.js）
+
+  // ヘッダーの右下に出す文。操作のエラー・結果は、次の操作か［✕］まで残す。接続のエラーはその間だけ重ねて出し、つながったら操作の文に戻す
+  const msg = (() => {
+    let op = null, conn = "";
+    const draw = () => {
+      const e = $("error"), m = conn ? { text: conn } : op;
+      e.textContent = m ? m.text : "";
+      e.classList.toggle("ok", !!(m && m.ok));
+      e.removeAttribute("title"); delete e.dataset.tip;
+      $("msgClose").style.visibility = op && !conn ? "" : "hidden";
+    };
+    const set = (text, ok) => { op = text ? { text, ok } : null; draw(); };
+    return { error: (text) => set(text, false), ok: (text) => set(text, true), clear: () => set(""), conn: (text) => { if (text !== conn) { conn = text; draw(); } } };
+  })();
+  window.gokkoDiaMsg = msg; // 下のほかの欄でも同じ場所に出す
+  $("msgClose").onclick = () => msg.clear();
 
   function esc(s) { return Gokko.esc(s); }
 
@@ -458,9 +523,66 @@
   }
   window.gokkoDiaLoginError = loginError; // 下の催物用の欄でも同じ文にする
 
-  async function act(method, path, body) {
-    try { const r = await api(method, path, body); $("error").textContent = ""; await refresh(); return r; }
-    catch (e) { $("error").textContent = e.message; }
+  // 操作を1つ送り、結果かエラーを出して読み直す。送っている間と、送る前に始めた読み込みの答えでは描き直さない（古い値に一瞬戻るため）
+  let actNo = 0, sendingUntil = 0; // 応答が返らないときに表示が止まったままにならないよう、待つのは5秒まで
+  async function run(send, done) {
+    msg.clear();
+    sendingUntil = performance.now() + 5000;
+    let r;
+    try {
+      r = await send();
+      if (r && r.ok === false) { if (!r.needConfirm) msg.error(r.message || "うまくいきませんでした"); }
+      else { const text = done(r); if (text) msg.ok(text); }
+    } catch (e) { msg.error(e.message); }
+    finally { sendingUntil = 0; actNo++; }
+    await refresh();
+    return r;
+  }
+  const act = (method, path, body) => run(() => api(method, path, body), (r) => resultText(path, body || {}, r));
+
+  // 操作の結果の文（例: 773 新野崎 出発抑止にしました）
+  let trainList = [];
+  function resultText(path, b, r) {
+    const d = (window.gokkoDiagram && window.gokkoDiagram.data) || {};
+    const stationName = (id) => {
+      for (const t of trainList) for (const s of [...t.stations, ...(t.stopStations || [])]) if (s.stationId === id) return s.name;
+      const s = (d.orders || []).find((x) => x.station === id) || (d.stationModes || []).find((x) => x.id === id);
+      return s ? s.name : "";
+    };
+    const at = [b.train, b.station && stationName(b.station)].filter(Boolean).join(" ");
+    switch (path) {
+      case "/route/hold": return `${at} ${b.kind === "arrive" ? "場内抑止" : "出発抑止"}${b.hold ? "にしました" : "を解除しました"}`;
+      case "/route/force": return `${at} 自動開通を指示しました`;
+      case "/route/manual": return `${at} 駅扱い「${b.label || b.action}」を指示しました`;
+      case "/route/retake": return `${at} 駅扱いの進路を取り消し、抑止にしました`;
+      case "/route/stop": return `${at} ${!b.kind ? "停車を所定に戻しました" : `${{ 停車: "臨時停車（乗降扱い）", 運転停車: "臨時停車（運転停車）", 通過: "臨時通過" }[b.kind] || b.kind}にしました`}`;
+      case "/route/track": return `${at} ${b.track == null ? "番線の指定を外しました" : `${b.track}番線に指定しました`}`;
+      case "/route/open-at": return `${at} ${b.time ? `発車時刻を ${GokkoDia.hhmm(Date.parse(b.time), true)} にしました` : "発車時刻の指定を外しました"}`;
+      case "/route/turn": return b.next ? `${b.train} の後運用を ${b.next} にしました` : b.direct ? `${b.train} を ${b.direct}番線での直接折返にしました` : `${b.train} の後運用の差し替えを取り消しました`;
+      case "/route/order": return `${stationName(b.station)} ${b.direction}の出発順序を${b.trains ? "決めました" : "自動に戻しました"}`;
+      case "/route/section-order": {
+        const s = (d.sections || []).find((x) => x.a === b.a && x.b === b.b);
+        return `${s ? s.name : "単線区間"} の走行順を${b.trains ? "決めました" : "自動に戻しました"}`;
+      }
+      case "/route/connection": { const [, waiter, feeder] = b.key.split("|"); return `${waiter} の ${feeder} 待ちを${b.cut ? "切りました" : "戻しました"}`; }
+      case "/route/station-mode": return `${at} ${{ train: "列車扱い", central: "集中扱い", local: "駅扱い" }[b.mode]}にしました`;
+      case "/route/graduate": { const g = (d.graduate || []).find((x) => x.id === b.section); return `${g ? g.name : "人間卒業モード"} ${b.allow ? "許可しました" : "許可を取り消しました"}`; }
+      case "/route/passing": return "自動退避設定を保存しました";
+      case "/mode": return `${b.dia ? "ダイヤ運転" : "フリー運転"}に切り替えました`;
+      case "/clock": return b.running === false ? "ロープレ時刻を止めました" : b.time || b.hour != null ? "ロープレ時刻を設定しました" : "ロープレ時刻を再開しました";
+      case "/signals/force": return `${b.name} ${b.on ? "強制進行にしました" : "強制進行を解除しました"}`;
+      case "/signals/sweep": return `信号機の定期解除を${b.on ? "入れました" : "切りました"}`;
+      case "/continue/delete": { const c = (d.continues || []).find((x) => x.id === b.id); return `${c ? `${c.train} の` : ""}在線を消しました`; }
+      case "/players/kick": { const p = (d.players || []).find((x) => x.id === b.id); return `${(p && (p.train || p.name)) || "参加者"} を切断しました`; }
+      case "/trigger": return `${b.crossing} 特発を作動させました`;
+      case "/release": return !r.released ? "作動中の特発はありませんでした" : b.crossing ? `${b.crossing} 特発を解除しました` : `特発を${r.released}件復帰しました`;
+      case "/extend": return `${b.crossing} ${b.untilRelease ? "解除まで動作にしました" : `自動復帰の時刻を変えました（${b.seconds > 0 ? "＋" : "－"}${Math.abs(b.seconds)}秒）`}`;
+      case "/radio/clear": return "防護無線を強制解除しました";
+      case "/crossing-protection/clear": return `${b.train}列車の防護無線を解除しました`;
+      case "/random": return `ランダム特発を${b.enabled ? "開始" : "停止"}しました`;
+      case "/rinji/cancel": return `特発臨 ${b.number} を取り消しました`;
+      default: return "";
+    }
   }
 
 
@@ -490,7 +612,7 @@
   // 時だけの簡易設定: 分・秒は今の日本時間のまま、時だけをずらす（進む速さは1倍に戻す）
   $("clockHourSet").onclick = () => {
     const v = $("clockHour").value.trim();
-    if (!/^\d{1,2}$/.test(v) || +v > 23) { $("error").textContent = "時は 0〜23 で入力してください"; return; }
+    if (!/^\d{1,2}$/.test(v) || +v > 23) { msg.error("時は 0〜23 で入力してください"); return; }
     if (!confirm(`ロープレ時刻を ${+v}時（分・秒は今の日本時間）に設定します。手で入れたダイヤの指示（列車ごとの指示・出発順序・走行順・後運用の差し替え）を取り消します。よろしいですか？`)) return;
     clockAct({ hour: +v });
   };
@@ -501,6 +623,17 @@
   // ---- ダイヤグラム・順序・進路を取る順番・列車別設定・継続乗務申請・駅の扱い・自動退避設定（diapanel.js の共通部品。管理画面と同じ） ----
   const orders = GokkoDia.orderEditor({ el: $("orders"), act });
   const trainSettings = GokkoDia.trainEditor({ el: $("trains"), act });
+  // 接続待ち・順序などの列番を押すと、その列車の列車別設定を出す
+  GokkoDia.linkTrains({
+    has: trainSettings.has,
+    open(train, button) {
+      if (!trainSettings.has(train)) { msg.error(`${train} は走っていないので、列車別設定はありません`); return; }
+      trainSettings.open(train);
+      const sec = $("trains").closest("main > section");
+      GokkoLayout.show(sec, button);
+      sec.scrollTop = 0;
+    },
+  });
   const queue = GokkoDia.queuePanel({ el: $("queue"), api, help: false });
   const continues = GokkoDia.continuePanel({ el: $("continues"), act, help: false });
   const blockSignals = GokkoDia.blockSignalPanel({ el: $("blockSignals"), api, act, help: false, logEl: $("occLog"), title: "閉塞信号機強制進行" });
@@ -540,15 +673,16 @@
     };
     const html = rows.length === 0
       ? `<div class="muted">走っている列車の接続待ちはありません（ダイヤの「(接)」の組 ${c ? c.total : 0}件）</div>`
-      : `<table><tr class="muted"><td>駅</td><td>待つ列車</td><td>接続を受ける列車</td><td>状態</td><td></td></tr>${rows.map((r) => `
-          <tr class="${r.alert ? "conn-alert" : r.cut ? "conn-cut" : ""}">
-            <td><b>${esc(r.station)}</b></td>
-            <td><b>${esc(r.waiter)}</b> ${tr(r.waiterTrack)} ${esc(r.waiterDep)}発${r.waiterRunning ? "" : ` <span class="muted">（まだ走っていない）</span>`}</td>
-            <td><b>${esc(r.feeder)}</b> ${tr(r.feederTrack)} ${esc(r.feederArr)}着</td>
-            <td>${state(r)}</td>
-            <td>${r.cut ? `<button data-conn="${esc(r.key)}" data-cut="0">接続を戻す</button>`
-                        : `<button data-conn="${esc(r.key)}" data-cut="1" class="danger">接続を切る</button>`}${(r.blocked || r.jam) && !r.cut
-              ? ` <button data-rinji-pick="${esc(r.waiter)}" title="${esc(r.waiter)} から特発臨を立てる欄を開く（折り返して詰まりをほどく）">特発臨…</button>` : ""}</td></tr>`).join("")}</table>`;
+      : `<div class="cn"><div class="cn-head"><span>駅</span><span>待つ列車</span><span>接続を受ける列車</span><span></span></div>${rows.map((r) => {
+          const text = state(r) + (r.waiterRunning ? "" : `<span class="muted">・${esc(r.waiter)} はまだ走っていない</span>`);
+          return `<div data-k="${esc(r.key)}" class="cn-row ${r.alert ? "conn-alert" : r.cut ? "conn-cut" : ""}">
+            <div class="cn-st">${esc(r.station)}</div>
+            <div>${GokkoDia.trainTag(r.waiter)} ${tr(r.waiterTrack)} ${esc(r.waiterDep)}発</div>
+            <div>${GokkoDia.trainTag(r.feeder)} ${tr(r.feederTrack)} ${esc(r.feederArr)}着</div>
+            <div class="cn-state" title="${text.replace(/<[^>]*>/g, "")}">${text}</div>
+            <div class="cn-btns">${r.cut ? `<button data-conn="${esc(r.key)}" data-cut="0">接続を戻す</button>`
+              : `<button data-conn="${esc(r.key)}" data-cut="1" class="danger">接続を切る</button>`}${(r.blocked || r.jam) && !r.cut
+              ? `<button data-rinji-pick="${esc(r.waiter)}" title="${esc(r.waiter)} から特発臨を立てる欄を開く（折り返して詰まりをほどく）">特発臨…</button>` : ""}</div></div>`; }).join("")}</div>`;
     setHtml($("connections"), html);
   }
   $("connections").addEventListener("click", async (ev) => {
@@ -569,6 +703,11 @@
     head.style.display = rings.length ? "inline-block" : "none";
     head.textContent = rings.length ? `⚠ 詰まり ${rings.length}件: ${rings.join("／")}` : "";
   }
+  // 警告が「…」で切れるときも、マウスを乗せれば全文を読める（説明の前に付ける）
+  for (const id of ["jamAlert", "lateAlert", "connAlert", "noticeAlert"]) {
+    const help = $(id).title;
+    $(id).addEventListener("mouseenter", () => { $(id).title = `${$(id).textContent}\n\n${help}`; });
+  }
   $("jamAlert").onclick = () => GokkoLayout.show($("queue"));
 
   // ---- 運転整理の案（サーバーが2分ごとに裏で計算した案。/api/dia/auto-dispatch）。出すだけで、押すまで何も変えない ----
@@ -587,18 +726,18 @@
     const changes = s.changes || [];
     const trains = s.trains || [];
     const head = ok
-      ? `<div class="row"><b>遅れが約${minutes(s.gainSeconds)}縮む見込み</b><span class="muted">（重みつきの遅れの合計 ${minutes(s.scoreBefore)} → ${minutes(s.scoreAfter)}）</span>
-           ${applied ? `<span class="ok">入れました（次の計算で更新します）</span>` : `<button id="suggestApply" class="primary">この案を入れる</button>`}</div>`
-      : `<div class="row"><span>${esc(s.status)}</span><span class="muted">（重みつきの遅れの合計 ${minutes(s.scoreBefore)}）</span></div>`;
+      ? `<div class="sg-head"><div class="two"><b>遅れが約${minutes(s.gainSeconds)}縮む見込み</b><span class="muted">（重みつきの遅れの合計 ${minutes(s.scoreBefore)} → ${minutes(s.scoreAfter)}）</span>${applied ? `<span class="ok">入れました（次の計算で更新します）</span>` : ""}</div>
+           ${applied ? "" : `<button id="suggestApply" class="primary">この案を入れる</button>`}</div>`
+      : `<div class="sg-head"><div class="two">${esc(s.status)}<span class="muted">（重みつきの遅れの合計 ${minutes(s.scoreBefore)}）</span></div></div>`;
     const list = changes.length === 0 ? "" : `${ok ? "" : `<div class="muted">試した整理（案にはしない）</div>`}<ol>${changes.map((c) => `<li>${esc(c.label)} <span class="muted">（約${minutes(c.gainSeconds)}縮む）</span></li>`).join("")}</ol>`;
-    const table = trains.length === 0 ? "" : `<table><tr class="muted"><td>列車</td><td class="num">いまの見込み</td><td class="num">案のあと</td><td class="num">差</td><td></td></tr>${trains.map((t) => `
-        <tr><td><b>${esc(t.train)}</b>${t.user ? ` <span class="muted">（ユーザー）</span>` : ""}</td>
+    const table = trains.length === 0 ? "" : `<table class="ft">${GokkoDia.cols(180, 100, 90, 90, 0)}<tr class="muted"><td>列車</td><td class="num">いまの見込み</td><td class="num">案のあと</td><td class="num">差</td><td></td></tr>${trains.map((t) => `
+        <tr data-k="${esc(t.train)}"><td>${GokkoDia.trainTag(t.train)}${t.user ? ` <span class="muted">（ユーザー）</span>` : ""}</td>
           <td class="num">${minutes(t.before)}</td><td class="num">${minutes(t.after)}</td>
           <td class="num ${t.after > t.before ? "ng" : "ok"}">${sign(t.after - t.before)}</td>
           <td>${t.worse ? `<b class="ng">遅れが増える</b>` : ""}</td></tr>`).join("")}</table>
         <div class="muted" style="font-size:12px">遅れは停車駅ごとの着の遅れの合計（折返の後運用の分を含む）。重みなし</div>`;
     const cands = (s.candidates || []).length === 0 ? "" : `<details><summary class="muted">試した候補（縮む順に上位 ${s.candidates.length}件・候補 ${s.stats ? s.stats.candidates : "?"}件）</summary>
-        <table>${s.candidates.map((c) => `<tr><td>${esc(c.label)}</td><td class="num ${c.gainSeconds > 0 ? "ok" : c.gainSeconds < 0 ? "ng" : "muted"}">${sign(-c.gainSeconds)}</td></tr>`).join("")}</table></details>`;
+        <table class="ft">${GokkoDia.cols(0, 90)}${s.candidates.map((c) => `<tr><td class="wrap">${esc(c.label)}</td><td class="num ${c.gainSeconds > 0 ? "ok" : c.gainSeconds < 0 ? "ng" : "muted"}">${sign(-c.gainSeconds)}</td></tr>`).join("")}</table></details>`;
     setHtml($("suggest"), head + list + table + cands);
   }
   async function loadSuggestion() {
@@ -612,6 +751,7 @@
     // 確かめる窓は改行を出さないので、整理は「／」で区切る
     const detail = s.changes.map((c, i) => `${"①②③④⑤"[i] || i + 1} ${c.label}`).join(" ／ ")
       + (ageMin >= 3 ? `（${Math.floor(ageMin)}分前の計算です。列車の位置が変わっているかもしれません）` : "");
+    msg.clear();
     applying = true; btn.disabled = true; // 送っている間は押せない（2回押すと、同じ整理を2回送る）
     try {
       if (!(await GokkoDia.ask("この運転整理を入れますか？", detail))) return;
@@ -627,15 +767,16 @@
           done++;
         }
         appliedAt = s.computedAt;
-        $("error").textContent = "";
+        msg.ok("運転整理の案を入れました");
       } catch (e) {
         const list = (from, to) => s.changes.slice(from, to).map((c, i) => `${mark(from + i)} ${c.label}`).join("／");
         const failed = s.changes[done];
-        $("error").textContent = "運転整理の案を入れる途中で断られました。"
+        msg.error("運転整理の案を入れる途中で断られました。"
           + (done > 0 ? `入れた整理: ${list(0, done)}（入ったまま残っています。戻すときは、その並び・番線を自動に戻してください）。` : "入れた整理はありません。")
           + (failed ? `断られた整理: ${mark(done)} ${failed.label}（${e.message}）。` : `（${e.message}）`)
-          + (done + 1 < s.changes.length ? `入れていない整理: ${list(done + 1, s.changes.length)}。` : "");
+          + (done + 1 < s.changes.length ? `入れていない整理: ${list(done + 1, s.changes.length)}。` : ""));
       }
+      actNo++;
       renderSuggestion(s);
       await refresh();
     } finally {
@@ -660,13 +801,13 @@
     const rows = manual.map((p) => ({ id: p.id, who: p.train ? `${p.train}列車` : "列番未設定", what: "防護無線発報中（運転士）", at: `${p.at}（受信範囲 ${p.range}）`, started: p.started }))
       .concat(area.map((a) => ({ id: "区間防護:" + a.range, who: a.by || "司令員", what: "区間防護（司令員）", at: a.range, started: a.started })));
     if (rows.length === 0) return "";
-    return `<table>${rows.map((r) => `<tr><td><b class="ng">${esc(r.what)}</b></td>
+    return `<table class="ft act">${GokkoDia.cols(190, 130, 0, 120)}${rows.map((r) => `<tr data-k="${esc(r.id)}"><td><b class="ng">${esc(r.what)}</b></td>
         <td><b>${esc(r.who)}</b></td><td class="muted">${esc(r.at)}・${GokkoDia.hhmm(Date.parse(r.started), true)}から</td>
         <td><button data-radio-clear="${esc(r.id)}" data-label="${esc(r.who)}の${esc(r.what)}" title="発報した人が抜けた・押したまま離れたときに、ここで止める">強制解除</button></td></tr>`).join("")}</table>`;
   }
   function crossingReportsHtml(protections, reports) {
     const esc = GokkoDia.esc;
-    const prot = protections.length === 0 ? "" : `<table>${protections.map((p) => `<tr><td><b class="ng">防護無線発報中</b></td>
+    const prot = protections.length === 0 ? "" : `<table class="ft act">${GokkoDia.cols(190, 130, 0, 120)}${protections.map((p) => `<tr data-k="${esc(p.train)}"><td><b class="ng">防護無線発報中</b></td>
         <td><b>${esc(p.train)}列車</b></td><td class="muted">${esc(p.crossing)}・${esc(p.at)}（受信範囲 ${esc(p.range)}）</td>
         <td><button data-protect-clear="${esc(p.train)}" title="この自動運転列車の防護無線を止める">防護無線解除</button></td></tr>`).join("")}</table>`;
     const rep = reports.length === 0 ? "" : `<div class="muted" style="margin-top:6px">自動運転列車からの報告（新しい順）</div>
@@ -677,30 +818,27 @@
   function radioVoiceHtml(list) {
     const esc = GokkoDia.esc;
     if (list.length === 0) return "";
-    return `<div class="muted" style="margin-top:6px">列車無線（自動運転列車）: 司令員の返事</div><table>${list.map((t) => { const n = esc(t.train); return `<tr>
+    return `<div class="muted" style="margin-top:6px">列車無線（自動運転列車）: 司令員の返事</div><table class="ft">${GokkoDia.cols(86, 0, 430)}${list.map((t) => { const n = esc(t.train); return `<tr data-k="${n}">
         <td><b>${n}列車</b></td>
-        <td class="muted">${[t.inCall ? "通話中" : "", t.waitingResume ? "<b class=\"ng\">運転再開の許可待ち</b>" : "", t.protecting ? "防護無線発報中" : ""].filter((s) => s).join("・")}</td>
-        <td><button data-voice-reply="wait" data-train="${n}" title="その場で待機するよう指示する">待機</button>
+        <td class="muted"><div class="two">${[t.inCall ? "通話中" : "", t.waitingResume ? "<b class=\"ng\">運転再開の許可待ち</b>" : "", t.protecting ? "防護無線発報中" : ""].filter((s) => s).join("・")}</div></td>
+        <td><div class="in-voice"><button data-voice-reply="wait" data-train="${n}" title="その場で待機するよう指示する">待機</button>
           <button data-voice-reply="resume" data-train="${n}" title="運転を再開させる（復帰を確かめて許可を待っている列車は動き出す）">運転再開</button>
           <button data-voice-reply="hold" data-train="${n}" title="次に止まる駅（${esc(t.nextStop || "不明")}）で抑止する"${t.nextStop ? "" : " disabled"}>抑止</button>
           <button data-voice-reply="protect-off" data-train="${n}" title="この列車の防護無線を解除させる"${t.protecting ? "" : " disabled"}>防護無線の解除</button>
-          <button data-voice-reply="protect-on" data-train="${n}" title="この列車に防護無線を発報させる"${t.protecting ? " disabled" : ""}>防護無線の発報</button></td></tr>`; }).join("")}</table>`;
+          <button data-voice-reply="protect-on" data-train="${n}" title="この列車に防護無線を発報させる"${t.protecting ? " disabled" : ""}>防護無線の発報</button></div></td></tr>`; }).join("")}</table>`;
   }
   function renderIncidents(list, protections = [], reports = [], voice = [], manual = [], area = []) {
     GokkoChime.watch(list.map((i) => i.crossing)); // 新しく作動したらチャイム
-    const html = (list.length === 0 ? `<div class="muted">作動中の特発はありません</div>`
-      : `<table>${list.map((i) => { const c = GokkoDia.esc(i.crossing); const timed = i.releaseInSeconds != null; return `<tr><td><b>${c}</b></td><td class="muted">${GokkoDia.esc(i.reason)}</td>
-          <td class="muted">${GokkoDia.esc(i.source)}・${GokkoDia.hhmm(Date.parse(i.started), true)}</td>
-          <td>${timed ? `あと<b data-left="${c}"></b>秒で自動復帰` : `<b class="ng">解除まで動作</b>`}</td>
-          <td><button data-extend="${c}" data-sec="10" title="自動復帰を10秒のばす（解除まで動作のときは、いまから10秒後に自動復帰）">＋10秒</button>
+    const html = `<div class="in-list">${list.length === 0 ? `<div class="muted">作動中の特発はありません</div>`
+      : `<table class="ft tall act">${GokkoDia.cols(122, 0, 84, 118, 232, 60)}${list.map((i) => { const c = GokkoDia.esc(i.crossing); const timed = i.releaseInSeconds != null; return `<tr data-k="${c}"><td><b>${c}</b></td><td class="muted"><div class="two">${GokkoDia.esc(i.reason)}</div></td>
+          <td class="muted">${GokkoDia.esc(i.source)}<br>${GokkoDia.hhmm(Date.parse(i.started), true)}</td>
+          <td>${timed ? `あと<b data-left="${c}"></b>秒で<br>自動復帰` : `<b class="ng">解除まで動作</b>`}</td>
+          <td><div class="in-ext"><button data-extend="${c}" data-sec="10" title="自動復帰を10秒のばす（解除まで動作のときは、いまから10秒後に自動復帰）">＋10秒</button>
             <button data-extend="${c}" data-sec="-10" title="自動復帰を10秒早める"${timed ? "" : " disabled"}>－10秒</button>
-            <button data-extend="${c}" data-until="1" title="自動では復帰させず、解除するまで作動を続ける"${timed ? "" : " disabled"}>解除まで動作</button></td>
-          <td><button data-release="${c}">解除</button></td></tr>`; }).join("")}</table>`) + manualProtectionsHtml(manual, area) + radioVoiceHtml(voice) + crossingReportsHtml(protections, reports);
-    // 表は中身が変わったときだけ作り直し、残り秒数は数字だけ書き換える（毎秒作り直すと、押している途中のボタンが消えるため）
-    if ($("incidents").dataset.key !== html) {
-      $("incidents").dataset.key = html;
-      $("incidents").innerHTML = html;
-    }
+            <button data-extend="${c}" data-until="1" title="自動では復帰させず、解除するまで作動を続ける"${timed ? "" : " disabled"}>解除まで動作</button></div></td>
+          <td><button data-release="${c}">解除</button></td></tr>`; }).join("")}</table>`}</div>` + manualProtectionsHtml(manual, area) + radioVoiceHtml(voice) + crossingReportsHtml(protections, reports);
+    // 残り秒数は数字だけ書き換える
+    setHtml($("incidents"), html);
     for (const i of list) {
       const el = [...$("incidents").querySelectorAll("b[data-left]")].find((b) => b.dataset.left === i.crossing);
       if (el) el.textContent = i.releaseInSeconds;
@@ -714,9 +852,8 @@
     }
     const vr = ev.target.closest("button[data-voice-reply]");
     if (vr) {
-      try { const r = await api("POST", "/radio-voice/reply", { train: vr.dataset.train, kind: vr.dataset.voiceReply }); $("error").textContent = r.ok ? "" : r.message; }
-      catch (e) { $("error").textContent = e.message; }
-      await refresh();
+      const { train, voiceReply: kind } = vr.dataset;
+      await run(() => api("POST", "/radio-voice/reply", { train, kind }), (r) => `${train}列車 ${r.message || vr.textContent}`);
       return;
     }
     const rc = ev.target.closest("button[data-radio-clear]");
@@ -745,12 +882,12 @@
     setHtml($("crossings"), s.crossings.map((c) => {
       const i = c.incident;
       const name = esc(c.name);
-      return `<tr class="${i ? "active" : ""}">
+      return `<tr data-k="${name}" class="${i ? "active" : ""}">
         <td>${name}</td>
         <td class="muted">${esc(c.location)}</td>
-        <td>${i ? `<span class="ng status">作動中</span> <span class="muted">${esc(i.source)}・${Math.floor(i.elapsedSeconds / 60)}分${i.elapsedSeconds % 60}秒経過${
-          i.releaseInSeconds == null ? "・自動復帰なし" : `・あと${Math.floor(i.releaseInSeconds / 60) ? Math.floor(i.releaseInSeconds / 60) + "分" : ""}${i.releaseInSeconds % 60}秒で自動復帰`}</span>` : `<span class="muted">-</span>`}</td>
-        <td>${i ? esc(i.reason) : ""}</td>
+        <td><div class="two">${i ? `<span class="ng status">作動中</span> <span class="muted">${esc(i.source)}・${Math.floor(i.elapsedSeconds / 60)}分${i.elapsedSeconds % 60}秒経過${
+          i.releaseInSeconds == null ? "・自動復帰なし" : `・あと${Math.floor(i.releaseInSeconds / 60) ? Math.floor(i.releaseInSeconds / 60) + "分" : ""}${i.releaseInSeconds % 60}秒で自動復帰`}</span>` : `<span class="muted">-</span>`}</div></td>
+        <td><div class="two">${i ? esc(i.reason) : ""}</div></td>
         <td>${i
           ? `<button data-release="${name}">復帰</button>`
           : `<button class="danger" data-trigger="${name}">作動</button>`}</td></tr>`;
@@ -774,29 +911,36 @@
     let records;
     try { records = (await api("GET", "/tokuhatsu/log")).records; } catch (e) { return; } // 読めないときは前のまま（接続の表示はほかの欄に任せる）
     setHtml($("tokuLog"), records.length === 0 ? `<div class="muted">（まだありません）</div>`
-      : `<table><tr class="muted"><td>作動した時刻</td><td>踏切</td><td>事由</td><td>きっかけ</td><td>復帰まで</td><td>復帰させた側</td></tr>${records.map((r) => `<tr>
+      : `<table class="ft">${GokkoDia.cols(88, 120, 0, 110, 80, 110)}<tr class="muted"><td>作動した時刻</td><td>踏切</td><td>事由</td><td>きっかけ</td><td>復帰まで</td><td>復帰させた側</td></tr>${records.map((r) => `<tr>
           <td class="muted">${GokkoClock.fmt(Date.parse(r.started), true)}</td><td>${esc(r.crossing)}</td><td>${esc(r.reason)}</td><td>${esc(r.trigger)}</td>
           <td>${r.duration ? esc(r.duration) : `<b class="ng">作動中</b>`}</td><td>${esc(r.releasedBy || "-")}</td></tr>`).join("")}</table>`);
   }
   setInterval(loadTokuLog, 2000);
 
   async function refresh() {
-    if (!key && !crewToken) { $("conn").textContent = "合言葉を入力してください（司令員は、乗務メニューでログインしてから開いてください）"; $("conn").className = "status muted"; return; }
+    if (!key && !crewToken) { $("conn").textContent = "未接続"; $("conn").className = "status muted one"; msg.conn("合言葉を入力してください（司令員は、乗務メニューでログインしてから開いてください）"); return; }
+    const no = actNo, stale = () => no !== actNo || performance.now() < sendingUntil; // 読んでいる間に操作を送ったら、その答えは古いので捨てる（操作のあとに読み直す）
     try {
       const diagram = await api("GET", "/diagram");
+      if (stale()) return;
       window.gokkoDiagram = { at: Date.now(), data: diagram }; // 埋め込んだダイヤグラムが、同じ答えをもう一度読まないように渡す
       renderDiagram(diagram);
       const trains = (await api("GET", "/trains")).trains;
+      if (stale()) return;
+      trainList = trains;
       trainSettings.update(trains);
       manual.update(trains);
       const inc = await api("GET", "/incidents");
+      if (stale()) return;
       renderIncidents(inc.incidents, inc.protections || [], inc.reports || [], inc.radioVoice || [], inc.manualProtections || [], inc.areaProtections || []);
-      renderCrossings(await api("GET", "/crossings"));
-      $("conn").textContent = key || !crewToken ? "接続中" : "司令員のログインで接続中"; $("conn").className = "status ok";
-      $("error").textContent = "";
+      const crossings = await api("GET", "/crossings");
+      if (stale()) return;
+      renderCrossings(crossings);
+      $("conn").textContent = key || !crewToken ? "接続中" : "司令員で接続中"; $("conn").className = "status ok one";
+      msg.conn("");
     } catch (e) {
-      $("conn").textContent = e.login ? "合言葉を入力してください（司令員は、乗務メニューでログインしてから開いてください）" : "接続できません"; $("conn").className = "status ng";
-      $("error").textContent = e.message;
+      $("conn").textContent = e.login ? "ログインが必要です" : "接続できません"; $("conn").className = "status ng one";
+      msg.conn(e.message);
     }
   }
 
@@ -813,14 +957,14 @@
     // 埋め込みの配線の中ボタンでつかんで縦に送る・Ctrl＋ホイールで欄の拡大・縮小（tid.html）
     if (ev.origin === location.origin && ev.data && (ev.data.gokkoTidPanY || ev.data.gokkoTidZoom)) {
       const f = [...document.querySelectorAll("iframe")].find((x) => x.contentWindow === ev.source), sec = f && f.closest("section");
-      if (sec && ev.data.gokkoTidPanY) sec.scrollTop += ev.data.gokkoTidPanY * (parseFloat(getComputedStyle(f).zoom) || 1); // 図の中の長さを、縮めた分だけ直す
+      if (sec && ev.data.gokkoTidPanY) sec.scrollTop += ev.data.gokkoTidPanY * (f.currentCSSZoom || parseFloat(getComputedStyle(f).zoom) || 1); // 図の中の長さを、縮めた分だけ直す
       if (sec && ev.data.gokkoTidZoom && window.GokkoLayout) GokkoLayout.zoomBy(sec, ev.data.gokkoTidZoom);
     }
     if (ev.origin === location.origin && ev.data && ev.data.gokkoDiagramHeight) $("diagramFrame").style.height = ev.data.gokkoDiagramHeight + "px"; // ダイヤグラム（diagrammarker.html）
   });
 
   // 特発臨（運転整理のために、その場で立てる臨時列車。tokuhatsu-rinji.js）
-  GokkoRinji.panel({ el: $("rinji"), api, act, help: false, title: "特発臨", onMessage: (m) => { $("error").textContent = m; } });
+  GokkoRinji.panel({ el: $("rinji"), api, act, help: false, title: "特発臨", onMessage: (m, ok) => { if (ok) msg.ok(m); else msg.error(m); } });
 
   // 自動運転列車（にぎやかし）。速さは管理画面だけに出す
   // 運休の候補（遅れが10分を超えた自動運転列車。司令員の出勤中はサーバーが消さない。AiTrains.RemoveIfLate）は、詰まりと同じく上に目立たせて出す
@@ -930,33 +1074,32 @@
     if (!res.ok) throw new Error(Gokko.errorText(j, res));
     return j;
   }
-  let last = "";
   async function load() {
     try {
       const j = await api("GET");
       const html = j.groups.length === 0
         ? `<div class="muted">承認された臨時列車はありません</div>`
-        : j.groups.map((g) => `<div style="margin-bottom:10px">
-            <div class="row" style="margin-bottom:4px"><b>${esc(g.name)}</b> <span class="muted">${g.trains.length}本${(g.cancels || []).length ? `・運休${g.cancels.length}本` : ""}・作成 ${esc(g.owner)}・承認 ID:${esc(g.approvedBy)}</span>
+        : j.groups.map((g) => `<div data-k="${esc(g.id)}" style="margin-bottom:10px">
+            <div class="tt-head"><div class="two"><b>${esc(g.name)}</b> <span class="muted">${g.trains.length}本${(g.cancels || []).length ? `・運休${g.cancels.length}本` : ""}・作成 ${esc(g.owner)}・承認 ID:${esc(g.approvedBy)}</span></div>
               ${g.applied ? `<b class="ok">適用中</b> <button data-tt="${esc(g.id)}" data-tt-act="cancel" class="danger">取消</button>`
-                          : `<button data-tt="${esc(g.id)}" data-tt-act="apply" class="primary">適用</button>`}</div>
-            <table style="font-size:12px">${unyoGroups(g).map(([u, ts]) => {
+                          : `<span></span><button data-tt="${esc(g.id)}" data-tt-act="apply" class="primary">適用</button>`}</div>
+            <table class="ft" style="font-size:12px">${GokkoDia.cols(92, 92, 64, 130, 136, 0)}${unyoGroups(g).map(([u, ts]) => {
               const on = !(g.off || []).includes(u);
               return ts.map((t, i) => `<tr style="${on ? "" : "opacity:.45"}">${i === 0 ? `<td rowspan="${ts.length}" style="vertical-align:top;white-space:nowrap">
                   <label title="外すと、この運行番号の列車は走らせません（適用中なら、走っている自動運転の列車も消します）"><input type="checkbox" data-tu="${esc(g.id)}" data-tu-unyo="${esc(u)}" ${on ? "checked" : ""}> 運行${esc(u)}</label></td>` : ""}
                 <td><b>${esc(t.number)}</b></td><td>${esc(t.type)}</td>
                 <td>${esc(t.from)} ${esc(short(t.dep))}${t.dep ? "発" : ""}</td><td>→ ${esc(t.to)} ${esc(short(t.arr))}着</td><td class="muted">${t.dest ? esc(t.dest) + "行" : ""}</td></tr>`).join("");
             }).join("")}</table>${cancelTable(g)}</div>`).join("");
-      if (html !== last) { $("tempTrains").innerHTML = html; last = html; }
+      GokkoDia.patch($("tempTrains"), html);
       $("tempTrains").className = "";
-    } catch (e) { $("tempTrains").textContent = e.message; $("tempTrains").className = "muted"; last = ""; }
+    } catch (e) { GokkoDia.patch($("tempTrains"), esc(e.message)); $("tempTrains").className = "muted"; }
   }
   // 運休（所定の列車の運転休止）: 適用している間、その列車を出さない（全区間・打ち切りは、運行番号でつながる後の列車も）
   function cancelTable(g) {
     const cs = g.cancels || [];
     if (!cs.length) return "";
     return `<div class="muted" style="margin:4px 0 2px">運休・差し替え（運休の列車は、適用している間は出しません。走っている自動運転の列車は、全区間・途中始発なら消します）</div>
-      <table style="font-size:12px">${cs.map((c) => `<tr><td><b>${esc(c.number)}</b></td><td>${esc(c.type || "")}</td><td>運行${esc(c.unyo || "？")}</td>
+      <table class="ft" style="font-size:12px">${GokkoDia.cols(92, 64, 92, 116, 126, 0)}${cs.map((c) => `<tr><td><b>${esc(c.number)}</b></td><td>${esc(c.type || "")}</td><td>運行${esc(c.unyo || "？")}</td>
         <td>${esc(c.from)} ${esc(short(c.dep))}発</td><td>→ ${esc(c.to)} ${esc(short(c.arr))}着</td>
         <td style="color:${c.kind === "差替" ? "#1565c0" : "#c62828"}"><b>${esc(c.text)}</b>${c.by && !c.swapTo ? `<span class="muted">（${esc(c.by)} の運休で）</span>` : ""}</td></tr>`).join("")}</table>`;
   }
@@ -973,8 +1116,9 @@
     const on = c.checked, u = c.dataset.tuUnyo;
     if (!on && !confirm(`運行${u} の列車を走らせないようにしますか？（適用中なら、走っている自動運転の列車も消します）`)) { c.checked = true; return; }
     c.disabled = true;
-    try { await api("POST", { id: c.dataset.tu, unyo: u, on }, "/unyo"); } catch (e) { alert(e.message); }
-    last = "";
+    gokkoDiaMsg.clear();
+    try { await api("POST", { id: c.dataset.tu, unyo: u, on }, "/unyo"); gokkoDiaMsg.ok(`運行${u} の臨時列車を${on ? "走らせます" : "走らせません"}`); } catch (e) { alert(e.message); }
+    GokkoDia.patch.reset($("tempTrains"));
     await load();
   });
   $("tempTrains").addEventListener("click", async (ev) => {
@@ -983,7 +1127,9 @@
     const apply = b.dataset.ttAct === "apply";
     if (!confirm(apply ? "このグループの臨時列車を適用しますか？（運休があれば、その列車を出さなくなります）" : "このグループの臨時列車を取り消しますか？（走っている自動運転の列車も消します。運休は元に戻ります）")) return;
     b.disabled = true;
-    try { await api("POST", { id: b.dataset.tt, action: b.dataset.ttAct }); } catch (e) { alert(e.message); }
+    gokkoDiaMsg.clear();
+    try { await api("POST", { id: b.dataset.tt, action: b.dataset.ttAct }); gokkoDiaMsg.ok(`臨時列車を${apply ? "適用しました" : "取り消しました"}`); } catch (e) { alert(e.message); }
+    GokkoDia.patch.reset($("tempTrains"));
     await load();
   });
   load();
@@ -1010,11 +1156,11 @@
   // 1行に1つの下書き: 相手列番（出発順序・走行順は駅・向き）｜通告内容（1行に変更1つ）｜発行｜発行しない
   function row(w) {
     const to = w.kind === "train" ? w.train : w.label;
-    return `<tr>
-      <td class="nw-to">${esc(to)}</td>
-      <td class="nw-body">${w.lines.map((l) => esc(l.text)).join("<br>")}</td>
-      <td class="nw-btn"><button class="primary" data-nw-issue="${w.id}">発行</button></td>
-      <td class="nw-btn"><button data-nw-discard="${w.id}" data-nw-label="${esc(to)}">発行しない</button></td>
+    return `<tr data-k="${w.id}">
+      <td class="nw-to">${w.kind === "train" ? GokkoDia.trainTag(w.train) : esc(to)}</td>
+      <td class="wrap">${w.lines.map((l) => esc(l.text)).join("<br>")}</td>
+      <td><button class="primary" data-nw-issue="${w.id}" data-nw-label="${esc(to)}">発行</button></td>
+      <td><button data-nw-discard="${w.id}" data-nw-label="${esc(to)}">発行しない</button></td>
     </tr>`;
   }
 
@@ -1027,27 +1173,27 @@
     const alert = $("noticeAlert");
     alert.style.display = n > 0 ? "inline-block" : "none";
     alert.textContent = n > 0 ? `通告の発行待ち ${n}件` : "";
-    const html = `<table><tr><th>相手列番</th><th>通告内容</th><th>発行</th><th>発行しない</th></tr>${d.waiting.map(row).join("")}</table>`;
-    const box = $("noticeWaiting");
-    if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
+    const html = `<table class="ft">${GokkoDia.cols(110, 0, 64, 92)}<tr><th>相手列番</th><th>通告内容</th><th>発行</th><th>発行しない</th></tr>${d.waiting.map(row).join("")}</table>`;
+    GokkoDia.patch($("noticeWaiting"), html);
   }
 
   let busy = false;
-  async function act(path) {
+  async function act(path, done) {
     busy = true;
-    try { const r = await api("POST", path); $("error").textContent = ""; return r; }
-    catch (e) { $("error").textContent = e.message; return null; } // 中身が変わった（同じ列車の下書きがまとめ直された）・退勤で発行済みなら「その下書きはありません」
-    finally { busy = false; await load(); }
+    gokkoDiaMsg.clear();
+    try { await api("POST", path); gokkoDiaMsg.ok(done); }
+    catch (e) { gokkoDiaMsg.error(e.message); } // 中身が変わった（同じ列車の下書きがまとめ直された）・退勤で発行済みなら「その下書きはありません」
+    finally { busy = false; GokkoDia.patch.reset($("noticeWaiting")); await load(); }
   }
   $("noticeWaiting").addEventListener("click", async (ev) => {
     if (busy) return;
     const issue = ev.target.closest("button[data-nw-issue]");
-    if (issue) { issue.disabled = true; await act(`/dia-notice-waiting/${issue.dataset.nwIssue}/issue`); return; }
+    if (issue) { issue.disabled = true; await act(`/dia-notice-waiting/${issue.dataset.nwIssue}/issue`, `${issue.dataset.nwLabel} の通告を発行しました`); return; }
     const discard = ev.target.closest("button[data-nw-discard]");
     if (!discard) return;
     if (!(await GokkoDia.ask(`${discard.dataset.nwLabel} の通告を発行しないでよいですか？`, ""))) return;
     discard.disabled = true;
-    await act(`/dia-notice-waiting/${discard.dataset.nwDiscard}/discard`);
+    await act(`/dia-notice-waiting/${discard.dataset.nwDiscard}/discard`, `${discard.dataset.nwLabel} の通告を発行しないことにしました`);
   });
   $("noticeAlert").onclick = () => GokkoLayout.show($("noticeSection"));
   $("saveKey").addEventListener("click", () => load());
@@ -1072,7 +1218,7 @@
     return json;
   }
 
-  let filled = false, lastHtml = "";
+  let filled = false;
   async function load() {
     if (!savedKey() && !crewToken) return;
     let d;
@@ -1084,29 +1230,30 @@
     }
     const html = d.rules.length === 0
       ? `<div class="muted">設定はありません</div>`
-      : `<table><tr class="muted"><td>駅</td><td>種別</td><td>向き</td><td>時間帯</td><td></td></tr>${d.rules.map((r) => `
-          <tr><td><b>${esc(r.stationName)}</b></td>
+      : `<table class="ft act">${GokkoDia.cols(130, 0, 70, 190, 64)}<tr class="muted"><td>駅</td><td>種別</td><td>向き</td><td>時間帯</td><td></td></tr>${d.rules.map((r) => `
+          <tr data-k="${r.id}"><td><b>${esc(r.stationName)}</b></td>
             <td>${esc(r.kindLabel)}${r.kind === "準急" ? "" : "〜準急"}</td>
             <td>${esc(r.dir)}</td>
             <td>${esc(r.from)}〜${r.to ? esc(r.to) : `<span class="muted">（終わりなし）</span>`}</td>
             <td><button data-es-remove="${r.id}" data-es-label="${esc(`${r.stationName} ${r.kindLabel} ${r.dir} ${r.from}〜${r.to || ""}`)}">削除</button></td></tr>`).join("")}</table>`;
-    if (html !== lastHtml) { $("esList").innerHTML = html; lastHtml = html; }
+    GokkoDia.patch($("esList"), html);
   }
 
-  async function act(path, body) {
-    try { await api("POST", path, body); $("error").textContent = ""; }
-    catch (e) { $("error").textContent = e.message; }
+  async function act(path, body, done) {
+    gokkoDiaMsg.clear();
+    try { await api("POST", path, body); gokkoDiaMsg.ok(done); }
+    catch (e) { gokkoDiaMsg.error(e.message); }
     await load();
   }
 
   $("esAdd").onclick = async () => {
-    await act("/event-stops/add", { station: $("esStation").value, kind: $("esKind").value, dir: $("esDir").value, from: $("esFrom").value, to: $("esTo").value });
+    await act("/event-stops/add", { station: $("esStation").value, kind: $("esKind").value, dir: $("esDir").value, from: $("esFrom").value, to: $("esTo").value }, `催物用臨停設定を追加しました（${$("esStation").selectedOptions[0]?.text || ""}）`);
   };
   $("esList").addEventListener("click", async (ev) => {
     const b = ev.target.closest("button[data-es-remove]");
     if (!b) return;
     if (!(await GokkoDia.ask(`催物用臨停設定「${b.dataset.esLabel}」を削除しますか？`, "まだその駅に着いていない列車は、時刻表どおりに戻ります。"))) return;
-    await act("/event-stops/remove", { id: Number(b.dataset.esRemove) });
+    await act("/event-stops/remove", { id: Number(b.dataset.esRemove) }, `催物用臨停設定「${b.dataset.esLabel}」を削除しました`);
   });
   $("saveKey").addEventListener("click", () => load());
   load();
@@ -1119,7 +1266,6 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   const esc = Gokko.esc;
-  let last = "";
   async function api(method, body, path = "/api/dia/cars") {
     let key = "";
     try { key = localStorage.getItem("gokkoDiaKey") || ""; } catch (e) {}
@@ -1150,46 +1296,49 @@
       const probs = j.problems || [];
       // 6両を超える運行（手で足したときなど）。一覧の上にまとめて警告する
       const over = j.rows.filter((r) => r.cars > 6);
-      const html = (probs.length ? `<div style="color:#c62828;margin-bottom:6px"><b>表のおかしな所:</b> ${probs.map(esc).join("　")}</div>` : "")
-        + (j.rows.some((r) => r.limit) ? `<div style="color:#c62828;margin-bottom:6px"><b>⚠ 運用制限に合いません:</b> ${j.rows.filter((r) => r.limit).map((r) => `運行${esc(r.unyo)}（${esc(r.limit)}）`).join("　")}</div>` : "")
-        + (over.length ? `<div style="color:#c62828;margin-bottom:6px"><b>⚠ 6両を超えています:</b> ${over.map((r) => `運行${esc(r.unyo)}（${r.cars}両）`).join("　")}</div>` : "")
-        + (j.rows.length === 0 ? `<div class="muted">割り当てた運行はありません</div>`
-          : `<table style="font-size:12px"><tr class="muted" style="white-space:nowrap"><td>運行</td><td>形式・組成</td><td>両数</td><td>編成番号</td><td>分類</td><td>前の日から</td><td>今夜</td></tr>${j.rows.map((r) => `<tr>
+      // 警告は、一覧の上の決まった高さの場所（carWarn）に出す。出たり消えたりしても、一覧は動かない
+      const warn = (probs.length ? `<div><b>表のおかしな所:</b> ${probs.map(esc).join("　")}</div>` : "")
+        + (j.rows.some((r) => r.limit) ? `<div><b>⚠ 運用制限に合いません:</b> ${j.rows.filter((r) => r.limit).map((r) => `運行${esc(r.unyo)}（${esc(r.limit)}）`).join("　")}</div>` : "")
+        + (over.length ? `<div><b>⚠ 6両を超えています:</b> ${over.map((r) => `運行${esc(r.unyo)}（${r.cars}両）`).join("　")}</div>` : "");
+      GokkoDia.patch($("carProblems"), warn);
+      const html = (j.rows.length === 0 ? `<div class="muted">割り当てた運行はありません</div>`
+          : `<table class="ft ca" style="font-size:12px">${GokkoDia.cols(64, 0, 62, 326, 64, 100, 88)}<tr class="muted"><td>運行</td><td>形式・組成</td><td>両数</td><td>編成番号</td><td>分類</td><td>前の日から</td><td>今夜</td></tr>${j.rows.map((r) => `<tr data-k="${esc(r.unyo)}">
               <td style="white-space:nowrap"><b>運行${esc(r.unyo)}</b></td>
               <td${r.limit ? ` style="color:#c62828" title="${esc(r.limit)}"` : ""}>${r.limit ? "⚠ " : ""}${r.formation ? esc(r.formation) : `<span style="color:#c62828">${esc(r.outcome)}</span>`}</td>
               <td style="white-space:nowrap;text-align:right">${!r.cars ? "" : r.cars > 6 ? `<b style="color:#c62828" title="6両を超えています">⚠ ${r.cars}両</b>` : `${r.cars}両`}</td>
-              <td style="white-space:nowrap">${(r.parts || []).map((p, i) =>
-                  `<button data-car-unyo="${esc(r.unyo)}" data-car-part="${i}" title="押すと差し替える車両を選べます" style="min-width:5.5em">${esc(p)}</button>`).join(" ")}
+              <td><div class="ca-btns"><div class="ca-parts">${(r.parts || []).map((p, i) =>
+                  `<button data-car-unyo="${esc(r.unyo)}" data-car-part="${i}" title="${esc(p)}（押すと差し替える車両を選べます）">${esc(p)}</button>`).join("")}</div>
                 <button data-car-unyo="${esc(r.unyo)}" data-car-part="-1" title="枠を足す（併結する車両を選ぶ）">＋</button>
-                ${r.manual ? `<button data-car-reset="${esc(r.unyo)}" title="手で決める前に戻す">戻す</button>` : ""}
+                ${r.manual ? `<button data-car-reset="${esc(r.unyo)}" title="手で決める前に戻す">戻す</button>` : ""}</div>
                 ${r.later ? `<div title="特発臨で車両を交換します">→ <b>${esc(r.later)}</b></div>` : ""}</td>
               <td class="muted" style="white-space:nowrap${r.manual ? ";color:#1565c0;font-weight:bold" : ""}"${r.manual ? ` title="手で決めた"` : ""}>${esc(r.table)}</td>
               <td class="muted" style="white-space:nowrap">${esc(r.from || "")}</td>
               <td style="white-space:nowrap">${r.exchange ? `<b style="color:#e08a00" title="今夜は江ノ原検車区に戻し、翌日の運行${esc(r.next)}には車庫から出し直します">車庫で交換</b>` : r.next ? `<span class="muted">→ 運行${esc(r.next)}</span>` : ""}</td></tr>`).join("")}</table>`);
-      if (html !== last) { $("carAssign").innerHTML = html; last = html; }
+      GokkoDia.patch($("carAssign"), html);
       // 編成の様子
       const fleet = j.fleet || [];
-      const fh = `<table style="font-size:12px"><tr class="muted" style="white-space:nowrap"><td>編成</td><td>形式</td><td>両数</td><td>いま</td><td>走行キロ</td><td>月検査から</td><td>次の大きな検査</td><td></td></tr>${fleet.map((f) => `<tr${f.out ? ` style="color:#888"` : ""}>
+      const fh = `<table class="ft ca act" style="font-size:12px">${GokkoDia.cols(76, 90, 46, 150, 90, 72, 0, 104)}<tr class="muted"><td>編成</td><td>形式</td><td>両数</td><td>いま</td><td>走行キロ</td><td>月検査から</td><td>次の大きな検査</td><td></td></tr>${fleet.map((f) => `<tr data-k="${esc(f.set)}"${f.out ? ` style="color:#888"` : ""}>
           <td style="white-space:nowrap"><b>${esc(f.set)}</b></td><td style="white-space:nowrap">${esc(f.model)}</td><td style="text-align:right">${f.cars}両</td>
           <td style="white-space:nowrap">${f.out ? `<b style="color:${f.repair ? "#c62828" : "#1565c0"}">${esc(f.where)}</b>` : esc(f.where)}</td>
           <td style="text-align:right;white-space:nowrap">${Math.round(f.km).toLocaleString()} km</td>
           <td style="text-align:right;white-space:nowrap">${f.sinceMonthly}日</td>
           <td style="white-space:nowrap">${esc(f.nextMajor)}（${f.majorIn <= 0 ? "次に車庫へ戻ったら" : `あと${f.majorIn}日`}）</td>
           <td style="white-space:nowrap">${f.repair ? `<button data-car-repair="${esc(f.set)}" data-days="0">修繕を取り消す</button>` : f.out ? "" : `<button data-car-repair="${esc(f.set)}" data-days="ask" title="車両故障など。今日から決めた日数のあいだ車庫から出しません（走っている運行は、手で差し替えてください）">修繕へ</button>`}</td></tr>`).join("")}</table>`;
-      if ($("carFleet").dataset.html !== fh) { $("carFleet").innerHTML = fh; $("carFleet").dataset.html = fh; $("carFleet").className = ""; }
+      GokkoDia.patch($("carFleet"), fh); $("carFleet").className = "";
       const lh = (j.log || []).map((x) => `<div>${esc(x)}</div>`).join("") || `<span class="muted">まだありません</span>`;
-      if ($("carLog").innerHTML !== lh) { $("carLog").innerHTML = lh; $("carLog").className = ""; }
+      GokkoDia.patch($("carLog"), lh); $("carLog").className = "";
       $("carAssign").className = "";
-    } catch (e) { $("carAssign").textContent = e.message; $("carAssign").className = "muted"; last = ""; }
+    } catch (e) { GokkoDia.patch($("carAssign"), esc(e.message)); $("carAssign").className = "muted"; }
   }
   // 手で決めた車両を送る（parts を + でつなぐ。空なら元に戻す）
   async function send(unyo, parts) {
     const errBox = $("carAssignError");
+    gokkoDiaMsg.clear();
     try {
       await api("POST", { unyo, text: parts.filter((v) => v).join("+") });
+      gokkoDiaMsg.ok(parts.length ? `運行${unyo} の車両を変えました` : `運行${unyo} の車両を手で決める前に戻しました`);
       errBox.hidden = true;
       closePicker();
-      last = "";
       load();
     } catch (e) {
       // ほかの運行で走っている編成などは受け付けない。一覧の上に理由を出す
@@ -1244,6 +1393,7 @@
     const b = ev.target.closest("button");
     if (!b || !b.dataset.carRepair) return;
     const errBox = $("carAssignError");
+    gokkoDiaMsg.clear();
     try {
       let days = Number(b.dataset.days);
       if (b.dataset.days === "ask") {
@@ -1253,8 +1403,8 @@
         if (!(days >= 1)) throw new Error("日数は1以上の数字で入れてください");
       }
       await api("POST", { set: b.dataset.carRepair, days }, "/api/dia/cars/repair");
+      gokkoDiaMsg.ok(days ? `${b.dataset.carRepair} を${days}日のあいだ修繕にしました` : `${b.dataset.carRepair} の修繕を取り消しました`);
       errBox.hidden = true;
-      last = "";
       load();
     } catch (e) { errBox.textContent = e.message; errBox.hidden = false; }
   });

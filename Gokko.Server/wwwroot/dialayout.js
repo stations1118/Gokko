@@ -52,7 +52,7 @@ window.GokkoLayout = (() => {
   }
   function save() { try { localStorage.setItem(STORE, JSON.stringify(st)); } catch (e) {} }
 
-  const narrow = matchMedia("(max-width: 800px)");
+  const narrow = matchMedia("(max-width: 800px) and (pointer: coarse)"); // スマホだけ。パソコンでは、ウィンドウを細くしても並びを変えない（縮める）
   const count = () => (narrow.matches ? 1 : LAYOUTS[st.layout].slots);
 
   // ---- メニュー ----
@@ -104,7 +104,27 @@ window.GokkoLayout = (() => {
 
   // ---- 枠への割り付け ----
   let guts = [], bars = [];
-  function setZoom(sec, pct) { sec.style.setProperty("--z", String(pct / 100)); }
+  // 欄の縮小: data-fit（中身に要る幅 px）を持つ欄は、枠がそれより細いと、並びを変えずに中身を縮める。
+  // 下限（75%）より細い枠では、縮小を止めて欄の中を横に送る。人が決めた拡大率（帯の％）は、これに掛ける
+  const FIT_MIN = 0.75;
+  function setZoom(sec, pct) {
+    const f = sec.gokkoFit || 1;
+    sec.style.setProperty("--z", String((pct / 100) * f)); sec.style.setProperty("--fit", String(f)); sec.style.setProperty("--u", String(pct / 100));
+  }
+  function fit(sec) {
+    const cs = getComputedStyle(sec), w = sec.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    if (w <= 0) return; // 隠している欄
+    const f = Math.min(1, Math.max(FIT_MIN, w / Number((sec.classList.contains("dl-wide") && sec.dataset.fitWide) || sec.dataset.fit)));
+    if (f === sec.gokkoFit) return;
+    sec.gokkoFit = f; setZoom(sec, st.zoom[sec.id] || 100);
+  }
+  const fitRo = new ResizeObserver((list) => { for (const e of list) fit(e.target); });
+  // ヘッダーとメニューは、ウィンドウの幅で同じように縮める（SHELL: ヘッダーに要る幅 px）
+  const SHELL = 1360;
+  const fitShell = () => document.documentElement.style.setProperty("--shell", String(narrow.matches ? 1 : Math.min(1, Math.max(FIT_MIN, innerWidth / SHELL))));
+  const fitAll = () => { fitShell(); for (const s of sections) if (s.dataset.fit) fit(s); };
+  for (const s of sections) if (s.dataset.fit) fitRo.observe(s);
+  window.addEventListener("resize", fitAll);
   // 帯（枠の右上の帯・ポップの帯）。data-sec に欄の id、枠の帯は data-slot に枠の番号
   function zoomHtml(id) {
     const pct = st.zoom[id] || 100;
@@ -201,6 +221,8 @@ window.GokkoLayout = (() => {
     for (const s of sections) {
       const i = shown.indexOf(s.id), pop = !!st.pops[s.id];
       s.classList.toggle("dl-on", i >= 0); s.classList.toggle("dl-off", i < 0 && !pop); s.classList.toggle("dl-pop", pop);
+      // 横いっぱいの枠（1面・上下・上1下2の上）では、対になる表を左右に、ほかは上下に並べる。並びは型だけで決まり、幅では変わらない
+      s.classList.toggle("dl-wide", i >= 0 && (narrow.matches ? false : st.layout === "1" || st.layout === "tb" || (st.layout === "t2" && i === 0)));
       s.classList.toggle("dl-active", i >= 0 && i === st.active && n > 1);
       s.classList.toggle("dl-locked", i >= 0 && n > 1 && st.locks[i]);
       s.style.gridArea = i >= 0 ? `p${i}` : "";
@@ -241,6 +263,7 @@ window.GokkoLayout = (() => {
       placePop(id); b.style.zIndex = (+byId[id].style.zIndex || popZ) + 1;
     }
     for (const [id, b] of Object.entries(items)) b.classList.toggle("popped", !!st.pops[id]);
+    fitAll();
     save();
     // 隠していた欄を出したとき: canvas・iframe が大きさを測り直せるように
     requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
@@ -278,7 +301,8 @@ window.GokkoLayout = (() => {
   // 欄を出す。el は欄そのもの・欄の中の要素のどちらでもよい。
   // もう出ていればその枠（ポップ）を前に出して光らせる。出ていなければ選んでいる枠に出す（固定していれば、固定していない枠に）。
   // 入れ替えた欄は、出したい欄がいた所（型より後ろの見えない枠）へ回す。枠が全部固定なら、ポップで出す
-  function show(el) {
+  // from: 押した要素。その欄が選んでいる枠にあるときは、ほかの枠（なければポップ）に出して、押した欄を残す
+  function show(el, from) {
     const sec = el && el.closest("main > section");
     if (!sec) return;
     const n = count(), shown = st.slots.slice(0, n);
@@ -286,7 +310,8 @@ window.GokkoLayout = (() => {
     if (st.pops[sec.id]) front(sec.id);
     else if (at >= 0) st.active = at;
     else {
-      const free = (i) => narrow.matches || n === 1 || !st.locks[i];
+      const src = from && n > 1 && !narrow.matches ? shown.indexOf(from.closest("main > section")?.id) : -1;
+      const free = (i) => narrow.matches || n === 1 || (!st.locks[i] && i !== src);
       const to = free(st.active) ? st.active : [...Array(n).keys()].find(free);
       if (to == null) { st.pops[sec.id] = {}; }
       else {
