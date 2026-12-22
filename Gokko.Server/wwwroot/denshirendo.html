@@ -60,6 +60,9 @@
   #login input { display: block; width: 190px; margin: 4px 0 8px; padding: 4px; font: inherit; background: #111; color: var(--text); border: 1px solid var(--free); border-radius: 0; }
   #login button { font: inherit; background: transparent; color: var(--text); border: 2px solid var(--free); border-radius: 0; padding: 2px 10px; cursor: pointer; }
   #login p { margin: 6px 0 0; color: var(--occ); max-width: 200px; }
+  /* 開いたときの確認（信号制御盤と同じ）。押すと音が出せるようになる。外側を押しても閉じる */
+  #start { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.6); cursor: pointer; }
+  #start button { font: 24px var(--font); background: #000; color: var(--text); border: 2px solid var(--sel); border-radius: 0; padding: 16px 28px; cursor: pointer; }
   #lost { position: absolute; left: 50%; top: 60px; transform: translateX(-50%); z-index: 4; background: #000; color: var(--occ); border: 2px solid var(--occ); padding: 4px 14px; display: none; }
   svg text { font-family: var(--font); }
   .hit { cursor: pointer; }
@@ -84,6 +87,8 @@
   <svg id="view" preserveAspectRatio="xMidYMid meet"></svg>
   <footer>
     <button id="cancelBtn">取消</button>
+    <button class="bell" data-bell="down" title="鳴っている下りの接近音を止める">接近確認<small>下り</small></button>
+    <button class="bell" data-bell="up" title="鳴っている上りの接近音を止める">接近確認<small>上り</small></button>
     <span id="areas" style="display:contents"></span>
     <span class="gap"></span>
     <button class="sub" data-pop="tid.html?embed=1" data-title="在線位置">TID</button>
@@ -96,6 +101,7 @@
     <button class="sub" id="who">ログイン</button>
     <button class="sub" data-menu-link onclick="location.href='menu.html'">メニュー</button>
   </footer>
+  <div id="start"><button>画面を開く（音が出ます）</button></div>
   <div id="lost">サーバーとの接続が切れました　つなぎ直しています</div>
 </div>
 <!-- ログインの小窓（crewlogin.js）。合言葉の欄と［Discord でログイン］は、サーバーにあるときだけ crewsession.js が足す -->
@@ -219,9 +225,9 @@
     // 選んである発点から、この着点までの進路（サーバーも同じ選び方: いちばん新しく倒したてこ）
     const r = ST[d.st].data.routes.find(r => r.dest === d.id && selected(d.st, r.lever, r.side));
     if (!r) return;
-    // 単線区間の向きは自動で合わせる（出す進路は R、受ける進路は L）
+    // 単線区間の向きは自動で合わせる（てこは L = 下り、R = 上り。駅データの outSide が、出す向き）
     for (const dr of ST[d.st].data.directions || []) {
-      const want = dr.out.includes(r.name) ? 'R' : dr.in.includes(r.name) ? 'L' : null;
+      const outSide = dr.outSide || 'R', want = dr.out.includes(r.name) ? outSide : dr.in.includes(r.name) ? (outSide === 'R' ? 'L' : 'R') : null;
       if (want && s.dir[dr.n] !== want) await send(d.st, 'direction', dr.n, want);
     }
     await send(d.st, 'dest', d.id);
@@ -428,8 +434,7 @@
 
     for (const { d, t } of dirEls) {
       const a = S(d.st)?.dirActual?.[d.n];
-      const right = a === 'L' ? d.L === 'R' : a === 'R' ? d.L !== 'R' : null;
-      t.textContent = right == null ? '' : right ? '▶' : '◀';
+      t.textContent = a === 'R' ? '▶' : a === 'L' ? '◀' : '';   // R = 上り（右）、L = 下り（左）
     }
 
     // 列番: 列車が踏んでいる回路のうち、画面にあるものの上（上り線）か下（下り線）に箱
@@ -455,10 +460,61 @@
       b.className = s?.local ? 'local' : keyR ? 'wait' : '';
     }
     document.getElementById('cancelBtn').classList.toggle('on', cancelMode);
+    // 接近確認: 鳴っている間は点滅、確認したら列車が駅間を出るまで点いたまま
+    for (const btn of bellBtns) {
+      const near = bells().filter(b => b[1] === btn.dataset.bell);
+      btn.classList.toggle('on', near.length > 0 && (blink || !near.some(b => b[2])));
+    }
 
     const anySel = L.signals.some(sg => local(sg.st) && selected(sg.st, sg.lever, sg.side));
     document.getElementById('guide').textContent = cancelMode ? '取り消す進路の発点を選んでください'
       : anySel ? '着点を選んでください' : L.stations.some(local) ? '発点を選んでください' : '';
+  }
+
+  // ---- 接近音 ----
+  // 画面の両端の駅間に、こちらへ向かう列車が入ってから出るまで鳴らす（鳴っているかはサーバーが決める。駅データの approachBells）。
+  // 音は1秒。後ろに2秒の無音を付けた3秒の音をくり返して、3秒ごとに鳴らす（タイマーで鳴らすと、裏のタブで間隔が延びる）
+  const CHIME = { up: 'denshirendo/sounds/denshi_up.wav', down: 'denshirendo/sounds/denshi_down.wav' }, CHIME_EVERY = 3;
+  // 接近確認のボタンを押すと止まる（確認はサーバーが持つので、同じ画面を開いているほかの人の音も止まる。信号制御盤の接近ボタンと同じ）
+  const Chime = (() => {
+    let ctx = null;
+    const bufs = {}, playing = {}, want = {};
+    function init() {
+      ctx = new (window.AudioContext || window.webkitAudioContext)();
+      ctx.onstatechange = apply;
+      for (const [id, url] of Object.entries(CHIME))
+        fetch(url).then(r => r.ok ? r.arrayBuffer() : Promise.reject(r.status)).then(a => ctx.decodeAudioData(a)).then(b => {
+          const loop = ctx.createBuffer(b.numberOfChannels, Math.round(ctx.sampleRate * CHIME_EVERY), ctx.sampleRate);
+          for (let c = 0; c < b.numberOfChannels; c++) loop.copyToChannel(b.getChannelData(c).subarray(0, loop.length), c);
+          bufs[id] = loop; apply();
+        }).catch(e => console.warn('接近音を読めません', url, e));
+    }
+    function apply() {
+      if (!ctx) return;
+      const run = ctx.state === 'running';
+      for (const id in CHIME) {
+        if (want[id] && run && bufs[id] && !playing[id]) {
+          const s = playing[id] = ctx.createBufferSource();
+          s.buffer = bufs[id]; s.loop = true; s.connect(ctx.destination); s.start();
+        } else if (!want[id] && playing[id]) { playing[id].stop(); delete playing[id]; }
+      }
+    }
+    const unlock = () => { if (!ctx) init(); if (ctx && ctx.state !== 'running') ctx.resume().then(apply).catch(() => {}); };
+    // ブラウザは、画面を一度操作するまで音を出さない。初めの確認のボタンか、そのあとの操作で出せるようにする（指の操作は、離したときに初めて操作と数えるブラウザがある）
+    for (const e of ['pointerdown', 'pointerup', 'click', 'keydown']) window.addEventListener(e, unlock, true);
+    return { set(map) { for (const id in CHIME) want[id] = !!map[id]; apply(); }, get playing() { return Object.keys(playing); } };
+  })();
+  const startEl = document.getElementById('start');
+  startEl.onclick = () => startEl.remove();
+  // 鳴っている・列車がいる接近: [駅, 接近の id, 鳴っているか]
+  const bells = () => !L ? [] : L.stations.flatMap(st => Object.entries(S(st)?.bells || {}).filter(([, b]) => b.occ).map(([id, b]) => [st, id, b.ringing]));
+  const bellBtns = [...document.querySelectorAll('button.bell')];   // 上りと下りで別のボタン（data-bell = 接近の id）
+  for (const btn of bellBtns)
+    btn.onclick = async () => { for (const [st, id, ringing] of bells()) if (ringing && id === btn.dataset.bell) await send(st, 'bell', id); };
+  function drawBells() {
+    const map = {};
+    for (const st of L.stations) for (const [id, b] of Object.entries(S(st)?.bells || {})) if (b.ringing && ST[st].live) map[id] = true;
+    Chime.set(map);
   }
 
   // ---- つなぐ ----
@@ -467,9 +523,9 @@
 
   function connect(st) {
     const es = new EventSource(`/api/relay/${st}/events`);
-    es.onmessage = e => { const m = JSON.parse(e.data); ST[st].S = m.state; ST[st].live = true; document.getElementById('lost').style.display = 'none'; beat(); draw(); };
+    es.onmessage = e => { const m = JSON.parse(e.data); ST[st].S = m.state; ST[st].live = true; document.getElementById('lost').style.display = 'none'; beat(); draw(); drawBells(); };
     es.onerror = () => {
-      ST[st].live = false; document.getElementById('lost').style.display = 'block'; beat();
+      ST[st].live = false; document.getElementById('lost').style.display = 'block'; beat(); drawBells();
       // ブラウザがつなぎ直しをやめた（サーバーがエラーを返したなど）ときは、少し待って自分でつなぎ直す
       if (es.readyState === EventSource.CLOSED) { es.close(); setTimeout(() => connect(st), 3000); }
     };

@@ -776,7 +776,6 @@ public sealed class CrewController
     /// <summary>自動車掌の今の様子。</summary>
     public string AutoTwomanNote => !_config.AutoTwoman ? "切" : _conductorResting ? "車掌が乗っているので休んでいます" : _conductor.Note;
 
-
     private ConductorPersona _serverPersona = ConductorPersona.Basic; // サーバーが行路ごとに決めた性格（届くまでは基本）
 
     /// <summary>サーバーから届いた自動車掌の性格（行路ごとに固定・ロープレ時刻の再設定で決め直し）。null・知らない値なら今のまま。</summary>
@@ -892,7 +891,8 @@ public sealed class CrewController
         if (here != null && stop.Kind == StopDistanceKind.Confirmed && _stopTable?.FindDoor(stop.Dir, stop.Station, stop.Track) is { } door)
         {
             side = door.Side;
-            within = door.Before is { } before && door.After is { } after ? stop.Remaining <= before && -stop.Remaining <= after : null;
+            // 表の幅（駅ごと。今は前後 2m）の中に止まっていれば（信号機から出した値・ゲームの距離から出した値のどちらかが入れば）開ける。外なら運転士に任せ、表の幅の中へ戻って止まれば開け直す（AutoConductor）
+            within = StopDistance.WithinDoor(stop.Remaining, stop.Game, door.Before, door.After);
         }
 
         var first = AutoDriver.OnRoute(signals).FirstOrDefault();

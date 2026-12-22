@@ -77,7 +77,14 @@ public static class AdminEndpoints
     public sealed record CrewAssignRequest(string Duty, string? User);
     public sealed record DutyFileRequest(string? File);
     public sealed record UnyoDutyRequest(string? From, string? To, int? MaxTransfer, string? Name);
-    public sealed record DutyMoveRequest(List<string>? Trains, string? To, string? NewId, string? Name);
+    /// <summary>行路を組む: 移す・外す板。Items（行路・列番・区間・種別）があればそれ、なければ Trains（列番だけ。今までの形）。</summary>
+    public sealed record DutyMoveRequest(List<string>? Trains, string? To, string? NewId, string? Name, List<DutyEdit.Pick>? Items = null)
+    {
+        public List<DutyEdit.Pick> Picks => Items is { Count: > 0 } ? Items : DutyEdit.PicksOf(Trains);
+    }
+
+    /// <summary>行路を組む: 交代（行路 Duty の列車 Train（区間 From〜To）を Station で分け、Keep（前・後）を残す）。</summary>
+    public sealed record DutySplitRequest(string? Duty, string? Train, string? From, string? To, string? Station, string? Keep, string? Name);
     public sealed record DutyRenameRequest(string? From, string? To, string? Name);
     public sealed record DutyGapRequest(string? Duty, string? After, string? Kind, string? Name);
     public sealed record DutyRestoreRequest(string? File, string? Text);
@@ -787,10 +794,10 @@ public static class AdminEndpoints
             {
                 if (http.Items[KintaiDuty] is false) return Results.Json(new { message = DutyDenied }, statusCode: 403);
                 string? file, error, target;
-                lock (rosters) (file, error, target) = DutyEdit.Move(dutyDataDir, rail, rosters.Current, req.Trains ?? new(), req.To, req.NewId, req.Name);
+                lock (rosters) (file, error, target) = DutyEdit.Move(dutyDataDir, rail, rosters.Current, req.Picks, req.To, req.NewId, req.Name);
                 if (file == null) return Results.BadRequest(new { message = error });
                 if (rosters.Load(file) is { } err) return Results.BadRequest(new { message = err });
-                return Results.Ok(new { ok = true, file, target, message = $"{(req.Trains ?? new()).Count} 本を行路 {target} へ移し、{file} に書きました" });
+                return Results.Ok(new { ok = true, file, target, message = $"{req.Picks.Count} 本を行路 {target} へ移し、{file} に書きました" });
             });
         foreach (var g in new[] { admin, kintai })
             g.MapPost("/duties/rename", (HttpContext http, DutyRenameRequest req, DutyRosters rosters, RailData rail, CrewRoster crew) =>
@@ -811,7 +818,7 @@ public static class AdminEndpoints
                 if (http.Items[KintaiDuty] is false) return Results.Json(new { message = DutyDenied }, statusCode: 403);
                 string? file, error;
                 int count;
-                lock (rosters) (file, error, count) = DutyEdit.Unassign(dutyDataDir, rail, rosters.Current, req.Trains ?? new(), req.Name);
+                lock (rosters) (file, error, count) = DutyEdit.Unassign(dutyDataDir, rail, rosters.Current, req.Picks, req.Name);
                 if (file == null) return Results.BadRequest(new { message = error });
                 if (rosters.Load(file) is { } err) return Results.BadRequest(new { message = err });
                 return Results.Ok(new { ok = true, file, message = $"{count} 本を行路から外し、{file} に書きました" });
@@ -839,7 +846,7 @@ public static class AdminEndpoints
                 var r = rosters.Current;
                 return Results.Ok(new { ok = true, file, message = $"ブラウザに残していた {file} を戻し、行路表を切り替えました（行路 {r.Duties.Count} 件・注意 {r.Problems.Count} 件）" });
             });
-        // 行路を組む: 列車と列車の間（なし・休憩・渡り・待機）を決める（Data/Duties.{名前}.csv に書いて読む。管理キーと司令員）
+        // 行路を組む: 列車と列車の間（自動・休憩・交・待・換）を決める（Data/Duties.{名前}.csv に書いて読む。管理キーと司令員）
         foreach (var g in new[] { admin, kintai })
             g.MapPost("/duties/gap", (HttpContext http, DutyGapRequest req, DutyRosters rosters, RailData rail) =>
             {
@@ -849,6 +856,31 @@ public static class AdminEndpoints
                 if (file == null) return Results.BadRequest(new { message = error });
                 if (rosters.Load(file) is { } err) return Results.BadRequest(new { message = err });
                 return Results.Ok(new { ok = true, file });
+            });
+        // 行路を組む: 交代（列車を途中駅で分け、残りの区間を行路のない区間にする。Data/Duties.{名前}.csv に書いて読む。管理キーと司令員）
+        foreach (var g in new[] { admin, kintai })
+            g.MapPost("/duties/split", (HttpContext http, DutySplitRequest req, DutyRosters rosters, RailData rail) =>
+            {
+                if (http.Items[KintaiDuty] is false) return Results.Json(new { message = DutyDenied }, statusCode: 403);
+                string? file, error;
+                lock (rosters) (file, error) = DutyEdit.Split(dutyDataDir, rail, rosters.Current, new DutyEdit.Pick(req.Duty, req.Train ?? "", req.From, req.To), req.Station, req.Keep, req.Name);
+                if (file == null) return Results.BadRequest(new { message = error });
+                if (rosters.Load(file) is { } err) return Results.BadRequest(new { message = err });
+                return Results.Ok(new { ok = true, file, message = $"{RailData.NormalizeTrain(req.Train ?? "")} を {req.Station} で交代にし、{file} に書きました" });
+            });
+        // 行路を組む: 列車の時刻表の駅（交代する駅・乗る駅・降りる駅を選ぶため。通過駅も、範囲（館浜〜赤山町）の外の駅も含む。inRange は範囲の中か。管理キーと司令員）
+        foreach (var g in new[] { admin, kintai })
+            g.MapGet("/duties/stops", (HttpContext http, string? train, RailData rail) =>
+            {
+                if (http.Items[KintaiDuty] is false) return Results.Json(new { message = DutyDenied }, statusCode: 403);
+                var key = RailData.NormalizeTrain(train ?? "");
+                if (rail.DiaOf(key) is not { } d) return Results.NotFound(new { message = $"{key} はダイヤにありません" });
+                var range = DutyDiagram.RangeIds(rail).ToHashSet();
+                return Results.Ok(new
+                {
+                    train = d.Number, type = d.Type,
+                    stops = d.Stops.Select(s => new { name = s.Name, stop = s.Stop, arr = s.Arr, dep = s.Dep, inRange = s.StationId != null && range.Contains(s.StationId) })
+                });
             });
         // 停止位置目標（Data/StopMarkers.*.csv）を読んだ中身を確かめる。
         // 何も付けなければ全部と読んだときのおかしな所。station と cars を付けると、その駅・番線・向きでその両数が止まる停目（dir は up・down、track は 1・X・引上 など）
@@ -959,7 +991,7 @@ public static class AdminEndpoints
             }).ToList();
             var duties = roster.Duties.Select(d => new
             {
-                view = engine.DutyView(d, null),
+                view = engine.DutyView(d, null, roster),
                 user = crew.AssignedTo(d.Id),
                 auto = crew.IsAuto(d.Id)
             }).ToList();

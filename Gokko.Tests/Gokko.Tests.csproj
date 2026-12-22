@@ -14,6 +14,7 @@
   <ItemGroup>
     <Compile Include="..\Gokko.Client\StopDistance.cs" Link="Client\StopDistance.cs" />
     <Compile Include="..\Gokko.Client\AutoDriver.cs" Link="Client\AutoDriver.cs" />
+    <Compile Include="..\Gokko.Client\AutoConductor.cs" Link="Client\AutoConductor.cs" />
     <Compile Include="..\Gokko.Client\TciState.cs" Link="Client\TciState.cs" />
     <Reference Include="TrainCrewInput">
       <HintPath>..\Gokko.Client\lib\TrainCrewInput.dll</HintPath>

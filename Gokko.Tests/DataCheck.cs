@@ -104,6 +104,30 @@ public static class DataCheck
                 err("車両の割り当て", "-", r[1], $"CarSets.csv: 入れる分類の「{t}」は CarUnyo.csv で運行に回している表ではありません");
         foreach (var r in unyoRows.Where(r => !tables.Contains(r[1])))
             err("車両の割り当て", "-", r[0], $"CarUnyo.csv: 表「{r[1]}」がありません");
+        // 運行に回す表（分類）の組成は、どれも同じ両数（車両部の週予定が、運行に要る両数をこれで数え、2+2+2 などを組み立てる）
+        var poolCars = new Dictionary<string, int>();
+        foreach (var r in Rows("CarSets.csv").Where(r => r.Length >= 4 && int.TryParse(r[3], out _))) poolCars.TryAdd(r[0], int.Parse(r[3]));
+        HashSet<int> Sums(string name, int depth)
+        {
+            if (poolCars.TryGetValue(name, out var n)) return [n];
+            if (name.StartsWith('[')) { var sp = name.LastIndexOf(' '); return sp > 0 && int.TryParse(name[(sp + 1)..].TrimEnd(']').TrimEnd('両'), out var k) ? [k] : []; }
+            if (depth > 10) return [];
+            var res = new HashSet<int>();
+            foreach (var r in rules.Where(r => r.Length >= 4 && r[0] == name && !r[3].StartsWith("余り(")))
+            {
+                var acc = new HashSet<int> { 0 };
+                foreach (var item in r[3].Split('+').Select(x => x.Trim()))
+                {
+                    var sub = Sums(item, depth + 1);
+                    acc = acc.SelectMany(a => sub.Select(s => a + s)).ToHashSet();
+                }
+                res.UnionWith(acc);
+            }
+            return res;
+        }
+        foreach (var t in unyoTables.Where(tables.Contains))
+            if (Sums(t, 0) is { Count: > 1 } sums)
+                err("車両の割り当て", "-", t, $"CarRules.csv: 表「{t}」の組成の両数が {string.Join("・", sums.Order())} とまちまちです（週予定で運行に要る両数を数えられません）");
         // 使える形式（3列目）は、編成の表かルーレットの表にある形式
         foreach (var r in unyoRows.Where(r => r.Length >= 3))
             foreach (var m in r[2].Split('・', '/', '／', ' ').Select(x => x.Trim()).Where(x => x.Length > 0 && !models.Contains(x)))
@@ -352,6 +376,12 @@ public static class DataCheck
                 foreach (var c in Arr(x, "circuits").Where(c => !circuits.Contains(c))) Err("回路の名前", id, c, "盤の方向てこの回路が、回路の一覧にありません");
                 foreach (var n in Arr(x, "out").Concat(Arr(x, "in")).Where(n => !panelRoutes.Contains(n)))
                     Err("盤の部品", id, n, "盤の方向てこが指す進路が、盤の進路にありません");
+                // 当駅から出す向き。書き忘れや取り違えは、その駅だけ逆向きに開通する
+                var side = Str(x, "outSide");
+                if (side is not ("L" or "R")) Err("方向てこの向き", id, Str(x, "n"), "outSide（当駅から出すときのてこの向き）が L か R ではありません");
+                foreach (var r in Items(d, "routes"))
+                    if (Arr(x, "out").Contains(Str(r, "name")) && Str(r, "side") != side || Arr(x, "in").Contains(Str(r, "name")) && Str(r, "side") == side)
+                        Err("方向てこの向き", id, Str(r, "name"), $"方向てこ {Str(x, "n")} の outSide（{side}）と、進路のてこの向きが合いません");
             }
         }
         foreach (var (id, sd) in stations.Where(s => s.Value.Control && !panels.ContainsKey(s.Key)))

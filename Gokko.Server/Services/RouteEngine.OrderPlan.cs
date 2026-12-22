@@ -367,7 +367,7 @@ public sealed partial class RouteEngine
     /// ダイヤグラムの見込みの線で、先の列車に詰まる分だけ着を遅らせる（駅間で追いつかない・同じ番線は先の列車が出てから）。
     /// prev は先の列車の見込み（前の回の計算）。ダイヤ運転でなければ null。
     /// </summary>
-    private DateTime? MinArrive(Dictionary<TrainRun, PlanResult> prev, TrainRun r, int z, Action<string>? why = null)
+    private DateTime? MinArrive(Dictionary<TrainRun, PlanResult> prev, TrainRun r, int z, Action<string>? why = null, DateTime? now = null)
     {
         if (!DiaMode || _orderPlan is not { } op || _data.Line.StationAtZone(z) is not { } sid) return null;
         if (!op.Times.TryGetValue((r.Train, sid), out var ot)) return null;
@@ -383,6 +383,14 @@ public sealed partial class RouteEngine
         {
             m = ld + gap;
             why?.Invoke($"{tl} が同じ番線を出てから");
+        }
+        // まだ乗っていないユーザーの始発列車が、ダイヤで先にこの駅を発車する（その番線に入る・進路が重なる）なら、その発車のあと（運転の DiaStartFirstHold と同じ）
+        if (r.Dia != null && r.Stations.FirstOrDefault(s => s.St.Id == sid && !s.Done) is { IsStart: false, ArrivePath.Count: > 0 } rs
+            && UserStartFirst(r, rs, ot.Arr, Circuits(rs.ArrivePath).ToHashSet(), rs.Track) is { } user
+            && PendingTimeAt(user, z, depart: true, now ?? DateTime.UtcNow) is { } ud && (m == null || ud + gap > m))
+        {
+            m = ud + gap;
+            why?.Invoke($"{user}（乗務前）が先に発車してから");
         }
         return m;
     }

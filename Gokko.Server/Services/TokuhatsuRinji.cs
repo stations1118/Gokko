@@ -17,6 +17,8 @@ namespace Gokko.Server.Services;
 ///   運転士が列番を入れ直す
 /// ・取り消せる。走り出す前なら、元の列車の打ち切りも外す。走り出したあとに取り消すと、自動運転の列車は消える
 /// ・残し方は後運用の差し替えと同じ: メモリにだけ持ち、サーバーを再起動したとき・ロープレ時刻を設定したときに消える
+/// ・特発臨の終点で折り返して、続けて次の特発臨を立てられる（終点のあと「次運用も特発臨」）。前の特発臨の後運用を、後運用の差し替え
+///   （<see cref="TurnChanges"/>）で次の特発臨にする。いくつでもつなげる。前の特発臨を取り消すと、そのあとにつないだ特発臨も取り消す
 /// ・元の列車を選ぶ代わりに、車庫（時刻表で出庫の列車が出ている所。江原検など）から出庫させることもできる。両数を選ぶ。
 ///   自動運転の列車は、ふつうの出庫の列車と同じく、発車時刻の少し前に車庫の番線に出る。元の列車から立てたときは、元の列車の両数を引き継ぐ
 /// </summary>
@@ -65,6 +67,10 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
         public bool Started { get; set; }
         /// <summary>元の列車の後運用を、特発臨の終点からつないだ。</summary>
         public bool TurnLinked { get; set; }
+        /// <summary>折り返してつないだ前の特発臨の列番（前の特発臨の終点から出る。つないでいなければ null）。</summary>
+        public string? After { get; init; }
+        /// <summary>前の特発臨の終点の番線を、この特発臨の向きへ出られる番線に決めた（取消で外す）。</summary>
+        public bool AfterTrackSet { get; init; }
     }
 
     public sealed record StopSpec(string St, string? Stop, string? Arr, string? Dep, int? Track);
@@ -75,13 +81,13 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
     /// Sets は出庫に充てる編成（編成番号。両数はここから決まるので、Cars は見ない）。
     /// Split は解放する元の列車（Train の代わり。Station で切り離す）、Couple は終点で連結する列車（列番は「連」＋その列番、種別は回送になる）。
     public sealed record Request(string? Train, string? Station, string? Number, string? Type, string? Dest, string? Dep, List<string>? StopAt, List<StopSpec>? Stops, bool LinkTurn,
-        string? Depot = null, int? Cars = null, string? Split = null, string? Couple = null, List<string>? Sets = null);
+        string? Depot = null, int? Cars = null, string? Split = null, string? Couple = null, List<string>? Sets = null, string? After = null);
 
     /// <summary>
     /// 発駅。Train は元の列車（出庫・解放なら空）、Track は止まっている番線（走っている列車・出庫は null）、Depot は出庫の車庫、
-    /// SplitFrom は解放する元の列車（Track はその列車が発駅に着く番線）。
+    /// SplitFrom は解放する元の列車（Track はその列車が発駅に着く番線）。After は折り返してつなぐ前の特発臨（Track はその終点の番線。決まっていなければ null）。
     /// </summary>
-    private sealed record From(string Train, StationDef Station, int? Track, string? Depot, string? SplitFrom = null)
+    private sealed record From(string Train, StationDef Station, int? Track, string? Depot, string? SplitFrom = null, string? After = null)
     {
         /// <summary>線区の外の車庫（長野区）からの出庫。発駅は三郷で、そこから線区に入る（三郷は通過でもよい）。</summary>
         public bool Outside => Depot == CarAssign.NaganoDepot;
@@ -124,12 +130,15 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
 
     /// <summary>
     /// ほかの列車から変わって走る特発臨か（自動運転の列車を時刻表から出すときは出さない）。元の列車が列番を変える特発臨と、
-    /// 解放（元の列車から切り離した車両が折り返して走る）が true。出庫の特発臨は false（ふつうの出庫と同じく出す）。
+    /// 解放（元の列車から切り離した車両が折り返して走る）、前の特発臨から折り返してつないだ特発臨が true。出庫の特発臨は false（ふつうの出庫と同じく出す）。
     /// </summary>
     public bool IsConversion(string train)
     {
         var key = RailData.NormalizeTrain(train);
-        lock (_lock) return _entries.Any(e => e.Dia.Number == key && (e.From != null || e.SplitFrom != null));
+        lock (_lock)
+            return _entries.Any(e => e.Dia.Number == key && (e.From != null || e.SplitFrom != null
+                // 折返: 前の特発臨の後運用がこの特発臨のままのときだけ（司令員が後運用を差し替えたら、出庫の特発臨と同じく時刻表から出す）
+                || e.After != null && _entries.FirstOrDefault(p => p.Dia.Number == e.After) is { } pe && rail.Turns.TurnOf(pe.Dia)?.Number == key));
     }
 
     /// <summary>特発臨の列番の列車が出てきた（track は、自動運転の列車が列番を変えた番線）。</summary>
@@ -238,7 +247,11 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
             {
                 number = e.Dia.Number,
                 type = e.Dia.Type,
-                from = e.From ?? (e.SplitFrom != null ? $"解放（{e.SplitFrom} から）" : $"出庫（{e.Depot}）"),
+                from = e.From ?? (e.After != null ? $"折返（{e.After} から）" : e.SplitFrom != null ? $"解放（{e.SplitFrom} から）" : $"出庫（{e.Depot}）"),
+                after = e.After,
+                // 終点で折り返して、次の特発臨をつなげるか（連結せず、後運用がなく、まだつないでいない。終点が進路を扱う駅）
+                chain = e.Couple == null && e.Dia.TerminalId != null && rail.Turns.TurnOf(e.Dia) == null && !_entries.Any(x => x.After == e.Dia.Number),
+                destId = e.Dia.Stops[^1].StationId,
                 depot = e.Depot,
                 split = e.SplitFrom,
                 couple = e.Couple,
@@ -286,6 +299,12 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
         {
             if (Sec(dt) is not { } d) return (null, "発車時刻の形が違います（例 14:20 か 14:20:30）");
             dep = d;
+        }
+        else if (f.After != null && AfterArrival(f.After) is { } pa)
+        {
+            // 折返: 前の特発臨が終点に着いてから3分後（入換で折り返すなら8分後。今のロープレ時刻の3分後より前にはしない）
+            dep = Math.Ceiling((pa + (AfterPlan(f, dir).Shunt ? ShuntTurnSeconds : TurnSeconds)) / 30) * 30;
+            if (clock.Now is { } now0 && Math.Ceiling((now0.TotalSeconds + 180) / 30) * 30 is var soon && soon - dep is > 0 and < 6 * 3600) dep = soon;
         }
         else
         {
@@ -343,13 +362,16 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
         {
             train = f.Train,
             depot = f.Depot,
+            after = f.After, // 折り返してつなぐ前の特発臨
+            afterShunt = f.After != null && AfterPlan(f, dir) is { Error: null, Shunt: true } sp ? new { end = sp.End, via = sp.Via } : null, // 入換で折り返す（着く番線・引上線）
+            afterBusy = f.After != null && AfterPlan(f, dir) is { Error: null, Busy: true }, // 折り返す番線が、時刻表ではほかの列車で埋まっている
             split = f.SplitFrom,
             station = f.Station.Id,
             stationName = f.Name,
             outside = f.Outside, // 線区の外の車庫から（発駅の三郷は、停車か通過かを選べる）
             track = startTrack,
-            arriving = f.Track == null && f.Depot == null && f.SplitFrom == null, // まだ発駅に着いていない（その番線に入れる）
-            cars = f.Depot != null ? r.Cars ?? 6 : f.SplitFrom != null ? r.Cars ?? 2 : CarsOf(f.Train),
+            arriving = f.Track == null && f.Depot == null && f.SplitFrom == null && f.After == null, // まだ発駅に着いていない（その番線に入れる）
+            cars = f.Depot != null ? r.Cars ?? 6 : f.SplitFrom != null ? r.Cars ?? 2 : f.After != null ? AfterCars(f.After) : CarsOf(f.Train),
             splitCars = f.SplitFrom != null ? CarsOf(f.SplitFrom) : null, // 解放する元の列車の両数
             couple = CoupleCandidates(stops[^1].St, Sec(stops[^1].Arr) ?? t, dir),
             dir = dir.Label(),
@@ -411,6 +433,7 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
             if (f.SplitFrom != null && CarsOf(f.SplitFrom) is { } pc && cars >= pc)
                 return $"切り離す両数（{cars}両）が、{f.SplitFrom} の両数（{pc}両）以上です";
         }
+        else if (f.After != null) cars = AfterCars(f.After);
         else cars = CarsOf(f.Train);
         var splitNumber = f.SplitFrom != null ? "解" + f.SplitFrom : null;
         if (splitNumber != null && rail.DiaOf(splitNumber) != null) return $"{f.SplitFrom} には、もう切り離す列車（{splitNumber}）があります";
@@ -449,7 +472,14 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
 
         var lastId = stops[^1].St;
         if (rail.Stations.TryGetValue(lastId, out var ts) && ts.RouteControl) dia.TerminalId = lastId;
-        dia.Unyo = f.Depot == null && f.SplitFrom == null && rail.DiaOf(f.Train) is { } od ? rail.Turns.UnyoOf(od) : null;
+        dia.Unyo = f.Depot == null && f.SplitFrom == null && f.After == null && rail.DiaOf(f.Train) is { } od ? rail.Turns.UnyoOf(od) : null;
+        // 折返: 前の特発臨が終点に着いたあとに出ること。運行は前の特発臨のもの（後運用の差し替えでもつながる）
+        if (f.After != null)
+        {
+            if (AfterArrival(f.After) is { } pa && Sec(dia.Stops[0].Dep) is { } d0 && (d0 - pa + 86400) % 86400 > 12 * 3600)
+                return $"{f.Station.Name}: 発車時刻 {dia.Stops[0].Dep} が、{f.After} が着く時刻より前です";
+            dia.Unyo = rail.DiaOf(f.After) is { } ad ? rail.Turns.UnyoOf(ad) : null;
+        }
 
         // 連結: 終点で、あとから着く列車に連結する（増結車が先に番線に入って待つ）。終点の番線は、連結する列車が着く番線
         string? coupleNote = null;
@@ -489,22 +519,59 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
             splitDia.Turn = new DiaTurn("折返", number, first.Dep, "発");
         }
 
+        Entry? pe = null;
+        var afterPlan = f.After != null ? AfterPlan(f, info.Dir) : null;
         lock (_lock)
         {
             if (_entries.Any(e => e.Dia.Number == number)) return $"{number} はもう特発臨で立てています";
-            if (f.Depot == null && f.SplitFrom == null && _entries.Any(e => !e.Started && e.From == f.Train)) return $"{f.Train} には、まだ走り出していない特発臨があります（先に取り消してください）";
+            if (f.Depot == null && f.SplitFrom == null && f.After == null && _entries.Any(e => !e.Started && e.From == f.Train)) return $"{f.Train} には、まだ走り出していない特発臨があります（先に取り消してください）";
+            if (f.After != null)
+            {
+                pe = _entries.FirstOrDefault(e => e.Dia.Number == f.After);
+                if (pe == null) return $"{f.After} の特発臨はありません";
+                if (_entries.FirstOrDefault(e => e.After == f.After) is { } other) return $"{f.After} には、もう折返の特発臨 {other.Dia.Number} をつないでいます";
+                // 前の特発臨の終点の番線が決まっていなければ、折り返し方で決めた番線にする
+                if (setTrack && afterPlan != null) SetEndTrack(pe, afterPlan.End);
+            }
             _entries.Add(new Entry
             {
-                Dia = dia, From = f.Depot == null && f.SplitFrom == null ? f.Train : null, Depot = f.Depot, StationId = f.Station.Id,
-                Track = startTrack, TrackSet = setTrack, Sets = sets, SplitDia = splitDia, SplitFrom = f.SplitFrom, Couple = couple, CoupleDia = coupleDia
+                Dia = dia, From = f.Depot == null && f.SplitFrom == null && f.After == null ? f.Train : null, Depot = f.Depot, StationId = f.Station.Id,
+                Track = startTrack, TrackSet = setTrack && f.After == null, Sets = sets, SplitDia = splitDia, SplitFrom = f.SplitFrom, Couple = couple, CoupleDia = coupleDia,
+                After = f.After, AfterTrackSet = setTrack && f.After != null
             });
             var skipped = ApplyLayer();
             if (skipped.Contains(number) || splitNumber != null && skipped.Contains(splitNumber) || coupleNumber != null && skipped.Contains(coupleNumber))
             {
                 _entries.RemoveAll(e => e.Dia.Number == number);
+                if (pe != null && setTrack) SetEndTrack(pe, null);
                 ApplyLayer();
                 return $"{number} はほかの臨時列車の列番とかぶっています";
             }
+        }
+
+        if (pe != null)
+        {
+            // 前の特発臨の後運用を、この特発臨にする（後運用の差し替え。車両のつながり・自動運転の列車の折り返し・通告は、ほかの差し替えと同じ）
+            // 入換で折り返すなら、入換の時刻は発車の2分前（着いて1分より前にはしない）。引上線は時刻表の形のもの
+            DiaTurn? turn = null;
+            if (afterPlan is { Shunt: true } && Sec(dia.Stops[0].Dep) is { } sd0)
+            {
+                var tt = sd0 - 120;
+                if (AfterArrival(pe.Dia.Number) is { } pa1 && (tt - (pa1 + 60) + 86400) % 86400 > 12 * 3600) tt = pa1 + 60;
+                turn = new DiaTurn("折返", number, Hms(tt), "入換", afterPlan.Via);
+            }
+            if (rail.Turns.Set(pe.Dia.Number, number, InstructionSource.Tokuhatsu, turn) is { } terr)
+            {
+                lock (_lock)
+                {
+                    _entries.RemoveAll(e => e.Dia.Number == number);
+                    if (setTrack) SetEndTrack(pe, null);
+                    ApplyLayer();
+                }
+                return $"{pe.Dia.Number} の後運用にできません（{terr}）";
+            }
+            Changed?.Invoke($"特発臨: {number}（{type}・{cars}両）{f.Station.Name} {startTrack}番線で {pe.Dia.Number} から折り返し{(turn != null ? $"（{pe.Dia.Stops[^1].Track}番線から入換）" : "")} {dia.Stops[0].Dep}発 → {dia.Dest} {dia.Stops[^1].Arr}着{coupleNote}");
+            return null;
         }
 
         if (f.Depot != null)
@@ -545,11 +612,15 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
         RefreshStarted();
         var key = RailData.NormalizeTrain(number);
         Entry? e;
+        string? next;
         lock (_lock)
         {
             e = _entries.FirstOrDefault(x => x.Dia.Number == key);
             if (e == null) return $"{key} の特発臨はありません";
+            next = _entries.FirstOrDefault(x => x.After == key)?.Dia.Number;
         }
+        // 折り返してつないだ特発臨は、先に（あとのものから）取り消す（前の特発臨がなくなると、出る所がなくなる）
+        if (next != null) Cancel(next);
 
         // 後運用の差し替えを先に戻す（特発臨をダイヤから外す前に）。特発臨が立てた列車（切り離し・連結の回送も）が出てくる差し替えは、
         // 特発臨がつないだものも、司令員があとから入れたものも全部戻し、特発臨を立てる前の姿にする。
@@ -559,6 +630,8 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
         lock (_lock)
         {
             _entries.Remove(e);
+            // 前の特発臨の終点の番線を、この特発臨のために決めていたら外す
+            if (e.AfterTrackSet && _entries.FirstOrDefault(x => x.Dia.Number == e.After) is { } pe) SetEndTrack(pe, null);
             ApplyLayer();
         }
 
@@ -573,6 +646,7 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
         if (e.Started) Removed?.Invoke(e.Trains().Select(d => d.Number).ToList());
         Changed?.Invoke(e.Started
             ? $"特発臨を取消: {key}（走り出していたので、自動運転の列車なら消します）"
+            : e.After != null ? $"特発臨を取消: {key}（{e.After} からの折返）"
             : e.From == null ? $"特発臨を取消: {key}（{e.Depot} からの出庫）"
             : $"特発臨を取消: {key}（{e.From} の {rail.Line.StationName(e.StationId)} での打ち切りも外します）");
         return null;
@@ -620,6 +694,110 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
         }).ToList();
     }
 
+    /// <summary>前の特発臨が終点に着く時刻（秒）。</summary>
+    private double? AfterArrival(string after)
+    {
+        lock (_lock) return _entries.FirstOrDefault(e => e.Dia.Number == after) is { } pe ? Sec(pe.Dia.Stops[^1].Arr ?? pe.Dia.Stops[^1].Dep) : null;
+    }
+
+    /// <summary>前の特発臨の両数（折り返しても同じ車両）。</summary>
+    private int? AfterCars(string after)
+    {
+        lock (_lock) return _entries.FirstOrDefault(e => e.Dia.Number == after)?.Dia.Cars;
+    }
+
+    /// <summary>折り返し方: 前の特発臨が着く番線（End）、この特発臨が出る番線（Start）、入換か（Shunt。入換なら Via は引上線。null は既定の線）。</summary>
+    private sealed record TurnPlan(int End, int Start, bool Shunt, string? Via, bool SetEnd, string? Error = null, bool Busy = false);
+
+    /// <summary>
+    /// 前の特発臨の終点での折り返し方を決める。所定の時刻表がその駅でしている折り返し（着く番線 → 発・入換 → 出る番線。前の向き → この向き）を
+    /// まねる（新野崎は1番線に着いて入換で4番線へ、など）。着いた番線からそのまま出られる番線も使う。前の特発臨の終点の番線が決まっていれば、
+    /// その番線からの折り返しだけ。決まっていなければ、時刻表でよく使う形から、折り返す間にほかの列車が使っていない番線の組を先に選ぶ（SetEnd = true）。
+    /// </summary>
+    private TurnPlan AfterPlan(From f, Dir dir)
+    {
+        var st = f.Station;
+        var pDir = RouteEngine.TrainInfo(f.After!)?.Dir ?? (dir == Dir.Down ? Dir.Up : Dir.Down);
+        var arrive = st.Routes[pDir].Arrive;
+        var depart = st.Routes[dir].Depart;
+        var forms = new Dictionary<(int, int, bool, string?), int>();
+        foreach (var d in rail.BaseDia.Values)
+        {
+            if (d.Stops.Count == 0 || d.Stops[^1] is not { StationId: var sid, Track: { } a } || sid != st.Id || d.Turn is not { Kind: "折返", Number: { } tn } tu) continue;
+            if (RouteEngine.TrainInfo(d.Number)?.Dir != pDir || RouteEngine.TrainInfo(tn)?.Dir != dir) continue;
+            if (rail.BaseDia.GetValueOrDefault(tn)?.Stops.FirstOrDefault() is not { StationId: var nsid, Track: { } b } || nsid != st.Id) continue;
+            var key = (a, b, tu.How == "入換", tu.How == "入換" ? tu.Via : null);
+            forms[key] = forms.GetValueOrDefault(key) + 1;
+        }
+        foreach (var a in arrive.Keys.Where(depart.ContainsKey)) forms.TryAdd((a, a, false, null), 0); // 着いた番線からそのまま出る
+        var fixedEnd = f.Track;
+        var list = forms.Where(kv => arrive.ContainsKey(kv.Key.Item1) && depart.ContainsKey(kv.Key.Item2) && (fixedEnd == null || kv.Key.Item1 == fixedEnd))
+            .OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key.Item1).Select(kv => kv.Key).ToList();
+        if (list.Count == 0)
+        {
+            var can = depart.Keys.OrderBy(x => x).ToList();
+            var from = fixedEnd is { } fe ? [fe] : arrive.Keys.OrderBy(x => x).ToList();
+            return new TurnPlan(0, 0, false, null, false,
+                $"{st.Name} は、{f.After} が着{(fixedEnd != null ? "く" : "ける")}{string.Join("・", from.Select(x => $"{x}番線"))}から{dir.Label()}へ折り返す形（発・入換）が時刻表にありません"
+                + (can.Count > 0 ? $"（{dir.Label()}へ出られるのは {string.Join("・", can.Select(x => $"{x}番線"))}）" : "") + "。ほかの駅を終点にしてください");
+        }
+        // 折り返す間（着く2分前から、入換なら15分後・そのままなら10分後まで）に、時刻表でほかの列車が使っていない組を先に選ぶ
+        bool Free((int, int, bool, string?) x, double at) => !TrackBusy(st.Id, x.Item1, at - 120, at + (x.Item3 ? 300 : 600), f.After!)
+            && (x.Item1 == x.Item2 || !TrackBusy(st.Id, x.Item2, at, at + 900, f.After!));
+        var pick = list[0];
+        var busy = false;
+        if (AfterArrival(f.After!) is { } at)
+        {
+            var free = list.Where(x => Free(x, at)).ToList();
+            busy = free.Count == 0; // どの組もほかの列車が使う（司令員が番線・時刻を確かめる）
+            if (!busy) pick = free[0];
+        }
+        return new TurnPlan(pick.Item1, pick.Item2, pick.Item3, pick.Item4, fixedEnd == null, Busy: busy);
+    }
+
+    /// <summary>
+    /// 時刻表で、ほかの列車がその駅の番線を from〜to（秒）の間に使うか。着いてから出るまで（終着の列車は、後運用の列車が出るまで。
+    /// 後運用がなければ着いてから10分）を使っているとみる。except と、特発臨に変わった元の列車は数えない。
+    /// </summary>
+    private bool TrackBusy(string stationId, int track, double from, double to, string except)
+    {
+        bool Overlap(double s, double e) => (s - to + 86400) % 86400 > 12 * 3600 && (from - e + 86400) % 86400 > 12 * 3600;
+        HashSet<string> cut; // 特発臨に変わった元の列車（打ち切りで、その先へは来ない）
+        lock (_lock) cut = _entries.Where(e => e.From != null).Select(e => e.From!).ToHashSet();
+        foreach (var d in rail.Dia.Values)
+        {
+            if (d.Number == except || cut.Contains(d.Number) || d.Stops.FirstOrDefault(s => s.StationId == stationId && s.Track == track) is not { } s) continue;
+            var start = Sec(s.Arr ?? s.Dep);
+            if (start == null) continue;
+            var end = Sec(s.Dep);
+            // 終着: 列番の読み替え・後運用をたどり、その駅を出る時刻まで使う
+            for (var (cur, hop) = (d, 0); end == null && s == d.Stops[^1] && hop < 4; hop++)
+            {
+                var no = cur.Next?.Number ?? rail.Turns.TurnOf(cur)?.Number;
+                if (no == null || rail.DiaOf(no) is not { } nd || nd.Stops.FirstOrDefault(x => x.StationId == stationId) is not { } ns) break;
+                end = Sec(ns.Dep);
+                cur = nd;
+            }
+            if (Overlap(start.Value, end ?? start.Value + 600)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>折り返すまでの時間の目安（前の特発臨が着いてから、次の特発臨が出るまで。秒）。</summary>
+    private const int TurnSeconds = 180;
+
+    /// <summary>入換で折り返すときの目安（秒）。</summary>
+    private const int ShuntTurnSeconds = 480;
+
+    /// <summary>特発臨の終点の番線を決める・外す（_lock の中で。呼んだあと ApplyLayer する）。</summary>
+    private static void SetEndTrack(Entry e, int? track)
+    {
+        var last = e.Dia.Stops[^1];
+        if (last.StationId is not { } id) return;
+        e.Dia.Stops[^1] = last with { Track = track };
+        e.Dia.Stations[id] = ("停車", track);
+    }
+
     // _lock の中で呼ぶ
     private List<string> ApplyLayer() => rail.SetExtraTrains(Source, _entries.SelectMany(e => e.Trains()).ToList());
 
@@ -637,6 +815,20 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
         {
             var d = Depots().FirstOrDefault(x => x.Name == depot);
             return d.Station == null ? (null, $"{depot} という車庫はありません") : (new From("", d.Station, null, depot), null);
+        }
+        // 折返: 前の特発臨の終点で折り返して、続けて走る
+        if (r.After is { Length: > 0 } after)
+        {
+            var ak = RailData.NormalizeTrain(after);
+            Entry? pe;
+            lock (_lock) pe = _entries.FirstOrDefault(e => e.Dia.Number == ak);
+            if (pe == null) return (null, $"{ak} の特発臨はありません");
+            if (pe.Couple != null) return (null, $"{ak} は終点で {pe.Couple} に連結するので、折り返せません");
+            var endId = pe.Dia.Stops[^1].StationId;
+            if (pe.Dia.TerminalId == null || endId == null || !rail.Stations.TryGetValue(endId, out var es) || !es.RouteControl)
+                return (null, $"{ak} の終点は進路を扱う駅ではないので、折り返せません");
+            if (rail.Turns.TurnOf(pe.Dia) is { Number: { Length: > 0 } tn }) return (null, $"{ak} にはもう後運用（{tn}）があります（先に後運用の差し替えを取り消してください）");
+            return (new From("", es, pe.Dia.Stops[^1].Track, null, After: ak), null);
         }
         // 解放: 走っている元の列車が、この先で停車する駅（時刻表で番線が決まっている駅）で切り離す
         if (r.Split is { Length: > 0 } split)
@@ -694,6 +886,11 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
             var tracks = Depots().First(x => x.Name == f.Depot).Tracks;
             var ok = tracks.Where(depart.ContainsKey).OrderBy(x => x).ToList();
             return ok.Count > 0 ? (ok[0], null, false) : (null, $"{f.Depot} から{dir.Label()}へ出庫する番線がありません", false);
+        }
+        if (f.After != null)
+        {
+            var ap = AfterPlan(f, dir);
+            return ap.Error != null ? (null, ap.Error, false) : (ap.Start, null, ap.SetEnd);
         }
         if (f.SplitFrom != null && f.Track is { } stt) // 解放: 元の列車が着く番線から、そのまま出る
             return depart.ContainsKey(stt) ? (stt, null, false) : (null, NoTrack([stt], $"{f.SplitFrom} が着く"), false);

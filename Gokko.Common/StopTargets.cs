@@ -8,7 +8,7 @@ public sealed class StopTargetTable
 {
     public List<StopTarget> Targets { get; set; } = new();
 
-    /// <summary>開く側の表（自動ツーマンの車掌が使う。Data/DoorSides.csv）。</summary>
+    /// <summary>開く側（自動ツーマンの車掌が使う）。</summary>
     public List<DoorSide> Doors { get; set; } = new();
 
     /// <summary>その駅・番線の開く側。番線の行がなければ、番線のない行。どちらもなければ null。</summary>

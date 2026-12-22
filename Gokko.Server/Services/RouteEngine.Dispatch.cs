@@ -23,6 +23,8 @@ public sealed partial class RouteEngine
 
     // _lock の中で読み書きする。ゲームへ送る一覧（_dispatchCommands）は、ほかのロックの中からも読めるように、作り直して差し替える
     private readonly List<DispatchRouteItem> _dispatch = new();
+    // 列車が入って一覧から外した司令員の進路。ゲームでは列車が抜けるまで開通しているので、信号制御盤の灯（AutoOpenRoutes）のために持つ
+    private readonly List<RouteDef> _dispatchEntered = new();
     private volatile IReadOnlyList<RouteCommand> _dispatchCommands = Array.Empty<RouteCommand>();
     private static long _dispatchIdSeq = 8_000_000_000_000;
 
@@ -118,6 +120,7 @@ public sealed partial class RouteEngine
     /// </summary>
     private void UpdateDispatch(Dictionary<string, TrainRun> occupied)
     {
+        _dispatchEntered.RemoveAll(def => !def.Circuits.Any(occupied.ContainsKey) || !_runs.Values.Any(r => r.Player.GameRoutes.Contains((def.Interlock, def.Name))));
         if (_dispatch.Count == 0) return;
         var changed = false;
         foreach (var d in _dispatch.ToList())
@@ -128,6 +131,7 @@ public sealed partial class RouteEngine
             if (d.Def.Circuits.FirstOrDefault(occupied.ContainsKey) is { } c)
             {
                 _dispatch.Remove(d);
+                if (d.Seen && !_dispatchEntered.Contains(d.Def)) _dispatchEntered.Add(d.Def);
                 changed = true;
                 RouteLogLine(DateTime.UtcNow, $"司令員の進路: {occupied[c].Train} が {stName} {d.Def.Name} に入ったので一覧から外す");
             }

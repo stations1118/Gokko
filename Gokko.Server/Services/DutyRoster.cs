@@ -12,6 +12,8 @@ public sealed record Duty(string Id, List<DutyItem> Items);
 /// 行路表（Data/Duties.csv など。勤怠管理で Duties*.csv から選ぶ → DutyRosters）。ない場合は空（行路を使わない運転会）。
 /// 列: 行路番号,順,種別,列車番号,開始駅,終了駅,備考（1行目は見出し）。種別は 乗務・入換・便乗・休憩。
 /// 開始駅・終了駅は、列車の途中から・途中まで乗るときだけ書く（空なら、その列車のダイヤの線区の中の最初・最後の駅）。
+/// 交代（1本の列車を途中駅で2人が受け持つ）は、同じ列番を2つの行路に書き、前の行路の終了駅と次の行路の開始駅を交代する駅にする（備考は「大道寺で交代」など）。
+/// 途中の駅から乗る行は、その駅の着時刻から受け持つ。入換だけの行は、種別「入換」で開始駅と終了駅を同じ駅にする。
 /// 運行番号（編成のつながり）とは別のもの。行路はユーザーが組んで CSV で渡す。
 /// </summary>
 public sealed class DutyRoster
@@ -32,7 +34,7 @@ public sealed class DutyRoster
     public static DutyRoster Load(string dataDir, RailData rail, string fileName = FileName)
     {
         var path = Path.Combine(dataDir, fileName);
-        var roster = new DutyRoster { File = fileName, Exists = System.IO.File.Exists(path) };
+        var roster = new DutyRoster { File = fileName, Exists = System.IO.File.Exists(path), _rail = rail };
         if (!roster.Exists) return roster;
 
         var byId = new Dictionary<string, Duty>();
@@ -105,6 +107,112 @@ public sealed class DutyRoster
         }
 
         return (a.Length - i).CompareTo(b.Length - j);
+    }
+
+    private RailData? _rail;
+
+    /// <summary>
+    /// 行の、列車の時刻表の中の乗る区間（駅の並びの番号。開始駅〜終了駅。空なら時刻表の端）。ダイヤにない列車は null。
+    /// 交代（同じ列車を途中駅で分けて、2つの行路で受け持つ）を、区間で見分けるため。
+    /// </summary>
+    public static (int From, int To)? SectionOf(RailData rail, DutyItem x)
+    {
+        if (x.Kind == "休憩" || rail.DiaOf(x.Train) is not { } d || d.Stops.Count == 0) return null;
+        var a = x.From != null ? d.Stops.FindIndex(s => s.Name == x.From) : -1;
+        var b = x.To != null ? d.Stops.FindLastIndex(s => s.Name == x.To) : -1;
+        if (a < 0) a = 0;
+        if (b < 0) b = d.Stops.Count - 1;
+        return (a, Math.Max(a, b));
+    }
+
+    /// <summary>
+    /// 2つの行が、同じ列車の同じ区間を受け持つか（2人に持たせると重なる）。
+    /// 交代駅でつながるだけ（前の行の終了駅 ＝ 次の行の開始駅）は重ならない。入換だけの行（開始駅 ＝ 終了駅）は、
+    /// 同じ駅の入換どうしか、ほかの行がその駅を通り抜けるときだけ重なる（その駅で終わる・始まる乗務とは重ならない）。
+    /// </summary>
+    public bool Overlaps(DutyItem a, DutyItem b)
+    {
+        if (a.Train != b.Train) return false;
+        if (_rail == null || SectionOf(_rail, a) is not { } p || SectionOf(_rail, b) is not { } q) return true;
+        var pointA = p.From == p.To;
+        var pointB = q.From == q.To;
+        if (pointA && pointB) return p.From == q.From;
+        if (pointA) return q.From < p.From && p.From < q.To;
+        if (pointB) return p.From < q.From && q.From < p.To;
+        return Math.Max(p.From, q.From) < Math.Min(p.To, q.To);
+    }
+
+    /// <summary>行路の切れ目の記号: 交（別の乗務員と担当列車を取り替える）・渡（別の乗務員に担当列車を渡す。次が休憩や退勤）・
+    /// 取（別の乗務員から担当列車を取る。前が出勤や休憩）・待（ホームで次列車を待つ。渡＋取で相手が別の人も）・換（運転してきた列車を降り、次に運転する列車に移る）。</summary>
+    public const string MarkExchange = "交", MarkHand = "渡", MarkTake = "取", MarkWait = "待", MarkTransfer = "換";
+
+    private ILookup<string, (string Duty, int From, int To)>? _sections;
+
+    /// <summary>列番 → 乗務・入換で受け持つ行路と区間（交代の相手を探す）。</summary>
+    private ILookup<string, (string Duty, int From, int To)> Sections()
+    {
+        if (_sections != null) return _sections;
+        var list = new List<(string Train, string Duty, int From, int To)>();
+        if (_rail != null)
+            foreach (var d in Duties)
+            foreach (var x in d.Items)
+                if (x.Kind is "乗務" or "入換" && SectionOf(_rail, x) is { } s) list.Add((x.Train, d.Id, s.From, s.To));
+        return _sections = list.ToLookup(t => t.Train, t => (t.Duty, t.From, t.To));
+    }
+
+    /// <summary>行 x（行路 duty）の列車を、x の終了駅から受け継ぐほかの行路（x を渡す相手）。</summary>
+    private HashSet<string> HandOffTo(string duty, DutyItem x) =>
+        x.Kind is "乗務" or "入換" && _rail != null && SectionOf(_rail, x) is { } s
+            ? Sections()[x.Train].Where(o => o.Duty != duty && o.From == s.To).Select(o => o.Duty).ToHashSet()
+            : new HashSet<string>();
+
+    /// <summary>行 x（行路 duty）の列車を、x の開始駅まで受け持つほかの行路（x を取る相手）。</summary>
+    private HashSet<string> TakeFrom(string duty, DutyItem x) =>
+        x.Kind is "乗務" or "入換" && _rail != null && SectionOf(_rail, x) is { } s
+            ? Sections()[x.Train].Where(o => o.Duty != duty && o.To == s.From).Select(o => o.Duty).ToHashSet()
+            : new HashSet<string>();
+
+    /// <summary>p の編成が、そのまま n になる（途中で列番が変わる・折返）。</summary>
+    private bool SameSet(DutyItem p, DutyItem n)
+    {
+        if (_rail?.DiaOf(p.Train) is not { } d) return false;
+        var next = d.Next?.Number ?? (_rail.Turns.TurnOf(d) is { Kind: "折返", Number: { Length: > 0 } tn } ? tn : null);
+        return next != null && RailData.NormalizeTrain(next) == RailData.NormalizeTrain(n.Train);
+    }
+
+    /// <summary>
+    /// 行路の各行の、切れ目の記号（In＝その行の前の切れ目、Out＝その行のあとで休憩か退勤になるときの「渡」）。休憩の行は (null, null)。
+    /// 列車と列車の間: 休憩の行の備考が 交・待・換 なら、それ（勤怠管理で手で選んだもの）。行がなければ自動で、
+    /// 渡す相手と取る相手が同じ行路なら 交、どちらかに相手がいれば 待（渡＋取は待）、相手がいなければ同じ編成の折返しなら 待、ほかは 換。
+    /// 行路の始まり・休憩のあと: 取る相手がいれば 取。行路の終わり・休憩の前: 渡す相手がいれば 渡。
+    /// </summary>
+    public (string? In, string? Out)[] MarksOf(Duty d)
+    {
+        var items = d.Items;
+        var marks = new (string? In, string? Out)[items.Count];
+        bool Drive(int i) => i >= 0 && i < items.Count && items[i].Kind != "休憩";
+        string? Gap(int i) => i >= 0 && i < items.Count && items[i].Kind == "休憩" ? DutyEdit.GapKindOf(items[i].Note) : null;
+        bool Joins(int i) => Gap(i) is { } g && g != DutyEdit.GapBreak;
+        for (var i = 0; i < items.Count; i++)
+        {
+            if (!Drive(i)) continue;
+            var x = items[i];
+            var p = Drive(i - 1) ? i - 1 : Joins(i - 1) && Drive(i - 2) ? i - 2 : -1;
+            string? @in;
+            if (p < 0) @in = TakeFrom(d.Id, x).Count > 0 ? MarkTake : null;
+            else if (p == i - 2) @in = Gap(i - 1);
+            else
+            {
+                var hand = HandOffTo(d.Id, items[p]);
+                var take = TakeFrom(d.Id, x);
+                @in = hand.Count > 0 && take.Count > 0 ? (hand.Overlaps(take) ? MarkExchange : MarkWait)
+                    : hand.Count > 0 || take.Count > 0 ? MarkWait
+                    : SameSet(items[p], x) ? MarkWait : MarkTransfer;
+            }
+            var joined = Drive(i + 1) || (Joins(i + 1) && Drive(i + 2));
+            marks[i] = (@in, !joined && HandOffTo(d.Id, x).Count > 0 ? MarkHand : null);
+        }
+        return marks;
     }
 
     /// <summary>その列車を受け持つ行路（最初に見つかったもの）。</summary>

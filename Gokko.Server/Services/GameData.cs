@@ -5,7 +5,7 @@ namespace Gokko.Server.Services;
 
 /// <summary>
 /// 特発の理由1つ。作動してから自動で復帰するまでの秒数（MinSeconds〜MaxSeconds から選ぶ）と、ランダムで選ばれる重み。
-/// Protect: 深刻な特発（自動車の立ち往生など）。自動運転列車が見たら、止まるだけでなく防護無線を発報する（AiTrains.Crossing.cs）。
+/// Protect: 深刻な特発。自動運転列車が見たら、止まるだけでなく防護無線を発報する（AiTrains.Crossing.cs。いまはどの理由にも付けていない）。
 /// </summary>
 public sealed record ReasonSpec(string Name, int MinSeconds, int MaxSeconds, double Weight, bool Protect = false)
 {

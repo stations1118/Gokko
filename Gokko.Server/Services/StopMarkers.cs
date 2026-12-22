@@ -30,7 +30,7 @@ public sealed class StopMarkers
     /// </summary>
     public sealed record DoorRow(Dir Dir, string Station, string Track, string Side, double? Before, double? After);
 
-    /// <summary>開く側の表（Data/DoorSides.csv。駅,上下,番線,開く側,手前m,先m）。</summary>
+    /// <summary>開く側の表。</summary>
     public IReadOnlyList<DoorRow> Doors { get; private init; } = [];
 
     /// <summary>その駅・番線の開く側。番線の行がなければ、番線のない行。どちらもなければ null。</summary>

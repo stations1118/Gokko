@@ -27,6 +27,71 @@ public static class ClientCheck
         Expect(StopDistance.StoppedAt("新野崎", 359.36, 359.15, "新井川", 1154), "ゲームの次の駅でない駅は、一覧の位置で見る（残り 0.2m なら止まっている）");
         Expect(!StopDistance.StoppedAt("新井川", 1513, 359.15, "新野崎", 0.21), "先の駅（新井川）には止まっていない");
 
+
+        // 過走して止まり、後退して停目へ戻って止まったら、同じ駅に止まったことにする（次の駅へ進んだままにしない）
+        {
+            var stns = new List<GameStop> { new("西赤山", "西赤山駅上り", true, 1000), new("赤山町", "赤山町駅1番上り", true, 3000) };
+            var sdb = new StopDistance(null);
+            StopDistanceResult At(double traveled, double v) => sdb.Update(new StopDistanceInput(traveled, v, 6, stns, [], []));
+            Expect(At(990, 20).Station == "西赤山", "西赤山へ向かっている");
+            Expect(At(1007, 0).Remaining < -6, "7m 過走して止まった（残りは負）");
+            var back = At(1000.2, 0);
+            Expect(back.Station == "西赤山" && Math.Abs(back.Remaining) < 1, $"後退して停目で止まったら西赤山に止まったことになる（{back.Station} {back.Remaining:0.0}m）");
+            Expect(At(1030, 30).Station == "赤山町", "走り出したら次の駅へ");
+        }
+        // 50m を超えて過走して止まり（次の駅へ進んだあと）、後退して停目へ戻っても同じ
+        {
+            var stns = new List<GameStop> { new("西赤山", "西赤山駅上り", true, 1000), new("赤山町", "赤山町駅1番上り", true, 3000) };
+            var sdb = new StopDistance(null);
+            StopDistanceResult At(double traveled, double v) => sdb.Update(new StopDistanceInput(traveled, v, 6, stns, [], []));
+            At(990, 20);
+            Expect(At(1060, 0).Station == "赤山町", "60m 過走して止まれば次の駅へ進んでいる");
+            Expect(At(1030, 3).Station == "赤山町", "後退中");
+            var back = At(1000.5, 0);
+            Expect(back.Station == "西赤山" && Math.Abs(back.Remaining) < 1, $"60m 過走から後退して停目で止まれば西赤山（{back.Station} {back.Remaining:0.0}m）");
+        }
+
+        // 自動車掌: 2m を超えて過走したら任せ、後退して停目の 2m 以内に止まれば（走行とみなす速度に達しなくても）開ける
+        {
+            var ac = new AutoConductor();
+            var pressed = new List<string>();
+            ac.Press = pressed.Add;
+            long now = 0;
+            void Step(float speed, double? remaining, string stopKey = "西赤山|西赤山駅上り")
+            {
+                var within = remaining is { } r ? (bool?)(r <= 2 && -r <= 2) : null;
+                ac.Step(new AutoConductorInput(true, speed, true, TimeSpan.FromHours(23), stopKey, "西赤山", "停車", null, false, "Left", within, true, remaining), now);
+                now += 100;
+            }
+            for (var i = 0; i < 20; i++) Step(30, 100 - i * 5);
+            for (var i = 0; i < 30; i++) Step(0, -7.4);
+            Expect(ac.HandedOver && pressed.Count == 0, "7.4m 過走（表は2m）は開けずに運転士に任せる");
+            for (var i = 0; i < 30; i++) Step(0.3f, -3); // 後退中（走行とみなさない速度）
+            Expect(ac.HandedOver && pressed.Count == 0, "まだ 2m の外なら任せたまま");
+            for (var i = 0; i < 30; i++) Step(0, -0.4);
+            Expect(pressed.Contains("DoorOpnLeft"), "停目に戻って止まれば開ける");
+        }
+
+        // 開く範囲の判定: 信号機から出した値・ゲームの距離から出した値のどちらかが表の範囲（前後 2m）に入っていれば開く
+        Expect(StopDistance.WithinDoor(-2.8, -1.5, 2, 2) == true, "2382B 西赤山（信号機 -2.8m・ゲーム -1.5m）は開く");
+        Expect(StopDistance.WithinDoor(-1.5, -2.8, 2, 2) == true, "信号機の値が範囲内なら開く");
+        Expect(StopDistance.WithinDoor(-2.8, -2.5, 2, 2) == false, "両方とも範囲の外なら開かない");
+        Expect(StopDistance.WithinDoor(-7.4, -1.5, 2, 2) == false, "ゲームの値が範囲内でも、信号機の値と 3m 以上離れていればゲームの距離のずれとみなす");
+        Expect(StopDistance.WithinDoor(-2.8, null, 2, 2) == false, "ゲームの値がなければ信号機の値だけで見る");
+        Expect(StopDistance.WithinDoor(0, 0, null, null) == null, "表に幅がなければ判定しない");
+
+        // 過走して止まったあと後退して止まり直しても、ゲームの距離から出した値は止まったときの付け直しで動かない
+        {
+            var stns = new List<GameStop> { new("西赤山", "西赤山駅上り", true, 1000), new("赤山町", "赤山町駅1番上り", true, 3000) };
+            var sdg = new StopDistance(null);
+            StopDistanceResult At(double traveled, double v) => sdg.Update(new StopDistanceInput(traveled, v, 6, stns, [], []));
+            At(990, 20);
+            Expect(Math.Abs(At(1006, 0).Game!.Value - -6) < 0.01, "止まったときのゲームの値は -6m");
+            Expect(At(1003, 1).Station == "赤山町", "後退中は次の駅");
+            var back = At(1001.5, 0);
+            Expect(back.Station == "西赤山" && Math.Abs(back.Game!.Value - -1.5) < 0.01, $"止まり直したときのゲームの値は -1.5m（{back.Game:0.0}m）");
+        }
+
         foreach (var siding in new[] { "停車", "なし", "通過" })
         foreach (var startAt in new[] { 0.0, 22.0 })
         {

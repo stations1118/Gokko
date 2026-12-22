@@ -39,8 +39,9 @@ public static class Program
     {
         Console.OutputEncoding = Encoding.UTF8;
         // データの突き合わせだけ（サーバーは起動しない。数秒）
-        // クライアントの自動運転の決まり（ClientCheck.cs）・信号制御盤の鎖錠の決まり（RelayCheck.cs）・残した在線の進路（GhostCheck.cs）も一緒に見る（数秒）
-        if (args.Contains("--data")) return new[] { ClientCheck.Run(), RelayCheck.Run(FindRoot()), GhostCheck.Run(FindRoot()), TokuhatsuRecordCheck.Run(FindRoot()), RadioBandCheck.Run(FindRoot()), DataCheck.Run(FindRoot()) }.Max();
+        // クライアントの自動運転の決まり（ClientCheck.cs）・信号制御盤の鎖錠の決まり（RelayCheck.cs）・残した在線の進路（GhostCheck.cs）・接近案内の並び（ArrivalsCheck.cs）も一緒に見る（数秒）
+        if (args.Contains("--relay")) return Math.Max(RelayCheck.Run(FindRoot()), GhostCheck.Run(FindRoot()));   // 信号制御盤と、盤の進路へ入る列車だけ（盤を直している間に使う）
+        if (args.Contains("--data")) return new[] { ClientCheck.Run(), RelayCheck.Run(FindRoot()), GhostCheck.Run(FindRoot()), ArrivalsCheck.Run(FindRoot()), TokuhatsuRecordCheck.Run(FindRoot()), RadioBandCheck.Run(FindRoot()), DutyEditCheck.Run(FindRoot()), DataCheck.Run(FindRoot()) }.Max();
         // 今ある食い違いを、data-known.txt に書く形（タブ区切り）で出す（わざとと決めたものを写すため）
         if (args.Contains("--data-list"))
         {
@@ -234,6 +235,7 @@ public sealed class Run(Scenario scenario, Options opt, string serverDir, string
         // 前の記録・名簿は持ち込まない
         foreach (var f in Directory.GetFiles(Path.Combine(work, "Data"), "Crew.*")) File.Delete(f);
         if (Directory.Exists(Path.Combine(work, "logs"))) Directory.Delete(Path.Combine(work, "logs"), true);
+        scenario.PrepareData?.Invoke(Path.Combine(work, "Data"));
 
         var url = $"http://127.0.0.1:{port}";
         var psi = new ProcessStartInfo("dotnet", $"Gokko.Server.dll --urls {url} --Gokko:AdminKey={Key} --Gokko:Random:Enabled=false")

@@ -39,7 +39,7 @@ public enum StopDistanceKind { None, Rough, Confirmed }
 /// そこまでの距離（200m より遠くても、見えていれば入る。見えなければ null）。
 /// </summary>
 public sealed record StopDistanceResult(double Remaining, StopDistanceKind Kind, string Station, string Track, string ScenarioTrack,
-    double Rough = 0, string? Signal = null, double? SignalDistance = null, string Dir = "", string Key = "")
+    double Rough = 0, string? Signal = null, double? SignalDistance = null, string Dir = "", string Key = "", double? Game = null)
 {
     public static readonly StopDistanceResult Nothing = new(0, StopDistanceKind.None, "", "", "");
 
@@ -81,6 +81,7 @@ public sealed partial class StopDistance
 
     /// <summary>信号機から出せた停目（駅の並びの番号・番線・その停目の位置を走った距離で）。</summary>
     private (int Index, string Track, double At)? _confirmed;
+    private (int Index, double At)? _gameMark;
 
     /// <summary>
     /// ホームの位置を見るための数え方（駅係員の放送の範囲）: 通過する駅も数え、止まった駅も、走り出してから
@@ -130,12 +131,28 @@ public sealed partial class StopDistance
     public static bool StoppedAt(string name, double totalLength, double traveled, string? nextStation, double nextStationDistance, double within = 30) =>
         name.Length > 0 && name == nextStation ? Math.Abs(nextStationDistance) < within : Math.Abs(totalLength - traveled) < within;
 
+    /// <summary>ゲームの距離から出した値を、信号機から出した値と並べて見るときの、両者のずれの上限（m）。これより離れていれば、ゲームの距離のずれとみなして使わない。</summary>
+    public const double GameAgreeWithin = 3;
+
+    /// <summary>
+    /// 開く側の表の範囲（停目から手前 before m・先 after m）に止まっているか。信号機から出した値（remaining）と、ゲームの距離から出した値（game）の
+    /// どちらかが範囲に入っていれば true（運転士はゲームの停止位置に合わせて止まるが、2つは 1〜2m ずれる。西赤山の 2382B は -2.8m と -1.5m）。
+    /// 表に幅がなければ null（判定しない）。
+    /// </summary>
+    public static bool? WithinDoor(double remaining, double? game, double? before, double? after)
+    {
+        if (before is not { } b || after is not { } a) return null;
+        bool In(double v) => v <= b && -v <= a;
+        return In(remaining) || (game is { } g && Math.Abs(g - remaining) <= GameAgreeWithin && In(g));
+    }
+
     /// <summary>起点を捨てる（シナリオが変わった、運転をやり直したなど）。</summary>
     public void Reset()
     {
         _doneIndex = -1;
         _anchorScenario = _anchorTraveled = null;
         _confirmed = null;
+        _gameMark = null;
     }
 
     /// <summary>今の残り距離。ゲームの値が来るたびに呼ぶ。</summary>
@@ -146,6 +163,19 @@ public sealed partial class StopDistance
         // 止まった駅にまだいる（起点から動いていない）間は、その駅の残りを出し続ける
         if (_doneIndex >= 0 && _doneIndex < x.Stations.Count && _anchorTraveled is { } at && x.Speed < StoppedSpeed && Math.Abs(x.Traveled - at) < 1)
             return Compute(x, _doneIndex);
+
+        // 止まった駅の停目へ、後退して戻ってきて止まった（過走のあと）: その駅に止まり直したことにする。
+        // しないと、一度止まった駅は済んだことになっていて、次の駅を目指したまま、戻った駅で止まった扱いにならない（西赤山の過走）
+        if (_doneIndex >= 0 && _doneIndex < x.Stations.Count && x.Speed < StoppedSpeed)
+        {
+            var back = Compute(x, _doneIndex);
+            if (Math.Abs(back.Remaining) <= StoppedWithin)
+            {
+                _anchorScenario = x.Stations[_doneIndex].TotalLength;
+                _anchorTraveled = x.Traveled + back.Remaining;
+                return back;
+            }
+        }
 
         while (true)
         {
@@ -158,7 +188,7 @@ public sealed partial class StopDistance
                 // 止まった: ここを起点にする（止まっている間はこの駅の残りを出し続け、走り出したら次の駅へ）
                 _doneIndex = target;
                 _anchorScenario = x.Stations[target].TotalLength;
-                _anchorTraveled = x.Traveled;
+                _anchorTraveled = x.Traveled + r.Remaining;
                 return r;
             }
             if (r.Remaining < -PassedBeyond)
@@ -217,6 +247,11 @@ public sealed partial class StopDistance
         if (track != scenarioTrack && Find(dir, station, scenarioTrack) is { } scenario && actual != null)
             rough += scenario.OffsetFor(x.Cars) - actual.OffsetFor(x.Cars); // ゲームの値はシナリオの番線の停目。入る番線の停目に直す
 
+        // ゲームの距離から出した停目の位置（走った距離で）。止まった（過ぎた）駅は、止まったときの起点の付け直しで動かないよう、その直前の値で固定する。
+        // 車掌の「停目の範囲」の判定で、信号機から出した値と並べて見る（両者は 1〜2m ずれることがある）
+        if (_doneIndex != index || _gameMark is not { } gm || gm.Index != index) _gameMark = (index, x.Traveled + rough);
+        var game = _gameMark!.Value.At - x.Traveled;
+
         // (2) 止まる番線の信号機が見えていれば、信号機から出す
         var signal = actual?.Signal is { } name ? x.Signals.FirstOrDefault(s => s.Name == name) : null;
         if (actual != null && signal is { Distance: <= SignalTrustedWithin })
@@ -224,13 +259,13 @@ public sealed partial class StopDistance
             var sixCar = actual.After is { } after ? signal.Distance + after : signal.Distance - (actual.Before ?? 0);
             var confirmed = sixCar - actual.OffsetFor(x.Cars);
             _confirmed = (index, track, confirmed + x.Traveled);
-            return new StopDistanceResult(confirmed, StopDistanceKind.Confirmed, station, track, scenarioTrack, rough, signal.Name, signal.Distance, dir, stop.Key);
+            return new StopDistanceResult(confirmed, StopDistanceKind.Confirmed, station, track, scenarioTrack, rough, signal.Name, signal.Distance, dir, stop.Key, game);
         }
         // 一度信号機から出せた駅・番線は、信号機が見えなくなっても（場内を過ぎた、ゲームの信号機の知らせが途切れた）走った距離で数え続ける
         if (_confirmed is { } c && c.Index == index && c.Track == track)
-            return new StopDistanceResult(c.At - x.Traveled, StopDistanceKind.Confirmed, station, track, scenarioTrack, rough, signal?.Name, signal?.Distance, dir, stop.Key);
+            return new StopDistanceResult(c.At - x.Traveled, StopDistanceKind.Confirmed, station, track, scenarioTrack, rough, signal?.Name, signal?.Distance, dir, stop.Key, game);
 
-        return new StopDistanceResult(rough, StopDistanceKind.Rough, station, track, scenarioTrack, rough, signal?.Name, signal?.Distance, dir, stop.Key);
+        return new StopDistanceResult(rough, StopDistanceKind.Rough, station, track, scenarioTrack, rough, signal?.Name, signal?.Distance, dir, stop.Key, game);
     }
 
     /// <summary>実際に入る（入った）番線。自列車の軌道回路 → 開いている場内信号機 → シナリオの番線 の順に見る。</summary>

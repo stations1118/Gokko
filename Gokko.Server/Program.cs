@@ -269,7 +269,7 @@ app.MapRelayPanelEndpoints();
 app.MapRelayFax(); // 信号制御盤の FAX に、その駅あての運転通告書を届ける
 app.MapStationRelease(); // 人間卒業モードの画面に、駅扱いの開放の様子と許可の通告を返す
 app.MapRadioLogEndpoints(options.RadioLog); // 列車無線の交信の記録（radio-log.html）
-app.MapLineFiles(dataDir); // 線路のデータ（Data/Line の CSV。ログインした乗務員だけ）
+app.MapLineFiles(dataDir); // 線路のデータ（ログインした乗務員だけ）
 app.Services.GetRequiredService<RelayPanels>(); // 起動時に駅のデータを読む（誤りをすぐ記録に出す）
 
 // 特発臨: 自動運転の列車は、発駅で特発臨の列番に変わる。走り出してから取り消したら、自動運転の列車を消す

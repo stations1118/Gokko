@@ -60,7 +60,7 @@
   .chip.pick { cursor: pointer; padding: 0 2px; border: 1px solid transparent; }
   .chip.pick:hover { border-color: #7f9db9; }
   .chip.pick.on { background: #316ac5; color: #fff; }
-  /* 行路を組む: 1行が1つの行路。列車のセルを横に並べ、間に細いセル（なし・休憩・渡り）を挟む。色は種別（特急・優等・普通・大道寺から先の普通・回送） */
+  /* 行路を組む: 1行が1つの行路。列車のセルを横に並べ、間に細いセル（自動・休憩・交・待・換）を挟む。色は種別（特急・優等・普通・大道寺から先の普通・回送） */
   .strip { display: flex; align-items: stretch; }
   .tc { width: 96px; flex: none; border: 1px solid #808080; margin-left: -1px; padding: 1px 3px; text-align: center; line-height: 1.25; background: #fff; cursor: pointer; }
   .tc b { font: bold 12px "MS Gothic", "Courier New", monospace; display: block; }
@@ -177,10 +177,10 @@
         <div class="row">ファイル: <select id="dutyFile"></select> <button id="loadDuties">読み込む</button>
           　読み込み中: <span class="mono" id="dutyFileNow">－</span> <span id="dutyFileInfo"></span></div>
         <div class="note" style="margin-top:8px">［運行番号から作る］: 時間を決めると、その間に館浜〜赤山町を走る列車を漏れなく拾い、いちばん少ない人数で受け持つ行路（道1, 道2, …。特急に乗る行路は 駒1, 駒2, …）を作って、そのまま使います。<br>
-          同じ編成の折返しにはそのまま乗り（待機）、着いた駅から出るほかの列車にも乗り換えます（渡り。赤山町は5分、ほかの駅は3分以上あと。「渡りの上限」まで、短いほどよい）。前の割り当ては外し、出勤している人に割り当て直します。<br>
+          同じ編成の折返しにはそのまま乗り（待）、着いた駅から出るほかの列車にも移ります（換。赤山町は5分、ほかの駅は3分以上あと。「換の上限」まで、短いほどよい）。前の割り当ては外し、出勤している人に割り当て直します。<br>
           作った行路表は「名前」の CSV（空なら Duties.unyo.csv）に書きます。同じ名前の、勤怠管理で作った行路表は上書きします（手で作った行路表は上書きしません）。</div>
         <div class="row">運行番号から作る: <input id="unyoFrom" type="time" value="17:00"> 〜 <input id="unyoTo" type="time" value="19:00">
-          　渡りの上限: <input id="unyoTransfer" type="number" min="5" max="120" value="30" style="width:4em">分
+          　換の上限: <input id="unyoTransfer" type="number" min="5" max="120" value="30" style="width:4em">分
           　名前: Duties.<input id="unyoName" type="text" size="14" maxlength="40" placeholder="例: 夕方">.csv <button id="makeUnyo">作る</button></div>
       </fieldset>
       <fieldset><legend>出勤と自動割り当て</legend>
@@ -221,14 +221,24 @@
     <div data-sheet="edit">
       <fieldset><legend>行路を組む</legend>
         <div class="note">1行が1つの行路です。列車のセルには、列番と、乗る区間の発駅・発時刻、着駅・着時刻が出ます。セルを押して選び（もう一度押すと外れます）、移す先の行路を選んで［移す］を押すと、その行路へ移ります。「新しい行路」を選ぶと、入れた行路番号で行路を作ります。<br>
-          列車の板は、つかんでほかの行路の行へ落としても移せます（マウスは押したまま動かす、タブレットは長押ししてから動かす）。選んである板をつかむと、選んである列車をまとめて移します。いちばん上の「未割り当て」の行へ落とすと行路から外し、いちばん下の「＋ 新しい行路」の行へ落とすと、行路番号を聞いて新しい行路を作ります（移す先で「未割り当て」を選んで［移す］を押しても外せます。未割り当ての行には、行路表の時間の中を走る列車だけが出ます）。<br>
-          列車と列車の間の細いセルで、「－（なし）」「休憩」「渡り」を選べます。渡りは、乗り換えのために駅を移ること・ほかの編成に乗り換えることで、「赤換」のように乗り換える駅の頭の字を出します。下の数字は間の分数です。<br>
-          決まり: 休憩は5分以上。渡りは3分以上（赤山町は5分以上）、30分までが目安。前の列車の着駅と次の列車の発駅が違うときは渡りにします。ハンドル（乗務・入換・便乗の時間の合計）は 7:45／15:30 が目安で、近いほうとの差を出します（30分より多く超えると赤）。外れた間は赤（目安を超えるだけなら黄）にし、「注意」の欄に書きます。<br>
-          移したあとは、列車を発車の順に並べ直します。前から隣り合っていた列車の間はそのまま、新しく隣り合った間は5分以上あけば休憩にします。列車のなくなった行路は消えます。組んだ行路表は「書く先」の名前の CSV に書き、そのまま使います。空なら、いまの行路表が勤怠管理で作ったものならそれに、手で作ったものなら Duties.edit.csv に書きます（手で作った行路表は書き換えません）。</div>
+          列車の板は、つかんでほかの行路の行へ落としても移せます（マウスは押したまま動かす、タブレットは長押ししてから動かす）。選んである板をつかむと、選んである列車をまとめて移します。いちばん上の「未割り当て」の行へ落とすと行路から外し、いちばん下の「＋ 新しい行路」の行へ落とすと、行路番号を聞いて新しい行路を作ります（移す先で「未割り当て」を選んで［移す］を押しても外せます。未割り当ての行には、行路表の時間の中を走る列車と、交代で残った区間だけが出ます。ほかの列車は「列番を入れて加える」で入れます）。<br>
+          交代（途中駅での乗務員の交代）は、行路の板を1枚選び、交代する駅（停車駅でなくてもよい）と残すほうを選んで［交代にする］を押します。残りの区間は「未割り当て」の行に「残」の板で出るので、引き継ぐ行路へ移します。交代した前半の板には「渡」（次が休憩・退勤のとき）、後半の板には「取」（前が出勤・休憩のとき）が付き、後半の行路は交代する駅の着時刻から始まります。<br>
+          未割り当ての一覧にない列車は、「列番を入れて加える」で列番を入れ、種別（乗務・入換のみ・便乗）と乗る駅・降りる駅を選んで、移す先の行路へ加えます。「大道寺入換のみ」は、着いた列車の列番で「入換のみ」にして、入換の駅に大道寺を選びます。未割り当ての板を1枚選ぶと、その列番と区間がここに入るので、乗る駅・降りる駅を選び直して加えることもできます。<br>
+          行路の切れ目には記号が付きます。<b>交</b>＝別の乗務員と担当列車を取り替える。<b>渡</b>＝別の乗務員に担当列車を渡す（次が休憩や退勤）。<b>取</b>＝別の乗務員から担当列車を取る（前が出勤や休憩）。<b>待</b>＝ホームで次列車を待つ（同じ編成の折返しのほか、渡して別の人から取るときも）。<b>換</b>＝運転してきた列車を降り、次に運転する列車に移る（入庫して出庫など）。<br>
+          列車と列車の間の細いセルで、「自動」「休憩」「交」「待」「換」を選べます。自動なら、ほかの行路との交代から決めます（渡す相手と取る相手が同じ行路なら交、どちらかに相手がいれば待、相手がいなければ同じ編成の折返しなら待、ほかは換）。換は「赤換」のように駅の頭の字を出します。下の数字は間の分数です。取・渡は、列車の板の右上に出ます。<br>
+          決まり: 休憩は5分以上。換は3分以上（赤山町は5分以上）、30分までが目安。前の列車の着駅と次の列車の発駅が違うときは換にします。ハンドル（列車に乗っている時間の合計。乗務・便乗は乗る駅の発（途中の駅からなら着）から降りる駅の着まで、入換は着いた時刻から次の列車の発車まで。切れ目が待・交の間も入れる。休憩・換・渡・取の間は入れない）は 7:45／15:30 が目安で、近いほうとの差を出します（30分より多く超えると赤）。外れた間は赤（目安を超えるだけなら黄）にし、「注意」の欄に書きます。<br>
+          移したあとは、列車を発車の順に並べ直します。前から隣り合っていた列車の間はそのまま、新しく隣り合った間は5分以上あけば休憩にします。列車のなくなった行路は消えます。泊まり行路（行路番号に「泊」）では、始まりより前に発車する列車（翌朝の列車）を翌日として、夜の列車のあとに並べます。もう日をまたいでいる行路では、いちばん近い列車の日に並べます（頭にも2日目にも足せます）。「泊」のない行路は、翌日のほうがずっと近いときだけ翌日にします。組んだ行路表は「書く先」の名前の CSV に書き、そのまま使います。空なら、いまの行路表が勤怠管理で作ったものならそれに、手で作ったものなら Duties.edit.csv に書きます（手で作った行路表は書き換えません）。</div>
         <div class="row legend">色: <span class="tc k-ltd" style="width:auto;cursor:default">特急</span><span class="tc k-kai" style="width:auto;cursor:default">快急</span><span class="tc k-kyu" style="width:auto;cursor:default">急行</span><span class="tc k-ku" style="width:auto;cursor:default">区急</span><span class="tc k-exp" style="width:auto;cursor:default">準急</span><span class="tc" style="width:auto;cursor:default">普通</span><span class="tc k-loc2" style="width:auto;cursor:default">普通（大道寺から先）</span><span class="tc k-dead" style="width:auto;cursor:default">回送・試運転</span></div>
         <div class="row">移す先: <select id="moveTo"></select> <input id="moveNew" type="text" size="8" maxlength="12" placeholder="例: 臨1">
           　書く先: Duties.<input id="editName" type="text" size="12" maxlength="40" placeholder="空なら自動">.csv
           <button id="moveBtn">選んだ列車を移す</button> <button id="moveClear">選ぶのをやめる</button>　選んだ列車: <span id="moveSel" class="mono">なし</span></div>
+        <div class="row">交代: 選んだ列車を <select id="splitAt"><option value="">（行路の板を1枚選ぶ）</option></select> で分けて
+          <select id="splitKeep"><option value="前">前（その駅まで）を残す</option><option value="後">後（その駅から）を残す</option></select>
+          <button id="splitBtn">交代にする</button> <span class="muted">（残りの区間は「未割り当て」の行に出ます。そこからほかの行路へ移します）</span></div>
+        <div class="row">列番を入れて加える: <input id="addTrain" type="text" size="8" maxlength="12" placeholder="例: 1182C">
+          <select id="addKind"><option value="乗務">乗務</option><option value="入換">入換のみ</option><option value="便乗">便乗</option></select>
+          <span id="addFromLabel">乗る駅</span> <select id="addFrom"></select> <span id="addToWrap">降りる駅 <select id="addTo"></select></span>
+          <button id="addBtn">移す先へ加える</button> <span id="addInfo" class="muted"></span></div>
         <div class="row">行路名を変える: <select id="renameFrom"></select> → <input id="renameTo" type="text" size="8" maxlength="12" placeholder="新しい行路名"> <button id="renameBtn">変える</button>
           <span class="muted">（担当者・臨変はそのまま新しい行路名へ移ります。書く先は上と同じ）</span></div>
         <div class="list" id="editList"></div>
@@ -578,7 +588,7 @@
   function drawDiagram() {
     if (!dia || !data) return;
     // 運転士のいない列車: 行路なし（サーバーが拾ったもの）＋ 担当者のいない行路の列車
-    const noDuty = dia.uncovered.map((u) => ({ train: u.train, type: u.type, from: u.from, to: u.to, dep: u.dep, arr: u.arr, why: "行路なし" }));
+    const noDuty = dia.uncovered.map((u) => ({ train: u.train, type: u.type, from: u.from, to: u.to, dep: u.dep, arr: u.arr, why: u.part ? "交代の残り" : "行路なし" }));
     const noUser = $("noDutyOnly").checked ? [] : dia.duties.filter((d) => !d.user && !d.extras.length).flatMap((d) => d.lines.map((l) => ({
       train: l.train, type: "", from: dia.stations[l.points[0][0]], to: dia.stations[l.points[l.points.length - 1][0]],
       dep: l.points[0][1], arr: l.points[l.points.length - 1][1], why: `担当者なし（${d.id}）` })));
@@ -605,7 +615,7 @@
         + (t % 3600 === 0 ? `<text x="${x(t)}" y="${top - 8}" text-anchor="middle" font-size="11">${hms(t).slice(0, 2)}時</text>` : "");
     dia.stations.forEach((n, r) => { g += `<line x1="${left}" y1="${y(r)}" x2="${W - 20}" y2="${y(r)}" stroke="#ddd"/><text x="${left - 6}" y="${y(r) + 4}" text-anchor="end" font-size="11">${esc(n)}</text>`; });
     dia.uncovered.forEach((u) => {
-      g += `<polyline points="${u.points.map((p) => `${x(p[1])},${y(p[0])}`).join(" ")}" fill="none" stroke="#e00000" stroke-width="3"><title>${esc(u.train)}（行路なし）</title></polyline>`;
+      g += `<polyline points="${u.points.map((p) => `${x(p[1])},${y(p[0])}`).join(" ")}" fill="none" stroke="#e00000" stroke-width="3"><title>${esc(u.train)}（${u.part ? `${esc(u.from)}〜${esc(u.to)} 交代の残り` : "行路なし"}）</title></polyline>`;
     });
     dia.duties.forEach((d, i) => {
       const on = hit(d), c = color(i), who = d.user ? "ID:" + d.user : "担当者なし";
@@ -622,7 +632,59 @@
     setHtml($("dutyDia"), `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" style="background:#fff;display:block">${g}</svg>`);
   }
   // ---- 行路を組む（列車を選んで、ほかの行路へ移す） ----
+  // 選んだ板。板の名前は「行路・列番・乗る駅・降りる駅・種別」をタブでつないだもの（交代で同じ列車が2つの行路にあっても見分ける）。
+  // 行路が空の板は、行路のない列車（または交代で残った区間）
   const picked = new Set();
+  const pickKey = (duty, train, from, to, kind) => [duty || "", train, from || "", to || "", kind || ""].join("\t");
+  const pickOf = (k) => { const [duty, train, from, to, kind] = k.split("\t"); return { duty: duty || null, train, from: from || null, to: to || null, kind: kind || null }; };
+  // 列車の、範囲の中の駅（交代する駅・乗る駅・降りる駅を選ぶため。通過駅も含む）。読んだものは覚えておく
+  const stopsCache = new Map();
+  const isPass = (s) => !["停", "運停", "停車", "運転停車"].includes(s.stop); // 通過駅（時刻表の印は「停」「運停」のほかは通過）
+  function stopsOf(train) {
+    if (!stopsCache.has(train)) stopsCache.set(train, api("GET", `/duties/stops?train=${encodeURIComponent(train)}`).catch((e) => ({ error: e.message, stops: [] })));
+    return stopsCache.get(train);
+  }
+  let splitFor = "", splitStops = null;
+  // 交代の駅の欄: 行路の板を1枚だけ選んでいるとき、その板の乗る区間の途中の駅を出す
+  function drawSplit() {
+    const keys = [...picked], p = keys.length === 1 ? pickOf(keys[0]) : null;
+    const k = p && p.duty && p.kind !== "入換" ? keys[0] : "";
+    if (k !== splitFor) {
+      splitFor = k; splitStops = null;
+      if (k) stopsOf(p.train).then((r) => { if (splitFor === k) { splitStops = r.stops; drawSplit(); } });
+    }
+    const cur = $("splitAt").value;
+    let html = `<option value="">（行路の板を1枚選ぶ）</option>`;
+    if (k && splitStops) {
+      const names = splitStops.map((s) => s.name), a = names.indexOf(p.from), b = names.lastIndexOf(p.to);
+      const mid = splitStops.filter((s, i) => i > a && i < b);
+      html = mid.length ? mid.map((s) => `<option value="${esc(s.name)}" ${s.name === cur ? "selected" : ""}>${esc(s.name)}${isPass(s) ? "（通過）" : ""}</option>`).join("")
+        : `<option value="">（途中の駅がありません）</option>`;
+    }
+    if (document.activeElement !== $("splitAt")) setHtml($("splitAt"), html);
+  }
+  // 列番を入れて加える: 列番の駅を、乗る駅・降りる駅の欄に出す
+  let addFor = "";
+  async function fillAddStops(from, to) {
+    const t = $("addTrain").value.trim();
+    addFor = t;
+    if (!t) { setHtml($("addFrom"), ""); setHtml($("addTo"), ""); $("addInfo").textContent = ""; return; }
+    const r = await stopsOf(t);
+    if (addFor !== t) return;
+    if (r.error) { setHtml($("addFrom"), ""); setHtml($("addTo"), ""); $("addInfo").textContent = r.error; return; }
+    const opts = (sel) => r.stops.map((s) => `<option value="${esc(s.name)}" ${s.name === sel ? "selected" : ""}>${esc(s.name)} ${hm(s.arr || s.dep)}${isPass(s) ? "通" : ""}</option>`).join("");
+    const names = r.stops.map((s) => s.name);
+    const inr = r.stops.filter((s) => s.inRange).map((s) => s.name); // 決めていなければ範囲（館浜〜赤山町）の端から端
+    setHtml($("addFrom"), opts(from && names.includes(from) ? from : inr[0] || names[0]));
+    setHtml($("addTo"), opts(to && names.includes(to) ? to : inr[inr.length - 1] || names[names.length - 1]));
+    $("addInfo").textContent = `${r.train} ${r.type}`;
+  }
+  function drawAddKind() {
+    const shunt = $("addKind").value === "入換";
+    $("addToWrap").hidden = shunt;
+    $("addFromLabel").textContent = shunt ? "入換の駅" : "乗る駅";
+  }
+  let addPickSeen = "";
   function drawEdit() {
     if (!dia || !data) return;
     const sel = $("moveTo").value;
@@ -632,26 +694,35 @@
     const rsel = $("renameFrom").value;
     if (document.activeElement !== $("renameFrom"))
       setHtml($("renameFrom"), data.duties.map((d) => `<option value="${esc(d.view.id)}" ${d.view.id === rsel ? "selected" : ""}>${esc(d.view.id)}</option>`).join(""));
-    const known = new Set(data.duties.flatMap((d) => d.view.items.map((x) => x.train)).concat(dia.uncovered.map((u) => u.train)));
+    const known = new Set(data.duties.flatMap((d) => d.view.items.filter((x) => x.kind !== "休憩").map((x) => pickKey(d.view.id, x.train, x.from, x.to, x.kind)))
+      .concat(dia.uncovered.map((u) => pickKey("", u.train, u.from, u.to, ""))));
     [...picked].forEach((t) => { if (!known.has(t)) picked.delete(t); });
-    $("moveSel").textContent = picked.size ? [...picked].join("・") : "なし";
+    $("moveSel").textContent = picked.size ? [...picked].map((k) => { const p = pickOf(k); return p.duty ? `${p.train}（${p.duty}）` : `${p.train}（${p.from}〜${p.to}）`; }).join("・") : "なし";
+    drawSplit();
+    // 行路のない板を1枚だけ選んだら、「列番を入れて加える」の欄に、その列番と区間を入れる（乗る駅・降りる駅を選び直して加えられる）
+    const loneKeys = [...picked], lone = loneKeys.length === 1 && !pickOf(loneKeys[0]).duty ? loneKeys[0] : "";
+    if (lone && lone !== addPickSeen) { const p = pickOf(lone); $("addTrain").value = p.train; $("addKind").value = "乗務"; drawAddKind(); fillAddStops(p.from, p.to); }
+    addPickSeen = lone;
     // 列車のセル: 列番・発駅と発時刻・着駅と着時刻。色は種別（特急＝赤・快急＝紫・急行＝オレンジ・区急＝緑・準急＝青・ダイヤの画面と同じ色。普通＝白・館浜を通らない普通（大道寺から先）＝薄い緑・回送と試運転＝灰）
+    // 切れ目の記号の意味（間のセルに載せると出す）
+    const MARKS = { 交: "交＝別の乗務員と担当列車を取り替える", 渡: "渡＝別の乗務員に担当列車を渡す", 取: "取＝別の乗務員から担当列車を取る", 待: "待＝ホームで次列車を待つ", 換: "換＝運転してきた列車を降り、次に運転する列車に移る", 休憩: "休憩" };
     const typeClass = (type, viaTatehama) => type === "特急" ? "k-ltd" : type === "快急" ? "k-kai" : type === "急行" ? "k-kyu" : type === "区急" ? "k-ku" : type === "準急" ? "k-exp"
       : type === "回送" || type === "試運転" ? "k-dead" : type === "普通" && !viaTatehama ? "k-loc2" : "";
-    const cell = (t, cls, mark, from, dep, to, arr, title) => `<div class="tc ${cls} ${picked.has(t) ? "on" : ""}" data-pick="${esc(t)}" title="${esc(title)}">
-      <b>${esc(t)}${mark ? `<small>(${esc(mark)})</small>` : ""}</b><span>${esc(from || "")}${dep}発</span><span>${esc(to || "")}${arr}着</span></div>`;
+    const cell = (k, t, cls, mark, from, dep, to, arr, title, depWord = "発", arrWord = "着") => `<div class="tc ${cls} ${picked.has(k) ? "on" : ""}" data-pick="${esc(k)}" title="${esc(title)}">
+      <b>${esc(t)}${mark ? `<small>(${esc(mark)})</small>` : ""}</b><span>${esc(from || "")}${dep}${depWord}</span><span>${esc(to || "")}${arr}${arrWord}</span></div>`;
     // 時刻（"15:24:00"）を秒に。4時前は翌日（0時をまたぐ行路）
     const sec = (t) => { if (!t) return null; const [h, m, s] = t.split(":").map(Number); const v = h * 3600 + m * 60 + (s || 0); return h < 4 ? v + 86400 : v; };
-    // 間のセルの決まり（休憩は5分以上。渡りは3分以上・赤山町は5分以上、30分まで。着駅と発駅が違えば渡り。時間が重なれば不可）
-    const gapCheck = (p, n, kind) => {
-      const a = sec(p.arr), b = sec(n.dep), min = a != null && b != null ? Math.ceil((b - a) / 60) : null;
+    // 間のセルの決まり（休憩は5分以上。換は3分以上・赤山町は5分以上、30分まで。着駅と発駅が違えば換。時間が重なれば不可）
+    // a・b は秒（strip が泊まり行路の翌朝を +1日 にしたもの）
+    const gapCheck = (p, n, kind, a, b) => {
+      const min = a != null && b != null ? Math.ceil((b - a) / 60) : null;
       const ng = [], warn = [];
       if (min != null && min < 0) ng.push(`${p.train} と ${n.train} の時間が重なる`);
-      if (p.to && n.from && p.to !== n.from && kind !== "渡り") ng.push(`${p.train} ${p.to} → ${n.train} ${n.from} がつながらない（渡りにする）`);
+      if (p.to && n.from && p.to !== n.from && !kind.startsWith("換")) ng.push(`${p.train} ${p.to} → ${n.train} ${n.from} がつながらない（換にする）`);
       if (kind === "休憩" && min != null && min >= 0 && min < 5) ng.push(`${p.train} → ${n.train} の休憩が ${min} 分（5分以上）`);
       const need = n.from === "赤山町" ? 5 : 3;
-      if (kind === "渡り" && min != null && min >= 0 && min < need) ng.push(`${p.train} → ${n.train} の渡りが ${min} 分（${n.from || ""}は${need}分以上）`);
-      if (kind === "渡り" && min != null && min > 30) warn.push(`${p.train} → ${n.train} の渡りが ${min} 分（30分まで。休憩にするか）`);
+      if (kind === "換" && min != null && min >= 0 && min < need) ng.push(`${p.train} → ${n.train} の換が ${min} 分（${n.from || ""}は${need}分以上）`);
+      if (kind === "換" && min != null && min > 30) warn.push(`${p.train} → ${n.train} の換が ${min} 分（30分まで。休憩にするか）`);
       return { min, ng, warn };
     };
     const handleText = (m) => { // ハンドルの目安（7:45／15:30 の近いほう）との差
@@ -659,22 +730,36 @@
       return `<span class="${diff > 30 ? "ng" : ""}" title="目安 ${fmtMin(target)} との差">${fmtMin(m)}<br><small class="${diff > 30 ? "" : "muted"}">${diff >= 0 ? "+" : "−"}${fmtMin(Math.abs(diff))}</small></span>`;
     };
     const strip = (v) => {
-      let html = "", prev = null, gap = null;
+      let html = "", prev = null, gap = null, prevArr = null;
       const notes = [];
+      // 泊まり行路: 行路の順に見て、間の行（休憩・待・交・換）を挟んで時刻が30分より前へ戻ったら翌日（夜の列車のあと仮眠して翌朝・翌日の夕方の列車）。
+      // 戻りが8時間より短いときは、間の備考の分数が翌日として合うときだけ（サーバーの DutyEdit.Ordered と同じ決まり。ほかの戻りは重なりとして赤くする）
+      let day = 0, last = null;
       for (const x of v.items) {
         if (x.kind === "休憩") { gap = x; continue; }
+        let dep = sec(x.dep), arr = sec(x.arr);
+        if (dep != null) {
+          dep += day;
+          const brk = !!gap, nap = brk && /(\d+)分(?!.*\d+分)/.exec(gap.note || "");
+          if (last != null && dep < last - 30 * 60 && brk && (dep < last - 8 * 3600 || (nap && +nap[1] * 60 >= dep + 86400 - last - 3600))) { day += 86400; dep += 86400; }
+        }
+        if (arr != null) { arr += day; if (dep != null && arr < dep) arr += 86400; }
+        if (dep != null || arr != null) last = Math.max(last ?? -Infinity, arr ?? dep);
         if (prev) {
-          const kind = !gap ? "" : (gap.note || "").startsWith("渡り") ? "渡り" : (gap.note || "").startsWith("待機") ? "待機" : "休憩";
-          const c = gapCheck(prev, x, kind);
+          // 手で選んだ間（休憩の行の備考。前の書き方の「渡り」は換、「待機」は待）。なければ自動の記号（サーバーが交代の相手から決めたもの）
+          const kind = !gap ? "" : gap.gap || "休憩", mark = kind || x.mark || "";
+          // 駅のつながりは自動の記号でも見る（相手がいなく駅が違えば自動で換）。換の分数の決まりは、手で換にした間だけ見る（行のない間は前から見ない）
+          const c = gapCheck(prev, x, kind || (mark === "換" ? "換自動" : mark), prevArr, dep);
           notes.push(...c.ng.map((s) => ({ s, ng: true })), ...c.warn.map((s) => ({ s, ng: false })));
           const opt = (k, label) => `<option value="${k}" ${k === kind ? "selected" : ""}>${label}</option>`;
           html += `<div class="gc ${c.ng.length ? "ng" : c.warn.length ? "warn" : ""}" title="${esc(c.ng.concat(c.warn).join("\n"))}">
-            <select data-gap="${esc(prev.train)}" data-duty="${esc(v.id)}">${opt("", "－")}${opt("休憩", "休憩")}${opt("渡り", "渡り")}${kind === "待機" ? opt("待機", "待機") : ""}</select>
-            <div>${kind === "渡り" ? `<b>${esc((x.from || "").slice(0, 1))}換</b> ` : ""}${c.min != null ? `${c.min}分` : ""}</div></div>`;
+            <select data-gap="${esc(prev.train)}" data-duty="${esc(v.id)}">${opt("", "自動")}${opt("休憩", "休憩")}${opt("交", "交")}${opt("待", "待")}${opt("換", "換")}</select>
+            <div title="${esc((kind ? "手で選んだ" : "自動") + "：" + (MARKS[mark] || mark))}">${mark && mark !== "休憩" ? `<b>${mark === "換" ? esc((x.from || "").slice(0, 1)) : ""}${esc(mark)}</b> ` : ""}${c.min != null ? `${c.min}分` : ""}</div></div>`;
         }
-        html += cell(x.train, typeClass(x.type, x.viaTatehama), x.kind === "乗務" ? "" : x.kind.slice(0, 1), x.from, hm(x.dep), x.to, hm(x.arr),
-          `${x.kind} ${x.type || ""} ${x.from || ""} ${hm(x.dep)} → ${x.to || ""} ${hm(x.arr)}${x.note ? "　" + x.note : ""}`);
-        prev = x; gap = null;
+        html += cell(pickKey(v.id, x.train, x.from, x.to, x.kind), x.train, typeClass(x.type, x.viaTatehama), (x.kind === "乗務" ? "" : x.kind.slice(0, 1)) + (x.mark === "取" ? "取" : "") + (x.markOut || ""), x.from, hm(x.dep), x.to, hm(x.arr),
+          `${x.kind} ${x.type || ""} ${x.from || ""} ${hm(x.dep)}${x.depIsArr ? "着" : "発"} → ${x.to || ""} ${hm(x.arr)}${x.kind === "入換" ? "まで" : "着"}${x.note ? "　" + x.note : ""}`,
+          x.depIsArr ? "着" : "発", x.kind === "入換" ? "まで" : "着");
+        prev = x; prevArr = arr; gap = null;
       }
       return { html: `<div class="strip">${html}</div>`, notes };
     };
@@ -684,7 +769,7 @@
     if (drag) return; // 板をつかんで動かしている最中も描き直さない
     setHtml($("editList"), `<table><tr><th>行路</th><th>始業</th><th>終業</th><th>ハンドル</th><th>担当者</th><th>乗務列車</th><th>注意</th></tr>
       <tr data-drop="" data-unassign="1"><td class="${noDuty.length ? "ng" : ""}">未割り当て</td><td colspan="3" class="muted">${noDuty.length} 本</td><td></td><td class="strips"><div class="strip" style="flex-wrap:wrap;row-gap:2px">${noDuty.map((u) =>
-        cell(u.train, typeClass(u.type, true), "", u.from, hms(u.dep), u.to, hms(u.arr), `${u.type} ${u.from} ${hms(u.dep)} → ${u.to} ${hms(u.arr)}`)).join("") || `<span class="muted">（ここへ落とすと行路から外します）</span>`}</div></td><td></td></tr>
+        cell(pickKey("", u.train, u.from, u.to, ""), u.train, typeClass(u.type, true), u.part ? "残" : "", u.from, hms(u.dep), u.to, hms(u.arr), `${u.type} ${u.from} ${hms(u.dep)} → ${u.to} ${hms(u.arr)}${u.part ? "（交代で残った区間）" : ""}`, u.depIsArr ? "着" : "発")).join("") || `<span class="muted">（ここへ落とすと行路から外します）</span>`}</div></td><td></td></tr>
       ${data.duties.map((d) => { const v = d.view, s = strip(v); return `<tr data-drop="${esc(v.id)}">
         <td class="mono">${esc(v.id)}</td><td class="mono">${hm(v.start)}</td><td class="mono">${hm(v.end)}</td><td class="mono">${handleText(v.handleMinutes)}</td>
         <td class="mono">${d.user ? "ID:" + esc(d.user) : `<span class="muted">なし</span>`}</td>
@@ -729,10 +814,11 @@
     dragEnd();
     if (!row) return;
     let to = row.dataset.drop, newId = "";
+    const items = trains.map(pickOf); // trains は板の名前（pickKey）
     if (row.dataset.unassign) {
-      const loose = new Set(dia.uncovered.map((u) => u.train));
-      if (trains.every((t) => loose.has(t))) return; // 未割り当ての板を未割り当てに落とした
-      const r = await act("POST", "/duties/unassign", { trains: trains.filter((t) => !loose.has(t)), name: $("editName").value.trim() || null });
+      const inDuty = items.filter((p) => p.duty);
+      if (!inDuty.length) return; // 未割り当ての板を未割り当てに落とした
+      const r = await act("POST", "/duties/unassign", { items: inDuty, name: $("editName").value.trim() || null });
       if (r) { trains.forEach((t) => picked.delete(t)); await loadDiagram(); }
       return;
     }
@@ -740,11 +826,8 @@
       newId = await askText("新しい行路の行路番号を入れてください（例: 臨1）");
       if (!newId) return;
       to = "";
-    } else {
-      const d = data.duties.find((x) => x.view.id === to);
-      if (d && trains.every((t) => d.view.items.some((x) => x.train === t))) return; // もとの行路に落とした
-    }
-    const r = await act("POST", "/duties/move", { trains, to, newId, name: $("editName").value.trim() || null });
+    } else if (items.every((p) => p.duty === to)) return; // もとの行路に落とした
+    const r = await act("POST", "/duties/move", { items, to, newId, name: $("editName").value.trim() || null });
     if (r) { trains.forEach((t) => picked.delete(t)); await loadDiagram(); }
   }
   $("editList").addEventListener("pointerdown", (ev) => {
@@ -811,14 +894,39 @@
     if (!picked.size) { await box("移す列車を選んでください", ["OK"], true); return; }
     const to = $("moveTo").value, newId = $("moveNew").value.trim();
     if (to === "#unassign") { // 行路から外す
-      const loose = new Set(dia.uncovered.map((u) => u.train)), trains = [...picked].filter((t) => !loose.has(t));
-      if (!trains.length) { await box("選んだ列車は、どの行路にも入っていません", ["OK"], true); return; }
-      const r = await act("POST", "/duties/unassign", { trains, name: $("editName").value.trim() || null });
+      const items = [...picked].map(pickOf).filter((p) => p.duty);
+      if (!items.length) { await box("選んだ列車は、どの行路にも入っていません", ["OK"], true); return; }
+      const r = await act("POST", "/duties/unassign", { items, name: $("editName").value.trim() || null });
       if (r) { picked.clear(); await loadDiagram(); }
       return;
     }
     if (!to && !newId) { await box("新しい行路の行路番号を入れてください", ["OK"], true); return; }
-    const r = await act("POST", "/duties/move", { trains: [...picked], to, newId, name: $("editName").value.trim() || null });
+    const r = await act("POST", "/duties/move", { items: [...picked].map(pickOf), to, newId, name: $("editName").value.trim() || null });
+    if (r) { picked.clear(); $("moveNew").value = ""; $("moveTo").value = r.target; await loadDiagram(); }
+  };
+  // 交代: 選んだ行路の板を、途中の駅で分ける（残りは未割り当ての行へ）
+  $("splitBtn").onclick = async () => {
+    const keys = [...picked], p = keys.length === 1 ? pickOf(keys[0]) : null;
+    if (!p || !p.duty) { await box("交代にする列車を、行路の板から1枚だけ選んでください", ["OK"], true); return; }
+    if (p.kind === "入換") { await box("入換の行は分けられません", ["OK"], true); return; }
+    const station = $("splitAt").value;
+    if (!station) { await box("交代する駅を選んでください", ["OK"], true); return; }
+    const r = await act("POST", "/duties/split", { duty: p.duty, train: p.train, from: p.from, to: p.to, station, keep: $("splitKeep").value, name: $("editName").value.trim() || null });
+    if (r) { picked.clear(); await loadDiagram(); }
+  };
+  // 列番を入れて加える（未割り当ての一覧にない列車も。乗る駅・降りる駅・種別を決めて、移す先の行路へ）
+  $("addTrain").addEventListener("change", () => fillAddStops());
+  $("addTrain").addEventListener("keydown", (ev) => { if (ev.key === "Enter") fillAddStops(); });
+  $("addKind").addEventListener("change", drawAddKind);
+  $("addBtn").onclick = async () => {
+    const train = $("addTrain").value.trim(), kind = $("addKind").value, from = $("addFrom").value, toSt = kind === "入換" ? from : $("addTo").value;
+    if (!train) { await box("加える列車の列番を入れてください", ["OK"], true); return; }
+    if (!from) { await fillAddStops(); if (!$("addFrom").value) { await box(esc($("addInfo").textContent || `${train} の駅を読めませんでした`), ["OK"], true); return; } }
+    const to = $("moveTo").value, newId = $("moveNew").value.trim();
+    if (to === "#unassign") { await box("移す先を、行路か「新しい行路」にしてください", ["OK"], true); return; }
+    if (!to && !newId) { await box("新しい行路の行路番号を入れてください", ["OK"], true); return; }
+    const items = [{ duty: null, train, from: $("addFrom").value, to: kind === "入換" ? $("addFrom").value : toSt, kind }];
+    const r = await act("POST", "/duties/move", { items, to, newId, name: $("editName").value.trim() || null });
     if (r) { picked.clear(); $("moveNew").value = ""; $("moveTo").value = r.target; await loadDiagram(); }
   };
   $("renameBtn").onclick = async () => {

@@ -665,10 +665,10 @@
       d: { minPx: 22, stationPx: 34, trackPx: 14, pastMin: 10, futureMin: 30 }
     };
     const LIMITS = { minPx: [4, 120], stationPx: [8, 200], trackPx: [8, 60], pastMin: [0, 120], futureMin: [5, 240] };
-    let view = { split: false, n: { ...DEFAULTS.n }, d: { ...DEFAULTS.d } };
+    let view = { split: false, follow: true, n: { ...DEFAULTS.n }, d: { ...DEFAULTS.d } };
     try {
       const saved = JSON.parse(localStorage.getItem("gokkoDiagramView2") || "{}");
-      view = { split: !!saved.split, n: { ...DEFAULTS.n, ...saved.n }, d: { ...DEFAULTS.d, ...saved.d } };
+      view = { split: !!saved.split, follow: saved.follow !== false, n: { ...DEFAULTS.n, ...saved.n }, d: { ...DEFAULTS.d, ...saved.d } };
     } catch (e) {}
     const cur = () => (view.split ? view.d : view.n);
     // 計画の線を出すか（通常表示・詳細表示それぞれに残す。書かれていなければ出す。DEFAULTS に入れないのは「元に戻す」と画面の幅合わせに関わらないように）
@@ -720,17 +720,22 @@
     const clamp = (k, v) => Math.round(Math.max(LIMITS[k][0], Math.min(LIMITS[k][1], v)));
     function save() { try { localStorage.setItem("gokkoDiagramView2", JSON.stringify(view)); } catch (e) {} }
     // 描き直し。終日表示では、まん中に見えていた時刻がまん中のままになるようにスクロールを合わせる（拡大・縮小しても見ている所がずれない）
+    // 現在時刻に追従（読むだけの図・司令用の図とも）: 時間が進むのに合わせて、今の時刻を見える位置に保つ。手でスクロール・拡大・縮小すると止まり、「現在時刻」を押すと再開する
+    const followOn = () => view.follow !== false;
+    let autoLeft = 0; // 自動で動かしたあとのスクロール位置。これと違えば手で動かした
+    box.addEventListener("scroll", () => { if (followOn() && Math.abs(box.scrollLeft - autoLeft) > 2) { view.follow = false; save(); drawFilter(); } });
     function redraw() {
       let keep = null;
       if (lastL && lastL.day && dayOn() && !jumpNow) keep = lastL.t(box.scrollLeft + box.clientWidth / 2); // 前に描いたときの配置で読む
       save(); drawFilter(); box.dataset.html = ""; render(diagram);
-      if (keep != null && diagram) box.scrollLeft = layout(diagram).x(keep) - box.clientWidth / 2;
+      if (keep != null && diagram) { box.scrollLeft = layout(diagram).x(keep) - box.clientWidth / 2; autoLeft = box.scrollLeft; }
     }
     // 今の時刻を、見えている幅の左から 1/4 あたりに出す
     function scrollToNow() {
       if (!diagram) return;
       const L = layout(diagram);
       box.scrollLeft = Math.max(0, L.x(L.now) - (box.clientWidth - L.left) / 4 - L.left);
+      autoLeft = box.scrollLeft;
     }
 
     const step = (k, label, unit) => `<span class="dg-set" title="${label}">${label}
@@ -744,7 +749,7 @@
       filter.innerHTML = [
         group("列車", ["全部", "上りのみ", "下りのみ"].map((f) => toggle(`data-filter="${f}"`, f === shown, f, `${f}の列車を出す`)).join("")),
         group("表示", toggle(`data-dg-detail="1"`, view.split, "詳細表示", "番線ごとの段に分け、番線の競合を見る")),
-        group("時間", `<button data-dg-now="1" title="今の時刻までスクロールする（3時〜翌4時を並べた図。3時台は左端と右端の両方に出す。図の何もない所をつかんで横に動かせる）">現在時刻</button>`),
+        group("時間", `<button data-dg-now="1" class="${followOn() ? "primary" : ""}" title="今の時刻までスクロールする。押すと、時間が進むのに合わせて自動で追いかける（手でスクロール・拡大・縮小すると止まる）（3時〜翌4時を並べた図。3時台は左端と右端の両方に出す。図の何もない所をつかんで横に動かせる）">現在時刻</button>`),
         group("大きさ", `<button data-dg-zoom="1.25" title="1分の幅・駅の間隔${view.split ? "・番線の段" : ""}をまとめて大きく（Ctrl+ホイールでも）">拡大</button>
           <button data-dg-zoom="0.8" title="まとめて小さく">縮小</button>
           ${step("minPx", "1分の幅", "px")} ${step("stationPx", "駅の間隔", "px")} ${view.split ? step("trackPx", "番線の段", "px") : ""}
@@ -763,6 +768,7 @@
         const b = ev.target.closest("button");
         if (!b) return;
         const v = cur();
+        if (b.dataset.dgStep || b.dataset.dgZoom || b.dataset.dgReset) view.follow = false; // 大きさを変えたら追従を止める
         if (b.dataset.filter) {
           shown = b.dataset.filter;
           try { localStorage.setItem("gokkoDiagramFilter", shown); } catch (e) {}
@@ -776,7 +782,7 @@
         else if (b.dataset.dgDash) v.dash = !dashOn();
         else if (b.dataset.dgContent) { v.simple = b.dataset.dgContent === "simple"; v.order = b.dataset.dgContent === "order"; }
         else if (b.dataset.dgDay) { v.day = !dayOn(); jumpNow = v.day; }
-        else if (b.dataset.dgNow) { scrollToNow(); return; }
+        else if (b.dataset.dgNow) { view.follow = true; save(); scrollToNow(); drawFilter(); return; }
         else if (b.dataset.dgDetail) { view.split = !view.split; jumpNow = dayOn(); }
         else return;
         redraw();
@@ -789,6 +795,7 @@
     box.addEventListener("wheel", (ev) => {
       if (!ev.ctrlKey) return;
       ev.preventDefault();
+      view.follow = false;
       zoom(ev.deltaY < 0 ? 1.1 : 1 / 1.1);
       redraw();
     }, { passive: false });
@@ -1332,6 +1339,7 @@
       }
       lastL = L;
       if (jumpNow) { jumpNow = false; if (L.day) scrollToNow(); }
+      else if (followOn() && L.day && !panning) scrollToNow();
     }
 
     // 駅間のどこにいるか分からない列車（自動運転の列車など）は、駅間のまん中（奇数のゾーンちょうど）で記録される。

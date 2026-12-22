@@ -10,20 +10,25 @@ namespace Gokko.Tests;
 /// 決まりの中心は、同じてこで列車を続けて入れる場面（本番 2026-12-16 の館浜: 5LC の列車が着点に入ったあと、てこ 5 を倒し直して
 /// 着点 A を押しても 5LA が取れず、前の 5LC が生き返った）。時刻は本番の記録の秒どおり。
 /// </summary>
-public static class RelayCheck
+public static partial class RelayCheck
 {
     public static int Run(string root)
     {
         var bad = new List<string>();
         var count = 0;
-        foreach (var (name, body) in Cases(root))
+        // 場面はそれぞれ自分の盤を作るので、並べて走らせてよい（全駅・全進路のラインライトを見るため）
+        foreach (var error in Cases(root).Concat(LampCases(root)).AsParallel().AsOrdered().Select(x =>
+        {
+            try { x.Item2(); return null; }
+            catch (Exception e) { return $"{x.Item1}: {e.Message}"; }
+        }))
         {
             count++;
-            try { body(); }
-            catch (Exception e) { bad.Add($"{name}: {e.Message}"); }
+            if (error != null) bad.Add(error);
         }
         Console.WriteLine($"信号制御盤の鎖錠: {(bad.Count == 0 ? $"合格（{count}つの場面）" : $"不合格 {bad.Count}件（{count}つの場面のうち）")}");
         foreach (var b in bad) Console.WriteLine($"  ✗ {b}");
+        if (LampSkips.Count > 0) Console.WriteLine($"  ラインライトの検査で見ていない状態: {string.Join("、", LampSkips)}");
         return bad.Count == 0 ? 0 : 1;
     }
 
@@ -41,6 +46,98 @@ public static class RelayCheck
             b.SecDir = Dir.Down; b.Occ("DF1T"); b.Wait(1);
             b.Need(b.Ringing("down"), "下りで来る列車で接近が鳴らない");
         });
+
+        // ---- 方向てこ: 全駅共通で L = 下り、R = 上り ----
+        foreach (var (screen, file) in new[] { "relaypanel", "denshirendo" }.SelectMany(s => Directory.GetFiles(Path.Combine(root, "Gokko.Server", "wwwroot", s, "stations"), "*.json").Select(f => (s, f))))
+        {
+            var id = Path.GetFileNameWithoutExtension(file);
+            if (Open(id, screen: screen).Data.Directions.Count == 0) continue;
+            yield return ($"{id} 方向てこ: 倒した向きに区間が開き、その向きの進路だけが開通する（{screen}）", () =>
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(file));
+                foreach (var d in Open(id, screen: screen).Data.Directions)
+                {
+                    if (d.Section[1] != "")
+                    {
+                        var first = Open(id, screen: screen);
+                        if (d.Area != null) { first.Op("area", d.Area, "R"); first.Wait(1); }
+                        var coming = first.Data.Routes.First(r => r.Name == d.In[0]).Side == "L" ? Dir.Down : Dir.Up;
+                        first.Need(first.SectionDirs[d.Key] == coming, $"てこ {d.N} は、初めは受ける向き");
+                    }
+                    foreach (var (lever, dir) in new[] { ("L", Dir.Down), ("R", Dir.Up) })
+                    foreach (var name in d.Out.Concat(d.In))
+                    {
+                        var b = Open(id, screen: screen);
+                        if (d.Area != null) b.Op("area", d.Area, "R");   // 駅扱いてこが駅扱のときだけ効く
+                        b.Op("direction", d.N, lever); b.Wait(1);
+                        if (d.Section[1] != "") b.Need(b.SectionDirs[d.Key] == dir, $"てこ {d.N} を {lever} に倒したら {dir.Label()}");
+                        b.Need(b.DirLamp(d.N) == lever, $"てこ {d.N} を {lever} に倒したら、{lever} の灯が点く");
+                        var route = b.Data.Routes.First(r => r.Name == name);
+                        b.Lever(route.Lever, route.Side);
+                        if (route.Dest != null) b.Dest(route.Dest);
+                        b.Wait(15);
+                        b.Need(b.Set.Contains(name) == (route.Side == lever), $"てこ {d.N} が {lever} のとき、{name} が開通{(route.Side == lever ? "しない" : "する")}");
+                    }
+                    // 灯（＜ ＞）は、てこの倒れる側にある
+                    var json = doc.RootElement.GetProperty("directions").EnumerateArray().First(x => x.GetProperty("n").GetString() == d.N);
+                    if (!json.TryGetProperty("at", out var at)) continue;
+                    if (json.GetProperty("lampsL").EnumerateArray().Any(l => l[0].GetDouble() >= at[0].GetDouble())) throw new InvalidOperationException($"てこ {d.N} の L の灯が左にない");
+                    if (json.GetProperty("lampsR").EnumerateArray().Any(l => l[0].GetDouble() <= at[0].GetDouble())) throw new InvalidOperationException($"てこ {d.N} の R の灯が右にない");
+                }
+            });
+        }
+        yield return ("方向てこ: 両端の駅が駅扱いなら、てこがそろうまで区間の向きは変わらない（高見沢〜水越）", () =>
+        {
+            Board a = Open("TH62"), c = Open("TH63");
+            Dir? now = Dir.Down;
+            void Turn()
+            {
+                for (var i = 0; i < 5; i++)
+                {
+                    var dirs = RelayPanels.AgreedDirs([.. a.Levers, .. c.Levers], _ => now);
+                    if (dirs.TryGetValue(("TH62", "TH63"), out var d) || dirs.TryGetValue(("TH63", "TH62"), out d)) now = d;
+                    a.SecDir = c.SecDir = now;
+                    a.Wait(0.2); c.Wait(0.2);
+                }
+            }
+            a.Op("area", "98", "R"); a.Op("direction", "11", "R"); Turn();
+            a.Need(now == Dir.Up, "片方だけ駅扱いなら、その駅のてこで変わる");
+            c.Op("area", "99", "R"); c.Op("direction", "16", "L"); Turn();
+            a.Need(now == Dir.Up, "水越だけ L に倒しても上りのまま");
+            a.Need(a.DirLamp("11") == "R" && c.DirLamp("16") == "R", "灯は両駅とも今の向き（上り）");
+            a.Lever("12", "L"); a.Wait(15);
+            a.Need(!a.Set.Contains("12L"), "そろう前に、高見沢から下りが出られる");
+            a.Lever("12", "N"); a.Op("direction", "11", "L"); Turn();
+            a.Need(now == Dir.Down && a.DirLamp("11") == "L" && c.DirLamp("16") == "L", "両駅とも L にそろったら下り");
+            a.Lever("12", "L"); a.Wait(15);
+            a.Need(a.Set.Contains("12L"), "そろったら、高見沢から下りが出られる");
+        });
+        yield return ("方向てこ: 人間卒業モードの駅（てこを倒せない）は、そろうかどうかに数えない", () =>
+        {
+            var b = Open("TH62");
+            var dirs = RelayPanels.AgreedDirs([(("TH62", "TH61"), Dir.Down, true), (("TH61", "TH62"), Dir.Up, false)], _ => Dir.Up);
+            b.Need(dirs.Count == 1 && dirs.Values.Single() == Dir.Down, "鍵で駅扱いにしている駅のてこで決まる");
+            b.Need(RelayPanels.AgreedDirs([(("TH62", "TH61"), Dir.Down, true), (("TH61", "TH62"), Dir.Up, true)], _ => null).Count == 0, "まだ向きが決まっていない区間は、そろうまで決まらない");
+        });
+        foreach (var (id, bell, circuits, coming) in new[] { ("TH61", "up", "TH2T TH1T", Dir.Up), ("TH59", "down", "NA1T NA2T", Dir.Down) })
+            yield return ($"{id} 電子連動装置の接近音: こちらへ来る列車が駅間にいる間だけ鳴る", () =>
+            {
+                var b = Open(id, screen: "denshirendo");
+                b.SecDir = coming == Dir.Up ? Dir.Down : Dir.Up; b.Occ(circuits); b.Wait(1);
+                b.Need(!b.Ringing(bell), "出ていく列車で鳴った");
+                b.Occ(""); b.Wait(1);
+                b.SecDir = coming;
+                foreach (var c in circuits.Split(' ')) { b.Occ(c); b.Wait(1); b.Need(b.Ringing(bell), $"{c} に来た列車で鳴らない"); }
+                b.Occ(""); b.Wait(1);
+                b.Need(!b.Ringing(bell), "列車が駅間を出ても鳴り続ける");
+                var c0 = circuits.Split(' ');
+                b.Occ(c0[0]); b.Wait(1); b.Op("bell", bell); b.Wait(1);
+                b.Need(!b.Ringing(bell), "接近確認を押しても鳴り止まない");
+                b.Occ(c0[1]); b.Wait(1);
+                b.Need(!b.Ringing(bell), "確認したあと、同じ列車でまた鳴った");
+                b.Occ(""); b.Wait(1); b.Occ(c0[0]); b.Wait(1);
+                b.Need(b.Ringing(bell), "次の列車で鳴らない");
+            });
 
         // ---- 続けての入線（本番の3つ） ----
         yield return ("館浜 5LC → 5LA（1283C のあとに 回1213A）", () =>
@@ -220,6 +317,30 @@ public static class RelayCheck
             b.Lever("25", "N"); b.Wait(1); b.Lever("25", "L"); b.Dest("SC"); b.Wait(1);
             b.Need(!b.Game.Contains("25LD") && !b.Game.Contains("22L"), $"前の 25LD は生き返らない（いま {string.Join("・", b.Game)}）");
         });
+        yield return ("新野崎 25LC: 列車が入ったあと、てこを戻しても倒したままでも、着点の区分に入りきるまでゲームへ 21L と 25LC を送り続ける", () =>
+        {
+            foreach (var back in new[] { true, false })
+            {
+                var b = Open("TH67");
+                b.Occ("TH67_23RT"); b.Lever("25", "L"); b.Dest("SC"); b.Until("25LC", 10);
+                b.Run("TH67_36ロT", 2, "TH67_36イT", 2, "TH67_35ロT", 2);
+                if (back) { b.Lever("25", "N"); b.Wait(1); }
+                var both = new[] { "21L", "25LC" };
+                b.Run("TH67_35イT TH67_35ロT", 3, "TH67_34T TH67_35イT", 3);
+                b.Need(b.Game.OrderBy(x => x).SequenceEqual(both), $"{(back ? "てこを戻した" : "てこを倒した")}まま途中まで: ゲームへ 21L と 25LC（いま {string.Join("・", b.Game)}）");
+                b.Need(b.Set.Contains("25LC"), "25LC は盤に残る");
+                b.Run("TH67_34T TH67_4LT", 2);
+                b.Need(b.Game.Count == 0, $"着点の区分に入ったら送らない（いま {string.Join("・", b.Game)}）");
+            }
+        });
+        yield return ("新野崎 25LC: てこを戻して入りきるまでのあいだに、同じてこで次の進路（25LD）を選ぶと、前の進路はゲームへ送らない", () =>
+        {
+            var b = Open("TH67");
+            b.Occ("TH67_23RT"); b.Lever("25", "L"); b.Dest("SC"); b.Until("25LC", 10);
+            b.Run("TH67_36ロT", 2, "TH67_36イT", 2, "TH67_35ロT", 2);
+            b.Lever("25", "N"); b.Wait(1); b.Lever("25", "L"); b.Dest("SD"); b.Wait(1);
+            b.Need(!b.Game.Contains("25LC") && !b.Game.Contains("21L"), $"前の 25LC は生き返らない（いま {string.Join("・", b.Game)}）");
+        });
         yield return ("大道寺の総括制御: 第一場内のてこを戻しても 2R は残り、2 のてこを倒して戻すと解ける", () =>
         {
             var b = Open("TH65");
@@ -262,7 +383,8 @@ public static class RelayCheck
             b.Op("take", "5LC"); b.Until("5LC", 10);
             b.Need(b.TryOp("take", "5LA")?.Contains("先に取り消して") == true, "取ってある間は断る");
             b.Run("TH76_27T", 2, "TH76_24T", 2, "TH76_21ロT", 2, "TH76_21イT", 2, "TH76_5LCT", 2);
-            b.Op("cancel", "5LC"); b.Wait(1);
+            b.Need(b.Sig(b.Data.Routes.First(x => x.Name == "5LC").Lever) == "N", "列車が進んだら、自動進路構成と同じく、てこは自分で定位へ戻る（取り消さなくても消える）");
+            b.Wait(1);
             b.Need(b.TryOp("cancel", "5LC")?.Contains("列車が中にいる") == true, "取り消しても、列車がいる間は残る");
             b.Need(b.TryOp("take", "5LA")?.Contains("先に取り消して") == true, "残っている間は断る");
             b.Wait(30); b.Op("take", "5LA"); b.Until("5LA", 5);
@@ -310,24 +432,28 @@ public static class RelayCheck
     }
 
     /// <summary>1駅の盤と、自分で進める時計・在線。ゲームの進路の一覧には、盤が送った進路がそのまま載るとみなす。</summary>
-    private sealed class Board
+    private sealed partial class Board
     {
         private long _now = 1_000_000;
         public Dir? SecDir;   // 単線区間の向き（未設定は向きなし）
+        public Dictionary<(string, string), Dir> SectionDirs => _s.PanelSectionDirs().ToDictionary(x => x.Section, x => x.Dir);
+        public List<((string, string) Section, Dir Dir, bool ByKey)> Levers => _s.PanelSectionDirs().ToList();
+        public string DirLamp(string n) => _state.GetProperty("dirActual").GetProperty(n).GetString()!;
         public bool Ringing(string bell) => _state.GetProperty("bells").GetProperty(bell).GetProperty("ringing").GetBoolean();
         private readonly RelayStation _s;
         private HashSet<string> _occ = new();
         private JsonElement _state;
         public RelayStationData Data => _s.Data;
 
-        public Board(string root, string station, bool graduate, string screen)
+        public Board(string root, string station, bool graduate, string screen, bool key = true)
         {
             var text = File.ReadAllText(Path.Combine(root, "Gokko.Server", "wwwroot", screen, "stations", station + ".json"));
             var data = JsonSerializer.Deserialize<RelayStationData>(text, new JsonSerializerOptions
                 { PropertyNameCaseInsensitive = true, ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true })!;
             _s = new RelayStation(data, text, () => !graduate, sectionDir: _ => SecDir, graduateAllowed: () => graduate, clock: () => _now);
+            ReadLamps(text);
             if (graduate) Op("graduate", "on");
-            else { Op("key", "insert"); Op("key", "turn", "R"); }
+            else if (key) { Op("key", "insert"); Op("key", "turn", "R"); }
             Wait(0.2);
         }
 
@@ -343,14 +469,16 @@ public static class RelayCheck
         public void Directions(RelayRoute r)
         {
             foreach (var d in Data.Directions)
-                if (d.Out.Contains(r.Name) || d.In.Contains(r.Name)) Op("direction", d.N, d.Out.Contains(r.Name) ? "R" : "L");
+                if (d.Out.Contains(r.Name) || d.In.Contains(r.Name)) Op("direction", d.N, d.Out.Contains(r.Name) ? d.OutSide : d.InSide);
             Wait(0.2);
         }
 
         public void Occ(string circuits) { _occ = circuits.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(); Tick(); }
         private void Tick()
         {
-            _s.Tick(_occ, _s.GameRoutes.Select(r => $"{r.Interlocking}/{r.RouteName}").ToHashSet());
+            var game = _s.GameRoutes.Select(r => $"{r.Interlocking}/{r.RouteName}").ToHashSet();
+            if (_game != null) game.UnionWith(_game);
+            _s.Tick(_occ, game, autoOpen: _open?.Select(r => (Data.Interlock, r)));
             Read();
         }
         public void Wait(double sec) { for (var i = 0; i < Math.Round(sec * 5); i++) { _now += 200; Tick(); } }

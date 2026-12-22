@@ -108,6 +108,7 @@ public sealed class AutoConductor
     private long _stoppedMs, _sentMs, _openedMs, _closedMs, _joukouMs, _buzzerMs;
     private TimeSpan _openedAt;
     private bool _joukouOn, _buzzerOn, _forceClose;
+    private bool _offStop; // 停目からずれて止まったので任せている（停目に戻れば開け直す）
     private long _reopenUntilMs;
     private bool _sawRunning; // 入れてから走ったか（走る前に止まっていてドアが開いていれば、シナリオの始めの所定）
     private string _noticedKey = "";
@@ -274,7 +275,7 @@ public sealed class AutoConductor
                 if (s.Kind is "運転停車" or "通過") { _phase = Phase.Done; Note = $"{s.Station}: 運転停車（ドアは開けません）"; return; }
                 if (s.DoorSide == null) { HandOver($"{s.Station}: 入った番線が確定しない・開く側が分からないので、この駅は運転士に任せます"); return; }
                 if (s.DoorSide == "None") { HandOver($"{s.Station}: 客扱いしない番線なので開けません。運転士に任せます"); return; }
-                if (s.WithinStop == false) { HandOver($"{s.Station}: 停目からずれて止まったので開けません。運転士に任せます"); return; }
+                if (s.WithinStop == false) { HandOver($"{s.Station}: 停目からずれて止まったので開けません。運転士に任せます（停目に戻れば開けます）"); _offStop = true; return; }
                 if (s.WithinStop == null) { _phase = Phase.Done; Note = $"{s.Station}: ここでは開けません"; return; }
                 _side = s.DoorSide;
                 Press?.Invoke("DoorOpn" + _side);
@@ -324,9 +325,19 @@ public sealed class AutoConductor
                 Note = $"{s.Station}: 発車の合図をしました";
                 return;
 
+            case Phase.HandedOver:
+                // 停目からずれて止まって任せた駅は、後退して停目に戻って止まれば、開け直す（ゆっくり戻って走行とみなされなくても）
+                if (_offStop && stopped && s.StopKey == _key && s.WithinStop == true)
+                {
+                    _offStop = false;
+                    _phase = Phase.Stopped;
+                    _stoppedMs = now;
+                    Note = $"{s.Station}: 停目に戻りました";
+                }
+                return;
+
             case Phase.Terminal:
             case Phase.Done:
-            case Phase.HandedOver:
                 return;
         }
     }
@@ -423,6 +434,7 @@ public sealed class AutoConductor
     private void HandOver(string message, bool notify = true)
     {
         Release();
+        _offStop = false;
         _phase = Phase.HandedOver;
         Waiting = false;
         Note = message;
