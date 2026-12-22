@@ -526,15 +526,16 @@ public sealed class RelayStation
     /// <summary>いまの区間方向を、この盤の方向てこの L・R で。</summary>
     private string ActualDir(RelayDirection d) => _sectionDir(d.Key) is { } a ? d.LeverOf(a) : _dirSet[d.N];
 
-    /// <summary>この盤の方向てこで駅扱いにしている単線区間と、てこの向き（解放の鍵が R で、駅扱いてこが駅扱のとき）。</summary>
-    public IEnumerable<((string, string) Section, Dir Dir)> PanelSectionDirs()
+    /// <summary>この盤の方向てこで駅扱いにしている単線区間と、てこの向き（解放の鍵が R で、駅扱いてこが駅扱のとき）。
+    /// ByKey は、解放の鍵で駅扱いにしている（方向てこを倒せる）。人間卒業モードの駅は、てこを倒せない。</summary>
+    public IEnumerable<((string, string) Section, Dir Dir, bool ByKey)> PanelSectionDirs()
     {
         lock (_lock)
         {
             if (!Local()) yield break;
             foreach (var d in Data.Directions)
                 if (d.Section.Count == 2 && (d.Area == null || _area.GetValueOrDefault(d.Area) == "R"))
-                    yield return (d.Key, d.DirOf(_dirSet[d.N]));
+                    yield return (d.Key, d.DirOf(_dirSet[d.N]), KeyLocal());
         }
     }
 
@@ -1470,6 +1471,24 @@ public sealed class RelayPanels : IDisposable
     private readonly Timer _timer;
     private readonly ILogger<RelayPanels> _logger;
 
+    /// <summary>
+    /// 単線区間の向きを、両端の駅の方向てこから決める。両端とも解放の鍵で駅扱いなら、てこがそろったときだけその向きにし、
+    /// 食い違っている間は今の向き（current）のまま変えない。片方だけなら、その駅のてこで決まる。
+    /// 人間卒業モードの駅はてこを倒せないので、鍵で駅扱いにしている駅があれば数えない
+    /// </summary>
+    public static Dictionary<(string, string), Dir> AgreedDirs(IReadOnlyList<((string, string) Section, Dir Dir, bool ByKey)> levers, Func<(string, string), Dir?> current)
+    {
+        var dirs = levers.GroupBy(x => x.Section).ToDictionary(g => g.Key, g => g.First().Dir);
+        foreach (var g in levers.Where(x => x.ByKey).GroupBy(x => string.CompareOrdinal(x.Section.Item1, x.Section.Item2) <= 0 ? x.Section : (x.Section.Item2, x.Section.Item1)))
+        {
+            dirs.Remove(g.Key);
+            dirs.Remove((g.Key.Item2, g.Key.Item1));
+            var dir = g.Select(x => x.Dir).Distinct().Count() == 1 ? g.First().Dir : current(g.Key);
+            if (dir is { } d) dirs[g.Key] = d;
+        }
+        return dirs;
+    }
+
     public RelayPanels(IWebHostEnvironment env, PlayerRegistry players, CentralControl central, IncidentManager incidents, ILogger<RelayPanels> logger, RailData rail)
     {
         _players = players;
@@ -1508,7 +1527,7 @@ public sealed class RelayPanels : IDisposable
         logger.LogInformation("信号制御盤: {Count}駅（{Ids}）", _stations.Count, string.Join("・", _stations.Keys));
         central.RelayRoutes = () => _stations.Values.SelectMany(st => st.GameRoutes).ToList();
         central.PanelHeldRoutes = () => _stations.Values.SelectMany(st => st.HeldRoutes.Select(r => (st.Data.Interlock, r))).ToList();
-        central.PanelSectionDirs = () => _stations.Values.SelectMany(st => st.PanelSectionDirs().ToList()).GroupBy(x => x.Section).ToDictionary(g => g.Key, g => g.First().Dir);
+        central.PanelSectionDirs = () => AgreedDirs(_stations.Values.SelectMany(st => st.PanelSectionDirs().ToList()).ToList(), central.SectionDir);
         _timer = new Timer(_ => Tick(), null, 200, 200);
     }
 

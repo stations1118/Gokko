@@ -1425,7 +1425,7 @@ public sealed partial class RouteEngine
             var (za, zb) = (_data.Line.ZoneOfStation(a), _data.Line.ZoneOfStation(b));
             var (lo, hi) = (Math.Min(za, zb), Math.Max(za, zb));
             Dir? use = null;
-            // 信号制御盤の方向てこで駅扱いにしている区間: 区間に列車がいなければ、てこの向きにする（区間方向が変わる）。
+            // 信号制御盤の方向てこで駅扱いにしている区間: 区間に列車がいなければ、てこの向きにする（区間方向が変わる。両端とも駅扱いなら、てこがそろうまで変わらない: RelayPanels.AgreedDirs）。
             // 列車がいる間はその列車の向きのまま。出発進路の要求では向きを変えない（反対向きの出発は方向てこが止める）
             Dir? fixedDir = panel.TryGetValue((a, b), out var pd) || panel.TryGetValue((b, a), out pd) ? pd : null;
             // 区間の中にいる列車を先に見る。出発を要求している列車（向かいの駅で待っている列車など）より先に決めないと、
