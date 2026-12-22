@@ -7,7 +7,7 @@ namespace Gokko.Client;
 /// 車両モニターをタブレット・スマホに表示する（［端末接続］の画面と、端末へ状態を送る処理）。
 /// ・サーバーの /monitor には、［端末接続］を開いたときと、登録した端末があるあいだだけつなぐ
 /// ・端末ごとに、その端末が選んでいる画面の状態を、変わったときだけ送る（走行中 0.5 秒・停車中 1 秒より短くは送らない）
-/// ・端末からの操作は受けない（画面の指定だけ）。許可する・外すは、この PC の画面だけ
+/// ・端末からの操作は MainForm.WebMonitor.Remote.cs で受ける（操作できる端末は1台）。許可する・外す・操作を止めるは、この PC の画面だけ
 /// </summary>
 public sealed partial class MainForm
 {
@@ -16,7 +16,16 @@ public sealed partial class MainForm
         public MonitorView View = new();
         public string Sent = "";
         public long SentMs;
+
+        // 入力途中・選択途中の値は端末ごとに持つ（PC の画面の値は変えない）
+        public string? TrainDraft;              // 列番の入力途中（null は確定中の列番）
+        public string? PendType, PendDest;       // 行先・種別の選んで未確定のもの
+        public bool Individual;                 // 空調の個別設定
+        public readonly HashSet<int> Cars = new(); // 個別設定で選んでいる号車（0 が 1号車）
+        public Task Order = Task.CompletedTask; // 前の操作の処理を始めるまで待つ（続けて押した順に処理する）
     }
+
+    private readonly MonitorControl _control = new();
 
     private readonly System.Windows.Forms.Timer _devicesTimer = new() { Interval = 100 };
     private readonly Dictionary<string, RemoteDevice> _remoteDevices = new();
@@ -37,6 +46,7 @@ public sealed partial class MainForm
             try
             {
                 UpdateMonitorLink();
+                if (_control.Tick(Environment.TickCount64)) ResendDeviceStates();
                 SendDeviceStates();
             }
             catch (Exception ex)
@@ -129,9 +139,15 @@ public sealed partial class MainForm
         {
             if (!_remoteDevices.TryGetValue(id, out var d)) _remoteDevices[id] = d = new RemoteDevice();
             (d.View, d.Sent, d.SentMs) = (view, "", 0);
-            foreach (var info in _devices.Where(x => x.Id == id)) info.Connected = true; // 一覧より指定が先に届くことがある
+            foreach (var info in _devices.Where(x => x.Id == id))
+            {
+                info.Connected = true; // 一覧より指定が先に届くことがある
+                _control.Connected(id);
+            }
+
             SendDeviceStates(); // 画面を切り替えたときは、すぐ送る
         });
+        link.CommandReceived += (id, command) => Post(() => _ = HandleDeviceCommandAsync(link, id, command));
         link.Replaced += () => Post(() =>
         {
             _monitorReplaced = true;
@@ -149,6 +165,7 @@ public sealed partial class MainForm
         _monitorLink = null;
         _devices = [];
         _remoteDevices.Clear();
+        _control.Devices([], Environment.TickCount64);
         _pairRequests.Clear();
         _qr = null;
         if (link != null) _ = link.StopAsync();
@@ -160,7 +177,16 @@ public sealed partial class MainForm
         foreach (var id in _remoteDevices.Keys.Where(id => devices.All(d => d.Id != id)).ToList()) _remoteDevices.Remove(id);
         foreach (var d in devices)
             if (!d.Connected && _remoteDevices.TryGetValue(d.Id, out var r)) (r.Sent, r.SentMs) = ("", 0);
+        var operating = _control.Operator;
+        _control.Devices(devices.Select(d => (d.Id, d.Connected)).ToList(), Environment.TickCount64);
+        if (operating != _control.Operator) ResendDeviceStates();
         SaveDeviceExpiry(devices.Count == 0 ? default : devices.Max(d => d.ExpiresUtc));
+    }
+
+    /// <summary>操作権が変わったときは、間隔を待たずに送り直す。</summary>
+    private void ResendDeviceStates()
+    {
+        foreach (var d in _remoteDevices.Values) d.SentMs = 0;
     }
 
     /// <summary>次に起動したときも接続するかを決めるために、登録した端末の期限を覚える。</summary>
@@ -185,7 +211,7 @@ public sealed partial class MainForm
             if (!info.Connected) continue;
             if (!_remoteDevices.TryGetValue(info.Id, out var d)) _remoteDevices[info.Id] = d = new RemoteDevice();
             if (d.SentMs != 0 && now - d.SentMs < interval) continue;
-            var json = RemoteMonitorJson(snap ??= BuildSnapshot(), d.View);
+            var json = RemoteMonitorJson(snap ??= BuildSnapshot(), d, _control.IsOperator(info.Id));
             if (json == d.Sent || json.Length > MonitorProtocol.MaxStateLength) continue;
             (d.Sent, d.SentMs) = (json, now);
             _ = link.SendStateAsync(info.Id, json);
@@ -236,13 +262,22 @@ public sealed partial class MainForm
             seconds = _qr == null ? 0 : Math.Max(0, (int)Math.Ceiling((_codeUntil - DateTime.UtcNow).TotalSeconds)),
             canCreate = _monitorLink is { IsHosted: true } && _devices.Count < 3 && request == null,
             request = request == null ? null : new { id = request.Id, name = request.Name, number = request.Number },
-            devices = _devices.Select(d => new { id = d.Id, name = d.Name, connected = d.Connected }).ToArray()
+            stopped = _control.Stopped,
+            devices = _devices.Select(d => new { id = d.Id, name = d.Name, connected = d.Connected, operating = _control.IsOperator(d.Id) }).ToArray()
         };
     }
 
     /// <summary>［端末接続］の操作。この PC の画面からだけ呼ばれる。</summary>
     private void RunPairCommand(string name, string? id, bool? accept)
     {
+        if (name == "pairStop")
+        {
+            if (accept is not { } stop) return;
+            _control.Stop(stop); // 接続していなくても切り替える
+            ResendDeviceStates();
+            return;
+        }
+
         if (_monitorLink is not { IsHosted: true } link) return;
         switch (name)
         {

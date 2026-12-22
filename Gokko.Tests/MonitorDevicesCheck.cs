@@ -1,3 +1,4 @@
+using Gokko.Common;
 using Gokko.Server.Services;
 
 namespace Gokko.Tests;
@@ -8,6 +9,7 @@ namespace Gokko.Tests;
 ///  ・端末は1人3台まで。外した端末・12時間を過ぎた端末は断る
 ///  ・別の社員番号の PC の状態は届かず、その端末を操作することもできない
 ///  ・コードを続けて間違えた接続は受け付けない
+///  ・操作は、登録して参加中の端末からその端末の PC へだけ渡す。大きすぎる・多すぎる・古いものは渡さない
 /// </summary>
 public static class MonitorDevicesCheck
 {
@@ -62,6 +64,26 @@ public static class MonitorDevicesCheck
         need(!devices.Remove("pc2", id).Removed, "別の社員番号の PC が端末を外せた");
         need(devices.ViewTarget("t1") is { Host: "pc1" }, "画面の指定が PC に届かない");
         need(devices.ViewTarget("t9") == null, "登録していない接続の画面の指定を受けた");
+        // 操作の中継
+        MonitorCommand Command(string args = "{}", long? beat = null) => new() { Session = "s", Seq = 1, Beat = beat ?? devices.Ticks, Name = "depart", Args = args };
+        bool Relayed(string connection, MonitorCommand command) => devices.Command(connection, command).HostConnection != null;
+        need(devices.Command("t1", Command()) is { HostConnection: "pc1", Result.Ok: true } relayed && relayed.DeviceId == id, "端末の操作が PC に渡らない");
+        need(!Relayed("t9", Command()) && !Relayed("t8", Command()) && !Relayed("pc2", Command()), "登録していない接続の操作を渡した");
+        need(!Relayed("t1", Command(new string('x', MonitorProtocol.MaxCommandLength))), "大きすぎる引数を渡した");
+        need(!Relayed("t1", Command(beat: devices.Ticks - MonitorProtocol.MaxCommandAgeMs - 1)), "古い操作を渡した");
+        need(!Relayed("t1", Command(beat: devices.Ticks + 1000)), "先の時刻の操作を渡した");
+        now += TimeSpan.FromSeconds(1);
+        var passed = Enumerable.Range(0, MonitorProtocol.MaxCommandsPerSecond + 5).Count(_ => Relayed("t1", Command()));
+        need(passed == MonitorProtocol.MaxCommandsPerSecond, $"1秒に渡した数が上限と違う: {passed}");
+        now += TimeSpan.FromSeconds(1);
+        need(Relayed("t1", Command()), "1秒たっても操作が渡らない");
+        need(devices.BeatTargets().SequenceEqual(["t1"]), "時刻を送る先が参加中の端末でない");
+
+        // ほかの社員番号の端末の操作は、その端末の PC にしか渡らない
+        var other = devices.Apply("o1", devices.CreateCode("pc2"), "O");
+        need(devices.Join("o1", devices.Answer("pc2", other.Request!.Id, true).Token).Result.Ok, "PC2 の端末が参加できない");
+        need(devices.Command("o1", Command()).HostConnection == "pc2", "ほかの人の端末の操作が PC1 に渡る");
+
         var again = devices.Join("t1b", answered.Token);
         need(again.OldConnection == "t1" && devices.Route("pc1", id) == "t1b" && devices.ViewTarget("t1") == null, "同じ合い札の前の接続が残る");
 
@@ -86,6 +108,7 @@ public static class MonitorDevicesCheck
         need(devices.Remove("pc1", id) is { Removed: true, DeviceConnection: "t1b" }, "端末を外せない");
         need(devices.Route("pc1", id) == null, "外した端末に状態が届く");
         need(devices.Join("t1c", answered.Token).Result is { Ok: false, Discard: true }, "外した端末が参加できた");
+        need(devices.Command("t1b", new() { Session = "s", Seq = 2, Beat = devices.Ticks, Name = "depart" }).HostConnection == null, "外した端末の操作を渡した");
 
         // 期限切れ
         var last = devices.Apply("e1", devices.CreateCode("pc1"), "E");

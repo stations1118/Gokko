@@ -34,12 +34,15 @@ public sealed class MonitorDevices
     public sealed record ApplyOutcome(MonitorApplyResult Result, string? HostConnection = null, MonitorRequest? Request = null);
     public sealed record AnswerOutcome(MonitorResult Result, string? DeviceConnection = null, string? Token = null);
     public sealed record JoinOutcome(MonitorJoinResult Result, string? CrewId = null, string? OldConnection = null, string? HostConnection = null);
+    public sealed record CommandOutcome(MonitorResult Result, string? HostConnection = null, string? DeviceId = null);
     /// <summary>接続が切れたときに、知らせる相手。</summary>
     public sealed record Dropped(List<string> HostLost, List<string> Rejected, string? HostConnection = null, string? CancelledRequest = null, string? DeviceCrew = null);
     public sealed record Expired(List<(string Crew, string? Connection)> Devices, List<(string? Host, string Id, string Applicant)> Requests);
 
     private readonly object _lock = new();
     private readonly Func<DateTime> _now;
+    private readonly Func<long> _ticks; // 操作の経過時間を測る時刻（ミリ秒。時計の修正の影響を受けないもの）
+    private readonly Dictionary<string, Queue<long>> _commands = new(); // 端末の番号 → 直近1秒に受けた操作の時刻
     private readonly Dictionary<string, string> _hostOfCrew = new();   // 社員番号 → PC の接続
     private readonly Dictionary<string, string> _crewOfHost = new();   // PC の接続 → 社員番号
     private readonly Dictionary<string, Code> _codes = new();          // 社員番号 → 出しているコード
@@ -48,8 +51,12 @@ public sealed class MonitorDevices
     private readonly Dictionary<string, int> _attempts = new();        // 接続 → 失敗した回数
     private readonly Queue<DateTime> _failures = new();
 
-    public MonitorDevices() : this(() => DateTime.UtcNow) { }
-    public MonitorDevices(Func<DateTime> now) => _now = now;
+    public MonitorDevices() : this(() => DateTime.UtcNow, () => Environment.TickCount64) { }
+    public MonitorDevices(Func<DateTime> now) : this(now, () => (long)(now() - DateTime.UnixEpoch).TotalMilliseconds) { }
+    private MonitorDevices(Func<DateTime> now, Func<long> ticks) => (_now, _ticks) = (now, ticks);
+
+    /// <summary>端末へ送る時刻（<see cref="MonitorProtocol.ReceiveBeat"/>）。</summary>
+    public long Ticks => _ticks();
 
     // ---- PC ----
 
@@ -122,6 +129,7 @@ public sealed class MonitorDevices
             var d = _devices.FirstOrDefault(x => x.Id == deviceId && x.CrewId == crew);
             if (d == null) return (false, null);
             _devices.Remove(d);
+            _commands.Remove(d.Id);
             return (true, d.Connection);
         }
     }
@@ -221,6 +229,44 @@ public sealed class MonitorDevices
         }
     }
 
+    /// <summary>
+    /// 端末の操作を渡してよいか。登録済みで参加中の端末から、その端末の PC へだけ。大きさ・1秒あたりの数・経過時間を見る
+    /// （内容は見ない。実行してよいかは PC が判定する）。
+    /// </summary>
+    public CommandOutcome Command(string connection, MonitorCommand? command)
+    {
+        lock (_lock)
+        {
+            var d = _devices.FirstOrDefault(x => x.Connection == connection);
+            if (d == null || d.ExpiresUtc <= _now()) return Refused("この端末の登録は使えません");
+            if (!_hostOfCrew.TryGetValue(d.CrewId, out var host)) return Refused("PC とつながっていません");
+            if (command is not { Name: { Length: > 0 }, Session: { Length: > 0 }, Args: not null }
+                || (long)command.Name.Length + command.Session.Length + command.Args.Length > MonitorProtocol.MaxCommandLength)
+                return Refused("操作の内容が正しくありません");
+            var now = _ticks();
+            if (!_commands.TryGetValue(d.Id, out var recent)) _commands[d.Id] = recent = new Queue<long>();
+            while (recent.Count > 0 && recent.Peek() <= now - 1000) recent.Dequeue();
+            if (recent.Count >= MonitorProtocol.MaxCommandsPerSecond) return Refused("操作が多すぎます。少し待ってください");
+            recent.Enqueue(now);
+            var age = now - command.Beat;
+            if (age < 0 || age > MonitorProtocol.MaxCommandAgeMs) return Refused("通信が遅れたため、実行しませんでした");
+            return new(new MonitorResult { Ok = true }, host, d.Id);
+        }
+
+        static CommandOutcome Refused(string message) => new(new MonitorResult { Message = message });
+    }
+
+    /// <summary>参加中の端末の接続（PC がつながっているものだけ）。時刻を送る先。</summary>
+    public List<string> BeatTargets()
+    {
+        lock (_lock)
+        {
+            var now = _now();
+            return _devices.Where(d => d.Connection != null && d.ExpiresUtc > now && _hostOfCrew.ContainsKey(d.CrewId))
+                .Select(d => d.Connection!).ToList();
+        }
+    }
+
     // ---- 切断・期限 ----
 
     public Dropped Disconnect(string connection)
@@ -257,6 +303,7 @@ public sealed class MonitorDevices
             var requests = _pending.Where(p => p.ExpiresUtc <= now).Select(p => (_hostOfCrew.GetValueOrDefault(p.CrewId), p.Id, p.Connection)).ToList();
             _pending.RemoveAll(p => p.ExpiresUtc <= now);
             var devices = _devices.Where(d => d.ExpiresUtc <= now).Select(d => (d.CrewId, d.Connection)).ToList();
+            foreach (var d in _devices.Where(d => d.ExpiresUtc <= now)) _commands.Remove(d.Id);
             _devices.RemoveAll(d => d.ExpiresUtc <= now);
             return new(devices, requests);
         }

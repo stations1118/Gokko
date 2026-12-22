@@ -34,13 +34,18 @@ const tmp = document.createElement('canvas'), tc = tmp.getContext('2d', {willRea
 // ---- 送受信（PC は WebView2、タブレット・スマホのブラウザは SignalR） ----
 
 const webview = window.chrome && window.chrome.webview;
-const remote = !webview; // 端末（ブラウザ）で表示している。表示の切り替えだけで、操作はできない
+const remote = !webview; // 端末（ブラウザ）で表示している。操作できるのは、操作権があるときだけ（state.operable）
 const webViewTransport = () => ({
   send(name, args = {}){ webview.postMessage({type:'cmd', name, args}); },
   listen(fn){ webview.addEventListener('message', e => fn(e.data)); }
 });
 
 // 端末: サーバーの /monitor につなぎ、PC が送る状態を受ける。画面の切り替えはこの端末だけのもので、PC には「どの画面を出しているか」だけを伝える。
+// 操作は PC へ送り、結果を受け取る。実行してよいかは PC が判定する。自動では送り直さず、切れているあいだの操作はためない。
+// 端末から送る操作（ここにないものは送らない。ドア・ブザーは、まだ端末から操作できない）
+const DEVICE_COMMANDS = ['takeControl','acTarget','acCar','acOp','dispCell','dispGo','trainKey','trainPrefix','trainClear','trainBack','trainSet',
+  'track','routeToggle','depart','shunt','shuntCancel','ignoreAppear','restore'];
+const RESULT_WAIT_MS = 3000;
 function hubTransport(){
   const TOKEN = 'gokkoMonitorToken';
   const store = {
@@ -59,6 +64,35 @@ function hubTransport(){
   let last = null; // PC から届いた状態
   const view = {screen:'driver', stateView:'Run', destMode:false, destPage:-1, help:false};
   const dismissed = {incident:null, number:null};
+  let session = '', seq = 0, beat = 0; // 参加ごとの識別子・連番・最後に受け取ったサーバーの時刻
+  const waiting = new Map(); // 連番 → 結果を待つタイマー
+
+  const newSession = () => [...crypto.getRandomValues(new Uint8Array(9))].map(b => b.toString(16).padStart(2, '0')).join('');
+  function forget(){
+    for (const t of waiting.values()) clearTimeout(t);
+    waiting.clear();
+    setBusy(false);
+  }
+  function finish(n, ok, message){
+    if (!waiting.has(n)) return;
+    clearTimeout(waiting.get(n));
+    waiting.delete(n);
+    setBusy(waiting.size > 0);
+    if (message) showToast(message, !ok);
+  }
+  function command(name, args){
+    if (conn?.state !== 'Connected' || !joined || !hostOnline){ showToast('接続が切れているので、送れません', true); return; }
+    const n = ++seq;
+    waiting.set(n, setTimeout(() => {
+      waiting.delete(n);
+      setBusy(waiting.size > 0);
+      showToast('結果を確認できません', true); // このあとは、PC から届く状態で確かめる
+    }, RESULT_WAIT_MS));
+    setBusy(true);
+    conn.invoke('Command', {session, seq:n, beat, name, args:JSON.stringify(args)})
+      .then(r => { if (!r.ok) finish(n, false, r.message); })
+      .catch(() => {}); // 送れたか分からないときは、時間切れで知らせる
+  }
 
   function notice(){
     if (number) return {title:'PC で許可してください', lines:['確認番号'], number};
@@ -77,13 +111,13 @@ function hubTransport(){
       : pops.help ? pops.help
       : pops.number && dismissed.number !== pops.number.text ? pops.number : null;
     deliver({type:'state', screen:last.screen, body:last.body,
-      head:{...last.head, overlay, incident:!!pops.incident && overlay?.kind !== 'incident'}});
+      head:{...last.head, overlay, incident:!!pops.incident && overlay?.kind !== 'incident', operable:!!last.operable, stopped:!!last.stopped}});
   }
   const pushView = () => { if (joined && conn?.state === 'Connected') conn.invoke('SetView', view).catch(() => {}); };
 
   async function join(){
     const r = await conn.invoke('Join', token);
-    if (r.ok){ joined = true; hostOnline = r.hostOnline; error = ''; pushView(); wake(); }
+    if (r.ok){ forget(); session = newSession(); seq = 0; joined = true; hostOnline = r.hostOnline; error = ''; pushView(); wake(); }
     else {
       error = r.message;
       if (r.discard){ token = ''; store.set(''); }
@@ -113,6 +147,7 @@ function hubTransport(){
   }
   function lost(){
     const applying = !!number;
+    forget(); beat = 0;
     joined = false; hostOnline = false; last = null; number = '';
     if (applying) error = '接続が切れました。QR コードを読み直してください';
     emit();
@@ -124,10 +159,13 @@ function hubTransport(){
     s.onload = () => {
       conn = new signalR.HubConnectionBuilder().withUrl('/monitor').build();
       conn.on('ReceiveState', json => { last = JSON.parse(json); hostOnline = true; emit(); });
+      conn.on('ReceiveBeat', t => { beat = t; });
+      conn.on('ReceiveResult', r => { if (r.session === session) finish(r.seq, r.ok, r.message); });
       conn.on('ReceiveApproved', t => { token = t; store.set(t); number = ''; error = ''; join().catch(() => {}); });
       conn.on('ReceiveRejected', m => { number = ''; error = m; emit(); if (token) join().catch(() => {}); });
       conn.on('ReceiveHost', on => { hostOnline = on; last = null; if (on) pushView(); emit(); });
       conn.on('ReceiveRemoved', (m, discard) => {
+        forget();
         stopped = true; joined = false; last = null; error = m;
         if (discard){ token = ''; store.set(''); }
         emit();
@@ -173,9 +211,10 @@ function hubTransport(){
 
   return {
     listen(fn){ deliver = fn; emit(); load(); },
-    // 表示の切り替えだけをここで扱い、ほか（操作）は何もしない
+    // 表示の切り替えはここで扱い、操作（DEVICE_COMMANDS）は PC へ送る。ほかは何もしない
     send(name, args = {}){
       if (!last) return;
+      if (DEVICE_COMMANDS.includes(name)){ command(name, name === 'dispCell' ? {...args, dest:!!last.body.destMode} : args); return; }
       const before = JSON.stringify(view);
       const show = screen => { view.screen = screen; view.destPage = -1; };
       switch (name){
@@ -189,6 +228,7 @@ function hubTransport(){
         case 'help': view.help = !view.help; break;
         case 'incident': dismissed.incident = null; emit(); return;
         case 'overlay':
+          if (args.action === 'go' && args.kind === 'number'){ dismissed.number = last.pops?.number?.text; show('train'); emit(); break; }
           if (args.action !== 'close') return;
           if (args.kind === 'help') view.help = false;
           else { dismissed[args.kind] = last.pops?.[args.kind]?.text; emit(); return; }
@@ -200,7 +240,8 @@ function hubTransport(){
   };
 }
 const transport = remote ? hubTransport() : webViewTransport();
-const send = (name, args) => transport.send(name, args);
+// 端末では、確認が要る操作は、確認の画面で［実行］してから送る
+const send = (name, args) => { if (!(remote && openConfirm(name, args))) transport.send(name, args); };
 const go = page => send('go', {page});
 
 let state = {};
@@ -208,6 +249,93 @@ let k = 1, ox = 0, oy = 0; // 基準の座標から画面のピクセルへの�
 // 端末の縦向き: 座標は画面の大きさに合わせる（幅 VW は 360〜480、高さ VH は 640 以上。1 が CSS の 1px 以上）
 let portrait = false, VW = W, VH = H;
 let hits = [];
+
+// ---- 端末の操作: 結果と結果待ちの表示、確認の画面 ----
+
+let toast = null, toastTimer = 0, busySince = 0, busyTimer = 0;
+// 操作の結果・断られた理由を、この端末の帯に短く出す。
+function showToast(text, bad){
+  clearTimeout(toastTimer);
+  toast = {text, bad};
+  toastTimer = setTimeout(() => { toast = null; redraw(); }, 4000);
+  redraw();
+}
+function setBusy(on){
+  if (on === !!busySince) return;
+  clearTimeout(busyTimer);
+  busySince = on ? performance.now() : 0;
+  if (on) busyTimer = setTimeout(redraw, 450); // すぐ返る操作では「結果待ち」を出さない
+  redraw();
+}
+
+const CONFIRM_MS = 10000;
+let ask = null, askTimer = 0; // {op, title, note, train, seen, run}
+function closeAsk(){ ask = null; clearTimeout(askTimer); redraw(); }
+// 確認に使う「いまの値」。押せない・画面が違うときは null（seen は PC が作る。列番とキーの状態が入っている）
+function seenNow(op){
+  if (!state.operable) return null;
+  if (op === 'restore') return state.overlay?.kind === 'incident' && state.overlay.canRestore ? state.overlay.seen : null;
+  if (state.screen !== 'route') return null;
+  const v = {shunt:state.shunt, shuntCancel:state.cancel, ignoreAppear:state.ignore, keep:state.keep}[op];
+  return v?.show && v.enabled ? v.seen : null;
+}
+function openConfirm(name, args){
+  const op = name === 'overlay' && args?.action === 'restore' ? 'restore'
+    : name === 'routeToggle' && args?.key === 'keep' ? 'keep'
+    : ['shunt','shuntCancel','ignoreAppear'].includes(name) ? name : null;
+  if (!op) return false;
+  const seen = seenNow(op);
+  if (seen == null) return true;
+  const title = {restore:'特発の復帰', shunt:String(state.shunt?.label || '').replace('\n', ' '), shuntCancel:'入換の取消',
+    keep:`継続乗務を${args?.on ? '入' : '切'}にする`, ignoreAppear:'出現待ちを無視して続ける'}[op];
+  const note = op === 'ignoreAppear' ? '続けると、在線や進路が乱れることがあります。' : '';
+  const run = op === 'restore' ? () => transport.send('restore', {seen}) : op === 'keep'
+    ? () => transport.send('routeToggle', {key:'keep', on:args.on, seen}) : () => transport.send(op, {seen});
+  closeAsk();
+  releaseAll();
+  ask = {op, title, note, train:state.train, seen, run};
+  askTimer = setTimeout(closeAsk, CONFIRM_MS);
+  redraw();
+  return true;
+}
+function drawConfirm(){
+  hits = []; // 確認のあいだは、下のキーは押せない
+  const w = portrait ? VW - 24 : 420, h = 232, px = Math.round((VW - w)/2), py = Math.round((VH - h)/2);
+  rect(px-4, py-4, w+8, h+8, C.k);
+  rect(px, py, w, 40, C.b);
+  [0, 1].forEach(i => frame(px+i, py+i, w-2*i, h-2*i));
+  text(fitText(ask.title, w-16), VW/2, py+21, 16, C.w, 'center');
+  text('列番', VW/2, py+60, 16, C.gray, 'center');
+  text(ask.train || '―', VW/2, py+90, 32, C.w, 'center');
+  wrapLines(ask.note, w-24, 16, 2).forEach((s, i) => text(s, VW/2, py+124 + i*18, 16, C.o, 'center'));
+  const kw = Math.floor((w-36)/2);
+  key('実行', px+12, py+h-72, kw, 60, false, () => { const run = ask.run; closeAsk(); run(); }, 32, {bg:C.o, fg:C.k});
+  key('やめる', px+24+kw, py+h-72, kw, 60, false, closeAsk, 32);
+}
+
+let flash = null, flashTimer = 0; // 押したキーの枠を光らせる（端末だけ）
+function showFlash(h){
+  clearTimeout(flashTimer);
+  flash = h;
+  flashTimer = setTimeout(() => { flash = null; redraw(); }, 180);
+  redraw();
+}
+
+// 帯の中身: この端末の操作の結果・結果待ち・PC のお知らせ。なければ画面名（呼んだ側で描く）。
+function bandNotice(left, top, height, room){
+  const busy = busySince && performance.now() - busySince >= 400;
+  const s = toast ? toast.text : busy ? '結果待ち…' : state.message;
+  if (!s) return false;
+  rect(0, top, VW, height, toast ? (toast.bad ? '#900000' : C.m) : busy ? C.b : C.m);
+  const lines = wrapLines('▶ ' + s, room, 16, 2);
+  lines.forEach((l, i) => text(l, left, top + height/2 + (i-(lines.length-1)/2)*16));
+  return true;
+}
+const needsTake = () => remote && !state.operable && !state.stopped;
+function controlStatus(px, py, align){
+  if (!remote) return;
+  text(state.operable ? '操作中' : state.stopped ? '表示のみ（停止中）' : '表示のみ', px, py, 16, state.operable ? C.g : C.o, align);
+}
 
 // ---- 共通の部品（座標は 660×480 基準） ----
 
@@ -413,6 +541,7 @@ function header(){
   text(fitText(title, 400, size), 14, 18, size);
   text(fitText(state.info || '', 632), 14, 44, 16, state.alert ? C.r : C.w);
   text(speedLine(), 14, 64);
+  controlStatus(300, 64);
   text(state.clock, 648, 20, 32, C.w, 'right');
   text('時刻', 508, 22, 16, C.w, 'right');
   lamps([['サーバー', 488, state.server], ['ゲーム', 580, state.game]], 62);
@@ -421,9 +550,10 @@ function header(){
 }
 function band(title){
   // お知らせがあるあいだは、緑の帯でお知らせを出す。
-  rect(0, HEADER_H, W, 40, state.message ? C.m : C.b);
-  if (state.message) text(fitText('▶ ' + state.message, 530), 14, HEADER_H+20);
-  else bandText('◆' + title, 330, HEADER_H+20);
+  rect(0, HEADER_H, W, 40, C.b);
+  const take = needsTake(), left = take ? 140 : 14;
+  if (!bandNotice(left, HEADER_H, 40, 544 - left)) bandText('◆' + title, 330, HEADER_H+20);
+  if (take) key('操作を取る', 6, HEADER_H+4, 126, 32, false, () => send('takeControl'), 16, {bg:C.o, fg:C.k});
   if (state.incident) key('特発', 556, HEADER_H+8, 60, 24, false, () => send('incident'), 16, {bg:C.r});
   frame(624, HEADER_H+8, 28, 24);
   text('i', 638, HEADER_H+20, 16, C.w, 'center');
@@ -595,7 +725,8 @@ function stateViews(){
 // 進路情報のキー（横向きと縦向きで共通）。
 const statusColor = s => s.includes('待') ? C.y : s.includes('開通') || s === '進路確定' ? C.g : C.w;
 function trackKey(station, track, px, py, w, h){
-  let label = track.replace('（', '\n').replace('）', '').replace('・', '\n');
+  // 「打ち切り・入換」は、幅に入れば1行にする（3行だとキーの枠に触れる）
+  let label = track.replace('（', '\n').replace('）', '').replace('・', measure('打ち切り入換') <= w-6 ? '' : '\n');
   if (label.split('\n').some(r => measure(r) > w-4)) label = label.replace('番線', '番');
   if (!canOperate() && track !== station.track) offKey(label, px, py, w, h);
   else key(label, px, py, w, h, track === station.track,
@@ -616,7 +747,7 @@ function actionKey(v, name, px, py, w, h, style){
 
 // ドア操作の表示とキー（横向きと縦向きで共通）。操作できないときは暗くする。
 const doorSide = name => c => c[name] && c[name] !== '閉' ? ['#f2c037', c[name], '#2a1f00'] : [null, c[name]];
-const doorReady = () => !!state.ready && canOperate();
+const doorReady = () => !remote && !!state.ready; // ドア・ブザーは、まだ端末から操作できない
 const doorDim = () => doorReady() ? 1 : .45;
 function holdKey(label, name, px, py, w, h, color, heldColor){
   key(label, px, py, w, h, false, null, 16, isHeld(name) ? dk(heldColor, 1.5) : dk(color, doorDim()));
@@ -658,7 +789,7 @@ function dispKey(s, px, py, w, h, now, pend, can){
 
 const EMPTY_CARS = Array.from({length:6}, () => ({}));
 const carList = () => state.cars || EMPTY_CARS;
-// 端末からの操作は、まだ受けない（state.operable が入ったら押せる）。
+// 端末では、操作権があるときだけ押せる（押せる条件は、PC が状態に入れて送る）。
 const canOperate = () => !remote || !!state.operable;
 const SCREENS = {
   driver: {title:'運転情報', key:'driver', draw(){
@@ -774,7 +905,7 @@ const SCREENS = {
       else {
         const right = rows.length > COUNT ? 554 : 652, n = picked.options.length;
         const w = Math.min(104, Math.floor((right - x0 - (n-1)*6) / Math.max(1, n)));
-        picked.options.forEach((o, i) => trackKey(picked, o, x0 + i*(w+6), 326, w, 50));
+        picked.options.forEach((o, i) => trackKey(picked, o, x0 + i*(w+6), 323, w, 56));
       }
     }
     if (rows.length > COUNT){ // 表に入りきらないときのページ送り
@@ -1039,12 +1170,15 @@ SCREENS.pair = {title:'端末接続', key:'menu', draw(){
     wrapLines('端末のカメラで QR コードを読み、［許可］してください。', 360).forEach((s, i) => text(s, 292, 130 + i*18));
   text('登録した端末（3台まで）', 292, 184, 16, C.gray);
   const devices = state.devices || [];
+  btn(state.stopped ? '操作を許可' : '操作を止める', 516, 169, 136, 28, true, !!state.stopped, () => send('pairStop', {accept:!state.stopped}));
+  if (state.stopped) text('端末の操作を止めています', 292, 360, 16, C.o);
     if (!devices.length) text('ありません', 292, 214, 16, C.gray);
   devices.forEach((d, i) => {
     const py = 200 + i*52;
     frame(292, py, 360, 46);
       text(fitText(d.name, 270), 300, py+14);
     text(d.connected ? 'つながっています' : 'つながっていません', 300, py+32, 16, d.connected ? C.g : C.gray);
+    if (d.operating) text('操作中', 504, py+32, 16, C.c);
     key('外す', 582, py+4, 64, 38, false, () => send('pairRemove', {id:d.id}));
   });
     wrapLines(state.status, 360, 16, 3).forEach((s, i) => text(s, 292, 372 + i*18, 16, C.o));
@@ -1156,7 +1290,7 @@ function drawOverlay(o){
   if (o.kind === 'incident'){
     btn('復帰', mx, by, mw, bh, !!o.canRestore, false, act('restore'), 32, {bg:C.r});
   } else if (o.kind === 'number'){
-    if (remote) text(fitText(o.go, portrait ? VW - 24 : 290), portrait ? VW/2 : 325, portrait ? by - 16 : by + 22, 16, C.gray, 'center');
+    if (remote && !state.operable) text(fitText(o.go, portrait ? VW - 24 : 290), portrait ? VW/2 : 325, portrait ? by - 16 : by + 22, 16, C.gray, 'center');
     else key(o.go, mx, by, mw, bh, false, act('go'), 16, {bg:C.g, fg:C.k});
   }
 }
@@ -1199,16 +1333,18 @@ function portraitHeader(){
   lamps([['サーバー', lampX, state.server], ['ゲーム', lampX + 84, state.game]], 46);
   text(fitText(state.info || '', VW - 16), 8, 66, 16, state.alert ? C.r : C.w);
   text(speedLine(), 8, 86);
+  controlStatus(VW - 8, 86, 'right');
   hit(0, 0, VW, 36, () => go('train'));
 }
 function portraitBand(title){
-  rect(0, P_HEADER_H, VW, P_BAND_H, state.message ? C.m : C.b);
-  const room = VW - (state.incident ? 104 : 56), cy = P_HEADER_H + P_BAND_H/2;
-  if (state.message) text(fitText('▶ ' + state.message, room), 8, cy);
-  else {
+  rect(0, P_HEADER_H, VW, P_BAND_H, C.b);
+  const take = needsTake(), right = state.incident ? 104 : 48, takeX = VW - right - 116;
+  const room = take ? takeX - 8 : VW - right - 8, cy = P_HEADER_H + P_BAND_H/2;
+  if (!bandNotice(8, P_HEADER_H, P_BAND_H, room - 8)){
     const s = '◆' + title;
     text(s, 2, cy, measure(s, 32) <= room ? 32 : 16);
   }
+  if (take) key('操作を取る', takeX, P_HEADER_H, 112, P_BAND_H, false, () => send('takeControl'), 16, {bg:C.o, fg:C.k});
   if (state.incident) key('特発', VW - 102, P_HEADER_H, 50, P_BAND_H, false, () => send('incident'), 16, {bg:C.r});
   frame(VW - 42, P_HEADER_H + 8, 34, 32);
   text('i', VW - 25, cy, 16, C.w, 'center');
@@ -1345,7 +1481,7 @@ const PORTRAIT = {
   // 1駅を2行（駅・停車・番線 ／ 決め方・状態）にして、列は減らさない。
   route(){
     const rows = state.rows || [], bottom = mainKeysTop();
-    const actionsTop = bottom - 56, togglesTop = actionsTop - 56, tracksTop = togglesTop - 60; // 番線のキーは、3行の文字が入る高さ 52
+    const actionsTop = bottom - 56, togglesTop = actionsTop - 56, tracksTop = togglesTop - 62; // 番線のキーは、3行の文字が枠に触れない高さ 56
     let py = contentTop + 2;
     wrapText(state.note, VW - 16).forEach(s => { if (s){ text(s, 8, py + 8, 16, state.rejected ? C.r : C.w); py += 16; } });
     const top = py + 34, avail = tracksTop - 6 - top;
@@ -1374,10 +1510,10 @@ const PORTRAIT = {
       btn('▼', VW - 52, top + pageH + 8, 48, pageH, routeTop < rows.length - count, false, () => { routeTop += count; routeStation = null; });
     }
     if (picked){
-      if (picked.fixed) text(fitText(`${picked.name}の番線は変更できません`, VW - 16), 8, tracksTop + 24, 16, C.gray);
+      if (picked.fixed) text(fitText(`${picked.name}の番線は変更できません`, VW - 16), 8, tracksTop + 26, 16, C.gray);
       else {
         const n = Math.max(1, picked.options.length), w = Math.min(112, Math.floor((VW - 16 - (n-1)*8) / n));
-        picked.options.forEach((o, i) => trackKey(picked, o, 8 + i*(w+8), tracksTop, w, 52));
+        picked.options.forEach((o, i) => trackKey(picked, o, 8 + i*(w+8), tracksTop, w, 56));
       }
     }
     const third = Math.floor((VW - 32) / 3);
@@ -1536,6 +1672,8 @@ function draw(){
     bottomKeys(screen.key);
   }
   if (state.overlay) drawOverlay(state.overlay);
+  if (ask) drawConfirm();
+  if (flash) [1, 2].forEach(i => frame(flash.px-i, flash.py-i, flash.w+2*i, flash.h+2*i, C.y));
   placePassword();
 }
 let pending = false, ready = false;
@@ -1595,8 +1733,9 @@ addEventListener('pointerdown', e => {
   press = null;
   if (edge){ send('resize', {edge}); return; }
   const p = toBase(e);
-  if (p.py < (portrait ? P_HEADER_H : HEADER_H)){ if (!remote) press = {x:e.clientX, y:e.clientY}; return; }
+  if (p.py < (portrait ? P_HEADER_H : HEADER_H) && !ask){ if (!remote) press = {x:e.clientX, y:e.clientY}; return; }
   const h = hitAt(p);
+  if (remote && h?.fn) showFlash(h);
   if (h && h.hold){
     try { cv.setPointerCapture(e.pointerId); } catch (x) {}
     startHold(e.pointerId, h.hold);
@@ -1633,12 +1772,18 @@ transport.listen(m => {
     clearPick();
   } else if (m.type === 'notice'){
     clearPick(); listPage = 0;
+    if (ask) closeAsk();
     state = {notice:m};
   } else if (m.type === 'state'){
     if (m.screen !== state.screen){ releaseAll(); clearPick(); listPage = 0; }
     if (m.head.overlay && !state.overlay){ releaseAll(); clearPick(); }
     state = {...m.head, ...m.body, screen:m.screen};
     if (!state.overlay) hideLicense();
+    // 確認を出したあとに、列番や押せる条件が変わったら閉じる
+    if (ask && (seenNow(ask.op) !== ask.seen || state.train !== ask.train)){
+      closeAsk();
+      showToast('状態が変わったので、確認を閉じました', true);
+    }
     // 走り出した・操作できなくなったら、選んだ閉・開を取り消す
     if (state.screen === 'door' && pick && (!state.ready || state.locked && pick.startsWith('DoorOpn'))) clearPick();
   }

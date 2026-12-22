@@ -7,7 +7,8 @@ namespace Gokko.Server.Hubs;
 
 /// <summary>
 /// 車両モニターの端末の接続口（/monitor）。PC のクライアントと端末のブラウザの両方がつなぐ。
-/// 中継だけ: PC が作った画面の状態（JSON の文字列）を、中身を見ずに、その PC の端末へ渡す。端末からは表示する画面の指定だけを受ける。
+/// 中継だけ: PC が作った画面の状態（JSON の文字列）を、中身を見ずに、その PC の端末へ渡す。端末の表示する画面の指定と操作は、
+/// その端末の PC へだけ渡し、操作の結果はその端末へだけ返す。操作の内容はログに出さない。
 /// どのメソッドも、呼んだ接続が PC か端末かを <see cref="MonitorDevices"/> で確かめる。コードと合い札はログに出さない。
 /// </summary>
 public sealed class MonitorHub(MonitorDevices devices, CrewRoster crew, MonitorConnections connections, ILogger<MonitorHub> logger) : Hub
@@ -69,6 +70,17 @@ public sealed class MonitorHub(MonitorDevices devices, CrewRoster crew, MonitorC
             await Clients.Client(device).SendAsync(MonitorProtocol.ReceiveState, json);
     }
 
+    [HubMethodName(MonitorProtocol.ServerTime)]
+    public long ServerTime() => devices.Ticks;
+
+    [HubMethodName(MonitorProtocol.SendResult)]
+    public async Task SendResult(string? deviceId, MonitorCommandResult? result)
+    {
+        if (result is not { Session.Length: <= 64, Message.Length: <= 512 }) return;
+        if (devices.Route(Context.ConnectionId, deviceId) is { } device)
+            await Clients.Client(device).SendAsync(MonitorProtocol.ReceiveResult, result);
+    }
+
     // ---- 端末 ----
 
     [HubMethodName(MonitorProtocol.Apply)]
@@ -99,6 +111,15 @@ public sealed class MonitorHub(MonitorDevices devices, CrewRoster crew, MonitorC
         if (devices.ViewTarget(Context.ConnectionId) is not { } to) return false;
         await Clients.Client(to.Host).SendAsync(MonitorProtocol.ReceiveView, to.DeviceId, view);
         return true;
+    }
+
+    [HubMethodName(MonitorProtocol.Command)]
+    public async Task<MonitorResult> Command(MonitorCommand? command)
+    {
+        var outcome = devices.Command(Context.ConnectionId, command);
+        if (outcome is { HostConnection: { } host, DeviceId: { } deviceId })
+            await Clients.Client(host).SendAsync(MonitorProtocol.ReceiveCommand, deviceId, command);
+        return outcome.Result;
     }
 
     public override async Task OnDisconnectedAsync(Exception? exception)
@@ -149,19 +170,23 @@ public sealed class MonitorConnections
     }
 }
 
-/// <summary>期限の切れた端末と申請を、1秒ごとに外す。</summary>
+/// <summary>参加中の端末へ時刻を送り、期限の切れた端末と申請を1秒ごとに外す。</summary>
 public sealed class MonitorExpiry(MonitorDevices devices, MonitorConnections connections, IHubContext<MonitorHub> hub,
     ILogger<MonitorExpiry> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(MonitorProtocol.BeatMs));
+        var ticks = 0;
         try
         {
             while (await timer.WaitForNextTickAsync(stoppingToken))
             {
                 try
                 {
+                    var beat = devices.BeatTargets();
+                    if (beat.Count > 0) await hub.Clients.Clients(beat).SendAsync(MonitorProtocol.ReceiveBeat, devices.Ticks, stoppingToken);
+                    if (++ticks % (1000 / MonitorProtocol.BeatMs) != 0) continue;
                     var expired = devices.Sweep();
                     foreach (var (host, id, applicant) in expired.Requests)
                     {

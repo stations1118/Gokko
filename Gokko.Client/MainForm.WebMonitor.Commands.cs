@@ -84,7 +84,7 @@ public sealed partial class MainForm
 
             // ---- 画面ごと ----
             case "menuItem" when screen == "menu": MonitorMenu(Str(args, "item")); break;
-            case "pairNew" or "pairAnswer" or "pairRemove" when screen == "pair":
+            case "pairNew" or "pairAnswer" or "pairRemove" or "pairStop" when screen == "pair":
                 RunPairCommand(name, Str(args, "id"), Flag(args, "accept"));
                 break;
             case "stateView" when screen == "state":
@@ -100,16 +100,16 @@ public sealed partial class MainForm
             case "track" when screen == "route": MonitorTrack(Str(args, "station"), Str(args, "track")); break;
             case "routeToggle" when screen == "route": MonitorRouteToggle(Str(args, "key"), Flag(args, "on")); break;
             case "depart" when screen == "route":
-                if (Pressable(_departButton)) _ = RequestDepartureFromKeyAsync();
+                if (RouteKey(name).Enabled) _ = RequestDepartureFromKeyAsync();
                 break;
             case "shunt" when screen == "route":
-                if (Pressable(_shuntButton)) _ = ShuntMoveFromKeyAsync();
+                if (RouteKey(name).Enabled) _ = ShuntMoveFromKeyAsync();
                 break;
             case "shuntCancel" when screen == "route":
-                if (Pressable(_shuntCancelButton)) _ = ShuntCancelFromKeyAsync();
+                if (RouteKey(name).Enabled) _ = ShuntCancelFromKeyAsync();
                 break;
             case "ignoreAppear" when screen == "route":
-                if (Pressable(_ignoreAppearButton)) _ = IgnoreAppearFromKeyAsync();
+                if (RouteKey(name).Enabled) _ = IgnoreAppearFromKeyAsync();
                 break;
             case "door" when screen == "door":
                 if (Str(args, "name") is { } door) _crewPanel?.MonitorDoorPress(door); // 走行中の開・名前は CrewController が確かめる
@@ -196,23 +196,21 @@ public sealed partial class MainForm
         _ = SendAcAsync(act, acMode);
     }
 
-    private void MonitorTrack(string? station, string? track)
+    private bool MonitorTrack(string? station, string? track)
     {
-        if (!_routeTab.Enabled || station == null || track == null) return;
-        if (_planShown.FirstOrDefault(p => p.StationId == station) is not { } plan) return;
-        if (TrackReadOnly(plan) || !TrackItems(plan).Contains(track) || track == CurrentTrackText(plan)) return;
+        if (!_routeTab.Enabled || station == null || track == null) return false;
+        if (_planShown.FirstOrDefault(p => p.StationId == station) is not { } plan) return false;
+        if (TrackReadOnly(plan) || !TrackItems(plan).Contains(track) || track == CurrentTrackText(plan)) return false;
         SelectTrack(station, track);
+        return true;
     }
 
     private void MonitorRouteToggle(string? key, bool? on)
     {
         var box = key switch { "permit" => _allowConductorButton, "auto" => _autoTwomanButton, "keep" => _continueButton, _ => null };
-        if (box == null || on is not { } value || !Pressable(box)) return;
+        if (box == null || on is not { } value || !RouteKey(key!).Enabled) return;
         box.Checked = value; // 変えたときの処理は、今の画面のキーと同じ
     }
-
-    /// <summary>進路のキーが、いま出ていて押せるか（押したあと、次の更新まで押せないのも今の画面と同じ）。</summary>
-    private static bool Pressable(Control c) => c.Visible && c.Enabled;
 
     /// <summary>列番のキー。続けてキーボードでも打てるように、入力欄にフォーカスを置く。</summary>
     private void TypeTrainFromMonitor(Action type)

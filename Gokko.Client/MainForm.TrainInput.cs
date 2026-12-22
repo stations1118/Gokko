@@ -10,11 +10,8 @@ namespace Gokko.Client;
 /// </summary>
 public sealed partial class MainForm
 {
-    /// <summary>種別の英字（ダイヤの列番に出てくるもの）。</summary>
-    private static readonly string[] TrainLetters = ["A", "B", "C", "D", "K", "S", "T", "X", "Y", "Z"];
-
-    /// <summary>列番の頭に付ける字（この順に並べる）。</summary>
-    private static readonly string[] TrainPrefixes = ["臨", "回", "試"];
+    private static readonly string[] TrainLetters = TrainNumberInput.Letters;
+    private static readonly string[] TrainPrefixes = TrainNumberInput.Prefixes;
 
     /// <summary>運行設定の説明（［説明］キーで出す）。</summary>
     private const string TrainInputHelp =
@@ -152,16 +149,7 @@ public sealed partial class MainForm
     /// <summary>頭の字（臨・回・試）を付ける・外す。付けるときは 臨→回→試 の順に並べる。</summary>
     private void TogglePrefix(string prefix)
     {
-        var text = _trainBox.Text;
-        var present = new List<string>();
-        while (text.Length > 0 && TrainPrefixes.Contains(text[..1]))
-        {
-            present.Add(text[..1]);
-            text = text[1..];
-        }
-
-        if (!present.Remove(prefix)) present.Add(prefix);
-        _trainBox.Text = string.Concat(TrainPrefixes.Where(present.Contains)) + text;
+        _trainBox.Text = TrainNumberInput.TogglePrefix(_trainBox.Text, prefix);
         _trainBox.SelectionStart = _trainBox.TextLength;
     }
 

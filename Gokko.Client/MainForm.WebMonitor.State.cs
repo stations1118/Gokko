@@ -6,7 +6,7 @@ namespace Gokko.Client;
 /// <summary>
 /// 新しいモニターに送る状態。上の段などの共通の値（head）と、表示中の画面の値（body）だけを送る。
 /// ページは描くだけで、押せる条件はここで決める（操作の受け付けでも同じ関数を使う）。
-/// 端末（<see cref="RemoteMonitorJson"/>）の値は、PC がどの画面を出していても同じになるように、画面の指定を引数で受ける。
+/// 端末（<see cref="RemoteMonitorJson"/>）の値は、PC がどの画面を出していても同じになるように、画面の指定と、端末ごとの入力途中の値を引数で受ける。
 /// </summary>
 public sealed partial class MainForm
 {
@@ -23,7 +23,7 @@ public sealed partial class MainForm
             "state" => StateScreenState(snap, _stateView),
             "route" => RouteState(),
             "door" => DoorState(snap),
-            "train" => TrainInputState(),
+            "train" => TrainInputState(_trainBox.Text),
             "disp" => DispState(_dispDestMode, _dispDestPage, _dispPendType, _dispPendDest, DispKeysEnabled),
             "comm" => new { broadcast = _broadcastPage >= 0 },
             "pair" => PairState(),
@@ -53,21 +53,25 @@ public sealed partial class MainForm
         return ok ? screen : keys["driver"] ? "driver" : "train";
     }
 
-    /// <summary>端末へ送る状態。操作のキーは押せない値にする。ポップは出すかを端末が決めるので、別に送る。</summary>
-    private string RemoteMonitorJson(Snapshot snap, MonitorView view)
+    /// <summary>
+    /// 端末へ送る状態。operable（操作権がある端末）でなければ、操作のキーは押せない値にする。ドア操作は、まだ端末から押せない。
+    /// ポップは出すかを端末が決めるので、別に送る。
+    /// </summary>
+    private string RemoteMonitorJson(Snapshot snap, RemoteDevice device, bool operable)
     {
+        var view = device.View;
         var screen = RemoteScreen(view.Screen);
         var stateView = Enum.GetNames<StateView>().Contains(view.StateView) ? Enum.Parse<StateView>(view.StateView) : StateView.Run;
         object body = screen switch
         {
             "conductor" => ConductorState(snap),
-            "ac" => AcScreenState(snap, remote: true),
+            "ac" => AcScreenState(snap, device, operable),
             "menu" => new { items = MonitorMenuItems().ToDictionary(x => x.Key, x => x.Value && x.Key is "route" or "door" or "state" or "ac" or "broadcast" or "radio") },
             "state" => StateScreenState(snap, stateView),
-            "route" => RouteState(remote: true),
+            "route" => RouteState(operable),
             "door" => DoorState(snap),
-            "train" => TrainInputState(),
-            "disp" => DispState(view.DestMode, view.DestPage, null, null, false),
+            "train" => TrainInputState(device.TrainDraft ?? _confirmedTrain),
+            "disp" => DispState(view.DestMode, view.DestPage, device.PendType, device.PendDest, operable && DispKeysEnabled),
             "comm" => new { broadcast = _broadcastPage >= 0 },
             "broadcast" or "radio" => new { }, // 今のブラウザのページの案内だけ
             _ => DriverState(snap)
@@ -81,11 +85,13 @@ public sealed partial class MainForm
         };
         var pops = new
         {
-            incident = _incidentActive ? new { kind = "incident", title = "▲　特 発 作 動 中", text = _incidentLabel.Text, go = "", canRestore = false } : null,
-            number = numberCheck == null ? null : new { kind = "number", title = "列車番号確認", text = numberCheck, go = "列車番号は PC で設定します", canRestore = false },
-            help = view.Help ? new { kind = "help", title = "説明　―　" + _pages[page].Title, text = HelpTextOf(page), go = "", canRestore = false } : null
+            incident = _incidentActive ? new { kind = "incident", title = "▲　特 発 作 動 中", text = _incidentLabel.Text, go = "",
+                canRestore = operable && RouteKey("restore").Enabled, seen = RouteKey("restore").Seen } : null,
+            number = numberCheck == null ? null : new { kind = "number", title = "列車番号確認", text = numberCheck,
+                go = operable ? "運行設定へ" : "列車番号は PC で設定します", canRestore = false, seen = "" },
+            help = view.Help ? new { kind = "help", title = "説明　―　" + _pages[page].Title, text = HelpTextOf(page), go = "", canRestore = false, seen = "" } : null
         };
-        return JsonSerializer.Serialize(new { type = "state", screen, head = HeadState(snap, null), body, pops });
+        return JsonSerializer.Serialize(new { type = "state", screen, head = HeadState(snap, null), body, pops, operable, stopped = _control.Stopped });
     }
 
     /// <summary>状態の色を、ページの色にする。</summary>
@@ -188,11 +194,12 @@ public sealed partial class MainForm
         return new { down = MonitorDown, cars };
     }
 
-    private object AcScreenState(Snapshot snap, bool remote = false)
+    /// <summary>空調設定の値。端末では、PC の個別設定の選び方を写さず、端末ごとの選び方を使う。</summary>
+    private object AcScreenState(Snapshot snap, RemoteDevice? device = null, bool operable = false)
     {
-        // 端末では、PC の個別設定の選び方を写さない
-        var can = !remote && AcKeysEnabled;
-        var individual = !remote && _acPage >= 0 && _acIndividualKey.Checked;
+        var can = device == null ? AcKeysEnabled : operable && AcKeysEnabled;
+        var individual = device?.Individual ?? (_acPage >= 0 && _acIndividualKey.Checked);
+        var selected = device?.Cars ?? _acSelected;
         var panto = PantoState(snap);
         var cars = Enumerable.Range(0, snap.Cars).Select(i => new
         {
@@ -201,15 +208,15 @@ public sealed partial class MainForm
             set = SetCell(snap, i).Text,
             mode = ModeCell(snap, i).Text,
             fan = FanCell(snap, i).Text,
-            sel = individual && _acSelected.Contains(i),
+            sel = individual && selected.Contains(i),
             panto = panto[i]
         }).ToArray();
         // 対象の号車がすべて同じなら、そのモードのキーを点ける
-        var targets = Enumerable.Range(0, snap.Cars).Where(i => !individual || _acSelected.Contains(i)).Select(i => snap.Server[i]).ToList();
+        var targets = Enumerable.Range(0, snap.Cars).Where(i => !individual || selected.Contains(i)).Select(i => snap.Server[i]).ToList();
         var known = targets.Count > 0 && targets.All(c => c != null);
         var mode = known && targets.All(c => c!.Mode == targets[0]!.Mode) ? targets[0]!.Mode.ToString() : "";
         var fan = known && targets.All(c => c!.Fan);
-        return new { down = MonitorDown, cars, can, individual, step = !remote && AcStepEnabled(snap), mode, fan };
+        return new { down = MonitorDown, cars, can, individual, step = can && AcStepEnabled(snap), mode, fan };
     }
 
     private object StateScreenState(Snapshot snap, StateView view)
@@ -238,12 +245,40 @@ public sealed partial class MainForm
         return new { down = MonitorDown, view = view.ToString(), ampMax = AmpMax, bcMax = BcMax, cars };
     }
 
-    private object RouteState(bool remote = false)
+    /// <summary>進路情報のキーの、いま出すか・押せるか。画面の部品の Visible は見ない（PC がほかの画面を出していても同じ値にする）。</summary>
+    private MonitorKeyState RouteKey(string key)
+    {
+        var crewKeys = _role == CrewRole.Driver && _crewPanel != null;
+        MonitorKeyState Of(bool show, Control c, bool on = false, string detail = "") => new(show, show && c.Enabled, on, $"{MonitorTrain}\n{detail}");
+        return key switch
+        {
+            "permit" => Of(crewKeys, _allowConductorButton, _allowConductorButton.Checked),
+            "auto" => Of(crewKeys, _autoTwomanButton, _autoTwomanButton.Checked),
+            "keep" => Of(true, _continueButton, _continueButton.Checked, _continueButton.Checked ? "入" : "切"),
+            "depart" => Of(!_shuntBusy, _departButton),
+            "shunt" => Of(_shuntShown, _shuntButton, detail: _shuntButton.Text),
+            "shuntCancel" => Of(_shuntBusy, _shuntCancelButton, detail: $"{_shuntButton.Text}\n{_shuntCancelButton.Text}"),
+            "ignoreAppear" => Of(_ignoreShown, _ignoreAppearButton),
+            "restore" => new(_incidentActive, _incidentActive && CanRestore, false, $"{MonitorTrain}\n{_incidentLabel.Text}"),
+            _ => default
+        };
+    }
+
+    private object RouteState(bool operable = true)
     {
         var shared = _routeTab.Enabled;
-        var crewKeys = _role == CrewRole.Driver && _crewPanel != null;
-        object Key(Button b, bool show) => new { show, label = b.Text, enabled = !remote && show && b.Enabled };
-        object Toggle(CheckBox b, bool show) => new { show, on = b.Checked, enabled = !remote && show && b.Enabled };
+        object Key(string key, Button b)
+        {
+            var k = RouteKey(key);
+            return new { show = k.Show, label = b.Text, enabled = operable && k.Enabled, seen = k.Seen };
+        }
+
+        object Toggle(string key)
+        {
+            var k = RouteKey(key);
+            return new { show = k.Show, on = k.On, enabled = operable && k.Enabled, seen = k.Seen };
+        }
+
         return new
         {
             note = _routeMessage.Text,
@@ -259,13 +294,13 @@ public sealed partial class MainForm
                 @fixed = !shared || TrackReadOnly(p),
                 options = TrackItems(p).ToArray()
             }).ToArray(),
-            permit = Toggle(_allowConductorButton, crewKeys),
-            auto = Toggle(_autoTwomanButton, crewKeys),
-            keep = Toggle(_continueButton, true),
-            depart = Key(_departButton, !_shuntBusy),
-            shunt = Key(_shuntButton, _shuntShown),
-            cancel = Key(_shuntCancelButton, _shuntBusy),
-            ignore = Key(_ignoreAppearButton, _ignoreShown)
+            permit = Toggle("permit"),
+            auto = Toggle("auto"),
+            keep = Toggle("keep"),
+            depart = Key("depart", _departButton),
+            shunt = Key("shunt", _shuntButton),
+            cancel = Key("shuntCancel", _shuntCancelButton),
+            ignore = Key("ignoreAppear", _ignoreAppearButton)
         };
     }
 
@@ -283,9 +318,8 @@ public sealed partial class MainForm
         return new { down = MonitorDown, ready = door.Ready, locked = door.Locked, cars };
     }
 
-    private object TrainInputState()
+    private object TrainInputState(string input)
     {
-        var input = _trainBox.Text;
         return new
         {
             input,

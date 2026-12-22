@@ -21,6 +21,7 @@ public sealed class MonitorLink
     public event Action<string>? RequestCancelled;
     public event Action<string, MonitorView>? ViewChanged;
     public event Action? Replaced;
+    public event Action<string, MonitorCommand>? CommandReceived;
 
     public bool IsHosted => _hosted && _conn?.State == HubConnectionState.Connected;
 
@@ -61,6 +62,11 @@ public sealed class MonitorLink
 
     public Task SendStateAsync(string deviceId, string json) => SendAsync(MonitorProtocol.SendState, deviceId, json);
 
+    /// <summary>サーバーの時刻（分からなければ null）。</summary>
+    public async Task<long?> ServerTimeAsync() => await InvokeAsync<long?>(MonitorProtocol.ServerTime);
+
+    public Task SendResultAsync(string deviceId, MonitorCommandResult result) => SendAsync(MonitorProtocol.SendResult, deviceId, result);
+
     private async Task<T?> InvokeAsync<T>(string method, params object[] args)
     {
         var conn = _conn;
@@ -92,6 +98,7 @@ public sealed class MonitorLink
                 conn.On<MonitorRequest>(MonitorProtocol.ReceiveRequest, r => Requested?.Invoke(r));
                 conn.On<string>(MonitorProtocol.ReceiveRequestCancelled, id => RequestCancelled?.Invoke(id));
                 conn.On<string, MonitorView>(MonitorProtocol.ReceiveView, (id, view) => ViewChanged?.Invoke(id, view));
+                conn.On<string, MonitorCommand>(MonitorProtocol.ReceiveCommand, (id, command) => CommandReceived?.Invoke(id, command));
                 conn.On(MonitorProtocol.ReceiveReplaced, () =>
                 {
                     _hosted = false;

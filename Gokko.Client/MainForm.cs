@@ -64,6 +64,7 @@ public sealed partial class MainForm : Form
 
     /// <summary>ダイヤにあるか、サーバーに確かめた列車番号（同じ番号は1回だけ確かめる）。</summary>
     private string _checkedTrain = "";
+    private string _quietTrain = ""; // 端末で確定した列番（ダイヤになくても PC にウィンドウを出さない）
     private bool _checking;
     private readonly Label _modeLabel = new();
     private readonly Label _serverLabel = new();
@@ -224,34 +225,52 @@ public sealed partial class MainForm : Form
 
     // ---- 進路のキーの処理（今の画面と車両モニターで共通） ----
 
-    private async Task RequestDepartureFromKeyAsync()
+    private async Task RequestDepartureFromKeyAsync() => ShowMessage(await RequestDepartureCoreAsync());
+
+    private async Task ShuntMoveFromKeyAsync() => ShowMessage(await ShuntMoveCoreAsync());
+
+    // …CoreAsync は、キーを押せなくしてサーバーへ送り、結果の文を返す（端末の操作では、PC に出さずに端末へ返す。確認のウィンドウは出さない）
+
+    private Task<string> RequestDepartureCoreAsync()
     {
         _departButton.Enabled = false;
-        ShowMessage(await _server.RequestDepartureAsync());
+        return _server.RequestDepartureAsync();
     }
 
-    private async Task ShuntMoveFromKeyAsync()
+    private Task<string> ShuntMoveCoreAsync()
     {
         _shuntButton.Enabled = false;
-        ShowMessage(await _server.ShuntMoveAsync());
+        return _server.ShuntMoveAsync();
+    }
+
+    private async Task<string> ShuntCancelCoreAsync()
+    {
+        _shuntCancelButton.Enabled = false;
+        var message = await _server.ShuntCancelAsync();
+        _shuntCancelButton.Enabled = true;
+        return message;
+    }
+
+    private async Task<string> IgnoreAppearCoreAsync()
+    {
+        _ignoreAppearButton.Enabled = false;
+        var message = await _server.IgnoreAppearCheckAsync();
+        _ignoreAppearButton.Enabled = true;
+        return message;
     }
 
     private async Task ShuntCancelFromKeyAsync()
     {
         if (MessageBox.Show(this, "入換をやめますか？\n残した在線は、ふつうの継続乗務の在線に戻ります。", "入換の取消",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
-        _shuntCancelButton.Enabled = false;
-        ShowMessage(await _server.ShuntCancelAsync());
-        _shuntCancelButton.Enabled = true;
+        ShowMessage(await ShuntCancelCoreAsync());
     }
 
     private async Task IgnoreAppearFromKeyAsync()
     {
         if (MessageBox.Show(this, $"{_routeMessage.Text}\n\nこのまま続けますか？\n続けると、同じ列車が2本になったり、在線が飛んだりして、進路が乱れることがあります。",
                 "確認", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
-        _ignoreAppearButton.Enabled = false;
-        ShowMessage(await _server.IgnoreAppearCheckAsync());
-        _ignoreAppearButton.Enabled = true;
+        ShowMessage(await IgnoreAppearCoreAsync());
     }
 
     // ---- モニターの画面（上の段・見出しの帯・中身・切替キー）。横長の1画面に全部収める（スクロールしない） ----
@@ -1079,11 +1098,12 @@ public sealed partial class MainForm : Form
         Close();
     }
 
-    private async Task RestoreAsync()
+    private async Task RestoreAsync() => ShowMessage(await RestoreCoreAsync());
+
+    private async Task<string> RestoreCoreAsync()
     {
         _restoreButton.Enabled = false;
-        var result = await _server.RestoreAsync();
-        ShowMessage(result.Message);
+        return (await _server.RestoreAsync()).Message;
     }
 
     // =====================================================================================
@@ -1241,10 +1261,23 @@ public sealed partial class MainForm : Form
         _lastApproval = a.State;
     }
 
-    /// <summary>「確定」ボタン: 入力欄の列番を使う列番にする（空ならシナリオの列番）。ダイヤになければ知らせる。</summary>
-    private async Task ConfirmTrainAsync()
+    /// <summary>
+    /// 「確定」ボタン: 入力欄の列番を使う列番にする（空ならシナリオの列番）。ダイヤになければ知らせる。
+    /// fromDevice は端末で入れた列番。PC の入力途中の欄は書き換えず、結果の文は PC に出さずに返し、確認のウィンドウも出さない。
+    /// </summary>
+    private async Task<string> ConfirmTrainAsync(string? fromDevice = null)
     {
-        _confirmedTrain = _trainBox.Text.Trim();
+        var message = "";
+        void Tell(string text)
+        {
+            message = text;
+            if (fromDevice == null) ShowMessage(text);
+        }
+
+        var typing = _trainBox.Text.Trim() != _confirmedTrain; // PC で入力途中
+        _confirmedTrain = (fromDevice ?? _trainBox.Text).Trim();
+        _quietTrain = fromDevice == null ? "" : _confirmedTrain;
+        if (fromDevice != null && !typing) _trainBox.Text = _confirmedTrain;
         _config.TrainNumber = _confirmedTrain;
         _config.Save();
         UpdateTrainBoxColor();
@@ -1262,23 +1295,24 @@ public sealed partial class MainForm : Form
         var train = EffectiveTrainNumber(_game.Latest);
         if (train.Length == 0)
         {
-            ShowMessage("列番を確定しました（シナリオの列番を使います。ゲームに接続すると分かります）" + note);
-            return;
+            Tell("列番を確定しました（シナリオの列番を使います。ゲームに接続すると分かります）" + note);
+            return message;
         }
 
         if (_mode != ShareMode.Shared || !_server.IsJoined)
         {
-            ShowMessage($"列番を {train} に確定しました" + (_mode == ShareMode.Shared ? "（サーバーに接続すると、ダイヤにあるか確かめます）" : "") + note);
+            Tell($"列番を {train} に確定しました" + (_mode == ShareMode.Shared ? "（サーバーに接続すると、ダイヤにあるか確かめます）" : "") + note);
             _checkedTrain = "";
-            return;
+            return message;
         }
 
-        if (reconnecting) ShowMessage("TRAIN CREW につなぎ直します");
-        await CheckTrainAsync(train, quietWhenFound: false);
+        if (reconnecting) Tell("TRAIN CREW につなぎ直します");
+        await CheckTrainAsync(train, quietWhenFound: false, fromDevice == null ? null : Tell);
+        return message;
     }
 
     /// <summary>ダイヤにある列番か、サーバーに確かめる。なければ「種別進路で構成します」と知らせる。</summary>
-    private async Task CheckTrainAsync(string train, bool quietWhenFound)
+    private async Task CheckTrainAsync(string train, bool quietWhenFound, Action<string>? tellDevice = null)
     {
         _checking = true;
         try
@@ -1286,13 +1320,16 @@ public sealed partial class MainForm : Form
             var result = await _server.CheckTrainAsync(train);
             if (result == null) return; // 送れなければ、次の周期で確かめ直す
             _checkedTrain = train;
+            var tell = tellDevice ?? ShowMessage;
             if (result.Found)
             {
-                if (!quietWhenFound) ShowMessage(result.Message);
+                if (!quietWhenFound) tell(result.Message);
                 return;
             }
 
-            ShowMessage(result.Message);
+            tell(result.Message);
+            // 端末で確定した列番は、後で確かめ直したときも PC に確認のウィンドウを出さない
+            if (tellDevice != null || train == _quietTrain) return;
             BeginInvoke(() => MessageBox.Show(this, result.Message, "列車番号", MessageBoxButtons.OK, MessageBoxIcon.Warning));
         }
         finally
