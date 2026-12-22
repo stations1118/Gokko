@@ -61,6 +61,9 @@ builder.Services.AddSingleton<ProtectionRadio>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<RadioPhones>(); // スマホの列車無線（受話器）
 builder.Services.AddSingleton<ConductorPhones>(); // スマホの車掌盤（PC の車掌用操作盤のリモコン。中継だけ）
+builder.Services.AddSingleton<MonitorDevices>(); // 車両モニターを端末のブラウザに表示する（登録は保存しない。中継だけ）
+builder.Services.AddSingleton<MonitorConnections>();
+builder.Services.AddHostedService<MonitorExpiry>();
 builder.Services.AddSingleton<RadioMonitors>(); // 列車無線のモニター（受信だけ。radio-monitor.html）
 builder.Services.AddSingleton<TrainRadio>();
 builder.Services.AddSingleton<DispatcherProtection>();
@@ -243,9 +246,14 @@ app.UseRadioLogSwitch(options.RadioLog); // 交信の記録を止めていて、
 app.UseSandboxMark(options); // サンドボックスのときだけ、すべての画面に帯を出す
 
 // 管理画面・ダイヤグラムの画面は、差し替えたらすぐ反映されるように、毎回確かめさせる（古い diapanel.js が残らないように）
+// フォント（wwwroot/fonts の .ttf）は中身が変わらないので、30日キャッシュさせる
+var contentTypes = new Microsoft.AspNetCore.StaticFiles.FileExtensionContentTypeProvider();
+contentTypes.Mappings[".ttf"] = "font/ttf";
 app.UseStaticFiles(new StaticFileOptions
 {
-    OnPrepareResponse = ctx => ctx.Context.Response.Headers.CacheControl = "no-cache"
+    ContentTypeProvider = contentTypes,
+    OnPrepareResponse = ctx => ctx.Context.Response.Headers.CacheControl =
+        ctx.File.Name.EndsWith(".ttf", StringComparison.OrdinalIgnoreCase) ? "public, max-age=2592000" : "no-cache"
 });
 app.MapGet("/", () => Results.Redirect("/admin.html"));
 app.MapGet("/healthz", (PlayerRegistry players, ConnectedClients connected, IncidentManager incidents) =>
@@ -257,6 +265,7 @@ app.MapHub<RadioMonitorHub>(RadioMonitorHub.Path);
 app.MapHub<ExtensionHub>(ExtensionProtocol.HubPath);
 app.MapHub<OnboardPhoneHub>(OnboardPhoneHub.Path); // 乗務タブレット（スマホ）のマイクで放送装置に話す
 app.MapHub<ConductorPhoneHub>(ConductorPhoneProtocol.HubPath); // スマホの車掌盤（タッチでドア扱い）
+app.MapHub<MonitorHub>(MonitorProtocol.HubPath); // 車両モニターの端末（タブレット・スマホに表示）
 app.MapAdminEndpoints(options);
 app.MapSandboxEndpoints(options); // サンドボックスの印と、本番との切り替え（admin.html）
 app.MapServerRestart(options, dataDir); // サーバーの再起動（司令用管理画面。管理者だけ。systemd に起こし直してもらう）

@@ -51,6 +51,20 @@ internal static class BorderlessWindow
         SendMessage(form.Handle, WM_NCLBUTTONDOWN, (IntPtr)HTCAPTION, IntPtr.Zero);
     }
 
+    /// <summary>ウィンドウを、指定した端・角（"left"・"topright" など）から大きさを変える操作に入る。知らない名前は何もしない。</summary>
+    public static void BeginResize(Form form, string edge)
+    {
+        var hit = edge switch
+        {
+            "left" => HTLEFT, "right" => HTRIGHT, "top" => HTTOP, "bottom" => HTBOTTOM,
+            "topleft" => HTTOPLEFT, "topright" => HTTOPRIGHT, "bottomleft" => HTBOTTOMLEFT, "bottomright" => HTBOTTOMRIGHT,
+            _ => 0
+        };
+        if (hit == 0) return;
+        ReleaseCapture();
+        SendMessage(form.Handle, WM_NCLBUTTONDOWN, (IntPtr)hit, IntPtr.Zero);
+    }
+
     /// <summary>
     /// この部品（と、その中の部品すべて）を押したまま少し動かしたら、ウィンドウを動かす。動かさずに離せば、ふつうのクリック。
     /// </summary>

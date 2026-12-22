@@ -35,24 +35,29 @@ public sealed partial class MainForm
         inner.SetColumnSpan(_numberCheckLabel, 2);
         _numberCheckGo.Font = new Font(Font.FontFamily, 14f, FontStyle.Bold);
         _numberCheckGo.BackColor = Mon.Green;
-        _numberCheckGo.Click += (_, _) =>
-        {
-            _numberCheckDismissed = _server.State?.NumberCheck ?? "";
-            ShowNumberCheckPopup(false);
-            ShowTrainInput(); // 列番はユーザーが打ち直す
-        };
+        _numberCheckGo.Click += (_, _) => GoFromNumberCheck();
         inner.Controls.Add(_numberCheckGo, 0, 1);
         var close = new MonitorKey { Text = "閉じる", Dock = DockStyle.Fill, Margin = new Padding(6, 0, 0, 0) };
-        close.Click += (_, _) =>
-        {
-            _numberCheckDismissed = _server.State?.NumberCheck ?? "";
-            ShowNumberCheckPopup(false);
-        };
+        close.Click += (_, _) => CloseNumberCheck();
         inner.Controls.Add(close, 1, 1);
         _numberCheckPopup.Controls.Add(inner);
         _numberCheckPopup.Controls.Add(title);
         _pageHost.Controls.Add(_numberCheckPopup);
         _pageHost.Resize += (_, _) => PlaceNumberCheckPopup();
+    }
+
+    /// <summary>［閉じる］（同じお知らせのあいだは、ひとりでには出さない）。</summary>
+    private void CloseNumberCheck()
+    {
+        _numberCheckDismissed = _server.State?.NumberCheck ?? "";
+        ShowNumberCheckPopup(false);
+    }
+
+    /// <summary>［（折返の列番）にする］: 閉じて、列車番号の画面を出す。</summary>
+    private void GoFromNumberCheck()
+    {
+        CloseNumberCheck();
+        ShowTrainInput(); // 列番はユーザーが打ち直す
     }
 
     private void PlaceNumberCheckPopup()

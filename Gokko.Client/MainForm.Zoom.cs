@@ -69,7 +69,8 @@ public sealed partial class MainForm
             // 本体の文字を先に変える（明示していない部品は、これを引き継ぐ）
             Font = ScaledFont(root.Font!, z);
             Padding = Sc(root.Padding, z);
-            foreach (Control c in Controls) ScaleControl(c, z, old);
+            foreach (Control c in Controls)
+                if (c != _monitorWeb) ScaleControl(c, z, old); // 新しいモニターは、ページがウィンドウに合わせて縮尺を変える
             MinimumSize = MinimumWindowSize(z);
         }
         finally
@@ -109,7 +110,8 @@ public sealed partial class MainForm
             foreach (Control child in c.Controls) Walk(child);
         }
 
-        foreach (Control c in Controls) Walk(c);
+        foreach (Control c in Controls)
+            if (c != _monitorWeb) Walk(c);
         if (added) PerformLayoutAll(this);
     }
 

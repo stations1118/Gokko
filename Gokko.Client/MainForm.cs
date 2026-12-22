@@ -110,6 +110,7 @@ public sealed partial class MainForm : Form
     private DateTime _messageUntil = DateTime.MinValue;
     private string _planKey = "";
     private bool _updatingPlan; // 画面の更新で番線を書き換えている間は、ユーザーの選択として扱わない
+    private List<StationPlanView> _planShown = []; // 進路の表に出している予定（車両モニターも使う）
     private readonly CrewSession _crew; // ログインしている乗務員（社員番号と合い札）
 
     public MainForm(ClientConfig config, ShareMode mode, CrewSession crew, CrewRole role = CrewRole.Driver)
@@ -172,40 +173,18 @@ public sealed partial class MainForm : Form
         _restoreButton.Click += async (_, _) => await RestoreAsync();
 
         _departButton.Font = new Font(Font.FontFamily, 12f, FontStyle.Bold);
-        _departButton.Click += async (_, _) =>
-        {
-            _departButton.Enabled = false;
-            ShowMessage(await _server.RequestDepartureAsync());
-        };
+        _departButton.Click += async (_, _) => await RequestDepartureFromKeyAsync();
 
         _shuntButton.Font = new Font(Font.FontFamily, 11f, FontStyle.Bold);
-        _shuntButton.Click += async (_, _) =>
-        {
-            _shuntButton.Enabled = false;
-            ShowMessage(await _server.ShuntMoveAsync());
-        };
+        _shuntButton.Click += async (_, _) => await ShuntMoveFromKeyAsync();
 
         _shuntCancelButton.Font = new Font(Font.FontFamily, 9.5f, FontStyle.Bold);
-        _shuntCancelButton.Click += async (_, _) =>
-        {
-            if (MessageBox.Show(this, "入換をやめますか？\n残した在線は、ふつうの継続乗務の在線に戻ります。", "入換の取消",
-                    MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
-            _shuntCancelButton.Enabled = false;
-            ShowMessage(await _server.ShuntCancelAsync());
-            _shuntCancelButton.Enabled = true;
-        };
+        _shuntCancelButton.Click += async (_, _) => await ShuntCancelFromKeyAsync();
 
         _ignoreAppearButton.Font = new Font(Font.FontFamily, 9.5f, FontStyle.Bold);
         _ignoreAppearButton.BackColor = Mon.Orange;
         _ignoreAppearButton.ForeColor = Color.Black;
-        _ignoreAppearButton.Click += async (_, _) =>
-        {
-            if (MessageBox.Show(this, $"{_routeMessage.Text}\n\nこのまま続けますか？\n続けると、同じ列車が2本になったり、在線が飛んだりして、進路が乱れることがあります。",
-                    "確認", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
-            _ignoreAppearButton.Enabled = false;
-            ShowMessage(await _server.IgnoreAppearCheckAsync());
-            _ignoreAppearButton.Enabled = true;
-        };
+        _ignoreAppearButton.Click += async (_, _) => await IgnoreAppearFromKeyAsync();
 
         Controls.Add(BuildLayout());
         if (_role != CrewRole.Driver) _continueButton.Enabled = false; // 継続乗務は運転士が扱う
@@ -229,6 +208,7 @@ public sealed partial class MainForm : Form
         StartTrainRadio();
         StartOnboard();
         StartMonitor();
+        SetupWebMonitor();
         _game.Start();
         UpdateView(null);
         if (Math.Abs(_zoomValue - 1.0) > 0.001) ApplyZoom(_zoomValue, resizeWindow: false); // 前の拡大率を、作ったあとの中身に掛ける
@@ -240,6 +220,38 @@ public sealed partial class MainForm : Form
             if (Environment.GetEnvironmentVariable("GOKKO_PASSWORD") is { } pw) _passwordBox.Text = pw;
             Shown += async (_, _) => await ToggleConnectionAsync();
         }
+    }
+
+    // ---- 進路のキーの処理（今の画面と車両モニターで共通） ----
+
+    private async Task RequestDepartureFromKeyAsync()
+    {
+        _departButton.Enabled = false;
+        ShowMessage(await _server.RequestDepartureAsync());
+    }
+
+    private async Task ShuntMoveFromKeyAsync()
+    {
+        _shuntButton.Enabled = false;
+        ShowMessage(await _server.ShuntMoveAsync());
+    }
+
+    private async Task ShuntCancelFromKeyAsync()
+    {
+        if (MessageBox.Show(this, "入換をやめますか？\n残した在線は、ふつうの継続乗務の在線に戻ります。", "入換の取消",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        _shuntCancelButton.Enabled = false;
+        ShowMessage(await _server.ShuntCancelAsync());
+        _shuntCancelButton.Enabled = true;
+    }
+
+    private async Task IgnoreAppearFromKeyAsync()
+    {
+        if (MessageBox.Show(this, $"{_routeMessage.Text}\n\nこのまま続けますか？\n続けると、同じ列車が2本になったり、在線が飛んだりして、進路が乱れることがあります。",
+                "確認", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        _ignoreAppearButton.Enabled = false;
+        ShowMessage(await _server.IgnoreAppearCheckAsync());
+        _ignoreAppearButton.Enabled = true;
     }
 
     // ---- モニターの画面（上の段・見出しの帯・中身・切替キー）。横長の1画面に全部収める（スクロールしない） ----
@@ -467,11 +479,15 @@ public sealed partial class MainForm : Form
     }
 
 
+    private static readonly string[] BuzzerNames = ["Long", "ShortLong", "ShortShort", "None"];
+    private static readonly string[] BuzzerTexts = ["－（長く1回）", "・－", "・・", "鳴らさない"];
+    private static string BuzzerNote => $"停車予告は、止まる駅の停目の {AutoConductor.NoticeDistance:0}m 手前で1回鳴らします。";
+
     /// <summary>ブザー設定: 発車合図と停車予告を、選んだらすぐ保存する。</summary>
     private Control BuildBuzzerView(CrewController crew)
     {
-        string[] names = ["Long", "ShortLong", "ShortShort", "None"];
-        string[] texts = ["－（長く1回）", "・－", "・・", "鳴らさない"];
+        var names = BuzzerNames;
+        var texts = BuzzerTexts;
         var table = new TableLayoutPanel { ColumnCount = 2, Padding = new Padding(8), AutoSize = true, Dock = DockStyle.Top };
         table.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
         table.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 260));
@@ -486,7 +502,7 @@ public sealed partial class MainForm : Form
         }
         var depart = Add("発車合図", _config.AutoConductorDepartBuzzer);
         var stop = Add("停車予告", _config.AutoConductorStopBuzzer);
-        var note = new Label { Text = $"停車予告は、止まる駅の停目の {AutoConductor.NoticeDistance:0}m 手前で1回鳴らします。", AutoSize = true, ForeColor = Mon.Dim, Margin = new Padding(0, 8, 0, 0) };
+        var note = new Label { Text = BuzzerNote, AutoSize = true, ForeColor = Mon.Dim, Margin = new Padding(0, 8, 0, 0) };
         table.Controls.Add(note);
         table.SetColumnSpan(note, 2);
         void Save(object? _, EventArgs __) => crew.SetAutoConductorStyle(names[depart.SelectedIndex], names[stop.SelectedIndex]);
@@ -518,16 +534,19 @@ public sealed partial class MainForm : Form
         _restoreButton.Margin = new Padding(0, 0, 6, 0);
         inner.Controls.Add(_restoreButton, 0, 1);
         var close = new MonitorKey { Text = "閉じる", Dock = DockStyle.Fill, Margin = new Padding(6, 0, 0, 0) };
-        close.Click += (_, _) =>
-        {
-            _incidentDismissed = IncidentKey(_server.State?.VisibleIncidents);
-            ShowIncidentPopup(false);
-        };
+        close.Click += (_, _) => CloseIncidentPopup();
         inner.Controls.Add(close, 1, 1);
         _incidentPopup.Controls.Add(inner);
         _incidentPopup.Controls.Add(title);
         _pageHost.Controls.Add(_incidentPopup);
         _pageHost.Resize += (_, _) => PlaceIncidentPopup();
+    }
+
+    /// <summary>特発のポップの［閉じる］（同じ特発のあいだは、ひとりでには出さない）。</summary>
+    private void CloseIncidentPopup()
+    {
+        _incidentDismissed = IncidentKey(_server.State?.VisibleIncidents);
+        ShowIncidentPopup(false);
     }
 
     private void PlaceIncidentPopup()
@@ -707,20 +726,39 @@ public sealed partial class MainForm : Form
             if (_updatingPlan || e.RowIndex < 0 || _planGrid.Columns[e.ColumnIndex].Name != "Track") return;
             var row = _planGrid.Rows[e.RowIndex];
             if (row.Tag is not string stationId || row.Cells["Track"].Value is not string text) return;
-            if (text == "通過")
-            {
-                _trackChoices.Remove(stationId);
-                _endChoices.Remove(stationId);
-            }
-            else if (Regex.Match(text, @"^(\d+)番線") is { Success: true } m && int.TryParse(m.Groups[1].Value, out var t))
-            {
-                _trackChoices[stationId] = t;
-                // 「◯番線（打ち切り・入換）」: この駅で打ち切って、入りきったら入換（引上げ）を要求できるようにする
-                if (text.Contains(EndShuntSuffix)) _endChoices[stationId] = t;
-                else _endChoices.Remove(stationId);
-            }
+            SelectTrack(stationId, text);
         };
     }
+
+    /// <summary>番線を選んだ（今の画面と車両モニターで共通）。text は番線の欄の文字（<see cref="TrackItems"/>）。</summary>
+    private void SelectTrack(string stationId, string text)
+    {
+        if (text == "通過")
+        {
+            _trackChoices.Remove(stationId);
+            _endChoices.Remove(stationId);
+        }
+        else if (Regex.Match(text, @"^(\d+)番線") is { Success: true } m && int.TryParse(m.Groups[1].Value, out var t))
+        {
+            _trackChoices[stationId] = t;
+            // 「◯番線（打ち切り・入換）」: この駅で打ち切って、入りきったら入換（引上げ）を要求できるようにする
+            if (text.Contains(EndShuntSuffix)) _endChoices[stationId] = t;
+            else _endChoices.Remove(stationId);
+        }
+    }
+
+    /// <summary>番線の欄で選べる文字。</summary>
+    private static IEnumerable<string> TrackItems(StationPlanView p)
+    {
+        if (p.Track == null || p.CanPass) yield return "通過";
+        foreach (var t in p.TrackOptions) yield return TrackText(p, t, end: false);
+        foreach (var t in p.EndOptions) yield return TrackText(p, t, end: true);
+    }
+
+    private bool TrackReadOnly(StationPlanView p) => _diaLock || p.Locked || p.TrackOptions.Count == 0
+        || p.Track == null && !p.CanPass; // 通過の駅は選べない（江ノ原信号場のように、通過と入庫を選べる駅だけ選べる）
+
+    private static string CurrentTrackText(StationPlanView p) => p.Track is { } t ? TrackText(p, t, p.EndHere) : "通過";
 
     // =====================================================================================
     // 接続・モード
@@ -1145,7 +1183,7 @@ public sealed partial class MainForm : Form
         var view = new LinkStatusForm();
         view.Embed();
         view.ShowItems(_link.Items, _link.LogPath);
-        ShowSettingsDetail("通信状況", view);
+        ShowSettingsDetail("通信状況", view, kind: "link");
         _linkForm = view;
     }
 
@@ -1284,6 +1322,7 @@ public sealed partial class MainForm : Form
     private void ApplyShunt(string? label, bool enabled, bool cancel)
     {
         var busy = label != null && cancel;
+        (_shuntShown, _shuntBusy) = (label != null, busy);
         _shuntButton.Visible = label != null;
         _shuntCancelButton.Visible = busy;
         _departButton.Visible = !busy;
@@ -1378,6 +1417,7 @@ public sealed partial class MainForm : Form
 
         // 特発
         var visible = state?.VisibleIncidents ?? new List<IncidentView>();
+        _incidentActive = visible.Count > 0;
         if (visible.Count > 0)
         {
             _incidentLabel.ForeColor = Mon.Red;
@@ -1415,9 +1455,10 @@ public sealed partial class MainForm : Form
             _routeMessageRow.Height = Font.Height + 8;
             _planGrid.Rows.Clear();
             _planKey = "";
+            _planShown = [];
             _departButton.Enabled = false;
             ApplyShunt(null, false, false);
-            _ignoreAppearButton.Visible = false;
+            SetIgnoreShown(false);
         }
         else
         {
@@ -1439,7 +1480,7 @@ public sealed partial class MainForm : Form
             var ignorable = _role == CrewRole.Driver && state?.AppearIgnorable == true;
             if (ignorable && !_ignoreAppearButton.Visible)
                 _ignoreAppearButton.Width = IgnoreWidth;
-            _ignoreAppearButton.Visible = ignorable;
+            SetIgnoreShown(ignorable);
             // 受け付けていない理由（赤字）は長いことがあるので、2行の高さにする
             var rejected = state?.RouteMessage?.StartsWith("出現待ち", StringComparison.Ordinal) == true;
             _routeMessage.ForeColor = rejected ? Mon.Red : Mon.Caption;
@@ -1491,6 +1532,7 @@ public sealed partial class MainForm : Form
 
     private void UpdatePlan(List<StationPlanView> plan)
     {
+        _planShown = plan;
         _updatingPlan = true;
         try
         {
@@ -1514,11 +1556,8 @@ public sealed partial class MainForm : Form
                 var row = new DataGridViewRow { Tag = p.StationId };
                 row.CreateCells(_planGrid);
                 var cell = (DataGridViewComboBoxCell)row.Cells[_planGrid.Columns["Track"]!.Index];
-                if (p.Track == null || p.CanPass) cell.Items.Add("通過");
-                foreach (var t in p.TrackOptions) cell.Items.Add(TrackText(p, t, end: false));
-                foreach (var t in p.EndOptions) cell.Items.Add(TrackText(p, t, end: true));
-                row.Cells[_planGrid.Columns["Track"]!.Index].ReadOnly = _diaLock || p.Locked || p.TrackOptions.Count == 0
-                    || p.Track == null && !p.CanPass; // 通過の駅は選べない（江ノ原信号場のように、通過と入庫を選べる駅だけ選べる）
+                foreach (var item in TrackItems(p)) cell.Items.Add(item);
+                row.Cells[_planGrid.Columns["Track"]!.Index].ReadOnly = TrackReadOnly(p);
                 if (!cell.ReadOnly) cell.Style.ForeColor = Mon.Yellow; // 選べる番線は黄色
                 _planGrid.Rows.Add(row);
             }
@@ -1536,13 +1575,22 @@ public sealed partial class MainForm : Form
             row.Cells["Stop"].Value = p.StopType;
             row.Cells["Source"].Value = p.TrackSource + (p.Locked ? "・確定" : "");
             row.Cells["Status"].Value = p.Status;
-            var trackText = p.Track is { } pt ? TrackText(p, pt, p.EndHere) : "通過";
+            var trackText = CurrentTrackText(p);
             var trackCell = row.Cells["Track"];
             if (!(_planGrid.CurrentCell == trackCell && _planGrid.IsCurrentCellInEditMode) && !Equals(trackCell.Value, trackText))
                 trackCell.Value = trackText;
             row.Cells["Status"].Style.ForeColor = p.Status.Contains("待") ? Mon.Yellow
                 : p.Status.Contains("開通") || p.Status == "進路確定" ? Mon.Ok : Mon.Text;
         }
+    }
+
+    // 進路の下のキーを出すか。Control.Visible は画面を出していないと false になるので、端末へ送る値はこちらを使う
+    private bool _shuntShown, _shuntBusy, _ignoreShown, _incidentActive;
+
+    private void SetIgnoreShown(bool show)
+    {
+        _ignoreShown = show;
+        _ignoreAppearButton.Visible = show;
     }
 
     /// <summary>［確認］の幅（文字が入るだけ。出発要求を広く残す）。</summary>
@@ -1716,6 +1764,12 @@ public sealed partial class MainForm : Form
         };
     }
 
+    private MonitorToggle _listenOnlyKey = null!;
+    private ComboBox _voicePick = null!;
+
+    private void OpenRadioConsole() => _voiceConsole?.OpenConsole(this);
+    private void OpenExtensionPhone() => _extPhone?.OpenPhone();
+
     private Panel BuildTrainRadioTab()
     {
         var page = new Panel { Padding = new Padding(2, 2, 2, 8) };
@@ -1724,9 +1778,9 @@ public sealed partial class MainForm : Form
         openRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         openRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         var open = new MonitorKey { Text = "無線機を開く", Dock = DockStyle.Fill, Margin = new Padding(0, 0, 5, 0), Font = new Font(Font.FontFamily, 13f) };
-        open.Click += (_, _) => _voiceConsole?.OpenConsole(this);
+        open.Click += (_, _) => OpenRadioConsole();
         var phone = new MonitorKey { Text = "業務用携帯を開く", Dock = DockStyle.Fill, Margin = new Padding(5, 0, 0, 0), Font = new Font(Font.FontFamily, 12f) };
-        phone.Click += (_, _) => _extPhone?.OpenPhone();
+        phone.Click += (_, _) => OpenExtensionPhone();
         openRow.Controls.Add(open, 0, 0);
         openRow.Controls.Add(phone, 1, 0);
 
@@ -1775,11 +1829,11 @@ public sealed partial class MainForm : Form
         textRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         textRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 230));
         var textTitle = new Label { Text = "テキスト交信設定", AutoSize = true, Anchor = AnchorStyles.Right, ForeColor = Mon.Caption, Margin = new Padding(0, 0, 8, 0) };
-        var listenOnly = MakeLit("聞き専");
+        var listenOnly = _listenOnlyKey = MakeLit("聞き専");
         listenOnly.Checked = _config.Radio.ListenOnly;
         PaintLit(listenOnly);
         var voiceTitle = new Label { Text = "応答する声", AutoSize = true, Anchor = AnchorStyles.Right, ForeColor = Mon.Caption, Margin = new Padding(0, 0, 8, 0) };
-        var voicePick = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, AccessibleName = "テキスト交信で応答する声" };
+        var voicePick = _voicePick = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, AccessibleName = "テキスト交信で応答する声" };
         var voiceKey = "";
         void FillVoices()
         {
@@ -1885,6 +1939,12 @@ public sealed partial class MainForm : Form
 
             e.Cancel = true;
             _closing = true;
+            Step("車両モニターの押下", ReleaseMonitorKeys);
+            Step("端末接続", () =>
+            {
+                _devicesTimer.Stop();
+                StopMonitorLink();
+            });
             Step("窓・音", () =>
             {
                 _backButton.Enabled = _connectButton.Enabled = false;

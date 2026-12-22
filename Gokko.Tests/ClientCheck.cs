@@ -22,6 +22,18 @@ public static class ClientCheck
         var bad = new List<string>();
         void Expect(bool ok, string what) { if (!ok) bad.Add(what); }
 
+        // パンタグラフの位置: 形式と両数で引く。編成番号が同じ号車の連続を1編成とし、引けなければ中央
+        {
+            static (string?, string?, bool) Car(string? set, string model, bool has = true) => (set, model, has);
+            static string At(PantoMark?[] marks) => string.Join(",", marks.Select(m => m is { } p ? p.At + (p.Diamond ? "◇" : "") : "-"));
+            var joined = Pantograph.Marks([Car("A", "4800形"), Car("A", "4800形"), Car("B", "5300"), Car("B", "5300"), Car("B", "5300", false), Car("B", "5300")]);
+            Expect(At(joined) == "both◇,center◇,center,both,-,center", $"パンタグラフ: 連結は編成ごとに引く（{At(joined)}）");
+            var noSet = Pantograph.Marks([Car(null, "5600形"), Car(null, "5600形")]);
+            Expect(At(noSet) == "both,center", $"パンタグラフ: 編成番号がなければ列車全体で引く（{At(noSet)}）");
+            var unknown = Pantograph.Marks([Car(null, "9999形"), Car(null, "9999形", false)]);
+            Expect(At(unknown) == "center,-", $"パンタグラフ: 一覧になければ中央（{At(unknown)}）");
+        }
+
         Expect(!StopDistance.StoppedAt("新野崎", 0, 0.07, "新野崎", 359.29), "引上線にいる（ゲームの残り 359m）のに、新野崎に止まっていることにしない");
         Expect(StopDistance.StoppedAt("新野崎", 359.36, 359.15, "新野崎", 0.21), "新野崎の停目に止まっていれば（ゲームの残り 0.2m）、新野崎に止まっている");
         Expect(StopDistance.StoppedAt("新野崎", 359.36, 359.15, "新井川", 1154), "ゲームの次の駅でない駅は、一覧の位置で見る（残り 0.2m なら止まっている）");

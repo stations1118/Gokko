@@ -186,6 +186,7 @@ public sealed class CrewController
 
     public async Task StopAsync()
     {
+        ReleaseMonitorHeld(); // 周期の処理を止めると期限切れも効かなくなるので、先に離す
         _timer.Stop();
         _keyHook?.Dispose();
         _keyHook = null;
@@ -338,6 +339,7 @@ public sealed class CrewController
 
     public void Shutdown()
     {
+        ReleaseMonitorHeld();
         _timer.Stop();
         _keyHook?.Dispose();
         _keyHook = null;
@@ -525,6 +527,7 @@ public sealed class CrewController
     private void Tick()
     {
         var s = _tci.Read();
+        _lastState = s;
         if (s is { InGame: true })
         {
             CarModels = s.CarModels ?? [];
@@ -541,6 +544,7 @@ public sealed class CrewController
         if (_role == CrewRole.Driver) DriverTick(s);
         else ConductorTick(s);
         if (_role is CrewRole.Conductor or CrewRole.Driver) PhoneTick(s);
+        if (_role == CrewRole.Driver) ExpireMonitorHeld();
         var now = Environment.TickCount64;
         if (now - _lastViewMs < 100) return;
         _lastViewMs = now;
@@ -593,11 +597,11 @@ public sealed class CrewController
             {
                 if (p.Down)
                 {
-                    var first = !_phoneHeld.ContainsKey(p.Name);
+                    var first = !IsHeld(p.Name);
                     _phoneHeld[p.Name] = now;
                     if (first) PhoneHold(p.Name, true);
                 }
-                else if (_phoneHeld.Remove(p.Name)) PhoneHold(p.Name, false);
+                else if (_phoneHeld.Remove(p.Name) && !IsHeld(p.Name)) PhoneHold(p.Name, false);
             }
             else if (p.Down) PhonePress(p.Name, s, moving);
         }
@@ -606,7 +610,7 @@ public sealed class CrewController
         foreach (var name in _phoneHeld.Where(kv => !linked || now - kv.Value > PhoneHoldMs).Select(kv => kv.Key).ToList())
         {
             _phoneHeld.Remove(name);
-            PhoneHold(name, false);
+            if (!IsHeld(name)) PhoneHold(name, false);
         }
 
         if (linked != _phoneWasLinked)
@@ -714,7 +718,7 @@ public sealed class CrewController
         switch (name)
         {
             case "LeftReOpen" or "RightReOpen":
-                var reOpen = _phoneHeld.ContainsKey("LeftReOpen") || _phoneHeld.ContainsKey("RightReOpen");
+                var reOpen = IsHeld("LeftReOpen") || IsHeld("RightReOpen");
                 if (reOpen == _reOpen) return;
                 _reOpen = reOpen;
                 _tci.SetButton("ReOpenSW", reOpen);
@@ -731,6 +735,72 @@ public sealed class CrewController
                 return;
         }
     }
+
+    // ---- 車両モニター（PC の画面）のドア操作。扱い方はスマホの車掌盤と同じで、サーバーは通さない ----
+
+    private readonly Dictionary<string, long> _monitorHeld = new(); // モニターで押している間だけのもの（名前 → 最後に届いた時刻）
+    private TciState? _lastState;
+
+    /// <summary>モニターのドア操作の画面に出す値。</summary>
+    internal readonly record struct MonitorDoor(bool Ready, bool Locked, bool AllClose, bool LeftOpen, bool RightOpen, bool Door34);
+
+    /// <summary>運転士として乗っていて、ゲームの運転画面にいるときだけ操作できる。</summary>
+    private bool MonitorDoorReady => _role == CrewRole.Driver && _timer.Enabled && _lastState is { InGame: true };
+
+    private bool MonitorMoving => _lastState is { InGame: true, Speed: >= 0.5f };
+
+    internal MonitorDoor MonitorDoorState()
+    {
+        var allClose = _lastState is { InGame: true, AllClose: true };
+        if (allClose) _driverLeftOpen = _driverRightOpen = false;
+        var panel = _panel?.Snapshot();
+        return new(MonitorDoorReady, panel?.OpenLocked == true || MonitorMoving, allClose,
+            panel?.LeftOpen ?? _driverLeftOpen, panel?.RightOpen ?? _driverRightOpen, panel?.Door34 == true);
+    }
+
+    /// <summary>モニターの閉・開（「設定」を押したあと）。名前は DoorOpnLeft などの左右のある名前だけ。走行中の開は効かせない。</summary>
+    internal void MonitorDoorPress(string name)
+    {
+        if (!MonitorDoorReady || !PhoneInput.DriverDoors.Contains(name)) return;
+        if (name.StartsWith("DoorOpn") && MonitorMoving) return;
+        PhonePress(name, _lastState, MonitorMoving);
+    }
+
+    /// <summary>
+    /// モニターの再開閉・乗降促進・ブザーの入・切。押している間は 300ms ごとに repeat=true で届き、1000ms 届かなければ離したことにする。
+    /// repeat は押している最中のものだけ受ける（こちらで離したあとに届いた送り直しで、押し直さないように）。
+    /// </summary>
+    internal void MonitorHold(string name, bool on, bool repeat)
+    {
+        if (!PhoneInput.Momentary.Contains(name)) return;
+        if (!on)
+        {
+            if (_monitorHeld.Remove(name) && !IsHeld(name)) PhoneHold(name, false);
+            return;
+        }
+
+        if (!MonitorDoorReady || repeat && !_monitorHeld.ContainsKey(name)) return;
+        var first = !IsHeld(name);
+        _monitorHeld[name] = Environment.TickCount64;
+        if (first) PhoneHold(name, true);
+    }
+
+    /// <summary>モニターで押しているものを、すべて離す（画面の切り替え・フォーカス喪失・ページの異常終了・終了のとき）。</summary>
+    internal void ReleaseMonitorHeld()
+    {
+        foreach (var name in _monitorHeld.Keys.ToList()) MonitorHold(name, false, repeat: false);
+    }
+
+    private void ExpireMonitorHeld()
+    {
+        if (_monitorHeld.Count == 0) return;
+        var now = Environment.TickCount64;
+        foreach (var name in _monitorHeld.Where(kv => now - kv.Value > PhoneHoldMs).Select(kv => kv.Key).ToList())
+            MonitorHold(name, false, repeat: false);
+    }
+
+    /// <summary>スマホかモニターのどちらかが押している。</summary>
+    private bool IsHeld(string name) => _phoneHeld.ContainsKey(name) || _monitorHeld.ContainsKey(name);
 
     /// <summary>運転士: 扱ったドアの側を覚える（自分・車掌のどちらが扱っても）。</summary>
     private void NoteDriverDoor(string action)

@@ -137,18 +137,25 @@ public sealed partial class MainForm
         new("停車でドア操作に切り替える",
             "運転士のとき、速度が一定以下になったらドア操作の画面へ、走り出したら運転士の画面に自動で戻します。運転士かドア操作の画面を出しているときだけ切り替わります。",
             () => _config.AutoDoorSwitch,
-            on => { _config.AutoDoorSwitch = on; _config.Save(); })
+            on => { _config.AutoDoorSwitch = on; _config.Save(); }),
+        new("新しいモニターで表示する（試作）",
+            "運転士・車掌・進路・ドア操作などの画面を、車両のモニター風の新しい画面で表示します。切にすると今までの画面に戻ります。",
+            () => _config.NewMonitor,
+            on => { _config.NewMonitor = on; _config.Save(); UpdateWebMonitor(); })
     ];
 
     private const string ScreenSettingsHelp =
         "画面の動きに関する設定です。項目ごとに、右のキーで入・切を切り替えます（押すとすぐ保存します）。\n\n" +
         "停車でドア操作に切り替える: 運転士で乗っているとき、速度が一定以下になったらドア操作の画面を、走り出したら運転士の画面を出します。" +
-        "運転士かドア操作の画面を出しているときだけ切り替わり、ほかの画面を開いているときは何もしません。";
+        "運転士かドア操作の画面を出しているときだけ切り替わり、ほかの画面を開いているときは何もしません。\n\n" +
+        "新しいモニターで表示する（試作）: 運転士・車掌・進路・ドア操作などの画面を、車両のモニター風の新しい画面にします。";
 
     private const string DoorHelp =
         "運転台のドアの扱いの画面です（運転士として乗っているときに使います）。閉・開を押すと点滅し、設定を押すと動きます（もう一度押すと取り消し）。\n\n" +
         "再開閉・乗降促進・ブザーは、押している間だけ動きます。\n\n" +
         "［画面設定］の「停車でドア操作に切り替える」を入れると、止まったときにこの画面へ、走り出したときに運転士の画面へ自動で切り替わります。";
+
+    private readonly List<(ScreenSetting Setting, CheckBox Toggle)> _screenToggles = new(); // 車両モニターからも同じキーを切り替える
 
     private Control BuildScreenSettingsPage()
     {
@@ -184,6 +191,7 @@ public sealed partial class MainForm
                 Paint();
                 setting.Set(toggle.Checked);
             };
+            _screenToggles.Add((setting, toggle));
             var row = table.RowCount;
             table.RowStyles.Add(new RowStyle(SizeType.Absolute, nameHeight));
             table.RowStyles.Add(new RowStyle(SizeType.Absolute, descHeight));

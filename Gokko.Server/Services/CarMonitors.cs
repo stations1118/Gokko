@@ -230,11 +230,7 @@ public sealed class CarMonitors : BackgroundService
     }
 
     /// <summary>下り（奇数の列番）なら true。数字がなければ true。</summary>
-    private static bool IsDown(string train)
-    {
-        var digits = new string(train.Where(char.IsAsciiDigit).ToArray());
-        return digits.Length == 0 || (digits[^1] - '0') % 2 == 1;
-    }
+    private static bool IsDown(string train) => Gokko.Common.Unyo.IsDown(train) ?? true;
 
     /// <summary>列車の号車の並びを作る（CarAssign を読むので、ロックの外で呼ぶ）。</summary>
     private Layout? BuildLayout(PlayerInfo p)

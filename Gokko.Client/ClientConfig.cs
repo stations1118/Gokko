@@ -129,6 +129,14 @@ public sealed class ClientConfig
     /// <summary>画面設定: 運転士で、5km/h を下回ったらドア操作の画面へ、上回ったら運転士の画面へ自動で切り替えるか。</summary>
     public bool AutoDoorSwitch { get; set; }
 
+    /// <summary>車両モニターに登録した端末の期限（UTC）と、登録した社員番号。期限内なら、起動後に端末接続をつなぎ直す。</summary>
+    public DateTime MonitorDevicesUntil { get; set; }
+
+    public string MonitorDevicesCrew { get; set; } = "";
+
+    /// <summary>画面設定: 運転士の画面を、新しいモニター（monitor.html）で表示するか（試作）。</summary>
+    public bool NewMonitor { get; set; } = true;
+
     /// <summary>見本の画像を作るときなど、保存しない設定（Save を何もしない）。</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public bool Ephemeral { get; set; }

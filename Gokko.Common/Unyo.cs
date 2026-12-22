@@ -25,6 +25,13 @@ public static partial class Unyo
     /// <summary>運行番号に付くアルファベット（列番の数字のすぐ後の文字がこれなら、運行番号に付ける）。</summary>
     private const string Letters = "ST";
 
+    /// <summary>列番の向き。下り（奇数の列番）なら true、上りなら false。数字がなければ null。</summary>
+    public static bool? IsDown(string? train)
+    {
+        var digits = (train ?? "").Where(char.IsAsciiDigit).ToArray();
+        return digits.Length == 0 ? null : (digits[^1] - '0') % 2 == 1;
+    }
+
     /// <summary>列番から運行番号を求める（"24"・"24S"）。数字が読めなければ null。</summary>
     public static string? FromTrain(string? train)
     {

@@ -12,15 +12,20 @@ public sealed class DriverKeyDialog : BindingListDialog
 {
     public DriverKeyDialog(string buzzerBindings, IReadOnlyDictionary<string, string> bindings)
         : base("キー設定",
-            "ゲームで使っているキーやコントローラーのボタンを登録すると、押したときに車掌のゲームでも同じボタンを押します。" +
-            "キーとボタンを1つずつ登録できます（マウスで直接触った操作は伝わりません）。",
+            Note,
             70, 180, Rows(),
             name => name == "Buzzer" ? buzzerBindings : bindings.GetValueOrDefault(name) ?? "",
-            label => $"「{label}」に使っているキーかボタンを押してください。", topMost: false)
+            Prompt, topMost: false)
     {
     }
 
-    private static List<(string Name, string Label)> Rows()
+    internal const string Note =
+        "ゲームで使っているキーやコントローラーのボタンを登録すると、押したときに車掌のゲームでも同じボタンを押します。" +
+        "キーとボタンを1つずつ登録できます（マウスで直接触った操作は伝わりません）。";
+
+    internal static string Prompt(string label) => $"「{label}」に使っているキーかボタンを押してください。";
+
+    internal static List<(string Name, string Label)> Rows()
     {
         var rows = new List<(string Name, string Label)> { ("Buzzer", "ブザー（押している間）") };
         rows.AddRange(DriverInput.Actions.Select(kv => (kv.Key, kv.Value)));

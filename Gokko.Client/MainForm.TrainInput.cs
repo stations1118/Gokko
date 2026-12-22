@@ -203,13 +203,15 @@ public sealed partial class MainForm
     /// <summary>［運行設定］の画面の下の段: ［行先・種別設定］。</summary>
     private Control BuildTrainInputPageWithStrip()
     {
-        _dispOpenKey = MakeKey("行先・種別設定", () =>
-        {
-            ClearDispPending();
-            _dispDestPage = Math.Max(0, Array.FindIndex(TrainDisplay.Dests, d => d.Name == DispNow().Dest)) / DispPerPage; // いまの行先があるページ
-            ShowPage(_dispPage);
-        });
+        _dispOpenKey = MakeKey("行先・種別設定", OpenDispPage);
         return Compose(BuildTrainInputPage(), KeyStrip(new KeyRow(KeyHeight + 6, 3, _dispOpenKey))); // 文字が長いので、キーの幅を広く
+    }
+
+    private void OpenDispPage()
+    {
+        ClearDispPending();
+        _dispDestPage = Math.Max(0, Array.FindIndex(TrainDisplay.Dests, d => d.Name == DispNow().Dest)) / DispPerPage; // いまの行先があるページ
+        ShowPage(_dispPage);
     }
 
     /// <summary>行先・種別設定の画面: 左に細い列（項目のキー・いまの値の表）、右に広い列（グループのキー・選ぶキーの格子）。</summary>
@@ -335,8 +337,10 @@ public sealed partial class MainForm
     }
 
     /// <summary>いま格子に出している値（種別、または選んだグループの行先）。</summary>
-    private string[] DispCellValues() =>
-        _dispDestMode ? TrainDisplay.Dests.Skip(_dispDestPage * DispPerPage).Take(DispPerPage).Select(d => d.Name).ToArray() : TrainDisplay.Types;
+    private string[] DispCellValues() => DispCellValues(_dispDestMode, _dispDestPage);
+
+    private static string[] DispCellValues(bool destMode, int page) =>
+        destMode ? TrainDisplay.Dests.Skip(page * DispPerPage).Take(DispPerPage).Select(d => d.Name).ToArray() : TrainDisplay.Types;
 
     private const int DispPages = 2;
 

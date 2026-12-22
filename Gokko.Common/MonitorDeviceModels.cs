@@ -1,0 +1,112 @@
+namespace Gokko.Common;
+
+/// <summary>
+/// 車両モニターをタブレット・スマホのブラウザに表示するための接続口（/monitor。JSON）。
+/// PC のクライアントがログインの合い札で Host し、端末は PC が出した1回限りのコードで登録する（PC で許可すると、端末専用の合い札を渡す）。
+/// サーバーは中継だけ: PC が作った画面の状態を、その PC の端末へ中身を見ずに渡す。端末からの操作は受けない（表示する画面の指定だけ）。
+/// </summary>
+public static class MonitorProtocol
+{
+    public const string HubPath = "/monitor";
+
+    /// <summary>状態の JSON の長さの上限。送るときに記号が置き換わって大きくなるので、ハブの受信の上限（64KB）より小さくする。</summary>
+    public const int MaxStateLength = 24 * 1024;
+    public const int MaxNameLength = 30;
+    public const int MaxCodeLength = 64;
+
+    // ---- PC → サーバー ----
+
+    /// <summary>引数はログインの合い札、戻り値 <see cref="MonitorHostResult"/>。</summary>
+    public const string Host = "Host";
+    public const string CreateCode = "CreateCode";
+    public const string CancelCode = "CancelCode";
+    /// <summary>申請への返事（申請の番号、許可するか）。戻り値 <see cref="MonitorResult"/>。</summary>
+    public const string Answer = "Answer";
+    public const string RemoveDevice = "RemoveDevice";
+    /// <summary>画面の状態（端末の番号、JSON の文字列）。</summary>
+    public const string SendState = "SendState";
+
+    // ---- 端末 → サーバー ----
+
+    /// <summary>引数はコードと端末の名前、戻り値 <see cref="MonitorApplyResult"/>。</summary>
+    public const string Apply = "Apply";
+    /// <summary>引数は端末の合い札、戻り値 <see cref="MonitorJoinResult"/>。</summary>
+    public const string Join = "Join";
+    /// <summary>表示する画面の指定 <see cref="MonitorView"/>。</summary>
+    public const string SetView = "SetView";
+
+    // ---- サーバー → PC ----
+
+    public const string ReceiveRequest = "ReceiveRequest";
+    public const string ReceiveRequestCancelled = "ReceiveRequestCancelled";
+    public const string ReceiveDevices = "ReceiveDevices";
+    public const string ReceiveView = "ReceiveView";
+    public const string ReceiveReplaced = "ReceiveReplaced";
+
+    // ---- サーバー → 端末 ----
+
+    public const string ReceiveApproved = "ReceiveApproved";
+    public const string ReceiveRejected = "ReceiveRejected";
+    public const string ReceiveState = "ReceiveState";
+    public const string ReceiveHost = "ReceiveHost";
+    public const string ReceiveRemoved = "ReceiveRemoved";
+}
+
+/// <summary>端末が表示している画面（端末ごと。PC の画面は変えない）。</summary>
+public sealed class MonitorView
+{
+    public string Screen { get; set; } = "driver";
+    /// <summary>状態監視の面（Run・Brake・Power）。</summary>
+    public string StateView { get; set; } = "Run";
+    /// <summary>行先・種別設定: 行先の一覧を出すか。</summary>
+    public bool DestMode { get; set; }
+    /// <summary>行先の一覧のページ（-1 なら、いまの行先があるページ）。</summary>
+    public int DestPage { get; set; } = -1;
+    /// <summary>説明を重ねて出すか。</summary>
+    public bool Help { get; set; }
+}
+
+public sealed class MonitorDeviceInfo
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public bool Connected { get; set; }
+    public DateTime ExpiresUtc { get; set; }
+}
+
+public sealed class MonitorRequest
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    /// <summary>確認番号（4桁。端末にも同じ番号を出す）。</summary>
+    public string Number { get; set; } = "";
+}
+
+public class MonitorResult
+{
+    public bool Ok { get; set; }
+    public string Message { get; set; } = "";
+}
+
+public sealed class MonitorHostResult : MonitorResult
+{
+    public List<MonitorDeviceInfo> Devices { get; set; } = [];
+}
+
+public sealed class MonitorCodeResult : MonitorResult
+{
+    public string Code { get; set; } = "";
+    public int ExpiresSeconds { get; set; }
+}
+
+public sealed class MonitorApplyResult : MonitorResult
+{
+    public string Number { get; set; } = "";
+}
+
+public sealed class MonitorJoinResult : MonitorResult
+{
+    /// <summary>合い札がもう使えない（端末は捨てる）。</summary>
+    public bool Discard { get; set; }
+    public bool HostOnline { get; set; }
+}

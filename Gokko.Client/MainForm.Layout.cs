@@ -180,6 +180,10 @@ public sealed partial class MainForm
                 "電源: パンタグラフのある車両の出力電流・電圧・周波数。");
         }
 
+        _pairPage = AddPage("端末接続", BuildPairPage(), "車両モニターを、タブレット・スマホのブラウザに表示します。\n\n" +
+            "端末のカメラで QR コードを読み、同じ確認番号が出ていることを確かめて［許可］してください。QR コードは1回限りで、2分で使えなくなります。\n\n" +
+            "端末は3台まで、登録は12時間です。端末からは表示の切り替えだけができます。");
+
         BuildIncidentPopup(); // 特発は、どの画面の上にも重ねて出す
         BuildNumberCheckPopup(); // 列車番号確認も、どの画面の上にも重ねて出す
         BuildHelpPopup();
@@ -248,7 +252,9 @@ public sealed partial class MainForm
         }
 
         ScaleNewControls(); // 画面を出すときに作る部品にも、拡大率を掛ける
-        if (index == _doorPage) EnsureDoorWeb();
+        if (index != _doorPage) _crewPanel?.ReleaseMonitorHeld();
+        // 車両モニターで出すときは、下の conductor.html を開かない（開くと、サーバーにスマホの車掌盤としてつながる）
+        if (index == _doorPage && !UseWebMonitor) EnsureDoorWeb();
         UpdateBar();
         UpdateKeyColors();
         if (!_previewMode) RefreshMonitor();
@@ -341,14 +347,9 @@ public sealed partial class MainForm
         // その役・モードで使えないものは、場所をあけずに押せない表示にする
         var stateKey = Big("状態監視", () => ShowPage(_statePage), shared);
         var settingsKey = Big("接続設定", () => ShowPage(_settingsPage));
-        var keySettings = Big("キー設定", () =>
-        {
-            var view = new DriverKeyDialog(_crewPanel!.DriverBuzzerBindings, _crewPanel.DriverKeys);
-            view.Embed(result => _crewPanel.SetDriverKeys(new Dictionary<string, string>(result))); // 変えるたびに保存する
-            ShowSettingsDetail("キー設定", view, "ゲームで使っているキーやコントローラーのボタンを登録すると、押したときに車掌のゲームでも同じボタンを押します。");
-        }, driver);
+        var keySettings = Big("キー設定", OpenKeySettings, driver);
         var driverSwitch = Big("車掌スイッチ", () => _crewPanel!.ToggleDriverPanel(), driver);
-        var buzzerKey = Big("ブザー設定", () => ShowSettingsDetail("ブザー設定", BuildBuzzerView(_crewPanel!), "自動車掌の発車合図と停車予告のブザーを選びます。"), driver);
+        var buzzerKey = Big("ブザー設定", OpenBuzzerSettings, driver);
 
         var screenKey = Big("画面設定", () => ShowPage(_screenPage));
         var doorKey = Big("ドア操作", () => ShowPage(_doorPage), driver); // 運転士として乗っているときに使う
@@ -371,11 +372,22 @@ public sealed partial class MainForm
         return host;
     }
 
+    private void OpenKeySettings()
+    {
+        var view = new DriverKeyDialog(_crewPanel!.DriverBuzzerBindings, _crewPanel.DriverKeys);
+        view.Embed(result => _crewPanel.SetDriverKeys(new Dictionary<string, string>(result))); // 変えるたびに保存する
+        ShowSettingsDetail("キー設定", view, "ゲームで使っているキーやコントローラーのボタンを登録すると、押したときに車掌のゲームでも同じボタンを押します。", "keys");
+    }
+
+    private void OpenBuzzerSettings() =>
+        ShowSettingsDetail("ブザー設定", BuildBuzzerView(_crewPanel!), "自動車掌の発車合図と停車予告のブザーを選びます。", "buzzer");
+
     // =====================================================================================
     // 接続設定・メニューの下の画面（通信状況・キー設定・ブザー設定）
     // =====================================================================================
 
     private readonly Panel _settingsDetailBody = new() { Dock = DockStyle.Fill };
+    private string _detailKind = ""; // メニューの下の画面の種類（link・keys・buzzer）。車両モニターの画面の名前にも使う
 
     private Control BuildSettingsPage()
     {
@@ -437,17 +449,25 @@ public sealed partial class MainForm
         return Compose(main, KeyStrip(Row(MakeKey("戻る", () => ShowPage(_menuPage)))));
     }
 
-    private Control BuildDetailPage() =>
-        Compose(_settingsDetailBody, KeyStrip(Row(MakeKey("戻る", () =>
-        {
-            CloseSettingsDetail();
-            ShowPage(_menuPage);
-        }))));
+    /// <summary>端末接続の画面は新しいモニターで表示する。下の画面には案内だけを出す。</summary>
+    private Control BuildPairPage() =>
+        Compose(new Label { Text = "端末接続は、新しいモニター（画面設定）で使います。", TextAlign = ContentAlignment.MiddleCenter, ForeColor = Mon.Caption },
+            KeyStrip(Row(MakeKey("戻る", () => ShowPage(_menuPage)))));
 
-    /// <summary>メニューの下の画面（通信状況・キー設定・ブザー設定）を出す。［戻る］でメニューへ。</summary>
-    private void ShowSettingsDetail(string title, Control content, string help = "")
+    private Control BuildDetailPage() =>
+        Compose(_settingsDetailBody, KeyStrip(Row(MakeKey("戻る", LeaveSettingsDetail))));
+
+    private void LeaveSettingsDetail()
     {
         CloseSettingsDetail();
+        ShowPage(_menuPage);
+    }
+
+    /// <summary>メニューの下の画面（通信状況・キー設定・ブザー設定）を出す。［戻る］でメニューへ。</summary>
+    private void ShowSettingsDetail(string title, Control content, string help = "", string kind = "")
+    {
+        CloseSettingsDetail();
+        _detailKind = kind;
         _pages[_detailPage].Title = title;
         _pages[_detailPage].Help = help;
         content.Dock = DockStyle.Fill;
@@ -460,5 +480,6 @@ public sealed partial class MainForm
         foreach (Control c in _settingsDetailBody.Controls.Cast<Control>().ToList()) c.Dispose();
         _settingsDetailBody.Controls.Clear();
         _linkForm = null;
+        _detailKind = "";
     }
 }

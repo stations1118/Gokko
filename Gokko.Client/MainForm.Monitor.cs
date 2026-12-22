@@ -49,7 +49,7 @@ public sealed partial class MainForm
 
     // ---- ゲームの値と、サーバーの号車ごとの値を、1号車からの並びにそろえたもの ----
 
-    private readonly record struct CarGame(bool DoorOpen, bool HasMotor, bool HasPantograph, float Amp, float Bc, int? Load);
+    private readonly record struct CarGame(bool DoorOpen, bool HasMotor, bool HasPantograph, float Amp, float Bc, int? Load, string Model = "");
 
     private sealed class Snapshot
     {
@@ -93,7 +93,7 @@ public sealed partial class MainForm
             var c = rawCars![reversed ? shorter - 1 - i : i];
             var load = c.occupancyRate * scale;
             snap.Game[i] = new CarGame(!c.DoorClose, c.HasMotor, c.HasPantograph, c.Ampare, c.BC_Press,
-                float.IsFinite(load) && load >= 0 ? (int)Math.Round(load) : null);
+                float.IsFinite(load) && load >= 0 ? (int)Math.Round(load) : null, c.CarModel ?? "");
         }
 
         for (var i = 0; i < Math.Min(snap.Cars, serverCount); i++) snap.Server[i] = mon!.Cars[i];
@@ -124,6 +124,7 @@ public sealed partial class MainForm
             else if (page == _acPage) UpdateAcPage(snap);
             else if (page == _dispPage || page == _trainPage) UpdateDispPages();
             else if (page == _statePage) UpdateStatePage(snap);
+            UpdateWebMonitor(snap);
         }
         catch (Exception ex)
         {
@@ -233,14 +234,23 @@ public sealed partial class MainForm
 
     private bool AcCanOperate => !_previewMode && _server.IsJoined && _server.MonitorSupported && _role != CrewRole.Rider;
 
+    /// <summary>個別設定で、号車を選ぶ・外す。</summary>
+    private void ToggleAcCar(int i)
+    {
+        if (!_acIndividualKey.Checked || !AcCanOperate) return;
+        if (!_acSelected.Remove(i)) _acSelected.Add(i);
+        RefreshMonitor();
+    }
+
+    /// <summary>画面のキーを押せる見た目にするか（見本の画像では、添乗でなければ押せる）。</summary>
+    private bool AcKeysEnabled => AcCanOperate || _previewMode && _role != CrewRole.Rider;
+
+    /// <summary>温度補正ができる形式の車両が1両でもあるか。</summary>
+    private bool AcStepEnabled(Snapshot s) => AcKeysEnabled && Enumerable.Range(0, s.Cars).Any(i => s.Server[i] is { NoTempStep: false });
+
     private Control BuildAcPage()
     {
-        _acGrid.CarClicked += i =>
-        {
-            if (!_acIndividualKey.Checked || !AcCanOperate) return;
-            if (!_acSelected.Remove(i)) _acSelected.Add(i);
-            RefreshMonitor();
-        };
+        _acGrid.CarClicked += ToggleAcCar;
 
         MonitorKey Mode(string text, AcAction action, AcMode mode = AcMode.Off, bool correct = false)
         {
@@ -292,11 +302,11 @@ public sealed partial class MainForm
     {
         _acSelected.RemoveWhere(i => i >= s.Cars);
         _acGrid.SetRows(AcRows(s), s.Cars);
-        var can = AcCanOperate || _previewMode && _role != CrewRole.Rider;
+        var can = AcKeysEnabled;
         foreach (var k in _acModeKeys.Concat(_acCorrectKeys)) if (k.Enabled != can) k.Enabled = can;
         if (_acIndividualKey.Enabled != can) _acIndividualKey.Enabled = can;
         // 温度補正は、できる形式の車両が1両でもあるときだけ（ないときは、入っていれば切る）
-        var step = can && Enumerable.Range(0, s.Cars).Any(i => s.Server[i] is { NoTempStep: false });
+        var step = AcStepEnabled(s);
         if (!step && _acCorrectKey.Checked) _acCorrectKey.Checked = false;
         if (_acCorrectKey.Enabled != step) _acCorrectKey.Enabled = step;
         if (_acGrid.Enabled != can) _acGrid.Enabled = can;
@@ -327,18 +337,34 @@ public sealed partial class MainForm
     private string NotchText(Snapshot s) =>
         !s.HasRun ? "" : s.Emergency ? "非常" : s.Brake > 0 ? $"B{s.Brake}" : s.Power > 0 ? $"P{s.Power}" : "切";
 
+    /// <summary>ノッチは、実際に効いている号車だけ: 力行・切はモータのある車両、ブレーキ・非常は全部の車両。</summary>
+    private static bool HasNotch(Snapshot s, int i, string notch) =>
+        s.Game[i] is { } g && notch.Length > 0 && (s.HasRun && (s.Emergency || s.Brake > 0) || g.HasMotor);
+
+    /// <summary>架線電圧（見本の式）。1500 から、力行で下げ、回生で上げる。</summary>
+    private static int LineVolts(Snapshot s)
+    {
+        var totalAmp = s.Game.Where(g => g is { HasMotor: true }).Sum(g => g!.Value.Amp);
+        return 1500 + (totalAmp > 1 ? -60 : totalAmp < -1 ? 50 : 0);
+    }
+
+    /// <summary>パンタグラフのある車両が、編成の空調などの負荷を分けて受け持つ（見本の式）。分からなければ null。</summary>
+    private static int? AuxOutput(Snapshot s)
+    {
+        var supply = s.Game.Count(g => g is { HasPantograph: true });
+        if (supply == 0 || s.Server.Any(c => c == null)) return null;
+        return (int)Math.Round(s.Server.Sum(c => 18 + (c!.Fan ? 3 : 0) + (c.Mode == AcMode.Off ? 0 : c.Mode == AcMode.Vent ? 4 : c.Mode == AcMode.CoolForce ? 30 : 22)) / (double)supply);
+    }
+
     private List<GridRow> StateRows(Snapshot s)
     {
         var notch = NotchText(s);
-        // ノッチは、実際に効いている号車だけ: 力行・切はモータのある車両、ブレーキ・非常は全部の車両
-        var braking = s.HasRun && (s.Emergency || s.Brake > 0);
-        GridCell Notch(int i) => s.Game[i] is { } g && notch.Length > 0 && (braking || g.HasMotor) ? GridCell.Plain(notch) : GridCell.Empty;
+        GridCell Notch(int i) => HasNotch(s, i, notch) ? GridCell.Plain(notch) : GridCell.Empty;
         switch (_stateView)
         {
             case StateView.Run:
             {
-                var totalAmp = s.Game.Where(g => g is { HasMotor: true }).Sum(g => g!.Value.Amp);
-                var volts = 1500 + (totalAmp > 1 ? -60 : totalAmp < -1 ? 50 : 0); // 1500 から、力行で下げ、回生で上げる
+                var volts = LineVolts(s);
                 return
                 [
                     NumberRow(s),
@@ -360,11 +386,7 @@ public sealed partial class MainForm
             default:
             {
                 // パンタグラフのある車両が、編成の空調などの負荷を分けて受け持つ（見本の式）
-                var supply = Enumerable.Range(0, s.Cars).Where(i => s.Game[i] is { HasPantograph: true }).ToList();
-                var known = s.Server.All(c => c != null) && supply.Count > 0;
-                var output = known
-                    ? (int)Math.Round(s.Server.Sum(c => 18 + (c!.Fan ? 3 : 0) + (c.Mode == AcMode.Off ? 0 : c.Mode == AcMode.Vent ? 4 : c.Mode == AcMode.CoolForce ? 30 : 22)) / (double)supply.Count)
-                    : (int?)null;
+                var output = AuxOutput(s);
                 bool Has(int i) => s.Game[i] is { HasPantograph: true };
                 return
                 [

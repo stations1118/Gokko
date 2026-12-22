@@ -1,0 +1,119 @@
+using Gokko.Server.Services;
+
+namespace Gokko.Tests;
+
+/// <summary>
+/// 車両モニターの端末の登録（MonitorDevices）。時刻を進めて確かめる（サーバーは起動しない）。--data で見る。
+///  ・コードは1回限りで、2分で使えなくなる。PC で許可するまで合い札は出ない
+///  ・端末は1人3台まで。外した端末・12時間を過ぎた端末は断る
+///  ・別の社員番号の PC の状態は届かず、その端末を操作することもできない
+///  ・コードを続けて間違えた接続は受け付けない
+/// </summary>
+public static class MonitorDevicesCheck
+{
+    public static int Run()
+    {
+        var bad = new List<string>();
+        void Need(bool ok, string what) { if (!ok) bad.Add(what); }
+        try { Check(Need); }
+        catch (Exception e) { bad.Add(e.ToString()); }
+        Console.WriteLine($"車両モニターの端末の登録: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
+        foreach (var b in bad) Console.WriteLine($"  ✗ {b}");
+        return bad.Count == 0 ? 0 : 1;
+    }
+
+    private static void Check(Action<bool, string> need)
+    {
+        var now = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var devices = new MonitorDevices(() => now);
+        devices.AddHost("pc1", "10000001");
+        devices.AddHost("pc2", "10000002");
+
+        // コードは1回限り。許可するまで合い札は出ない
+        var code = devices.CreateCode("pc1")!;
+        need(devices.CreateCode("nobody") == null, "PC でない接続にコードを出した");
+        var applied = devices.Apply("t1", code, "端末\u0001A\u202E" + new string('x', 40));
+        need(applied.Result.Ok && applied.HostConnection == "pc1" && applied.Request != null, "申請が PC1 に届かない");
+        need(applied.Request!.Name.Length == 30 && applied.Request.Name.StartsWith("端末Ax"), $"名前が整えられていない: {applied.Request.Name}");
+        need(applied.Result.Number.Length == 4 && applied.Result.Number == applied.Request.Number, "確認番号が合わない");
+        need(!devices.Apply("t9", code, "B").Result.Ok, "同じコードを2回使えた");
+        need(devices.Devices("10000001").Count == 0, "許可する前に端末が登録された");
+        need(!devices.Answer("pc2", applied.Request.Id, true).Result.Ok, "別の社員番号の PC が許可できた");
+        var answered = devices.Answer("pc1", applied.Request.Id, true);
+        need(answered is { Token.Length: >= 43, DeviceConnection: "t1" }, "許可しても合い札が出ない");
+        need(!devices.Answer("pc1", applied.Request.Id, true).Result.Ok, "同じ申請を2回許可できた");
+
+        // 断ると合い札は出ない
+        var rejected = devices.Apply("t8", devices.CreateCode("pc1"), "C");
+        var no = devices.Answer("pc1", rejected.Request!.Id, false);
+        need(no is { Token: null, DeviceConnection: "t8" }, "断ったのに合い札が出た");
+
+        // コードの失効
+        var old = devices.CreateCode("pc1");
+        now += MonitorDevices.CodeLifetime;
+        need(!devices.Apply("t2", old, "D").Result.Ok, "2分を過ぎたコードを使えた");
+
+        // 参加と中継
+        var joined = devices.Join("t1", answered.Token);
+        need(joined.Result is { Ok: true, HostOnline: true } && joined.HostConnection == "pc1", "合い札で参加できない");
+        var id = devices.Devices("10000001")[0].Id;
+        need(devices.Route("pc1", id) == "t1", "自分の PC の状態が届かない");
+        need(devices.Route("pc2", id) == null, "別の社員番号の PC の状態が届く");
+        need(!devices.Remove("pc2", id).Removed, "別の社員番号の PC が端末を外せた");
+        need(devices.ViewTarget("t1") is { Host: "pc1" }, "画面の指定が PC に届かない");
+        need(devices.ViewTarget("t9") == null, "登録していない接続の画面の指定を受けた");
+        var again = devices.Join("t1b", answered.Token);
+        need(again.OldConnection == "t1" && devices.Route("pc1", id) == "t1b" && devices.ViewTarget("t1") == null, "同じ合い札の前の接続が残る");
+
+        // PC の入れ替えと、PC の切断
+        need(devices.AddHost("pc1b", "10000001") == "pc1", "前の PC が外れない");
+        need(devices.Route("pc1", id) == null && devices.CreateCode("pc1") == null, "外れた PC が使える");
+        need(devices.Disconnect("pc1b").HostLost.SequenceEqual(["t1b"]), "PC が切れたことを端末に知らせない");
+        need(devices.ViewTarget("t1b") == null, "PC がいないのに画面の指定を受けた");
+        devices.AddHost("pc1", "10000001");
+
+        // 3台まで
+        for (var i = 2; i <= MonitorDevices.MaxDevices; i++)
+        {
+            var a = devices.Apply("m" + i, devices.CreateCode("pc1"), "M");
+            need(devices.Answer("pc1", a.Request!.Id, true).Token != null, $"{i}台目を登録できない");
+        }
+
+        need(!devices.Apply("m4", devices.CreateCode("pc1"), "M").Result.Ok, "4台目を申請できた");
+        need(devices.Devices("10000001").Count == MonitorDevices.MaxDevices, "台数が合わない");
+
+        // 外した端末
+        need(devices.Remove("pc1", id) is { Removed: true, DeviceConnection: "t1b" }, "端末を外せない");
+        need(devices.Route("pc1", id) == null, "外した端末に状態が届く");
+        need(devices.Join("t1c", answered.Token).Result is { Ok: false, Discard: true }, "外した端末が参加できた");
+
+        // 期限切れ
+        var last = devices.Apply("e1", devices.CreateCode("pc1"), "E");
+        var token = devices.Answer("pc1", last.Request!.Id, true).Token;
+        need(devices.Join("e1", token).Result.Ok, "期限内の端末が参加できない");
+        now += MonitorDevices.TokenLifetime;
+        var lastId = devices.Devices("10000001");
+        need(lastId.Count == 0, "期限切れの端末が一覧に残る");
+        need(!devices.Join("e2", token).Result.Ok, "期限切れの端末が参加できた");
+        need(devices.ViewTarget("e1") == null, "期限切れの端末の画面の指定を受けた");
+        var expired = devices.Sweep();
+        need(expired.Devices.Any(d => d.Connection == "e1"), "期限切れの端末の接続を知らせない");
+
+        // 続けて間違えた接続は受け付けない
+        for (var i = 0; i < MonitorDevices.MaxAttemptsPerConnection; i++) devices.Apply("x", "wrong", "X");
+        need(!devices.Apply("x", devices.CreateCode("pc1"), "X").Result.Ok, "続けて間違えた接続の申請を受けた");
+        need(devices.Apply("y", devices.CreateCode("pc1"), "Y").Result.Ok, "ほかの接続まで受け付けなくなった");
+        for (var i = 0; i < MonitorDevices.MaxFailuresPerMinute; i++) devices.Apply("z" + i, "wrong", "Z");
+        need(!devices.Apply("w", devices.CreateCode("pc1"), "W").Result.Ok, "全体の失敗が多いのに受けた");
+        devices.AddHost("pc3", "10000003");
+        var keep = devices.Apply("k", devices.CreateCode("pc3"), "K");
+        need(!keep.Result.Ok, "全体の失敗が多いのに、ほかの PC の申請を受けた");
+        now += TimeSpan.FromMinutes(2);
+        keep = devices.Apply("k", devices.CreateCode("pc3"), "K");
+        var keepToken = devices.Answer("pc3", keep.Request!.Id, true).Token;
+        for (var i = 0; i < MonitorDevices.MaxFailuresPerMinute; i++) devices.Apply("v" + i, "wrong", "V");
+        need(devices.Join("k", keepToken).Result.Ok, "コードの失敗が多いと、登録済みの端末まで参加できない");
+        now += TimeSpan.FromMinutes(2);
+        need(devices.Apply("w", devices.CreateCode("pc1"), "W").Result.Ok, "時間がたっても受け付けない");
+    }
+}

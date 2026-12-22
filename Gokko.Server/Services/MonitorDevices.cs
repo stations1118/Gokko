@@ -1,0 +1,303 @@
+using System.Security.Cryptography;
+using System.Text;
+using Gokko.Common;
+
+namespace Gokko.Server.Services;
+
+/// <summary>
+/// 車両モニターの端末（/monitor）の登録と、接続の対応。メモリーだけで持ち、保存しない（サーバーを再起動したら登録し直し）。
+/// ・コードは1回限りで2分、端末の合い札は12時間で失効する。コードも合い札もハッシュだけを持つ
+/// ・PC（ホスト）は1人1台、端末は1人3台まで
+/// ・続けて間違えた接続は受け付けない。コードの失敗が全体で多いときは、しばらく申請を受け付けない（登録済みの端末の参加は止めない）
+/// </summary>
+public sealed class MonitorDevices
+{
+    public const int MaxDevices = 3;
+    public const int MaxPendingPerCrew = 3;
+    public const int MaxPending = 30;
+    public const int MaxAttemptsPerConnection = 5;
+    public const int MaxFailuresPerMinute = 30;
+    public static readonly TimeSpan CodeLifetime = TimeSpan.FromMinutes(2);
+    public static readonly TimeSpan TokenLifetime = TimeSpan.FromHours(12);
+
+    private sealed class Device
+    {
+        public required string Id, CrewId, Name;
+        public required byte[] TokenHash;
+        public required DateTime ExpiresUtc;
+        public string? Connection;
+    }
+
+    private sealed record Code(byte[] Hash, DateTime ExpiresUtc);
+    private sealed record Pending(string Id, string CrewId, string Connection, string Name, string Number, DateTime ExpiresUtc);
+
+    public sealed record ApplyOutcome(MonitorApplyResult Result, string? HostConnection = null, MonitorRequest? Request = null);
+    public sealed record AnswerOutcome(MonitorResult Result, string? DeviceConnection = null, string? Token = null);
+    public sealed record JoinOutcome(MonitorJoinResult Result, string? CrewId = null, string? OldConnection = null, string? HostConnection = null);
+    /// <summary>接続が切れたときに、知らせる相手。</summary>
+    public sealed record Dropped(List<string> HostLost, List<string> Rejected, string? HostConnection = null, string? CancelledRequest = null, string? DeviceCrew = null);
+    public sealed record Expired(List<(string Crew, string? Connection)> Devices, List<(string? Host, string Id, string Applicant)> Requests);
+
+    private readonly object _lock = new();
+    private readonly Func<DateTime> _now;
+    private readonly Dictionary<string, string> _hostOfCrew = new();   // 社員番号 → PC の接続
+    private readonly Dictionary<string, string> _crewOfHost = new();   // PC の接続 → 社員番号
+    private readonly Dictionary<string, Code> _codes = new();          // 社員番号 → 出しているコード
+    private readonly List<Pending> _pending = [];
+    private readonly List<Device> _devices = [];
+    private readonly Dictionary<string, int> _attempts = new();        // 接続 → 失敗した回数
+    private readonly Queue<DateTime> _failures = new();
+
+    public MonitorDevices() : this(() => DateTime.UtcNow) { }
+    public MonitorDevices(Func<DateTime> now) => _now = now;
+
+    // ---- PC ----
+
+    /// <summary>PC を加える。同じ社員番号の前の PC があれば外して、その接続を返す。</summary>
+    public string? AddHost(string connection, string crewId)
+    {
+        lock (_lock)
+        {
+            if (_crewOfHost.TryGetValue(connection, out var before) && before != crewId) RemoveHostLocked(connection);
+            var old = _hostOfCrew.GetValueOrDefault(crewId);
+            if (old != null && old != connection) _crewOfHost.Remove(old);
+            _hostOfCrew[crewId] = connection;
+            _crewOfHost[connection] = crewId;
+            return old == connection ? null : old;
+        }
+    }
+
+    public string? CrewOfHost(string connection)
+    {
+        lock (_lock) return _crewOfHost.GetValueOrDefault(connection);
+    }
+
+    public string? HostOf(string crewId)
+    {
+        lock (_lock) return _hostOfCrew.GetValueOrDefault(crewId);
+    }
+
+    /// <summary>新しいコードを作る（前のコードは使えなくなる）。PC でなければ null。</summary>
+    public string? CreateCode(string hostConnection)
+    {
+        lock (_lock)
+        {
+            if (!_crewOfHost.TryGetValue(hostConnection, out var crew)) return null;
+            var code = NewSecret(16);
+            _codes[crew] = new Code(Hash(code), _now() + CodeLifetime);
+            return code;
+        }
+    }
+
+    public void CancelCode(string hostConnection)
+    {
+        lock (_lock)
+            if (_crewOfHost.TryGetValue(hostConnection, out var crew)) _codes.Remove(crew);
+    }
+
+    /// <summary>申請に返事をする。許可したら、端末の合い札を作る。</summary>
+    public AnswerOutcome Answer(string hostConnection, string? requestId, bool accept)
+    {
+        lock (_lock)
+        {
+            if (!_crewOfHost.TryGetValue(hostConnection, out var crew))
+                return new(new MonitorResult { Message = "接続し直してください" });
+            var p = _pending.FirstOrDefault(x => x.Id == requestId && x.CrewId == crew);
+            if (p == null || p.ExpiresUtc <= _now()) return new(new MonitorResult { Message = "申請の期限が切れました" });
+            _pending.Remove(p);
+            if (!accept) return new(new MonitorResult { Ok = true }, p.Connection);
+            if (CountLocked(crew) >= MaxDevices)
+                return new(new MonitorResult { Message = $"端末は{MaxDevices}台までです。一覧から外してください" }, p.Connection);
+            var token = NewSecret(32);
+            _devices.Add(new Device { Id = NewSecret(9), CrewId = crew, Name = p.Name, TokenHash = Hash(token), ExpiresUtc = _now() + TokenLifetime });
+            return new(new MonitorResult { Ok = true }, p.Connection, token);
+        }
+    }
+
+    public (bool Removed, string? DeviceConnection) Remove(string hostConnection, string? deviceId)
+    {
+        lock (_lock)
+        {
+            if (!_crewOfHost.TryGetValue(hostConnection, out var crew)) return (false, null);
+            var d = _devices.FirstOrDefault(x => x.Id == deviceId && x.CrewId == crew);
+            if (d == null) return (false, null);
+            _devices.Remove(d);
+            return (true, d.Connection);
+        }
+    }
+
+    /// <summary>PC の状態を渡してよい端末の接続。そのPCの端末でない・期限切れ・つながっていなければ null。</summary>
+    public string? Route(string hostConnection, string? deviceId)
+    {
+        lock (_lock)
+        {
+            if (!_crewOfHost.TryGetValue(hostConnection, out var crew)) return null;
+            var d = _devices.FirstOrDefault(x => x.Id == deviceId && x.CrewId == crew);
+            return d == null || d.ExpiresUtc <= _now() ? null : d.Connection;
+        }
+    }
+
+    public List<MonitorDeviceInfo> Devices(string crewId)
+    {
+        lock (_lock)
+            return _devices.Where(d => d.CrewId == crewId && d.ExpiresUtc > _now())
+                .Select(d => new MonitorDeviceInfo { Id = d.Id, Name = d.Name, Connected = d.Connection != null, ExpiresUtc = d.ExpiresUtc }).ToList();
+    }
+
+    // ---- 端末 ----
+
+    public ApplyOutcome Apply(string connection, string? code, string? name)
+    {
+        lock (_lock)
+        {
+            if (!MayTryLocked(connection) || _failures.Count >= MaxFailuresPerMinute)
+                return new(new MonitorApplyResult { Message = "しばらく待ってから、やり直してください" });
+            var now = _now();
+            string? crew = null;
+            if (code is { Length: > 0 and <= MonitorProtocol.MaxCodeLength })
+            {
+                var hash = Hash(code);
+                foreach (var (id, c) in _codes)
+                    if (CryptographicOperations.FixedTimeEquals(hash, c.Hash) && c.ExpiresUtc > now) crew = id;
+            }
+
+            if (crew == null)
+            {
+                FailLocked(connection);
+                _failures.Enqueue(now);
+                return new(new MonitorApplyResult { Message = "QR コードの期限が切れています。PC で作り直してください" });
+            }
+
+            if (!_hostOfCrew.TryGetValue(crew, out var host)) return new(new MonitorApplyResult { Message = "PC とつながっていません" });
+            if (CountLocked(crew) >= MaxDevices) return new(new MonitorApplyResult { Message = $"端末は{MaxDevices}台までです。PC の一覧から外してください" });
+            _pending.RemoveAll(p => p.ExpiresUtc <= now || p.Connection == connection);
+            if (_pending.Count >= MaxPending || _pending.Count(p => p.CrewId == crew) >= MaxPendingPerCrew)
+                return new(new MonitorApplyResult { Message = "申請が多すぎます。しばらく待ってください" });
+
+            _codes.Remove(crew); // 1回限り
+            var p = new Pending(NewSecret(9), crew, connection, CleanName(name), RandomNumberGenerator.GetInt32(10000).ToString("0000"), now + CodeLifetime);
+            _pending.Add(p);
+            return new(new MonitorApplyResult { Ok = true, Number = p.Number }, host, new MonitorRequest { Id = p.Id, Name = p.Name, Number = p.Number });
+        }
+    }
+
+    public JoinOutcome Join(string connection, string? token)
+    {
+        lock (_lock)
+        {
+            if (!MayTryLocked(connection)) return new(new MonitorJoinResult { Message = "しばらく待ってから、やり直してください" });
+            if (_crewOfHost.ContainsKey(connection)) return new(new MonitorJoinResult { Message = "この接続は使えません" });
+            Device? found = null;
+            if (token is { Length: > 0 and <= MonitorProtocol.MaxCodeLength })
+            {
+                var hash = Hash(token);
+                foreach (var d in _devices)
+                    if (CryptographicOperations.FixedTimeEquals(hash, d.TokenHash)) found = d;
+            }
+
+            if (found == null || found.ExpiresUtc <= _now())
+            {
+                FailLocked(connection);
+                return new(new MonitorJoinResult { Discard = true, Message = "この端末の登録は使えません。PC の QR コードを読み直してください" });
+            }
+
+            var old = found.Connection == connection ? null : found.Connection;
+            foreach (var d in _devices)
+                if (d.Connection == connection) d.Connection = null; // 1つの接続は1台分だけ
+            found.Connection = connection;
+            var host = _hostOfCrew.GetValueOrDefault(found.CrewId);
+            return new(new MonitorJoinResult { Ok = true, HostOnline = host != null }, found.CrewId, old, host);
+        }
+    }
+
+    /// <summary>端末の画面の指定を渡す先（PC の接続と端末の番号）。端末でない・期限切れ・PC がいなければ null。</summary>
+    public (string Host, string DeviceId)? ViewTarget(string connection)
+    {
+        lock (_lock)
+        {
+            var d = _devices.FirstOrDefault(x => x.Connection == connection);
+            if (d == null || d.ExpiresUtc <= _now() || !_hostOfCrew.TryGetValue(d.CrewId, out var host)) return null;
+            return (host, d.Id);
+        }
+    }
+
+    // ---- 切断・期限 ----
+
+    public Dropped Disconnect(string connection)
+    {
+        lock (_lock)
+        {
+            _attempts.Remove(connection);
+            if (_crewOfHost.ContainsKey(connection)) return RemoveHostLocked(connection);
+
+            var dropped = new Dropped([], []);
+            if (_pending.FirstOrDefault(p => p.Connection == connection) is { } p)
+            {
+                _pending.Remove(p);
+                dropped = dropped with { HostConnection = _hostOfCrew.GetValueOrDefault(p.CrewId), CancelledRequest = p.Id };
+            }
+
+            if (_devices.FirstOrDefault(d => d.Connection == connection) is { } device)
+            {
+                device.Connection = null;
+                dropped = dropped with { DeviceCrew = device.CrewId };
+            }
+
+            return dropped;
+        }
+    }
+
+    /// <summary>期限の切れたコード・申請・端末を消して、知らせる相手を返す。</summary>
+    public Expired Sweep()
+    {
+        lock (_lock)
+        {
+            var now = _now();
+            foreach (var key in _codes.Where(kv => kv.Value.ExpiresUtc <= now).Select(kv => kv.Key).ToList()) _codes.Remove(key);
+            var requests = _pending.Where(p => p.ExpiresUtc <= now).Select(p => (_hostOfCrew.GetValueOrDefault(p.CrewId), p.Id, p.Connection)).ToList();
+            _pending.RemoveAll(p => p.ExpiresUtc <= now);
+            var devices = _devices.Where(d => d.ExpiresUtc <= now).Select(d => (d.CrewId, d.Connection)).ToList();
+            _devices.RemoveAll(d => d.ExpiresUtc <= now);
+            return new(devices, requests);
+        }
+    }
+
+    private Dropped RemoveHostLocked(string connection)
+    {
+        if (!_crewOfHost.Remove(connection, out var crew)) return new([], []);
+        if (_hostOfCrew.GetValueOrDefault(crew) != connection) return new([], []);
+        _hostOfCrew.Remove(crew);
+        _codes.Remove(crew);
+        var rejected = _pending.Where(p => p.CrewId == crew).Select(p => p.Connection).ToList();
+        _pending.RemoveAll(p => p.CrewId == crew);
+        return new(_devices.Where(d => d.CrewId == crew && d.Connection != null).Select(d => d.Connection!).ToList(), rejected);
+    }
+
+    private int CountLocked(string crew) => _devices.Count(d => d.CrewId == crew && d.ExpiresUtc > _now());
+
+    private bool MayTryLocked(string connection)
+    {
+        var limit = _now() - TimeSpan.FromMinutes(1);
+        while (_failures.Count > 0 && _failures.Peek() < limit) _failures.Dequeue();
+        return _attempts.GetValueOrDefault(connection) < MaxAttemptsPerConnection;
+    }
+
+    private void FailLocked(string connection) => _attempts[connection] = _attempts.GetValueOrDefault(connection) + 1;
+
+    /// <summary>端末の名前: 制御文字などを除いて、30文字まで。</summary>
+    public static string CleanName(string? name)
+    {
+        var clean = new string((name ?? "").Where(c => !char.IsControl(c)
+            && char.GetUnicodeCategory(c) is not (System.Globalization.UnicodeCategory.Format or System.Globalization.UnicodeCategory.LineSeparator
+                or System.Globalization.UnicodeCategory.ParagraphSeparator)).ToArray()).Trim();
+        if (clean.Length > MonitorProtocol.MaxNameLength)
+            clean = clean[..(char.IsHighSurrogate(clean[MonitorProtocol.MaxNameLength - 1]) ? MonitorProtocol.MaxNameLength - 1 : MonitorProtocol.MaxNameLength)];
+        return clean.Length == 0 ? "端末" : clean;
+    }
+
+    private static string NewSecret(int bytes) => Base64Url(RandomNumberGenerator.GetBytes(bytes));
+
+    private static string Base64Url(byte[] b) => Convert.ToBase64String(b).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    private static byte[] Hash(string s) => SHA256.HashData(Encoding.UTF8.GetBytes(s));
+}

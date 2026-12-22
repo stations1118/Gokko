@@ -62,18 +62,7 @@ public sealed class LinkStatusForm : Form
         var topMost = _topMost;
         topMost.CheckedChanged += (_, _) => TopMost = topMost.Checked;
         var openFolder = new Button { Text = "記録のフォルダを開く", AutoSize = true };
-        openFolder.Click += (_, _) =>
-        {
-            try
-            {
-                Directory.CreateDirectory(LinkMonitor.LogDir);
-                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{LinkMonitor.LogDir}\"") { UseShellExecute = true });
-            }
-            catch
-            {
-                // 開けなければ何もしない
-            }
-        };
+        openFolder.Click += (_, _) => OpenLogFolder();
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Margin = Padding.Empty };
         buttons.Controls.AddRange([openFolder, topMost]);
 
@@ -89,11 +78,27 @@ public sealed class LinkStatusForm : Form
         Controls.Add(layout);
     }
 
+    /// <summary>［記録のフォルダを開く］。</summary>
+    public static void OpenLogFolder()
+    {
+        try
+        {
+            Directory.CreateDirectory(LinkMonitor.LogDir);
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{LinkMonitor.LogDir}\"") { UseShellExecute = true });
+        }
+        catch
+        {
+            // 開けなければ何もしない
+        }
+    }
+
+    public static string LogText(string? logPath) => logPath == null
+        ? "途切れ・遅れがあると crew-logs に記録します（まだありません）"
+        : $"記録: crew-logs\\{Path.GetFileName(logPath)}";
+
     public void ShowItems(IReadOnlyList<LinkItem> items, string? logPath)
     {
-        _logLabel.Text = logPath == null
-            ? "途切れ・遅れがあると crew-logs に記録します（まだありません）"
-            : $"記録: crew-logs\\{Path.GetFileName(logPath)}";
+        _logLabel.Text = LogText(logPath);
 
         // 並びが同じなら文字と色だけ書き換える（ちらつかないように）
         var shape = string.Join("\n", items.Select(i => i.Group + "\t" + i.Name));
