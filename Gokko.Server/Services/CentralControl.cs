@@ -400,6 +400,12 @@ public sealed class CentralControl(GameClock clock)
     public Func<IReadOnlyList<(string Interlock, string Route)>> AutoOwnedRoutes { get; set; } = () => Array.Empty<(string, string)>();
 
     /// <summary>
+    /// サーバーが持っている進路のうち、ゲームで開通を確かめたもの（連動装置, 進路名）。取り消したものは除く。在線位置の画面の緑の線と同じ一覧で、
+    /// 自動の進路と司令員の進路。RouteEngine が入れる。信号制御盤のラインライトと信号表示灯は、盤で取っていない進路をこれで点ける
+    /// </summary>
+    public Func<IReadOnlyList<(string Interlock, string Route)>> AutoOpenRoutes { get; set; } = () => Array.Empty<(string, string)>();
+
+    /// <summary>
     /// サーバーが自動で取った進路のうち、ゲームで開通したが現示時素（踏切防護）の間なので信号を停止に押さえているもの（連動装置, 進路名）。RouteEngine が入れる。
     /// 信号制御盤は、これがなくなってから信号表示灯を点ける（ラインライトは進路ができた時点、信号灯は信号が開いた時点）
     /// </summary>

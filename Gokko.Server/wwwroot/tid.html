@@ -590,6 +590,20 @@
     return new Map(order.filter((c, i) => live.has(c) || (!all.has(c) && live.has(order[i - 1]) && live.has(order[i + 1]))).map((c) => [c, whole.get(c)]));
   }
 
+  // 転てつ器の今の向き（pn.points）で、列車がいる回路 c のどの枝を塗るか。分かれ目のある回路だけ。
+  // 列車がいる隣の回路をすべて通る通り方が、1つに決まるときだけ返す。盤で扱っていない駅（集中）では、転てつ器の向きが
+  // 前の列車のまま残っていることがあるので、手がかり（いる・少し前にいた隣の回路）が1つはあるときだけ
+  function pointOccLines(pn, c, occ, recent) {
+    const rows = links.get(c), points = pn && pn.points;
+    if (!points || !rows || !nearOf || !nearOf.has(c)) return null;
+    const near = [...nearOf.get(c)], on = near.filter((n) => occ.includes(n)), seen = near.filter((n) => occ.includes(n) || recent.includes(n));
+    const hit = rows.filter((l) => Object.entries(l.when).every(([p, v]) => points[p] === v)
+      && on.every((n) => n === l.a || n === l.b) && (pn.controlled || seen.some((n) => n === l.a || n === l.b)));
+    if (hit.length !== 1) return null;
+    const seq = [hit[0].a, c, hit[0].b].filter((x) => x && graphs[x]);
+    return (orderedPath(seq, true) || orderedPath(seq))?.get(c) || null;
+  }
+
   // 列車の名札を置く位置: 列車を描いた線の、中ほどの点
   function trainAnchor(lines) {
     const all = [];
@@ -802,9 +816,15 @@
     // 列車が入ると circuits は鎖錠中の区分（6LT・24T など）だけになり、行き先が分からないと長いほうの渡り線を選んでしまう
     // 行き先の番線（dest）と、続けて取っている進路の回路（next）も入れる。新野崎の 10LC・10LD は回路が同じで行き先だけ違い、
     // 大道寺の 13LD（44T まで）は、続く 12L（4番線へ）の回路がないと 44T を 6番側の枝で引いてしまう
-    for (const pn of s.panels || []) for (const r of pn.routes)
-      routeMaps.push({ r: { ...r, train: null }, map: pointLivePath(pn.station, r, [...(r.approach || []), ...(r.dest ? [r.dest] : []), ...(r.next || [])])
-        || liveRoutePath(r, [...(r.approach || []), ...(r.all || []), ...(r.dest ? [r.dest] : []), ...(r.next || [])]) });
+    for (const pn of s.panels || []) for (const r of pn.routes) {
+      const ext = [...(r.approach || []), ...(r.dest ? [r.dest] : []), ...(r.next || [])];
+      routeMaps.push({ r: { ...r, train: null }, panel: pn, map: pointLivePath(pn.station, r, ext) || liveRoutePath(r, [...ext, ...(r.all || [])]), whole: pointRoutePath(pn.station, r, ext) });
+    }
+    // 盤で取った進路には列車の名前がない。列車が入っている盤の進路（entered）が通る回路の在線は、その列車のものなので、その進路の枝で塗る
+    // （結びつけないと、進路の緑は 49T の側、在線の赤は E線の側、のように食い違う。大道寺・館浜）
+    const entered = routeMaps.filter((x) => x.panel && x.r.entered);
+    const panelLines = (c) => (entered.find((x) => x.map.has(c))?.map || entered.find((x) => x.whole && x.whole.has(c))?.whole)?.get(c);
+    const stationPoints = Object.assign({}, ...(s.panels || []).map((pn) => ({ [pn.station]: pn })));
     for (const { r, map } of routeMaps) for (const lines of map.values()) p.push(poly(r.open ? "route" : "wait", lines));
 
     // 在線: その列車の進路が通る回路は、進路の枝で塗る。そうでない回路は、列車がいる回路どうしをつなぐ枝で塗る。
@@ -823,7 +843,12 @@
         // 進路が鎖錠している回路は進路の枝で。鎖錠が解けた回路（列車が通り過ぎた所）も、その進路全部の通り道の枝で
         // （大道寺の 3番から出る入換 23RE は、47T を 45T から 48T へ抜ける。解けたあとに直進側（49T へ）で塗っていた）
         const live = mine.find((x) => x.map.has(c)), passed = !live && mine.find((x) => x.whole && x.whole.has(c));
-        lines.push(...(live ? live.map.get(c) : passed ? passed.whole.get(c) : byPath?.get(c) || occMap.get(c) || layout.circuits[c]));
+        const own = live ? live.map.get(c) : passed ? passed.whole.get(c) : null;
+        const pn = stationPoints[c.split("_")[0]];
+        // 盤で扱っている駅では、盤の進路を先に（列車が前に取った自動の進路が残っていることがある）。
+        // 進路が分からなければ、転てつ器の今の向き（列車がいる間は動かない）で決める
+        lines.push(...((pn && pn.controlled ? panelLines(c) || own : own || panelLines(c)) || pointOccLines(pn, c, occ, t.recent || [])
+          || byPath?.get(c) || occMap.get(c) || layout.circuits[c]));
       }
       trainLines.set(t.train, lines);
       p.push(poly("occ", lines));

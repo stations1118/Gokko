@@ -2836,7 +2836,10 @@ public sealed partial class AiTrains : BackgroundService
     private void UpdateInfo(Train t)
     {
         var tail = t.Head - t.Length;
-        var circuits = t.Path.SelectMany(s => s.Circuits).Where(c => c.End > tail && c.Start < t.Head + 0.5).Select(c => c.Name).Distinct().ToList();
+        // 先頭が境を越えたら、その回路にいるとする。進路に入ったとみなす条件（SyncPanelRoutes・Receive の Path[i].Start <= Head）と同じ境にそろえる。
+        // 境の手前から在線にすると、盤が「列車が入った」として進路を一覧から外し、まだ入っていないとみなした列車が道筋をそこまでに縮めて在線が消える。
+        // てこが倒れたままなら進路ができ直し、在線と信号が点滅する（新野崎 4L の 1541・大道寺 7R の 2210A・6L の 2095C。本番 2026-12-21）
+        var circuits = t.Path.SelectMany(s => s.Circuits).Where(c => c.End > tail && c.Start < t.Head).Select(c => c.Name).Distinct().ToList();
         if (circuits.Count == 0) circuits = [t.Path[0].Circuits[^1].Name];
         var p = t.Info;
         p.TrackCircuits = circuits;
