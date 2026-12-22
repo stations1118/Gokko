@@ -89,6 +89,33 @@ public static class FarTrainCheck
             clock.SetSpeed(1);
             need(Same(At(), text), $"速さを戻しても、発車時刻は {text} のまま（{At()}）");
 
+            // 始発の時刻を過ぎて、走っていない列車（遅れで消した・早く走り終えた列車）: 指示が残っていても、一覧に出さない。
+            // 出すと、始めの駅から今発車する列車として線を引き、見込みが何十分も飛ぶ（CI の「臨時停車と打ち切り」の 681D）。
+            // ここでは Spawn を呼ばないので、five は走っても、出現前の一覧に入ってもいない
+            var fiveDia = rail.Dia[five];
+            var begin = TimeSpan.FromSeconds(TimeOf(fiveDia.Stops[routes.FirstMarkStop(fiveDia)].Dep)!.Value);
+            clock.Set(begin - TimeSpan.FromMinutes(5), true);
+            central.SetOpenAt(five, station, null, InstructionSource.Dispatcher);
+            central.SetStop(five, station, "停車", InstructionSource.Dispatcher);
+            need(Far(five) != null, $"始発の5分前は、指示の入った {five} がダイヤグラムに出る");
+            clock.Set(begin + TimeSpan.FromMinutes(3), true);
+            need(Far(five) == null, $"始発の時刻を過ぎて走っていない {five} は、指示が残っていてもダイヤグラムに出さない");
+            need(routes.FarTrain(five) is { } gone && JsonSerializer.SerializeToElement(gone).GetProperty("forecast").EnumerateArray().First().GetProperty("t").GetDateTime() < DateTime.UtcNow.AddMinutes(-2),
+                $"◆の窓で開いた {five} の線は、今からの発車にせず、ダイヤの時刻に置く");
+            central.SetStop(five, station, null, InstructionSource.Dispatcher);
+            clock.Set(new TimeSpan(8, 0, 0), true);
+
+            // CI で落ちたときと同じ条件: 681D に江ノ原信号場の臨時停車を入れ、07:54:50 に10分遅れで消した直後。
+            // 駒野の見込みが、消える前の 07:57 台から 08:28 ごろへ飛んでいた
+            var enohara = rail.Stations.Values.First(s => s.Name == "江ノ原信号場").Id;
+            central.SetStop("681D", enohara, "停車", InstructionSource.Dispatcher);
+            clock.Set(new TimeSpan(7, 54, 50), true);
+            var back = Far("681D") is { } b ? b.GetProperty("markers").EnumerateArray().Where(m => m.GetProperty("name").GetString() == "駒野")
+                .Select(m => clock.TextAt(m.GetProperty("arriveAt").GetDateTime())).FirstOrDefault() ?? "駒野の◆なし" : null;
+            need(back == null, $"07:54:50 に消えた 681D（江ノ原信号場に臨時停車の指示）を、ダイヤグラムに出さない（駒野の見込み {back}）");
+            central.SetStop("681D", enohara, null, InstructionSource.Dispatcher);
+            clock.Set(new TimeSpan(8, 0, 0), true);
+
             // 14時間先の列車の抑止を入れて外す。自動運転列車をアリにしてから6時間を過ぎた（途中の駅から出す目安の時刻を消した）あとの状態で見る
             typeof(AiTrains).GetField("_catchUpAt", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(ai, null);
             var night = Pick(22, 23);

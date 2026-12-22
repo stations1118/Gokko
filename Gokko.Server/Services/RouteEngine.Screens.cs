@@ -217,29 +217,32 @@ public sealed partial class RouteEngine
             sec = t => DiaTime.DaySec(t) + DiaTime.Day;
             due += DiaTime.Day;
         }
-        var started = due < nowSec; // 始めの駅の時刻を過ぎている（消した列車・出せなかった列車など）
         if (dia.Stops[from].StationId is { } sid && _central.OpenAt(number, sid) is { } at)
             due = Math.Max(due, nowSec + (at - now).TotalSeconds * ClockSpeed);
         if (!chained && Math.Max(LastOf() ?? due, due) < nowSec) return null;
+        // 始めの駅の時刻を過ぎて走っていない（遅れで消した・早く走り終えた・出せなかった列車）。指示が残っていても、毎秒の図には出さない
+        // （今から発車する線になり、消した列車が何十分も遅れて走るように見える）。◆の窓で開いているときは、ダイヤの時刻のまま出す
+        var gone = !chained && due < nowSec;
+        if (gone && !single) return null;
         var track = dia.Stops[from].StationId is { } id ? _central.TrackOverride(number, id) : null;
         return NotYetRunning(now, dia, number, from, due, track ?? dia.Stops[from].Track, track != null, sec, runs, null,
-            chained ? "この列車になる前（前の列車が走っています）" : started ? "走っていません（始発の時刻を過ぎています）" : "まだ走っていません（先の列車）", withTurn: single);
+            chained ? "この列車になる前（前の列車が走っています）" : gone ? "走っていません（始発の時刻を過ぎています）" : "まだ走っていません（先の列車）", withTurn: single, asPlanned: gone);
     }
 
     /// <summary>
     /// まだ走っていない列車を、走っている列車と同じ形（線と◆）にする。from は◆を置く始めの駅、due はそこを出る時刻（運転日の秒）、
     /// sec はダイヤの時刻の読み方。plans は走っている列車の見込み（単線区間の対向列車を待つ線にする。null なら待たない）。
-    /// status は◆の説明（null なら、自動運転列車として出す時刻）
+    /// status は◆の説明（null なら、自動運転列車として出す時刻）。asPlanned なら、due が過ぎていても今からの発車にしない
     /// </summary>
     private object? NotYetRunning(DateTime now, DiaTrain dia, string number, int from, double due, int? startTrack, bool trackFixed,
-        Func<string?, double?> sec, List<TrainRun> runs, Dictionary<TrainRun, PlanResult>? plans, string? status, bool withTurn = true)
+        Func<string?, double?> sec, List<TrainRun> runs, Dictionary<TrainRun, PlanResult>? plans, string? status, bool withTurn = true, bool asPlanned = false)
     {
         var nowSec = NowSec();
         var speed = ClockSpeed;
         DateTime UtcOf(double daySec) => now.AddSeconds((daySec - nowSec) / speed);
         if (from < 0 || TrainInfo(number) is not { } info || dia.Stops[from].StationId is not { } startId) return null;
         if (!_data.Stations.TryGetValue(startId, out var st) || sec(dia.Stops[from].Dep ?? dia.Stops[from].Arr) is not { } diaDep) return null;
-        var leave = Math.Max(due, nowSec); // 時刻を過ぎても出せていなければ、今から
+        var leave = asPlanned ? due : Math.Max(due, nowSec); // 時刻を過ぎても出せていなければ、今から
         var shift = leave - diaDep;
 
         // 線: 始発駅の発車から、ダイヤの時刻をずらして。
