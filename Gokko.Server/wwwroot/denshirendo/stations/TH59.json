@@ -27,15 +27,18 @@
   "routes": [
     {"name": "13R", "lever": "13", "side": "R", "dest": "SO", "departure": true, "points": {"21": "R"},
      "circuits": ["TH59_21イT", "TH59_21ロT"],
-     "approach": ["上り238T", "上り242T", "上り246T", "上り250T", "TH59_11RT"]},
+     "approach": ["上り238T", "上り242T", "上り246T", "上り250T", "TH59_11RT"],
+     "approachIf": [{"circuits": ["上り238T", "上り242T", "上り246T", "上り250T"], "signals": ["11R"]}]},
     {"name": "11R", "lever": "11", "side": "R", "dest": "1",
      "circuits": ["TH59_11RT"],
      "approach": ["上り238T", "上り242T", "上り246T", "上り250T"]},
     {"name": "13L", "lever": "13", "side": "L", "dest": "2", "points": {"21": "N"},
      "circuits": ["TH59_21ロT", "TH59_13LT"],
-     "approach": ["TH58_2RT", "NA2T", "NA1T"]},
+     "approach": ["TH58_2RT", "NA2T", "NA1T"],
+     "approachIf": [{"circuits": ["TH58_2RT", "NA2T", "NA1T"], "dir": "D1L"}]},
     {"name": "12L", "lever": "12", "side": "L", "dest": "HM", "departure": true,
      "circuits": ["TH59_12LT"],
-     "approach": ["NA2T", "NA1T", "TH59_21ロT", "TH59_13LT"]}
+     "approach": ["NA2T", "NA1T", "TH59_21ロT", "TH59_13LT"],
+     "approachIf": [{"circuits": ["NA2T", "NA1T"], "signals": ["13L"]}, {"circuits": ["TH59_21ロT"], "points": {"21": "N"}}]}
   ]
 }

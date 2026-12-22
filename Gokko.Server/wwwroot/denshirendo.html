@@ -181,7 +181,7 @@
       for (const n of s.set) {
         const r = ST[st].routes[n];
         const lit = r.circuits.filter(c => !r.overrun.includes(c));
-        const approaching = r.approach.some(c => occ.has(c)) && !r.circuits.some(c => occ.has(c)) && s.sig[r.lever] === r.side;
+        const approaching = (s.near || []).includes(n) && !r.circuits.some(c => occ.has(c)) && s.sig[r.lever] === r.side;
         if (s.timers[n] || approaching) for (const c of lit) flash.add(c);
       }
       // 集中（CTC）の間は、自動で取っている進路も出す
@@ -408,7 +408,8 @@
       const shut = lg.length && (lg.some(pointMoving) || !legOpen(s));   // 開いていない側（転換中は両方）は灰色のまま。分かれ目の切れ目で示す
       if (shut) col = C.free;
       else if (occ.has(s.c)) col = C.occ;
-      else if (green.has(s.c)) col = flash.has(s.c) && blink ? C.free : C.route;
+      // lit: 転てつ器がこの向きのときだけ、進路の線になる（鎖錠だけして通らない回路。16L の進路の 56T）。在線はいつも出す
+      else if (green.has(s.c) && (!s.lit || S(s.lit[0])?.point[s.lit[1]] === s.lit[2])) col = flash.has(s.c) && blink ? C.free : C.route;
       line.setAttribute('stroke', col);
       if (short) line.setAttribute('points', shut ? short : full);   // 開いていない斜めの線は、分かれ目の端を縮める
       if (top) { top.setAttribute('stroke', col); top.style.display = shut ? 'none' : ''; }
@@ -546,7 +547,7 @@
       L = await getJson(`denshirendo/screens/${SCREEN}.json`);
       for (const st of L.stations) {
         const data = await getJson(`/api/relay/${st}/station`);
-        ST[st] = { data, S: null, routes: Object.fromEntries(data.routes.map(r => [r.name, { ...r, overrun: r.overrun || [], approach: r.approach || [] }])) };
+        ST[st] = { data, S: null, routes: Object.fromEntries(data.routes.map(r => [r.name, { ...r, overrun: r.overrun || [] }])) };
       }
     } catch (e) {
       L = null;

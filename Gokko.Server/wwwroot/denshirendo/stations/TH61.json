@@ -14,7 +14,7 @@
     {"id": "up", "circuits": ["TH2T", "TH1T"]}
   ],
   "points": [
-    {"n": "21", "circuit": "TH61_21イT"},
+    {"n": "21", "circuits": ["TH61_21イT", "TH61_21ロT", "TH61_22T"]},
     {"n": "22", "circuit": "TH61_22T"}
   ],
   "signalLevers": [
@@ -30,17 +30,21 @@
   "routes": [
     {"name": "2RA", "lever": "2", "side": "R", "dest": "1", "points": {"21": "N", "22": "R"},
      "circuits": ["TH61_2RT", "TH61_21イT", "TH61_22T", "TH61_2RAT"],
-     "approach": ["TH62_14RT", "TH62_15RT", "TH62_22T", "TH1T", "TH2T"]},
+     "approach": ["TH62_14RT", "TH62_15RT", "TH62_22T", "TH1T", "TH2T"],
+     "approachIf": [{"circuits": ["TH62_14RT", "TH62_15RT", "TH62_22T", "TH1T", "TH2T"], "dir": "D1R"}]},
     {"name": "2RB", "lever": "2", "side": "R", "dest": "2", "points": {"21": "N", "22": "N"},
      "circuits": ["TH61_2RT", "TH61_21イT", "TH61_22T", "TH61_2RBT"],
-     "approach": ["TH62_14RT", "TH62_15RT", "TH62_22T", "TH1T", "TH2T"]},
+     "approach": ["TH62_14RT", "TH62_15RT", "TH62_22T", "TH1T", "TH2T"],
+     "approachIf": [{"circuits": ["TH62_14RT", "TH62_15RT", "TH62_22T", "TH1T", "TH2T"], "dir": "D1R"}]},
     {"name": "5R", "lever": "5", "side": "R", "dest": "SO", "departure": true,
      "circuits": ["TH61_5RT"],
-     "approach": ["TH1T", "TH2T", "TH61_2RT", "TH61_21イT", "TH61_22T", "TH61_2RBT"]},
+     "approach": ["TH1T", "TH2T", "TH61_2RT", "TH61_21イT", "TH61_22T", "TH61_2RBT"],
+     "approachIf": [{"circuits": ["TH1T", "TH2T", "TH61_2RT"], "dir": "D1R"}, {"circuits": ["TH61_21イT", "TH61_22T"], "points": {"21": "N", "22": "N"}}]},
     {"name": "4L", "lever": "4", "side": "L", "dest": "HM", "departure": true, "points": {"21": "R"},
      "circuits": ["TH61_21ロT", "TH61_21イT", "TH61_2RT", "TH61_22T"], "overrun": ["TH61_22T"],
      "lockGroups": [["TH61_21ロT"], ["TH61_21イT"], ["TH61_2RT"], ["TH61_22T"]],
-     "approach": ["下り249T", "下り245T", "下り241T", "下り237T", "TH61_6LT"]},
+     "approach": ["下り249T", "下り245T", "下り241T", "下り237T", "TH61_6LT"],
+     "approachIf": [{"circuits": ["下り249T", "下り245T", "下り241T", "下り237T"], "signals": ["6L"]}]},
     {"name": "3L", "lever": "3", "side": "L", "dest": "HM", "departure": true, "points": {"21": "N", "22": "R"},
      "circuits": ["TH61_22T", "TH61_21イT", "TH61_2RT"],
      "approach": ["TH61_2RAT"]},
