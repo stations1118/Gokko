@@ -52,6 +52,9 @@ public abstract class VoiceAudioBase : IDisposable
     /// <summary>この音の出力デバイスの ID（空なら Windows の既定のスピーカー）。変わったら、出力を開き直す。</summary>
     protected virtual string OutputDeviceId => "";
 
+    /// <summary>再生が止まった出力（デバイスを抜いたときなど）。いまの出力と同じなら開き直す。</summary>
+    private volatile object? _stoppedOutput;
+
     /// <summary>出力がなければ開く（開けなければ5秒たつまで開き直さない）。inputs は、いつも混ぜておく音（呼出音など）。</summary>
     protected void EnsureOutput(string errorPrefix, params ISampleProvider[] inputs)
     {
@@ -65,7 +68,16 @@ public abstract class VoiceAudioBase : IDisposable
             _outputRetryTick = 0;
         }
 
+        if (_output != null && ReferenceEquals(_stoppedOutput, _output))
+        {
+            // 再生が止まった（デバイスを抜いたなど）: 1秒おいて開き直す。選んだデバイスがなければ既定のスピーカーになる
+            try { _output.Dispose(); } catch { }
+            _output = null;
+            _outputRetryTick = Environment.TickCount64 + 1000;
+        }
+
         if (_output != null || Environment.TickCount64 < _outputRetryTick) return;
+        _stoppedOutput = null;
         var created = _mixer == null;
         try
         {
@@ -75,7 +87,7 @@ public abstract class VoiceAudioBase : IDisposable
                 foreach (var input in inputs) _mixer.AddMixerInput(input);
             }
 
-            _output = OpenOutput(_mixer!, wanted, out var note);
+            _output = OpenOutput(_mixer!, wanted, o => _stoppedOutput = o, out var note);
             _outputId = wanted;
             if (note.Length > 0) _error = errorPrefix + note;
             else if (_error.StartsWith(errorPrefix)) _error = "";
@@ -91,7 +103,7 @@ public abstract class VoiceAudioBase : IDisposable
     }
 
     /// <summary>出力を開く。deviceId が空なら既定のスピーカー。選んだデバイスが見つからない・開けないときは既定に戻し、その理由を note に入れる。</summary>
-    private static IWavePlayer OpenOutput(ISampleProvider mixer, string deviceId, out string note)
+    private static IWavePlayer OpenOutput(ISampleProvider mixer, string deviceId, Action<object> stopped, out string note)
     {
         note = "";
         if (deviceId.Length > 0)
@@ -116,6 +128,7 @@ public abstract class VoiceAudioBase : IDisposable
                     }
 
                     var output = new WasapiOut(device, AudioClientShareMode.Shared, true, 120);
+                    output.PlaybackStopped += (_, _) => stopped(output);
                     try
                     {
                         output.Init(src.ToWaveProvider());
@@ -136,6 +149,7 @@ public abstract class VoiceAudioBase : IDisposable
         }
 
         var wave = new WaveOutEvent { DeviceNumber = -1, DesiredLatency = 120, NumberOfBuffers = 3 };
+        wave.PlaybackStopped += (_, _) => stopped(wave);
         try
         {
             wave.Init(mixer);
