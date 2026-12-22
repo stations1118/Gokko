@@ -32,6 +32,94 @@
   }
   tips(document);
 
+  // ---- 変わった所だけの描き直し（patch） ----
+  // 欄の HTML を今の DOM と比べて、違う所だけを書き換える。スクロールの位置・フォーカス・開いているプルダウン・畳んだ <details> を保つため。
+  // 要素は id と data-* で対応を取る（行には data-k を付ける）。data-* が違う要素は、書き換えずに作り直す（ほかの列車のボタンに変わらないように）。
+  // 選んでいる途中のプルダウン・入力中の欄は触らず、次の描き直しに回す。ボタンを押している間は何もしない（押している途中のボタンを変えないように）
+  const STATE_DATA = new Set(["on", "cut", "up", "down", "sup", "sdown", "tip"]); // 対応を取るときに見ない data-*（状態と、行の順番）
+  const patched = new WeakMap(); // 欄 → 最後に入れた HTML（null は、次に必ず比べ直す）
+  const chosen = new WeakMap(); // 選んだばかりのプルダウン → 選んだ値を残しておく時刻
+  let pressed = null;
+  document.addEventListener("pointerdown", (ev) => { pressed = ev.target.closest ? ev.target.closest("button, label, summary, a, input[type=checkbox], input[type=radio]") : null; }, true);
+  const released = () => { pressed = null; };
+  for (const type of ["click", "change", "pointercancel"]) window.addEventListener(type, released, true);
+  window.addEventListener("blur", released);
+  window.addEventListener("pointerup", () => setTimeout(released, 0), true); // click はこのあとに来る
+  // 選んだ値がサーバーに断られることもあるので、次の描き直しで比べ直して今の値に戻す（指示の反映には1秒ほどかかるので、2秒は選んだ値を残す）。プルダウンは選び終わったらフォーカスを外す（外さないと、その欄が更新されない）
+  document.addEventListener("change", (ev) => {
+    for (let p = ev.target; p; p = p.parentElement) {
+      if (!patched.has(p)) continue;
+      patched.set(p, null);
+      if (ev.target.tagName === "SELECT") {
+        chosen.set(ev.target, performance.now() + 2000);
+        if (ev.target.dataset.bs === undefined) ev.target.blur(); // 閉塞信号機は選ぶだけで何も送らないので、矢印キーで続けて選べるようにしておく
+      }
+      break;
+    }
+  }, true);
+
+  const nodeKey = (n) => {
+    let k = n.nodeName;
+    if (n.nodeType !== 1) return k;
+    if (n.id) k += "#" + n.id;
+    for (const d in n.dataset) if (!STATE_DATA.has(d)) k += `|${d}=${n.dataset[d]}`;
+    return k;
+  };
+  const isEditing = (n) => !!n && (n.tagName === "SELECT" || n.tagName === "TEXTAREA" || (n.tagName === "INPUT" && !["checkbox", "radio", "button"].includes(n.type)));
+
+  function patch(el, html) {
+    if (patched.get(el) === html || (pressed && el.contains(pressed))) return;
+    const next = el.cloneNode(false);
+    next.innerHTML = html;
+    const active = el !== document.activeElement && el.contains(document.activeElement) ? document.activeElement : null;
+    const ctx = { active, editing: isEditing(active) ? active : null, skipped: false };
+    patchChildren(el, next, ctx);
+    if (active && active.isConnected && document.activeElement !== active) active.focus({ preventScroll: true });
+    patched.set(el, ctx.skipped ? null : html);
+  }
+  function patchChildren(old, next, ctx) {
+    const free = new Map();
+    for (const n of old.childNodes) { const k = nodeKey(n); if (free.has(k)) free.get(k).push(n); else free.set(k, [n]); }
+    const plan = [...next.childNodes].map((n) => { const f = free.get(nodeKey(n)); return [n, f && f.length ? f.shift() : null]; });
+    for (const rest of free.values()) for (const n of rest) n.remove();
+    let cur = old.firstChild;
+    for (const [n, m] of plan) {
+      if (!m) { old.insertBefore(n, cur); continue; }
+      // 並びが変わったとき: フォーカスのある行は動かさず、ほかの行を動かす（動かすとプルダウンが閉じる）
+      if (m !== cur && ctx.active && m.contains(ctx.active)) while (cur !== m) { const c = cur; cur = cur.nextSibling; old.appendChild(c); }
+      if (m === cur) cur = cur.nextSibling; else old.insertBefore(m, cur);
+      patchNode(m, n, ctx);
+    }
+  }
+  function patchNode(m, n, ctx) {
+    if (m.nodeType !== 1) { if (m.nodeValue !== n.nodeValue) m.nodeValue = n.nodeValue; return; }
+    if (m === ctx.editing || (chosen.get(m) > performance.now() && m.value !== n.value)) { ctx.skipped = true; return; }
+    const tip = m.dataset.tip && !n.hasAttribute("title"); // tips が付けたツールチップ
+    for (const a of [...m.attributes]) {
+      if (n.hasAttribute(a.name) || (tip && (a.name === "title" || a.name === "data-tip")) || (a.name === "open" && m.tagName === "DETAILS")) continue;
+      m.removeAttribute(a.name);
+    }
+    for (const a of n.attributes) if (m.getAttribute(a.name) !== a.value) m.setAttribute(a.name, a.value);
+    const at = n.selectedIndex; // 増えた選択肢は n から m へ移るので、先に控える
+    patchChildren(m, n, ctx);
+    if (m.tagName === "SELECT") { if (m.selectedIndex !== at) m.selectedIndex = at; }
+    else if (m.tagName === "INPUT") { if (m.checked !== n.checked) m.checked = n.checked; if (m.value !== n.value) m.value = n.value; }
+  }
+  patch.reset = (el) => { if (patched.has(el)) patched.set(el, null); }; // 次の描き直しで、同じ HTML でも今の DOM と比べ直す
+
+  // ---- 列番 → 列車別設定 ----
+  // 画面が linkTrains で開き方を渡したときだけ、走っている列車の列番をボタンにする（渡さない画面・走っていない列車は、ただの太字）
+  let trainLink = null;
+  function linkTrains(link) {
+    trainLink = link; // { has(train), open(train, button) }
+    document.addEventListener("click", (ev) => {
+      const b = ev.target.closest && ev.target.closest("button[data-open-train]");
+      if (b) link.open(b.dataset.openTrain, b);
+    });
+  }
+  const trainTag = (train) => trainLink && trainLink.has(train)
+    ? `<button type="button" class="tn" data-open-train="${esc(train)}" title="${esc(train)} の列車別設定を開く">${esc(train)}</button>` : `<b>${esc(train)}</b>`;
+
   // 列車別設定の配置。文字の長さ・状態でボタンの位置が動かないように、列の幅と行の高さを決めておく（駅名・番線・ボタンの文字は改行しない。長い状態は2行まで）
   const style = document.createElement("style");
   style.textContent = `
@@ -42,6 +130,8 @@
     .ft button { white-space: nowrap; }
     .one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
     .two { font-size: 12px; line-height: 17px; max-height: 34px; min-width: 0; white-space: normal; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+    button.tn { padding: 0; border: 0; border-radius: 2px; background: none; color: inherit; font: inherit; font-weight: bold; line-height: inherit; text-decoration: underline dotted; text-underline-offset: 3px; }
+    button.tn:hover { text-decoration-style: solid; }
     .row.fix { flex-wrap: nowrap; white-space: nowrap; }
     section:not([data-fit]) .row.fix { flex-wrap: wrap; }
     .dg-line { display: contents; }
@@ -93,9 +183,9 @@
              ${t.options.map((o) => `<option value="${o}" ${o === t.track ? "selected" : ""}>${o}番線</option>`).join("")}
              <option value="">所定に戻す</option></select>`
         : `${t.track == null ? "通過" : t.track + "番線"}`;
-      return `<tr>
+      return `<tr data-k="${esc(tr)}">
         <td>${i + 1}</td>
-        <td style="color:${TYPE_COLORS[t.type] || "inherit"}"><b>${esc(tr)}</b> ${esc(t.type || "")}</td>
+        <td style="color:${TYPE_COLORS[t.type] || "inherit"}">${trainTag(tr)} ${esc(t.type || "")}</td>
         <td class="muted">${esc(t.direction || "")}・${esc(t.stop || "")}</td>
         <td>${trackSel}</td>
         <td class="muted">${eta(t.eta)}</td>
@@ -126,9 +216,9 @@
     const info = Object.fromEntries(sec.trains.map((t) => [t.train, t]));
     const rows = seq.map((tr, i) => {
       const t = info[tr] || {};
-      return `<tr>
+      return `<tr data-k="${esc(tr)}">
         <td>${i + 1}</td>
-        <td style="color:${TYPE_COLORS[t.type] || "inherit"}"><b>${esc(tr)}</b> ${esc(t.type || "")}</td>
+        <td style="color:${TYPE_COLORS[t.type] || "inherit"}">${trainTag(tr)} ${esc(t.type || "")}</td>
         <td class="muted">${esc(t.direction || "")}・${esc(t.from || "")}から</td>
         <td class="muted">${eta(t.eta)}</td>
         <td><button data-sup="${i}" ${i === 0 ? "disabled" : ""}>▲</button><button data-sdown="${i}" ${i === seq.length - 1 ? "disabled" : ""}>▼</button></td>
@@ -528,11 +618,11 @@
           .map((d) => `${o.name} ${d}${markText(d === "上り" ? o.orderByUp : o.orderByDown) ? "（" + markText(d === "上り" ? o.orderByUp : o.orderByDown) + "）" : ""}`)),
         ...(diagram.sections || []).filter((s) => s.fixedOrder).map((s) => `${s.name}${markText(s.orderBy) ? "（" + markText(s.orderBy) + "）" : ""}`)
       ];
-      el.innerHTML = `<div class="row fix">${tabBtn("dep", "出発順序（上下別）")}${tabBtn("sec", "単線区間の走行順（上下とも）")}</div>
+      patch(el, `<div class="row fix">${tabBtn("dep", "出発順序（上下別）")}${tabBtn("sec", "単線区間の走行順（上下とも）")}</div>
         <div class="muted one" style="font-size:12px; margin:4px 0">手で決めた並び: ${fixedList.length ? esc(fixedList.join("・")) : "なし"}</div>
         ${tab === "dep"
           ? `<div class="oe-cols">${DIRS.map(colHtml).join("")}</div>`
-          : secHtml()}`;
+          : secHtml()}`);
     }
 
     el.addEventListener("change", async (ev) => {
@@ -591,15 +681,9 @@
 
     return {
       update(d) {
+        if (pressed && el.contains(pressed)) return; // ▲▼を押している間は、並び（seq）も変えない
         diagram = d;
-        if (el.contains(document.activeElement) && ["SELECT", "INPUT"].includes(document.activeElement.tagName)) return;
         for (const c of [...DIRS, "sec"]) if (!dirty[c]) load(c);
-        // 見込み時刻・状態は毎秒変わるので、比べるときは除く（押している途中のボタンが消えないように）
-        const marks = [(d.orders || []).map((o) => [o.fixedUp, o.fixedDown, o.orderByUp, o.orderByDown]), (d.sections || []).map((s) => [s.fixedOrder, s.orderBy])];
-        const key = JSON.stringify([tab, pick, dirty, marks, DIRS.map((x) => station(pick[x])), section(pick.sec)],
-          (k, v) => (k === "eta" || k === "status" ? undefined : v));
-        if (el.dataset.key === key) return;
-        el.dataset.key = key;
         draw();
       }
     };
@@ -610,7 +694,6 @@
     let trains = [];
     let pick = "";
     let turnPick = ""; // 後運用の差し替えで選んだ列車
-    let pressing = false; // ボタンを押している間は描き直さない（押している途中のボタンが消えないように）
 
     // 進路を扱う駅（stations）に、進路を扱わない駅（stopStations。羽衣橋など）を、通る順に差し込む（afterStation の駅のすぐ後。その駅をもう通っていれば先頭）
     function withStopStations(t) {
@@ -644,11 +727,11 @@
             "臨時停車・臨時通過・打ち切り（サーバーの扱いだけ。ゲームの停車駅は変わりません）")}</div>`;
           const status = [stopNote, s.status].filter(Boolean).join("・");
           // 進路を扱わない駅（羽衣橋など）: 停車の指定だけ（番線・抑止・駅扱いはない）
-          if (s.stopOnly) return `<div class="te-row te-one" data-row="${st}"><div class="te-name">${esc(s.name)}</div><div></div>${stop}
+          if (s.stopOnly) return `<div class="te-row te-one" data-row="${st}" data-k="${esc(t.train)}"><div class="te-name">${esc(s.name)}</div><div></div>${stop}
             <div class="te-status muted">${esc(stopNote || "")}</div></div>`;
           const now = s.track == null ? "-" : `${s.track}番線`;
           const src = `${esc(s.source)}${s.locked ? "・確定" : ""}`;
-          return `<div class="te-row" data-row="${st}">
+          return `<div class="te-row" data-row="${st}" data-k="${esc(t.train)}">
             <div class="te-name">${esc(s.name)}</div>
             <div>${s.options.length > 0 ? valueSel(`data-track-station="${st}"`, s.source === "集中" && s.options.includes(s.track) ? s.track : null, now, "指定を外す",
               s.options.map((o) => [o, `${o}番線`]), "番線を指定する") : esc(now)}</div>
@@ -670,19 +753,17 @@
       const t = trains.find((x) => x.train === pick);
       const opts = `<option value="">列車を選ぶ</option>` + trains.map((x) =>
         `<option value="${esc(x.train)}" ${x.train === pick ? "selected" : ""}>${esc(x.train)}（${esc(x.type)}・${esc(x.direction)}・${esc(x.position)}）</option>`).join("");
-      el.innerHTML = `<div class="te"><div class="row"><select class="te-pick" data-pick-train>${opts}</select>
+      patch(el, `<div class="te"><div class="row"><select class="te-pick" data-pick-train>${opts}</select>
           ${trains.length === 0 ? `<span class="muted">在線共有モードで運転中の列車はいません</span>` : ""}</div>
-        ${t ? `<div class="te-turn">${t.turn ? turnHtml(t.turn, t.unyo, turnPick) : ""}</div>${table(t)}` : ""}</div>`;
+        ${t ? `<div class="te-turn" data-k="${esc(t.train)}">${t.turn ? turnHtml(t.turn, t.unyo, turnPick) : ""}</div>${table(t)}` : ""}</div>`);
     }
 
-    el.addEventListener("pointerdown", () => { pressing = true; });
-    window.addEventListener("pointerup", () => { setTimeout(() => { pressing = false; }, 0); });
     el.addEventListener("change", async (ev) => {
       const s = ev.target.closest("select");
       if (!s) return;
-      if (s.dataset.pickTrain !== undefined) { pick = s.value; turnPick = ""; el.dataset.key = ""; draw(); return; }
+      if (s.dataset.pickTrain !== undefined) { pick = s.value; turnPick = ""; draw(); return; }
       if (!pick) return;
-      if (s.dataset.turnPick) { turnPick = s.value; s.blur(); el.dataset.key = ""; draw(); return; }
+      if (s.dataset.turnPick) { turnPick = s.value; draw(); return; }
       if (s.dataset.manualStation && s.value) {
         await act("POST", "/route/manual", { train: pick, station: s.dataset.manualStation, action: s.value, label: s.options[s.selectedIndex].text });
       } else if (s.dataset.stopStation) {
@@ -690,15 +771,13 @@
       } else if (s.dataset.trackStation) {
         await act("POST", "/route/track", { train: pick, station: s.dataset.trackStation, track: s.value === "" ? null : Number(s.value) });
       }
-      el.dataset.key = ""; // 断られたときも、次の読み込みで今の値に戻す
-      s.blur();
     });
     el.addEventListener("click", async (ev) => {
       const b = ev.target.closest("button");
       if (!b || !pick) return;
-      if (b.dataset.turnSet && turnPick) { const next = turnPick; turnPick = ""; el.dataset.key = ""; await act("POST", "/route/turn", { train: pick, next }); }
-      else if (b.dataset.turnCancel) { turnPick = ""; el.dataset.key = ""; await act("POST", "/route/turn", { train: pick, next: null }); }
-      else if (b.dataset.turnDirect) { turnPick = ""; el.dataset.key = ""; await act("POST", "/route/turn", { train: pick, next: null, direct: Number(b.dataset.turnDirect) }); }
+      if (b.dataset.turnSet && turnPick) { const next = turnPick; turnPick = ""; await act("POST", "/route/turn", { train: pick, next }); }
+      else if (b.dataset.turnCancel) { turnPick = ""; await act("POST", "/route/turn", { train: pick, next: null }); }
+      else if (b.dataset.turnDirect) { turnPick = ""; await act("POST", "/route/turn", { train: pick, next: null, direct: Number(b.dataset.turnDirect) }); }
       else if (b.dataset.hold) await act("POST", "/route/hold", { train: pick, station: b.dataset.station, hold: b.dataset.on !== "1", kind: b.dataset.hold });
       else if (b.dataset.force) await act("POST", "/route/force", { train: pick, station: b.dataset.force });
       else if (b.dataset.manualCancel) {
@@ -714,11 +793,12 @@
       update(list) {
         trains = list || [];
         if (pick && !trains.some((x) => x.train === pick)) pick = "";
-        if (pressing || el.contains(document.activeElement) && document.activeElement.tagName === "SELECT") return;
-        const key = JSON.stringify([pick, trains.map((x) => [x.train, x.position]), trains.find((x) => x.train === pick)]);
-        if (el.dataset.key === key) return;
-        el.dataset.key = key;
         draw();
+      },
+      has: (train) => trains.some((x) => x.train === train),
+      open(train) {
+        for (const s of el.querySelectorAll("select")) chosen.delete(s); // 直前に選んだ列車がプルダウンに残ると、下の表と食い違う
+        pick = train; turnPick = ""; draw();
       }
     };
   }
@@ -1687,7 +1767,6 @@
       const b = ev.target.closest("button[data-log]");
       if (!b) return;
       showLog = !showLog;
-      el.dataset.key = "";
       await refreshLog();
     });
     let logLines = [];
@@ -1703,13 +1782,11 @@
             ${help ? `<span class="muted">（取れずに待っているもの。上から順に取ります）</span>` : ""}
             <button data-log="1" style="margin-left:auto">${showLog ? "記録を閉じる" : "進路の記録を見る"}</button></div>
           ${q.length === 0 ? `<div class="muted">待っている進路はありません</div>` : `<table class="ft tall">${cols(28, 110, 110, 60, 0)}${q.map((x, i) =>
-            `<tr><td class="muted">${i + 1}</td><td><b>${esc(x.train)}</b></td><td>${esc(x.station)}</td><td>${esc(x.kind)}</td><td class="muted"><div class="two">${x.jam
+            `<tr data-k="${esc(x.train)}"><td class="muted">${i + 1}</td><td>${trainTag(x.train)}</td><td>${esc(x.station)}</td><td>${esc(x.kind)}</td><td class="muted"><div class="two">${x.jam
               ? `<b class="ng" title="互いに待って動けない列車の輪。出発順序・走行順・番線はサーバーが直さないので、司令員が直してください（人が入れた番線・接続は、司令員がいなければサーバーが直します）">詰まり: ${esc(x.jam)}</b><br>` : ""}${esc(x.wait)}</div></td></tr>`).join("")}</table>`}
           ${showLog ? `<div style="margin-top:8px"><b>進路の記録</b> ${help ? `<span class="muted">（新しい順。サーバーの logs フォルダにも日ごとに残ります）</span>` : ""}
             <pre style="max-height:240px;overflow:auto;font-size:12px;margin:4px 0 0">${esc(logLines.join("\n"))}</pre></div>` : ""}`;
-        if (el.dataset.key === html) return;
-        el.dataset.key = html;
-        el.innerHTML = html;
+        patch(el, html);
       }
     };
   }
@@ -1737,7 +1814,7 @@
         const html = `<div class="row" style="margin-bottom:4px"><b>継続乗務申請</b>
             ${help ? `<span class="muted">（運転画面を出たあとも在線を残している列車。同じ番線から次のシナリオを始めると、新しいシナリオの列番で始めます。ダイヤ運転中は必ず残し、消すまで残します）</span>` : ""}</div>
           ${c.length === 0 ? `<div class="muted">継続乗務申請はありません</div>` : `<table class="ft">${cols(90, 100, 0, 200, 106)}${c.map((x) =>
-            `<tr><td><b>${esc(x.train)}</b></td><td>${esc(x.name || "")}</td><td class="muted">${esc(x.circuits.join(" "))}</td>
+            `<tr data-k="${esc(x.id)}"><td>${trainTag(x.train)}</td><td>${esc(x.name || "")}</td><td class="muted">${esc(x.circuits.join(" "))}</td>
               <td style="font-size:12px">${hhmm(Date.parse(x.since), true)} から・${until(x)}</td>
               <td style="white-space:nowrap"><button class="danger" data-ghost="${esc(x.id)}" data-train="${esc(x.train)}">在線を消す</button></td></tr>`).join("")}</table>`}
           <div class="row" style="margin:8px 0 4px"><b>出現待ち</b>
@@ -1749,15 +1826,13 @@
           ${ps.length === 0 ? `<div class="muted">参加者はいません</div>` : `<table class="ft tall">${cols(170, 100, 100, 0, 64)}${ps.map((p) => {
             // 駅係員・司令員は列番がない。車掌・添乗は在線を出さないので、位置の代わりに運転画面の中か外か
             const onTrain = p.canKick || p.role.startsWith("車掌") || p.role.startsWith("添乗");
-            const train = !onTrain ? "" : `<b>${esc(p.train || "（列番なし）")}</b>${p.train && !p.typed ? ` <span class="muted">（シナリオの列番）</span>` : ""}`;
+            const train = !onTrain ? "" : `${p.train ? trainTag(p.train) : "<b>（列番なし）</b>"}${p.train && !p.typed ? ` <span class="muted">（シナリオの列番）</span>` : ""}`;
             const state = !onTrain ? "" : !p.canKick ? (p.inGame ? "運転画面" : "運転画面の外")
               : `${esc(p.mode)}・${p.inGame ? esc(p.position || "位置不明") : "運転画面の外"}${p.appear ? "・出現待ち" : ""}${p.numberCheck ? ` <b class="ng" title="ほかの駅から走ってくる列番のまま、その終着駅の引上線などにいます（列番の打ち替え忘れの疑い）。進路は出しません">列番違い?</b>` : ""}`;
-            return `<tr><td>${train}</td><td style="white-space:nowrap">${esc(p.role)}</td><td>${esc(p.name)}</td><td class="muted"><div class="two">${state}</div></td>
+            return `<tr data-k="${esc(p.id)}"><td>${train}</td><td style="white-space:nowrap">${esc(p.role)}</td><td>${esc(p.name)}</td><td class="muted"><div class="two">${state}</div></td>
               <td style="white-space:nowrap">${p.canKick ? `<button class="danger" data-kick="${esc(p.id)}" data-train="${esc(p.train)}" data-name="${esc(p.name)}">切断</button>` : ""}</td></tr>`;
           }).join("")}</table>`}`;
-        if (el.dataset.key === html) return;
-        el.dataset.key = html;
-        el.innerHTML = html;
+        patch(el, html);
       }
     };
   }
@@ -1788,20 +1863,19 @@
           await act("POST", "/signals/sweep", { on });
       } else if (b.dataset.bsLog !== undefined) {
         showLog = !showLog;
-        await draw(true);
+        await draw();
       }
     });
 
-    async function draw(force) {
+    async function draw() {
       try { data = await api("GET", "/signals/block"); } catch (e) { return; }
       if (logEl) {
         if (logEl.offsetParent !== null) { // 隠している欄（display:none）の分は読まない
           let lines; try { lines = (await api("GET", "/occupancy/log")).lines; } catch (e) { lines = [e.message]; }
           const html = `<pre style="margin:0;font-size:12px;white-space:pre-wrap">${esc(lines.join("\n")) || "（まだありません）"}</pre>`;
-          if (logEl.dataset.key !== html) { logEl.dataset.key = html; logEl.innerHTML = html; }
+          patch(logEl, html);
         }
       } else if (showLog) { try { logLines = (await api("GET", "/occupancy/log")).lines; } catch (e) { logLines = [e.message]; } }
-      if (!force && el.contains(document.activeElement) && document.activeElement.tagName === "SELECT") return;
       const sigs = data.signals;
       const forced = sigs.filter((s) => s.forced);
       const stopped = sigs.filter((s) => !s.forced && (s.trains.length || s.lever));
@@ -1818,22 +1892,20 @@
           <button class="danger" data-bs-force>強制進行にする</button>
         </div>
         ${forced.length === 0 ? `<div class="muted" style="margin-top:4px">強制進行にしている閉塞信号機はありません</div>` : `<table class="ft" style="margin-top:4px">${cols(150, 190, 0, 60)}${forced.map((s) =>
-          `<tr><td><b>${esc(s.name)}</b></td><td>${hhmm(Date.parse(s.forced), true)} から強制進行</td>
+          `<tr data-k="${esc(s.name)}"><td><b>${esc(s.name)}</b></td><td>${hhmm(Date.parse(s.forced), true)} から強制進行</td>
             <td class="muted">${s.trains.length ? `防護区間に ${esc(s.trains.join("・"))}` : ""}</td>
             <td><button data-bs-release="${esc(s.name)}">解除</button></td></tr>`).join("")}</table>`}
         <div class="row" style="margin:8px 0 4px"><b>停止にしている閉塞信号機</b>
           ${logEl ? "" : `<button data-bs-log style="margin-left:auto">${showLog ? "在線の記録を閉じる" : "在線の記録を見る"}</button>`}</div>
         ${stopped.length === 0 ? `<div class="muted">ありません</div>` : `<table class="ft">${cols(150, 200, 0)}${stopped.map((s) =>
-          `<tr><td><b>${esc(s.name)}</b></td><td>${s.trains.length ? esc(s.trains.join("・")) : ""}${s.lever ? `${s.trains.length ? "・" : ""}方向てこ` : ""}</td>
+          `<tr data-k="${esc(s.name)}"><td><b>${esc(s.name)}</b></td><td>${s.trains.length ? esc(s.trains.join("・")) : ""}${s.lever ? `${s.trains.length ? "・" : ""}方向てこ` : ""}</td>
             <td class="muted">${esc(s.protects.join(" "))}</td></tr>`).join("")}</table>`}
         ${showLog ? `<div style="margin-top:8px"><b>在線の記録</b> ${help ? `<span class="muted">（新しい順。回路が変わったときだけ。サーバーの logs フォルダにも occupancy-日付.log で残ります）</span>` : ""}
           <pre style="max-height:240px;overflow:auto;font-size:12px;margin:4px 0 0">${esc(logLines.join("\n"))}</pre></div>` : ""}`;
-      if (el.dataset.key === html) return;
-      el.dataset.key = html;
-      el.innerHTML = html;
+      patch(el, html);
     }
 
-    return { update() { return draw(false); } };
+    return { update() { return draw(); } };
   }
 
   // ---- 運転モード（フリー運転・ダイヤ運転）の切り替え。切り替えるときは「はい／いいえ」で確かめる ----
@@ -1854,9 +1926,7 @@
             <button data-dia="0" class="${dia ? "" : "primary"}" ${dia ? "" : "disabled"}>フリー運転</button>
             <button data-dia="1" class="${dia ? "primary" : ""}" ${dia ? "disabled" : ""}>ダイヤ運転</button>
             ${help ? `<span class="muted">ダイヤ運転中は、列車番号の手入力が要り、継続乗務は必ず残します</span>` : ""}</div>`;
-        if (el.dataset.key === html) return;
-        el.dataset.key = html;
-        el.innerHTML = html;
+        patch(el, html);
       }
     };
   }
@@ -1894,9 +1964,7 @@
               : g.release === "pending" ? `<span style="color:#2b5cb0" title="司令員がいないときの申請です。区間の自動の進路を止めていて、取ってある進路が全部解けたら自動で許可します">（申請あり・自動の進路が解けるのを待っています）</span>`
               : (g.switching && g.switching.length ? `<span style="color:#2b5cb0" title="自動進路構成が取った進路を列車が通り終わるのを待っています">（切替中 ${g.switching.length}駅）</span>` : "")
               + (g.active.length > ((g.switching && g.switching.length) || 0) ? `<span style="color:#b85c00">（動作中）</span>` : g.switching && g.switching.length ? "" : g.applied.length ? `<span style="color:#2b5cb0">（申請あり・許可待ち）</span>` : "")) + `</div></div>`).join("")}</div>` : "");
-        if (el.dataset.key === html) return;
-        el.dataset.key = html;
-        el.innerHTML = html;
+        patch(el, html);
       }
     };
   }
@@ -2075,7 +2143,7 @@
         : t ? (mine.length === 0 ? `${esc(t.train)} のゲームに${map ? "" : "、この駅の"}進路はありません`
         : `${esc(t.train)} のゲームにある進路: ` + mine.map((g) =>
             `<button data-mr-cancel="${esc(g.route)}" data-mr-il="${esc(g.interlock)}" title="取消">${map ? esc(stName(g.interlock)) : ""}${esc(g.route)} ×</button>`).join(" ")) : "";
-      if (q("game").dataset.html !== html) { q("game").innerHTML = html; q("game").dataset.html = html; }
+      patch(q("game"), html);
       if (map) {
         const num = (id) => parseInt(String(id).replace(/\D+/g, ""), 10) || 0;   // 配線図と同じく館浜（TH76）を左に
         const go = catalog.slice().sort((a, b) => num(b.id) - num(a.id)).map((s) => `<button data-mr-go="${esc(s.id)}" title="${esc(s.name)}の所まで送る">${esc(s.name)}</button>`).join("");
@@ -2357,7 +2425,7 @@
       <div data-ai="list"></div>
       <div data-ai="carsProblems" class="muted" style="margin-top:8px"></div>`;
     const q = (k) => el.querySelector(`[data-ai="${k}"]`);
-    let last = "", lastTrials = "", lastCands = "", cands = [];
+    let cands = [];
 
     // 結果の表示: 手入力の欄のすぐ下に、次の操作をするまで出したままにする（すぐ消える通知だと読めないため）
     function setMsg(text, ok) {
@@ -2375,11 +2443,11 @@
       q("candsHead").textContent = cands.length === 0 ? "走らせられる列車はありません（ロープレ時刻が止まっている・これから1時間に発車する列車がない）"
         : `走らせられる列車（走っていない、これから1時間に発車する列車。早い順）${f ? `：「${f}」を含む ${shown.length}本` : `：${cands.length}本`}`;
       const html = shown.length === 0 ? (cands.length && f ? `<div class="muted">一覧にありません。列番を確かめて［手で出す］を押すと、出せない理由が出ます。</div>` : "")
-        : `<table class="ft">${cols(80, 60, 0, 110, 46, 100, 78)}${shown.map((c) => `<tr><td><b>${esc(c.train)}</b></td><td class="muted">${esc(c.type)}</td>`
+        : `<table class="ft">${cols(80, 60, 0, 110, 46, 100, 78)}${shown.map((c) => `<tr data-k="${esc(c.train)}"><td><b>${esc(c.train)}</b></td><td class="muted">${esc(c.type)}</td>`
           + `<td>${esc(c.station)} ${esc(c.dep)}発</td><td class="muted">${esc(c.dest)}行</td><td class="muted">${c.cars}両</td>`
           + `<td class="muted">${c.pending ? "自動で出る予定" : ""}</td>`
           + `<td><button class="primary" data-ai-run="${esc(c.train)}" data-ai-station="${esc(c.station)}">走らせる</button></td></tr>`).join("")}</table>`;
-      if (html !== lastCands) { q("cands").innerHTML = html; lastCands = html; }
+      patch(q("cands"), html);
     }
 
     // 試運転: 運行番号ごとの印（いくつでも選べる。どれも付いていなければ「なし」）
@@ -2388,16 +2456,11 @@
     const unyoCmp = (a, b) => (parseInt(a, 10) - parseInt(b, 10)) || (a < b ? -1 : a > b ? 1 : 0);
     function showTrials(trials, on) {
       const box = q("trial");
-      const key = JSON.stringify(trials);
-      if (key !== lastTrials) {
-        box.innerHTML = trials.length === 0 ? `<div class="muted">時刻表に試運転はありません</div>` : trials.map((t) =>
-          `<div class="one"><label><input type="checkbox" data-trial="${esc(t.unyo)}"> <b>運行${esc(t.unyo)}</b> ${esc(t.trains.join("・"))}`
-          + ` <span class="muted">${esc(t.from)} ${esc(t.dep || "")}発〜${esc(t.to)} ${esc(t.arr || "")}着</span></label></div>`).join("");
-        lastTrials = key;
-      }
-      q("trialNone").textContent = on.length === 0 ? "なし" : `運行 ${[...on].map(String).sort(unyoCmp).join("・")}`;
       if (trialBusy) return; // 送っている最中は書き換えない
-      for (const c of box.querySelectorAll("input[data-trial]")) c.checked = on.map(String).includes(c.dataset.trial);
+      patch(box, trials.length === 0 ? `<div class="muted">時刻表に試運転はありません</div>` : trials.map((t) =>
+        `<div class="one"><label><input type="checkbox" data-trial="${esc(t.unyo)}"${on.map(String).includes(String(t.unyo)) ? " checked" : ""}> <b>運行${esc(t.unyo)}</b> ${esc(t.trains.join("・"))}`
+        + ` <span class="muted">${esc(t.from)} ${esc(t.dep || "")}発〜${esc(t.to)} ${esc(t.arr || "")}着</span></label></div>`).join(""));
+      q("trialNone").textContent = on.length === 0 ? "なし" : `運行 ${[...on].map(String).sort(unyoCmp).join("・")}`;
     }
 
     // 前の読み込みが終わっていなければ重ねて投げず、終わったらもう1回だけ読む（遅いとき、古い答えがあとから来て表示が戻らないように）
@@ -2412,19 +2475,19 @@
         const d = await api("GET", "/ai-trains");
         for (const r of el.querySelectorAll(`input[name="${name}"]`)) r.checked = (r.value === "on") === !!d.enabled;
         const probs = d.carsProblems || [];
-        q("carsProblems").innerHTML = probs.length ? `<b>両数の表（Data/UnyoCars.csv・TrainCars.csv）のおかしな所:</b> ${probs.map(esc).join("　")}` : "";
+        patch(q("carsProblems"), probs.length ? `<b>両数の表（Data/UnyoCars.csv・TrainCars.csv）のおかしな所:</b> ${probs.map(esc).join("　")}` : "");
         showTrials(d.trials || [], d.trialsOn || []);
         cands = d.candidates || [];
         showCands();
         const list = d.trains || [];
         const html = list.length === 0 ? `<div class="muted">走っていません</div>`
-          : `<table class="ft tall">${showSpeed ? cols(120, 44, 140, 64, 0, 110, 60) : cols(120, 44, 140, 0, 110, 60)}${list.map((t) => `<tr><td><b>${esc(t.train)}</b>${t.auto ? ` <span class="muted">自動</span>` : ""}</td><td class="muted">${t.cars}両</td>`
+          : `<table class="ft tall">${showSpeed ? cols(120, 44, 140, 64, 0, 110, 60) : cols(120, 44, 140, 0, 110, 60)}${list.map((t) => `<tr data-k="${esc(t.id)}"><td>${trainTag(t.train)}${t.auto ? ` <span class="muted">自動</span>` : ""}</td><td class="muted">${t.cars}両</td>`
             + `<td><div class="two">${esc(t.where)}</div></td>${showSpeed ? `<td style="text-align:right">${Number(t.speedKmh).toFixed(0)}km/h</td>` : ""}`
             + `<td class="muted"><div class="two">${esc(t.status)}</div></td>`
             // 運休の候補: 遅れが10分を超えたが、司令員の出勤中なのでサーバーは消していない（AiTrains.RemoveIfLate）。消すかは司令員が決める
             + `<td>${t.cancelCandidate ? `<div class="two"><b class="ng">運休の候補（${t.lateMinutes}分遅れ）</b></div>` : ""}</td>`
             + `<td><button data-ai-remove="${esc(t.id)}">消す</button></td></tr>`).join("")}</table>`;
-        if (html !== last) { q("list").innerHTML = html; last = html; }
+        patch(q("list"), html);
         if (onTrains) onTrains(list);
       } catch (e) { console.warn("自動運転列車の欄を読めませんでした", e); } // 接続の失敗は画面の上の表示に出る
     }
@@ -2485,5 +2548,5 @@
     return { refresh };
   }
 
-  window.GokkoDia = { openPopup, closePopup, isOpen: popupOpen, orderEditor, trainEditor, diagramView, queuePanel, continuePanel, blockSignalPanel, modePanel, stationModePanel, passingPanel, manualRoutePanel, aiTrainPanel, ask, cols, TYPE_COLORS, esc, hhmm };
+  window.GokkoDia = { openPopup, closePopup, isOpen: popupOpen, orderEditor, trainEditor, diagramView, queuePanel, continuePanel, blockSignalPanel, modePanel, stationModePanel, passingPanel, manualRoutePanel, aiTrainPanel, ask, cols, patch, linkTrains, trainTag, TYPE_COLORS, esc, hhmm };
 })();

@@ -6,7 +6,6 @@
   const esc = Gokko.esc;
   const crewToken = GokkoCrew.token();
   const savedKey = () => { try { return localStorage.getItem("gokkoDiaKey") || ""; } catch (e) { return ""; } };
-  let lastHtml = "";
   async function load() {
     if (!savedKey() && !crewToken) return;
     const { res, json } = await Gokko.request("/api/dia/dia-notice-receipts", {
@@ -24,7 +23,7 @@
                 ? `<span class="muted" title="自動運転列車あての券は、サーバーが受領にします">受領 ${esc(r.gameTime)} ${esc(r.name)}</span>`
                 : `<span class="ok">受領 ${esc(r.gameTime)}</span> ${esc(r.name)}`),
               ...(!n.cancelled && !n.receipts.length ? [`<b class="ng">未受領</b>`] : [])].join("<br>")}</td></tr>`).join("")}</table>`;
-    if (html !== lastHtml) { el.innerHTML = html; lastHtml = html; }
+    GokkoDia.patch(el, html);
   }
   document.getElementById("saveKey").addEventListener("click", () => load());
   load();
