@@ -837,12 +837,15 @@
     // 計画の線を出すか（通常表示・詳細表示それぞれに残す。書かれていなければ出す。DEFAULTS に入れないのは「元に戻す」と画面の幅合わせに関わらないように）
     const planOn = () => cur().plan !== false;
     const dashOn = () => cur().dash === true; // 運行のつなぎ線を点線にするか
-    // 読むだけの図（readOnly。diagramview.html）: ◆を出さず、操作できない。「時刻表だけ」にすると、実績・見込みを出さず、時刻表の計画の線だけを引く
+    const timeOn = () => cur().time !== false; // 時刻表だけのとき、所定時刻の文字を出すか
+    // 読むだけの図（readOnly。diagramview.html）: ◆を出さず、操作できない
+    // 「時刻表だけ」: 全部の列車の計画の線を濃く引き、駅ごとに所定時刻を書く。読むだけの図では実績・見込みを出さない。
+    // 操作できる図では、◆の操作・番線の競合・遅れが分からなくならないように、実績・見込みを薄くして残す
     // 「進路の順番」（ダイヤ＋手直し）: 実績・見込みは出さない。走っている列車は、サーバーの調整したダイヤ（ダイヤの時刻＋◆のずらし・出発順序・走行順の
     // 手直し。遅れは入れない）の時刻で引く。まだ走っていない列車は、時刻表の線を、進路を取る順番（単線区間の走行順・駅の出発順序）に並べ直して引く
     const orderAllowed = () => !!api && (diaMode || readOnly);
     const orderOn = () => orderAllowed() && cur().order === true;
-    const simpleOn = () => readOnly && cur().simple === true && !orderOn();
+    const simpleOn = () => (readOnly || orderAllowed()) && cur().simple === true && !orderOn();
     // 計画の線を引くか（ふだんはダイヤ運転中だけ。読むだけの図はいつでも。時刻表だけ・進路の順番のときは必ず）
     const planWanted = () => !!api && (diaMode || readOnly) && (planOn() || simpleOn() || orderOn());
     // 終日表示: ロープレ時刻の 3時〜翌4時（28時）を横に並べ、スクロールして過去の実績・先の計画を見る（「現在時刻」で今に戻る）。いつも終日表示。
@@ -892,7 +895,7 @@
       let keep = null;
       if (lastL && lastL.day && dayOn() && !jumpNow) keep = lastL.t(box.scrollLeft + box.clientWidth / 2); // 前に描いたときの配置で読む
       save(); drawFilter(); box.dataset.html = ""; render(diagram);
-      if (keep != null && diagram) { box.scrollLeft = layout(diagram).x(keep) - box.clientWidth / 2; autoLeft = box.scrollLeft; drawFar(false); }
+      if (keep != null && diagram) { box.scrollLeft = layout(diagram).x(keep) - box.clientWidth / 2; autoLeft = box.scrollLeft; drawTimes(false); drawFar(false); }
     }
     // 今の時刻を、見えている幅の左から 1/4 あたりに出す
     function scrollToNow() {
@@ -919,12 +922,12 @@
           ${step("minPx", "1分の幅", "px")} ${step("stationPx", "駅の間隔", "px")}
           <button data-dg-reset="1" title="大きさの設定を最初に戻す">元に戻す</button> ${view.split ? step("trackPx", "番線の段", "px") : ""}`)], [
         readOnly || orderAllowed() ? group("内容", toggle(`data-dg-content="live"`, !simpleOn() && !orderOn(), "実績と見込み", "走っている列車の実績（実線）と見込み（点線）、時刻表の計画の線を出す")
-          + (readOnly ? toggle(`data-dg-content="simple"`, simpleOn(), "時刻表だけ", "実績を出さず、時刻表の計画の線だけを引く") : "")
+          + toggle(`data-dg-content="simple"`, simpleOn(), "時刻表だけ", readOnly ? "時刻表の線と時刻だけを出す" : "時刻表の線と時刻を濃く出し、実績と見込みを薄くする")
           + (orderAllowed() ? toggle(`data-dg-content="order"`, orderOn(), "進路の順番",
             "ダイヤ＋手直し: 走っている列車は、サーバーが運転で使う調整したダイヤ（ダイヤの時刻に、◆のずらし・出発順序・走行順の手直しを足した時刻。遅れは入れない）で線を引く。まだ走っていない列車は時刻表の線を順番どおりに並べる") : "")) : "",
         (diaMode || readOnly) && api && !simpleOn() && !orderOn() ? group("計画", toggle(`data-dg-plan="1"`, planOn(), "計画の線", "時刻表にあって、いま走っていない列車の計画の線を薄く出す")
           + (planOn() ? toggle(`data-dg-dash="1"`, dashOn(), "つなぎ線を点線", "折り返しの運行どうしをつなぐ線を点線にする（重なった線を見分けやすく）") : ""))
-          : simpleOn() || orderOn() ? group("計画", toggle(`data-dg-dash="1"`, dashOn(), "つなぎ線を点線", "折り返しの運行どうしをつなぐ線を点線にする（重なった線を見分けやすく）")) : ""
+          : simpleOn() || orderOn() ? group("計画", (simpleOn() ? toggle(`data-dg-time="1"`, timeOn(), "時刻", "所定時刻の分を駅ごとに出す") : "") + toggle(`data-dg-dash="1"`, dashOn(), "つなぎ線を点線", "折り返しの運行どうしをつなぐ線を点線にする（重なった線を見分けやすく）")) : ""
       ]];
       filter.innerHTML = lines.map((l) => `<span class="dg-line">${l.join("")}</span>`).join("");
     }
@@ -942,9 +945,10 @@
           const inc = k === "pastMin" || k === "futureMin" ? 5 : Math.max(1, Math.round(v[k] * 0.15));
           v[k] = clamp(k, v[k] + dir * inc);
         } else if (b.dataset.dgZoom) zoom(Number(b.dataset.dgZoom));
-        else if (b.dataset.dgReset) view[view.split ? "d" : "n"] = { ...DEFAULTS[view.split ? "d" : "n"], plan: v.plan, day: v.day, dash: v.dash, simple: v.simple, order: v.order };
+        else if (b.dataset.dgReset) view[view.split ? "d" : "n"] = { ...DEFAULTS[view.split ? "d" : "n"], plan: v.plan, day: v.day, dash: v.dash, simple: v.simple, order: v.order, time: v.time };
         else if (b.dataset.dgPlan) v.plan = !planOn();
         else if (b.dataset.dgDash) v.dash = !dashOn();
+        else if (b.dataset.dgTime) v.time = !timeOn();
         else if (b.dataset.dgContent) { v.simple = b.dataset.dgContent === "simple"; v.order = b.dataset.dgContent === "order"; }
         else if (b.dataset.dgDay) { v.day = !dayOn(); jumpNow = v.day; }
         else if (b.dataset.dgNow) { view.follow = true; save(); scrollToNow(); drawFilter(); return; }
@@ -1043,7 +1047,7 @@
         return out;
       }
       return {
-        stations, band, gaps, left, w, height, now, t0, t1, y: yOf, bend, minPx: c.minPx, day, gameMs, runMs, nearMs, copies,
+        stations, band, gaps, names: [], left, w, height, now, t0, t1, y: yOf, bend, minPx: c.minPx, day, gameMs, runMs, nearMs, copies,
         fit: !day && !view.split && isDefault(view.n, DEFAULTS.n), // 通常表示を元のままにしているときは、画面の幅に合わせる
         x: (t) => left + (new Date(t).getTime() - t0) / 60000 * minPx,
         t: (x) => t0 + (x - left) / minPx * 60000
@@ -1095,7 +1099,7 @@
     }
 
     // 計画の線: 時刻表にあって、いま走っていない列車（途中で列番が変わる列車は、変わる前の列番も走り終えたものとする）。
-    // 細く薄い実線で、走っている列車の線・◆・競合の帯の下に描く。押したりはできない。
+    // 細く薄い実線（時刻表だけのときは濃く）で、走っている列車の線・◆・競合の帯の下に描く。押したりはできない。
     // 走っている列車がこのあと受け持つ列車（途中で変わったあとの列番・折り返したあとの運行）と、そこまでのつなぎ線は、少し濃く描く
     const gameSec = (v) => {
       const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(v || "");
@@ -1115,7 +1119,7 @@
       }
       const clip = `clip-path="url(#dg-plan-clip)" pointer-events="none"`;
       const out = [`<defs><clipPath id="dg-plan-clip"><rect x="${L.left}" y="0" width="${L.w - RIGHT - L.left}" height="${L.height}"/></clipPath></defs>`,
-        `<g ${clip} opacity="0.32">`];
+        `<g ${clip}${simpleOn() ? "" : ` opacity="0.32"`}>`];
       const outOwn = [`<g ${clip} opacity="0.65">`];
       for (const t of plan) {
         if (running.has(t.train) || !visible(t)) continue;
@@ -1130,7 +1134,7 @@
             if (sec != null) pts.push({ t: L.runMs(last0 = follow(last0, sec)), y: L.y(s.y, s.track), z: s.y });
           }
         if (pts.length < 2) continue;
-        planLine(own.has(t.train) ? outOwn : out, L.bend(pts), TYPE_COLORS[t.type] || "var(--text)", t.train, L);
+        planLine(own.has(t.train) ? outOwn : out, L.bend(pts), TYPE_COLORS[t.type] || "var(--text)", t.train, L, simpleOn() ? 1.6 : 1.1);
       }
       // 運行のつなぎ: 終点に着いてから、折り返して次の列車として出るまで、その番線の上を横線でつなぐ。
       // 入換で番線が変わるときは、入換の時刻で次の番線に移る。折り返したあとの列車がもう走っていれば引かない（路線の外で折り返す列車は、つなげない）。
@@ -1188,14 +1192,14 @@
         else pts = [{ t: x0, y: ya }, { t: x1, y: yb }];
         for (const o of L.copies(x0, x1)) (ra ? outOwn : out).push(`<polyline points="${pts.map((p) => `${L.x(p.t + o).toFixed(1)},${p.y.toFixed(1)}`).join(" ")}" fill="none" stroke="${TYPE_COLORS[a.type] || "var(--text)"}" stroke-width="1.6"${dashOn() ? ` stroke-dasharray="3 3"` : ""}/>`);
       }
-      out.push(`</g>`, ...outOwn, `</g>`);
+      out.push(`</g>`, ...outOwn, `</g>`, `<g ${clip}>`, ...L.names.map((n) => n.label), `</g>`);
       return out.join("");
     }
     // ---- 先の列車の◆ ----
     // 走っている列車・出現前の列車（d.trains）のほかも、これから通る駅には◆を置き、同じように操作できるようにする（指示は列番と駅で覚えるので、
     // 走り始めたときに効く）。終日の列車の◆は数千個になるので、計画の線（1回だけ読む）から画面の側で作り、見えている所の前後だけを描く。
     // 指示を入れた列車と、◆の窓で開いている列車は、サーバーが d.trains に入れて返す（far）
-    const farOn = () => !readOnly && diaMode && planWanted() && !orderOn() && !simpleOn();
+    const farOn = () => !readOnly && diaMode && planWanted() && !orderOn();
     let farBy = new Map(); // 列番 → 列車（d.trains と同じ形。◆だけ）
     let farMarks = [];     // すべての◆ { tr, m, mi }（時刻の順）
     let farDrawn = null;   // 描いてある横の範囲（図の座標）
@@ -1275,7 +1279,7 @@
     function queueFar() {
       if (farQueued) return;
       farQueued = true;
-      requestAnimationFrame(() => { farQueued = false; drawFar(false); });
+      requestAnimationFrame(() => { farQueued = false; drawTimes(false); drawFar(false); });
     }
 
     // 進路の順番の表示: 列車ごとの、後ろへずらす量（分）。遅れを5分きざみに切り上げ、いちばん大きかった値を覚えて固定する
@@ -1426,6 +1430,7 @@
       // 列番は、線の傾きに沿って斜めに: 見えている所で最初の斜めの所の始まりに置く（止まっているだけの線なら、いちばん左の点のそばに水平）
       const first = pts.find((p) => p.t >= L.t0 && p.t <= L.t1);
       if (!first) return;
+      const strong = simpleOn();
       let at = first, ang = 0;
       for (let i = pts.indexOf(first); i + 1 < pts.length; i++) {
         const a = pts[i], b = pts[i + 1], dx = L.x(b.t) - L.x(a.t), dy = b.y - a.y;
@@ -1434,7 +1439,72 @@
         at = a; ang = Math.atan2(dy, dx) * 180 / Math.PI;
         break;
       }
-      out.push(`<text transform="translate(${(L.x(at.t) + 4).toFixed(1)},${(at.y - 3).toFixed(1)})${ang ? ` rotate(${ang.toFixed(1)})` : ""}" font-size="9" fill="${color}">${esc(name)}</text>`);
+      const label = `<text transform="translate(${(L.x(at.t) + 4).toFixed(1)},${(at.y - 3).toFixed(1)})${ang ? ` rotate(${ang.toFixed(1)})` : ""}" ${strong ? `font-size="10" font-weight="600" paint-order="stroke" stroke="var(--panel, #fff)" stroke-width="3"` : `font-size="9"`} fill="${color}">${esc(name)}</text>`;
+      if (strong) L.names.push({ x: L.x(at.t) + 4, y: at.y - 3, ang: ang * Math.PI / 180, w: textW(name), label }); // 線を全部引いてから、その上に書く
+      else out.push(label);
+    }
+
+    // ---- 所定時刻（時刻表だけのとき） ----
+    // 着は線の来る側、発は線の出る側の、線のない隅に書く。書くのは分だけで、ほかの時刻・列番と重なる所は省く
+    // （拡大すれば出る。駅の点にカーソルを当てると、いつでも着・発の時刻が下に出る）。
+    // 終日で数千個になるので、置き場所は配置が変わったときだけ計算し、見えている所の前後だけを描く
+    let times = null, timesKey = "", timesPlan = null, timesDrawn = null;
+    function buildTimes(L) {
+      if (!simpleOn() || !plan) { times = null; timesKey = ""; return; }
+      const key = [timeOn(), shown, view.split, L.t0, L.w, L.height, L.minPx, cur().stationPx, cur().trackPx].join();
+      if (times && key === timesKey && plan === timesPlan) return;
+      timesKey = key; timesPlan = plan; times = [];
+      const CELL = 40, cells = new Map(); // 置いた文字（図の座標の四角）を、横 40px ごとに分けて覚える
+      const each = (b, f) => { for (let i = Math.floor(b.x1 / CELL); i <= Math.floor(b.x2 / CELL); i++) if (f(i)) return true; return false; };
+      const add = (b) => each(b, (i) => { if (!cells.has(i)) cells.set(i, []); cells.get(i).push(b); return false; });
+      const hits = (b) => each(b, (i) => (cells.get(i) || []).some((o) => o.x1 < b.x2 && b.x1 < o.x2 && o.y1 < b.y2 && b.y1 < o.y2));
+      for (const n of L.names) for (let k = 3; k < n.w; k += 6) {
+        const x = n.x + Math.cos(n.ang) * k + Math.sin(n.ang) * 3, y = n.y + Math.sin(n.ang) * k - Math.cos(n.ang) * 3;
+        add({ x1: x - 6, x2: x + 6, y1: y - 6, y2: y + 6 });
+      }
+      const labels = [], names = new Map(L.stations.map((s) => [s.y, s.name])), byNo = new Map(plan.map((t) => [t.train, t]));
+      for (const t of plan) {
+        if (!visible(t)) continue;
+        const color = TYPE_COLORS[t.type] || "var(--text)", down = t.direction === "下り";
+        const nx = t.next && byNo.get(t.next), end = t.stops[t.stops.length - 1];
+        const handOver = nx && nx.stops[0].y === end.y; // 途中の駅で列番が変わる: その駅の発は、次の列番の時刻として書く（planLines と同じ）
+        let last = null;
+        for (const s of t.stops) {
+          const a = gameSec(s.arr), b = handOver && s === end && a != null ? null : gameSec(s.dep);
+          if (a == null && b == null) continue;
+          const arr = last = follow(last, a ?? b), dep = last = follow(last, b ?? a);
+          const y = L.y(s.y, s.track), ta = L.runMs(arr), tb = L.runMs(dep), both = a != null && b != null && a !== b;
+          const say = both ? `着 ${s.arr}　発 ${s.dep}` : b == null ? `着 ${s.arr}` : `${a == null && s !== t.stops[0] ? "通過" : "発"} ${s.dep}`;
+          const tip = `${t.train} ${names.get(s.y) || ""}${s.track != null ? ` ${rowName(s.track)}` : ""}: ${say}`;
+          for (const o of L.copies(ta, tb)) {
+            times.push({ x1: L.x(ta + o), x2: L.x(tb + o), y, tip });
+            // 下りの線は右下へ進むので、発は右上・着は左下が空く。上りはその逆
+            if (!timeOn()) continue;
+            if (b != null) labels.push({ rank: both || s === t.stops[0] ? 0 : 2, sec: b, x: L.x(tb + o), y, right: true, up: down, color });
+            if (both || b == null) labels.push({ rank: 1, sec: a, x: L.x(ta + o), y, right: false, up: !down, color });
+          }
+        }
+      }
+      // 始発・停車駅の発、着、通過の順に置く
+      for (const q of labels.sort((p, r) => p.rank - r.rank)) {
+        const text = String(Math.floor(q.sec / 60) % 60).padStart(2, "0"), w = text.length * 5.2;
+        const x1 = q.right ? q.x + 4 : q.x - 4 - w, y = q.up ? q.y - 3 : q.y + 10;
+        const at = { x1, x2: x1 + w, y1: y - 8, y2: y + 1 };
+        if (hits(at)) continue;
+        add(at);
+        times.push({ x1, x2: x1 + w, y, text, color: q.color });
+      }
+    }
+    function drawTimes(force) {
+      const g = box.querySelector("g[data-times]"), L = lastL;
+      if (!g || !L || dragging) return;
+      const w = box.clientWidth, x0 = box.scrollLeft, x1 = x0 + w;
+      if (!force && timesDrawn && x0 >= timesDrawn[0] && x1 <= timesDrawn[1]) return;
+      timesDrawn = [x0 - w / 2, x1 + w / 2];
+      const html = (times || []).filter((q) => q.x2 >= Math.max(L.left, timesDrawn[0]) && q.x1 <= Math.min(L.w, timesDrawn[1])).map((q) => (q.text
+        ? `<text x="${q.x1.toFixed(1)}" y="${q.y.toFixed(1)}" fill="${q.color}" pointer-events="none">${q.text}</text>`
+        : `<rect x="${(q.x1 - 4).toFixed(1)}" y="${(q.y - 5).toFixed(1)}" width="${(q.x2 - q.x1 + 8).toFixed(1)}" height="10" fill="transparent" stroke="none" data-tip="${esc(q.tip)}"/>`)).join("");
+      if (g.dataset.html !== html) { g.innerHTML = html; g.dataset.html = html; }
     }
 
     // ◆1つ（停車駅は着と発の2つ）の SVG を out に足す。o は描く位置のずらし（ms）、obstacles は列番を置くときに避けるもの（渡せば足す）
@@ -1524,8 +1594,11 @@
       const nowAt = L.copies(L.now, L.now);
       for (const o of nowAt) parts.push(`<line data-now="${o}" x1="0" x2="0" y1="${TOP - 10}" y2="${L.height - 18}" stroke="var(--danger)" stroke-width="1.2"/>`);
       // 時刻表だけのときは、走っている列車がいないものとして、全部の列車の計画の線を引く。進路の順番のときは、順番どおりに並べ直した線
-      const simple = simpleOn() || orderOn();
+      const simple = orderOn() || (readOnly && simpleOn()); // 実績・見込みを出さない
+      const faint = simpleOn() ? ` opacity="0.4"` : "";
       if (planWanted() && plan) parts.push(orderOn() ? orderLines(d, L) : planLines(simpleOn() ? { ...d, trains: [] } : d, L));
+      buildTimes(L);
+      parts.push(`<g data-times="1" font-size="9.5" font-weight="600" paint-order="stroke" stroke="var(--panel, #fff)" stroke-width="2.5" style="font-variant-numeric:tabular-nums"></g>`); // 所定時刻（drawTimes）
       parts.push(`<g data-far="1"></g>`); // 先の列車の◆（drawFar）。走っている列車の線・◆の下
 
       // 番線の競合（詳細表示のとき、その番線の段に赤い枠つきの帯。短い重なりでも見えるように前後を少し広げ、線と◆の上に描く）
@@ -1565,8 +1638,8 @@
         const all = [...hist, ...fc], cur = fc[0] || hist[hist.length - 1]; // 見込みが空（着いたばかりなど）なら、実績の最後
         // 3時台にかかる列車は、左端と右端の両方に出す（o: 描く位置のずらし。ms）
         for (const o of all.length ? L.copies(ms(all[0].t), ms(all[all.length - 1].t)) : []) {
-          if (hist.length > 1) parts.push(`<polyline points="${pts(hist, o)}" fill="none" stroke="${color}" stroke-width="2"/>`);
-          if (fc.length > 1) parts.push(`<polyline points="${pts(fc, o)}" fill="none" stroke="${color}" stroke-width="1.6" stroke-dasharray="5 4"/>`);
+          if (hist.length > 1) parts.push(`<polyline points="${pts(hist, o)}" fill="none" stroke="${color}" stroke-width="2"${faint}/>`);
+          if (fc.length > 1) parts.push(`<polyline points="${pts(fc, o)}" fill="none" stroke="${color}" stroke-width="1.6" stroke-dasharray="5 4"${faint}/>`);
           labelQueue.push({
             train: tr.train, color, nowX: L.x(L.now + o),
             at: { x: L.x(ms(cur.t) + o), y: L.y(cur.y, cur.row ?? tracks[cur.y]) },
@@ -1579,10 +1652,15 @@
           for (const o of L.copies(Math.min(...at), Math.max(...at))) markerSvg(parts, tr, m, mi, o, L, obstacles);
         }
       });
+      if (faint) { // 走っている列車の列番は、所定時刻と計画の線の列番も避ける（列番は今の近くに置くので、その前後だけ見る）
+        const nowX = L.x(L.now), near = (x) => Math.abs(x - nowX) < 600;
+        for (const q of times || []) if (q.text && near(q.x1)) obstacles.push({ x1: q.x1, y1: q.y - 3.5, x2: q.x2, y2: q.y - 3.5, r: 3 });
+        for (const n of L.names) if (near(n.x)) obstacles.push({ x1: n.x, y1: n.y, x2: n.x + Math.cos(n.ang) * n.w, y2: n.y + Math.sin(n.ang) * n.w, r: 5 });
+      }
       for (const q of labelQueue) parts.push(placeLabel(q, L, obstacles));
       parts.push(...marks);
       parts.push(L.day ? `</svg></div>` : `</svg>`);
-      if (!simple && !d.trains.some(visible)) parts.push(`<div class="muted">表示する列車はいません</div>`);
+      if (!simple && !simpleOn() && !d.trains.some(visible)) parts.push(`<div class="muted">表示する列車はいません</div>`);
       if (found.length > 0) {
         const name = (y) => (L.band[y] ? L.band[y].s.name : y);
         parts.push(`<div style="color:var(--danger); margin-top:4px"><b>番線の競合</b> ` + found.map((c) =>
@@ -1597,6 +1675,7 @@
       lastL = L;
       if (jumpNow) { jumpNow = false; if (L.day) scrollToNow(); }
       else if (followOn() && L.day && !panning) scrollToNow();
+      drawTimes(true);
       buildFar(d, L);
       drawFar(true);
     }
@@ -1802,7 +1881,7 @@
             : `${d.label}: ${rowName(t.label)}には変えられません`;
         }
       } else if (tip) {
-        const m = ev.target.closest("g[data-train]");
+        const m = ev.target.closest("[data-tip]"); // ◆か、所定時刻の点
         tip.textContent = m ? m.dataset.tip : "";
       }
     });
