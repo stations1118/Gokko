@@ -58,13 +58,13 @@
   <rect width="1920" height="1080" filter="url(#grain)" opacity="0.1"/>
   <!-- 手で擦れて鈍く光るところ: 進路のてこ（右手で握るので右下へ流れる） -->
   <g fill="url(#w)" opacity="0.7">
-    <ellipse cx="612" cy="398" rx="92" ry="66"/><ellipse cx="612" cy="538" rx="96" ry="70"/>
-    <ellipse cx="612" cy="678" rx="88" ry="62"/><ellipse cx="612" cy="818" rx="80" ry="58"/>
-    <ellipse cx="1792" cy="538" rx="96" ry="70"/>
+    <ellipse cx="612" cy="328" rx="92" ry="66"/><ellipse cx="612" cy="568" rx="96" ry="70"/>
+    <ellipse cx="612" cy="708" rx="88" ry="62"/><ellipse cx="612" cy="838" rx="80" ry="58"/>
+    <ellipse cx="1792" cy="458" rx="96" ry="70"/>
     <!-- 着点ボタンの下 -->
-    <ellipse cx="384" cy="420" rx="52" ry="50"/><ellipse cx="384" cy="560" rx="54" ry="52"/>
-    <ellipse cx="384" cy="700" rx="50" ry="48"/><ellipse cx="384" cy="840" rx="46" ry="46"/>
-    <ellipse cx="1724" cy="420" rx="54" ry="52"/>
+    <ellipse cx="384" cy="350" rx="52" ry="50"/><ellipse cx="384" cy="590" rx="54" ry="52"/>
+    <ellipse cx="384" cy="730" rx="50" ry="48"/><ellipse cx="384" cy="860" rx="46" ry="46"/>
+    <ellipse cx="1724" cy="350" rx="54" ry="52"/>
     <!-- 転てつ器のてこ、一斉停止、解放の鍵 -->
     <ellipse cx="430" cy="176" rx="40" ry="40" opacity="0.6"/><ellipse cx="540" cy="176" rx="44" ry="42" opacity="0.8"/>
     <ellipse cx="650" cy="176" rx="44" ry="42" opacity="0.8"/><ellipse cx="760" cy="176" rx="40" ry="40" opacity="0.6"/>
@@ -76,9 +76,9 @@
   </g>
   <!-- 擦り傷 -->
   <g fill="none" stroke="#dcdedb" stroke-linecap="round" opacity="0.08">
-    <path d="M655,372 L742,341" stroke-width="0.9"/><path d="M661,381 L724,360" stroke-width="0.6"/>
-    <path d="M652,512 L748,474" stroke-width="1"/><path d="M660,522 L716,502" stroke-width="0.6"/>
-    <path d="M1826,560 L1888,611" stroke-width="0.9"/>
+    <path d="M655,302 L742,271" stroke-width="0.9"/><path d="M661,311 L724,290" stroke-width="0.6"/>
+    <path d="M652,542 L748,504" stroke-width="1"/><path d="M660,552 L716,532" stroke-width="0.6"/>
+    <path d="M1826,480 L1888,531" stroke-width="0.9"/>
     <path d="M212,944 L498,921" stroke-width="1.1"/><path d="M230,953 L441,938" stroke-width="0.7"/>
     <path d="M1322,262 L1604,291" stroke-width="0.9"/>
     <path d="M940,958 L1211,921" stroke-width="1"/><path d="M86,312 L171,258" stroke-width="0.9"/>
