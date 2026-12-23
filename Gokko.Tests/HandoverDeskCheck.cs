@@ -6,7 +6,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Gokko.Tests;
 
 /// <summary>
-/// 駅での運転士の交代（交代ボタン）。サーバーは起動せず、参加者の報告と配信の周期（HandoverDesk.Step → RouteEngine.Tick）を自分で進める。--data で見る。
+/// 駅での運転士・車掌の交代（交代ボタン）。サーバーは起動せず、参加者の報告と配信の周期（HandoverDesk.Step → RouteEngine.Tick）を自分で進める。--data で見る。
 ///  ・双方が押し、停車してブレーキが入っているときだけ成立する。片方だけの間は取り消せる
 ///  ・成立すると、在線と進路が交代した人へ移り、列車は1本のまま。前の人は在線から外れて、同じ向きの列車なら追従する
 /// </summary>
@@ -16,7 +16,7 @@ public static class HandoverDeskCheck
     {
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
-        foreach (var check in new Action<string, Action<bool, string>>[] { SameTrain, Turnback })
+        foreach (var check in new Action<string, Action<bool, string>>[] { SameTrain, Turnback, Conductors, Crew })
         {
             try { check(root, Need); }
             catch (Exception e) { bad.Add($"{check.Method.Name}: {e}"); }
@@ -161,6 +161,110 @@ public static class HandoverDeskCheck
         w.Relay.AddRider("rider", "c-rider", false);
         w.Relay.UpdateRider("rider", new ClientReport { TrainNumber = train, InGame = false });
         need(w.Relay.FollowEnded("rider", DateTime.UtcNow.AddMinutes(1)) == null && w.Desk.ViewOf("rider") == null, "ふつうの添乗が、交代を終えた人として扱われる");
+    }
+
+    /// <summary>車掌どうしの交代。続けて運転士も交代する。</summary>
+    private static void Conductors(string root, Action<bool, string> need)
+    {
+        using var w = new World(root);
+        const string train = "1284C";
+        void Guard(string id, bool brake = true) => w.Relay.UpdateConductor(id, new ClientReport
+        {
+            TrainNumber = train, InGame = true, TrainCrewConnected = true, HandoverTalk = true, BrakeOn = brake, TrackCircuits = ["TH70_1RAT"]
+        });
+        string? Join(string id, CrewRole role) => w.Relay.JoinAsync(id, new CrewJoinRequest { Role = role, TrainNumber = train, AllowConductor = true }, "c-" + id, "").Result;
+
+        w.Drive("old", train);
+        foreach (var id in new[] { "guard", "guard2" }) { w.Relay.AddConductor(id, "c-" + id); Guard(id); }
+        Join("old", CrewRole.Driver);
+        Join("guard", CrewRole.Conductor);
+        w.Relay.AnswerAsync("old", new ConductorAnswer { RequestId = w.Hub.Request!.RequestId, Accept = true }).Wait();
+        need(Join("guard2", CrewRole.Conductor) != null, "前提: 交代する前は、2人目の車掌は乗れない");
+
+        w.Turn();
+        need(w.Desk.ViewOf("guard2") is { WatchTrain: train, Partner.Length: > 0 } && w.Desk.ViewOf("guard") is { WatchTrain: null, Partner.Length: > 0 }, "車掌どうしの交代が出ない");
+        need(w.Desk.ViewOf("old") == null, "車掌の交代が運転士に出る");
+        w.Desk.Press("guard", true);
+        w.Desk.Press("guard2", true);
+        w.Drive("old", train, 5, speed: 10);
+        w.Turn();
+        need(w.Relay.IsConductor("guard"), "走っている間に車掌の交代が成立した");
+        w.Drive("old", train);
+        w.Turn();
+        need(!w.Relay.IsConductor("guard") && w.Relay.IsRider("guard") && w.Desk.ViewOf("guard") is { FollowTrain: train }, "前の車掌が追従しない");
+        need(w.Players.IsJoined("old") && w.Relay.IsConductor("guard2"), "車掌の交代で、運転士か交代した車掌が外れた");
+
+        // 交代した車掌は、前の車掌が抜けたら、申し込まずに乗れる
+        need(Join("guard2", CrewRole.Conductor) != null, "前提: 前の車掌が抜けるまでは乗れない");
+        Join("guard", CrewRole.Rider);
+        need(Join("guard2", CrewRole.Conductor) == null && w.Relay.IsApprovedConductor("c-guard2", train), "交代した車掌が、運転士の許可済みになっていない");
+        w.Relay.UpdateRider("guard", new ClientReport { TrainNumber = train, InGame = false });
+        need(w.Relay.FollowEnded("guard", DateTime.UtcNow.AddSeconds(5)) is (CrewRole.Conductor, "c-guard"), "前の車掌が車掌に戻らない");
+
+        // 前の車掌の許可は取り消される（交代した車掌が一瞬切れても、枠を取り返せない）
+        w.Relay.AddConductor("guard", "c-guard");
+        Join("guard2", CrewRole.StationStaff);
+        need(Join("guard", CrewRole.Conductor) == null && !w.Relay.IsApprovedConductor("c-guard", train), "前の車掌の許可が残っている");
+        w.Relay.RemoveConductor("guard");
+        Join("guard", CrewRole.Rider);
+        Join("guard2", CrewRole.Conductor);
+
+        // 運転士が先に交代しても（停止位置が分からなくても）、続けて車掌が交代できる
+        w.Relay.AddConductor("guard3", "c-guard3");
+        Guard("guard3");
+        w.Drive("new", train);
+        w.Turn();
+        w.Desk.Press("old", true);
+        w.Desk.Press("new", true);
+        w.Turn();
+        need(!w.Players.IsJoined("old"), "前提: 運転士が交代した");
+        Join("old", CrewRole.Rider);
+        Join("new", CrewRole.Driver);
+        w.Drive("new", train, null);
+        w.Turn();
+        need(w.Desk.ViewOf("guard2") is { Partner.Length: > 0 } && w.Desk.ViewOf("guard3") is { WatchTrain: train }, "運転士が先に交代すると、車掌が交代できない");
+        need(w.Relay.IsApprovedConductor("c-guard2", train), "運転士が交代すると、交代した車掌の許可が切れる");
+    }
+
+    /// <summary>運転士と車掌が同じ駅で交代する。どの順序でも、交代した車掌は交代した運転士の許可済みになる。next は交代したあとの列番。</summary>
+    private static void Crew(string root, Action<bool, string> need)
+    {
+        foreach (var next in new[] { "1284C", "1285C" })
+        foreach (var order in new[] { "同時", "運転士が先", "車掌が先" })
+        {
+            if (next != "1284C" && order == "運転士が先") continue; // 折り返しで運転士が先に交代すると、車掌の組が切れる（今の制限）
+            using var w = new World(root);
+            const string train = "1284C";
+            void Guard(string id, string number) => w.Relay.UpdateConductor(id, new ClientReport
+            {
+                TrainNumber = number, InGame = true, TrainCrewConnected = true, HandoverTalk = true, BrakeOn = true, TrackCircuits = ["TH70_1RAT"]
+            });
+            string? Join(string id, CrewRole role, string number) => w.Relay.JoinAsync(id, new CrewJoinRequest { Role = role, TrainNumber = number, AllowConductor = true }, "c-" + id, "").Result;
+            void Press(params string[] ids) { foreach (var id in ids) w.Desk.Press(id, true); w.Turn(); }
+
+            w.Drive("old", train);
+            w.Relay.AddConductor("guard", "c-guard");
+            Guard("guard", train);
+            Join("old", CrewRole.Driver, train);
+            Join("guard", CrewRole.Conductor, train);
+            w.Relay.AnswerAsync("old", new ConductorAnswer { RequestId = w.Hub.Request!.RequestId, Accept = true }).Wait();
+            w.Drive("new", next);
+            w.Relay.AddConductor("guard2", "c-guard2");
+            Guard("guard2", next);
+            w.Turn();
+            if (order == "同時") Press("old", "new", "guard", "guard2");
+            else if (order == "運転士が先") { Press("old", "new"); w.Turn(); Press("guard", "guard2"); }
+            else { Press("guard", "guard2"); Press("old", "new"); }
+            var name = $"{next}・{order}";
+            need(!w.Players.IsJoined("old") && !w.Relay.IsConductor("guard"), $"{name}: 運転士か車掌の交代が成立しない");
+            need(w.Desk.ViewOf("guard")?.FollowTrain == (next == train ? train : ""), $"{name}: 前の車掌の追従先が違う");
+
+            Join("old", CrewRole.Rider, train);
+            Join("guard", CrewRole.Rider, train);
+            Join("new", CrewRole.Driver, next);
+            Join("guard2", CrewRole.Conductor, next);
+            need(w.Relay.IsApprovedConductor("c-guard2", next), $"{name}: 交代した車掌が、交代した運転士の許可済みになっていない");
+        }
     }
 
     /// <summary>折り返しで列番と向きが変わる交代。前の人は追従しない。</summary>

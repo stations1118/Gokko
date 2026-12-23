@@ -12,7 +12,7 @@ public static class HandoverScenario
     // ダイヤにない列番を使い、自動運転の列車と重ならない早朝の側線の回路に置く
     private const string Train = "9998", Circuit = "TH65_3RT";
 
-    public static Scenario Create() => new("乗務員の交代", "05:00", 3, "2人の運転士がつなぎ、交代ボタンで交代する",
+    public static Scenario Create() => new("乗務員の交代", "05:00", 3, "運転士2人と車掌2人がつなぎ、交代ボタンで交代する",
         [new Step(0.2, "運転士2人をつなぎ、双方が交代ボタンを押して、追従とつなぎ直しを確かめる", RunAsync)]);
 
     private static async Task RunAsync(Driver d)
@@ -44,12 +44,35 @@ public static class HandoverScenario
         await old.UntilAsync(s => s.Handover == null, "運転画面を出た人の追従が終わる");
         old.InGame = true;
         await old.UntilAsync(s => s.RouteMessage?.Contains("交代前") == true, "次に始めたとき、運転士として扱われる");
-        d.Log("交代・追従・つなぎ直し・元の役への戻りを確かめました");
+        // 車掌どうし: 交代した運転士の列車で交代し、前の車掌が追従して、つなぎ直しても続き、車掌に戻る
+        var (guardToken, guard2Token) = (await d.CrewTokenAsync("試験の車掌（前）"), await d.CrewTokenAsync("試験の車掌（後）"));
+        old.InGame = false;
+        await using var guard = await User.JoinAsync(d.Url, guardToken, role: CrewRole.Conductor);
+        await guard.RideAsync(next);
+        await using var guard2 = await User.JoinAsync(d.Url, guard2Token, role: CrewRole.Conductor);
+        await guard2.UntilAsync(s => s.Handover is { WatchTrain: Train, Partner.Length: > 0 }, "交代を待つ車掌に、相手が出る");
+        await guard.PressAsync(true);
+        await guard2.PressAsync(true);
+        await guard2.UntilAsync(s => s.Handover is { Completed: true, WatchTrain: null }, "交代した車掌に、成立が届く");
+        await guard.UntilAsync(s => s.Handover is { FollowTrain: Train }, "前の車掌が追従になる");
+        await guard.RejoinCrewAsync(CrewRole.Rider); // 実際のクライアントと同じに、添乗・車掌として入り直す
+        await guard2.RejoinCrewAsync(CrewRole.Conductor);
+        await using (var again = await User.JoinAsync(d.Url, guardToken, followTrain: Train, role: CrewRole.Conductor))
+            await again.UntilAsync(s => s.Handover is { FollowTrain: Train }, "つなぎ直した車掌が追従の続きになる");
+        guard.InGame = false;
+        await guard.UntilAsync(s => s.Handover == null, "運転画面を出た車掌の追従が終わる");
+        guard2.InGame = false;
+        guard.InGame = true;
+        await Task.Delay(1500);
+        if (!guard.Connected || !guard2.Connected || !next.Connected) throw new InvalidOperationException("車掌の交代で接続が切れました");
+        d.Log("運転士と車掌の交代・追従・つなぎ直し・元の役への戻りを確かめました");
     }
 
     private sealed class User : IAsyncDisposable
     {
         private readonly HubConnection _hub;
+        private readonly string _url, _token;
+        private HubConnection? _crew;
         private readonly CancellationTokenSource _stop = new();
         private Task _reports = Task.CompletedTask;
         private volatile bool _refused;
@@ -58,23 +81,53 @@ public static class HandoverScenario
 
         public bool Connected => _hub.State == HubConnectionState.Connected && !_refused;
 
-        private User(string url)
+        private User(string url, string token)
         {
+            (_url, _token) = (url, token);
             _hub = new HubConnectionBuilder().WithUrl(url + Protocol.HubPath).Build();
             _hub.On<ClientState>(Protocol.ReceiveState, s => State = s);
         }
 
-        public static async Task<User> JoinAsync(string url, string token, string? followTrain = null)
+        public static async Task<User> JoinAsync(string url, string token, string? followTrain = null, CrewRole role = CrewRole.Driver)
         {
-            var u = new User(url);
+            var u = new User(url, token);
             await u._hub.StartAsync();
             var result = await u._hub.InvokeAsync<JoinResult>(Protocol.Join, new JoinRequest
             {
-                ProtocolVersion = Protocol.Version, Mode = ShareMode.Shared, Role = CrewRole.Driver, CrewToken = token, FollowTrain = followTrain
+                ProtocolVersion = Protocol.Version, Mode = ShareMode.Shared, Role = role, CrewToken = token, FollowTrain = followTrain
             });
             if (!result.Ok) throw new InvalidOperationException($"参加できません: {result.Message}");
             u._reports = u.ReportAsync();
             return u;
+        }
+
+        /// <summary>車掌として /crew に入り、運転士の許可を受けて乗務する。</summary>
+        public async Task RideAsync(User driver)
+        {
+            var asked = new TaskCompletionSource<ConductorRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+            driver._crew = await driver.CrewAsync(CrewRole.Driver, hub => hub.On<ConductorRequest>(CrewProtocol.ReceiveConductorRequest, r => asked.TrySetResult(r)));
+            _crew = await CrewAsync(CrewRole.Conductor, _ => { });
+            var request = await asked.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await driver._crew.InvokeAsync(CrewProtocol.AnswerConductor, new ConductorAnswer { RequestId = request.RequestId, Accept = true });
+        }
+
+        /// <summary>/crew に入り直す。断られたら例外。</summary>
+        public async Task RejoinCrewAsync(CrewRole role)
+        {
+            _crew ??= await CrewAsync(null, _ => { });
+            if (await JoinCrewAsync(_crew, role) is { } why) throw new InvalidOperationException($"{role} として /crew に入れません: {why}");
+        }
+
+        private async Task<string?> JoinCrewAsync(HubConnection hub, CrewRole role) => await hub.InvokeAsync<JoinResult>(CrewProtocol.Join,
+            new CrewJoinRequest { ProtocolVersion = Protocol.Version, Role = role, TrainNumber = Train, CrewToken = _token, AllowConductor = true }) is { Ok: false } refused ? refused.Message : null;
+
+        private async Task<HubConnection> CrewAsync(CrewRole? role, Action<HubConnection> setup)
+        {
+            var hub = new HubConnectionBuilder().WithUrl(_url + CrewProtocol.HubPath).Build();
+            setup(hub);
+            await hub.StartAsync();
+            if (role is { } r && await JoinCrewAsync(hub, r) is { } why) throw new InvalidOperationException($"{role} として /crew に入れません: {why}");
+            return hub;
         }
 
         private async Task ReportAsync()
@@ -109,6 +162,7 @@ public static class HandoverScenario
             _stop.Cancel();
             try { await _reports; } catch (Exception) { /* 切断の途中の報告 */ }
             await _hub.DisposeAsync();
+            if (_crew != null) await _crew.DisposeAsync();
         }
     }
 }

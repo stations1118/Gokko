@@ -23,7 +23,7 @@ public sealed partial class MainForm
         else if (now is { Completed: true } && before?.Completed != true)
         {
             KeyBeep.Notice();
-            ShowMessage("交代しました。ここからは自分で運転してください");
+            ShowMessage(_role == CrewRole.Conductor ? "交代しました。ここからは自分で車掌を扱ってください" : "交代しました。ここからは自分で運転してください");
         }
 
         if (!HandoverForm.Has(now))

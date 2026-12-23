@@ -111,7 +111,7 @@ public sealed class StateBroadcaster : BackgroundService
             try
             {
                 var started = last = System.Diagnostics.Stopwatch.GetTimestamp();
-                try { _handover.Step(); } // 運転士の交代。進路の処理の直前に、在線を入れ替える
+                try { _handover.Step(); } // 乗務員の交代。進路の処理の直前に、在線を入れ替える
                 catch (Exception ex) { _logger.LogError(ex, "交代の処理でエラー"); } // 進路の処理と配信は続ける
                 _routes.Tick();
                 var tickMs = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
