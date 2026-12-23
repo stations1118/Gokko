@@ -24,7 +24,7 @@ public static class CarMonitorsCheck
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
         var dir = Path.Combine(root, "Gokko.Server", "Data");
-        foreach (var check in new Action<string, Action<bool, string>>[] { Operators, Display, Direction, BrokenJson, NewDay, Limit, Saving })
+        foreach (var check in new Action<string, Action<bool, string>>[] { Operators, Display, Direction, BrokenJson, NewDay, Limit, Saving, TempStep })
         {
             try { check(dir, Need); }
             catch (Exception e) { bad.Add($"{check.Method.Name}: {e}"); }
@@ -272,6 +272,14 @@ public static class CarMonitorsCheck
         need(Saved() == AcMode.CoolForce, "サーバーを止めるときに、保存していない操作が保存されない");
         Mode(AcMode.Vent);
         need(Saved() == AcMode.Vent, "サーバーを止めるときの保存のあとに届いた操作が、保存されない");
+    }
+
+    private static void TempStep(string dir, Action<bool, string> need)
+    {
+        foreach (var model in new[] { "4321形", "5300形", "5320形", "5500形", "5600形", "4000R形", "50000形", "5500", "5600" })
+            need(CarMonitors.CanTempStep(model), $"{model} で温度補正ができない");
+        foreach (var model in new[] { "3000形", "3020形", "3300形", "4000形", "4300形", "4500形", "4600形", "4800形", "", null })
+            need(!CarMonitors.CanTempStep(model), $"「{model}」で温度補正ができる");
     }
 
     private static string Dest(DiaTrain d) => d.Dest.Length > 0 ? d.Dest : d.Stops.LastOrDefault()?.Name ?? "";

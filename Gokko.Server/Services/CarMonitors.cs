@@ -67,7 +67,7 @@ public sealed class CarMonitors : BackgroundService
     public sealed record Slot(string Key, string? Set, int Index, bool TempStep = false);
 
     /// <summary>温度補正（0.5度ずつ）ができる形式。ほかの形式は、大まかな運転モードだけ選べる。</summary>
-    private static readonly HashSet<string> TempStepModels = ["4321", "5300", "5320", "4000R", "50000"];
+    private static readonly HashSet<string> TempStepModels = ["4321", "5300", "5320", "5500", "5600", "4000R", "50000"];
 
     /// <summary>温度補正ができる形式か（"5320形" "5320" → 5320。4000形と 4000R形は分ける）。</summary>
     public static bool CanTempStep(string? model) => TempStepModels.Contains((model ?? "").Trim().Replace("形", "").Replace("系", ""));
