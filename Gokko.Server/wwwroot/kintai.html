@@ -150,7 +150,7 @@
           社員番号: <input id="newId" type="text" maxlength="8" size="9" placeholder="自動">
           <button id="addUser">登録</button></div>
       </fieldset>
-      <fieldset><legend title="パスワードを忘れた人や Discord を作り直した人には、本人に Discord で申請してもらってください">乗務員の一覧</legend>
+      <fieldset><legend title="パスワードを忘れた人は、本人に Discord で申請してもらってください。Discord を作り直した人は、［紐づけ解除］を押してから申請してもらってください">乗務員の一覧</legend>
         <div class="list" id="users"></div>
       </fieldset>
     </div>
@@ -351,7 +351,6 @@
     const users = data.users;
     // パスワードでのログインが終わったサーバーでは、パスワードを発行する［登録］と［再発行］を出さない
     $("pwRegister").hidden = !pwOpen;
-    document.querySelectorAll(".pwOpen").forEach((e) => e.hidden = !pwOpen);
     const dutyIndex = new Map(data.duties.map((d, i) => [d.view.id, i])); // 行路の並び（サーバーが決めた順: グループごと・番号順）
     const missing = data.missing || []; // 割り当ててあるのに、いまの行路表にない行路番号
     const missingSet = new Set(missing.map((m) => m.duty));
@@ -679,7 +678,7 @@
     const MARKS = { 交: "交＝別の乗務員と担当列車を取り替える", 渡: "渡＝別の乗務員に担当列車を渡す", 取: "取＝別の乗務員から担当列車を取る", 待: "待＝担当列車を別の乗務員に渡し、次に乗る列車を待って受け取る", "－": "－＝同じ編成の折返しを、そのまま続けて受け持つ", 換: "換＝運転してきた列車を降り、次に運転する列車に移る", 休憩: "休憩" };
     const typeClass = (type, viaTatehama) => type === "特急" ? "k-ltd" : type === "快急" ? "k-kai" : type === "急行" ? "k-kyu" : type === "区急" ? "k-ku" : type === "準急" ? "k-exp"
       : type === "回送" || type === "試運転" ? "k-dead" : type === "普通" && !viaTatehama ? "k-loc2" : "";
-    const cell = (k, t, cls, mark, from, dep, to, arr, title, depWord = "発", arrWord = "着") => `<div class="tc ${cls} ${picked.has(k) ? "on" : ""}" data-pick="${esc(k)}" title="${esc(title)}">
+    const cell = (k, t, cls, mark, from, dep, to, arr, title, depWord = "発", arrWord = "着") => `<div class="tc ${cls} ${picked.has(k) ? "on" : ""}" data-pick="${esc(k)}" title="${esc(title)}${mark && MARKS[mark] ? `&#10;${esc(MARKS[mark])}` : ""}">
       <b>${esc(t)}${mark ? `<small>(${esc(mark)})</small>` : ""}</b><span>${esc(from || "")}${dep}${depWord}</span><span>${esc(to || "")}${arr}${arrWord}</span></div>`;
     // 時刻（"15:24:00"）を秒に。4時前は翌日（0時をまたぐ行路）
     const sec = (t) => { if (!t) return null; const [h, m, s] = t.split(":").map(Number); const v = h * 3600 + m * 60 + (s || 0); return h < 4 ? v + 86400 : v; };

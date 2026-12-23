@@ -747,10 +747,10 @@
             <div class="te-status" title="${esc(status)}">${esc(status)}</div>
             <div class="te-src" title="番線の決め方">${src}</div>
             <div class="te-btns">
-              <button data-hold="arrive" data-station="${st}" data-on="${s.holdArrive ? 1 : 0}" class="${s.holdArrive ? "danger" : ""}">${s.holdArrive ? "場内抑止中" : "場内抑止"}</button>
-              <button data-hold="depart" data-station="${st}" data-on="${s.holdDepart ? 1 : 0}" class="${s.holdDepart ? "danger" : ""}">${s.holdDepart ? "出発抑止中" : "出発抑止"}</button>
+              <button data-hold="arrive" title="場内信号を出させない。開通済みでも、列車がまだ接近していなければ取り消す" data-station="${st}" data-on="${s.holdArrive ? 1 : 0}" class="${s.holdArrive ? "danger" : ""}">${s.holdArrive ? "場内抑止中" : "場内抑止"}</button>
+              <button data-hold="depart" title="出発信号を出させない。開通済みでも、列車がまだ接近していなければ取り消す" data-station="${st}" data-on="${s.holdDepart ? 1 : 0}" class="${s.holdDepart ? "danger" : ""}">${s.holdDepart ? "出発抑止中" : "出発抑止"}</button>
               <button class="${s.holdArrive || s.holdDepart ? "" : "primary"}" data-force="${st}" title="抑止を外し、安全を確認でき次第、自動で開通させる">自動開通</button>
-              ${s.manual.length > 0 ? `<select data-manual-station="${st}"><option value="">駅扱い…</option>${s.manual.map((x) =>
+              ${s.manual.length > 0 ? `<select data-manual-station="${st}" title="選んだ進路を、連動に問題がなければ抑止・待ちを無視して開通させる"><option value="">駅扱い…</option>${s.manual.map((x) =>
                 `<option value="${esc(x.action)}">${esc(x.label)}</option>`).join("")}</select>` : "<span></span>"}
               ${s.manualTaken ? `<button class="danger" data-manual-cancel="${st}" title="駅扱いで取った進路を取り消して、抑止にする（抑止を解くと、自動で取り直します）">駅扱いを取消</button>` : ""}
             </div></div>`;
