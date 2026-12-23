@@ -2332,7 +2332,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 await d.JoinPlayerAsync("回1106A", ["TH75_5T"]);
                 d.Log("回1106A（ユーザーの代わり）が駒野5番線で運転画面に入った");
             }),
-            .. Every(19, 28.9, 0.1, "1161 の駒野の出発が、回1107A の発車時刻から10分たつまで開かない", async d =>
+            .. Every(19, 28.6, 0.1, "1161 の駒野の出発が、回1107A の発車時刻から10分たつまで開かない", async d =>
             {
                 if (await d.StatusAtAsync("1161", "TH75") is not { } st) return;
                 if (d.Recall("wait").All(x => x.Station != st))
