@@ -60,7 +60,7 @@ public static class HandoverTalk
                 pairs.Add(new HandoverPair(CrewRole.Driver, old.ConnectionId, next.ConnectionId, Riders(old.TrainNumber, next.TrainNumber), old.ConnectionId, inRange));
             }
 
-            if (conductors.FirstOrDefault(c => c.HandoverTalk && !used.Contains(c.ConnectionId) && c.TrainNumber == old.TrainNumber && c.CrewId.Length > 0 && approved(c.CrewId, old.TrainNumber)) is not { } from) continue;
+            if (conductors.FirstOrDefault(c => c.HandoverTalk && c.InGame && !used.Contains(c.ConnectionId) && c.TrainNumber == old.TrainNumber && c.CrewId.Length > 0 && approved(c.CrewId, old.TrainNumber)) is not { } from) continue;
             var to = conductors.Where(c => c.ConnectionId != from.ConnectionId && c.CrewId != from.CrewId && c.HandoverTalk && c.InGame && c.TrainNumber.Length > 0 && !used.Contains(c.ConnectionId)
                                            && !declined(c.CrewId, c.TrainNumber) && sameRun(old.TrainNumber, c.TrainNumber) && c.TrackCircuits.Any(old.TrackCircuits.Contains))
                 .OrderBy(c => c.JoinedUtc).FirstOrDefault();

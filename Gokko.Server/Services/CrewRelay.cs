@@ -236,22 +236,26 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
     private readonly HashSet<(string Train, string Driver, string Conductor)> _approved = new();
 
     /// <summary>運転士の交代: 前の列番で許可されて乗っている車掌を、交代した運転士（社員番号 driver）の許可済みにする。</summary>
-    public void CarryApproval(string oldTrain, string newTrain, string driver)
+    public void CarryApproval(string oldTrain, string newTrain, string oldDriver, string driver)
     {
+        // 許可の記録から写す。車掌の交代が先に（同時に）成立していると、交代した車掌はまだ /crew に車掌として入っていない
         lock (_joinLock)
-            foreach (var c in _members.Values.Where(x => x.Role == CrewRole.Conductor && x.Approval == ApprovalState.Approved && x.TrainNumber == oldTrain))
-                _approved.Add((newTrain, driver, c.CrewId));
+            foreach (var (_, _, conductor) in _approved.Where(a => a.Driver == oldDriver && (a.Train == oldTrain || a.Train == newTrain)).ToList())
+                _approved.Add((newTrain, driver, conductor));
     }
 
     /// <summary>
-    /// 車掌の交代: 交代した車掌（社員番号 conductor）を、列車の運転士の許可済みにする。折り返しで列番が変わるときは、
-    /// 前の列番の運転士がそのまま折り返す場合にも効くように、両方の列番の運転士で覚える。
+    /// 車掌の交代: 交代した車掌（社員番号 conductor）を、乗ってきた列車の運転士の許可済みにする。前の車掌の許可は取り消す
+    /// （交代した車掌の接続が一瞬切れた間に、前の車掌が乗り直さないように）。
+    /// 運転士は社員番号で受け取る（交代したばかりの運転士は、まだ /crew に運転士として入っていないことがある）。
     /// </summary>
-    public void ApproveSuccessor(string oldTrain, string newTrain, string conductor)
+    public void ApproveSuccessor(string oldTrain, string newTrain, string driver, string oldConductor, string conductor)
     {
         lock (_joinLock)
-            foreach (var d in _members.Values.Where(x => x.Role == CrewRole.Driver && x.TrainNumber.Length > 0 && (x.TrainNumber == oldTrain || x.TrainNumber == newTrain)))
-                _approved.Add((newTrain, d.CrewId, conductor));
+        {
+            _approved.RemoveWhere(a => a.Conductor == oldConductor && (a.Train == oldTrain || a.Train == newTrain));
+            _approved.Add((newTrain, driver, conductor));
+        }
     }
 
     private static string Group(string train, CrewRole role) =>

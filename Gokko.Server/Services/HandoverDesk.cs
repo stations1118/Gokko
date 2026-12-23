@@ -63,7 +63,8 @@ public sealed class HandoverDesk(PlayerRegistry players, CrewRelay relay, Centra
 
             var snapshot = players.SnapshotWithoutVirtualTrains();
             var conductors = relay.Conductors();
-            var found = HandoverTalk.Find(snapshot, conductors, [], relay.IsApprovedConductor, relay.IsDeclinedConductor, players.SameRun);
+            var found = HandoverTalk.Find(snapshot, conductors, [], relay.IsApprovedConductor, relay.IsDeclinedConductor, players.SameRun)
+                .OrderByDescending(h => h.Role == CrewRole.Conductor).ToList(); // 同時に成立するときは車掌が先（許可を、交代した運転士へ引き継ぐため）
             var conductorById = conductors.ToDictionary(c => c.ConnectionId);
             var byId = snapshot.ToDictionary(p => p.ConnectionId);
             _pressed.RemoveWhere(id => !found.Any(h => h.InRange && (h.Old == id || h.New == id)));
@@ -78,7 +79,7 @@ public sealed class HandoverDesk(PlayerRegistry players, CrewRelay relay, Centra
                     : h.Role == CrewRole.Driver && radio.IsSending(h.Old) ? "防護無線の発報を解除すると交代できます"
                     : "";
                 if (h.InRange && blocked.Length == 0 && _pressed.Contains(h.Old) && _pressed.Contains(h.New)
-                    && (h.Role == CrewRole.Driver ? SwapDriver(old, byId[h.New]) : SwapConductor(conductorById[h.Old], conductorById[h.New])))
+                    && (h.Role == CrewRole.Driver ? SwapDriver(old, byId[h.New]) : SwapConductor(old, conductorById[h.Old], conductorById[h.New])))
                 {
                     _pressed.Remove(h.Old);
                     _pressed.Remove(h.New);
@@ -118,7 +119,7 @@ public sealed class HandoverDesk(PlayerRegistry players, CrewRelay relay, Centra
     private bool SwapDriver(PlayerInfo old, PlayerInfo next)
     {
         if (!players.TakeOver(next.ConnectionId, old.ConnectionId)) return false;
-        relay.CarryApproval(old.TrainNumber, next.TrainNumber, next.CrewId); // 乗っている車掌は、新しい運転士に申し込み直さなくてよい
+        relay.CarryApproval(old.TrainNumber, next.TrainNumber, old.CrewId, next.CrewId); // 乗っている車掌は、新しい運転士に申し込み直さなくてよい
         // 報告が参加者として断られないように、添乗に入れてから参加者を外す
         relay.AddFollower(old.ConnectionId, old.CrewId, CrewRole.Driver, FollowTrain(old.TrainNumber, next.TrainNumber));
         players.Remove(old.ConnectionId, leaveGhost: false); // 列車は交代した人が動かすので、在線は残さない
@@ -128,9 +129,9 @@ public sealed class HandoverDesk(PlayerRegistry players, CrewRelay relay, Centra
         return true;
     }
 
-    private bool SwapConductor(ConductorInfo old, ConductorInfo next)
+    private bool SwapConductor(PlayerInfo driver, ConductorInfo old, ConductorInfo next)
     {
-        relay.ApproveSuccessor(old.TrainNumber, next.TrainNumber, next.CrewId);
+        relay.ApproveSuccessor(old.TrainNumber, next.TrainNumber, driver.CrewId, old.CrewId, next.CrewId);
         relay.AddFollower(old.ConnectionId, old.CrewId, CrewRole.Conductor, FollowTrain(old.TrainNumber, next.TrainNumber));
         relay.RemoveConductor(old.ConnectionId);
         trainRadio.Remove(old.ConnectionId);

@@ -16,7 +16,7 @@ public static class HandoverDeskCheck
     {
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
-        foreach (var check in new Action<string, Action<bool, string>>[] { SameTrain, Turnback, Conductors })
+        foreach (var check in new Action<string, Action<bool, string>>[] { SameTrain, Turnback, Conductors, Crew })
         {
             try { check(root, Need); }
             catch (Exception e) { bad.Add($"{check.Method.Name}: {e}"); }
@@ -201,6 +201,14 @@ public static class HandoverDeskCheck
         w.Relay.UpdateRider("guard", new ClientReport { TrainNumber = train, InGame = false });
         need(w.Relay.FollowEnded("guard", DateTime.UtcNow.AddSeconds(5)) is (CrewRole.Conductor, "c-guard"), "前の車掌が車掌に戻らない");
 
+        // 前の車掌の許可は取り消される（交代した車掌が一瞬切れても、枠を取り返せない）
+        w.Relay.AddConductor("guard", "c-guard");
+        Join("guard2", CrewRole.StationStaff);
+        need(Join("guard", CrewRole.Conductor) == null && !w.Relay.IsApprovedConductor("c-guard", train), "前の車掌の許可が残っている");
+        w.Relay.RemoveConductor("guard");
+        Join("guard", CrewRole.Rider);
+        Join("guard2", CrewRole.Conductor);
+
         // 運転士が先に交代しても（停止位置が分からなくても）、続けて車掌が交代できる
         w.Relay.AddConductor("guard3", "c-guard3");
         Guard("guard3");
@@ -215,6 +223,48 @@ public static class HandoverDeskCheck
         w.Drive("new", train, null);
         w.Turn();
         need(w.Desk.ViewOf("guard2") is { Partner.Length: > 0 } && w.Desk.ViewOf("guard3") is { WatchTrain: train }, "運転士が先に交代すると、車掌が交代できない");
+        need(w.Relay.IsApprovedConductor("c-guard2", train), "運転士が交代すると、交代した車掌の許可が切れる");
+    }
+
+    /// <summary>運転士と車掌が同じ駅で交代する。どの順序でも、交代した車掌は交代した運転士の許可済みになる。next は交代したあとの列番。</summary>
+    private static void Crew(string root, Action<bool, string> need)
+    {
+        foreach (var next in new[] { "1284C", "1285C" })
+        foreach (var order in new[] { "同時", "運転士が先", "車掌が先" })
+        {
+            if (next != "1284C" && order == "運転士が先") continue; // 折り返しで運転士が先に交代すると、車掌の組が切れる（今の制限）
+            using var w = new World(root);
+            const string train = "1284C";
+            void Guard(string id, string number) => w.Relay.UpdateConductor(id, new ClientReport
+            {
+                TrainNumber = number, InGame = true, TrainCrewConnected = true, HandoverTalk = true, BrakeOn = true, TrackCircuits = ["TH70_1RAT"]
+            });
+            string? Join(string id, CrewRole role, string number) => w.Relay.JoinAsync(id, new CrewJoinRequest { Role = role, TrainNumber = number, AllowConductor = true }, "c-" + id, "").Result;
+            void Press(params string[] ids) { foreach (var id in ids) w.Desk.Press(id, true); w.Turn(); }
+
+            w.Drive("old", train);
+            w.Relay.AddConductor("guard", "c-guard");
+            Guard("guard", train);
+            Join("old", CrewRole.Driver, train);
+            Join("guard", CrewRole.Conductor, train);
+            w.Relay.AnswerAsync("old", new ConductorAnswer { RequestId = w.Hub.Request!.RequestId, Accept = true }).Wait();
+            w.Drive("new", next);
+            w.Relay.AddConductor("guard2", "c-guard2");
+            Guard("guard2", next);
+            w.Turn();
+            if (order == "同時") Press("old", "new", "guard", "guard2");
+            else if (order == "運転士が先") { Press("old", "new"); w.Turn(); Press("guard", "guard2"); }
+            else { Press("guard", "guard2"); Press("old", "new"); }
+            var name = $"{next}・{order}";
+            need(!w.Players.IsJoined("old") && !w.Relay.IsConductor("guard"), $"{name}: 運転士か車掌の交代が成立しない");
+            need(w.Desk.ViewOf("guard")?.FollowTrain == (next == train ? train : ""), $"{name}: 前の車掌の追従先が違う");
+
+            Join("old", CrewRole.Rider, train);
+            Join("guard", CrewRole.Rider, train);
+            Join("new", CrewRole.Driver, next);
+            Join("guard2", CrewRole.Conductor, next);
+            need(w.Relay.IsApprovedConductor("c-guard2", next), $"{name}: 交代した車掌が、交代した運転士の許可済みになっていない");
+        }
     }
 
     /// <summary>折り返しで列番と向きが変わる交代。前の人は追従しない。</summary>

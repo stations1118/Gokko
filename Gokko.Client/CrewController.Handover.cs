@@ -43,7 +43,13 @@ public sealed partial class CrewController
                 case { WatchTrain: { Length: > 0 } watch }: (role, train) = (CrewRole.StationStaff, watch); break;
             }
 
-        if (role != _role) SwitchRole(role);
+        if (role != _role)
+        {
+            SwitchRole(role);
+            // 交代したばかりの車掌: 始発の違う運転士のゲームとは走った距離が違うので、止まっている今の位置で合わせる
+            if (role == CrewRole.Conductor && h is { Completed: true }) _calibrate = true;
+        }
+
         SetTrain(train);
     }
 
@@ -52,6 +58,7 @@ public sealed partial class CrewController
     {
         ReleaseAllHeld();
         if (_auto != null) StopAuto("乗務員の交代のため、自動運転を切りました");
+        ClosePanel(); // 操作盤で入れた非常・再開閉・乗降促進も戻す（乗務していない間は扱わせない）
         if (_role == CrewRole.Driver)
         {
             StopConductor();
@@ -94,6 +101,7 @@ public sealed partial class CrewController
         CloseLog();
         ForgetDriverShift();
         _role = role;
+        if (role == CrewRole.Conductor) ShowPanel();
         _calibrate = _biasPending = Following;
         if (!Following) return;
         // 交代した運転士の操作が届くまで、常用最大で止めておく（届かないままでも走り出さないように）
