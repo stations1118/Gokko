@@ -1524,7 +1524,7 @@ public sealed partial class CrewController
             raw.TotalLength, s.Speed, cars,
             stops,
             signals.Select(x => new GameSignal(x.name ?? "", x.phase ?? "", x.distance)).ToList(),
-            _game.Latest?.TrackCircuits ?? []);
+            _game.Latest?.TrackCircuits ?? [], Manual: _auto == null);
         // ホームの位置（駅係員の放送の範囲）: 6両停目までの残り
         var p = _platformDistance.Update(input);
         Platform = p.Kind == StopDistanceKind.None || p.Station.Length == 0 ? null : (p.Station, p.Dir, p.Track, _platformDistance.SixCarRemaining(p, cars), p.Remaining);

@@ -16,7 +16,7 @@ public static class AutoConductorStopsCheck
     {
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
-        foreach (var check in new Action<Action<bool, string>>[] { DiaStopsDoors, DiaPasses, FreeMode, Anchor, Track, Deadhead, n => ServerStops(root, n) })
+        foreach (var check in new Action<Action<bool, string>>[] { DiaStopsDoors, DiaPasses, FreeMode, Anchor, Track, Overrun, AutoUnchanged, Deadhead, n => ServerStops(root, n) })
         {
             try { check(Need); }
             catch (Exception e) { bad.Add($"{check.Method.Name}: {e}"); }
@@ -81,7 +81,7 @@ public static class AutoConductorStopsCheck
             _conductor.Message = Messages.Add;
             _conductor.Hold = (name, on) => { if (name == "Buzzer" && on && speed > 5 && Noticed.LastOrDefault() != Last.Station) Noticed.Add(Last.Station); };
             var applied = plan.Apply(_stops);
-            Last = _distance.Update(new StopDistanceInput(pos, speed, 6, applied, signals, circuits));
+            Last = _distance.Update(new StopDistanceInput(pos, speed, 6, applied, signals, circuits, Manual: true));
             var index = applied.FindIndex(x => x.Key == Last.Key);
             var terminal = index >= 0 && plan.IsTerminal(Last.Station, applied.FindLastIndex(x => x.Stops) == index);
             var scenario = index < 0 ? "" : _stops[index].Operation ? "運転停車" : _stops[index].Stops ? "停車" : "通過";
@@ -207,6 +207,69 @@ public static class AutoConductorStopsCheck
         for (var d = 600.0; d > 0; d -= 5) r.Step(2000 - d, 60, d < 100 ? ["丙1T"] : ["丙手前T"], Signals(d));
         for (var i = 0; i < 50; i++) r.Step(2000, 0, [], Signals(0));
         need(r.Last.Track == "1" && r.Pressed.SequenceEqual(["DoorOpnLeft"]), $"確かめた1番線の側を開ける（{r.Last.Track}番線、{string.Join("・", r.Pressed)}）");
+    }
+
+    /// <summary>
+    /// 場内信号機で2番線と分かってから、軌道回路に入るまで・外れたあとも2番線のまま。停目を大きく過ぎて止まり、
+    /// ゲームが停目へ戻しても、入った番線の側だけを開ける（シナリオは1番線）。
+    /// </summary>
+    private static void Overrun(Action<bool, string> need)
+    {
+        // 停目までの残り 300m で場内を過ぎ、100m で2番線の軌道回路に入り、over m 過ぎて止まる
+        Ride Enter(double over, List<string> tracks)
+        {
+            var r = new Ride(Line(), Plan(null), "101").RunTo(1000, "乙信号", ["乙T"], 40);
+            for (var d = 700.0; d > -over; d -= 5)
+            {
+                GameSignal[] signals = d > 300 ? [new("丙場内1", "R", d - 300), new("丙場内2", "Y", d - 300)] : d > -10 ? [new("丙出発1", "R", d + 10), new("丙出発2", "R", d + 10)] : [];
+                r.Step(2000 - d, 40, d > 100 ? ["丙手前T"] : ["丙2T"], signals);
+                if (d > -50) tracks.Add(r.Last.Station + r.Last.Track);
+            }
+            r.Pressed.Clear();
+            return r;
+        }
+
+        // 戻るまでの時間が、開けるまでの待ち時間より短くても長くても同じ。戻った直後に軌道回路が途切れていても、別の回路が残っていても同じ
+        foreach (var wait in new[] { 0, 1, 5, 8, 12, 30 })
+            foreach (var after in new string[][] { ["丙2T"], [], ["丙先T"] })
+            {
+                var tracks = new List<string>();
+                var r = Enter(60, tracks);
+                need(tracks.Distinct().SequenceEqual(["丙2"]), $"場内で分かった2番線から変わらない（{string.Join("・", tracks.Distinct())}）");
+                for (var i = 0; i < wait; i++)
+                {
+                    r.Step(2060, 0, ["丙2T"]);
+                    need(r.Last is { Station: "丙", Track: "2" } && Math.Abs(r.Last.Remaining + 60) < 1, $"過ぎて止まっても、その駅の過走として扱う（{r.Last.Station}{r.Last.Track} {r.Last.Remaining:0}m）");
+                }
+                need(r.Pressed.Count == 0, $"停目を過ぎて止まっている間は開けない（{string.Join("・", r.Pressed)}）");
+                for (var i = 0; i < 40; i++) r.Step(2000, 0, i < 10 ? after : ["丙2T"], new GameSignal("丙出発1", "R", 10), new GameSignal("丙出発2", "R", 10));
+                need(r.Pressed.SequenceEqual(["DoorOpnRight"]), $"戻ったら右を開ける（{wait * 0.1:0.0}秒後、回路 {string.Join("・", after)}: {string.Join("・", r.Pressed)}、{r.Note}）");
+            }
+
+        // 別の番線の場内が開いた・別の番線の軌道回路に入ったら、そちらに変える
+        var d2 = new StopDistance(Table);
+        string At(double pos, string[] circuits, params GameSignal[] signals) => d2.Update(new StopDistanceInput(pos, 40, 6, Line().Skip(2).ToList(), signals, circuits, Manual: true)).Track;
+        need(At(1300, [], new GameSignal("丙場内2", "Y", 300)) == "2" && At(1400, []) == "2", "場内が見えなくなっても2番線");
+        need(At(1450, [], new GameSignal("丙場内2", "R", 150), new GameSignal("丙場内1", "Y", 150)) == "1" && At(1500, []) == "1", "1番線の場内が開いたら1番線");
+        need(At(1900, ["丙2T"]) == "2" && At(1950, ["丙先T"]) == "2", "2番線の軌道回路に入ったら2番線");
+        need(At(1960, ["丙1T"]) == "1", "1番線の軌道回路に入ったら1番線");
+
+        // 停目に止まって発車したあと、最後尾が番線にいるうちに止まっても、過走とは扱わない
+        var left = new Ride(Line(), Plan(null), "101").RunTo(2000, "丙出発1", ["丙1T"], 40);
+        for (var pos = 2005; pos <= 2060; pos += 5) left.Step(pos, 30, ["丙1T"]);
+        for (var i = 0; i < 30; i++) left.Step(2060, 0, ["丙1T"]);
+        need(left.Last.Station == "丁" && left.Messages.Count == 0, $"発車後に止まっても、過走と知らせない（{left.Last.Station}、{string.Join("・", left.Messages)}）");
+    }
+
+    /// <summary>自動運転（Manual でない）の番線・残り・目指す駅は、番線の保持と過走した駅の扱いで変わらない。</summary>
+    private static void AutoUnchanged(Action<bool, string> need)
+    {
+        var d = new StopDistance(Table);
+        StopDistanceResult At(double pos, double v, string[] circuits, params GameSignal[] signals) => d.Update(new StopDistanceInput(pos, v, 6, Line().Skip(2).ToList(), signals, circuits));
+        need(At(1300, 40, ["丙手前T"], new GameSignal("丙場内2", "Y", 300)).Track == "2", "前提: 場内で2番線と分かる");
+        need(At(1700, 40, ["丙手前T"]) is { Track: "1", Kind: StopDistanceKind.Rough }, "場内を過ぎたら、軌道回路に入るまでシナリオの番線");
+        At(1950, 40, ["丙2T"], new GameSignal("丙出発2", "R", 60));
+        need(At(2060, 40, ["丙2T"]).Station == "丁" && At(2060, 0, ["丙2T"]).Station == "丁", "停目を大きく過ぎたら、止まっても次の駅を目指す");
     }
 
     /// <summary>回送は途中の駅で開けない。終着はホームのある番線だけ開ける。</summary>
