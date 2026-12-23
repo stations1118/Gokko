@@ -6,7 +6,9 @@ namespace Gokko.Tests;
 /// <summary>
 /// 車両の検査の周期・休車・休車明けの試運転（CarAssign）。本番と同じ表を一時フォルダに写して、日を進めて確かめる（サーバーは起動しない）。--data で見る。
 ///  ・周期の版がない前の記録を読むと、検査の予定だけ振り直す。何日目か・手で決めた車両・修繕は残り、元の記録の控えができる。次に読むときは振り直さない
-///  ・日を進めても、どの検査も周期を過ぎず、車両が足りない運行が出ない。走行キロの上限に近づいた編成は、日数を待たずに入場する
+///  ・重要部検査は14日・全般検査は21日で出場し、車両部が試運転に充当して承認するまで運用に戻らない。列車検査・月検査は承認なしで戻る
+///  ・所属と入場先: 重要部検査・全般検査は新長野検車区か南吉岡検車区だけ。編成番号のない形式は、江ノ原検車区の1.5倍・2倍を配属する
+///  ・日を進めても、どの検査も周期を過ぎず、車両が足りない運行がほとんど出ない（試運転の充当と承認は毎日する）。走行キロの上限に近づいた編成は、日数を待たずに入場する
 ///  ・週予定に出した明日の運行と入場・出場が、次の日にそのとおりになる（休車・修繕をはさんでも）
 ///  ・休車の日数だけ月検査・重要部検査・全般検査の期限が延び、列車検査は延びない。試運転が済むまで運用に入らない（特急の編成も）
 ///  ・途中で切り上げると実際の日数だけ延びる。休車にした当日なら取り消せる。司令が試運転を取りやめたら待ち続ける。読み直しても続く
@@ -18,7 +20,7 @@ public static class CarInspectCheck
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
         foreach (var (name, check) in new (string, Action<string, Action<bool, string>>)[]
-            { ("前の記録", OldRecord), ("周期", Periods), ("走行キロ", Km), ("週予定と実際", Forecast), ("休車", Resting), ("休車の切り上げ", RestCut), ("試運転の取りやめ", TrialOff) })
+            { ("前の記録", OldRecord), ("周期", Periods), ("走行キロ", Km), ("週予定と実際", Forecast), ("休車", Resting), ("休車の切り上げ", RestCut), ("試運転の取りやめ", TrialOff), ("所属", Depots), ("検査明けの承認", Approve) })
         {
             try { check(Path.Combine(root, "Gokko.Server", "Data"), (ok, what) => Need(ok, $"{name}: {what}")); }
             catch (Exception e) { bad.Add($"{name}: {e}"); }
@@ -68,15 +70,18 @@ public static class CarInspectCheck
     {
         using var w = new World(dir);
         var kinds = new HashSet<string>();
+        var shorts = new List<string>();
         for (var i = 0; i < 100; i++)
         {
             w.Cars.NextDay();
+            w.Duty();
             var (day, _, sets, _, _) = w.Cars.Days();
             foreach (var s in sets.Where(s => s.Out)) kinds.Add(s.Where.Split('中')[0]);
             foreach (var s in sets.Where(s => !s.Out && (s.DailyIn < 0 || s.MonthlyIn < 0 || s.MajorIn < 0)))
                 need(false, $"{day}日目: {s.Set} が周期を過ぎた（列 {s.DailyIn}・月 {s.MonthlyIn}・大 {s.MajorIn}）");
-            foreach (var a in w.Cars.All().List.Where(a => a.Outcome == "車両が足りません")) need(false, $"{day}日目: 運行{a.Unyo} の車両が足りない");
+            foreach (var a in w.Cars.All().List.Where(a => a.Outcome == "車両が足りません")) shorts.Add($"{day}日目の運行{a.Unyo}");
         }
+        need(shorts.Count <= 8, $"車両が足りない運行が多い（{string.Join("・", shorts)}）");
         need(kinds.IsSupersetOf(["月検査", "重要部検査", "全般検査"]), $"行われない検査がある（{string.Join("・", kinds)}）");
     }
 
@@ -100,10 +105,12 @@ public static class CarInspectCheck
             var week = w.Cars.Week();
             w.Cars.NextDay();
             var now = w.Cars.Week();
+            var lack = week.Warnings.Any(x => x.StartsWith(week.Days[1]) && x.Contains("足りません")); // 代わりの組成で埋める日は、ほかの運行からも編成を回す
             string Moves(CarAssign.WeekView v, int d) => string.Join(" ", v.Moves.Where(m => m.Day == d).Select(m => $"{m.Set}{(m.Enter ? "入" : "出")}{m.Work}{m.Trial}").Order());
             need(Moves(week, 1) == Moves(now, 0), $"{i + 1}日後: 入場・出場が予定と違う（予定 {Moves(week, 1)} / 実際 {Moves(now, 0)}）");
-            foreach (var (was, row) in week.Rows.Zip(now.Rows).Where(x => x.First.Cells[1].Unyo.Length > 0 || x.First.Cells[1].Out))
+            if (!lack) foreach (var (was, row) in week.Rows.Zip(now.Rows).Where(x => x.First.Cells[1].Unyo.Length > 0 || x.First.Cells[1].Out))
                 need(was.Cells[1].Text == row.Cells[0].Text, $"{i + 1}日後: {row.Set} が予定（{was.Cells[1].Text}）と違う（{row.Cells[0].Text}）");
+            w.Duty();
         }
     }
 
@@ -202,6 +209,99 @@ public static class CarInspectCheck
         need(w.Set(Express) is { Trial: false }, "試運転が済んでも戻らない");
     }
 
+    private static void Depots(string dir, Action<bool, string> need)
+    {
+        using var w = new World(dir);
+        const string E = "江ノ原検車区", N = "新長野検車区", M = "南吉岡検車区";
+        var sets = w.Cars.Days().Sets;
+        need(sets.All(s => s.Shop is N or M), "重要部検査・全般検査を、ほかの車庫でする編成がある");
+        need(sets.Where(s => s.Home != E).All(s => s.Shop == s.Home), "新長野・南吉岡所属の編成が、所属と違う所に入場する");
+        need(sets.Where(s => s.Pool.StartsWith("江原") || s.Pool == "3020形").All(s => s.Home == E) && sets.Where(s => s.Pool == "長野6連").All(s => s.Home == N), "江原・長野の編成の所属が違う");
+        var rest = sets.Where(s => s.Model is "4800形" or "5600形" or "4600形" or "50000形").ToList();
+        need(rest.All(s => s.Home != E) && rest.Count(s => s.Home == N) > rest.Count(s => s.Home == M) && rest.Any(s => s.Home == M), "4800・5600・4600・50000形の配属が違う");
+        var fleet = w.Cars.DepotFleet().ToDictionary(r => r.Model);
+        need(fleet["4300形"] == new CarAssign.DepotRow("4300形", 5, 8, 10) && fleet["5320形"] == new CarAssign.DepotRow("5320形", 8, 12, 16), $"編成番号のない形式の配属が違う（{fleet["4300形"]}・{fleet["5320形"]}）");
+        need(fleet["3300形"] is { ShinNagano: 0, MinamiYoshioka: 0 } && fleet["4000形"].Enohara == 0, "編成番号のある編成しかない形式に、配属を足している");
+        // 所属の列がない前の表でも、編成は読める
+        var file = Path.Combine(w.Dir, CarAssign.SetsFile);
+        File.WriteAllLines(file, File.ReadAllLines(file).Select(l => string.Join(",", l.Split(',').Take(5))));
+        w.Reload();
+        need(w.Cars.Days().Sets.Count == sets.Count && w.Set(Local) is { Home: E, Shop: N }, "所属の列がない表を読めない");
+    }
+
+    private static void Approve(string dir, Action<bool, string> need)
+    {
+        foreach (var (kind, days, wait) in new[] { ("重要部検査", 14, "重検明け試運転待ち"), ("全般検査", 21, "全検明け試運転待ち") })
+        {
+            using var w = new World(dir);
+            var id = w.Cars.Days().Sets.First(s => s.Pool == "江原2連" && s.NextMajor == kind && s is { Tonight: true, MajorIn: > 30 }).Set;
+            need(w.Cars.SetTrial(id, "390") != null && w.Cars.ApproveTrial(id) != null, "検査をしていない編成を、試運転に充当・承認できる");
+            w.Cars.SetEarly(id, kind);
+            var stay = 0;
+            for (var i = 0; i < 30 && w.Set(id)!.State != wait; i++)
+            {
+                w.Cars.NextDay();
+                if (w.Set(id)!.State == kind) stay++;
+                if (stay == 1) need(w.Set(id)!.Where.Contains(w.Set(id)!.Shop), $"{kind}の入場先が出ない（{w.Set(id)!.Where}）");
+            }
+            need(stay == days, $"{kind}が{days}日で終わらない（{stay}日）");
+            var s0 = w.Set(id)!;
+            need(s0.State == wait && s0.MonthlyIn == 30 && s0.MajorIn == 90, $"{kind}の周期を、出場した日から数えない（月 {s0.MonthlyIn}・大 {s0.MajorIn}）");
+            need(w.Cars.Week().Moves.Any(m => m is { Day: 0, Enter: false, Trial: true } && m.Set == id && m.Place == s0.Shop), $"{kind}の出場が週予定に出ない");
+            // 充当するまで待ち続ける。ほかの運行・計画には入れられない
+            for (var i = 0; i < 3; i++) w.Cars.NextDay();
+            w.Reload();
+            need(w.Set(id)!.State == wait && w.RunOf(id) == null, "充当しないのに待ちが終わる");
+            need(w.Cars.SetManual("30", id) != null && w.Cars.SetPlan("30", id) != null && w.Cars.SetRepair(id, 3) != null && w.Cars.SetRest(id, 3) != null, $"{wait}の編成を運用・修繕・休車に入れられる");
+            need(w.Cars.ApproveTrial(id) != null, "試運転の前に承認できる");
+            need(w.Cars.SetTrial(id, "60") != null, "試運転でない運行に充当できる");
+            // 充当 → 取り消し → 当日運用の画面（手で決める）からの充当
+            var u = w.Rail.TrialUnyos().First(x => w.Cars.Of(x) is not { Parts.Count: > 0 });
+            need(w.Cars.SetTrial(id, u) == null && w.Set(id)!.State == "試運転実施済み承認待ち" && w.RunOf(id) == u && w.Rail.TrialsOn.Contains(u), "試運転に充当できない");
+            need(w.Cars.Limit(w.Cars.Of(u)!) == null, "試運転に運用制限の注意が出る");
+            need(w.Cars.SetTrial(id, "") == null && w.Set(id)!.State == wait && w.RunOf(id) == null && !w.Rail.TrialsOn.Contains(u), "充当を取り消せない");
+            need(w.Cars.SetManual(u, id, CarAssign.ByRollingStock) == null && w.Set(id)!.State == "試運転実施済み承認待ち" && w.Rail.TrialsOn.Contains(u), "当日運用で試運転に入れても、承認待ちにならない");
+            // 承認するまで待ち続ける
+            w.Cars.NextDay();
+            w.Reload();
+            need(w.Set(id) is { State: "試運転実施済み承認待ち", TrialRun: var run } && run.StartsWith("運行" + u) && w.RunOf(id) == null, "承認しないのに運用に戻る");
+            need(w.Cars.ApproveTrial(id) == null && w.Set(id) is { Out: false, State: "" }, "承認しても運用に戻らない");
+            need(w.Cars.Week().Rows.First(r => r.Set == id).Cells.Skip(1).All(c => !c.Out || c.Text == "月検査"), "承認した編成が、週予定で待ちのまま");
+        }
+        Pair(dir, need);
+        // 月検査は1日で終わり、承認なしで戻る
+        using var m = new World(dir);
+        var mid = m.Cars.Days().Sets.First(s => s is { Pool: "江原2連", Tonight: true, MajorIn: > 40 }).Set;
+        m.Cars.SetEarly(mid, "月検査");
+        for (var i = 0; i < 12 && m.Set(mid)!.State != "月検査"; i++) m.Cars.NextDay();
+        need(m.Set(mid)!.State == "月検査", "月検査に入らない");
+        m.Cars.NextDay();
+        need(m.Set(mid)!.State == "", $"月検査が1日で終わらない（{m.Set(mid)!.State}）");
+    }
+
+    /// <summary>併結した2編成の試運転、司令が決めた試運転、特急の編成の承認、起動し直し。</summary>
+    private static void Pair(string dir, Action<bool, string> need)
+    {
+        using var w = new World(dir);
+        const string Wait = "重検明け試運転待ち", Done = "試運転実施済み承認待ち";
+        string[] ids = ["4506F", "4310F", Express];
+        // 今日どの運行にも入っていないことにして、待ちにする
+        w.Edit(st =>
+        {
+            foreach (var (_, r) in st["Today"]!.AsObject()) if (r!["Parts"]!.AsArray().Any(p => ids.Contains((string)p!))) r["Parts"] = new JsonArray();
+            foreach (var id in ids) { var s = st["Sets"]![id]!; s["OutUntil"] = (int)st["Day"]! + 1; s["OutReason"] = Wait; s["BackFrom"] = "重要部検査"; }
+        });
+        need(w.Cars.SetManual("390", "4506F+4310F", CarAssign.ByRollingStock) == null && ids.Take(2).All(id => w.Set(id)!.State == Done), "併結した2編成が承認待ちにならない");
+        need(w.Cars.SetTrial("4506F", "") == null && w.Set("4506F")!.State == Wait && w.Set("4310F")!.State == Done && w.RunOf("4310F") == "390" && w.Rail.TrialsOn.Contains("390"), "片方だけ取り消すと、相手の試運転も変わる");
+        need(w.Cars.SetTrial("4506F", "390") != null, "ほかの編成が使っている試運転に充当できる");
+        need(w.Cars.SetTrial(Express, "392") == null, "特急の編成を試運転に充当できない");
+        w.Reload();
+        need(w.Rail.TrialsOn.Contains("390") && w.Rail.TrialsOn.Contains("392") && w.Set(Express)!.State == Done, "起動し直すと、充当した試運転が消える");
+        need(w.Cars.ApproveTrial(Express) == null && w.Cars.Limit(w.Cars.Of("392")!) == null, "承認した当日に運用制限の注意が出る");
+        need(w.Cars.SetManual("394", "4506F") == null && w.Set("4506F")!.State == Done, "司令が試運転に入れても、承認待ちにならない");
+        need(w.Cars.SetTrial("4506F", "") != null && w.Set("4506F")!.State == Done, "司令が決めた試運転を、車両部が取り消せる");
+    }
+
     private sealed class Clock : TimeProvider
     {
         // 日本時間の 12月28日 1時（協定世界時ではまだ 27日）
@@ -238,6 +338,12 @@ public static class CarInspectCheck
             edit(st);
             System.IO.File.WriteAllText(File, st.ToJsonString());
             Reload();
+        }
+        /// <summary>車両部の1日の仕事: 承認待ちを承認し、試運転待ちを空いている試運転の運行に充当する。</summary>
+        public void Duty()
+        {
+            foreach (var s in Cars.Days().Sets.Where(s => s.State == "試運転実施済み承認待ち").ToList()) Cars.ApproveTrial(s.Set);
+            foreach (var s in Cars.Days().Sets.Where(s => s.State.EndsWith("明け試運転待ち")).ToList()) Rail.TrialUnyos().Any(u => Cars.SetTrial(s.Set, u) == null);
         }
         public CarAssign.SetView? Set(string id) => Cars.Days().Sets.FirstOrDefault(s => s.Set == id);
         /// <summary>その編成が走っている運行。</summary>

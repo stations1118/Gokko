@@ -63,7 +63,7 @@ public sealed partial class CarAssign
             else
             {
                 if (days > MaxRestDays) return $"休車の日数は 1〜{MaxRestDays} で入れてください";
-                if (s.OutUntil > 0 && s.OutReason != Rest) return $"{id} は{s.OutReason}中です";
+                if (s.OutUntil > 0 && s.OutReason != Rest) return $"{id} は{StateText(s.OutReason)}です";
                 if (s.OutUntil == 0) s.OutFrom = st.Day;
                 s.OutUntil = st.Day + days + 1;
                 s.OutReason = Rest;
@@ -75,12 +75,13 @@ public sealed partial class CarAssign
         }
     }
 
-    /// <summary>休車明けの編成が、試運転の列車に入っているか。</summary>
+    /// <summary>休車明け・重要部検査明け・全般検査明けの編成が、試運転の列車に入っているか。</summary>
     private bool OnTrial(CarAssignment a)
     {
         lock (_lock)
             return _state != null && a.Parts.Count > 0 && _rail.TrialUnyos().Contains(a.Unyo)
-                && a.Parts.All(p => p.Set != null && _state.Sets.GetValueOrDefault(p.Set) is { OutUntil: > 0, OutReason: Trial });
+                && a.Parts.All(p => p.Set != null && _state.Sets.GetValueOrDefault(p.Set) is { } s && (s.OutUntil == 0 || Testing(s))) && a.Parts.Any(p => Testing(_state.Sets[p.Set!]));
+        bool Testing(SetState s) => s.OutUntil > 0 ? s.OutReason is Trial or Approval || IsWait(s.OutReason) : s.TrialDay == _state!.Day && s.TrialUnyo == a.Unyo;
     }
 
     /// <summary>今日、試運転の列車で走る編成（司令が取りやめた列車のものは入らない。_lock の中で）。</summary>
@@ -91,15 +92,9 @@ public sealed partial class CarAssign
         return _rail.TrialUnyos().Where(on.Contains).SelectMany(u => eff.GetValueOrDefault(u) ?? []).Where(p => p.Set != null).Select(p => p.Set!).ToHashSet();
     }
 
-    /// <summary>試運転をする編成: 休車明けの編成（運行の数まで）と、運行が空いていれば重要部・全般検査明けの1本（試運転に入れる編成だけ）。</summary>
-    private List<string> TrialSets(IEnumerable<string> waiting, IEnumerable<string> inspected, IReadOnlyList<string> trialUnyos)
-    {
-        var list = waiting.OrderBy(id => id, StringComparer.Ordinal).Take(trialUnyos.Count).ToList();
-        if (list.Count == trialUnyos.Count) return list;
-        var table = TableOf(trialUnyos[0]);
-        if (inspected.OrderBy(id => id, StringComparer.Ordinal).FirstOrDefault(id => !_tables.SetTables.TryGetValue(id, out var only) || only.Contains(table)) is { } one) list.Add(one);
-        return list;
-    }
+    /// <summary>自動で試運転をする編成: 休車明けの編成（運行の数まで）。</summary>
+    private static List<string> TrialSets(IEnumerable<string> waiting, IReadOnlyList<string> trialUnyos) =>
+        waiting.OrderBy(id => id, StringComparer.Ordinal).Take(trialUnyos.Count).ToList();
 
     /// <summary>前の重要部・全般検査からの走行キロが上限に近づいた編成は、日数を待たずに検査の日にする（_lock の中で）。</summary>
     private void MajorByKm(int day)
@@ -122,7 +117,7 @@ public sealed partial class CarAssign
         var runs = new Dictionary<string, string>();
         foreach (var (u, run) in st.Today)
             foreach (var id in run.Parts) runs.TryAdd(id, u);
-        foreach (var (id, s) in st.Sets.Where(kv => !_outside.Contains(kv.Key) && (kv.Value.OutUntil == 0 || kv.Value.OutReason == Trial)))
+        foreach (var (id, s) in st.Sets.Where(kv => !_outside.Contains(kv.Key) && (kv.Value.OutUntil == 0 || kv.Value.OutReason is Trial or Approval || IsWait(kv.Value.OutReason))))
             if (st.Day + _day.NightsAway(runs.GetValueOrDefault(id)) - s.DailyDay >= rule.Period) s.DailyDay = st.Day;
     }
 
