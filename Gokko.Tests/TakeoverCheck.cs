@@ -1,0 +1,244 @@
+using Gokko.Common;
+using Gokko.Server.Services;
+
+namespace Gokko.Tests;
+
+/// <summary>
+/// 自動運転の列車とユーザーの引き継ぎ（2026-12-23 ユーザー）: 列番を入れただけでは自動運転の列車を消さないこと、運転画面に入ったら1本のまま引き継ぐこと、
+/// 抜けて残った在線を操作・強制切断で自動運転がすぐに引き継ぐこと。サーバーは起動せず、参加者の一覧・進路の判断・自動運転の列車の周期だけを動かす。
+/// </summary>
+public static class TakeoverCheck
+{
+    // 1284C: 館浜 12:44:00 発 → 駒野2番線 → 浜園1番線 12:52:10 着・12:52:40 発 → 新野崎2番線 → 大道寺2番線
+    private const string Train = "1284C", Hamazono = "TH70_1RAT", Conn = "user", Other = "other";
+
+    public static int Run(string root)
+    {
+        var bad = new List<string>();
+        void Need(bool ok, string what) { if (!ok) bad.Add(what); }
+        foreach (var check in new Action<string, Action<bool, string>>[] { TypedOnly, Enter, Leave, Forced })
+            try { check(root, Need); }
+            catch (Exception e) { bad.Add($"{check.Method.Name}: {e}"); }
+        Console.WriteLine($"自動運転の列車の引き継ぎ: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
+        foreach (var b in bad) Console.WriteLine($"  ✗ {b}");
+        return bad.Count == 0 ? 0 : 1;
+    }
+
+    private static RunOnCheck.World Start(string root, string at = "12:50:00")
+    {
+        var w = new RunOnCheck.World(root);
+        w.Clock.Set(TimeSpan.Parse(at), false);
+        w.Players.Add(Other, ShareMode.Shared);
+        return w;
+    }
+
+    /// <summary>自動運転の列車の周期を動かしながら、done になるまで（長くて seconds 秒）進める。その間、同じ列番の在線が2本になった回数を返す。</summary>
+    private static int Live(RunOnCheck.World w, double seconds, Func<bool>? done = null, Action? report = null)
+    {
+        var twice = 0;
+        using var stop = new CancellationTokenSource();
+        w.Ai.StartAsync(stop.Token).Wait();
+        for (var until = DateTime.UtcNow.AddSeconds(seconds); DateTime.UtcNow < until && done?.Invoke() != true; Thread.Sleep(50))
+        {
+            report?.Invoke();
+            w.Turn();
+            if (w.Players.Snapshot().Count(p => p.InGame && p.TrackCircuits.Count > 0 && p.AppearReason == null && p.TrainNumber == Train) > 1) twice++;
+        }
+        w.Ai.StopAsync(default).Wait();
+        return twice;
+    }
+
+    private static bool Ai(RunOnCheck.World w) => w.Ai.List().Any(t => t.Train == Train);
+    private static string? Reason(RunOnCheck.World w, string conn = Conn) => w.Players.Get(conn)?.AppearReason;
+
+    private static void Spawn(RunOnCheck.World w, string station, Action<bool, string> need)
+    {
+        var (ok, message) = w.Ai.Add(Train, 0, station);
+        need(ok, $"前提: 自動運転の {Train} を{station}に出す（{message}）");
+    }
+
+    /// <summary>列番を入れただけ: 出せる・消えない。始めずに抜けても、列番を変えても走り続ける。</summary>
+    private static void TypedOnly(string root, Action<bool, string> need)
+    {
+        using var w = Start(root);
+        w.Report(Train, [], inGame: false);
+        Spawn(w, "浜園", need);
+        Live(w, 1);
+        need(Ai(w), "列番を入れただけで、自動運転の列車が消えた");
+        w.Report("1385C", [], inGame: false);
+        Live(w, 0.6);
+        need(Ai(w), "列番を変えたら、前の列番の自動運転の列車が消えた");
+        w.Report(Train, [], inGame: false);
+        w.Players.Remove(Conn);
+        Live(w, 0.6);
+        need(Ai(w) && w.Players.Ghosts().Count == 0, "始めずに抜けたら、自動運転の列車が消えた");
+
+        // ダイヤ運転中に列番を手入力していない人（列車として扱われない）が、シナリオの列番のまま運転画面に入った
+        w.Players.ApplyReport(Other, new ClientReport { TrainNumber = Train, TrainCrewConnected = true, InGame = true, TrackCircuits = ["TH76_5LAT"] });
+        Live(w, 0.6);
+        need(Ai(w), "手入力していない列番で、自動運転の列車が消えた");
+        need(w.Errors.Lines.IsEmpty, $"周期で例外が出た（{string.Join(" ", w.Errors.Lines.Take(1))}）");
+    }
+
+    /// <summary>運転画面に入った: 同じ番線なら進路ごと引き継ぐ。これから着く駅なら着くまで待つ。過ぎた駅・違う番線なら自動運転の列車を消す。</summary>
+    private static void Enter(string root, Action<bool, string> need)
+    {
+        using (var w = Start(root, "12:52:20"))
+        {
+            Spawn(w, "浜園", need);
+            Live(w, 1);
+            var ai = w.Trains(PlayerRegistry.AiPrefix)[0].ConnectionId;
+            var own = w.Routes.OwnRoutes(ai);
+            need(own.Count > 0, $"前提: 自動運転の列車が浜園の進路を持っている（{w.Ai.List()[0].Status}）");
+            w.Report(Train, [Hamazono]);
+            need(PlayerRegistry.IsStandInWaiting(w.Players.Get(Conn)!), $"着いている番線で始めたら、引き継ぎを待つ（{Reason(w)}）");
+            var twice = Live(w, 3, () => !Ai(w), () => w.Report(Train, [Hamazono]));
+            w.Turn();
+            need(!Ai(w) && Reason(w) == null && twice == 0, $"同じ番線で始めたら、1本のまま引き継ぐ（自動運転 {Ai(w)}・{Reason(w)}・2本 {twice}回）");
+            need(own.IsSubsetOf(w.Routes.OwnRoutes(Conn)), "自動運転の列車の進路を引き継いだ");
+        }
+        using (var w = Start(root, "12:45:30"))
+        {
+            Spawn(w, "駒野", need);
+            w.Report(Train, [Hamazono]);
+            Live(w, 0.6);
+            w.Report(Train, [Hamazono]);
+            need(Ai(w) && PlayerRegistry.IsIgnorable(Reason(w)) && w.On(Hamazono) == 0, $"着く前の駅で始めたら、自動運転の列車を走らせたまま待つ（自動運転 {Ai(w)}・{Reason(w)}）");
+            w.Report(Train, [], inGame: false);
+            Live(w, 0.6);
+            need(Ai(w), "待っている人が運転画面を出ても、自動運転の列車は走り続ける");
+
+            // 折り返しの列番（大道寺2番線に着いて 1385C になる）も、着くまで待たせる
+            w.Report("1385C", [w.Rail.Stations["TH65"].TrackCircuit[2]]);
+            need(PlayerRegistry.IsStandInWaiting(w.Players.Get(Conn)!), $"折り返す前の列車が着く番線で、折り返しの列番を始めたら待つ（{Reason(w)}）");
+            w.Report("1385C", [], inGame: false);
+
+            w.Report(Train, [Hamazono]);
+            w.Players.IgnoreAppearCheck(Conn);
+            w.Report(Train, [Hamazono]);
+            var twice = Live(w, 3, () => !Ai(w), () => w.Report(Train, [Hamazono]));
+            need(!Ai(w) && Reason(w) == null, $"「無視して続ける」で、すぐに始められる（自動運転 {Ai(w)}・{Reason(w)}・2本 {twice}回）");
+        }
+        using (var w = Start(root, "12:45:30"))
+        {
+            Spawn(w, "駒野", need);
+            w.Report(Train, [Hamazono]);
+            w.Report("1385C", [Hamazono]);
+            Live(w, 0.6);
+            need(Reason(w) == null && Ai(w), $"待っている間に列番を変えたら、待つのをやめ、前の列番の自動運転の列車は残る（{Reason(w)}・自動運転 {Ai(w)}）");
+        }
+        // 運転画面に入った直後の、位置がまだ分からない報告: 位置が分かるまで自動運転の列車を消さず、分かったら待つ
+        using (var w = Start(root, "12:45:30"))
+        {
+            Spawn(w, "駒野", need);
+            w.Report(Train, []);
+            Live(w, 0.6);
+            need(Ai(w), "位置が分からない報告で、自動運転の列車が消えた");
+            w.Report(Train, [Hamazono]);
+            need(PlayerRegistry.IsStandInWaiting(w.Players.Get(Conn)!), $"位置が分かったら、着くまで待つ（{Reason(w)}）");
+        }
+        // 同じ列番を先の駅と手前の駅で待っている: 先に着く番線の人が引き継ぐ
+        using (var w = Start(root, "12:52:20"))
+        {
+            Spawn(w, "浜園", need);
+            w.Report(Train, [w.Rail.Stations["TH65"].TrackCircuit[2]], conn: Other);
+            w.Report(Train, [Hamazono]);
+            need(PlayerRegistry.IsStandInWaiting(w.Players.Get(Other)!) && PlayerRegistry.IsStandInWaiting(w.Players.Get(Conn)!), $"前提: 2人とも待っている（{Reason(w, Other)}・{Reason(w)}）");
+            Live(w, 3, () => !Ai(w), () => w.Report(Train, [Hamazono]));
+            need(!Ai(w) && Reason(w) == null, $"着いた番線で待っていた人が引き継ぐ（自動運転 {Ai(w)}・{Reason(w)}）");
+        }
+        foreach (var (what, circuit) in new[] { ("もう過ぎた駅", "TH76_5LAT"), ("違う番線", "TH70_2RAT") })
+        {
+            using var w = Start(root);
+            Spawn(w, "浜園", need);
+            Live(w, 0.6);
+            w.Report(Train, [circuit]);
+            need(Reason(w) == null, $"{what}で始めたら待たない（{Reason(w)}）");
+            Live(w, 3, () => !Ai(w), () => w.Report(Train, [circuit]));
+            need(!Ai(w), $"{what}で始めたら、自動運転の列車を消す");
+        }
+    }
+
+    /// <summary>抜けた列車: 駅に停車中・駅間を操作ですぐに引き継ぐ。戻ってきたとき・別の人が入ったときも1本のまま。</summary>
+    private static void Leave(string root, Action<bool, string> need)
+    {
+        foreach (var (what, speed) in new[] { ("駅に停車中", 0f), ("駅間", 60f) })
+        {
+            using var w = Start(root);
+            string[] on = speed > 0 ? [BeforeHamazono(w)] : [Hamazono];
+            w.Report(Train, on, speed); w.Turn();
+            w.Report(Train, on, speed); w.Turn();
+            var own = w.Routes.OwnRoutes(Conn);
+            w.Report(Train, [], inGame: false); w.Turn();
+            need(w.Players.Ghosts().Count == 1, $"前提: {what}で抜けて在線が残った");
+            var (ok, message) = w.Ai.TakeOverNow(w.Players.Ghosts()[0].Id);
+            w.Turn();
+            need(ok && Ai(w) && w.Players.Ghosts().Count == 0 && on.All(c => w.On(c) == 1), $"{what}: 操作ですぐに、同じ場所で引き継ぐ（{message}・自動運転 {Ai(w)}・在線 {string.Join(",", on.Select(w.On))}）");
+            var ai = w.Trains(PlayerRegistry.AiPrefix).FirstOrDefault()?.ConnectionId ?? "";
+            need(own.IsSubsetOf(w.Routes.OwnRoutes(ai)), $"{what}: 進路を引き継いだ");
+            need(!w.Ai.TakeOverNow("継続/ない/0").Ok, "もうない在線は断る");
+
+            // 戻ってきた本人・別の人が、自動運転の列車がこれから止まる（止まっている）浜園1番線で始める
+            foreach (var conn in new[] { Conn, Other })
+            {
+                w.Report(Train, [Hamazono], conn: conn);
+                need(PlayerRegistry.IsStandInWaiting(w.Players.Get(conn)!), $"{what}: 引き継いだあとに浜園で始めたら、着くまで待つ（{Reason(w, conn)}）");
+                w.Report(Train, [], inGame: false, conn: conn);
+            }
+            Live(w, 0.6);
+            need(Ai(w), $"{what}: 待っていた人が出ても、自動運転の列車は残る");
+        }
+
+        // 引き継ぐ前に、別の人が同じ列番・同じ番線で入った: 在線を引き継ぎ、自動運転の列車は出ない
+        using (var w = Start(root))
+        {
+            w.Report(Train, [Hamazono]); w.Turn();
+            w.Report(Train, [], inGame: false); w.Turn();
+            var id = w.Players.Ghosts()[0].Id;
+            w.Report(Train, [Hamazono], conn: Other); w.Turn();
+            need(w.Players.Ghosts().Count == 0 && Reason(w, Other) == null && w.On(Hamazono) == 1, $"別の人が同じ番線で入ったら、在線を引き継ぐ（{Reason(w, Other)}）");
+            need(!w.Ai.TakeOverNow(id).Ok && !Ai(w), "そのあとの操作では、自動運転の列車を出さない");
+        }
+
+        // 30分遅れの列車を引き継いでも、遅れで消さない（司令員不在）
+        using (var w = Start(root, "13:22:40"))
+        {
+            w.Report(Train, [Hamazono]); w.Turn();
+            w.Report(Train, [], inGame: false); w.Turn();
+            var (ok, message) = w.Ai.TakeOverNow(w.Players.Ghosts()[0].Id);
+            w.Clock.Set(new TimeSpan(13, 22, 40), true);
+            Live(w, 1.5);
+            need(ok && Ai(w), $"遅れた列車を引き継いだら、すぐに消えた（{message}）");
+        }
+    }
+
+    /// <summary>強制切断: ダイヤ運転中は、3分待たずに自動運転の列車が引き継ぐ。フリー運転では今までどおり消える。</summary>
+    private static void Forced(string root, Action<bool, string> need)
+    {
+        using (var w = Start(root))
+        {
+            w.Report(Train, [Hamazono]); w.Turn();
+            w.Players.Kick(Conn);
+            w.Players.Remove(Conn);
+            need(w.On(Hamazono) == 1, "切断した直後も在線が1本ある");
+            Live(w, 5, () => Ai(w));
+            need(Ai(w) && w.Players.Ghosts().Count == 0 && w.On(Hamazono) == 1, "切断した人の列車を、すぐに自動運転の列車が引き継ぐ");
+        }
+        using (var free = new RunOnCheck.World(root, dia: false))
+        {
+            free.Report(Train, [Hamazono]); free.Turn();
+            free.Players.Kick(Conn);
+            free.Players.Remove(Conn);
+            need(free.On(Hamazono) == 0 && free.Players.Ghosts().Count == 0, "フリー運転で切断した列車は、在線を残さない");
+        }
+    }
+
+    /// <summary>津崎と浜園の間の、1284C が走る向きの閉塞信号機が守る回路。</summary>
+    private static string BeforeHamazono(RunOnCheck.World w)
+    {
+        var (a, b) = (w.Rail.Line.ZoneOfStation("TH71"), w.Rail.Line.ZoneOfStation("TH70"));
+        var dir = w.Routes.DirOfTrain(Train);
+        return w.Rail.Signals.Values.Where(s => s.Direction == dir && w.Rail.Routes.Values.All(r => r.Signal != s.Name)).SelectMany(s => s.Protects)
+            .First(c => w.Rail.Line.ZoneOfCircuit(c) is { } z && z > Math.Min(a, b) && z < Math.Max(a, b));
+    }
+}

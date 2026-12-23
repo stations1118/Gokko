@@ -1416,6 +1416,10 @@ public static class AdminEndpoints
         g.MapPost("/continue/delete", (IdRequest req, PlayerRegistry players) =>
             players.RemoveGhost(req.Id ?? "") ? Results.Ok(new { ok = true }) : Results.NotFound(new { message = "その継続乗務申請はもうありません" }));
 
+        // 継続乗務で残している在線を、3分待たずに自動運転の列車に引き継ぐ
+        g.MapPost("/continue/auto", (IdRequest req, AiTrains ai) =>
+            ai.TakeOverNow(req.Id ?? "") is var (ok, message) && ok ? Results.Ok(new { ok = true, message }) : Results.BadRequest(new { message }));
+
         // 閉塞信号機: 停止にしているもの（だれの在線か・方向てこ）と、強制進行にしているもの
         // 司令用管理画面が1秒ごとに読む（開いている画面の数だけ）ので、0.5 秒は同じ答えを使い回す（操作のあとは捨てる）
         g.MapGet("/signals/block", (BlockSignals blocks, PlayerRegistry players, RouteEngine engine, ResponseCache cache) => cache.Get("signals-block", TimeSpan.FromMilliseconds(500), () =>
@@ -1679,7 +1683,8 @@ public static class AdminEndpoints
                 name = withCrew ? CrewLabel(crew, x.Info.CrewId) : "",
                 circuits = x.Info.TrackCircuits,
                 since = x.SinceUtc,
-                until = x.UntilUtc
+                until = x.UntilUtc,
+                auto = central.DiaMode && x.Info.ShuntMove != ShuntMoveState.Parked // 自動運転に引き継げる在線か（入換で動かしている在線は引き継がない）
             }),
             appear = engine.View(RouteEngine.ViewAppear),
             diaMode = central.DiaMode,

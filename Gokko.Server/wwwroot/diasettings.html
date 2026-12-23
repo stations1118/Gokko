@@ -573,6 +573,7 @@
       case "/signals/force": return `${b.name} ${b.on ? "強制進行にしました" : "強制進行を解除しました"}`;
       case "/signals/sweep": return `信号機の定期解除を${b.on ? "入れました" : "切りました"}`;
       case "/continue/delete": { const c = (d.continues || []).find((x) => x.id === b.id); return `${c ? `${c.train} の` : ""}在線を消しました`; }
+      case "/continue/auto": return r.message;
       case "/players/kick": { const p = (d.players || []).find((x) => x.id === b.id); return `${(p && (p.train || p.name)) || "参加者"} を切断しました`; }
       case "/trigger": return `${b.crossing} 特発を作動させました`;
       case "/release": return !r.released ? "作動中の特発はありませんでした" : b.crossing ? `${b.crossing} 特発を解除しました` : `特発を${r.released}件復帰しました`;

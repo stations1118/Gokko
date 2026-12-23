@@ -102,6 +102,8 @@ public sealed class PlayerInfo
     /// <summary>運転士が「無視して続ける」を選んだ受け付けの確かめ（ワープの疑い・交代前）。運転画面を出る・列番が変わると外す。</summary>
     public bool IgnoreWarp { get; set; }
     public bool IgnoreHandover { get; set; }
+    /// <summary>「無視して続ける」を、自動運転の列車を待っているとき（<see cref="PlayerRegistry.AiArrivalPrefix"/>）に選んだ。</summary>
+    public bool IgnoreAiArrival { get; set; }
 
     /// <summary>この列車が引き継いだ在線の接続ID（継続乗務の在線を自動運転の列車が引き継いだとき）。進路・駅の状態をそこから移す。</summary>
     public string? TakesOver { get; set; }
@@ -200,15 +202,16 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
     /// <summary>
     /// 参加者を外す。ダイヤ運転中・継続乗務などでは、その場所に在線を残す（継続乗務の在線）。
     /// leaveGhost が false なら残さない（自動運転の車掌が車掌に戻るとき。列車はそのまま同じ列番で走り続けるので、残すと同じ列番が2本になる）。
+    /// ダイヤ運転中に強制切断した人の在線は、次の乗務員を待たず、すぐに自動運転の列車が引き継ぐ（<see cref="Ghost.TakeNow"/>）。
     /// </summary>
     public void Remove(string connectionId, bool leaveGhost = true)
     {
         var kicked = _kicked.TryRemove(connectionId, out _);
         if (!_players.TryRemove(connectionId, out var p)) return;
         lock (p)
-            if (leaveGhost && !kicked && (p.ContinueDuty || central.DiaMode || p.ShuntMove == ShuntMoveState.Leaving) && p.Mode == ShareMode.Shared && p.InGame && p.TrackCircuits.Count > 0 && p.TrainNumber.Length > 0
+            if (leaveGhost && (!kicked || central.DiaMode) && (p.ContinueDuty || central.DiaMode || p.ShuntMove == ShuntMoveState.Leaving) && p.Mode == ShareMode.Shared && p.InGame && p.TrackCircuits.Count > 0 && p.TrainNumber.Length > 0
                 && p.AppearReason == null && p.CoupledInto == null && !LeavesLine(p))
-                AddGhost(p, p.ShuntMove == ShuntMoveState.Leaving ? p.ShuntSpot : null);
+                AddGhost(p, !kicked && p.ShuntMove == ShuntMoveState.Leaving ? p.ShuntSpot : null, takeNow: kicked);
     }
 
     /// <summary>連結: 増結車（ユーザーが運転している列車）を、親の列車に連結したことにする（在線を消す）。参加していなければ false。</summary>
@@ -253,8 +256,8 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
             c.ShuntTrain = ShuntGhostIn(parked, c)?.Info.TrainNumber;
             // 連結された増結車は在線を出さない（親の列車の在線だけにする）
             // 入換で動かしている列車（ゲームの中だけで X線へ走っている）も出さない。サーバーでは X線に残した在線のまま
-            // 赤山町で、三郷から来る自動運転の列車を待っている列車（StandInPrefix）も出さない。その間は自動運転の列車がその列車として走り、
-            // ほかの列車（三郷から来る先の列車）がこの番線に入ってくる。在線を出すと、その列車の信号が R になって詰まる
+            // 自動運転の列車が着くのを待っている列車（StandInPrefix・AiArrivalPrefix）も出さない。その間は自動運転の列車がその列車として走り、
+            // その列車や先の列車がこの番線に入ってくる。在線を出すと、その列車の信号が R になって詰まる
             if (c.CoupledInto != null || c.ShuntMove == ShuntMoveState.Moving || IsStandInWaiting(c)) (c.TrackCircuits, c.Zones) = (new List<string>(), new List<int>());
             list.Add(c);
         }
@@ -316,6 +319,9 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
     {
         /// <summary>赤山町1番線に着いてゲームを終えた、三郷へ向かう上り列車（<see cref="ArrivedAtExit"/>）。乗務員を待たず、すぐに自動運転の列車が引き継ぐ。</summary>
         public bool RunOn { get; init; }
+
+        /// <summary>次の乗務員を待たず、すぐに自動運転の列車が引き継ぐ（強制切断した人の列車）。</summary>
+        public bool TakeNow { get; init; }
     }
 
     private readonly Dictionary<string, Ghost> _ghosts = new();
@@ -328,7 +334,17 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
     /// </summary>
     public const string StandInPrefix = "三郷から来る自動運転の ";
 
-    public static bool IsStandInWaiting(PlayerInfo p) => p.AppearReason?.StartsWith(StandInPrefix, StringComparison.Ordinal) == true;
+    /// <summary>
+    /// 出現待ちの理由の頭: ユーザーが始めた駅・番線へ、同じ列番（か、その番線で折り返してこの列番になる）自動運転の列車がこれから着く。
+    /// 着いて止まるまで出現待ちにし、着いたら AiTrains が引き継がせる（HandOver）。「無視して続ける」を選べる
+    /// </summary>
+    public const string AiArrivalPrefix = "自動運転の ";
+
+    /// <summary>自動運転の列車が着くのを待っている列車か（赤山町・そのほかの駅）。</summary>
+    public static bool IsStandInWaiting(PlayerInfo p) => IsEdgeWaiting(p) || p.AppearReason?.StartsWith(AiArrivalPrefix, StringComparison.Ordinal) == true;
+
+    /// <summary>赤山町で、三郷から来る自動運転の列車を待っている列車か。</summary>
+    public static bool IsEdgeWaiting(PlayerInfo p) => p.AppearReason?.StartsWith(StandInPrefix, StringComparison.Ordinal) == true;
 
     // ---- 在線の報告を受け付けない場合（同じ列番が2本になる・在線が飛ぶのを、入り口で止める） ----
     // 踏みつぶし（ほかの列車がいる回路に出た）と鎖錠中（ほかの列車の進路がかかった回路に出た）は RouteEngine が見る（AppearBlocker）。
@@ -342,7 +358,7 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
 
     /// <summary>運転士が「無視して続ける」を選べる出現待ちか。</summary>
     public static bool IsIgnorable(string? reason) =>
-        reason != null && (reason.StartsWith(WarpPrefix, StringComparison.Ordinal) || reason.StartsWith(HandoverPrefix, StringComparison.Ordinal));
+        reason != null && (reason.StartsWith(WarpPrefix, StringComparison.Ordinal) || reason.StartsWith(HandoverPrefix, StringComparison.Ordinal) || reason.StartsWith(AiArrivalPrefix, StringComparison.Ordinal));
 
     /// <summary>同じ運番でも別の編成で走る2つの列番か（特発臨で車両を交換した運行。Program.cs で CarAssign につなぐ）。</summary>
     public Func<string, string, bool>? DifferentCars { get; set; }
@@ -399,7 +415,7 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
         return true;
     }
 
-    /// <summary>「無視して続ける」（ワープの疑い・交代前の出現待ちのときだけ）。次の報告で、その確かめを飛ばして在線に出す。</summary>
+    /// <summary>「無視して続ける」（ワープの疑い・交代前・自動運転の列車を待っている出現待ちのときだけ）。次の報告で、その確かめを飛ばして在線に出す。</summary>
     public string IgnoreAppearCheck(string connectionId)
     {
         if (!_players.TryGetValue(connectionId, out var p)) return "参加していません";
@@ -407,6 +423,7 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
         {
             if (p.AppearReason?.StartsWith(WarpPrefix, StringComparison.Ordinal) == true) p.IgnoreWarp = true;
             else if (p.AppearReason?.StartsWith(HandoverPrefix, StringComparison.Ordinal) == true) p.IgnoreHandover = true;
+            else if (p.AppearReason?.StartsWith(AiArrivalPrefix, StringComparison.Ordinal) == true) p.IgnoreAiArrival = true;
             else return "いまは無視できる出現待ちではありません";
             Changed?.Invoke($"受け付けの確かめを無視: {p.TrainNumber}（{p.AppearReason}）");
         }
@@ -414,12 +431,12 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
     }
 
     /// <summary>
-    /// 運転画面に入った列車を、赤山町で自動運転の列車を待たせるか（AiTrains が入れる。接続ID・列番・踏んでいる回路 → 出現待ちの理由。待たせないなら null）。
+    /// 運転画面に入った列車を、その駅で自動運転の列車を待たせるか（AiTrains が入れる。接続ID・列番・踏んでいる回路 → 出現待ちの理由。待たせないなら null）。
     /// 参加者のロックの中から呼ぶので、ロックを取らずに答えること
     /// </summary>
     public Func<string, string, IReadOnlyList<string>, string?>? StandInHold { get; set; }
 
-    /// <summary>赤山町で待っていた列車に、着いた自動運転の列車（fromId）を引き継がせる（出現待ちを解き、進路・駅の状態を移す）。</summary>
+    /// <summary>駅で待っていた列車に、着いた自動運転の列車（fromId）を引き継がせる（出現待ちを解き、進路・駅の状態を移す）。</summary>
     public void HandOver(string connectionId, string fromId)
     {
         if (!_players.TryGetValue(connectionId, out var p)) return;
@@ -431,7 +448,7 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
             p.TakesOver = fromId;
             number = p.TrainNumber;
         }
-        Changed?.Invoke($"赤山町: 三郷から来た自動運転の {number} を、ユーザーの列車が引き継ぎました");
+        Changed?.Invoke($"駅に着いた自動運転の列車を、ユーザーの列車 {number} が引き継ぎました");
     }
 
     public List<Ghost> Ghosts()
@@ -457,7 +474,7 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
         return true;
     }
 
-    /// <summary>継続乗務の在線を、引き継ぐために外す（消したことにはしない）。引き継げなければ <see cref="RestoreGhost"/> で戻す。</summary>
+    /// <summary>継続乗務の在線を、引き継ぐために外す（消したことにはしない）。</summary>
     public Ghost? TakeGhost(string id)
     {
         lock (_ghosts)
@@ -497,12 +514,6 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
             lock (p)
                 if (p.ConnectionId == g.Owner || p.CrewId.Length > 0 && p.CrewId == g.Info.CrewId) return true;
         return false;
-    }
-
-    /// <summary><see cref="TakeGhost"/> で外した在線を戻す。</summary>
-    public void RestoreGhost(Ghost g)
-    {
-        lock (_ghosts) _ghosts[g.Id] = g;
     }
 
     /// <summary>
@@ -571,7 +582,8 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
 
     /// <param name="shuntSpot">入換で動かすために残すなら、その場所の名前（X線など）。時間で消さず、自動運転の列車も引き継がない</param>
     /// <param name="runOn">赤山町1番線に着いてゲームを終えた列車（<see cref="Ghost.RunOn"/>）</param>
-    private void AddGhost(PlayerInfo from, string? shuntSpot = null, bool runOn = false)
+    /// <param name="takeNow">すぐに自動運転の列車が引き継ぐ（<see cref="Ghost.TakeNow"/>）</param>
+    private void AddGhost(PlayerInfo from, string? shuntSpot = null, bool runOn = false, bool takeNow = false)
     {
         var now = DateTime.UtcNow;
         var id = $"{GhostPrefix}{from.ConnectionId}/{now.Ticks}";
@@ -590,10 +602,11 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
         lock (_ghosts)
         {
             foreach (var old in _ghosts.Values.Where(g => g.Owner == from.ConnectionId).ToList()) _ghosts.Remove(old.Id);
-            _ghosts[id] = new Ghost(id, from.ConnectionId, info, now, central.DiaMode || shuntSpot != null ? DateTime.MaxValue : now + GhostLife) { RunOn = runOn };
+            _ghosts[id] = new Ghost(id, from.ConnectionId, info, now, central.DiaMode || shuntSpot != null ? DateTime.MaxValue : now + GhostLife) { RunOn = runOn, TakeNow = takeNow };
         }
 
         Changed?.Invoke(runOn ? $"赤山町: {info.TrainNumber} は1番線に着いてゲームを終えたので、三郷まで自動運転の列車が引き継ぎます" : shuntSpot != null ? $"{shuntSpot}入換: {info.TrainNumber} の在線を{shuntSpot}に残します（ゲームの中だけで{shuntSpot}へ動かす間）"
+            : takeNow ? $"継続乗務: 切断した {info.TrainNumber} の在線を残します（すぐに自動運転の列車が引き継ぎます）"
             : central.DiaMode ? $"継続乗務: {info.TrainNumber} の在線を残します（ダイヤ運転中は消すまで残す）" : $"継続乗務: {info.TrainNumber} の在線を5分間残します");
     }
 
@@ -871,7 +884,7 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
             // ダイヤ運転中に列車番号を手入力していなければ、出現待ち（残した在線は引き継がず、消しも踏みつぶしもしない）
             var mustType = central.DiaMode && p.Mode == ShareMode.Shared && !report.TrainNumberTyped;
             // 「無視して続ける」は、その列番で運転画面に入っている間だけ
-            if (!nowIn || number != p.TrainNumber) p.IgnoreWarp = p.IgnoreHandover = false;
+            if (!nowIn || number != p.TrainNumber) p.IgnoreWarp = p.IgnoreHandover = p.IgnoreAiArrival = false;
             if (!nowIn)
             {
                 p.AppearReason = null;
@@ -901,7 +914,7 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
                 p.TrackCircuits = circuits;
                 MatchGhost(p, number);
                 if (p.AppearReason == null) p.AppearReason = HandoverReason(p, number);
-                if (p.AppearReason == null && StandInHold?.Invoke(p.ConnectionId, number, circuits) is { } standIn) p.AppearReason = standIn;
+                if (p.AppearReason == null && StandInHold?.Invoke(p.ConnectionId, number, circuits) is { } standIn && !(p.IgnoreAiArrival && IsIgnorable(standIn))) p.AppearReason = standIn;
             }
 
             p.TrainNumber = number;

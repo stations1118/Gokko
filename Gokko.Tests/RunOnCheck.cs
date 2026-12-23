@@ -33,7 +33,7 @@ public static class RunOnCheck
     }
 
     /// <summary>自動運転の列車の周期で出た例外を集める。</summary>
-    private sealed class ErrorLog : ILogger<AiTrains>
+    internal sealed class ErrorLog : ILogger<AiTrains>
     {
         public readonly System.Collections.Concurrent.ConcurrentQueue<string> Lines = new();
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
@@ -44,7 +44,7 @@ public static class RunOnCheck
         }
     }
 
-    private sealed class World : IDisposable
+    internal sealed class World : IDisposable
     {
         private readonly DirectoryInfo _temp = Directory.CreateTempSubdirectory("gokko-runon-");
         public readonly GameClock Clock = new();
@@ -52,6 +52,7 @@ public static class RunOnCheck
         public readonly PlayerRegistry Players;
         public readonly RouteEngine Routes;
         public readonly AiTrains Ai;
+        public readonly RailData Rail;
         public readonly ErrorLog Errors = new();
         private readonly HashSet<(string, string)> _game = new(); // ユーザーのゲームに開通している進路
 
@@ -59,7 +60,7 @@ public static class RunOnCheck
         {
             var dir = Path.Combine(root, "Gokko.Server", "Data");
             var data = GameData.Load(dir);
-            var rail = RailData.Load(dir, data.Line);
+            var rail = Rail = RailData.Load(dir, data.Line);
             Central = new CentralControl(Clock);
             Players = new PlayerRegistry(data, Central);
             var log = new IncidentManager(data, Clock, new RandomOptions(), NullLogger<IncidentManager>.Instance);
@@ -74,8 +75,8 @@ public static class RunOnCheck
             Players.Add(Conn, ShareMode.Shared);
         }
 
-        public void Report(string train, string[] on, float speed = 0, bool inGame = true, bool connected = true, int cars = 4, bool ends = false) =>
-            Players.ApplyReport(Conn, new ClientReport
+        public void Report(string train, string[] on, float speed = 0, bool inGame = true, bool connected = true, int cars = 4, bool ends = false, string conn = Conn) =>
+            Players.ApplyReport(conn, new ClientReport
             {
                 TrainNumber = train, TrainNumberTyped = true, TrainCrewConnected = connected, InGame = inGame, TrackCircuits = [.. on], Speed = speed,
                 CarModels = inGame ? Enumerable.Repeat("4000", cars).ToArray() : [],
