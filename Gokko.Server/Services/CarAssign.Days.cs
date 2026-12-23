@@ -436,8 +436,8 @@ public sealed partial class CarAssign
         _started = new();
         var doneSet = done.ToHashSet();
         if (wk != null)
-            foreach (var id in wk.Enter[1].Where(id => !used.Contains(id) && !doneSet.Contains(id) && S(id).OutUntil == 0))
-                EnterInspection(id, newDay);
+            foreach (var (id, big) in wk.Enter[1].Where(e => !used.Contains(e.Set) && !doneSet.Contains(e.Set) && S(e.Set).OutUntil == 0))
+                EnterInspection(id, newDay, big);
         StartInspections(newDay, used.Concat(done), must: true);
         // 試運転: 休車明けの編成は、どの形式も1本ずつ別の運行で走らせる（運行が足りなければ次の日）。
         // 空いた運行があれば、重要部・全般検査の出場の日に、その編成の1本を走らせる（試運転に入れる編成だけ。特急の 50000形 などは入れない）
@@ -490,13 +490,13 @@ public sealed partial class CarAssign
         return !string.IsNullOrEmpty(s.Early) || s.MajorDay <= day || mr != null && day - s.MonthlyDay >= mr.Period;
     }
 
-    /// <summary>1本を検査に入場させる（重要部・全般検査の日が来ていたか、早めたのが重要部・全般検査ならそれ、そうでなければ月検査。週予定の見込みの EnterSim と同じ決め方）。</summary>
-    private void EnterInspection(string id, int day)
+    /// <summary>1本を検査に入場させる（重要部・全般検査の日が来ていたか、早めたのが重要部・全般検査ならそれ、そうでなければ月検査。big は、週予定でどちらに入れると決めたか）。</summary>
+    private void EnterInspection(string id, int day, bool? big = null)
     {
         var s = S(id);
         var majorRule = _day.Inspect.GetValueOrDefault(Major) ?? new(90, 2, 14);
         s.OutFrom = s.DailyDay = day; // 大きい検査は、列車検査を兼ねる
-        if (s.MajorDay - MajorEarly <= day && s.Early != Monthly || s.Early is Major or Overhaul)
+        if (big ?? (s.MajorDay - MajorEarly <= day && s.Early != Monthly || s.Early is Major or Overhaul))
         {
             var rule = _day.Inspect.GetValueOrDefault(s.MajorKind) ?? majorRule;
             s.OutUntil = day + Math.Max(1, rule.Out);

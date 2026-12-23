@@ -86,8 +86,16 @@ public static class CarInspectCheck
         using var w = new World(dir);
         var late = w.Cars.Days().Sets.Where(s => s is { Out: false, Pool: "江原4連", MajorIn: < 40 }).MaxBy(s => s.MajorIn)!;
         w.Cars.SetRepair(late.Set, late.MajorIn + 2); // 修繕のあいだに重要部・全般検査の日を過ぎる
+        // 週予定で月検査に決まっている編成でも、早めた重要部・全般検査を先にする
+        var early = "";
         for (var i = 0; i < 45; i++)
         {
+            if (early == "" && i > 7 && w.Cars.Week().Rows.FirstOrDefault(r => r.Cells[1].Text == "月検査" && r.Cells[0].Unyo.Length == 0 && !r.Cells[0].Out) is { } m)
+            {
+                early = m.Set;
+                var kind = w.Set(early)!.NextMajor;
+                need(w.Cars.SetEarly(early, kind) == null && w.Cars.Week().Moves.Any(x => x.Day == 1 && x.Enter && x.Set == early && x.Work == kind), $"{early} の{kind}を早めても、月検査に入る");
+            }
             if (i % 9 == 2) w.Cars.SetRest(w.Cars.Days().Sets.First(s => !s.Out && s.Pool == "江原2連").Set, 3);
             var week = w.Cars.Week();
             w.Cars.NextDay();
