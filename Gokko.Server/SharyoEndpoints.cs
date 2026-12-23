@@ -53,6 +53,13 @@ public static class SharyoEndpoints
             incidents.Note(req.Days > 0 ? $"車両の割り当て（{Who(ctx, crew)}）: {req.Set} を修繕（{req.Days}日）" : $"車両の割り当て（{Who(ctx, crew)}）: {req.Set} の修繕を取り消す");
             return Results.Ok(new { ok = true });
         });
+        // 休車（days は次の日からの日数。0 なら切り上げ・取り消し）。休車明けは試運転が済むまで運用に入れない
+        g.MapPost("/cars/rest", (HttpContext ctx, AdminEndpoints.CarRepairRequest req, CarAssign cars, CrewRoster crew, IncidentManager incidents) =>
+        {
+            if (cars.SetRest(req.Set, req.Days) is { } err) return Results.BadRequest(new { message = err });
+            incidents.Note(req.Days > 0 ? $"車両の割り当て（{Who(ctx, crew)}）: {req.Set} を休車（{req.Days}日）" : $"車両の割り当て（{Who(ctx, crew)}）: {req.Set} の休車を終える");
+            return Results.Ok(new { ok = true });
+        });
         // 検査を早める（kind が空なら取り消す）。次にその編成が車庫で夜を越すときに入場する
         g.MapPost("/cars/early", (HttpContext ctx, EarlyRequest req, CarAssign cars, CrewRoster crew, IncidentManager incidents) =>
         {
@@ -67,13 +74,13 @@ public static class SharyoEndpoints
             incidents.Note(string.IsNullOrWhiteSpace(req.Text) ? $"車両の割り当て（{Who(ctx, crew)}）: 運行{req.Unyo} の次の日の計画を取り消す" : $"車両の割り当て（{Who(ctx, crew)}）: 運行{req.Unyo} の次の日を {req.Text.Trim()} にする");
             return Results.Ok(new { ok = true });
         });
-        // 週予定（編成ごとの7日分の運行番号の見込み）と、日ごとの差し替え
+        // 週予定（編成ごとの7日分の運行番号の見込みと、入場・出場の予定）と、日ごとの差し替え
         g.MapGet("/week", (CarAssign cars) => Results.Ok(cars.Week()));
         g.MapPost("/week", (HttpContext ctx, WeekRequest req, CarAssign cars, CrewRoster crew, IncidentManager incidents) =>
         {
             if (cars.SetWeek(req.Day, req.Set, req.Unyo, req.Remove, Who(ctx, crew)) is { } err) return Results.BadRequest(new { message = err });
             var what = req.Remove ? " の差し替えを取り消す" : string.IsNullOrWhiteSpace(req.Unyo) ? " を予備に回す" : $" を運行{req.Unyo.Trim()} に充てる";
-            incidents.Note($"車両の割り当て（{Who(ctx, crew)}）: 週予定 {req.Day}日後の {req.Set?.Trim()}{what}");
+            incidents.Note($"車両の割り当て（{Who(ctx, crew)}）: 週予定 {cars.DateAfter(req.Day)}の {req.Set?.Trim()}{what}");
             return Results.Ok(new { ok = true });
         });
         g.MapGet("/boxes", (RailData rail, TempTrains temp, CarAssign cars, TokuhatsuRinji rinji) => Results.Ok(Boxes(rail, temp, cars, rinji)));
