@@ -189,6 +189,10 @@ public sealed partial class MainForm
             view.Embed(_ => { });
             form.ShowSettingsDetail("キー設定", view);
             Shot("detail-keys");
+        }
+
+        if (form._crewPanel != null)
+        {
             form.ShowSettingsDetail("ブザー設定", form.BuildBuzzerView(form._crewPanel));
             Shot("detail-buzzer");
         }
@@ -498,6 +502,10 @@ public sealed partial class MainForm
             OpenKeySettings();
             Shot(_detailPage, "keys");
             Shot(_detailPage, "keys-waiting", "state.capture = state.rows[1].name; redraw()");
+        }
+
+        if (_crewPanel != null)
+        {
             OpenBuzzerSettings();
             Shot(_detailPage, "buzzer");
         }

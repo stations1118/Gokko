@@ -505,31 +505,41 @@ public sealed partial class MainForm : Form
     private static readonly string[] BuzzerTexts = ["－（長く1回）", "・－", "・・", "鳴らさない"];
     private static string BuzzerNote => $"停車予告は、停目の {AutoConductor.NoticeDistance:0}m 手前で1回鳴らします。";
 
-    /// <summary>ブザー設定: 発車合図と停車予告を、選んだらすぐ保存する。</summary>
+    private static readonly string[] JoukouTexts = ["短押し・長押し", "Alternate"];
+
+    /// <summary>ブザー設定: 発車合図・停車予告（運転士だけ）と乗降促進ボタン動作を、選んだらすぐ保存する。</summary>
     private Control BuildBuzzerView(CrewController crew)
     {
         var names = BuzzerNames;
-        var texts = BuzzerTexts;
         var table = new TableLayoutPanel { ColumnCount = 2, Padding = new Padding(8), AutoSize = true, Dock = DockStyle.Top };
-        table.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
+        table.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 230));
         table.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 260));
-        ComboBox Add(string label, string current)
+        ComboBox Add(string label, string[] texts, int index)
         {
             table.Controls.Add(new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left, ForeColor = Mon.Caption, Margin = new Padding(0, 8, 8, 8) });
             var box = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 240, BackColor = Mon.Field, ForeColor = Mon.Text, FlatStyle = FlatStyle.Flat, Margin = new Padding(0, 4, 0, 4) };
             box.Items.AddRange(texts);
-            box.SelectedIndex = Math.Max(0, Array.IndexOf(names, current));
+            box.SelectedIndex = Math.Max(0, index);
             table.Controls.Add(box);
             return box;
         }
-        var depart = Add("発車合図", _config.AutoConductorDepartBuzzer);
-        var stop = Add("停車予告", _config.AutoConductorStopBuzzer);
-        var note = new Label { Text = BuzzerNote, AutoSize = true, ForeColor = Mon.Dim, Margin = new Padding(0, 8, 0, 0) };
-        table.Controls.Add(note);
-        table.SetColumnSpan(note, 2);
-        void Save(object? _, EventArgs __) => crew.SetAutoConductorStyle(names[depart.SelectedIndex], names[stop.SelectedIndex]);
-        depart.SelectedIndexChanged += Save;
-        stop.SelectedIndexChanged += Save;
+        if (_role == CrewRole.Driver)
+        {
+            var depart = Add("発車合図", BuzzerTexts, Array.IndexOf(names, _config.AutoConductorDepartBuzzer));
+            var stop = Add("停車予告", BuzzerTexts, Array.IndexOf(names, _config.AutoConductorStopBuzzer));
+            var note = new Label { Text = BuzzerNote, AutoSize = true, ForeColor = Mon.Dim, Margin = new Padding(0, 8, 0, 12) };
+            table.Controls.Add(note);
+            table.SetColumnSpan(note, 2);
+            void Save(object? _, EventArgs __) => crew.SetAutoConductorStyle(names[depart.SelectedIndex], names[stop.SelectedIndex]);
+            depart.SelectedIndexChanged += Save;
+            stop.SelectedIndexChanged += Save;
+        }
+
+        var commuter = Add("乗降促進ボタン動作（通勤車）", JoukouTexts, _config.Joukou.CommuterAlternate ? 1 : 0);
+        var limited = Add("乗降促進ボタン動作（特急車）", JoukouTexts, _config.Joukou.LimitedExpressAlternate ? 1 : 0);
+        void SaveJoukou(object? _, EventArgs __) => crew.SetJoukou(commuter.SelectedIndex == 1, limited.SelectedIndex == 1);
+        commuter.SelectedIndexChanged += SaveJoukou;
+        limited.SelectedIndexChanged += SaveJoukou;
         var host = new Panel { BackColor = Mon.Screen };
         host.Controls.Add(table);
         return host;

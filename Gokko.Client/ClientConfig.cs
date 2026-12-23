@@ -177,6 +177,9 @@ public sealed class ClientConfig
     public string AutoConductorDepartBuzzer { get; set; } = "Long";
     public string AutoConductorStopBuzzer { get; set; } = "ShortShort";
 
+    /// <summary>乗降促進ボタン動作（ゲームの設定と同じものを選ぶ）。</summary>
+    public JoukouSetting Joukou { get; set; } = new();
+
     /// <summary>運転士: ゲームで使っているキー・コントローラーのボタン（ボタン名 → "N" や "Joy0:5"、両方なら "N|Joy0:5"）。押すと車掌のゲームでも同じボタンを押す。</summary>
     public Dictionary<string, string> DriverKeys { get; set; } = new();
 

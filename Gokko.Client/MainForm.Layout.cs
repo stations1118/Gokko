@@ -338,7 +338,7 @@ public sealed partial class MainForm
         var settingsKey = Big("接続設定", () => ShowPage(_settingsPage));
         var keySettings = Big("キー設定", OpenKeySettings, driver);
         var driverSwitch = Big("車掌スイッチ", () => _crewPanel!.ToggleDriverPanel(), driver);
-        var buzzerKey = Big("ブザー設定", OpenBuzzerSettings, driver);
+        var buzzerKey = Big("ブザー設定", OpenBuzzerSettings, _crewPanel != null);
 
         var screenKey = Big("画面設定", () => ShowPage(_screenPage));
         var doorKey = Big("ドア操作", () => ShowPage(_doorPage), driver); // 運転士として乗っているときに使う
@@ -369,7 +369,7 @@ public sealed partial class MainForm
     }
 
     private void OpenBuzzerSettings() =>
-        ShowSettingsDetail("ブザー設定", BuildBuzzerView(_crewPanel!), "自動車掌が鳴らすブザーを選びます。", "buzzer");
+        ShowSettingsDetail("ブザー設定", BuildBuzzerView(_crewPanel!), _role == CrewRole.Driver ? "自動車掌のブザーと、乗降促進ボタン動作を選びます。" : "乗降促進ボタン動作を選びます。", "buzzer");
 
     // =====================================================================================
     // 接続設定・メニューの下の画面（通信状況・キー設定・ブザー設定）

@@ -42,7 +42,7 @@ public sealed partial class CrewController
     private CrewRole _role; // 駅での交代の間だけ、参加したときの役（_baseRole）から変わる
     private readonly GameLink _game;
     private readonly ClientConfig _config;
-    private readonly TciLink _tci = new();
+    private readonly TciLink _tci;
     private readonly CrewLink _crew = new();
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 20 }; // ゲームの操作を読む・送る周期（表示は0.1秒ごと）
     private long _lastViewMs;
@@ -107,6 +107,7 @@ public sealed partial class CrewController
         _role = _baseRole = role;
         _game = game;
         _config = config;
+        _tci = new TciLink(config.Joukou);
         _held = new HeldKeys(PhoneHold);
         _crew.DriverInputReceived += OnDriverInput;
         _crew.ConductorInputReceived += i => _fromConductor.Enqueue(i);
@@ -189,6 +190,9 @@ public sealed partial class CrewController
     {
         ReleaseAllHeld(); // 周期の処理を止めると期限切れも効かなくなるので、先に離す
         _timer.Stop();
+        if (_role == CrewRole.Driver) StopConductor(); // 自動車掌が鳴らしている乗降促進・ブザーを止める
+        if (_heldPanelButtons.Remove("JoukouSokusin")) _tci.SetButton("JoukouSokusin", false); // 運転士から届いた分（添乗・車掌）
+        await _tci.FlushJoukouAsync();
         _keyHook?.Dispose();
         _keyHook = null;
         _keyBuzzer = false;
@@ -197,6 +201,7 @@ public sealed partial class CrewController
         if (_role != _baseRole) SwitchRole(_baseRole); // 交代の途中で抜けた: 映していたノッチを残さない
         ReleaseControl();
         ClosePanel();
+        await _tci.FlushJoukouAsync();
         CloseLog();
     }
 
@@ -875,6 +880,14 @@ public sealed partial class CrewController
     {
         _config.AutoConductorDepartBuzzer = departBuzzer;
         _config.AutoConductorStopBuzzer = stopBuzzer;
+        _config.Save();
+    }
+
+    /// <summary>乗降促進ボタン動作を変える（次に鳴らすときから使う）。</summary>
+    public void SetJoukou(bool commuterAlternate, bool limitedExpressAlternate)
+    {
+        _config.Joukou.CommuterAlternate = commuterAlternate;
+        _config.Joukou.LimitedExpressAlternate = limitedExpressAlternate;
         _config.Save();
     }
 

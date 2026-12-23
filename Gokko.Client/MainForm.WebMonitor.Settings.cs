@@ -138,6 +138,9 @@ public sealed partial class MainForm
 
     private object BuzzerState() => new
     {
+        driver = _role == CrewRole.Driver,
+        commuter = JoukouTexts[_config.Joukou.CommuterAlternate ? 1 : 0],
+        limited = JoukouTexts[_config.Joukou.LimitedExpressAlternate ? 1 : 0],
         depart = BuzzerTexts[Math.Max(0, Array.IndexOf(BuzzerNames, _config.AutoConductorDepartBuzzer))],
         stop = BuzzerTexts[Math.Max(0, Array.IndexOf(BuzzerNames, _config.AutoConductorStopBuzzer))],
         note = BuzzerNote
@@ -278,6 +281,14 @@ public sealed partial class MainForm
 
     private void StepBuzzer(string? which, int? delta)
     {
+        if (_crewPanel != null && (which is "commuter" or "limited") && (delta is -1 or 1))
+        {
+            var now = _config.Joukou;
+            _crewPanel.SetJoukou(now.CommuterAlternate ^ which == "commuter", now.LimitedExpressAlternate ^ which == "limited");
+            OpenBuzzerSettings(); // 下の画面の表示も作り直す
+            return;
+        }
+
         if (_crewPanel == null || _role != CrewRole.Driver || which is not ("depart" or "stop") || delta is not { } d || d is not (-1 or 1)) return;
         var depart = _config.AutoConductorDepartBuzzer;
         var stop = _config.AutoConductorStopBuzzer;

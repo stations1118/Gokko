@@ -15,6 +15,7 @@
     <Compile Include="..\Gokko.Client\StopDistance.cs" Link="Client\StopDistance.cs" />
     <Compile Include="..\Gokko.Client\AutoDriver.cs" Link="Client\AutoDriver.cs" />
     <Compile Include="..\Gokko.Client\AutoConductor.cs" Link="Client\AutoConductor.cs" />
+    <Compile Include="..\Gokko.Client\JoukouPush.cs" Link="Client\JoukouPush.cs" />
     <Compile Include="..\Gokko.Client\TciState.cs" Link="Client\TciState.cs" />
     <Compile Include="..\Gokko.Client\Pantograph.cs" Link="Client\Pantograph.cs" />
     <Compile Include="..\Gokko.Client\MonitorControl.cs" Link="Client\MonitorControl.cs" />
