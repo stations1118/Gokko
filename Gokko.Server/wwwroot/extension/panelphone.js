@@ -31,7 +31,7 @@
   const box = document.createElement("div");
   box.id = "extPhone";
   box.innerHTML = `<div class="grab"><span>内線電話（${ST}）</span><button class="z" data-z="-1" title="小さくする">⊖</button><button class="z" data-z="1" title="大きくする">⊕</button><button class="hide" title="しまう（つながったまま）">－</button></div>
-    <div class="gate">この駅の内線電話機を開きます。<br>マイクを使います。右上でログインすると使えます。
+    <div class="gate">マイクを使います。右上でログインすると使えます。
       <div><button>電話機を開く</button></div><p></p></div><div class="body"></div><div class="size" title="引っぱって大きさを変える"></div>`;
   document.body.appendChild(box);
   const gate = box.querySelector(".gate"), body = box.querySelector(".body"), gateMsg = gate.querySelector("p");

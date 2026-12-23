@@ -65,10 +65,10 @@
   <section class="wide" id="switchSection" hidden>
     <h2>本番とサンドボックスの切り替え</h2>
     <div class="row"><span id="switchNow" class="status"></span> <span id="switchLeft" class="muted"></span></div>
-    <div class="row"><span id="switchConnected"></span></div>
+    <div class="row"><span id="switchConnected" title="ブラウザの画面だけを開いている人は数に入りません"></span></div>
     <div id="switchButtons"></div>
     <div id="switchMsg" class="muted"></div>
-    <div class="muted">切り替えると、クライアントも画面も全員いったん切れます（約1分）。サンドボックスは3時間で自動的に本番へ戻ります。本番で動いている列車・司令の指示・ロープレ時刻は消えます。</div>
+    <div class="muted">切り替えると全員がいったん切れ（約1分）、本番の列車・司令の指示・ロープレ時刻は消えます。サンドボックスは3時間で本番へ戻ります。</div>
   </section>
 
   <section>
@@ -82,14 +82,13 @@
     </div>
     <div class="row">
       <input id="clockHour" placeholder="時" size="3" inputmode="numeric" title="0〜23">
-      <button id="clockHourSet">時だけ設定（分・秒は今の日本時間）</button>
+      <button id="clockHourSet" title="分・秒は今の日本時間になります">時だけ設定</button>
     </div>
-    <div class="muted">設定した時刻から実時間と同じ速さで進みます。ダイヤ運転のときに、時刻の基準として使います。</div>
     <div id="mode" style="margin-top:10px"></div>
   </section>
 
   <section>
-    <h2>ランダム特発設定</h2>
+    <h2 title="参加者の列車の先にある踏切から、重みに比例した確率で理由を選びます">ランダム特発設定</h2>
     <div class="row"><span id="randomState" class="status">-</span>
       <button id="randomOn" class="primary">開始</button><button id="randomOff">停止</button></div>
     <div class="row">
@@ -97,12 +96,10 @@
       <label>確率 <input id="rProb" type="number" min="0" max="1" step="0.05" style="width:70px"></label>
     </div>
     <div class="row">
-      <label title="一覧にない理由を自由に書いて作動させたときの自動復帰">自動復帰(秒・自由入力の理由) <input id="rAuto" type="number" min="0" style="width:80px"></label>
+      <label title="一覧にない理由を自由に書いて作動させたときの自動復帰（0で自動復帰なし）">自動復帰(秒・自由入力の理由) <input id="rAuto" type="number" min="0" style="width:80px"></label>
       <label>同時最大 <input id="rMax" type="number" min="1" style="width:60px"></label>
       <button id="randomApply">反映</button>
     </div>
-    <div class="muted">参加者の誰かの「現在の駅間と進行方向の先」にある踏切から選びます。理由は重みに比例した確率で選び、理由ごとの秒数で自動復帰します（手動で作動させたものも同じ。「10~30」はその範囲から選ぶ）。
-      一覧にない理由を自由に書いて作動させたときは「自動復帰(秒)」を使います（0で自動復帰なし）。理由・秒数・重みは Data/Reasons.json で変えられます（再起動で反映）。</div>
     <div class="scroll" style="margin-top:6px"><table>
       <thead><tr><th>理由</th><th>自動復帰(秒)</th><th>重み</th><th>確率</th></tr></thead>
       <tbody id="reasonSpecs"></tbody>
@@ -119,7 +116,6 @@
 
   <section>
     <h2>防護無線 <span id="radioCount" class="muted"></span></h2>
-    <div class="muted" style="margin-bottom:6px">運転士が F5 で発報すると、その地点の前後2駅までにいる列車で警報音が鳴ります。司令員の区間防護も、ここに出ます。押したまま離れた人がいれば、ここで解除できます。</div>
     <div class="scroll"><table>
       <thead><tr><th>列車番号</th><th>発報地点</th><th>受信範囲</th><th>発報時刻</th><th></th></tr></thead>
       <tbody id="radio"></tbody>
@@ -133,31 +129,22 @@
 
   <section class="wide">
     <h2>サーバーの負荷 <span id="loadNote" class="muted"></span></h2>
-    <div class="muted" style="margin-bottom:6px">5秒ごとに測った値です（グラフは直近1時間）。1分ごとにまとめた値を、サーバーの logs/load-日付.log にも書いています。配信は、進路の処理と全員への状態の配信を1回するのにかかった時間です。</div>
     <div id="loadTiles" class="load-tiles"></div>
     <div class="load-charts">
       <figure><figcaption>CPU（%）</figcaption><canvas id="loadCpu"></canvas></figure>
       <figure><figcaption>メモリ（MB。線: このサーバー、点線: マシンの空き）</figcaption><canvas id="loadMem"></canvas></figure>
-      <figure><figcaption>配信1回の時間（ms。線: 平均、点線: 最大）</figcaption><canvas id="loadBc"></canvas></figure>
+      <figure title="配信は、進路の処理と全員への状態の配信1回にかかった時間です"><figcaption>配信1回の時間（ms。線: 平均、点線: 最大）</figcaption><canvas id="loadBc"></canvas></figure>
     </div>
   </section>
 
   <section class="wide">
-    <h2>ダイヤグラム</h2>
-    <div class="muted" style="margin-bottom:6px">在線共有モードの列車だけを表示します（特発のみ共有の列車は出ません）。実績（実線）と、標準運転時分による見込み（点線）。◆は進路を扱う駅を通過する（停車駅は着く）予想時刻で、見込みの線の上に置きます。
-      進路は「2つ手前の駅に着いた」ときに開通します（フリーモードでは時刻に依らない）。開通の時刻は◆にマウスを乗せると出ます。
-      行き止まりの番線（駒野の下り1・2番線、日野森の上り1番線）を選ぶと、列車はその駅で打ち切りになり、線もそこで切れます。
-      ◆の右の数字は番線（通＝通過、<span style="color:#e07000">橙</span>＝集中扱いの指定・駅扱い、<span style="color:#b04fd0">紫</span>＝待避）。◆をクリックすると番線を変えられます。開通済みでも、列車がまだ進路に入っていなければ取り直します。
-      ◆の窓では、駅扱い（「本線→1番線」など。連動に問題がなければ抑止・待ちを無視して開通）、場内抑止・出発抑止、その駅の出発順序と、単線区間の走行順を指定できます。
-      <span style="color:#3aa0d8">◆</span>見込み <span style="color:#e0a800">◆</span>指定 <span style="color:#c62828">◆</span>抑止中 <span style="color:#999">◆</span>開通済み。
-      ◆を左右にドラッグすると、その駅の発車時刻をずらせます（早めることもできます。進路は発車時刻の30秒前まで開通させません）。ダブルクリックで元に戻します。</div>
+    <h2 title="◆を押すと番線・駅扱い・抑止・順序、左右にドラッグすると発車時刻（ダブルクリックで戻す）。行き止まりの番線を選ぶと、列車はその駅で打ち切りになります">ダイヤグラム</h2>
+    <div class="muted" style="margin-bottom:6px"><span style="color:#3aa0d8">◆</span>見込み <span style="color:#e0a800">◆</span>指定 <span style="color:#c62828">◆</span>抑止中 <span style="color:#999">◆</span>開通済み</div>
     <iframe id="diagramFrame" src="diagrammarker.html?scope=admin&embed=1" title="ダイヤグラム" style="width:100%; height:480px; border:0; display:block"></iframe>
   </section>
 
   <section class="wide">
-    <h2>出発順序・単線区間の走行順</h2>
-    <div class="muted" style="margin-bottom:8px">「出発順序」は上り・下りを別々に、駅を選んでその向きの列車を並べ替えます。進路が競合する列車どうしは、先の列車が駅を抜けるまで後の列車を出発させません（競合しない番線の場内・出発は開けます）。
-      番線と発車時刻もここで変えられます。「単線区間の走行順」は、区間を選んで上下の列車をまとめて並べ替えます（例: 1051 → 903A → 1040）。</div>
+    <h2 title="進路が競合する列車は、先の列車が駅を抜けるまで後の列車を出発させません">出発順序・単線区間の走行順</h2>
     <div id="orders"></div>
   </section>
 
@@ -166,12 +153,7 @@
   </section>
 
   <section class="wide">
-    <h2>列車別設定</h2>
-    <div class="muted" style="margin-bottom:8px">列車を選ぶと、この先の駅ごとの番線と状態が出ます。番線を選ぶと集中扱いの指定になり、列車扱い（ユーザーの選択・ダイヤ・所定・待避）より優先されます。
-      停車の欄で臨時停車（乗降扱い・運転停車）・臨時通過・打ち切りを選べます（サーバーの扱いだけ。ゲームの停車駅は変わりません）。乗降扱いか運転停車かは、運転通告の文面に出ます。
-      「場内抑止」「出発抑止」はその駅のその信号を出させません。すでに開通している進路は、列車がまだ接近していなければ取り消します。
-      「自動開通」は抑止を外し、手前の駅に着いていなくても、安全を確認でき次第開通させます。
-      「駅扱い」は選んだ進路を、連動に問題がなければ（進路に他の列車がいない・他の列車の進路と重ならない）抑止や待ちを無視して開通させます。</div>
+    <h2 title="番線を選ぶと集中扱いの指定になり、列車扱いより優先されます">列車別設定</h2>
     <div id="trains"></div>
   </section>
 
@@ -193,20 +175,19 @@
 
   <section>
     <h2>勤怠管理で作った行路表</h2>
-    <div class="muted" style="font-size:13px">勤怠管理の［運行番号から作る］・「行路を組む」で作った CSV です。もとからある行路表（Duties.csv など）は出しません。いま使っている行路表は消せません。</div>
     <div id="kintaiDutyFiles" style="margin-top:6px"></div>
     <div class="row" style="margin-top:6px"><button id="kintaiDutyReload">一覧を更新</button> <span id="kintaiDutyMsg" class="muted"></span></div>
   </section>
 
   <section>
     <h2>内線番号</h2>
-    <div class="muted" style="font-size:13px">内線電話の番号（数字 1〜7けた）。運転士・車掌は社員番号（8けた）がそのまま携帯の番号になります。</div>
+    <div class="muted" style="font-size:13px">数字1〜7けた。運転士・車掌は社員番号がそのまま番号になります。</div>
     <div id="extNumbers" style="margin-top:6px"></div>
     <div class="row" style="margin-top:6px"><button id="extSave">番号を保存</button> <span id="extMsg" class="muted"></span></div>
   </section>
 
   <section>
-    <h2>駅の扱い</h2>
+    <h2 title="集中扱いは列車ごとに「自動開通」を押すまで開通させません。駅扱いは信号制御盤（解放の鍵が R のとき）で進路を取ります">駅の扱い</h2>
     <div id="stationModes"></div>
   </section>
 
@@ -337,8 +318,8 @@
   const blockSignals = GokkoDia.blockSignalPanel({ el: $("blockSignals"), api, act });
   const mode = GokkoDia.modePanel({ el: $("mode"), act });
   const trainSettings = GokkoDia.trainEditor({ el: $("trains"), act });
-  const stationModes = GokkoDia.stationModePanel({ el: $("stationModes"), act, help: true });
-  const passing = GokkoDia.passingPanel({ el: $("passing"), act, help: true });
+  const stationModes = GokkoDia.stationModePanel({ el: $("stationModes"), act });
+  const passing = GokkoDia.passingPanel({ el: $("passing"), act });
   const manual = GokkoDia.manualRoutePanel({ el: $("manual"), api, after: () => refresh(), help: true });
   let lastRoutes = null;
   function renderDiagram(d) {
@@ -452,7 +433,7 @@
     $("switchNow").className = "status " + (i.inSandbox ? "ng" : "ok");
     const left = i.inSandbox && s.endsAt ? Math.max(0, Math.ceil((Date.parse(s.endsAt) - Date.now()) / 60000)) : null;
     $("switchLeft").textContent = left == null ? "" : `あと ${Math.floor(left / 60)}時間${left % 60}分で本番に戻ります`;
-    $("switchConnected").textContent = (i.connected ? `接続中: ${i.connected}人（${i.connectedText}）` : "接続中: 0人") + "。ブラウザの画面だけを開いている人は数に入りません";
+    $("switchConnected").textContent = (i.connected ? `接続中: ${i.connected}人（${i.connectedText}）` : "接続中: 0人") ;
     const off = s.busy || switching ? " disabled" : "";
     setHtml($("switchButtons"), i.inSandbox
       ? `<div class="row"><button class="primary" data-switch="main"${off}>本番に戻す</button><button data-switch="extend"${off}>1時間延ばす</button></div>`

@@ -69,7 +69,7 @@ window.GokkoRinji = (() => {
       ${next ? `<option value="next" ${chain && !couple ? "selected" : ""}>終点のあと: 次運用も特発臨（終点で折り返す特発臨を続けて立てる）</option>` : ""}
       ${(plan.couple || []).map((c) => `<option value="c:${esc(c.train)}" ${couple === c.train ? "selected" : ""}>終点のあと: 連結 ${esc(c.train)}（${esc(c.type)}・${esc((c.time || "").slice(0, 5))}着・${c.track}番線）</option>`).join("")}
     </select>${couple ? ` <span class="muted two" style="order:9; flex:1">終点に着いたら、その番線で増結車「連${esc(couple)}」に変わって待ちます</span>`
-      : chain ? ` <span class="muted two" style="order:9; flex:1">立てたあと、終点で折り返す次の特発臨を続けて入れます</span>` : ""}`;
+      : ""}`;
   }
 
   // 表で直した時刻・番線を、案に書き戻す
@@ -109,13 +109,13 @@ window.GokkoRinji = (() => {
   // 司令用管理画面の欄
   // =========================================================================================
   // title: 見出し（司令用管理画面はメニューと同じ「特発臨」にする）
-  function panel({ el, api, act, onMessage, help = true, title = "特発臨（運転整理の臨時列車）" }) {
+  function panel({ el, api, act, onMessage, title = "特発臨（運転整理の臨時列車）" }) {
     let data = { candidates: [], list: [], types: [], stations: [] };
     const form = { train: "", depot: "", split: "", after: "", chain: false, couple: "", cars: 2, sets: [], station: "", type: "普通", number: "", numberTouched: false, dest: "", dep: "", linkTurn: true };
     let plan = null; // スジの案（表で直す）
     const msg = (m, ok) => onMessage && onMessage(m, ok); // ok: 断りではなく、結果・次の手順
 
-    el.innerHTML = `<h2>${title}</h2>
+    el.innerHTML = `<h2 title="立てた特発臨は、ロープレ時刻を設定するか、サーバーを再起動すると消えます">${title}</h2>
       <div class="rj-form">
         <select data-f="train"></select>
         <select data-f="station" title="発駅（止まっている駅か、これから通る駅）"></select>
@@ -129,15 +129,7 @@ window.GokkoRinji = (() => {
           <span data-sets-box style="display:none">充当編成 <span data-sets></span></span></div>
       </div>
       <div data-plan></div>
-      <div data-list style="margin-top:8px"></div>
-      ${help ? `<div class="muted" style="margin-top:6px">走っている列車から、止まっている駅か、これから通る駅を発駅にして立てます。時刻は標準運転時分から引いた案です（表で直せます）。途中駅・終点の番線は空けておくと、自動進路構成が決めます。
-        立てると、元の列車は発駅で打ち切りになり、元の列車の後運用は時刻表どおりに残ります（「元の列車の後運用につなぐ」を選ぶと、特発臨の終点からつなぎます）。
-        自動運転の列車は、発駅に着いて止まったら特発臨の列番に変わって走ります（番線は着いた番線）。ユーザーの列車は、タブレットに特発臨が出るので、運転士に列番を入れ直してもらってください。
-        元の列車の代わりに「出庫」を選ぶと、車庫にいる編成を選んで出せます（両数は編成で決まります）。長野区は線区の外なので、三郷から線区に入ります。元の列車から立てたときは、元の列車の両数を引き継ぎます。
-        「解放」を選ぶと、走っている列車がこの先で停車する駅で、両数を決めて切り離し、切り離した車両を特発臨として出します（「解」＋元の列番の車両が特発臨に変わります）。
-        「終点のあと」で「次運用も特発臨」を選ぶと、立てたあと、その終点で折り返す次の特発臨を続けて入れられます（いくつでもつなげます。元の列車の欄の「折返: …」からも選べます）。
-        「終点のあと」で「連結」を選ぶと、終点にあとから着く列車に増結します（終点に着いたら、増結車「連」＋その列番に変わって待ちます）。
-        ダイヤグラムの◆の窓で「打ち切り」を選んでも、その駅から立てられます。ロープレ時刻を設定するか、サーバーを再起動すると消えます。</div>` : ""}`;
+      <div data-list style="margin-top:8px"></div>`;
     const $ = (sel) => el.querySelector(sel);
     const f = (k) => el.querySelector(`[data-f="${k}"]`);
     const cand = () => data.candidates.find((c) => c.train === form.train);

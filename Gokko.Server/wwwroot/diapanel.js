@@ -311,12 +311,12 @@
     if (!mt) return "";
     const sameOpts = (mt.same || []).map((c) =>
       `<option value="${esc(c.train)}" ${c.train === pick ? "selected" : ""}>${esc(c.train)} ${esc(c.time || "")}発 ${esc(c.type || "")}${c.unyo != null ? `・${c.unyo}運行` : ""}</option>`).join("");
-    const sameHtml = sameOpts ? `<div class="ttl" style="margin-top:6px">列番の差し替え（同じ向きの後続。この駅で打ち切り、ここから選んだ列車として運転。この先は運休）</div>
+    const sameHtml = sameOpts ? `<div class="ttl" style="margin-top:6px">列番の差し替え（この駅で打ち切り、この先は運休）</div>
       <div class="row" style="margin:0"><select data-mid-pick="1"><option value="">差し替える列車を選ぶ</option>${sameOpts}</select><button data-mid-track="0" class="primary" ${(mt.same || []).some((c) => c.train === pick) ? "" : "disabled"} title="この駅で打ち切り、ここから選んだ列車として運転する">列番を差し替え</button></div>` : "";
     if (!(mt.candidates || []).length) return `<div class="grp">${sameHtml}</div>`;
     const opts = `<option value="">折り返す列車を選ぶ</option>` + mt.candidates.map((c) =>
       `<option value="${esc(c.train)}" ${c.train === pick ? "selected" : ""}>${esc(c.train)} ${esc(c.time || "")}発 ${esc(c.type || "")}${c.unyo != null ? `・${c.unyo}運行` : ""}</option>`).join("");
-    return `<div class="grp"><div class="ttl">途中折返し（この駅で打ち切り、反対向きの列車として出す。選んだ列車のこの駅より手前は走りません）</div>
+    return `<div class="grp"><div class="ttl">途中折返し（この駅で打ち切り。選んだ列車は、この駅より手前を走りません）</div>
       <div class="row" style="margin:0"><select data-mid-pick="1">${opts}</select>${mt.tracks.map((k) =>
         `<button data-mid-track="${k}" class="primary" ${mt.candidates.some((c) => c.train === pick) ? "" : "disabled"} title="${k}番線に着けて、選んだ列車に折り返す">${k}番線で折返し</button>`).join("")}</div>${sameHtml}</div>`;
   }
@@ -490,14 +490,14 @@
         <div class="grp"><div class="ttl">停車・通過（いまは${esc(m.stopType || "")}${stopNow ? `・${esc(stopNow)}の指定中` : ""}）</div>
           <div class="pg" style="grid-template-columns:60px 172px 172px 84px 84px">${stopBtns}</div></div>
         ${"" /* ここから下は、列車の状態で出たり消えたりする。上のボタンの位置が動かないように、あとに置く */}
-        ${tr.turn ? `<div class="grp"><div class="ttl">後運用（遅れたときに、終点から別の運用につなぐ。運行番号ごと入れ替わります）</div>${turnHtml(tr.turn, tr.unyo, p.turnPick)}</div>` : ""}
+        ${tr.turn ? `<div class="grp"><div class="ttl" title="遅れたときに、終点から別の運用につなぎます。運行番号ごと入れ替わります">後運用</div>${turnHtml(tr.turn, tr.unyo, p.turnPick)}</div>` : ""}
         ${midTurnHtml(tr.turn, m.stationId, p.midPick)}
         ${stopNow === "打ち切り" && window.GokkoRinji && !(tr.turn && tr.turn.midway && tr.turn.midway.station === m.stationId) // 途中折返しで打ち切っている駅では、特発臨は立てない
           ? GokkoRinji.popupHtml(p, tr, m, () => updatePopup(p.diagram, true)) : ""}
-        ${m.draggable || m.departAt ? `<div class="grp"><div class="ttl">発車時刻（この30秒前まで出発を開通させません。図の◆を横にずらしても決められます）</div>
+        ${m.draggable || m.departAt ? `<div class="grp"><div class="ttl" title="この30秒前まで出発を開通させません。図の◆を横にずらしても決められます">発車時刻</div>
           <div class="row" style="margin:0">発 <input type="time" step="1" data-depart="1" value="${m.departAt ? hhmm(Date.parse(m.departAt), true) : ""}" style="width:8em">
             ${m.departAt ? btn(`data-depart-off="1"`, false, "指定を外す") : ""}</div></div>` : ""}
-        ${m.manual && m.manual.length ? `<div class="grp"><div class="ttl">駅扱い（連動に問題がなければ、抑止・待ちを無視して開通）</div>
+        ${m.manual && m.manual.length ? `<div class="grp"><div class="ttl" title="連動に問題がなければ、抑止・待ちを無視して開通させます">駅扱い</div>
           <div class="row" style="margin:0">${m.manual.map((x) => `<button data-manual="${esc(x.action)}" data-label="${esc(x.label)}">${esc(x.label)}</button>`).join("")}
             ${m.manualTaken ? `<button class="danger" data-manual-cancel="1" title="駅扱いで取った進路を取り消して、抑止にする（抑止を解くと、自動で取り直します）">駅扱いを取消</button>` : ""}</div></div>` : ""}
         ${ord ? `<div class="grp">${stationOrderHtml(ord, p.seq)}</div>` : ""}
@@ -747,10 +747,10 @@
             <div class="te-status" title="${esc(status)}">${esc(status)}</div>
             <div class="te-src" title="番線の決め方">${src}</div>
             <div class="te-btns">
-              <button data-hold="arrive" data-station="${st}" data-on="${s.holdArrive ? 1 : 0}" class="${s.holdArrive ? "danger" : ""}">${s.holdArrive ? "場内抑止中" : "場内抑止"}</button>
-              <button data-hold="depart" data-station="${st}" data-on="${s.holdDepart ? 1 : 0}" class="${s.holdDepart ? "danger" : ""}">${s.holdDepart ? "出発抑止中" : "出発抑止"}</button>
+              <button data-hold="arrive" title="場内信号を出させない。開通済みでも、列車がまだ接近していなければ取り消す" data-station="${st}" data-on="${s.holdArrive ? 1 : 0}" class="${s.holdArrive ? "danger" : ""}">${s.holdArrive ? "場内抑止中" : "場内抑止"}</button>
+              <button data-hold="depart" title="出発信号を出させない。開通済みでも、列車がまだ接近していなければ取り消す" data-station="${st}" data-on="${s.holdDepart ? 1 : 0}" class="${s.holdDepart ? "danger" : ""}">${s.holdDepart ? "出発抑止中" : "出発抑止"}</button>
               <button class="${s.holdArrive || s.holdDepart ? "" : "primary"}" data-force="${st}" title="抑止を外し、安全を確認でき次第、自動で開通させる">自動開通</button>
-              ${s.manual.length > 0 ? `<select data-manual-station="${st}"><option value="">駅扱い…</option>${s.manual.map((x) =>
+              ${s.manual.length > 0 ? `<select data-manual-station="${st}" title="選んだ進路を、連動に問題がなければ抑止・待ちを無視して開通させる"><option value="">駅扱い…</option>${s.manual.map((x) =>
                 `<option value="${esc(x.action)}">${esc(x.label)}</option>`).join("")}</select>` : "<span></span>"}
               ${s.manualTaken ? `<button class="danger" data-manual-cancel="${st}" title="駅扱いで取った進路を取り消して、抑止にする（抑止を解くと、自動で取り直します）">駅扱いを取消</button>` : ""}
             </div></div>`;
@@ -1886,7 +1886,7 @@
   }
 
   // ---- 進路を取る順番（取れずに待っている場内・出発）と、進路を要求した記録 ----
-  function queuePanel({ el, api, help = true }) {
+  function queuePanel({ el, api }) {
     let showLog = false;
     el.addEventListener("click", async (ev) => {
       const b = ev.target.closest("button[data-log]");
@@ -1903,13 +1903,12 @@
       async update(d) {
         await refreshLog();
         const q = (d && d.queue) || [];
-        const html = `<div class="row" style="margin-bottom:4px"><b>進路を取る順番</b>
-            ${help ? `<span class="muted">（取れずに待っているもの。上から順に取ります）</span>` : ""}
+        const html = `<div class="row" style="margin-bottom:4px"><b title="取れずに待っている進路。上から順に取ります">進路を取る順番</b>
             <button data-log="1" style="margin-left:auto">${showLog ? "記録を閉じる" : "進路の記録を見る"}</button></div>
           ${q.length === 0 ? `<div class="muted">待っている進路はありません</div>` : `<table class="ft tall">${cols(28, 110, 110, 60, 0)}${q.map((x, i) =>
             `<tr data-k="${esc(x.train)}"><td class="muted">${i + 1}</td><td>${trainTag(x.train)}</td><td>${esc(x.station)}</td><td>${esc(x.kind)}</td><td class="muted"><div class="two">${x.jam
               ? `<b class="ng" title="互いに待って動けない列車の輪。出発順序・走行順・番線はサーバーが直さないので、司令員が直してください（人が入れた番線・接続は、司令員がいなければサーバーが直します）">詰まり: ${esc(x.jam)}</b><br>` : ""}${esc(x.wait)}</div></td></tr>`).join("")}</table>`}
-          ${showLog ? `<div style="margin-top:8px"><b>進路の記録</b> ${help ? `<span class="muted">（新しい順。サーバーの logs フォルダにも日ごとに残ります）</span>` : ""}
+          ${showLog ? `<div style="margin-top:8px"><b>進路の記録</b> 
             <pre style="max-height:240px;overflow:auto;font-size:12px;margin:4px 0 0">${esc(logLines.join("\n"))}</pre></div>` : ""}`;
         patch(el, html);
       }
@@ -1917,7 +1916,7 @@
   }
 
   // 継続乗務申請（運転画面を出たあとも残している在線。5分で消える）と、出現待ちの列車
-  function continuePanel({ el, act, help = true }) {
+  function continuePanel({ el, act }) {
     // 誤操作を防ぐため、在線を消す・参加者を切断するのどちらも「はい／いいえ」で確かめる
     el.addEventListener("click", async (ev) => {
       const g = ev.target.closest("button[data-ghost]");
@@ -1936,18 +1935,18 @@
         const left = (t) => Math.max(0, Math.round((Date.parse(t) - GokkoClock.now()) / 1000));
         const until = (x) => new Date(x.until).getFullYear() > 9000 ? "消すまで残す（ダイヤ運転中）"
           : `あと${Math.floor(left(x.until) / 60)}分${left(x.until) % 60}秒`;
-        const html = `<div class="row" style="margin-bottom:4px"><b>継続乗務申請</b>
-            ${help ? `<span class="muted">（運転画面を出たあとも在線を残している列車。同じ番線から次のシナリオを始めると、新しいシナリオの列番で始めます。ダイヤ運転中は必ず残し、消すまで残します）</span>` : ""}</div>
+        const html = `<div class="row" style="margin-bottom:4px"><b title="運転画面を出たあとも在線を残している列車。同じ番線から次のシナリオを始めると、新しい列番になります">継続乗務申請</b>
+            </div>
           ${c.length === 0 ? `<div class="muted">継続乗務申請はありません</div>` : `<table class="ft">${cols(90, 100, 0, 200, 106)}${c.map((x) =>
             `<tr data-k="${esc(x.id)}"><td>${trainTag(x.train)}</td><td>${esc(x.name || "")}</td><td class="muted">${esc(x.circuits.join(" "))}</td>
               <td style="font-size:12px">${hhmm(Date.parse(x.since), true)} から・${until(x)}</td>
               <td style="white-space:nowrap"><button class="danger" data-ghost="${esc(x.id)}" data-train="${esc(x.train)}">在線を消す</button></td></tr>`).join("")}</table>`}
-          <div class="row" style="margin:8px 0 4px"><b>出現待ち</b>
-            ${help ? `<span class="muted">（他の列車の在線・進路の上に現れた列車、ダイヤ運転中に列車番号を手入力していない列車。サーバーの列車として扱いません）</span>` : ""}</div>
+          <div class="row" style="margin:8px 0 4px"><b title="サーバーの列車として扱っていない列車">出現待ち</b>
+            </div>
           ${a.length === 0 ? `<div class="muted">出現待ちの列車はいません</div>` : `<table class="ft">${cols(110, 0)}${a.map((x) =>
             `<tr><td><b>${esc(x.train)}</b></td><td class="muted">${esc(x.reason)}</td></tr>`).join("")}</table>`}
-          <div class="row" style="margin:8px 0 4px"><b>つながっている参加者</b>
-            ${help ? `<span class="muted">（切断すると、その人のクライアントの接続を切ります。切断できるのは、在線を出している接続だけです）</span>` : ""}</div>
+          <div class="row" style="margin:8px 0 4px"><b title="切断できるのは、在線を出している接続だけです">つながっている参加者</b>
+            </div>
           ${ps.length === 0 ? `<div class="muted">参加者はいません</div>` : `<table class="ft tall">${cols(170, 100, 100, 0, 64)}${ps.map((p) => {
             // 駅係員・司令員は列番がない。車掌・添乗は在線を出さないので、位置の代わりに運転画面の中か外か
             const onTrain = p.canKick || p.role.startsWith("車掌") || p.role.startsWith("添乗");
@@ -1965,7 +1964,7 @@
   // ---- 閉塞信号機: 停止にしているもの・強制進行、在線の記録 ----
   // サーバーが在線から出している停止（だれの在線か・方向てこ）を見せ、選んだ閉塞信号機を強制進行にする（解除するまで続く）
   // logEl: 在線の記録を別の欄に出すとき（司令用管理画面のログの欄）。そのときは［在線の記録を見る］を出さず、その欄が見えている間だけ記録を読む
-  function blockSignalPanel({ el, api, act, help = true, logEl = null, title = "閉塞信号機の強制進行" }) {
+  function blockSignalPanel({ el, api, act, logEl = null, title = "閉塞信号機の強制進行" }) {
     let chosen = "", showLog = false, logLines = [], data = null;
     el.addEventListener("change", (ev) => { if (ev.target.matches("select[data-bs]")) chosen = ev.target.value; });
     el.addEventListener("click", async (ev) => {
@@ -2005,12 +2004,11 @@
       const forced = sigs.filter((s) => s.forced);
       const stopped = sigs.filter((s) => !s.forced && (s.trains.length || s.lever));
       const label = (s) => s.forced ? "（強制進行中）" : s.trains.length ? `（停止: ${s.trains.join("・")}）` : s.lever ? "（停止: 方向てこ）" : "";
-      const html = `<div class="row" style="margin-bottom:4px"><b>${esc(title)}</b>
-          ${help ? `<span class="muted">（サーバーが在線から出している停止を外します）</span>` : ""}</div>
+      const html = `<div class="row" style="margin-bottom:4px"><b title="サーバーが在線から出している停止を外します">${esc(title)}</b>
+          </div>
         <div class="row" style="gap:6px;margin-bottom:6px">
           <span style="width:190px">定期解除: <b style="color:${data.sweepEnabled ? "inherit" : "#c62828"}">${data.sweepEnabled ? `入（${data.sweepSeconds}秒ごと）` : "切"}</b></span>
-          <button data-bs-sweep="${data.sweepEnabled ? "0" : "1"}">${data.sweepEnabled ? "切る" : "入れる"}</button>
-          ${help ? `<span class="muted">（停止を出していない閉塞信号機に解除を送り直して、赤のまま残ったものを戻します。ゲームでおかしな動きが出たら切ってください）</span>` : ""}
+          <button data-bs-sweep="${data.sweepEnabled ? "0" : "1"}" title="停止を出していない閉塞信号機に解除を送り直し、赤のまま残ったものを戻します。ゲームでおかしな動きが出たら切ってください">${data.sweepEnabled ? "切る" : "入れる"}</button>
         </div>
         <div class="row fix" style="gap:6px">
           <select data-bs="1" style="width:380px">${sigs.map((s) => `<option value="${esc(s.name)}"${s.name === chosen ? " selected" : ""}>${esc(s.name)}${esc(label(s))}</option>`).join("")}</select>
@@ -2025,7 +2023,7 @@
         ${stopped.length === 0 ? `<div class="muted">ありません</div>` : `<table class="ft">${cols(150, 200, 0)}${stopped.map((s) =>
           `<tr data-k="${esc(s.name)}"><td><b>${esc(s.name)}</b></td><td>${s.trains.length ? esc(s.trains.join("・")) : ""}${s.lever ? `${s.trains.length ? "・" : ""}方向てこ` : ""}</td>
             <td class="muted">${esc(s.protects.join(" "))}</td></tr>`).join("")}</table>`}
-        ${showLog ? `<div style="margin-top:8px"><b>在線の記録</b> ${help ? `<span class="muted">（新しい順。回路が変わったときだけ。サーバーの logs フォルダにも occupancy-日付.log で残ります）</span>` : ""}
+        ${showLog ? `<div style="margin-top:8px"><b>在線の記録</b> 
           <pre style="max-height:240px;overflow:auto;font-size:12px;margin:4px 0 0">${esc(logLines.join("\n"))}</pre></div>` : ""}`;
       patch(el, html);
     }
@@ -2034,7 +2032,7 @@
   }
 
   // ---- 運転モード（フリー運転・ダイヤ運転）の切り替え。切り替えるときは「はい／いいえ」で確かめる ----
-  function modePanel({ el, act, help = true }) {
+  function modePanel({ el, act }) {
     el.addEventListener("click", async (ev) => {
       const b = ev.target.closest("button[data-dia]");
       if (!b) return;
@@ -2050,7 +2048,7 @@
             <b>運転モード</b>
             <button data-dia="0" class="${dia ? "" : "primary"}" ${dia ? "" : "disabled"}>フリー運転</button>
             <button data-dia="1" class="${dia ? "primary" : ""}" ${dia ? "disabled" : ""}>ダイヤ運転</button>
-            ${help ? `<span class="muted">ダイヤ運転中は、列車番号の手入力が要り、継続乗務は必ず残します</span>` : ""}</div>`;
+            </div>`;
         patch(el, html);
       }
     };
@@ -2066,7 +2064,7 @@
     return "";
   }
 
-  function stationModePanel({ el, act, help }) {
+  function stationModePanel({ el, act }) {
     el.addEventListener("change", (ev) => {
       const s = ev.target.closest("select[data-mode-station]");
       if (s) act("POST", "/route/station-mode", { station: s.dataset.modeStation, mode: s.value, central: s.value === "central" });
@@ -2075,8 +2073,7 @@
     });
     return {
       update(d) {
-        const html = (help ? `<div class="muted" style="margin-bottom:8px">集中扱いの駅は、列車ごとに「自動開通」を押すまで自動では開通させません。駅扱いの駅は、信号制御盤で進路を取れます（盤の解放の鍵が R のときだけ）。そのときは自動の進路から切り離し、手動（駅扱いの強制進路）でないと進路を取りません。</div>` : "")
-          + `<div class="sm">${((d && d.stationModes) || []).map((s) => {
+        const html = `<div class="sm">${((d && d.stationModes) || []).map((s) => {
             const cur = s.mode || (s.central ? "central" : "train");
             const tag = releaseTag(s) + (s.graduate && s.switching ? ` <span style="color:#2b5cb0" title="人間卒業モードの申請と許可がそろいました。自動進路構成は新しい進路を取りません。すでに取った自動の進路を列車が通り終わったら、人間卒業モードの画面で扱えます">（人間卒業モード・切替中）</span>` : s.graduate ? ` <span style="color:#b85c00" title="人間卒業モードの申請と許可がそろっています。自動の進路から切り離し、人間卒業モードの画面から進路を取ります">（人間卒業モード）</span>` : s.panel && !s.release ? ` <span style="color:#b85c00" title="解放の鍵が R。自動の進路から切り離し、手動でないと進路を取りません">（盤で扱い中）</span>` : "");
             return `<label class="sm-i"><span>${esc(s.name)}</span><select data-mode-station="${esc(s.id)}"${cur !== "train" ? ` style="background:${cur === "local" ? "#ffe9c2" : "#ffd6d6"};color:#1d2330"` : ""}>${STATION_MODES.map(([m, label]) =>
@@ -2095,13 +2092,13 @@
   }
 
   // ---- 自動退避設定（余裕・許容の遅れ） ----
-  function passingPanel({ el, act, help }) {
+  function passingPanel({ el, act }) {
     let editing = false;
     el.innerHTML = `<div class="row">
-        <label>余裕(秒) <input data-p="margin" type="number" min="0" style="width:70px"></label>
-        <label>許容の遅れ(秒) <input data-p="tolerance" type="number" min="0" style="width:70px"></label>
+        <label title="後ろの特急にこの秒数より近く追いつかれる見込みなら、待避させます">余裕(秒) <input data-p="margin" type="number" min="0" style="width:70px"></label>
+        <label title="特急が見込みよりこの秒数以上遅れたら、待たずに発車させます">許容の遅れ(秒) <input data-p="tolerance" type="number" min="0" style="width:70px"></label>
         <button data-p-apply="1">反映</button></div>`
-      + (help ? `<div class="muted">後ろの特急に「余裕」より近く追いつかれる見込みなら待避させます。特急が見込みより「許容の遅れ」以上遅れたら、待たずに発車させます。</div>` : "");
+      ;
     const margin = el.querySelector('[data-p="margin"]'), tolerance = el.querySelector('[data-p="tolerance"]');
     el.addEventListener("input", () => { editing = true; });
     el.querySelector("[data-p-apply]").addEventListener("click", async () => {
@@ -2179,7 +2176,7 @@
         <button data-mr-act="set" class="primary">開通</button>
         <button data-mr-act="cancel" class="danger">取消</button>
         ${map ? "" : `<span data-mr="result" class="muted"></span>`}</div>`;
-    el.innerHTML = (help ? `<div class="muted" style="margin-bottom:8px">進路名を直接選んで、その列車のゲームに開通・取消させます。連動の確認も、列車が接近しているかの確認もしません（運営中に詰んだとき用の強制の操作）。取り消した駅は、自動で開き直さないように抑止になります。</div>` : "")
+    el.innerHTML = (help ? `<div class="muted" style="margin-bottom:8px">連動と接近の確認をせずに、その列車のゲームへ開通させます。運営中に詰んだときだけ使ってください。取り消した駅は抑止になります。</div>` : "")
       + (map ? `<style>
           .mrBar { display: grid; grid-template-columns: 178px 210px 60px minmax(0, 1fr); gap: 10px; align-items: center; height: 36px; margin-bottom: 6px; white-space: nowrap; min-width: 620px; }
           .mrBar select { width: 170px; }
@@ -2520,21 +2517,17 @@
   let aiPanelSeq = 0;
   // onTrains: 一覧を読むたびに、走っている列車の一覧を渡す（司令用管理画面が、運休の候補を上に出すのに使う）
   // title: 見出し（司令用管理画面はメニューと同じ「自動運転列車」にする）
-  function aiTrainPanel({ el, api, showSpeed = false, help = true, onTrains = null, title = "自動運転列車（にぎやかし）" }) {
+  function aiTrainPanel({ el, api, showSpeed = false, onTrains = null, title = "自動運転列車（にぎやかし）" }) {
     const name = "aiMode" + (++aiPanelSeq);
-    el.innerHTML = `<h2>${esc(title)}</h2>
-      ${help ? `<p class="muted">サーバーだけで走る列車です。進路・信号・TID（札の右上に *）・ほかの列車の信号に、ふつうの列車として出ます（ゲームの画面には映りません）。ロープレ時刻が動いている間だけ走ります。</p>` : ""}
+    el.innerHTML = `<h2 title="サーバーだけで走る列車。ロープレ時刻が動いている間だけ走ります。運転画面を出た継続乗務の列車は、3分たつと自動運転が引き継ぎます">${esc(title)}</h2>
       <div class="row"><b>自動運転列車</b>
-        <label><input type="radio" name="${name}" value="on"> アリ</label>
+        <label title="ダイヤの列車を時刻に合わせて出します（出勤した行路の列車・入力された列番は除く）"><input type="radio" name="${name}" value="on"> アリ</label>
         <label><input type="radio" name="${name}" value="off"> ナシ</label>
-        ${help ? `<span class="muted">アリにすると、ダイヤの列車を時刻に合わせて出します。出勤した行路の列車・入力された列番は出しません。ユーザーがその列番で出てきたら、自動運転の列車は消えます。</span>` : ""}
       </div>
-      <div class="row"><b>試運転</b>
+      <div class="row"><b title="走らせる運行番号に印を付けます。再起動すると「なし」に戻ります">試運転</b>
         <span data-ai="trialNone"></span>
-        ${help ? `<span class="muted">所定の臨時列車です。普段は「なし」（1本も出しません）。走らせる運行番号に印を付けると（いくつでも）、その試運転を、自動運転列車アリのときに時刻に合わせて出します。再起動すると「なし」に戻ります。</span>` : ""}
       </div>
       <div data-ai="trial" style="margin:0 0 8px 1.5em"></div>
-      ${help ? `<p class="muted">ダイヤ運転中に運転画面を出た列車（継続乗務の在線）は、3分たつと、その場所から自動運転の列車が引き継いで走ります（両数は運行ごとの両数）。自動運転列車アリのときは、継続乗務の在線を消したときも引き継ぎます。</p>` : ""}
       <h3 style="margin:12px 0 4px">手で出す</h3>
       <div class="row">
         <input data-ai="train" placeholder="列番（例: 1651）" size="12" title="打つと、下の一覧をその列番で絞り込みます">

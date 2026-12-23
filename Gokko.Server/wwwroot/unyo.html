@@ -88,7 +88,7 @@
       try {
         const j = await (await fetch("/api/tid/cars", { cache: "no-store" })).json();
         rows = j.rows;
-        document.getElementById("note").textContent = `${rows.length}運行${j.gameTime ? `・ロープレ時刻 ${j.gameTime} に決めた割り当て` : ""}`;
+        document.getElementById("note").textContent = j.gameTime ? `ロープレ時刻 ${j.gameTime} の割り当て` : "";
         draw();
       } catch (e) { box.innerHTML = `<span class="muted">読み込めませんでした</span>`; }
     }

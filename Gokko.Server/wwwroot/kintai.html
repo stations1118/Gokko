@@ -139,31 +139,23 @@
   </div>
   <div class="sheet">
     <div data-sheet="users">
-      <fieldset><legend>Discord の申請<span id="appsCount"></span></legend>
-        <div class="note">はじめての人は、乗務メニューなどの［Discord でログイン］から申請します。Discord の名前で本人か確かめてから［承認］を押してください。<br>
-          承認すると、入社年度から社員番号を振って名簿に入れます（社員番号を入れて申請した人は、その社員番号に Discord を紐づけます）。<br>
-          Discord の名前は、承認・却下したら消します（名簿には残しません）。</div>
+      <fieldset><legend title="承認すると社員番号を振って名簿に入れます。Discord の名前は、承認・却下のあとに消します">Discord の申請<span id="appsCount"></span></legend>
+        <div class="note">Discord の名前で本人か確かめてから［承認］を押してください。</div>
         <div class="list" id="apps"></div>
       </fieldset>
-      <fieldset id="pwRegister" hidden><legend>乗務員の登録（移行のあいだだけ）</legend>
-        <div class="note">ユーザー名・入社年度・所属を入れて［登録］を押すと、社員番号とパスワードを自動で発行します。本人に伝えてください（パスワードでのログインの期限まで使えます。本人はログインしたら Discord と紐づけます）。<br>
-          社員番号を決めてある人は、社員番号の欄に入れてください（空欄なら入社年度から自動で振ります）。</div>
+      <fieldset id="pwRegister" hidden><legend title="発行したパスワードは、パスワードでのログインの期限まで使えます">乗務員の登録（移行のあいだだけ）</legend>
         <div class="row">ユーザー名: <input id="newUser" type="text" maxlength="20" size="16">
           入社年度: <select id="newYear"></select>
           所属: <select id="newDepot"></select>
           社員番号: <input id="newId" type="text" maxlength="8" size="9" placeholder="自動">
           <button id="addUser">登録</button></div>
       </fieldset>
-      <fieldset><legend>乗務員の一覧</legend>
-        <div class="note">ログイン欄の「Discord」は Discord と紐づけ済み、「パスワード」はまだの人です。パスワードを忘れた人は<span class="pwOpen" hidden>［再発行］を押すか、</span>本人に Discord で申請してもらってください（社員番号を入れて申請すると、その人に紐づきます）。<br>
-          Discord アカウントを作り直した人は［紐づけ解除］を押し、新しい Discord で申請し直してもらってください。<br>
-          社員番号・ユーザー名・入社年度・所属を直すときは［編集］を押してください。</div>
+      <fieldset><legend title="パスワードを忘れた人は、本人に Discord で申請してもらってください。Discord を作り直した人は、［紐づけ解除］を押してから申請してもらってください">乗務員の一覧</legend>
         <div class="list" id="users"></div>
       </fieldset>
     </div>
     <div data-sheet="roster">
       <fieldset><legend>名簿</legend>
-        <div class="note">社員番号またはユーザー名の一部を入れると絞り込みます（例: 「10103」「山」）。見出しを押すと並べ替えます。</div>
         <div class="row">社員番号: <input id="rosterId" type="text" size="10" maxlength="8" inputmode="numeric">
           　ユーザー名: <input id="rosterName" type="text" size="16" maxlength="20">
           <button id="rosterClear">クリア</button>　<span id="rosterInfo" class="muted"></span></div>
@@ -172,30 +164,18 @@
     </div>
     <div data-sheet="duties">
       <fieldset id="dutyFileBox"><legend>行路表</legend>
-        <div class="note">サーバーの Data フォルダにある行路表（Duties*.csv）から選んで［読み込む］を押すと、再起動せずに切り替わります。選んだ行路表は再起動しても使います。<br>
-          行路の割り当ては切り替えても消えません。新しい行路表にない行路番号の割り当ては、下の一覧に「行路表にない」と出ます。</div>
         <div class="row">ファイル: <select id="dutyFile"></select> <button id="loadDuties">読み込む</button>
           　読み込み中: <span class="mono" id="dutyFileNow">－</span> <span id="dutyFileInfo"></span></div>
-        <div class="note" style="margin-top:8px">［運行番号から作る］: 時間を決めると、その間に館浜〜赤山町を走る列車を漏れなく拾い、いちばん少ない人数で受け持つ行路（道1, 道2, …。特急に乗る行路は 駒1, 駒2, …）を作って、そのまま使います。<br>
-          同じ編成の折返しにはそのまま乗り（待）、着いた駅から出るほかの列車にも移ります（換。赤山町は5分、ほかの駅は3分以上あと。「換の上限」まで、短いほどよい）。前の割り当ては外し、出勤している人に割り当て直します。<br>
-          作った行路表は「名前」の CSV（空なら Duties.unyo.csv）に書きます。同じ名前の、勤怠管理で作った行路表は上書きします（手で作った行路表は上書きしません）。</div>
         <div class="row">運行番号から作る: <input id="unyoFrom" type="time" value="17:00"> 〜 <input id="unyoTo" type="time" value="19:00">
           　換の上限: <input id="unyoTransfer" type="number" min="5" max="120" value="30" style="width:4em">分
-          　名前: Duties.<input id="unyoName" type="text" size="14" maxlength="40" placeholder="例: 夕方">.csv <button id="makeUnyo">作る</button></div>
+          　名前: Duties.<input id="unyoName" type="text" size="14" maxlength="40" placeholder="例: 夕方">.csv <button id="makeUnyo" title="指定した時間の館浜〜赤山町の列車を、いちばん少ない人数で受け持つ行路を作ります。手で作った行路表は上書きしません">作る</button></div>
       </fieldset>
-      <fieldset><legend>出勤と自動割り当て</legend>
-        <div class="note">乗務タブレットで［出勤］を押した人には、空いている行路をランダムに1つ自動で割り当てます（所属の合う行路から。前回と同じ行路と、ほかの人と乗務する列車が重なる行路は避けます。便乗は重なりに数えません）。<br>
-          ［出勤者に自動で割り当てる］を押すと、出勤していて行路のない人に、出勤した順にまとめて割り当てます。自動で割り当てた行路には「自」と出ます。直すときは下の担当者の欄で選び直してください。<br>
-          タブレットで列番を入れて開いた人は、その列車の行路が割り当てられます。ほかの人がもう持っていたときは、あとから来た人が「臨変」になります。<br>
-          出勤簿では、空いている行路を選んで出勤できます（同時に選んだときは先着）。<br>
-          退勤（タブレット・出勤簿の［退勤］、乗務員タブの出勤の［取消］）をすると、その人の行路（臨変も）は外れ、ほかの人が選べるようになります。
-          ［全員の出勤を外す］は、乗務の出勤（出勤簿の車掌を含む）と、すべての行路の割り当て（臨変も）を外します。司令員・信号扱いの出勤は外しません。
-          出勤した人がタブレットも開かず運転もしないまま30分たったときも、自動で退勤になり、行路が外れます。</div>
-        <div class="row"><button id="autoAssign">出勤者に自動で割り当てる</button> <button id="clearAttend">全員の出勤を外す</button>
+      <fieldset><legend title="出勤したまま30分操作がない人は、自動で退勤になります。「自」は自動で割り当てた行路です">出勤と自動割り当て</legend>
+        <div class="row"><button id="autoAssign" title="出勤していて行路のない人に、出勤した順に割り当てます">出勤者に自動で割り当てる</button> <button id="clearAttend" title="乗務の出勤と、すべての行路の割り当てを外します（司令員・信号扱いは外しません）">全員の出勤を外す</button>
           　出勤: <span id="attendInfo">－</span></div>
       </fieldset>
       <fieldset><legend>行路の割り当て</legend>
-        <div class="note">行路ごとに担当の乗務員を選んでください。同じ人に複数の行路を割り当ててもかまいません。緑の列番は走行中の列車です。</div>
+        <div class="note">緑の列番は走行中の列車です。</div>
         <div class="list" id="duties"></div>
       </fieldset>
     </div>
@@ -208,39 +188,29 @@
     </div>
     <div data-sheet="diagram">
       <fieldset><legend>運転士のいない列車</legend>
-        <div class="note">館浜〜赤山町を走る列車のうち、運転士のいない列車です。「行路なし」はどの行路にも入っていない列車（行路表の時間の中だけ）、「担当者なし」は行路はあるが担当者のいない列車です。</div>
         <div class="row"><label><input type="checkbox" id="noDutyOnly"> 行路なしだけ表示</label>　<span id="noDriverInfo"></span></div>
         <div class="list" id="noDriver"></div>
       </fieldset>
       <fieldset><legend>行路のダイヤ</legend>
-        <div class="note">横が時刻、縦が駅です。行路ごとに色を分けた線が、運転士の動きです（点線は休憩・乗り継ぎ、破線は担当者のいない行路、赤い太線は行路のない列車）。線にマウスを当てると、行路・担当者・列番が出ます。</div>
+        <div class="note">点線は休憩・乗り継ぎ、破線は担当者のいない行路、赤い太線は行路のない列車です。</div>
         <div class="row">行路・社員番号で強調: <input id="diaFilter" type="text" size="12" placeholder="例: 道3"></div>
         <div class="list" id="dutyDia" style="overflow:auto"></div>
       </fieldset>
     </div>
     <div data-sheet="edit">
-      <fieldset><legend>行路を組む</legend>
-        <div class="note">1行が1つの行路です。列車のセルには、列番と、乗る区間の発駅・発時刻、着駅・着時刻が出ます。セルを押して選び（もう一度押すと外れます）、移す先の行路を選んで［移す］を押すと、その行路へ移ります。「新しい行路」を選ぶと、入れた行路番号で行路を作ります。<br>
-          列車の板は、つかんでほかの行路の行へ落としても移せます（マウスは押したまま動かす、タブレットは長押ししてから動かす）。選んである板をつかむと、選んである列車をまとめて移します。いちばん上の「未割り当て」の行へ落とすと行路から外し、いちばん下の「＋ 新しい行路」の行へ落とすと、行路番号を聞いて新しい行路を作ります（移す先で「未割り当て」を選んで［移す］を押しても外せます。未割り当ての行には、行路表の時間の中を走る列車と、交代で残った区間だけが出ます。ほかの列車は「列番を入れて加える」で入れます）。<br>
-          交代（途中駅での乗務員の交代）は、行路の板を1枚選び、交代する駅（停車駅でなくてもよい）と残すほうを選んで［交代にする］を押します。残りの区間は「未割り当て」の行に「残」の板で出るので、引き継ぐ行路へ移します。交代した前半の板には「渡」（次が休憩・退勤のとき）、後半の板には「取」（前が出勤・休憩のとき）が付き、後半の行路は交代する駅の着時刻から始まります。<br>
-          未割り当ての一覧にない列車は、「列番を入れて加える」で列番を入れ、種別（乗務・入換のみ・便乗）と乗る駅・降りる駅を選んで、移す先の行路へ加えます。「大道寺入換のみ」は、着いた列車の列番で「入換のみ」にして、入換の駅に大道寺を選びます。未割り当ての板を1枚選ぶと、その列番と区間がここに入るので、乗る駅・降りる駅を選び直して加えることもできます。<br>
-          行路の切れ目には記号が付きます。<b>交</b>＝別の乗務員と担当列車を取り替える。<b>渡</b>＝別の乗務員に担当列車を渡す（次が休憩や退勤）。<b>取</b>＝別の乗務員から担当列車を取る（前が出勤や休憩）。<b>待</b>＝担当列車を別の乗務員に渡し、次に乗る列車を待って受け取る。<b>－</b>＝同じ編成の折返しを、そのまま続けて受け持つ。<b>換</b>＝運転してきた列車を降り、次に運転する列車に移る（入庫して出庫など）。<br>
-          列車と列車の間の細いセルで、「自動」「休憩」「－」「交」「待」「換」を選べます。自動なら、ほかの行路との交代から決めます（渡す相手と取る相手が同じ行路なら交、どちらかに相手がいれば待、相手がいなければ同じ編成の折返しなら－、ほかは換）。換は「赤換」のように駅の頭の字を出します。下の数字は間の分数です。取・渡は、列車の板の右上に出ます。<br>
-          決まり: 休憩は5分以上。換は3分以上（赤山町は5分以上）、30分までが目安。前の列車の着駅と次の列車の発駅が違うときは換にします。ハンドル（列車に乗っている時間の合計。乗務・便乗は乗る駅の発（途中の駅からなら着）から降りる駅の着まで、入換は着いた時刻から次の列車の発車まで。切れ目が－・待・交の間も入れる。休憩・換・渡・取の間は入れない）は 7:45／15:30 が目安で、近いほうとの差を出します（30分より多く超えると赤）。外れた間は赤（目安を超えるだけなら黄）にし、「注意」の欄に書きます。<br>
-          移したあとは、列車を発車の順に並べ直します。前から隣り合っていた列車の間はそのまま、新しく隣り合った間は5分以上あけば休憩にします。列車のなくなった行路は消えます。泊まり行路（行路番号に「泊」）では、始まりより前に発車する列車（翌朝の列車）を翌日として、夜の列車のあとに並べます。もう日をまたいでいる行路では、いちばん近い列車の日に並べます（頭にも2日目にも足せます）。「泊」のない行路は、翌日のほうがずっと近いときだけ翌日にします。組んだ行路表は「書く先」の名前の CSV に書き、そのまま使います。空なら、いまの行路表が勤怠管理で作ったものならそれに、手で作ったものなら Duties.edit.csv に書きます（手で作った行路表は書き換えません）。</div>
+      <fieldset><legend title="列車の板は、ほかの行路の行へドラッグして移せます（タブレットは長押ししてから）">行路を組む</legend>
         <div class="row legend">色: <span class="tc k-ltd" style="width:auto;cursor:default">特急</span><span class="tc k-kai" style="width:auto;cursor:default">快急</span><span class="tc k-kyu" style="width:auto;cursor:default">急行</span><span class="tc k-ku" style="width:auto;cursor:default">区急</span><span class="tc k-exp" style="width:auto;cursor:default">準急</span><span class="tc" style="width:auto;cursor:default">普通</span><span class="tc k-loc2" style="width:auto;cursor:default">普通（大道寺から先）</span><span class="tc k-dead" style="width:auto;cursor:default">回送・試運転</span></div>
         <div class="row">移す先: <select id="moveTo"></select> <input id="moveNew" type="text" size="8" maxlength="12" placeholder="例: 臨1">
-          　書く先: Duties.<input id="editName" type="text" size="12" maxlength="40" placeholder="空なら自動">.csv
+          　書く先: Duties.<input id="editName" type="text" size="12" maxlength="40" placeholder="空なら自動" title="手で作った行路表は書き換えません">.csv
           <button id="moveBtn">選んだ列車を移す</button> <button id="moveClear">選ぶのをやめる</button>　選んだ列車: <span id="moveSel" class="mono">なし</span></div>
         <div class="row">交代: 選んだ列車を <select id="splitAt"><option value="">（行路の板を1枚選ぶ）</option></select> で分けて
           <select id="splitKeep"><option value="前">前（その駅まで）を残す</option><option value="後">後（その駅から）を残す</option></select>
-          <button id="splitBtn">交代にする</button> <span class="muted">（残りの区間は「未割り当て」の行に出ます。そこからほかの行路へ移します）</span></div>
+          <button id="splitBtn" title="残りの区間は「未割り当て」の行に出ます。そこからほかの行路へ移します">交代にする</button></div>
         <div class="row">列番を入れて加える: <input id="addTrain" type="text" size="8" maxlength="12" placeholder="例: 1182C">
           <select id="addKind"><option value="乗務">乗務</option><option value="入換">入換のみ</option><option value="便乗">便乗</option></select>
           <span id="addFromLabel">乗る駅</span> <select id="addFrom"></select> <span id="addToWrap">降りる駅 <select id="addTo"></select></span>
           <button id="addBtn">移す先へ加える</button> <span id="addInfo" class="muted"></span></div>
-        <div class="row">行路名を変える: <select id="renameFrom"></select> → <input id="renameTo" type="text" size="8" maxlength="12" placeholder="新しい行路名"> <button id="renameBtn">変える</button>
-          <span class="muted">（担当者・臨変はそのまま新しい行路名へ移ります。書く先は上と同じ）</span></div>
+        <div class="row">行路名を変える: <select id="renameFrom"></select> → <input id="renameTo" type="text" size="8" maxlength="12" placeholder="新しい行路名"> <button id="renameBtn">変える</button></div>
         <div class="list" id="editList"></div>
       </fieldset>
     </div>
@@ -299,7 +269,7 @@
         <label for="eName">ユーザー名:</label><input id="eName" type="text" maxlength="20" size="20" value="${esc(u.name)}">
         <label for="eYear">入社年度:</label><select id="eYear">${yearOptions(u.joinYear)}</select>
         <label for="eDepot">所属:</label><select id="eDepot">${data.depots.map((d) => `<option ${d === u.depot ? "selected" : ""}>${esc(d)}</option>`).join("")}</select>
-        <span></span><span class="note" style="margin:0">社員番号を変えても、行路の割り当てとログインはそのまま引き継ぎます。</span>
+        <span></span><span class="note" style="margin:0">行路の割り当てとログインは引き継ぎます。</span>
         <span></span><span id="eMsg" class="ng"></span>
       </div>
       <div class="buttons"><button id="eOk">OK</button><button id="eCancel">キャンセル</button></div></div>`;
@@ -381,7 +351,6 @@
     const users = data.users;
     // パスワードでのログインが終わったサーバーでは、パスワードを発行する［登録］と［再発行］を出さない
     $("pwRegister").hidden = !pwOpen;
-    document.querySelectorAll(".pwOpen").forEach((e) => e.hidden = !pwOpen);
     const dutyIndex = new Map(data.duties.map((d, i) => [d.view.id, i])); // 行路の並び（サーバーが決めた順: グループごと・番号順）
     const missing = data.missing || []; // 割り当ててあるのに、いまの行路表にない行路番号
     const missingSet = new Set(missing.map((m) => m.duty));
@@ -709,7 +678,7 @@
     const MARKS = { 交: "交＝別の乗務員と担当列車を取り替える", 渡: "渡＝別の乗務員に担当列車を渡す", 取: "取＝別の乗務員から担当列車を取る", 待: "待＝担当列車を別の乗務員に渡し、次に乗る列車を待って受け取る", "－": "－＝同じ編成の折返しを、そのまま続けて受け持つ", 換: "換＝運転してきた列車を降り、次に運転する列車に移る", 休憩: "休憩" };
     const typeClass = (type, viaTatehama) => type === "特急" ? "k-ltd" : type === "快急" ? "k-kai" : type === "急行" ? "k-kyu" : type === "区急" ? "k-ku" : type === "準急" ? "k-exp"
       : type === "回送" || type === "試運転" ? "k-dead" : type === "普通" && !viaTatehama ? "k-loc2" : "";
-    const cell = (k, t, cls, mark, from, dep, to, arr, title, depWord = "発", arrWord = "着") => `<div class="tc ${cls} ${picked.has(k) ? "on" : ""}" data-pick="${esc(k)}" title="${esc(title)}">
+    const cell = (k, t, cls, mark, from, dep, to, arr, title, depWord = "発", arrWord = "着") => `<div class="tc ${cls} ${picked.has(k) ? "on" : ""}" data-pick="${esc(k)}" title="${esc(title)}${mark && MARKS[mark] ? `&#10;${esc(MARKS[mark])}` : ""}">
       <b>${esc(t)}${mark ? `<small>(${esc(mark)})</small>` : ""}</b><span>${esc(from || "")}${dep}${depWord}</span><span>${esc(to || "")}${arr}${arrWord}</span></div>`;
     // 時刻（"15:24:00"）を秒に。4時前は翌日（0時をまたぐ行路）
     const sec = (t) => { if (!t) return null; const [h, m, s] = t.split(":").map(Number); const v = h * 3600 + m * 60 + (s || 0); return h < 4 ? v + 86400 : v; };
