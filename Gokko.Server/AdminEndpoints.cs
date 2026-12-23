@@ -1569,8 +1569,8 @@ public static class AdminEndpoints
         g.MapPost("/route/section-order", (SectionOrderRequest req, CentralControl central, RailData rail, RouteEngine engine) =>
         {
             if (!rail.IsSingleTrack(req.A ?? "", req.B ?? "")) return Results.BadRequest(new { ok = false, message = "単線区間ではありません" });
-            // 出現前の列車は手の並びに入れない（出たあとに、自動の順の位置で並ぶ。RouteEngine.Running）
-            var trains = engine.OnlyRunning(req.Trains?.Where(t => !string.IsNullOrWhiteSpace(t)));
+            // 出現前・乗務前の列車も、表に並ぶので決めた順のまま入れる（RouteEngine.InSectionOrder）
+            var trains = engine.OnlyInSectionOrder(req.Trains?.Where(t => !string.IsNullOrWhiteSpace(t)));
             // 入れたあとの全体の順で、列車どうしが互いに相手を待つ輪になるなら、入れずに訳を返す（RouteEngine.OrderCheck.cs）
             if (trains is { Count: > 0 } && engine.OrderLoopIfEntered([], [(req.A!, req.B!, trains)]) is { } loop)
                 return Results.BadRequest(new { ok = false, message = loop });

@@ -763,7 +763,8 @@ public sealed partial class RouteEngine
                 // 出す駅から入る区間だけでなく、その先で通る区間（赤山町〜西赤山など）にも出す。並びは運転と同じ（EffectiveSectionOrder）
                 var pending = PendingSectionEntries(a, b);
                 // 手で決めた並びがあっても、運転と同じ並び（決めた列車どうしの前後だけを入れ替え、ほかの列車・出現前の列車は自動の順の位置）で出す
-                var auto = EffectiveSectionOrder(a, b)?.ToList() ?? new List<string>();
+                // 待たない出現前の列車（抑止中など）は運転の並びに入らないが、手で決めていれば決めた位置に出す（末尾に出すと、次に並べ替えて決定したときに末尾で決まる）
+                var auto = PlaceManual(EffectiveSectionOrder(a, b) ?? [], order, t => pending.Any(x => x.P.Number == t));
                 var nowSec = NowSec();
                 var speed = ClockSpeed;
                 var trains = _runs.Values.Where(r => r.HasPosition && !SectionCleared(r, a, b))
@@ -783,7 +784,7 @@ public sealed partial class RouteEngine
                             from = _data.Line.StationName(entry),
                             eta = sec is { } s ? now.AddSeconds(s) : (DateTime?)null,
                             index = order.IndexOf(r.Train),
-                            autoIndex = auto.IndexOf(r.Train),
+                            autoIndex = IndexIn(auto, r.Train),
                             status = es is { Done: false } ? Status(r, es) : "区間内"
                         };
                     })
@@ -795,7 +796,7 @@ public sealed partial class RouteEngine
                         from = _data.Line.StationName(x.Entry),
                         eta = (DateTime?)now.AddSeconds((x.T - nowSec) / speed),
                         index = order.IndexOf(x.P.Number),
-                        autoIndex = auto.IndexOf(x.P.Number),
+                        autoIndex = IndexIn(auto, x.P.Number),
                         status = (x.P.User ? "乗務前" : "出現前") + (x.P.Held ? "（抑止中）" : "")
                     }))
                     .OrderBy(x => x.autoIndex < 0 ? int.MaxValue : x.autoIndex)
@@ -814,6 +815,12 @@ public sealed partial class RouteEngine
 
             return list;
         }
+    }
+
+    private static int IndexIn(IReadOnlyList<string> list, string train)
+    {
+        for (var i = 0; i < list.Count; i++) if (list[i] == train) return i;
+        return -1;
     }
 
     /// <summary>列車走行位置に出す列車: 本線・旅客ホーム側の回路に少しでもいる。編成全体が側線・留置線に入ったら出さない。</summary>

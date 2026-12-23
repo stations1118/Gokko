@@ -25,20 +25,34 @@ public sealed partial class RouteEngine
         // 発車時刻を AiTrains.UserPendingGiveUp 過ぎても乗っていないユーザーの列車は走行順に入らない）
         var pending = new Dictionary<string, bool>(); // 列番 → まだ乗っていないユーザーの列車か
         foreach (var p in OrderPendingTrains().Where(p => !p.Held && !p.Late)) pending.TryAdd(p.Number, p.User);
+        // 同じ向きの列車は、司令員が2本とも走行順に入れて先にしたときだけ待つ
         before.AddRange(order.TakeWhile(t => t != run.Train)
-            .Where(t => RunByTrain(t) == null && pending.ContainsKey(t) && TrainInfo(t) is { } ti && ti.Dir != run.Dir && !IsLaterPartOf(run, t))
+            .Where(t => RunByTrain(t) == null && pending.ContainsKey(t) && TrainInfo(t) is { } ti && !IsLaterPartOf(run, t)
+                        && (ti.Dir != run.Dir || PendingAheadByHand(run, st, next, t)))
             .Select(t => pending[t] ? $"{t}（乗務前）" : $"{t}（出現前）"));
         var nextName = _data.Line.StationName(next);
         return new SectionOrderResult(before.Count > 0 ? $"走行順待ち（{st.St.Name}〜{nextName}: {string.Join("・", before)} が先）" : null);
     }
 
     /// <summary>
+    /// 同じ向きの出現前の列車 number が、司令員が決めた単線区間 st〜next の走行順で run より先か。
+    /// 駅 st で run と同じ番線を使うなら、run が出ないと number は番線に入れないので、先とみなさない（SameTrackBehind と同じ）
+    /// </summary>
+    private bool PendingAheadByHand(TrainRun run, StationRun st, string next, string number)
+    {
+        if (CentralSectionOrder(st.St.Id, next) is not { } manual || !manual.Contains(run.Train) || !manual.TakeWhile(t => t != run.Train).Contains(number)) return false;
+        var track = _central.TrackOverride(number, st.St.Id) ?? _data.DiaOf(number)?.Stops.FirstOrDefault(s => s.StationId == st.St.Id)?.Track;
+        return track == null || track != st.Track;
+    }
+
+    /// <summary>
     /// number が、走っている列車 run のこの先の列番（途中で変わる列番・折り返して次になる後運用・直接折返の先。いくつ先でも）か。
     /// run の後運用は run が着かないと走れないので、走行順で先でも run は待たない（待つと、お互いに動けない）
     /// </summary>
-    private bool IsLaterPartOf(TrainRun run, string number)
+    private bool IsLaterPartOf(TrainRun run, string number) => IsLaterPartOf(run.Dia, number);
+
+    private bool IsLaterPartOf(DiaTrain? d, string number)
     {
-        var d = run.Dia;
         for (var k = 0; k < 10 && d != null; k++)
         {
             var nextNo = d.Next?.Number ?? _data.Turns.DirectOf(d.Number)?.Next

@@ -1592,35 +1592,42 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             })
         ]),
 
-        // 11/29 本番: 司令員が「この順で決定」を押すと、表に出ている出現前の列車まで手の並びに固定で入り、出るのが遅れると、
-        // 並びのあとの列車がみな出現前の列車を待つ線になった（08:05 に 806A が、08:43 に出る 848 を待って約39分）。
-        // 出現前の列車は手の並びに入れず、出てからも自動の順（ダイヤの時刻）の位置で走る。
-        // 赤山町〜西赤山（TH59〜TH58）で、出現前の 1103A を、ダイヤとは逆に 1206A より先にして入れる
-        new("走行順に出現前の列車を入れる", "12:15", 25, "赤山町〜西赤山の走行順に、出現前の 1103A を 1206A より先にして入れる。1103A は手の並びに入らず、ダイヤどおり 1206A のあと・1242 の前に走る",
+        // 走行順の表に出ている出現前の列車を並べ替えて「この順で決定」を押すと、出現前の列車だけ外して保存し、所定の順に戻っていた。
+        // 決めた順のまま入り、出たあともその順で走る。
+        // 三郷〜赤山町（TH58〜TH57）と赤山町〜西赤山（TH59〜TH58）で、出現前の 1103A を、ダイヤとは逆に 1206A より先にして入れる
+        // （赤山町〜西赤山だけを入れ替えると、三郷〜赤山町は 1206A が先のままなので、互いに待つ輪になり断られる）
+        new("走行順に出現前の列車を入れる", "12:15", 25, "三郷〜赤山町・赤山町〜西赤山の走行順に、出現前の 1103A を 1206A より先にして入れる。決めた順が保たれ、1103A が 1206A より先に走る",
         [
-            new(1, "出現前の 1103A を先頭にして、赤山町〜西赤山の走行順を入れる", async d =>
+            // 1206A は西赤山で 1103A を10分ほど待つ。司令員がいないと、10分遅れた自動運転列車は消える
+            new(0.3, "司令員が出勤する", async d => { await d.DispatcherOnAsync(); d.Log("司令員（試験の中で作った人）が出勤した"); }),
+            new(1, "出現前の 1103A を先頭にして、三郷〜赤山町・赤山町〜西赤山の走行順を入れる", async d =>
             {
                 var order = await d.SectionOrderAsync("TH59", "TH58");
                 if (!(order.IndexOf("1206A") is var a and >= 0 && order.IndexOf("1103A") is var b and >= 0 && order.IndexOf("1242") is var c and >= 0 && a < b && b < c))
                     throw new InvalidOperationException($"赤山町〜西赤山の走行順が思っていた並びと違います: {string.Join(" ", order)}");
-                var mine = new List<string> { "1103A" };
-                mine.AddRange(order.Where(t => t != "1103A"));
-                await d.PostAsync("route/section-order", new { a = "TH59", b = "TH58", trains = mine });
-                d.Log($"走行順を入れた: {string.Join(" ", mine)}");
+                foreach (var (a2, b2) in new[] { ("TH58", "TH57"), ("TH59", "TH58") })
+                {
+                    var mine = new List<string> { "1103A" };
+                    mine.AddRange((await d.SectionOrderAsync(a2, b2)).Where(t => t != "1103A"));
+                    await d.PostAsync("route/section-order", new { a = a2, b = b2, trains = mine });
+                    d.Log($"{a2}〜{b2} の走行順を入れた: {string.Join(" ", mine)}");
+                }
             }),
-            new(2, "1103A は手の並びに入らず、1206A のあと・1242 の前のまま", async d =>
+            .. new double[] { 1.5, 4, 8, 10 }.Select(m => new Step(m, "1103A が 1206A より先のまま（1103A が通り終えるまで）", async d =>
             {
                 var order = await d.SectionOrderAsync("TH59", "TH58");
-                int At(string t) => order.IndexOf(t);
-                if (At("1103A") < 0 || !(At("1206A") < At("1103A") && At("1103A") < At("1242")))
-                    throw new InvalidOperationException($"出現前の 1103A が手の並びで先に入りました: {string.Join(" ", order)}");
+                int i = order.IndexOf("1103A"), j = order.IndexOf("1206A");
+                if (m <= 4 && i < 0) throw new InvalidOperationException($"1103A が走行順にいません: {string.Join(" ", order)}");
+                if (i >= 0 && j < 0) throw new InvalidOperationException($"1206A が 1103A より先に通りました: {string.Join(" ", order)}");
+                if (i > j) throw new InvalidOperationException($"決めた順が、所定の順に戻りました: {string.Join(" ", order)}");
                 d.Log($"赤山町〜西赤山の走行順: {string.Join(" ", order)}");
-            }),
-            new(17, "1103A が 1242 より先に赤山町〜西赤山を通った", async d =>
+            })),
+            new(18, "1103A に続いて 1206A も赤山町〜西赤山を通った", async d =>
             {
                 var order = await d.SectionOrderAsync("TH59", "TH58");
-                if (order.Contains("1103A")) throw new InvalidOperationException($"1103A がまだ赤山町〜西赤山を通っていません: {string.Join(" ", order)}");
-                d.Log($"12:32 の赤山町〜西赤山の走行順: {string.Join(" ", order)}");
+                if (order.Contains("1103A") || order.Contains("1206A")) throw new InvalidOperationException($"まだ赤山町〜西赤山を通っていません: {string.Join(" ", order)}");
+                if (await d.StationsOfAsync("1206A") == null) throw new InvalidOperationException("1206A が走っていません（途中で消えた）");
+                d.Log($"赤山町〜西赤山の走行順: {string.Join(" ", order)}");
             })
         ]),
 
