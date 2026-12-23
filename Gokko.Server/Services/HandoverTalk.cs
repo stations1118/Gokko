@@ -2,7 +2,7 @@ using Gokko.Common;
 
 namespace Gokko.Server.Services;
 
-/// <summary>引き継ぎの会話の1組。Old は乗ってきた人、New は交代する人、Riders は聞くだけの添乗（どれも接続ID）。
+/// <summary>引き継ぎの会話の1組。Old は乗ってきた人、New は交代する人、Riders は会話に加わる添乗（どれも接続ID）。
 /// Train は乗ってきた列車の運転士。InRange は、停止位置の前後 <see cref="HandoverTalk.Range"/> m にいて、会話と交代ができるか（false なら、同じ軌道回路に入ってきただけ）。</summary>
 public sealed record HandoverPair(CrewRole Role, string Old, string New, IReadOnlyList<string> Riders, string Train, bool InRange);
 
@@ -13,7 +13,7 @@ public sealed record HandoverPair(CrewRole Role, string Old, string New, IReadOn
 /// ・運転士: 在線に出ている運転士と、「交代前」の出現待ちの運転士
 /// ・車掌: その列車に許可されて乗っている車掌と、同じ場所で始めた、その列車には乗っていない車掌（運転士に断られた人は除く）
 /// ・会話に対応していない古いクライアントは候補にしない
-/// ・1人は1組だけ（交代する人が2人以上いれば、先に参加した人）。添乗は聞くだけで、乗客は入れない。駅係員は候補にしない
+/// ・1人は1組だけ（交代する人が2人以上いれば、先に参加した人）。運転画面にいる添乗も話せる。乗客と、交代を終えて追従している人は入れない。駅係員は候補にしない
 /// </summary>
 public static class HandoverTalk
 {
@@ -44,8 +44,9 @@ public static class HandoverTalk
             .OrderByDescending(Talks).ThenBy(p => p.JoinedUtc).ToList();
         if (arrived.Count == 0) return pairs;
 
+        // 乗客と、交代を終えて追従している前の乗務員（FollowTrain）は入れない
         List<string> Riders(string oldTrain, string newTrain) =>
-            riders.Where(r => !r.Passenger && r.TrainNumber.Length > 0 && (r.TrainNumber == oldTrain || r.TrainNumber == newTrain)).Select(r => r.ConnectionId).ToList();
+            riders.Where(r => !r.Passenger && r.InGame && r.FollowTrain == null && r.TrainNumber.Length > 0 && (r.TrainNumber == oldTrain || r.TrainNumber == newTrain)).Select(r => r.ConnectionId).ToList();
 
         var used = new HashSet<string>();
         var waiting = players.Where(p => p.HandoverTalk && !conductorIds.Contains(p.ConnectionId) && p.InGame && p.TrainNumber.Length > 0 && p.AppearReason?.StartsWith(PlayerRegistry.HandoverPrefix, StringComparison.Ordinal) == true
