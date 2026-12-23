@@ -304,6 +304,9 @@ public sealed class ClientState
     /// <summary>ダイヤ運転中の、自列車のダイヤの停車駅ごとの発車時刻（駅名 → "HH:mm:ss"。時刻変更を入れた値）。ほかは null。</summary>
     public Dictionary<string, string>? DiaDeps { get; set; }
 
+    /// <summary>ダイヤ運転中の、自列車のダイヤの駅ごとの停車・通過と終着（臨時停車・臨時通過・打ち切りを入れたもの。進路を扱わない駅も入る）。ほかは null。</summary>
+    public List<DiaStopView>? DiaStops { get; set; }
+
     /// <summary>出発要求ボタンを押せるか（駅に止まっていて、出発進路がまだのとき）。</summary>
     public bool CanRequestDeparture { get; set; }
 
@@ -409,6 +412,18 @@ public sealed class SignalCommand
 {
     public string Name { get; set; } = "";
     public string Phase { get; set; } = "R";
+}
+
+/// <summary>自列車のダイヤの駅1つ分の、停車・通過。</summary>
+public sealed class DiaStopView
+{
+    public string Name { get; set; } = "";
+
+    /// <summary>"停車" / "運転停車" / "通過"。</summary>
+    public string StopType { get; set; } = "";
+
+    /// <summary>この駅が終着か（打ち切りを含む）。</summary>
+    public bool Terminal { get; set; }
 }
 
 /// <summary>この先の駅1つ分の、番線と状態。</summary>

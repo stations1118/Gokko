@@ -13,6 +13,7 @@
        クライアントは Windows 用なので参照せず、ファイルだけ取り込む。TrainCrewInput.dll は列車の状態の型として使うだけ（ゲームは呼ばない） -->
   <ItemGroup>
     <Compile Include="..\Gokko.Client\StopDistance.cs" Link="Client\StopDistance.cs" />
+    <Compile Include="..\Gokko.Client\StopPlan.cs" Link="Client\StopPlan.cs" />
     <Compile Include="..\Gokko.Client\AutoDriver.cs" Link="Client\AutoDriver.cs" />
     <Compile Include="..\Gokko.Client\AutoConductor.cs" Link="Client\AutoConductor.cs" />
     <Compile Include="..\Gokko.Client\JoukouPush.cs" Link="Client\JoukouPush.cs" />
