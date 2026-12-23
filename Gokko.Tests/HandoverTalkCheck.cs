@@ -7,7 +7,7 @@ namespace Gokko.Tests;
 
 /// <summary>
 /// 引き継ぎの会話（駅で交代する運転士どうし・車掌どうし）の相手と宛先。サーバーは起動せず、参加者の報告を自分で入れて確かめる。--data で見る。
-///  ・停止位置の前後20m にいる、同じ運行番号の2人だけがつながる。乗客でない添乗には聞こえ、乗客・駅係員・運転士と車掌の間には届かない
+///  ・停止位置の前後20m にいる、同じ運行番号の2人だけがつながる。乗客でない添乗も話せて、乗客・追従している人・駅係員・運転士と車掌の間には届かない
 ///  ・フリー運転・範囲の外・別の運行・別の場所・引き継ぎが済んだあとは、つながらない
 /// </summary>
 public static class HandoverTalkCheck
@@ -87,10 +87,11 @@ public static class HandoverTalkCheck
 
             Only("old", ["new", "rider"], "運転士どうし");
             Only("new", ["old", "rider"], "運転士どうし");
-            foreach (var id in new[] { "late", "rider", "passenger", "staff" }) Only(id, [], "話せない人");
+            Only("rider", ["old", "new"], "添乗");
+            foreach (var id in new[] { "late", "passenger", "staff" }) Only(id, [], "話せない人");
             need(Hears("old", phone: true).Count == 0, "スマホのマイクから引き継ぎの会話に入れる");
-            need(onboard.ViewOf("new") is { CanHandover: true, HandoverMembers: [{ Id: "old" }] }, "交代する運転士の状態に相手がいない");
-            need(onboard.ViewOf("rider") is { CanHandover: false, HandoverMembers.Count: 2 }, "添乗の状態に話し手がいない");
+            need(onboard.ViewOf("new") is { CanHandover: true, HandoverMembers: [{ Id: "old" }, { Id: "rider", Role: CrewRole.Rider }] }, "交代する運転士の状態に相手がいない");
+            need(onboard.ViewOf("rider") is { CanHandover: true, CanTalk: false, HandoverMembers.Count: 2 }, "添乗が話せる状態にならない");
             need(onboard.ViewOf("passenger") is { HandoverMembers.Count: 0 } && onboard.ViewOf("staff") is { HandoverMembers.Count: 0 }, "乗客か駅係員の状態に会話の相手がいる");
 
             // 車掌どうし。運転士とは混ざらない
@@ -103,6 +104,22 @@ public static class HandoverTalkCheck
             Only("guard", ["guard2", "rider"], "車掌どうし");
             Only("guard2", ["guard", "rider"], "車掌どうし");
             Only("old", ["new", "rider"], "車掌がいるときの運転士");
+            Only("rider", ["old", "new", "guard", "guard2"], "運転士と車掌が両方いるときの添乗");
+            need(onboard.ViewOf("rider") is { HandoverMembers.Count: 4 }, "添乗の状態に、運転士と車掌がそろわない");
+            need(!onboard.SetIntercom("rider", true).Ok && !onboard.SetBroadcast("rider", OnboardChannel.Inside).Ok, "添乗が放送・連絡を使える");
+
+            // 添乗が2人なら、互いに聞こえる。運転画面の外の添乗・交代を終えて追従している人は入らない
+            relay.AddRider("rider2", "c-rider2", false);
+            relay.UpdateRider("rider2", new ClientReport { TrainNumber = "1383C", InGame = true });
+            Only("rider2", ["old", "new", "rider"], "2人目の添乗（車掌の組とは別の列番に乗っている）");
+            relay.UpdateRider("rider2", new ClientReport { TrainNumber = "1383C", InGame = false });
+            Only("rider2", [], "運転画面の外の添乗");
+            relay.RemoveRider("rider2");
+            relay.AddFollower("follower", "c-follower", CrewRole.Driver, "1282C");
+            relay.UpdateRider("follower", new ClientReport { TrainNumber = "1282C", InGame = true });
+            Only("follower", [], "追従している人");
+            Only("old", ["new", "rider"], "追従している人がいるとき");
+            relay.RemoveRider("follower");
             need(onboard.ViewOf("guard2") is { HandoverOnly: true, CanHandover: true }, "交代を待つ車掌に、会話だけの状態がない");
             need(!onboard.SetIntercom("guard2", true).Ok && !onboard.SetBroadcast("guard2", OnboardChannel.Inside).Ok, "許可されていない車掌が放送・連絡を使える");
             Guard("guard2", "1282C", Away);

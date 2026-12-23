@@ -130,9 +130,9 @@ public sealed class OnboardAudio : VoiceAudioBase, ISoundSettingsAudio
                 voice.Muffled = voice.Ranged && (_doorsClosed || voice.PacketMuffled);
             }
 
-        // マイク: 自分が放送を流しているか、インターホンを入にしているとき（話せるのは運転士・車掌だけ）
+        // マイク: 自分が放送を流しているか、インターホンを入にしているとき（話せるのは運転士・車掌だけ。引き継ぎの会話は添乗も話せる）
         var s = _state;
-        _sendChannel = s is not { CanTalk: true } || s.PhoneMic ? OnboardChannel.None // スマホのマイクで話している間は、PC のマイクは閉じる
+        _sendChannel = s == null || !s.CanTalk && !s.CanHandover || s.PhoneMic ? OnboardChannel.None // スマホのマイクで話している間は、PC のマイクは閉じる
             : s.BroadcasterId == s.SelfId && s.Broadcast != OnboardChannel.None ? s.Broadcast
             : s.Intercom ? OnboardChannel.Intercom
             : s.CanHandover && !_settings.HandoverMute && !HandoverHold ? OnboardChannel.Handover // 引き継ぎの会話は、範囲にいる間は自動で入（放送・連絡を扱っていれば、そちらを優先）

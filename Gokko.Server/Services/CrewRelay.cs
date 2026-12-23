@@ -92,7 +92,7 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
                     ConnectionId = c.ConnectionId, CrewId = c.CrewId, JoinedUtc = c.JoinedUtc, TrainNumber = c.TrainNumber, InGame = c.InGame,
                     TraveledDistance = c.TraveledDistance, LastReportUtc = c.LastReportUtc, Passenger = c.Passenger,
                     HandoverTalk = c.HandoverTalk, TrackCircuits = c.TrackCircuits, // 報告ごとに新しいリストに置き換えるので、複製で共有してよい
-                    TrainCrewConnected = c.TrainCrewConnected, Link = c.Link
+                    TrainCrewConnected = c.TrainCrewConnected, Link = c.Link, FollowTrain = c.FollowTrain
                 });
         return list;
     }

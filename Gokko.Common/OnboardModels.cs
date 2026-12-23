@@ -23,7 +23,7 @@ public enum OnboardChannel
     /// </summary>
     Station = 4,
 
-    /// <summary>引き継ぎの会話（駅で交代する運転士どうし・車掌どうし。乗客でない添乗にも聞こえる）。範囲にいる間、自動で入になる。</summary>
+    /// <summary>引き継ぎの会話（駅で交代する運転士どうし・車掌どうし。乗客でない添乗も話せる）。範囲にいる間、自動で入になる。</summary>
     Handover = 5
 }
 
@@ -90,7 +90,7 @@ public sealed class OnboardState
     /// <summary>自分の接続 ID。</summary>
     public string SelfId { get; set; } = "";
 
-    /// <summary>自分の役割（運転士・車掌は話せる。添乗は聞くだけ）。</summary>
+    /// <summary>自分の役割（運転士・車掌は話せる。添乗が話せるのは、引き継ぎの会話だけ）。</summary>
     public CrewRole Role { get; set; }
 
     /// <summary>添乗: 乗客として乗っている（放送だけが聞こえる）。</summary>
@@ -111,16 +111,16 @@ public sealed class OnboardState
     /// <summary>同じ列車に乗っている人（自分も入る）。</summary>
     public List<OnboardMember> Members { get; set; } = new();
 
-    /// <summary>引き継ぎの会話の声が届く相手（自分は入れない。空なら会話の範囲にいない）。添乗には、話している人が入る。</summary>
+    /// <summary>引き継ぎの会話の声が届く相手（自分は入れない。空なら会話の範囲にいない）。</summary>
     public List<OnboardMember> HandoverMembers { get; set; } = new();
 
     /// <summary>引き継ぎの会話だけができる（交代を待っている、まだ乗務を許可されていない車掌）。放送・連絡は使えない。</summary>
     public bool HandoverOnly { get; set; }
 
-    /// <summary>引き継ぎの会話で話せるか（交代する2人だけ。添乗は聞くだけ）。</summary>
-    public bool CanHandover => HandoverMembers.Count > 0 && Role is (CrewRole.Driver or CrewRole.Conductor);
+    /// <summary>引き継ぎの会話で話せるか（交代する2人と、その列車の添乗。乗客と駅係員には相手が入らない）。</summary>
+    public bool CanHandover => HandoverMembers.Count > 0;
 
-    /// <summary>自分が話せるか（運転士と、乗務を許可された車掌）。</summary>
+    /// <summary>放送・インターホンで話せるか（運転士と、乗務を許可された車掌）。</summary>
     public bool CanTalk => Role is CrewRole.Driver or CrewRole.Conductor or CrewRole.StationStaff;
 
     /// <summary>
