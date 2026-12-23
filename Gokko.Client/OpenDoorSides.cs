@@ -59,6 +59,13 @@ public sealed class OpenDoorSides
         if (!Left && !Right) (Left, Right) = (platform == "Left", platform == "Right");
     }
 
+    /// <summary>
+    /// 運転台の車掌スイッチに出す側（ドアが開いているとき）。分からなければ fallback（"Left"・"Right"）の側、それもなければ両側。
+    /// fallback にシナリオの開く側を渡すのは、シナリオと同じ番線に入ったと確かめたときだけにする（違う番線では反対側になる）。
+    /// </summary>
+    public (bool Left, bool Right) Shown(string fallback) =>
+        Left || Right ? (Left, Right) : fallback is "Left" or "Right" ? (fallback == "Left", fallback == "Right") : (true, true);
+
     public void Clear()
     {
         Left = Right = _leftClosing = _rightClosing = false;
