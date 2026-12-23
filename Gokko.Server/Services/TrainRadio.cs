@@ -53,7 +53,7 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
         public required string Dispatcher;
         public string? Caller; // null なら一斉通告
         public bool Private;
-        public long AnsweredId; // 列車からの呼出に応答して始まった通話の、呼出の番号
+        public long AnsweredId; // 呼出に応答して始まった通話の番号（列車からの呼出・司令員の個別呼出）
         public bool DispatchNotice;
         public bool BroadcastSession; // 個別に切り替えた間も一斉通告の枠を確保する
 
@@ -614,7 +614,7 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
             {
                 if (PublicCall() is { } busy) return Result(false, BusyMessage(busy, "終わってから呼び出してください"));
                 if (_pending.Remove(target)) _revision++;
-                Renumber(new Call { Dispatcher = id, Caller = target });
+                Renumber(new Call { Dispatcher = id, Caller = target, AnsweredId = ++_serial });
                 return Result(true, $"{who.Label} と共通通話を始めました");
             }
             var offer = new Offer(++_serial, id, target, clock.GetUtcNow());
@@ -635,7 +635,7 @@ public sealed class TrainRadio(PlayerRegistry players, CrewRelay relay, CrewRost
             _revision++;
             if (CallOf(offer.Dispatcher) != null || CallOf(id) != null) return Result(false, "司令員が通話中になったので、つながりませんでした");
             if (_pending.Remove(id)) _revision++; // 自分の呼出待ちは、この通話で済ませる
-            Renumber(new Call { Dispatcher = offer.Dispatcher, Caller = id, Private = true });
+            Renumber(new Call { Dispatcher = offer.Dispatcher, Caller = id, Private = true, AnsweredId = offer.Id });
             return Result(true, "司令員と個別通話を始めました");
         }
     }

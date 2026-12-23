@@ -110,7 +110,13 @@ public static class RadioBandCheck
             need(Seen("p1") == null, "司令員でない人には、ほかの人の個別通話は配らない");
             radio.EndCallOf("d1");
             need(radio.CallTrain("d1", c).Ok, "司令員から呼び出せる");
-            need(Seen("d1").AnsweredId == 0, "司令員から呼び出した通話には、呼出の番号を入れない");
+            var auto = Seen("d1").AnsweredId;
+            need(auto > 0 && auto != request, "自動運転列車を呼び出してすぐ始まる通話にも、応答の番号が入る");
+            radio.EndCallOf("d1");
+            need(radio.CallTrain("d1", "p1").Ok, "司令員から乗務員を個別に呼び出せる");
+            var offer = radio.Views(fresh: true)["p1"].Incoming!.Id;
+            need(radio.AcceptOffer("p1", offer).Ok, "乗務員が個別呼出に応答できる");
+            need(Seen("d1").AnsweredId == offer && offer != request && offer != auto, "個別呼出への応答にも、ほかと重ならない番号が入る");
             radio.EndCallOf("d1");
             radio.AutoAnswer = true;
             need(radio.RequestCall("p1").Ok && radio.StartAutoCall("p1") != null, "自動の司令が応答する");

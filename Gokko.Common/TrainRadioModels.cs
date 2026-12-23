@@ -69,8 +69,8 @@ public sealed class TrainRadioCall
     /// <summary>個別通話に切り替えている間も含め、一斉通告として開始した通話。</summary>
     public bool BroadcastSession { get; set; }
 
-    /// <summary>列車からの呼出に司令が応答して始まった通話なら、その呼出の番号（それ以外は 0）。応答のチャイムを1回鳴らすのに使う。
-    /// 共通・個別を切り替えても変わらない。</summary>
+    /// <summary>呼出に応答して始まった通話（列車からの呼出に司令が応答した・司令員の個別呼出に乗務員が応答した）なら、その応答の番号（一斉通告などは 0）。
+    /// 当事者で応答のチャイムを1回鳴らすのに使う。共通・個別を切り替えても変わらない。</summary>
     public long AnsweredId { get; set; }
 
     /// <summary>運転整理一斉通告の開始チャイムを使う。</summary>
