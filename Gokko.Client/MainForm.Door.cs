@@ -135,30 +135,25 @@ public sealed partial class MainForm
     private IReadOnlyList<ScreenSetting> ScreenSettings =>
     [
         new("停車でドア操作に切り替える",
-            "運転士のとき、速度が一定以下になったらドア操作の画面へ、走り出したら運転士の画面に自動で戻します。運転士かドア操作の画面を出しているときだけ切り替わります。",
+            "停車でドア操作の画面に、走り出すと運転士の画面に切り替えます。",
             () => _config.AutoDoorSwitch,
             on => { _config.AutoDoorSwitch = on; _config.Save(); }),
         new("最前面に表示する",
-            "このウィンドウを、ゲームやほかのウィンドウより常に手前に出します。",
+            "ゲームなどより常に手前に出します。",
             () => _config.MainTopMost,
             on => { _config.MainTopMost = on; _config.Save(); TopMost = on; }),
         new("新しいモニターで表示する（試作）",
-            "運転士・車掌・進路・ドア操作などの画面を、車両のモニター風の新しい画面で表示します。切にすると今までの画面に戻ります。",
+            "車両のモニター風の画面で表示します。",
             () => _config.NewMonitor,
             on => { _config.NewMonitor = on; _config.Save(); UpdateWebMonitor(); })
     ];
 
     private const string ScreenSettingsHelp =
-        "画面の動きに関する設定です。項目ごとに、右のキーで入・切を切り替えます（押すとすぐ保存します）。\n\n" +
-        "停車でドア操作に切り替える: 運転士で乗っているとき、速度が一定以下になったらドア操作の画面を、走り出したら運転士の画面を出します。" +
-        "運転士かドア操作の画面を出しているときだけ切り替わり、ほかの画面を開いているときは何もしません。\n\n" +
-        "最前面に表示する: クライアントのウィンドウを、ゲームやほかのウィンドウより常に手前に出します。次に起動したときも同じです。\n\n" +
-        "新しいモニターで表示する（試作）: 運転士・車掌・進路・ドア操作などの画面を、車両のモニター風の新しい画面にします。";
+        "停車でドア操作に切り替える: 運転士で乗っていて、運転士かドア操作の画面を出しているときだけ切り替わります。";
 
     private const string DoorHelp =
-        "運転台のドアの扱いの画面です（運転士として乗っているときに使います）。閉・開を押すと点滅し、設定を押すと動きます（もう一度押すと取り消し）。\n\n" +
-        "再開閉・乗降促進・ブザーは、押している間だけ動きます。\n\n" +
-        "［画面設定］の「停車でドア操作に切り替える」を入れると、止まったときにこの画面へ、走り出したときに運転士の画面へ自動で切り替わります。";
+        "閉・開を押すと点滅し、設定を押すと動きます（もう一度押すと取り消し）。\n\n" +
+        "再開閉・乗降促進・ブザーは、押している間だけ動きます。";
 
     private readonly List<(ScreenSetting Setting, CheckBox Toggle)> _screenToggles = new(); // 車両モニターからも同じキーを切り替える
 
@@ -170,20 +165,17 @@ public sealed partial class MainForm
         };
         table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         table.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96));
-        var nameHeight = Font.Height + 8;
-        var descHeight = Font.Height * 3 + 6;
+        var rowHeight = Font.Height + 24;
         foreach (var setting in ScreenSettings)
         {
             var name = new Label
             {
-                Text = setting.Name, Dock = DockStyle.Fill, TextAlign = ContentAlignment.BottomLeft, Font = new Font(Font.FontFamily, 12f), ForeColor = Mon.Text, Margin = Padding.Empty
-            };
-            var description = new Label
-            {
-                Text = setting.Description, Dock = DockStyle.Fill, TextAlign = ContentAlignment.TopLeft, Font = new Font(Font.FontFamily, 9f), ForeColor = Mon.Dim, Margin = new Padding(0, 0, 8, 0)
+                Text = setting.Name, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Font = new Font(Font.FontFamily, 12f), ForeColor = Mon.Text, Margin = Padding.Empty
             };
             var toggle = new MonitorToggle { Dock = DockStyle.Fill, Margin = new Padding(4, 4, 0, 4), Font = new Font(Font.FontFamily, 13f, FontStyle.Bold) };
             toggle.Checked = setting.Get();
+            _tips.SetToolTip(name, setting.Description);
+            _tips.SetToolTip(toggle, setting.Description);
             void Paint()
             {
                 toggle.Text = toggle.Checked ? "入" : "切";
@@ -198,13 +190,10 @@ public sealed partial class MainForm
             };
             _screenToggles.Add((setting, toggle));
             var row = table.RowCount;
-            table.RowStyles.Add(new RowStyle(SizeType.Absolute, nameHeight));
-            table.RowStyles.Add(new RowStyle(SizeType.Absolute, descHeight));
-            table.RowCount += 2;
+            table.RowStyles.Add(new RowStyle(SizeType.Absolute, rowHeight));
+            table.RowCount++;
             table.Controls.Add(name, 0, row);
-            table.Controls.Add(description, 0, row + 1);
             table.Controls.Add(toggle, 1, row);
-            table.SetRowSpan(toggle, 2);
         }
 
         var main = new Panel { AutoScroll = true };

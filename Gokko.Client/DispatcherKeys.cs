@@ -76,27 +76,29 @@ internal sealed class DispatcherKeyDialog : Form
     public DispatcherKeyDialog(DispatcherKeys current)
     {
         Selection = new DispatcherKeys { Answer = current.Answer, Mode = current.Mode };
-        Text = "司令のキー設定"; ClientSize = new Size(440, 245);
+        Text = "司令のキー設定"; ClientSize = new Size(440, 190);
         FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent;
-        var help = new Label { Text = "入力欄を選び、割り当てたいキーを押してください。\nCtrl・Shift・Altとの組合せも設定できます。", AutoSize = false };
-        help.SetBounds(20, 15, 400, 45); Controls.Add(help);
-        var a = new Label { Text = "応答", AutoSize = true, Location = new Point(20, 80) };
-        var m = new Label { Text = "共通／個別切替", AutoSize = true, Location = new Point(20, 125) };
-        _answer.SetBounds(155, 75, 260, 28); _mode.SetBounds(155, 120, 260, 28);
+        var help = new Label { Text = "入力欄を選んで、キーを押します（Ctrl・Shift・Alt との組合せも可）。", AutoSize = false };
+        help.SetBounds(20, 15, 400, 25); Controls.Add(help);
+        var a = new Label { Text = "応答", AutoSize = true, Location = new Point(20, 55) };
+        var m = new Label { Text = "共通／個別切替", AutoSize = true, Location = new Point(20, 100) };
+        _answer.SetBounds(155, 50, 260, 28); _mode.SetBounds(155, 95, 260, 28);
         _answer.Text = DispatcherKeys.Label(Selection.Answer); _mode.Text = DispatcherKeys.Label(Selection.Mode);
         _answer.AccessibleName = "応答キー"; _mode.AccessibleName = "共通・個別切替キー";
         Bind(_answer, k => Selection.Answer = k); Bind(_mode, k => Selection.Mode = k);
-        var note = new Label { Text = "司令として参加している間は、ほかの画面（ゲームなど）を操作していても効きます。", AutoSize = true, Location = new Point(20, 163) };
-        var ok = new Button { Text = "保存", Location = new Point(245, 200), Size = new Size(80, 30) };
-        var cancel = new Button { Text = "戻る", DialogResult = DialogResult.Cancel, Location = new Point(335, 200), Size = new Size(80, 30) };
+        var tips = new ToolTip();
+        foreach (var c in new Control[] { a, m, _answer, _mode }) tips.SetToolTip(c, "司令として参加している間は、ゲームなどほかの画面を操作中でも効きます。");
+        Disposed += (_, _) => tips.Dispose();
+        var ok = new Button { Text = "保存", Location = new Point(245, 145), Size = new Size(80, 30) };
+        var cancel = new Button { Text = "戻る", DialogResult = DialogResult.Cancel, Location = new Point(335, 145), Size = new Size(80, 30) };
         ok.Click += (_, _) =>
         {
             var error = DispatcherKeys.Validate(Selection.Answer, Selection.Mode);
             if (error != null) { MessageBox.Show(this, error, Text); return; }
             DialogResult = DialogResult.OK;
         };
-        Controls.AddRange([a, m, _answer, _mode, note, ok, cancel]);
+        Controls.AddRange([a, m, _answer, _mode, ok, cancel]);
     }
     private static void Bind(TextBox box, Action<Keys> set)
     {

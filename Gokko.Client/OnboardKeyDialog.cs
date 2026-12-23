@@ -10,7 +10,7 @@ public sealed class OnboardKeyDialog : BindingListDialog
     public static readonly (string Name, string Label)[] Actions = [("Inside", "車内（車内放送）"), ("Outside", "車外（車外放送）"), ("Intercom", "連絡（インターホン）")];
 
     public OnboardKeyDialog(IReadOnlyDictionary<string, string> bindings)
-        : base("放送装置のキー・ボタン", OnboardTexts.KeyDialogNote /* 文言は OnboardTexts.cs */, 60, 160, Actions,
+        : base("放送装置のキー・ボタン", OnboardTexts.KeyDialogNote /* 文言は OnboardTexts.cs */, 44, 144, Actions,
             name => bindings.GetValueOrDefault(name) ?? "",
             label => $"「{label}」に使うキーかボタンを押してください。", topMost: true)
     {

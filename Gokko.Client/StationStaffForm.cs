@@ -173,7 +173,7 @@ public sealed class StationStaffForm : Form
         {
             if (_closing) return;
             if (_server.Status is ServerStatus.Connecting or ServerStatus.Connected
-                && MessageBox.Show(this, "サーバーとの接続を切って、モードを選ぶ画面に戻りますか？\n（ログインはそのままです）",
+                && MessageBox.Show(this, "サーバーとの接続を切って、モードを選ぶ画面に戻りますか？",
                     "モード選択へ", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return;
             ReturnToStart = true;

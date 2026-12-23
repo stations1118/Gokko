@@ -380,7 +380,7 @@ public sealed class ExtensionPhoneForm : Form
 
         if (Incoming is { } inc) { await CommandAsync(ExtensionProtocol.Answer, inc.Id); return; }
         if (Active == null && Held.Count > 0) { await CommandAsync(ExtensionProtocol.Hold, Held[0].Id, false); return; }
-        Say(_keitai ? "番号を押すか、電話帳から選んでください" : "受話器を上げて番号を押すか、ワンタッチ・［乗務員］の一覧から選んでください");
+        Say(_keitai ? "番号を押すか、電話帳から選んでください" : "番号を押すか［乗務員］から選んでください");
     }
 
     private async Task EndAsync()

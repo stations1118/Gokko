@@ -24,7 +24,7 @@ public sealed class KeyCaptureDialog : Form
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(12) };
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
-        layout.Controls.Add(new Label { Text = $"{prompt}\n（キーボードのキーか、コントローラーのボタンを押してください）", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft });
+        layout.Controls.Add(new Label { Text = prompt, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft });
         var cancel = new Button { Text = "やめる", Dock = DockStyle.Right, Width = 90, DialogResult = DialogResult.Cancel };
         layout.Controls.Add(cancel);
         Controls.Add(layout);
