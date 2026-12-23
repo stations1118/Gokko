@@ -867,7 +867,7 @@ public sealed partial class CrewController
         _config.AutoTwoman = on;
         _config.Save();
         if (!on) StopConductor();
-        Message?.Invoke(on ? "自動ツーマンを入れました（車掌がいなければ、ドアを自動で扱います）" : "自動ツーマンを切りました");
+        Message?.Invoke(on ? "自動ツーマンを入れました" : "自動ツーマンを切りました");
     }
 
     /// <summary>自動車掌のブザーを変える。</summary>
@@ -1463,7 +1463,7 @@ public sealed partial class CrewController
         _autoMismatchMs = 0;
         _tci.WantStations = true;
         _panel?.SetAuto(true);
-        Message?.Invoke("自動運転: ノッチは自動で扱います。ドアは操作盤で扱い、閉めたらブザーで発車の合図をしてください");
+        Message?.Invoke("自動運転: ドアは操作盤で扱い、閉めたらブザーで合図してください");
     }
 
     /// <summary>自動運転の見込みの値（ランカーブから集計した表）を読む。読めなければ目安で走る。自動運転が入っていれば差し替える。</summary>

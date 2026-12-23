@@ -35,6 +35,7 @@ public sealed class RadioSettingsForm : Form
     private readonly CheckBox _test = new() { Text = "マイクのテスト", Appearance = Appearance.Button, AutoSize = false, Size = new Size(130, 30), TextAlign = ContentAlignment.MiddleCenter, FlatStyle = FlatStyle.Flat };
     private readonly FlowLayoutPanel _speakers = new() { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Dock = DockStyle.Fill };
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 50 };
+    private readonly ToolTip _tips = new() { AutoPopDelay = 30000 };
     private string _speakerKey = "";
 
     public RadioSettingsForm(RadioSettings settings, ISoundSettingsAudio audio, Action save)
@@ -61,25 +62,25 @@ public sealed class RadioSettingsForm : Form
         Controls.Add(page);
 
         // ---- 受話 ----
-        var receive = NewCard(page, "受話", "聞こえる声の大きさと、無線らしい音。");
+        var receive = NewCard(page, "受話");
         AddSlider(receive, "受話音量（話しているとき）", 0, 100, (int)(settings.Volume * 100), v => $"{v}%", v => settings.Volume = v / 100f);
-        var effect = AddCheck(receive, "無線風の音にする", "声の高い音・低い音を削り、軽く歪ませます（雑音は混ぜません）。",
+        var effect = AddCheck(receive, "無線風の音にする", "声の高い音・低い音を削り、軽く歪ませます。",
             settings.RadioEffect, v => settings.RadioEffect = v);
         var strength = AddSlider(receive, "無線風の強さ", 0, 100, (int)(settings.EffectStrength * 100), v => $"{v}%", v => settings.EffectStrength = v / 100f);
         strength.Enabled = settings.RadioEffect;
         effect.CheckedChanged += (_, _) => strength.Enabled = effect.Checked;
 
         // ---- マイク ----
-        var mic = NewCard(page, "マイク", "ハウリングを防ぐにはヘッドセットがおすすめです。");
+        var mic = NewCard(page, "マイク");
         AddDevicePicker(mic);
-        var echo = AddCheck(mic, "エコー除去", "スピーカーから出た受話の声を、マイクの音から差し引きます（Windows の通話用の音声処理）。雑音の抑えも効きます。",
+        var echo = AddCheck(mic, "エコー除去", "スピーカーの受話音がマイクに入るのを抑えます。ハウリングを防ぐにはヘッドセットが確実です。",
             settings.EchoCancel, v => settings.EchoCancel = v);
         echo.CheckedChanged += (_, _) => _audio.ReopenMicrophone();
         AddSlider(mic, "マイクの感度（ブースト）", 25, (int)(TrainRadioAudio.MaxMicGain * 100), (int)(settings.MicGain * 100),
             v => $"{v}%（{20 * Math.Log10(v / 100.0):+0;-0;0} dB）", v => settings.MicGain = v / 100f);
-        AddCheck(mic, "自動で音量をそろえる", "小さい声は自動で持ち上げ（最大 8倍）、大きすぎる声は割れないように抑えます。ブーストと一緒に使えます。",
+        AddCheck(mic, "自動で音量をそろえる", "小さい声を持ち上げ（最大 8倍）、大きすぎる声を抑えます。",
             settings.AutoGain, v => settings.AutoGain = v);
-        AddSlider(mic, "小さい音を切る（ノイズゲート）", 0, 200, (int)Math.Round(settings.Gate * 1000), v => v == 0 ? "切らない" : $"{v / 10.0:0.0}%", v => settings.Gate = v / 1000f);
+        var gate = AddSlider(mic, "小さい音を切る（ノイズゲート）", 0, 200, (int)Math.Round(settings.Gate * 1000), v => v == 0 ? "切らない" : $"{v / 10.0:0.0}%", v => settings.Gate = v / 1000f);
         var meterRow = new TableLayoutPanel { ColumnCount = 2, Dock = DockStyle.Top, Height = 34, Margin = new Padding(0, 6, 0, 0) };
         meterRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         meterRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 140));
@@ -94,29 +95,32 @@ public sealed class RadioSettingsForm : Form
         };
         _test.ForeColor = Accent;
         mic.Controls.Add(meterRow);
-        mic.Controls.Add(Hint("縦の線より大きい音だけを送ります。声を出してもメーターが線に届かないなら、感度（ブースト）を上げるか線を下げてください。話していないときに線を越えるなら、線を上げてください。"));
+        const string gateTip = "メーターの赤い線より大きい音だけを送ります。声が届かなければ感度を上げるか線を下げ、話していないのに超えるなら線を上げてください。";
+        foreach (Control c in gate.Controls) _tips.SetToolTip(c, gateTip);
+        _tips.SetToolTip(_meter, gateTip);
         mic.Controls.Add(_micState);
 
         // ---- 引き継ぎの会話 ----
-        var handover = NewCard(page, "引き継ぎの会話", "ダイヤ運転中、駅の停止位置の前後20mで、交代する運転士どうし・車掌どうしが話せます。範囲にいる間は自動で入になります。");
-        AddCheck(handover, "自分の声をミュートする", "引き継ぎの会話では、マイクの声を送りません。相手の声は聞こえます（音量は連絡音量と同じ）。",
+        var handover = NewCard(page, "引き継ぎの会話", "ダイヤ運転中、駅の停止位置の前後20mでは、交代の相手と話せるようにマイクが自動で入になります。");
+        AddCheck(handover, "自分の声をミュートする", "相手の声は聞こえます（音量は連絡音量と同じ）。",
             settings.HandoverMute, v => settings.HandoverMute = v);
 
         // ---- 出力デバイス ----
-        var output = NewCard(page, "出力デバイス", "受話の声を流すスピーカー。列車無線と放送装置（車内放送・車外放送・インターホン）で別々に選べます。選んだデバイスが見つからないときは、Windows の既定のスピーカーを使います。");
+        var output = NewCard(page, "出力デバイス");
         AddDeviceBox(output, "列車無線の出力デバイス", "Windows の既定のスピーカー", "選んでいたデバイスは、今はつながっていません", RadioMicrophone.OutputDevices,
             () => _settings.RadioOutputDeviceId ?? "", v => _settings.RadioOutputDeviceId = v);
         AddDeviceBox(output, "放送装置の出力デバイス", "Windows の既定のスピーカー", "選んでいたデバイスは、今はつながっていません", RadioMicrophone.OutputDevices,
             () => _settings.OnboardOutputDeviceId ?? "", v => _settings.OnboardOutputDeviceId = v);
 
         // ---- 放送の2つめの入力 ----
-        var second = NewCard(page, "放送の2つめの入力", "車内放送・車外放送を流しているあいだだけ、このデバイスの音を、マイクの声に混ぜて送ります（別のソフトで録音した放送を、仮想オーディオデバイス経由で流すときなど）。マイクの感度・自動音量はかけず、下の音量だけかけます。");
+        var second = NewCard(page, "放送の2つめの入力", "車内・車外放送中だけ、このデバイスの音もマイクの声に混ぜて送ります。");
+        _tips.SetToolTip(second.Controls[1], "録音した放送を仮想オーディオデバイス経由で流すときなどに使います。マイクの感度と自動音量はかからず、下の音量だけかかります。");
         AddDeviceBox(second, "2つめの入力デバイス", "使わない", "選んでいたデバイスは、今はつながっていません", RadioMicrophone.Devices,
             () => _settings.OnboardSecondInputDeviceId ?? "", v => _settings.OnboardSecondInputDeviceId = v);
         AddSlider(second, "2つめの入力の音量", 0, 200, (int)Math.Round(Math.Clamp(settings.OnboardSecondInputGain, 0, 2) * 100), v => $"{v}%", v => settings.OnboardSecondInputGain = v / 100f);
 
         // ---- 人ごとの音量 ----
-        var people = NewCard(page, "人ごとの音量", "これまでに聞いた人です（名前の横は、最後に聞いたときの列番と役割）。100% がふつうの大きさです。");
+        var people = NewCard(page, "人ごとの音量");
         people.Controls.Add(_speakers);
         _speakers.Layout += (_, _) =>
         {
@@ -134,7 +138,7 @@ public sealed class RadioSettingsForm : Form
     private static void FitWidth(FlowLayoutPanel page)
     {
         var w = page.ClientSize.Width - page.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth;
-        foreach (Control c in page.Controls) c.Width = Math.Max(300, w);
+        foreach (Control c in page.Controls) c.MinimumSize = c.MaximumSize = new Size(Math.Max(300, w), 0); // 中身が短いカードも横幅をそろえる
     }
 
     private void Tick()
@@ -145,7 +149,7 @@ public sealed class RadioSettingsForm : Form
         _meter.Invalidate();
         _micState.Text = _audio.Error.Length > 0 ? _audio.Error
             : _audio.MicrophoneOpen ? $"マイク: {_audio.MicKind}" + (_audio.MicTest ? "（テスト中。送りません）" : "")
-            : "マイクは通話中だけ開きます。［マイクのテスト］で大きさを確かめられます。";
+            : "マイクは通話中だけ開きます。";
         _micState.ForeColor = _audio.Error.Length > 0 ? Color.Firebrick : Muted;
 
         var key = string.Join("|", _settings.SpeakerNames.OrderBy(x => x.Key).Select(x => x.Key + x.Value + _settings.SpeakerLabels.GetValueOrDefault(x.Key)));
@@ -170,7 +174,7 @@ public sealed class RadioSettingsForm : Form
 
     // ---- 部品 ----
 
-    private static FlowLayoutPanel NewCard(Control page, string title, string note)
+    private static FlowLayoutPanel NewCard(Control page, string title, string note = "")
     {
         var card = new FlowLayoutPanel
         {
@@ -183,7 +187,7 @@ public sealed class RadioSettingsForm : Form
             e.Graphics.DrawRectangle(pen, 0, 0, card.Width - 1, card.Height - 1);
         };
         card.Controls.Add(new Label { Text = title, AutoSize = true, Font = new Font("Yu Gothic UI", 12f, FontStyle.Bold), Margin = new Padding(0, 0, 0, 2) });
-        card.Controls.Add(Hint(note));
+        if (note.Length > 0) card.Controls.Add(Hint(note));
         card.Layout += (_, _) =>
         {
             foreach (Control c in card.Controls)
@@ -251,8 +255,8 @@ public sealed class RadioSettingsForm : Form
             set(box.Checked);
             _save();
         };
+        _tips.SetToolTip(box, note);
         card.Controls.Add(box);
-        card.Controls.Add(new Label { Text = note, AutoSize = true, ForeColor = Muted, Margin = new Padding(20, 0, 0, 4) });
         return box;
     }
 
@@ -285,6 +289,7 @@ public sealed class RadioSettingsForm : Form
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         _timer.Dispose();
+        _tips.Dispose();
         _audio.MicTest = false;
         _save();
         base.OnFormClosed(e);

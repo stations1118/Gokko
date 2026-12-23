@@ -75,7 +75,7 @@ internal sealed class HandoverForm : Form
         if (h.FollowTrain is { } train)
         {
             Set(_title, $"列番 {train} に追従しています");
-            Set(_detail, "交代した運転士の操作に合わせて、自分のゲームの列車を動かしています。シナリオを終えると追従も終わります。");
+            Set(_detail, "シナリオを終えると追従も終わります。");
             Set(_button, "追従を終える");
             _button.BackColor = Muted;
             return;

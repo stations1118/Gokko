@@ -13,15 +13,13 @@ public sealed class DriverKeyDialog : BindingListDialog
     public DriverKeyDialog(string buzzerBindings, IReadOnlyDictionary<string, string> bindings)
         : base("キー設定",
             Note,
-            70, 180, Rows(),
+            44, 154, Rows(),
             name => name == "Buzzer" ? buzzerBindings : bindings.GetValueOrDefault(name) ?? "",
             Prompt, topMost: false)
     {
     }
 
-    internal const string Note =
-        "ゲームで使っているキーやコントローラーのボタンを登録すると、押したときに車掌のゲームでも同じボタンを押します。" +
-        "キーとボタンを1つずつ登録できます（マウスで直接触った操作は伝わりません）。";
+    internal const string Note = "ゲームと同じキーやボタンを登録すると、車掌のゲームにも伝わります（マウス操作は伝わりません）。";
 
     internal static string Prompt(string label) => $"「{label}」に使っているキーかボタンを押してください。";
 

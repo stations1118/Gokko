@@ -145,28 +145,20 @@ public sealed partial class MainForm
         }
 
         _routePage = AddPage("運転情報", BuildRoutePage(),
-            "この先の駅ごとの番線と状態です。黄色の番線は、手前の駅を通過するまで選べます。\n\n" +
-            "出発要求: 出発信号機の進路を要求します。\n\n" +
+            "黄色の番線は、手前の駅を通過するまで選べます。\n\n" +
             "継続乗務: 入れたまま運転画面を出ると、在線位置を5分間残します。同じ番線から次のシナリオを始めると、この列番で続けます。\n\n" +
-            "車掌乗務許可: 入れているときだけ、車掌の乗務の申し込みが届きます。\n\n" +
-            "自動車掌: 車掌がいない列車で、ドアをクライアントが扱います。\n\n" +
-            "在線の報告を受け付けていないときは、理由を赤字で出します。［確認］が出たら、押すと、そのまま続けるかを選べます。");
+            "自動車掌: 車掌がいない列車で、ドアを自動で扱います。");
         if (shared) _acPage = AddPage("空調設定", BuildAcPage(), AcScreenHelp);
-        _commPage = AddPage("通信", BuildCommPage(), "放送: 車内放送・車外放送・連絡（インターホン）を扱います。\n\n列車無線: 無線機と業務用携帯を開きます。");
+        _commPage = AddPage("通信", BuildCommPage(), "列車無線: 無線機と業務用携帯を開きます。");
         if (shared) _broadcastPage = AddPage("放送", BuildOnboardTab(), _role is CrewRole.Driver or CrewRole.Conductor ? OnboardTexts.CrewHelp + "\n\nモニター: " + OnboardTexts.MonitorCheck : OnboardTexts.RiderHelp);
         _radioPage = AddPage("列車無線", BuildTrainRadioTab(), TrainRadioHelp);
         _broadcastKey.Enabled = _broadcastPage >= 0; // 在線共有でないモードでは、放送はない
         _menuPage = AddPage("メニュー", BuildMenuPage(),
-            "状態監視: 走行・ブレーキ・電源の様子を号車ごとに出します。\n\n" +
-            "接続設定: 合言葉を入れて、サーバーにつなぎます。\n\n" +
             "車掌スイッチ: 運転台からドア・ブザーを扱うウィンドウを開きます（ワンマンなど）。\n\n" +
-            "画面設定: 画面の動きの設定です（停車でドア操作に切り替える、など）。\n\n" +
-            "ドア操作: 運転士として乗っているとき、ドアの扱いの画面を出します。\n\n" +
-            "ブラウザメニュー: 乗務メニューを、ふつうのブラウザで開きます。タブレットは、乗務タブレットをクライアントの中のウィンドウで開きます。\n\n" +
-            "モード選択: クライアントを起動し直さずに、運転士・車掌・司令などを選び直します。");
+            "ブラウザメニュー: 乗務メニューをふつうのブラウザで開きます。タブレットは、乗務タブレットをクライアントのウィンドウで開きます。\n\n" +
+            "モード選択: クライアントを起動し直さずに、モードを選び直します。");
         _settingsPage = AddPage("接続設定", BuildSettingsPage(),
-            "接続: 合言葉を入れて、サーバーにつなぎます。\n\n" +
-            "ゲーム接続・切断: TRAIN CREW とのつなぎを、手で切ったりつなぎ直したりします。");
+            "ゲーム接続・切断: TRAIN CREW との接続を手で切ったり、つなぎ直したりします。");
         _dispPage = AddPage("行先・種別設定", BuildDispPage(), DispPageHelp);
         _screenPage = AddPage("画面設定", BuildScreenSettingsPage(), ScreenSettingsHelp);
         if (shared) _doorPage = AddPage("ドア操作", BuildDoorPage(), DoorHelp);
@@ -174,17 +166,12 @@ public sealed partial class MainForm
         if (shared)
         {
             _statePage = AddPage("状態監視", BuildStatePage(),
-                "走行・ブレーキ・電源の3つの面を、下のキーで切り替えます。\n\n" +
-                "走行: 電流の棒（力行は水色・回生は緑、上限 800A）・モータ電流・架線電圧・ノッチ（力行・切のときはモータのある車両だけ）。\n\n" +
-                "ブレーキ: ブレーキシリンダ圧・回生・ノッチ。\n\n" +
-                "電源: パンタグラフのある車両の出力電流・電圧・周波数。");
+                "走行の電流の棒は、力行が水色、回生が緑です（上限 800A）。ノッチは、力行・切のときはモータのある車両だけに出ます。");
         }
 
-        _pairPage = AddPage("端末接続", BuildPairPage(), "車両モニターを、タブレット・スマホのブラウザに表示します。\n\n" +
-            "端末のカメラで QR コードを読み、同じ確認番号が出ていることを確かめて［許可］してください。QR コードは1回限りで、2分で使えなくなります。\n\n" +
+        _pairPage = AddPage("端末接続", BuildPairPage(), "端末のカメラで QR コードを読み、同じ確認番号を確かめて［許可］してください。QR コードは1回限りで、2分で使えなくなります。\n\n" +
             "端末は3台まで、登録は12時間です。\n\n" +
-            "操作できる端末は1台で、ほかの端末は表示のみです（端末の［操作を取る］で移せます）。［操作を止める］を押すと、すべての端末が表示のみになります。\n\n" +
-            "端末から操作できるのは、空調・行先と種別・列番・番線・出発要求・特発の復帰・X線入換・継続乗務・ドア操作（再開閉・乗降促進・ブザーを含む）などです。");
+            "操作できる端末は1台で、ほかは表示のみです（端末の［操作を取る］で移せます）。［操作を止める］を押すと、すべて表示のみになります。");
 
         BuildIncidentPopup(); // 特発は、どの画面の上にも重ねて出す
         BuildNumberCheckPopup(); // 列車番号確認も、どの画面の上にも重ねて出す
@@ -378,11 +365,11 @@ public sealed partial class MainForm
     {
         var view = new DriverKeyDialog(_crewPanel!.DriverBuzzerBindings, _crewPanel.DriverKeys);
         view.Embed(result => _crewPanel.SetDriverKeys(new Dictionary<string, string>(result))); // 変えるたびに保存する
-        ShowSettingsDetail("キー設定", view, "ゲームで使っているキーやコントローラーのボタンを登録すると、押したときに車掌のゲームでも同じボタンを押します。", "keys");
+        ShowSettingsDetail("キー設定", view, "キーとボタンは1つずつ登録できます。", "keys");
     }
 
     private void OpenBuzzerSettings() =>
-        ShowSettingsDetail("ブザー設定", BuildBuzzerView(_crewPanel!), "自動車掌の発車合図と停車予告のブザーを選びます。", "buzzer");
+        ShowSettingsDetail("ブザー設定", BuildBuzzerView(_crewPanel!), "自動車掌が鳴らすブザーを選びます。", "buzzer");
 
     // =====================================================================================
     // 接続設定・メニューの下の画面（通信状況・キー設定・ブザー設定）
@@ -453,7 +440,7 @@ public sealed partial class MainForm
 
     /// <summary>端末接続の画面は新しいモニターで表示する。下の画面には案内だけを出す。</summary>
     private Control BuildPairPage() =>
-        Compose(new Label { Text = "端末接続は、新しいモニター（画面設定）で使います。\n\n使っていないあいだは、登録した端末も表示・操作できません。\n使う設定に戻すと、登録の期限内なら自動でつなぎ直します。", TextAlign = ContentAlignment.MiddleCenter, ForeColor = Mon.Caption },
+        Compose(new Label { Text = "端末接続は、［画面設定］の新しいモニターで使います。", TextAlign = ContentAlignment.MiddleCenter, ForeColor = Mon.Caption },
             KeyStrip(Row(MakeKey("戻る", () => ShowPage(_menuPage)))));
 
     private Control BuildDetailPage() =>

@@ -10,19 +10,17 @@ internal static class OnboardTexts
 
     public const string RiderChoiceTitle = "乗客・添乗（在線共有）";
 
-    public const string RiderChoiceBody =
-        "同じ列番の運転士の列車に乗って、運転士の操作を映すだけの乗り方です。" +
-        "「乗客として乗る」にすると、聞こえるのは車内・車外放送だけになります。";
+    public const string RiderChoiceBody = "同じ列番の運転士の操作を映すだけの乗り方です。";
+
+    public const string RiderChoiceTip = "「乗客として乗る」にすると、聞こえるのは車内・車外放送だけになります。";
 
     // ---- 本体の「車内放送」タブ ----
 
     /// <summary>運転士・車掌に出す説明。</summary>
     public const string CrewHelp =
-        "車内・車外・連絡は、どれか1つだけ選べます。押すと入、もう一度押すと切です。" +
-        "ほかの2つは自動で切れます。\n\n" +
-        "車内・車外（放送）: 流している間は、声を出すと自動で送ります。列車ごとに1人しか流せません。\n\n" +
-        "連絡 : 入にしている間は運転士と車掌がつながり、声を出すと自動で送ります。受ける側は入にしなくても聞こえます。\n\n" +
-        "［キー設定］で、車内・車外・連絡にキーやコントローラーのボタンを当てられます（ゲームを前面にしたままでも効きます）。" ;
+        "車内・車外・連絡は、どれか1つだけ選べます。\n\n" +
+        "車内・車外: 声を出すと自動で送ります。列車ごとに1人しか流せません。\n\n" +
+        "連絡: 入にしている間は運転士と車掌がつながり、声を出すと自動で送ります。受ける側は入にしなくても聞こえます。";
 
     /// <summary>添乗に出す説明。</summary>
     public const string RiderHelp =
@@ -37,7 +35,7 @@ internal static class OnboardTexts
     public const string PassengerOff = "添乗として乗車";
 
     /// <summary>モニターのチェック（タブ）。</summary>
-    public const string MonitorCheck = "自分が話した声を自分でも聞く。音量の確認用。";
+    public const string MonitorCheck = "自分の声を自分でも聞きます。";
 
     // ---- 放送装置のポップ ----
 
@@ -46,7 +44,5 @@ internal static class OnboardTexts
 
     // ---- キー設定（OnboardKeyDialog） ----
 
-    public const string KeyDialogNote =
-        "押すたびに入・切します。ゲームを前面にしたままでも効きます。" +
-        "ゲームで使っているキーと重ならないものを選んでください。キーとボタンを1つずつ登録できます。";
+    public const string KeyDialogNote = "押すたびに入・切します。ゲームで使っていないキーを選んでください。";
 }

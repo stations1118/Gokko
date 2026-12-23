@@ -452,7 +452,7 @@ public sealed partial class MainForm : Form
         foreach (var l in new[] { _trainTitle, _dispTitle })
         {
             l.Click += (_, _) => ShowTrainInput();
-            _tips.SetToolTip(l, "押すと、列車番号を入れる画面を出します");
+            _tips.SetToolTip(l, "列車番号を入力");
         }
 
         var title = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, Margin = Padding.Empty, Anchor = AnchorStyles.Left | AnchorStyles.Bottom };
@@ -503,7 +503,7 @@ public sealed partial class MainForm : Form
 
     private static readonly string[] BuzzerNames = ["Long", "ShortLong", "ShortShort", "None"];
     private static readonly string[] BuzzerTexts = ["－（長く1回）", "・－", "・・", "鳴らさない"];
-    private static string BuzzerNote => $"停車予告は、止まる駅の停目の {AutoConductor.NoticeDistance:0}m 手前で1回鳴らします。";
+    private static string BuzzerNote => $"停車予告は、停目の {AutoConductor.NoticeDistance:0}m 手前で1回鳴らします。";
 
     /// <summary>ブザー設定: 発車合図と停車予告を、選んだらすぐ保存する。</summary>
     private Control BuildBuzzerView(CrewController crew)
@@ -617,7 +617,7 @@ public sealed partial class MainForm : Form
             _continueButton.BackColor = _continueButton.Checked ? Mon.Orange : Mon.Key;
             _continueButton.ForeColor = _continueButton.Checked ? Color.Black : Mon.Text;
             ShowMessage(_continueButton.Checked
-                ? "継続乗務: このまま運転画面を出ると、在線位置を5分間残します。同じ番線から次のシナリオを始めると、この列番で続けます"
+                ? "継続乗務: 運転画面を出ると、在線位置を5分間残します"
                 : "継続乗務を取り消しました");
         };
         var bottom = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, Margin = Padding.Empty };
@@ -631,8 +631,8 @@ public sealed partial class MainForm : Form
             _allowConductorButton.ForeColor = Mon.Text;
             _crewPanel?.SetAllowConductor(_allowConductorButton.Checked);
             ShowMessage(_allowConductorButton.Checked
-                ? "車掌乗務を許可: 車掌が乗務を申し込むと、乗せてよいか確かめる窓が出ます"
-                : "車掌乗務の許可を切りました（新しい申し込みは届きません。乗っている車掌はそのまま）");
+                ? "車掌乗務を許可しました"
+                : "車掌乗務の許可を切りました（乗っている車掌はそのまま）");
         };
         // 下の段（左から）: 車掌乗務許可・自動車掌（運転士だけ）・継続乗務・出発要求（広く）。出発要求の欄の右に、入換で動かすボタン（出すときだけ）
         var crewKeys = _role == CrewRole.Driver && _crewPanel != null;
@@ -989,7 +989,7 @@ public sealed partial class MainForm : Form
         try
         {
             CrewApi.OpenBrowser(CrewApi.MenuUrl(WebCrew));
-            if (WebCrew == null) ShowMessage("サーバーに接続してから押すと、ログインしたまま開きます（今はログインせずに開きました）");
+            if (WebCrew == null) ShowMessage("サーバー未接続のため、ログインせずに開きました");
         }
         catch
         {
@@ -1004,7 +1004,7 @@ public sealed partial class MainForm : Form
     private void ToggleClock()
     {
         if (_clock.Toggle())
-            ShowMessage("ロープレ時計を開きました（つかんで移動・右下の角で大きさ・右クリックで最前面の入・切）");
+            ShowMessage("ロープレ時計を開きました");
     }
 
     // クライアントのログインの合い札は、合言葉を入れてサーバーに接続できるまでは「仮」で、タブレット・メニューでは使えない。
@@ -1055,7 +1055,7 @@ public sealed partial class MainForm : Form
                 if (!loggedIn)
                 {
                     _tabletNeedsLogin[slot] = true;
-                    ShowMessage("まだサーバーに接続していないので、ログインせずに開きました（接続できたら、ログインした状態に切り替わります）");
+                    ShowMessage("サーバー未接続のため、ログインせずに開きました（接続後に切り替わります）");
                 }
 
                 var form = new TabletForm(_config, url, slot);
@@ -1095,7 +1095,7 @@ public sealed partial class MainForm : Form
         if (_closing) return;
         if (_server.Status is ServerStatus.Connecting or ServerStatus.Connected
             && MessageBox.Show(this,
-                "サーバーとの接続を切って、モードを選ぶ画面に戻りますか？\n（作動させた特発・進路・信号は元に戻します。ログインはそのままです）",
+                "サーバーとの接続を切って、モードを選ぶ画面に戻りますか？\n（作動させた特発・進路・信号は元に戻します）",
                 "モード選択", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             return;
         ReturnToStart = true;
@@ -1300,13 +1300,13 @@ public sealed partial class MainForm : Form
         var train = EffectiveTrainNumber(_game.Latest);
         if (train.Length == 0)
         {
-            Tell("列番を確定しました（シナリオの列番を使います。ゲームに接続すると分かります）" + note);
+            Tell("シナリオの列番で確定しました" + note);
             return message;
         }
 
         if (_mode != ShareMode.Shared || !_server.IsJoined)
         {
-            Tell($"列番を {train} に確定しました" + (_mode == ShareMode.Shared ? "（サーバーに接続すると、ダイヤにあるか確かめます）" : "") + note);
+            Tell($"列番を {train} に確定しました" + (_mode == ShareMode.Shared ? "（ダイヤとの照合は接続後）" : "") + note);
             _checkedTrain = "";
             return message;
         }
@@ -1424,7 +1424,7 @@ public sealed partial class MainForm : Form
         UpdateGameButton();
         var game = _game.Latest;
         if (_game.Stopped)
-            (_gameLabel.Text, _gameLabel.ForeColor) = ("● TRAIN CREW: 切断中（「ゲーム接続」でつなぎ直します）", Ng);
+            (_gameLabel.Text, _gameLabel.ForeColor) = ("● TRAIN CREW: 切断中", Ng);
         else if (!_game.IsConnected)
             (_gameLabel.Text, _gameLabel.ForeColor) = ("● TRAIN CREW: 未接続（自動でつなぎ直しています）", Ng);
         else if (_game.SecondsSinceData > 2)
@@ -1508,7 +1508,7 @@ public sealed partial class MainForm : Form
             // ダイヤ運転中は、列車から進路に触れない（番線はダイヤどおり。選んだ番線も送らない）
             _diaLock = state?.DiaMode == true;
             if (_diaLock) { _trackChoices.Clear(); _endChoices.Clear(); }
-            _routeMessage.Text = RouteMessageText(state?.RouteMessage) ?? (_diaLock ? "ダイヤ運転中は、番線・進路はダイヤどおりに自動で扱います（列車からは変えられません）"
+            _routeMessage.Text = RouteMessageText(state?.RouteMessage) ?? (_diaLock ? "ダイヤ運転中は、番線・進路を変えられません"
                 : state?.Plan.Count > 0 ? "番線は、手前の駅を通過するまで選べます" : "この先に、進路を扱う駅はありません");
             UpdatePlan(state?.Plan ?? new List<StationPlanView>());
             _crewPanel?.SetPlan(state?.Plan ?? new List<StationPlanView>(), state?.DiaMode == true, state?.DiaDeps); // 自動ツーマンの車掌が、臨時停車・発車時刻・出発抑止を見る
@@ -1929,12 +1929,9 @@ public sealed partial class MainForm : Form
 
     /// <summary>列車無線の説明（［説明］キーで出す）。</summary>
     private const string TrainRadioHelp =
-        "F6：司令を呼び出す（送話キーではありません）。無線機も開きます。\n" +
-        "司令員が応答すると、通話を終えるまでマイクが開きます。受話器を戻すか［終了］で終えます。\n\n" +
-        "共通通話は全員に、個別通話は当事者だけに聞こえます。司令からの一斉通告は全員に届きます。" +
-        "無線機を閉じていても、聞こえる通話・一斉通告・呼出音は流れます。\n\n" +
-        "音量: 「話しているとき」は自分が通話に入っているときの相手の声、「聞いているだけのとき」はほかの人の通話や、応答していない一斉通告の声です。\n\n" +
-        "マイクの感度・エコー除去・無線風の音・人ごとの音量は、無線機の［音の設定］で変えられます。\n\n" +
+        "F6：司令を呼び出します（送話キーではありません）。\n" +
+        "司令員が応答すると、通話を終えるまでマイクが開きます（受話器を戻すか［終了］で終了）。\n\n" +
+        "共通通話は全員に、個別通話は当事者だけに聞こえます。一斉通告は全員に届き、無線機を閉じていても聞こえます。\n\n" +
         "聞き専: 声を出さず、ボタンと文字で話します。";
 
     private int _radioPage = -1;

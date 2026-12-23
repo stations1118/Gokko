@@ -154,7 +154,7 @@ internal static class DiscordLogin
         var url = begin["url"]?.GetValue<string>() ?? throw new InvalidOperationException("Discord のページを開けませんでした");
         var poll = begin["poll"]?.GetValue<string>() ?? throw new InvalidOperationException("Discord のページを開けませんでした");
         CrewApi.OpenBrowser(url);
-        status("ブラウザで Discord に許可してください。まだ社員番号と紐づいていなければ、ブラウザの画面で紐づけてください…");
+        status("ブラウザで Discord を許可してください…");
         var until = DateTime.UtcNow + TimeSpan.FromMinutes(30);
         while (DateTime.UtcNow < until)
         {
@@ -199,8 +199,9 @@ internal sealed class LoginDialog : CrewDialogBase
         var resume = new Button { Text = "続ける", AutoSize = true, Visible = false };
         var discord = new Button { Text = "Discord でログイン", AutoSize = true, BackColor = Color.FromArgb(0x58, 0x65, 0xf2), ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
         var login = new Button { Text = "ログイン", AutoSize = true };
-        var pwNote = Note("移行のあいだは、社員番号とパスワードでも入れます。");
-        Wide(Note("Discord でログインしてください（ブラウザが開きます）。まだ紐づけていない人は、そのあとのブラウザの画面で、社員番号とパスワードを入れればその場で紐づけられます（承認は要りません）。はじめての人は、そこから申請できます。"));
+        var pwNote = Note("社員番号とパスワードでも入れます。");
+        new ToolTip { AutoPopDelay = 20000 }.SetToolTip(discord, "まだ紐づけていない人は、開いたブラウザで社員番号とパスワードを入れると紐づけられます。");
+        Wide(Note("Discord でログインしてください（ブラウザが開きます）。はじめての人もここから申請できます。"));
         Wide(Buttons(resume, discord));
         Wide(pwNote);
         Row("社員番号", _id);
@@ -250,7 +251,7 @@ internal sealed class LoginDialog : CrewDialogBase
             catch (InvalidOperationException ex) when (_savedPassword.Length > 0 && password == _savedPassword && ex.Message.Contains("ちがいます"))
             {
                 // 記憶していたパスワードが合わない（出し直したなど）。新しいものを入れれば、記憶も入れ替わる
-                throw new InvalidOperationException(ex.Message + "\n記憶していたパスワードが合いません。パスワードを出し直したときは、新しいパスワードを入れてログインしてください（記憶しているパスワードも入れ替わります）。");
+                throw new InvalidOperationException(ex.Message + "\n記憶していたパスワードが合いません。出し直したときは、新しいパスワードを入れてください。");
             }
 
             var session = new CrewSession(j["id"]!.GetValue<string>(), j["token"]!.GetValue<string>());
@@ -258,11 +259,11 @@ internal sealed class LoginDialog : CrewDialogBase
             if (j["discordEnabled"]?.GetValue<bool>() == true && j["discordLinked"]?.GetValue<bool>() != true)
             {
                 var until = j["linkUntil"] is { } lu ? $"\nパスワードでのログインは {lu.GetValue<DateTimeOffset>().ToLocalTime():M/d H:mm} までです。" : "";
-                if (MessageBox.Show(this, $"ID:{session.Id} を Discord と紐づけますか？（ブラウザが開きます）\n紐づけると、次からは［Discord でログイン］だけで入れます。パスワードは使えなくなります。{until}",
+                if (MessageBox.Show(this, $"ID:{session.Id} を Discord と紐づけますか？\n紐づけるとパスワードは使えなくなり、次からは［Discord でログイン］で入ります。{until}",
                         "Discord と紐づける", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
                 {
                     await DiscordLogin.RunAsync("link", session.Token, s => Message.Text = s, _cancel.Token);
-                    MessageBox.Show(this, "Discord と紐づけました。次からは［Discord でログイン］で入れます。", "Discord と紐づける");
+                    MessageBox.Show(this, "Discord と紐づけました。", "Discord と紐づける");
                     password = ""; // もう使えないので記憶しない
                 }
             }
@@ -298,7 +299,7 @@ internal sealed class LoginDialog : CrewDialogBase
                 }
                 else if (c["passwordUntil"] is { } pu)
                 {
-                    pwNote.Text = $"社員番号とパスワードでのログインは {pu.GetValue<DateTimeOffset>().ToLocalTime():M/d H:mm} までです（ログインしたら Discord と紐づけてください）。";
+                    pwNote.Text = $"パスワードでのログインは {pu.GetValue<DateTimeOffset>().ToLocalTime():M/d H:mm} までです（ログインしたら Discord と紐づけてください）。";
                 }
             }
             catch

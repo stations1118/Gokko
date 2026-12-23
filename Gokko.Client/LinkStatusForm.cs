@@ -52,12 +52,6 @@ public sealed class LinkStatusForm : Form
             if (_list.Columns[1].Width != w) _list.Columns[1].Width = w;
         };
 
-        var legend = new Label
-        {
-            Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
-            Text = "● 緑: よい　● 橙: 遅れ気味　● 赤: 途切れている・つながっていない"
-        };
-
         _topMost = new CheckBox { Text = "いつも手前に出す", AutoSize = true, Margin = new Padding(0, 6, 8, 0) };
         var topMost = _topMost;
         topMost.CheckedChanged += (_, _) => TopMost = topMost.Checked;
@@ -67,11 +61,9 @@ public sealed class LinkStatusForm : Form
         buttons.Controls.AddRange([openFolder, topMost]);
 
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(8) };
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
-        layout.Controls.Add(legend);
         layout.Controls.Add(_list);
         layout.Controls.Add(_logLabel);
         layout.Controls.Add(buttons);
@@ -93,7 +85,7 @@ public sealed class LinkStatusForm : Form
     }
 
     public static string LogText(string? logPath) => logPath == null
-        ? "途切れ・遅れがあると crew-logs に記録します（まだありません）"
+        ? "記録はまだありません"
         : $"記録: crew-logs\\{Path.GetFileName(logPath)}";
 
     public void ShowItems(IReadOnlyList<LinkItem> items, string? logPath)

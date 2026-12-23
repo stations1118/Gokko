@@ -59,7 +59,7 @@ internal static class ClientUpdate
         var notes = latest.Notes.Trim();
         if (notes.Length > 600) notes = notes[..600] + "…";
         var ask = $"新しいクライアント（版 {latest.Version}）があります。今の版は {Current} です。\n" +
-                  $"更新しますか？（約 {latest.Size / 1_000_000}MB を取ってきて、入れ替えて起動し直します）" +
+                  $"更新して起動し直しますか？（約 {latest.Size / 1_000_000}MB）" +
                   (notes.Length > 0 ? $"\n\n{notes}" : "");
         if (MessageBox.Show(ask, "Gokko（更新）", MessageBoxButtons.YesNo) != DialogResult.Yes) return false;
 

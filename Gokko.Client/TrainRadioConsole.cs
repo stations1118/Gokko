@@ -597,7 +597,7 @@ public sealed class TrainRadioConsole : Form
             ShowTextForm(server.Count > 0 || noListener).SetState(
                 noListener ? "聞き取りが使えません" + listenNote + "。ボタンか手打ちで指示を送ってください"
                 : server.Count > 0 ? "声を聞き取れませんでした。ボタンか手打ちで指示を送ってください"
-                : "自動運転列車への指示: ボタンで文を組むか手打ちして送れます（声でも話せます）",
+                : "自動運転列車への指示（声でも話せます）",
                 lines, _state.TextButtons, _state.TextHead, true);
             return;
         }
@@ -606,7 +606,7 @@ public sealed class TrainRadioConsole : Form
             var buttons = server.Count > 0 ? server
                 : RadioPhrases.For(RadioPhraseTo.Train).Where(p => p.Id is not (RadioPhrases.Again or RadioPhrases.End))
                     .Select(p => new RadioPhraseButton { Id = p.Id, Label = p.Label }).ToList();
-            ShowTextForm(true).SetPhraseButtons(server.Count > 0 ? "業務用携帯電話の代わり: 伝えることを選んでください" : "聞き取りが使えません" + listenNote + "。言うことを選んでください",
+            ShowTextForm(true).SetPhraseButtons(server.Count > 0 ? "業務用携帯電話の代わり: 伝えることを選んでください" : "聞き取りが使えません" + listenNote + "。伝えることを選んでください",
                 lines, buttons);
             return;
         }
@@ -614,7 +614,7 @@ public sealed class TrainRadioConsole : Form
         {
             var show = my != null && (_textWanted || (_state!.TextFree && lines.Count > 0));
             if (!show) { HideTextForm(); return; }
-            ShowTextForm(false).SetState(_state!.TextFree ? "通話の文字（手打ちで返事ができます）" : "通話の文字", lines, [], "", _state.TextFree);
+            ShowTextForm(false).SetState("通話の文字", lines, [], "", _state.TextFree);
             return;
         }
 
@@ -628,16 +628,16 @@ public sealed class TrainRadioConsole : Form
         {
             // 通話の前: 「文字」で開いていれば、文を組んでおける（送るのは通話がつながってから）
             if (!_textWanted || _state == null) { HideTextForm(); return; }
-            ShowTextForm(false).SetState("通話の前です。文を組んでおき、司令とつながったら「送る」を押してください", lines, _state.TextButtons, _state.TextHead, false);
+            ShowTextForm(false).SetState("通話の前です。司令とつながったら送れます", lines, _state.TextButtons, _state.TextHead, false);
             return;
         }
         var force = _state!.TextFallback || noListener;
         var want = force || _state.TextListenOnly || _textWanted || (_state.TextFree && lines.Count > 0 && _settings.ListenOnly);
         if (!want) { HideTextForm(); return; }
-        var caption = _state.TextFallback ? "業務用携帯電話の代わり: ボタンで文を組んで送ってください"
-            : noListener ? "聞き取りが使えません" + listenNote + "。ボタンで文を組んで送ってください"
-            : _state.TextListenOnly ? "聞き専: ボタンで文を組んで送ると、選んだ声で無線に流れます"
-            : "ボタンで文を組んで送れます（声でも流れます）";
+        var caption = _state.TextFallback ? "業務用携帯電話の代わり"
+            : noListener ? "聞き取りが使えません" + listenNote
+            : _state.TextListenOnly ? "聞き専: 送ると、選んだ声で無線に流れます"
+            : "送った文は声でも流れます";
         ShowTextForm(force).SetState(caption, lines, _state.TextButtons, _state.TextHead, _state.TextFree);
     }
 
@@ -694,7 +694,7 @@ public sealed class TrainRadioConsole : Form
     {
         if (_state?.MyCall is not { } call)
         {
-            _notice = "通話がつながってから送ってください（組んだ文は残しておきます）";
+            _notice = "通話がつながってから送ってください";
             _noticeUntil = DateTime.UtcNow.AddSeconds(5);
             KeyBeep.Error();
             Invalidate();
@@ -1051,7 +1051,7 @@ public sealed class TrainRadioConsole : Form
 
         // 司令操作盤
         DrawText(g, "司令操作盤", big, Beige, new(390, 49, 280, 32));
-        DrawText(g, $"呼出待ち  /  左の応答キーで応答（{(_answerPrivate ? "個別" : "共通")}で応答）", small, Muted, new(390, 85, 300, 22));
+        DrawText(g, $"呼出待ち（応答キーで{(_answerPrivate ? "個別" : "共通")}で応答）", small, Muted, new(390, 85, 300, 22));
         if (!_requests.Visible)
             DrawText(g, my is { IsBroadcast: true } ? "全列車へ一斉通告中" : my != null ? "通話中" : _state?.Outgoing != null ? "個別呼出中" : "呼出なし",
                 mid, green, new(390, 135, 290, 40));
@@ -1066,18 +1066,17 @@ public sealed class TrainRadioConsole : Form
         Lamp(g, new(663, 365, 14, 14), count > 0, Color.Red);
         DrawText(g, SelectedRange() != null ? "選んだ区間は発報中" : "上下線 / 両端の駅を含む", small, Beige, new(390, 505, 290, 25));
         DrawText(g, SelectedRange() != null ? "スイッチで解除" : "保護蓋を開いて発報", small, Muted, new(390, 558, 150, 24));
-        DrawText(g, "区間はいくつでも", small, Muted, new(390, 584, 150, 24));
         DrawText(g, _keyStatus, small, Color.Orange, new(390, 628, 290, 20));
 
         // 列車防護の受報一覧・司令からの個別呼出・区間防護の発報中の一覧
         var sources = _server.State?.ProtectionSources.Count ?? 0;
         DrawText(g, "列車防護 受報一覧", mid, Color.Salmon, new(744, 50, 272, 28));
         DrawText(g, sources > 0 ? $"発報中 {sources}件  /  列車・発報した場所" : "いまの発報なし", small, Muted, new(744, 80, 272, 20));
-        DrawText(g, _monitorUnconfirmed ? "確認で警報音を止めます（発報は解除しません）" : _monitorActive ? "確認ずみ（新しい発報でまた鳴ります）" : "解除・切断で一覧から消えます",
+        DrawText(g, _monitorUnconfirmed ? "確認で警報音を止めます（発報は解除しません）" : _monitorActive ? "確認ずみ（新しい発報でまた鳴ります）" : "",
             small, Muted, new(744, 258, 272, 20));
         DrawText(g, "司令から個別呼出", mid, Beige, new(744, 296, 272, 28));
-        DrawText(g, "列車を選んで呼び出す（相手が応答したら個別通話）", small, Muted, new(744, 324, 272, 18));
-        DrawText(g, _state?.Outgoing is { } o ? $"{o.Label} を呼び出し中" : "応答がなければ 30秒で取り消し", small, Beige, new(744, 432, 272, 20));
+        DrawText(g, "列車を選んで呼び出す", small, Muted, new(744, 324, 272, 18));
+        DrawText(g, _state?.Outgoing is { } o ? $"{o.Label} を呼び出し中" : "", small, Beige, new(744, 432, 272, 20));
         DrawText(g, "区間防護 発報中", mid, Beige, new(744, 474, 272, 24));
         DrawText(g, count > 0 ? "押すと、開始駅・終了駅に入ります" : "発報中の区間はありません", small, Muted, new(744, 504, 272, 20));
     }
