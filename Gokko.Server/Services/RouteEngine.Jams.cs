@@ -4,7 +4,8 @@ namespace Gokko.Server.Services;
 
 // 詰まり（列車どうしが輪になって互いに待ち、だれも動けない形）を見つけて知らせ、決まりで外せる待ちだけをほどく。入口は1つ、決まりは1つの表（JamRules）。
 // ・待ちの理由（場内・出発・入換の待ち）に出ている列車を「待っている相手」として、列車の間の待ちの輪を毎周期さがす（UpdateJams）
-// ・輪が30秒続いたら詰まりとみなす（進路を取る途中の一瞬の輪では動かさない）。進路を取る順番の表に「詰まり」と出し、記録に輪を書く
+// ・輪が30秒続いたら詰まりとみなす（進路を取る途中の一瞬の輪では動かさない）
+// ・そのうち、行き違い待ちのように相手が進めば解ける輪を除いて、進路を取る順番の表に「詰まり」と出し、記録に輪を書く（RouteEngine.JamAlert.cs）
 // ・待ちの関数は、詰まりに入った待ちを見つけたら、種類（JamWait）を渡して候補に挙げるだけ（JamSkip・OfferJamFix）。
 //   その場では外さない・直さない
 // ・毎周期の終わり（UpdateJams のあと）に、ResolveJams が輪ごとに、決まった順（JamWait の並び）で候補を試し、効いた手当てを1つだけ効かせる。
@@ -107,7 +108,7 @@ public sealed partial class RouteEngine
     }
 
     /// <summary>
-    /// 毎周期、進路の判断のあとで、待ちの輪をさがす（強く結びついた組。Tarjan の方法）。2本以上の組を輪とする。
+    /// 毎周期、進路の判断のあとで、待ちの輪をさがす（強く結びついた組。Rings）。2本以上の組を輪とする。
     /// 続いている輪は記録に1度だけ書き、そのあと、この周期に挙がった手当ての候補を片づける（ResolveJams）。
     /// </summary>
     private void UpdateJams(DateTime now)
@@ -131,31 +132,7 @@ public sealed partial class RouteEngine
             waitText[r.Train] = string.Join(" / ", texts);
         }
 
-        // Tarjan（列車は数十本なので、再帰で足りる）
-        var index = new Dictionary<string, int>();
-        var low = new Dictionary<string, int>();
-        var onStack = new HashSet<string>();
-        var stack = new Stack<string>();
-        var groups = new List<List<string>>();
-        var next = 0;
-        void Visit(string v)
-        {
-            index[v] = low[v] = next++;
-            stack.Push(v);
-            onStack.Add(v);
-            foreach (var w in edges[v])
-            {
-                if (!index.ContainsKey(w)) { Visit(w); low[v] = Math.Min(low[v], low[w]); }
-                else if (onStack.Contains(w)) low[v] = Math.Min(low[v], index[w]);
-            }
-            if (low[v] != index[v]) return;
-            var g = new List<string>();
-            string x;
-            do { x = stack.Pop(); onStack.Remove(x); g.Add(x); } while (x != v);
-            if (g.Count >= 2) groups.Add(g);
-        }
-        foreach (var n in names) if (!index.ContainsKey(n)) Visit(n);
-
+        var groups = Rings(names, edges);
         var group = new Dictionary<string, int>();
         var members = new Dictionary<int, List<(string, string)>>();
         for (var i = 0; i < groups.Count; i++)
@@ -170,15 +147,17 @@ public sealed partial class RouteEngine
 
         // 外した組は、待つ列車がその駅を抜けたら（列車がいなくなったら）片づける
         _jamSkipped.RemoveWhere(k => RunByTrain(k.Waiter) is not { } w || w.Stations.FirstOrDefault(s => s.St.Id == k.Station) is not { Done: false });
-        _jamNoted.RemoveWhere(k => !group.Keys.Any(t => k.Contains($"[{t}]", StringComparison.Ordinal)));
+        _jamNoted.RemoveWhere(k => !_alertJams.Keys.Any(t => k.Contains($"[{t}]", StringComparison.Ordinal)));
 
         // 続いている輪は、記録に1度だけ書く（司令員が見て直せるように。手当てでほどいたら、それも別に書く）
-        foreach (var (id, list) in members)
+        // 行き違い待ちのように、相手が進めば解ける輪は書かない（RouteEngine.JamAlert.cs）
+        UpdateJamAlerts(runs, now);
+        foreach (var (id, list) in _alertMembers)
         {
-            if (list.Any(m => now - _jamSince[m.Item1] < JamAfter)) continue;
-            var key = string.Concat(list.Select(m => $"[{m.Item1}]").Order());
+            if (!AlertLasted(id, now)) continue;
+            var key = string.Concat(list.Select(m => $"[{m.Train}]").Order());
             if (!_jamNoted.Add(key)) continue;
-            RouteLogLine(now, $"詰まり: {JamText(id)}"
+            RouteLogLine(now, $"詰まり: {JamText(list)}"
                 + (AutoInstructionRule.MayUntangle(JamWaitKind.Instruction, _crew)
                     ? "（出発順序・走行順・ダイヤの番線は、司令員がいなくても直しません）"
                     : "（司令員が出勤中。サーバーの決まりの待ちのほかは、出発順序・走行順・番線・接続・抑止を直しません）"));
@@ -250,9 +229,8 @@ public sealed partial class RouteEngine
     private bool JamSkipped(TrainRun run, StationRun st, TrainRun other) => _jamSkipped.Contains((run.Train, st.St.Id, other.Train));
 
     /// <summary>輪の中身（「A（待ちの理由） → B（…）」）。</summary>
-    private string JamText(int id)
+    private static string JamText(List<(string Train, string Wait)> list)
     {
-        if (!_jamMembers.TryGetValue(id, out var list)) return "";
         var sb = new StringBuilder();
         foreach (var (t, w) in list)
         {
@@ -263,12 +241,7 @@ public sealed partial class RouteEngine
     }
 
     /// <summary>記録の訳に付ける、train の入っている輪（「輪: A（…）、B（…）」）。輪にいなければ空。</summary>
-    private string JamLoopText(string train) => _jamGroup.TryGetValue(train, out var id) ? $"輪: {JamText(id)}" : "";
-
-    /// <summary>列車 train が、30秒以上続いている詰まりの輪に入っていれば、その輪の中身（進路を取る順番の表に出す）。</summary>
-    private string? JamOf(string train, DateTime now) =>
-        _jamGroup.TryGetValue(train, out var id) && _jamMembers[id].All(m => now - _jamSince[m.Item1] >= JamAfter)
-            ? string.Join(" ⇄ ", _jamMembers[id].Select(m => m.Item1)) : null;
+    private string JamLoopText(string train) => _jamGroup.TryGetValue(train, out var id) && _jamMembers.TryGetValue(id, out var list) ? $"輪: {JamText(list)}" : "";
 
     /// <summary>run と other が、同じ詰まりの輪に入っていて、輪が30秒以上続いているか（other が run を、まわりまわって待っている）。</summary>
     private bool InJam(TrainRun run, TrainRun other) => InJam(run.Train, other.Train);
