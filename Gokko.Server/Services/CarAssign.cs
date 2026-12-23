@@ -44,6 +44,7 @@ public sealed record CarAssignment(string Unyo, string Table, string Outcome, IR
 /// 車庫から出す編成の決め方はルーレット: 運行番号ごとに表を回し、出た組成の編成を、編成の表から1本ずつ選ぶ（走行キロの少ない編成から）。一度選んだ編成は、その日はほかの運行に出さない。
 ///
 /// ・Data/CarSets.csv: 編成の表。見出し「表」「編成番号」「形式」「両数」「入れる分類」。表の名前（江原2連 など）ごとに、持っている編成を並べる。
+///   「所属」「重検・全検の入場先」（なくても読める）は CarAssign.Depots.cs。
 ///   入れる分類は、その編成が入ってよい分類（CarUnyo.csv の表。「46-4・56-2・試運転」。空なら縛りなし。手で決めたときの警告に使う）。
 /// ・Data/CarRules.csv: 組成のルーレット。見出し「表」「出るもの」「割合」「中身」。割合は数字（大きいほど出やすい）・「優先」（出せるならいつもこれ）・0（ほかが全部だめなときだけ。上の行から順に）。
 ///   中身は + でつなぐ。つなぐものは
@@ -206,6 +207,18 @@ public sealed partial class CarAssign
     /// </summary>
     public string? SetManual(string? unyo, string? text, string by = ByDispatcher)
     {
+        string? err;
+        lock (_lock)
+        {
+            err = SetManualCore(unyo, text, by);
+            if (err == null) SyncTrials();
+        }
+        FlushTrials();
+        return err;
+    }
+
+    private string? SetManualCore(string? unyo, string? text, string by)
+    {
         if (Gokko.Common.Unyo.Normalize(unyo) is not { } u) return "運行番号を入れてください";
         lock (_lock)
         {
@@ -241,8 +254,8 @@ public sealed partial class CarAssign
             // 今この運行で走っている編成は、休車にした当日ならそのまま残せる（併結の相手だけ替えるときなど）
             var running = (_manual.GetValueOrDefault(u) ?? _byUnyo.GetValueOrDefault(u))?.Parts.Select(p => p.Set).ToHashSet() ?? [];
             foreach (var p in parts.Where(p => p.Set != null && !running.Contains(p.Set)))
-                if (S(p.Set!) is { OutUntil: > 0 } o && (o.OutReason == Rest || o.OutReason == Trial && !trialRun))
-                    return o.OutReason == Rest ? $"{p.Set} は{OutText(p.Set!)}です" : $"{p.Set} は、休車明けの試運転が済むまで運用に入れられません";
+                if (S(p.Set!) is { OutUntil: > 0 } o && (o.OutReason is Rest or Approval || (o.OutReason == Trial || IsWait(o.OutReason)) && !trialRun))
+                    return o.OutReason == Trial ? $"{p.Set} は、休車明けの試運転が済むまで運用に入れられません" : $"{p.Set} は{OutText(p.Set!)}です";
             var table = _byUnyo.TryGetValue(u, out var was) ? was.Table : "手で決めた";
             if (parts.Any(p => p.Set == null) && NumberedOnly(_tables, table, 0))
                 return $"{table} には編成番号のある車両しか入れられません（{string.Join("・", parts.Where(p => p.Set == null).Select(p => p.Model))}）";
@@ -452,12 +465,14 @@ public sealed partial class CarAssign
         public Dictionary<string, List<string>> SetTables { get; } = new();
         public Dictionary<string, List<(string Name, int Weight, string Body)>> Rules { get; } = new();
         public List<(string Pattern, string Table, List<string>? Models)> Unyo { get; } = [];
+        /// <summary>編成ごとの所属と、重要部検査・全般検査の入場先。</summary>
+        public Dictionary<string, (string Home, string Shop)> Depots { get; } = new();
         public List<string> Problems { get; } = [];
 
         public static Tables Load(string dataDir)
         {
             var t = new Tables();
-            foreach (var (row, c) in Read(dataDir, SetsFile, ["表", "編成番号", "形式", "両数", "入れる分類"], t.Problems))
+            foreach (var (row, c) in Read(dataDir, SetsFile, ["表", "編成番号", "形式", "両数", "入れる分類"], t.Problems, ["所属", "重検・全検の入場先"]))
             {
                 if (!int.TryParse(c[3], out var n) || n is < 1 or > 10) { t.Problems.Add($"{SetsFile} {row}行目: 両数「{c[3]}」が1〜10の数字ではありません（読みません）"); continue; }
                 if (c[0].Length == 0 || c[1].Length == 0) { t.Problems.Add($"{SetsFile} {row}行目: 表か編成番号が空です（読みません）"); continue; }
@@ -466,6 +481,10 @@ public sealed partial class CarAssign
                 list.Add(new CarPart(c[1], c[2].Length > 0 ? c[2] : "形式不明", n));
                 var only = c[4].Split('・', '/', '／', ' ').Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
                 if (only.Count > 0) t.SetTables[c[1]] = only;
+                var home = c[5].Length > 0 ? c[5] : Depot;
+                var shop = c[6].Length > 0 ? c[6] : Shops.Contains(home) ? home : Shops[0];
+                if (!Shops.Contains(shop)) { t.Problems.Add($"{SetsFile} {row}行目: 重検・全検は {string.Join("・", Shops)} でしかできません（{c[1]} の入場先を {Shops[0]} にします）"); shop = Shops[0]; }
+                t.Depots[c[1]] = (home, shop);
             }
             foreach (var (row, c) in Read(dataDir, RulesFile, ["表", "出るもの", "割合", "中身"], t.Problems))
             {
@@ -486,8 +505,8 @@ public sealed partial class CarAssign
             return t;
         }
 
-        /// <summary>見出しの名前で列を探し、(行番号, 列の値) を返す。ファイルがない・見出しがなければ Problems に残して空。</summary>
-        internal static IEnumerable<(int Row, string[] Cells)> Read(string dataDir, string name, string[] heads, List<string> problems)
+        /// <summary>見出しの名前で列を探し、(行番号, 列の値) を返す。ファイルがない・見出しがなければ Problems に残して空。optional の列は、なければ空の値にする。</summary>
+        internal static IEnumerable<(int Row, string[] Cells)> Read(string dataDir, string name, string[] heads, List<string> problems, string[]? optional = null)
         {
             var path = Path.Combine(dataDir, name);
             if (!File.Exists(path)) { problems.Add($"{name} がありません"); return []; }
@@ -497,12 +516,13 @@ public sealed partial class CarAssign
             var head = rows.Count == 0 ? [] : rows[0].Select(h => h.Trim().TrimStart('﻿')).ToList();
             var cols = heads.Select(h => head.IndexOf(h)).ToArray();
             if (cols.Any(c => c < 0)) { problems.Add($"{name} の1行目に「{string.Join("」「", heads)}」の見出しがありません"); return []; }
+            cols = [.. cols, .. (optional ?? []).Select(h => head.IndexOf(h))];
             var list = new List<(int, string[])>();
             for (var i = 1; i < rows.Count; i++)
             {
                 var r = rows[i];
                 if (r.All(x => x.Trim().Length == 0)) continue;
-                list.Add((i + 1, cols.Select(c => c < r.Count ? r[c].Trim() : "").ToArray()));
+                list.Add((i + 1, cols.Select(c => c >= 0 && c < r.Count ? r[c].Trim() : "").ToArray()));
             }
             return list;
         }

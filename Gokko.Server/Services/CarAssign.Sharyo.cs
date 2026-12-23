@@ -41,7 +41,7 @@ public sealed partial class CarAssign
                 kind = kind.Trim();
                 if (!EarlyKinds.Contains(kind)) return $"「{kind}」は早められる検査ではありません（{string.Join("・", EarlyKinds)}）";
                 if (kind != Monthly && kind != s.MajorKind) return $"{id} の次の大きな検査は{s.MajorKind}です";
-                if (s.OutUntil > 0) return $"{id} は{s.OutReason}中です";
+                if (s.OutUntil > 0) return $"{id} は{StateText(s.OutReason)}です";
                 s.Early = kind;
                 foreach (var (u, sets) in _state!.Plan.Where(kv => kv.Value.Contains(id)).ToList()) _state.Plan.Remove(u);
                 Note($"{id} の{kind}を早める（次に車庫で夜を越すときに入場）");
@@ -120,6 +120,7 @@ public sealed partial class CarAssign
             {
                 var s = S(id);
                 if (s.OutUntil > 0 && s.OutReason is Rest or Trial) return $"{id} は、休車明けの試運転が済むまで運用に入れられません";
+                if (s.OutUntil > 0 && (s.OutReason is Major or Overhaul or Approval || IsWait(s.OutReason))) return $"{id} は{StateText(s.OutReason)}です。出場したあと、試運転と承認が済むまで運用に入れられません";
                 if (s.OutUntil > st.Day + 1) return $"{id} は{s.OutReason}中です（{DateText(s.OutUntil - 1)}まで）";
                 if (!string.IsNullOrEmpty(s.Early)) return $"{id} は{s.Early}を早めています（次の夜に入場します）";
                 // 今夜 車庫にいる編成だけ（今日走っていない・今日の運行が車庫で夜を越す）

@@ -1,0 +1,157 @@
+namespace Gokko.Server.Services;
+
+/// <summary>
+/// 編成の所属と、重要部検査・全般検査明けの試運転・承認。
+/// ・所属と「重検・全検の入場先」は Data/CarSets.csv。列車検査・月検査はどの車庫でもでき、重要部検査・全般検査は新長野検車区か南吉岡検車区だけでできる
+/// ・重要部検査・全般検査を出場した編成は「試運転待ち」になる。車両部が試運転の運行に充当すると「承認待ち」になり、承認すると運用に戻る。どちらも、操作があるまで日が進んでも待ち続ける
+/// ・列車検査・月検査と、休車明けの試運転（CarAssign.Rest.cs）は、承認なしで運用に戻る
+/// </summary>
+public sealed partial class CarAssign
+{
+    private const string WaitMajor = "重検明け試運転待ち";
+    private const string WaitOverhaul = "全検明け試運転待ち";
+    private const string Approval = "試運転実施済み承認待ち";
+    /// <summary>重要部検査・全般検査ができる所。</summary>
+    private static readonly string[] Shops = ["新長野検車区", "南吉岡検車区"];
+    /// <summary>重要部・全般検査を出場してから、試運転と承認が済むまでに見込む日数（入場してよいかを決めるときに使う）。</summary>
+    private const int TrialMargin = 2;
+
+    private static bool IsWait(string? reason) => reason is WaitMajor or WaitOverhaul;
+    private static string WaitAfter(string? work) => work == Overhaul ? WaitOverhaul : WaitMajor;
+    /// <summary>「月検査中」「重検明け試運転待ち」。</summary>
+    private static string StateText(string? reason) => IsWait(reason) || reason == Approval ? reason! : reason + "中";
+    private string HomeOf(string id) => _tables.Depots.TryGetValue(id, out var d) ? d.Home : Depot;
+    private string ShopOf(string id) => _tables.Depots.TryGetValue(id, out var d) ? d.Shop : Shops[0];
+
+    /// <summary>
+    /// 重要部・全般検査明けの編成を、今日の試運転の運行に充当する（unyo が空なら、充当を取り消して試運転待ちに戻す）。
+    /// 返すのは、だめなときの理由（よければ null）。
+    /// </summary>
+    public string? SetTrial(string? set, string? unyo)
+    {
+        string? err;
+        lock (_lock) err = SetTrialCore(set, unyo);
+        FlushTrials();
+        return err;
+    }
+
+    private string? SetTrialCore(string? set, string? unyo)
+    {
+        Refresh();
+        EnsureExtra();
+        var st = _state!;
+        if (FindSet(set) is not { } id) return $"「{set}」は編成の表にない編成番号です";
+        var s = S(id);
+        if (string.IsNullOrWhiteSpace(unyo))
+        {
+            if (s.OutReason != Approval) return $"{id} は承認待ちではありません";
+            if (s.TrialDay == st.Day && s.TrialUnyo is { } was && _manual.GetValueOrDefault(was)?.Parts.Any(p => p.Set == id) == true)
+            {
+                // 併結の相手がいれば、相手は残す
+                var rest = string.Join("+", Tokens(_manual[was].Parts.Where(p => p.Set != id)));
+                if (SetManualCore(was, rest, ByRollingStock) is { } err) return err;
+                SyncTrials();
+                return null;
+            }
+            BackToWait(id, s);
+            RepinSets([id]);
+            return null;
+        }
+        if (!IsWait(s.OutReason)) return $"{id} は試運転待ちではありません";
+        if (Gokko.Common.Unyo.Normalize(unyo) is not { } u || !_rail.TrialUnyos().Contains(u)) return $"運行{unyo} は試運転の運行ではありません";
+        if (Effective().GetValueOrDefault(u) is { Count: > 0 } on) return $"運行{u} は {string.Join("+", Tokens(on))} が使っています";
+        if (SetManualCore(u, id, ByRollingStock) is { } bad) return bad;
+        SyncTrials();
+        return null;
+    }
+
+    /// <summary>試運転が済んだ編成を承認して、運用に戻す。返すのは、だめなときの理由（よければ null）。</summary>
+    public string? ApproveTrial(string? set)
+    {
+        lock (_lock)
+        {
+            Refresh();
+            var st = _state!;
+            if (FindSet(set) is not { } id) return $"「{set}」は編成の表にない編成番号です";
+            var s = S(id);
+            if (s.OutReason != Approval) return $"{id} は承認待ちではありません";
+            (s.OutUntil, s.OutReason) = (0, null); // 今日の試運転の運行は、運用制限の注意を出さないために残す
+            Note($"{id} の試運転を承認し、運用に戻す");
+            // 使える編成が増えるので、同じ表の編成の週予定を、明日の分を残して決め直す（検査が重なる日を避けやすくなる）
+            var mates = _tables.Sets.Values.First(l => l.Any(p => p.Set == id)).Select(p => p.Set!).ToList();
+            foreach (var pin in st.WeekPlan.Where(kv => kv.Key > st.Day + 1).Select(kv => kv.Value))
+                foreach (var m in mates) pin.Remove(m);
+            RepinSets([id]);
+            return null;
+        }
+    }
+
+    private string? FindSet(string? set) => AllSets().FirstOrDefault(p => string.Equals(p.Set, set?.Trim(), StringComparison.OrdinalIgnoreCase))?.Set;
+
+    private void BackToWait(string id, SetState s)
+    {
+        (s.OutReason, s.TrialUnyo, s.TrialDay) = (WaitAfter(s.BackFrom), null, 0);
+        Note($"{id} の試運転の充当を取り消し（{s.OutReason}）");
+    }
+
+    /// <summary>これらの編成の週予定を決め直して、記録する。</summary>
+    private void RepinSets(IEnumerable<string> ids)
+    {
+        foreach (var id in ids)
+            foreach (var pin in _state!.WeekPlan.Values) pin.Remove(id);
+        WritePins();
+    }
+
+    /// <summary>手で決めたあとに、試運転の運行に入った検査明けの編成を承認待ちに、外れた編成を試運転待ちにする（_lock の中で。このあと FlushTrials を呼ぶ）。</summary>
+    private void SyncTrials()
+    {
+        var st = _state!;
+        var eff = Effective();
+        var on = (_pendingTrials ?? _rail.TrialsOn).ToHashSet(); // 日が進んだ直後は、まだ伝えていない今日の試運転
+        var changed = new List<string>();
+        foreach (var (id, s) in st.Sets.Where(kv => kv.Value.OutReason == Approval && kv.Value.TrialDay == st.Day))
+        {
+            var u = s.TrialUnyo ?? "";
+            if (eff.GetValueOrDefault(u)?.Any(p => p.Set == id) == true) continue;
+            if (eff.GetValueOrDefault(u) is not { Count: > 0 }) on.Remove(u); // 走る編成がなくなった試運転は走らせない
+            BackToWait(id, s);
+            changed.Add(id);
+        }
+        foreach (var u in _rail.TrialUnyos())
+            foreach (var id in (eff.GetValueOrDefault(u) ?? []).Where(p => p.Set != null && IsWait(S(p.Set).OutReason)).Select(p => p.Set!))
+            {
+                var s = S(id);
+                (s.OutReason, s.TrialUnyo, s.TrialDay) = (Approval, u, st.Day);
+                on.Add(u);
+                Note($"{id} を試運転（運行{u}）に充当（承認待ち）");
+                changed.Add(id);
+            }
+        if (changed.Count == 0) return;
+        st.TrialsOn = on.OrderBy(u => u, Gokko.Common.Unyo.Comparer).ToList();
+        _pendingTrials = st.TrialsOn.ToList();
+        RepinSets(changed);
+    }
+
+    /// <summary>形式ごとの配属の本数。Numbered は編成番号のある編成だけの本数。</summary>
+    public sealed record DepotRow(string Model, int Enohara, int ShinNagano, int MinamiYoshioka);
+
+    /// <summary>
+    /// 形式ごとの配属。編成番号のない車両（ルーレットの表の [4300形 4両] など）は、江ノ原検車区の本数の1.5倍（端数は切り上げ）を新長野検車区、2倍を南吉岡検車区に置く。
+    /// 本数だけの表で、運用や検査には使わない。
+    /// </summary>
+    public IReadOnlyList<DepotRow> DepotFleet()
+    {
+        lock (_lock)
+        {
+            Refresh();
+            var bare = Literals().Select(p => p.Model).ToHashSet();
+            return AllSets().GroupBy(p => p.Model).Select(g =>
+            {
+                int At(string depot) => g.Count(p => HomeOf(p.Set!) == depot);
+                var n = At(Depot);
+                var extra = bare.Contains(g.Key) ? n : 0;
+                return new DepotRow(g.Key, n, At(Shops[0]) + (extra * 3 + 1) / 2, At(Shops[1]) + extra * 2);
+            }).ToList();
+        }
+    }
+}

@@ -10,6 +10,7 @@ namespace Gokko.Server;
 public static class SharyoEndpoints
 {
     public sealed record EarlyRequest(string? Set, string? Kind);
+    public sealed record TrialRequest(string? Set, string? Unyo);
     public sealed record PlanRequest(string? Unyo, string? Text);
     public sealed record WeekRequest(int Day, string? Set, string? Unyo, bool Remove);
 
@@ -67,6 +68,21 @@ public static class SharyoEndpoints
             incidents.Note(string.IsNullOrWhiteSpace(req.Kind) ? $"車両の割り当て（{Who(ctx, crew)}）: {req.Set} の検査を早めるのを取り消す" : $"車両の割り当て（{Who(ctx, crew)}）: {req.Set} の{req.Kind}を早める");
             return Results.Ok(new { ok = true });
         });
+        // 重検・全検明けの編成を、今日の試運転の運行に充当する（unyo が空なら試運転待ちに戻す）
+        g.MapPost("/cars/trial", (HttpContext ctx, TrialRequest req, CarAssign cars, CrewRoster crew, IncidentManager incidents) =>
+        {
+            if (cars.SetTrial(req.Set, req.Unyo) is { } err) return Results.BadRequest(new { message = err });
+            incidents.Note(string.IsNullOrWhiteSpace(req.Unyo) ? $"車両の割り当て（{Who(ctx, crew)}）: {req.Set} の試運転の充当を取り消す" : $"車両の割り当て（{Who(ctx, crew)}）: {req.Set} を試運転（運行{req.Unyo}）に充当");
+            return Results.Ok(new { ok = true });
+        });
+        // 重検・全検明けの試運転の承認（車両部だけ。承認すると運用に戻る）
+        g.MapPost("/cars/approve", (HttpContext ctx, TrialRequest req, CarAssign cars, CrewRoster crew, IncidentManager incidents) =>
+        {
+            if (cars.ApproveTrial(req.Set) is { } err) return Results.BadRequest(new { message = err });
+            incidents.Note($"車両の割り当て（{Who(ctx, crew)}）: {req.Set} の試運転を承認");
+            return Results.Ok(new { ok = true });
+        });
+        g.MapGet("/depots", (CarAssign cars) => Results.Ok(cars.DepotFleet()));
         // 次の日の計画（text が空なら取り消す）
         g.MapPost("/cars/plan", (HttpContext ctx, PlanRequest req, CarAssign cars, CrewRoster crew, IncidentManager incidents) =>
         {
