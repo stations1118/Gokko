@@ -107,6 +107,40 @@ public static partial class RelayCheck
                 }
             });
 
+            yield return ($"{id}: てこを戻した進路の途中に列車が止まっていても、前方の転てつ器は時素で解けない", () =>
+            {
+                var bad = new List<string>();
+                foreach (var r in Open().Data.Routes)
+                {
+                    var path = r.Circuits.Except(r.Overrun).ToList();
+                    for (var i = 0; i < path.Count - 1; i++)   // 着点に入った列車は数えない（着点の区分は時素で解けてよい）
+                    {
+                        var b = Open(); b.Directions(r); b.Take(r);
+                        b.Occ(path[0]); b.Lever(r.Lever, "N"); b.Wait(0.4);
+                        for (var k = 1; k <= i; k++) { b.Occ(path[k]); b.Wait(0.4); }
+                        b.Wait(Math.Max(30, r.GroupTimes?.Max() ?? 0) + 1);
+                        foreach (var (n, was) in r.Points)
+                        {
+                            var at = b.Data.Points.First(p => p.N == n).All.Select(c => path.IndexOf(c)).Where(x => x >= 0).ToList();
+                            if (at.Count == 0 || at.Min() <= i) continue;
+                            Count("途中に止まった列車の前方の転てつ器");
+                            b.TryOp("point", n, was == "N" ? "R" : "L"); b.Wait(6);
+                            if (b.Point(n) != was) bad.Add($"{r.Name}: {path[i]} に止まったままで {n} が動く");
+                        }
+                    }
+                }
+                if (bad.Count > 0) throw new InvalidOperationException($"{bad.Count}件: " + string.Join("、", bad.Take(12)));
+            });
+
+            if (screen == "denshirendo" && File.Exists(Path.Combine(root, "Gokko.Server", "wwwroot", "relaypanel", "stations", id + ".json")))
+                yield return ($"{id}: 接近鎖錠の時素が、信号制御盤のデータと電子連動装置のデータで同じ", () =>
+                {
+                    var (d, p) = (Open().Data, AuditBoard(root, id, "relaypanel").Data);
+                    var bad = d.Routes.Select(r => (r.Name, A: r.ApproachTime ?? d.ApproachTime, B: p.Routes.FirstOrDefault(x => x.Name == r.Name) is { } q ? q.ApproachTime ?? p.ApproachTime : -1))
+                        .Where(x => x.A != x.B).Select(x => $"{x.Name} 電子連動装置 {x.A}秒・信号制御盤 {x.B}秒").ToList();
+                    if (bad.Count > 0) throw new InvalidOperationException(string.Join("、", bad));
+                });
+
             yield return ($"{id}: 接近鎖錠は、接近区間の条件がそろっているときだけかかる", () =>
             {
                 var bad = new List<string>();
