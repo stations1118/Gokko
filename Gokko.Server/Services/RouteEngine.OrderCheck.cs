@@ -180,6 +180,10 @@ public sealed partial class RouteEngine
             }
         }
         if (info.Count == 0) return;
+        // 後運用は、前の列車がその駅に着いてから出る
+        foreach (var p in pending)
+            if (p.After is { } prev && index.TryGetValue((FollowedRun(prev)?.Train ?? prev, p.Station, false), out var arrive) && index.TryGetValue((p.Number, p.Station, true), out var leave))
+                waits.Add(new OrderWait(arrive, leave, ""));
 
         foreach (var (a, b) in _data.SingleTrackSections)
         {
@@ -203,6 +207,7 @@ public sealed partial class RouteEngine
                     if (same && !(manual != null && manual.Contains(mine) && manual.Contains(name))) continue;
                     if (same && run != null && run.Stations.FirstOrDefault(s => s.St.Id == entry) is { } st && !PendingAheadByHand(run, st, entry == a ? b : a, name)) continue;
                     if (other != null && (SectionCleared(other, a, b) || StalledUser(other) || HeldBeforeSection(other, same ? entry : entry == a ? b : a))) continue;
+                    if (run != null && run.Stations.FirstOrDefault(s => s.St.Id == entry) is { } es && FollowCannotCome(run, es, name, order)) continue;
                     if (!index.TryGetValue((name, entry, same), out var from)) continue;
                     var place = $"{_data.Line.StationName(a)}〜{_data.Line.StationName(b)}";
                     waits.Add(new OrderWait(from, to, same

@@ -16,7 +16,7 @@ public static class TakeoverCheck
     {
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
-        foreach (var check in new Action<string, Action<bool, string>>[] { TypedOnly, Enter, NoGap, ReportWhileHanding, Leave, Forced })
+        foreach (var check in new Action<string, Action<bool, string>>[] { TypedOnly, Enter, NoGap, ReportWhileHanding, Leave, Forced, FollowOns })
             try { check(root, Need); }
             catch (Exception e) { bad.Add($"{check.Method.Name}: {e}"); }
         Console.WriteLine($"自動運転の列車の引き継ぎ: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
@@ -318,6 +318,40 @@ public static class TakeoverCheck
             free.Players.Kick(Conn);
             free.Players.Remove(Conn);
             need(free.On(Hamazono) == 0 && free.Players.Ghosts().Count == 0, "フリー運転で切断した列車は、在線を残さない");
+        }
+    }
+
+    /// <summary>
+    /// 走行順に入れる後運用の一覧（AiTrains.FollowPending）: 前の列車が走っている間だけ、前の列車の列番つきで入る。前の列車を手前で打ち切ったら外れる。
+    /// 途中駅で次の列番に読み替わった列車（1651 → 回1651）の後運用（回1750）からも、走っている列車が見つかる
+    /// </summary>
+    private static void FollowOns(string root, Action<bool, string> need)
+    {
+        using (var w = Start(root))
+        {
+            w.Clock.Set(new TimeSpan(12, 50, 0), true);
+            Spawn(w, "浜園", need);
+            w.Ai.SetEnabled(true);
+            string? After() => w.Ai.FollowPending.FirstOrDefault(p => p.Number == "1385C")?.After;
+            Live(w, 8, () => After() != null);
+            need(After() == Train && w.Ai.Pending.Concat(w.Ai.UserPending).All(p => p.Number != "1385C"), $"走っている {Train} の後運用 1385C は、後運用の一覧にだけ入る（前の列車 {After()}）");
+            w.Central.SetStop(Train, "TH67", "打ち切り", InstructionSource.Dispatcher);
+            Live(w, 8, () => After() == null);
+            need(After() == null && Ai(w), $"{Train} を新野崎で打ち切ったら、1385C は外れる（前の列車 {After()}）");
+            w.Central.SetStop(Train, "TH67", null, InstructionSource.Dispatcher);
+            Live(w, 8, () => After() != null);
+            need(After() == Train, "打ち切りを外したら、また入る");
+        }
+        using (var w = Start(root, "16:42:00"))
+        {
+            w.Clock.Set(new TimeSpan(16, 42, 0), true);
+            var (ok, message) = w.Ai.Add("1651", 0, "大道寺");
+            w.Ai.SetEnabled(true);
+            object? Followed() => typeof(RouteEngine).GetMethod("FollowedRun", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                .Invoke(w.Routes, [w.Ai.FollowPending.FirstOrDefault(p => p.Number == "回1750")?.After ?? ""]);
+            string? Run() => Followed() is { } r ? (string?)r.GetType().GetProperty("Train")!.GetValue(r) : null;
+            Live(w, 10, () => Run() == "回1651");
+            need(ok && Run() == "回1651", $"読み替えた列車が、後運用 回1750 の前の列車として見つかる（{message}・{Run()}・前の列車 {w.Ai.FollowPending.FirstOrDefault(p => p.Number == "回1750")?.After}）");
         }
     }
 

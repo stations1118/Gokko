@@ -172,8 +172,16 @@ public sealed partial class AiTrains : BackgroundService
     /// ダイヤグラムの◆で発車時刻を決めていれば、その時刻）、Held は抑止中で出さない、Late は時刻を過ぎても出せていない。
     /// User は、自動では出さないユーザーの列車（まだ乗っていない後運用・行路の列車）。走行順にダイヤの時刻で入れるためだけの一覧（UserPending）で、
     /// 出す時刻を UserPendingGiveUp 過ぎたら入れない（Late にはしない）
+    /// After は、自動運転列車の後運用（FollowPending）の、前の列車の列番。前の列車がその駅に着いてから、続けて・折り返して走る
     /// </summary>
-    public sealed record PendingTrain(string Number, string Station, int? Track, bool TrackFixed, TimeSpan Due, bool Held, bool Late, bool User = false);
+    public sealed record PendingTrain(string Number, string Station, int? Track, bool TrackFixed, TimeSpan Due, bool Held, bool Late, bool User = false, string? After = null);
+
+    /// <summary>
+    /// 走っている・出現前の自動運転列車の後運用（続けて・折り返して走る列番。いくつ先でも）。別の列車としては出さない。走行順にだけ、ダイヤの時刻で入れる。
+    /// 前の列車がいる間は必ず走るので、時刻を過ぎても外さない（前の列車が消えれば一覧からもなくなる）。ロックを取らずに読める
+    /// </summary>
+    public IReadOnlyList<PendingTrain> FollowPending => _followPending;
+    private volatile IReadOnlyList<PendingTrain> _followPending = [];
 
     /// <summary>
     /// ユーザーがまだ乗っていないユーザーの列車（折り返して次になる後運用・行路のこの先の列車・ユーザーの運行番号のこの先の列車）を、
@@ -231,6 +239,7 @@ public sealed partial class AiTrains : BackgroundService
         players.RunsOnFromExit = RunsOnToMisato;
         routes.PendingTrains = () => _pending;
         routes.UserPendingTrains = () => _userPending;
+        routes.FollowPendingTrains = () => _followPending;
         routes.CarsOfTrain = CarsOf; // 運転整理の案で、入りきらない番線を候補から外す
         routes.StopMarkerTable = markers;
         players.GhostDeleted += OnGhostDeleted;
@@ -486,7 +495,8 @@ public sealed partial class AiTrains : BackgroundService
         return false;
     }
 
-    private void CoverChain(DiaTrain? d, HashSet<string> covered)
+    /// <param name="after">後運用の列番 → 前の列車の列番（要るときだけ）。first は、最初の列車の今の列番（d の列番と違うとき）</param>
+    private void CoverChain(DiaTrain? d, HashSet<string> covered, Dictionary<string, string>? after = null, string? first = null)
     {
         // 最初の列車の発車から先へ進んだ時間。1周して翌日の列車（同じ列番）に戻る所で止める: 終夜運転で、最後の列車から最初の列車へつなぐと、
         // 続きが輪になる。止めないと、出現前の2本がお互いを「もう1本の続き」として消し合い、どちらも出なくなる
@@ -495,7 +505,7 @@ public sealed partial class AiTrains : BackgroundService
         var last = d != null ? DepOf(d) : null;
         for (var k = 0; k < 10 && d != null; k++)
         {
-            if (_rail.DiaOf("解" + d.Number) is { } split && covered.Add(split.Number)) CoverChain(split, covered);
+            if (_rail.DiaOf("解" + d.Number) is { } split && covered.Add(split.Number)) { after?.TryAdd(split.Number, k == 0 && first != null ? first : d.Number); CoverChain(split, covered, after); }
             var nextNo = d.Next?.Number ?? (_rail.Turns.TurnOf(d) is { Kind: "折返", Number: { Length: > 0 } tn } ? tn : null);
             if (nextNo == null) break;
             var nd = _rail.DiaOf(nextNo);
@@ -506,6 +516,7 @@ public sealed partial class AiTrains : BackgroundService
                 last = dep;
             }
             covered.Add(RailData.NormalizeTrain(nextNo));
+            after?.TryAdd(RailData.NormalizeTrain(nextNo), k == 0 && first != null ? first : d.Number);
             d = nd;
         }
     }
@@ -2778,6 +2789,33 @@ public sealed partial class AiTrains : BackgroundService
     }
 
     /// <summary>
+    /// 前の列車（さらに前の列車も）が、打ち切りか特発臨で、後運用につながらないか（_lock の中）。打ち切った駅で折り返す指定があれば、つながる（TurnBack と同じ）
+    /// </summary>
+    private bool NoFollow(string? number, Dictionary<string, string> after)
+    {
+        for (var k = 0; k < 10 && number != null; k++, number = after.GetValueOrDefault(number))
+        {
+            var t = _trains.Values.FirstOrDefault(x => x.Number == number);
+            var dia = t?.Dia ?? _rail.DiaOf(number);
+            var cut = t != null ? t.CutStation
+                : dia?.Stops.FirstOrDefault(s => s.StationId is { } id && _central.StopOverride(number, id) == "打ち切り")?.StationId;
+            if (cut != null && _rail.Turns.DirectOf(dia!.Number)?.Station != cut || Rinji?.PendingFor(number) != null) return true;
+            if (t != null) return false;
+        }
+        return false;
+    }
+
+    /// <summary>自動運転列車の後運用を、走行順に入れる一覧（FollowPending）に足す（_lock の中）。駅・時刻は AddUserPending と同じ。</summary>
+    private void AddFollowPending(List<PendingTrain> list, string number, DiaStop start, TimeSpan n, string after)
+    {
+        if (start.StationId is not { } startId || DiaTime.TimeOfDay(start.Dep ?? start.Arr) is not { } due) return;
+        if (_central.OpenAt(number, startId) is { } openAt && DiaTime.Wrap(GameAt(openAt, n) - due) > TimeSpan.Zero) due = GameAt(openAt, n);
+        if (DiaTime.Wrap(due - n) > PendingHorizon) return;
+        var track = _central.TrackOverride(number, startId);
+        list.Add(new PendingTrain(number, startId, track ?? start.Track, track != null, due, _central.IsHeld(number, startId), false, After: after));
+    }
+
+    /// <summary>
     /// ダイヤの列車のうち、始発駅（進路を扱う駅で最初の駅）の発車時刻が近い（2分前から）ものを、その駅に出す。
     /// 出さないもの: ユーザーの列車、もう出した・走っている列番、走っている列車がこのあと続けて・折り返して走る列番。
     /// 番線にほかの列車がいるなどで出せなければ、始発駅で2秒ごとに試し直す（発車時刻から WaitLimits.GiveUp まで。先の駅には出さない）。
@@ -2800,7 +2838,7 @@ public sealed partial class AiTrains : BackgroundService
         }
         lock (_lock)
         {
-            if (!_enabled || now is null) { _pending = []; _userPending = []; }
+            if (!_enabled || now is null) { _pending = []; _userPending = []; _followPending = []; }
             if (!_enabled || now is not { } n || !_clock.IsRunning) return;
             // ロープレ時刻を戻したら、出した記録を消す（もう一度出せるように）
             if (_lastGame is { } lg && DiaTime.Wrap(n - lg) < -TimeSpan.FromMinutes(2)) { _spawned.Clear(); _heldSeen.Clear(); _userRan.Clear(); }
@@ -2832,7 +2870,8 @@ public sealed partial class AiTrains : BackgroundService
             // 走っている列車が、このあと続けて・折り返して走る列番
             // 切り離す列車（解874 など）と、その先の列番（回933）も、元の列車（874）が走っていれば出さない（切り離したときに出る）
             var covered = new HashSet<string>();
-            foreach (var t in _trains.Values) CoverChain(t.Dia, covered);
+            var after = new Dictionary<string, string>(); // 後運用の列番 → 前の列車の列番
+            foreach (var t in _trains.Values) CoverChain(t.Dia, covered, after, t.Number);
             // ユーザーの列車が切り離す車両も（ユーザーの列車の折り返しは、今までどおり自動で出す）
             foreach (var u in users)
                 if (_rail.DiaOf("解" + u) is { } usplit && covered.Add(usplit.Number)) CoverChain(usplit, covered);
@@ -2843,6 +2882,7 @@ public sealed partial class AiTrains : BackgroundService
 
             var pending = new List<PendingTrain>();
             var userPending = new List<PendingTrain>();
+            var followPending = new List<PendingTrain>();
             var runningNumbers = _trains.Values.Select(t => t.Number).ToHashSet();
             // 継続乗務の在線を残している列番も出さない（出すと同じ列番が2本になり、在線を引き継げなくなる。在線は3分で引き継ぐ）
             foreach (var g in snapshot.Where(p => p.ConnectionId.StartsWith(PlayerRegistry.GhostPrefix) && p.TrainNumber.Length > 0)) runningNumbers.Add(RailData.NormalizeTrain(g.TrainNumber));
@@ -2864,6 +2904,7 @@ public sealed partial class AiTrains : BackgroundService
                 if (covered.Contains(number))
                 {
                     if (waiting.Contains(number) && !_trains.Values.Any(t => Runs(t, number)) && !LaterPartActive(dia, activeNow)) AddUserPending(userPending, number, cands[0], n);
+                    else if (after.TryGetValue(number, out var prev)) AddFollowPending(followPending, number, cands[0], n, prev);
                     continue;
                 }
                 var userTrain = users.Contains(number) && !standInDia;
@@ -2916,18 +2957,23 @@ public sealed partial class AiTrains : BackgroundService
             foreach (var p in pending)
             {
                 var c = new HashSet<string>();
-                CoverChain(_rail.DiaOf(p.Number), c);
+                CoverChain(_rail.DiaOf(p.Number), c, after);
                 c.Remove(p.Number);
                 chained.UnionWith(c);
             }
             if (chained.Count > 0)
             {
+                // 出現前の列車の後運用も、走行順には入れておく
+                foreach (var p in pending.Concat(userPending).Where(p => chained.Contains(p.Number) && after.ContainsKey(p.Number)).ToList())
+                    followPending.Add(p with { Late = false, User = false, After = after[p.Number] });
                 pending.RemoveAll(p => chained.Contains(p.Number));
                 todo.RemoveAll(x => chained.Contains(x.Number));
             }
             _pending = pending;
             userPending.RemoveAll(p => chained.Contains(p.Number));
             _userPending = userPending;
+            followPending.RemoveAll(p => NoFollow(p.After, after));
+            _followPending = followPending;
         }
 
         if (jumpRemoved > 0) _log.Note($"にぎやかし: ロープレ時刻が飛んだので、走っていた自動運転列車 {jumpRemoved}本を消して、新しい時刻で出し直します");
