@@ -101,7 +101,7 @@ public sealed class RadioSettingsForm : Form
         mic.Controls.Add(_micState);
 
         // ---- 引き継ぎの会話 ----
-        var handover = NewCard(page, "引き継ぎの会話", "ダイヤ運転中、駅の停止位置の前後20mでは、交代の相手と話せるようにマイクが自動で入になります。");
+        var handover = NewCard(page, "引き継ぎの会話", "ダイヤ運転中、駅の停止位置の前後20mでは、交代の相手や添乗と話せるようにマイクが自動で入になります。");
         AddCheck(handover, "自分の声をミュートする", "相手の声は聞こえます（音量は連絡音量と同じ）。",
             settings.HandoverMute, v => settings.HandoverMute = v);
 
