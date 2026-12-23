@@ -1674,14 +1674,12 @@ public sealed partial class RouteEngine
 
     /// <summary>司令員が入れたままの走行順と、入れた順番（試算中の仮の指示は、いちばん新しいものとして扱う）。</summary>
     private (IReadOnlyList<string>? List, long Stamp) EnteredSectionOrder(string a, string b) =>
-        _whatIf != null && _whatIf.SectionOrders.TryGetValue(WhatIf.SectionKey(a, b), out var o) ? (Running(o), long.MaxValue)
-            : (Running(_central.SectionOrder(a, b)), _central.SectionStamp(a, b));
+        _whatIf != null && _whatIf.SectionOrders.TryGetValue(WhatIf.SectionKey(a, b), out var o) ? (InSectionOrder(o), long.MaxValue)
+            : (InSectionOrder(_central.SectionOrder(a, b)), _central.SectionStamp(a, b));
 
     /// <summary>
-    /// 手で決めた並びのうち、いま走っている列車だけ（なければ null）。出現前の列車・消えた列車・列番が変わる前の列番は、手の並びに入れない。
-    /// 入れたままにすると、並べ直し（Reorder）でその列車の位置が末尾に足され、並びの列車が並びにない列車の後ろへずれた。
-    /// また、出現前の列車を手の並びに固定で入れると、出るのが遅れたときに、並びのあとの列車がみな出現前の列車を待つ線になった
-    /// （08:05 に 806A の水越の発が、08:43 に出る 848 を待って約39分遅れる線。2026-11-30）。出現前の列車は、自動の順（ダイヤの時刻）の位置で待つ・待たれる
+    /// 手で決めた出発順序のうち、いま走っている列車だけ（なければ null）。出現前の列車・消えた列車・列番が変わる前の列番は、手の並びに入れない。
+    /// 出発順序の表には、走っている列車しか出ない（走行順は InSectionOrder）
     /// </summary>
     private IReadOnlyList<string>? Running(IReadOnlyList<string>? list)
     {
@@ -1690,7 +1688,29 @@ public sealed partial class RouteEngine
         return running.Count > 0 ? running : null;
     }
 
-    /// <summary>手で決める並びから、いま走っていない列車（出現前など）を除く。司令用管理画面から入れるとき（RouteEngine の外から）。</summary>
+    /// <summary>
+    /// 手で決めた走行順のうち、走っている列車と、出現前・乗務前の列車（OrderPendingTrains）だけ（なければ null）。
+    /// 走行順の表には出現前・乗務前の列車も並び、司令員が並べ替えられるので、決めた順のまま使う（前は外していたので、決定しても所定の順に戻っていた）。
+    /// 抑止中・時刻を過ぎても出せていない列車は、自動の順（AutoSectionOrder）に入らないので待たない（PlaceManual）。並びには残り、出れば決めた順で走る。
+    /// 消えた列車・運休した列車・列番が変わる前の列番は使わない
+    /// </summary>
+    private IReadOnlyList<string>? InSectionOrder(IReadOnlyList<string>? list)
+    {
+        var known = list?.Where(t => RunByTrain(t) != null || IsOrderPending(t)).ToList();
+        return known is { Count: > 0 } ? known : null;
+    }
+
+    /// <summary>走行順に入れる、出現前・乗務前の列車か（ダイヤ運転中だけ）。</summary>
+    private bool IsOrderPending(string train) => DiaMode && OrderPendingTrains().Any(p => p.Number == train);
+
+    /// <summary>司令用管理画面から入れる走行順から、走っていない・これから出る予定もない列車を除く（RouteEngine の外から）。</summary>
+    public List<string>? OnlyInSectionOrder(IEnumerable<string>? trains)
+    {
+        if (trains == null) return null;
+        lock (_lock) return InSectionOrder(trains.ToList())?.ToList() ?? [];
+    }
+
+    /// <summary>手で決める出発順序から、いま走っていない列車（出現前など）を除く。司令用管理画面から入れるとき（RouteEngine の外から）。</summary>
     public List<string>? OnlyRunning(IEnumerable<string>? trains)
     {
         if (trains == null) return null;
