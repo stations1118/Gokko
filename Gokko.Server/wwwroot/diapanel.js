@@ -1939,13 +1939,13 @@
       update(d) {
         const c = (d && d.continues) || [], a = (d && d.appear) || [], ps = (d && d.players) || [];
         const left = (t) => Math.max(0, Math.round((Date.parse(t) - GokkoClock.now()) / 1000));
-        const until = (x) => x.auto ? "3分で自動運転に引き継ぎ" : new Date(x.until).getFullYear() > 9000 ? "消すまで残す"
+        const until = (x) => x.auto ? "3分で引き継ぎ" : new Date(x.until).getFullYear() > 9000 ? "消すまで残す"
           : `あと${Math.floor(left(x.until) / 60)}分${left(x.until) % 60}秒`;
         const html = `<div class="row" style="margin-bottom:4px"><b title="運転画面を出たあとも在線を残している列車。同じ番線から次のシナリオを始めると、新しい列番になります">継続乗務申請</b>
             </div>
-          ${c.length === 0 ? `<div class="muted">継続乗務申請はありません</div>` : `<table class="ft">${cols(90, 100, 0, 230, 240)}${c.map((x) =>
+          ${c.length === 0 ? `<div class="muted">継続乗務申請はありません</div>` : `<table class="ft">${cols(80, 80, 0, 96, 250)}${c.map((x) =>
             `<tr data-k="${esc(x.id)}"><td>${trainTag(x.train)}</td><td>${esc(x.name || "")}</td><td class="muted">${esc(x.circuits.join(" "))}</td>
-              <td style="font-size:12px">${hhmm(Date.parse(x.since), true)} から・${until(x)}</td>
+              <td style="font-size:12px">${hhmm(Date.parse(x.since), true)} から<br>${until(x)}</td>
               <td style="white-space:nowrap">${x.auto ? `<button data-ghost-auto="${esc(x.id)}">自動運転に引き継ぐ</button> ` : ""}<button class="danger" data-ghost="${esc(x.id)}" data-train="${esc(x.train)}">在線を消す</button></td></tr>`).join("")}</table>`}
           <div class="row" style="margin:8px 0 4px"><b title="サーバーの列車として扱っていない列車">出現待ち</b>
             </div>
