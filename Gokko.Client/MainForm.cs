@@ -1509,6 +1509,7 @@ public sealed partial class MainForm : Form
             _planGrid.Rows.Clear();
             _planKey = "";
             _planShown = [];
+            if (_server.Mode != ShareMode.Shared) _crewPanel?.SetPlan([], false, null, null); // 在線共有をやめた。つなぎ直している間は、前の予定を使い続ける
             _departButton.Enabled = false;
             ApplyShunt(null, false, false);
             SetIgnoreShown(false);

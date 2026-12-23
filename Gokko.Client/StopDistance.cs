@@ -171,10 +171,11 @@ public sealed partial class StopDistance
 
     /// <summary>
     /// 止まった停目の、シナリオの距離での位置（次の駅までの起点）。シナリオで通過する駅の位置は停目から数十 m ずれることがあるので、
-    /// 前の起点から測った距離で決める。
+    /// 前の起点から測った距離で決める。起点を付け直す前に呼ぶ（止まっている間に何度呼んでも同じ値になる）。traveled は停目を走った距離で。
     /// </summary>
-    private static double ScenarioAt(GameStop stop, StopDistanceResult r) =>
-        stop.ScenarioPasses ? stop.TotalLength - r.Rough + r.Remaining : stop.TotalLength;
+    private double ScenarioAt(GameStop stop, double traveled) =>
+        !stop.ScenarioPasses ? stop.TotalLength
+        : _anchorScenario is { } a && _anchorTraveled is { } t ? a + (traveled - t) : traveled;
 
     /// <summary>今の残り距離。ゲームの値が来るたびに呼ぶ。</summary>
     public StopDistanceResult Update(StopDistanceInput x)
@@ -192,7 +193,7 @@ public sealed partial class StopDistance
             var back = Compute(x, _doneIndex);
             if (Math.Abs(back.Remaining) <= StoppedWithin)
             {
-                _anchorScenario = ScenarioAt(x.Stations[_doneIndex], back);
+                _anchorScenario = ScenarioAt(x.Stations[_doneIndex], x.Traveled + back.Remaining);
                 _anchorTraveled = x.Traveled + back.Remaining;
                 return back;
             }
@@ -208,7 +209,7 @@ public sealed partial class StopDistance
             {
                 // 止まった: ここを起点にする（止まっている間はこの駅の残りを出し続け、走り出したら次の駅へ）
                 _doneIndex = target;
-                _anchorScenario = ScenarioAt(x.Stations[target], r);
+                _anchorScenario = ScenarioAt(x.Stations[target], x.Traveled + r.Remaining);
                 _anchorTraveled = x.Traveled + r.Remaining;
                 return r;
             }
@@ -234,7 +235,7 @@ public sealed partial class StopDistance
             var r = Compute(x, target);
             if (x.Speed < StoppedSpeed && Math.Abs(r.Remaining) <= StoppedWithin && x.Stations[target].Stops)
             {
-                _anchorScenario = x.Stations[target].ScenarioPasses ? x.Stations[target].TotalLength - r.Rough : x.Stations[target].TotalLength;
+                _anchorScenario = ScenarioAt(x.Stations[target], x.Traveled);
                 _anchorTraveled = x.Traveled;
             }
             if (r.Remaining < -_passedBeyond)
@@ -296,7 +297,7 @@ public sealed partial class StopDistance
     private (string Track, bool Seen) ActualTrack(StopDistanceInput x, int index, string station, string dir, string scenarioTrack)
     {
         var rows = _rows.Values.Where(r => r.Dir == dir && r.Station == station && r.Track.Length > 0).ToList();
-        if (rows.Count == 0) return (scenarioTrack, true);
+        if (rows.Count == 0) return (scenarioTrack, scenarioTrack.Length == 0);
         if (rows.FirstOrDefault(r => r.Circuit != null && x.OwnCircuits.Contains(r.Circuit)) is { } inside)
         {
             _seenTrack = (index, inside.Track);

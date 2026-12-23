@@ -73,10 +73,12 @@ public static class AutoConductorStopsCheck
         public List<string> Noticed { get; } = [];
         public StopDistanceResult Last { get; private set; } = StopDistanceResult.Nothing;
         public string Note => _conductor.Note;
+        public List<string> Messages { get; } = [];
 
         public Ride Step(double pos, float speed, string[] circuits, params GameSignal[] signals)
         {
             _conductor.Press = a => { Pressed.Add(a); _closed = a.StartsWith("DoorCls"); };
+            _conductor.Message = Messages.Add;
             _conductor.Hold = (name, on) => { if (name == "Buzzer" && on && speed > 5 && Noticed.LastOrDefault() != Last.Station) Noticed.Add(Last.Station); };
             var applied = plan.Apply(_stops);
             Last = _distance.Update(new StopDistanceInput(pos, speed, 6, applied, signals, circuits));
@@ -132,6 +134,18 @@ public static class AutoConductorStopsCheck
         for (var d = 600; d > 0; d -= 5) r.Step(1000 - d, 60, [], new GameSignal("乙信号", "G", d + 10));
         need(r.Last.Station == "丙" && r.Noticed.Count == 0, $"ダイヤで通過の駅は停車予告を鳴らさず、その先の駅を出す（{r.Last.Station}）");
 
+        // シナリオに合わせてその駅に止まっても、次の駅の名前で知らせない
+        r.RunTo(1000, "乙信号", ["乙T"], 5, 5);
+        need(r.Pressed.Count == 0 && r.Messages.Count == 0, $"ダイヤで通過の駅に止まっても、開けず、知らせない（{string.Join("・", r.Messages)}）");
+
+        // 止まっている間に予定が届いて停車駅になれば、開ける
+        var plan = Plan(null);
+        var late = new Ride(Line(stopsAtB: false), plan, "101").RunTo(1000, "乙信号", ["乙T"], 5);
+        need(late.Pressed.Count == 0, "前提: 予定が届くまではシナリオどおり通過の駅");
+        plan.Set([], Dia());
+        late.RunTo(1000, "乙信号", ["乙T"], 5, 0);
+        need(late.Pressed.SequenceEqual(["DoorOpnLeft"]), $"止まったあとに予定が届いても開ける（{string.Join("・", late.Pressed)}、{late.Note}）");
+
         var all = Dia().Select(x => new DiaStopView { Name = x.Name, StopType = "通過" }).ToList();
         var kept = Plan(all).Apply([.. Line().Select((s, i) => i == 2 ? s with { Operation = true } : s)]);
         need(kept.Select(s => s.Stops).SequenceEqual([true, false, true, true]), $"最初・最後の駅と運転停車は残す（{string.Join("・", kept.Select(s => s.Stops))}）");
@@ -154,6 +168,27 @@ public static class AutoConductorStopsCheck
         var r = new Ride(Line(stopsAtB: false, shiftB: 40), Plan(Dia()), "101").RunTo(1000, "乙信号", ["乙T"], 40);
         r.Step(1100, 60, []);
         need(r.Last.Station == "丙" && Math.Abs(r.Last.Remaining - 900) < 1, $"次の駅までの残りは 900m（{r.Last.Station} {r.Last.Remaining:0}m）");
+
+        // 停目の位置が違う番線に入り、停目から 1.5m ずれて長く止まっても、起点はずれていかない（ホームの位置の数え方も）
+        var table = new StopTargetTable
+        {
+            Targets =
+            [
+                new() { Station = "丙", Dir = "up", Track = "1", Signal = "丙出発1", Before = 10, Circuit = "丙1T", Markers = [new() { Cars = 6, Offset = 20 }] },
+                new() { Station = "丙", Dir = "up", Track = "2", Signal = "丙出発2", Before = 10, Circuit = "丙2T" },
+            ],
+        };
+        var stops = Line(trackC: "2").Select(s => s.Name == "丙" ? s with { ScenarioPasses = true } : s with { Stops = s.Name != "乙" }).ToList();
+        foreach (var d in new[] { new StopDistance(table), new StopDistance(table, true, 50) })
+        {
+            StopDistanceResult At(double pos, double v, double? signal) => d.Update(new StopDistanceInput(pos, v, 6, stops, signal is { } m ? [new GameSignal("丙出発1", "G", m)] : [], ["丙1T"]));
+            At(0, 0, null);
+            for (var pos = 100; pos < 1970; pos += 10) At(pos, 60, null);
+            for (var i = 0; i < 1000; i++) At(1981.5, 0, 28.5);
+            for (var pos = 1990; pos < 2200; pos += 10) At(pos, 60, null);
+            var next = At(2200, 60, null);
+            need(next.Station == "丁" && Math.Abs(next.Remaining - 800) < 5, $"長く止まったあとも、次の駅までの残りは 800m（{next.Station} {next.Remaining:0}m）");
+        }
     }
 
     /// <summary>入った番線を軌道回路で確かめられないときは、シナリオの番線の側を開けない。</summary>
