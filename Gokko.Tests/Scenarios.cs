@@ -1738,21 +1738,61 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         ]),
 
         // 11/29 本番の報告: ユーザーが列番を入れた（次の列番がユーザーの列車になった）自動運転の列車が「ここで消します」のまま消えず、
-        // 新野崎1番線に止まり続けて後ろが詰まった。消す印を毎周期付け直していて、消す条件（印から60秒）に届かなかった。
+        // 新野崎1番線に止まり続けて後ろが詰まった。今は、列番を入れただけではユーザーの列車としない（2026-12-23 ユーザー）ので、そのまま折り返して走る。
         // 1260: 新野崎1番線 12:31:25 着 → 入換で引き上げて 1261（12:52）。1261 をユーザーが入れたまま来ない
-        new("新野崎1番でユーザーの列番に引き継ぐ", "12:20", 20, "1261 の列番を確定したまま来ない。新野崎1番線に着いた自動運転の 1260 は、引き上げずに消える（番線をふさぎ続けない）",
+        new("列番を入れただけの折り返しを走らせる", "12:20", 38, "1261 の列番を確定したまま来ない。新野崎1番線に着いた自動運転の 1260 は、入換で引き上げて 1261 になり、時刻どおり走る",
         [
             new(0.5, "1261 の列番を確定する（運転画面にはまだ入らない）", async d =>
             {
                 await d.JoinPlayerAsync("1261", [], inGame: false);
                 d.Log($"1261 を確定した（運転画面の外）。自動運転の 1260: {await d.AiStatusAsync("1260") ?? "いない"}");
             }),
-            new(14, "自動運転の 1260 が新野崎1番線で消えている", async d =>
+            new(37, "1260 は 1261 になり、新野崎を出ている", async d =>
             {
                 var ai = await d.AiTrainsAsync();
-                if (ai.Contains("1260")) throw new InvalidOperationException($"自動運転の 1260 が消えていません: {await d.AiStatusAsync("1260")}");
-                if (ai.Contains("1261")) throw new InvalidOperationException($"ユーザーの列車 1261 を自動運転で出しています: {await d.AiStatusAsync("1261")}");
-                d.Log("1260 は新野崎1番線で消えた");
+                if (ai.Contains("1260")) throw new InvalidOperationException($"自動運転の 1260 のままです: {await d.AiStatusAsync("1260")}");
+                if (!ai.Contains("1261")) throw new InvalidOperationException("自動運転の 1261 が走っていません（列番を入れただけで消した）");
+                if (await d.StatusAtAsync("1261", "TH67") is { } st) throw new InvalidOperationException($"1261 がまだ新野崎を出ていません（{st}）");
+                d.Log($"自動運転の 1261: {await d.AiStatusAsync("1261")}");
+            })
+        ]),
+
+        // 赤山町の引き継ぎを、ほかの駅にも広げたもの（2026-12-23 ユーザー）。1284C: 館浜 12:44:00 発 → 浜園1番線 12:52:10 着・12:52:40 発 → 大道寺 13:00:15 着
+        new("途中の駅で先に始めて抜ける", "12:42", 20, "自動運転の 1284C が浜園に着く前に、ユーザーが浜園1番線で 1284C を始める。着くまで出現待ちにし、着いたら引き継ぐ。運転画面を出たら、残った在線を操作ですぐに自動運転へ引き継ぐ",
+        [
+            new(0.5, "1284C の列番を確定する（運転画面にはまだ入らない）", async d => await d.JoinPlayerAsync("1284C", [], inGame: false)),
+            new(6, "自動運転の 1284C が走っている。ユーザーが浜園1番線で運転画面に入る", async d =>
+            {
+                if (!(await d.AiTrainsAsync()).Contains("1284C")) throw new InvalidOperationException("自動運転の 1284C が走っていません（列番を入れただけで消した）");
+                d.EnterPlayer(["TH70_1RAT"]);
+            }),
+            new(7.5, "1284C が出現待ちで、自動運転の 1284C は走り続けている", async d =>
+            {
+                var reason = await d.AppearReasonAsync("1284C");
+                if (reason?.StartsWith("自動運転の ", StringComparison.Ordinal) != true) throw new InvalidOperationException($"1284C が浜園で待っていません（出現待ちの理由: {reason ?? "なし"}）");
+                if (!(await d.AiTrainsAsync()).Contains("1284C")) throw new InvalidOperationException("着く前に、自動運転の 1284C を消しています");
+                d.Log($"1284C は出現待ち: {reason}");
+            }),
+            new(11.5, "1284C を引き継いだ。浜園の出発の進路が来ている。運転画面を出る", async d =>
+            {
+                if (await d.AppearReasonAsync("1284C") is { } reason) throw new InvalidOperationException($"1284C がまだ出現待ちです: {reason}");
+                if ((await d.AiTrainsAsync()).Contains("1284C")) throw new InvalidOperationException($"自動運転の 1284C が残っています: {await d.AiStatusAsync("1284C")}");
+                var routes = d.PlayerRoutes();
+                if (!routes.Any(r => r.Interlocking.StartsWith("浜園", StringComparison.Ordinal))) throw new InvalidOperationException($"引き継いだ 1284C のゲームに、浜園の進路が来ていません（{string.Join(" ", routes.Select(r => r.RouteName))}）");
+                d.LeavePlayer();
+            }),
+            new(12.5, "残った在線を、操作で自動運転に引き継ぐ", async d =>
+            {
+                var ids = await d.GhostIdsAsync("1284C");
+                if (ids.Count != 1) throw new InvalidOperationException($"1284C の継続乗務の在線が {ids.Count}本です");
+                await d.PostAsync("continue/auto", new { id = ids[0] });
+                if ((await d.GhostsAsync()).Contains("1284C") || !(await d.AiTrainsAsync()).Contains("1284C")) throw new InvalidOperationException("1284C を自動運転に引き継いでいません");
+                d.Log($"自動運転の 1284C: {await d.AiStatusAsync("1284C")}");
+            }),
+            new(18, "自動運転の 1284C が浜園を出ている", async d =>
+            {
+                if (await d.StatusAtAsync("1284C", "TH70") is { } st) throw new InvalidOperationException($"1284C がまだ浜園を出ていません（{st}）");
+                d.Log($"自動運転の 1284C: {await d.AiStatusAsync("1284C") ?? "いない"}");
             })
         ]),
 
@@ -1760,18 +1800,19 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         // 運転画面の外で同じ列番を入れたまま接続している（在線を残して出た本人）と、番線の在線の引き継ぎが「プレイヤーが運転しています」で
         // いつまでも失敗していた。2283C は館浜2番線 22:33:25 着 → 折り返し 2382B（23:00 発）。館浜2番線は次に 24:00 まで使わない。
         // 引き継ぎは在線を残してから実際の時刻で3分（8倍速ならロープレ時刻で24分）
-        new("館浜で継続乗務の在線を引き継ぐ", "22:20", 52, "2382B を確定しておき、館浜2番線で運転画面に入って出る（接続したまま）。自動運転の 2283C は着いたら消え、残した 2382B の在線は3分で自動運転の列車が引き継ぐ",
+        new("館浜で継続乗務の在線を引き継ぐ", "22:20", 52, "2382B を確定しておき、館浜2番線で運転画面に入って出る（接続したまま）。自動運転の 2283C は着いて 2382B になり、入ったユーザーに引き継ぐ。残した 2382B の在線は3分で自動運転の列車が引き継ぐ",
         [
             new(0.5, "2382B の列番を確定する（運転画面にはまだ入らない）", async d =>
             {
                 await d.JoinPlayerAsync("2382B", [], inGame: false);
                 d.Log($"2382B を確定した（運転画面の外）。自動運転の 2283C: {await d.AiStatusAsync("2283C") ?? "いない"}");
             }),
-            new(15, "自動運転の 2283C が館浜2番線で消えている。2382B が館浜2番線で運転画面に入る", async d =>
+            new(15, "自動運転の 2283C が館浜2番線で 2382B になっている。ユーザーが館浜2番線で運転画面に入る", async d =>
             {
                 if ((await d.AiTrainsAsync()).Contains("2283C")) throw new InvalidOperationException($"自動運転の 2283C が消えていません: {await d.AiStatusAsync("2283C")}");
                 d.EnterPlayer(["TH76_5LBT"]);
-                d.Log("2283C は消えた。2382B（ユーザーの代わり）が館浜2番線で運転画面に入った");
+                if (!(await d.AiTrainsAsync()).Contains("2382B")) throw new InvalidOperationException("自動運転の 2382B がいません（列番を入れただけで消した）");
+                d.Log("2382B（ユーザーの代わり）が館浜2番線で運転画面に入った");
             }),
             new(17, "2382B が在線に出ている。運転画面を出る（接続したまま、列番も入れたまま）", async d =>
             {
@@ -2241,7 +2282,9 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         // 本番と同じく、列番を変えるのは 2095C の藤江の発車時刻（22:46:05）より後にする（それまで 2095C の藤江の出発が開かず、
         // 「折り返す列車（5273 → 5272B）」か「走行順待ち（… 5272B（乗務前）が先）」で待つことを見る）。
         // ユーザーの代わりは走らないので、5272B に出発の進路が出たら運転画面を出て、残る継続乗務の在線を消す（2095C はそのあと大道寺へ。
-        // 消したあと、自動運転の 5272B が大道寺に出ても、藤江で 2095C と行き違うので詰まらない）
+        // 消したあと、自動運転の 5272B が大道寺に出ても、藤江で 2095C と行き違うので詰まらない）。
+        // ユーザーは 5273 が着く前に始めるので、自動運転の 5273 が着くまで出現待ちになる（2026-12-23 ユーザー）。その間も、着いて引き継いだあとも、
+        // 5272B は「乗務前」で走行順に入る
         new("ユーザーの列車の折り返しを単線区間で待つ", "22:30", 27, "ユーザーの代わりが 5273 で大道寺4番線にいる（後運用 5272B 22:43 発）。対向の 2095C は、5272B が出るまで藤江の出発を開けない。5272B に列番を変えると出発の進路が出る",
         [
             new(2.5, "5273 で大道寺4番線に出る（動かない）", async d =>
@@ -2249,16 +2292,20 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 await d.JoinPlayerAsync("5273", ["TH65_12LT"]);
                 d.Log("5273（ユーザーの代わり）が大道寺4番線で運転画面に入った");
             }),
-            new(4, "5273 が在線に出ている", d => NoDiaAppearedAsync(d, "5273", "TH65")),
-            new(5, "藤江〜大道寺の走行順に、まだ乗っていない 5272B が 2095C より先に入っている", async d =>
+            new(4, "5273 は、自動運転の 5273 が着くまで出現待ち", async d =>
             {
-                var order = await d.SectionOrderAsync("TH64", "TH65");
-                d.Log($"藤江〜大道寺の走行順: {string.Join("・", order)}");
-                var a = order.IndexOf("5272B");
-                var b = order.IndexOf("2095C");
-                if (a < 0 || b < 0 || b < a) throw new InvalidOperationException($"5272B が 2095C より先に走行順に入っていません: {string.Join("・", order)}");
+                var reason = await d.AppearReasonAsync("5273");
+                if (reason?.StartsWith("自動運転の ", StringComparison.Ordinal) != true) throw new InvalidOperationException($"5273 が大道寺で待っていません（出現待ちの理由: {reason ?? "なし"}）");
+                if (!(await d.AiTrainsAsync()).Contains("5273")) throw new InvalidOperationException("着く前に、自動運転の 5273 を消しています");
             }),
-            .. Every(5.2, 16.4, 0.1, "2095C の藤江の出発が開かない（5272B が先）", d => TurnbackWatchAsync(d, false)),
+            new(5, "出現待ちの間も、藤江〜大道寺の走行順に、まだ乗っていない 5272B が 2095C より先に入っている", d => BeforeInFujieAsync(d, "5272B", "2095C")),
+            new(9.5, "着いた自動運転の 5273 を引き継ぎ、在線に出ている", async d =>
+            {
+                if ((await d.AiTrainsAsync()).Contains("5273")) throw new InvalidOperationException($"自動運転の 5273 が残っています: {await d.AiStatusAsync("5273")}");
+                await NoDiaAppearedAsync(d, "5273", "TH65");
+            }),
+            new(10, "藤江〜大道寺の走行順に、まだ乗っていない 5272B が 2095C より先に入っている", d => BeforeInFujieAsync(d, "5272B", "2095C")),
+            .. Every(4.2, 16.4, 0.1, "2095C の藤江の出発が開かない（5272B が先。出現待ちの間も）", d => TurnbackWatchAsync(d, false)),
             new(16.45, "2095C は藤江で、折り返す 5273（5272B）を待っている", async d =>
             {
                 var st = await d.StatusAtAsync("2095C", "TH64") ?? throw new InvalidOperationException("2095C の列車別設定に藤江がありません");
@@ -2279,19 +2326,42 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
             new(26.5, "2095C は藤江を出た（詰まっていない）", d => PassedAsync(d, "2095C", "TH64"))
         ]),
 
+        // 上と同じ所で、ユーザーが後運用の列番（5272B）で先に始める。自動運転の 5273 が着いて終わったら、消えたあとの間を置かずに引き継ぐ
+        new("後運用の列番で先に始めて単線区間の順を守る", "22:30", 22, "自動運転の 5273 が大道寺4番線に着く前に、ユーザーが後運用の 5272B を同じ番線で始める。着くまで出現待ちにし、着いたら引き継ぐ。対向の 2095C は、5272B が出るまで藤江の出発を開けない",
+        [
+            new(2.5, "5272B で大道寺4番線に出る（動かない）", async d => await d.JoinPlayerAsync("5272B", ["TH65_12LT"])),
+            new(4, "5272B は、自動運転の 5273 が着くまで出現待ち", async d =>
+            {
+                var reason = await d.AppearReasonAsync("5272B");
+                if (reason?.StartsWith("自動運転の ", StringComparison.Ordinal) != true) throw new InvalidOperationException($"5272B が大道寺で待っていません（出現待ちの理由: {reason ?? "なし"}）");
+                if (!(await d.AiTrainsAsync()).Contains("5273")) throw new InvalidOperationException("着く前に、自動運転の 5273 を消しています");
+            }),
+            new(5, "出現待ちの間も、藤江〜大道寺の走行順に 5272B が 2095C より先に入っている", d => BeforeInFujieAsync(d, "5272B", "2095C")),
+            new(10, "着いた自動運転の 5273 を引き継ぎ、5272B が在線に出ている", async d =>
+            {
+                if ((await d.AiTrainsAsync()).Contains("5273")) throw new InvalidOperationException($"自動運転の 5273 が残っています: {await d.AiStatusAsync("5273")}");
+                await NoDiaAppearedAsync(d, "5272B", "TH65");
+            }),
+            new(10.1, "藤江〜大道寺の走行順に、5272B が 2095C より先に入っている", d => BeforeInFujieAsync(d, "5272B", "2095C")),
+            .. Every(10.2, 16, 0.1, "5272B の出発の進路を待つ（2095C の藤江の出発は開かない）", d => TurnbackWatchAsync(d, true)),
+            new(16.5, "5272B に大道寺の出発の進路が出た", d =>
+                d.Recall("departed").Count > 0 ? Task.CompletedTask
+                    : throw new InvalidOperationException($"5272B に大道寺の出発の進路が出ません（見た待ち: {string.Join("／", d.Recall("wait").Select(x => $"{x.Train}: {x.Station}"))}）"))
+        ]),
+
         // まだ乗っていないユーザーの列車も、始発駅の出発順序にダイヤの時刻で入る（12-20 大道寺の詰まりの直しで足した）。
-        // 回1107A（駒野5番線 11:49 発。回1106A が 11:38:10 に着いて折り返す）をユーザーの列番として確定しておく（運転画面には入らない）。
-        // 自動運転の 回1106A は着いたら消え、回1107A は「乗務前」として出発順序に入る。下りの 1161（駒野3番線 11:53 発）の出発 2L は、
+        // 回1107A（駒野5番線 11:49 発。回1106A が 11:38:10 に着いて折り返す）の前の 回1106A を、ユーザーが駒野5番線で引き継ぎ、列番を変えないまま止まる。
+        // 回1107A は同じ運行番号の続きなので自動運転では出さず、「乗務前」として出発順序に入る。下りの 1161（駒野3番線 11:53 発）の出発 2L は、
         // 回1107A の出発 3L と本線で重なるので、1161 は「出発順序待ち（回1107A（乗務前）が先）」で待つ。ユーザーが乗らないまま
         // 発車時刻から10分（AiTrains.UserPendingGiveUp）過ぎると、回1107A は外れて 1161 が出る（ずっと待たせない）
-        new("まだ乗っていないユーザーの始発列車を出発順序で待つ", "11:30", 35, "回1107A をユーザーの列番として確定し、乗らないままにする。駒野で 1161 は 回1107A（乗務前）を出発順序で待ち、発車時刻から10分で外れて出る",
+        new("まだ乗っていないユーザーの始発列車を出発順序で待つ", "11:30", 35, "駒野に着いた 回1106A をユーザーが引き継ぎ、折り返しの 回1107A に列番を変えないままにする。駒野で 1161 は 回1107A（乗務前）を出発順序で待ち、発車時刻から10分で外れて出る",
         [
-            new(0.5, "回1107A の列番を確定する（運転画面には入らない）", async d =>
+            new(0.5, "回1106A を駒野5番線で始める（自動運転の 回1106A が着いたら引き継ぐ）", async d =>
             {
-                await d.JoinPlayerAsync("回1107A", [], inGame: false);
-                d.Log("回1107A を確定した（運転画面の外）");
+                await d.JoinPlayerAsync("回1106A", ["TH75_5T"]);
+                d.Log("回1106A（ユーザーの代わり）が駒野5番線で運転画面に入った");
             }),
-            .. Every(19, 28.9, 0.1, "1161 の駒野の出発が、回1107A の発車時刻から10分たつまで開かない", async d =>
+            .. Every(19, 28.6, 0.1, "1161 の駒野の出発が、回1107A の発車時刻から10分たつまで開かない", async d =>
             {
                 if (await d.StatusAtAsync("1161", "TH75") is not { } st) return;
                 if (d.Recall("wait").All(x => x.Station != st))
@@ -3184,6 +3254,15 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         if (await d.AppearReasonAsync(train) is { } reason) throw new InvalidOperationException($"{train} が出現待ちのままです: {reason}");
         var st = await d.StatusAtAsync(train, station) ?? throw new InvalidOperationException($"{train} の列車別設定に {station} がありません");
         d.Log($"{train} は在線に出た（{station}: {st}）");
+    }
+
+    /// <summary>藤江〜大道寺の走行順で、first が second より先に入っている。</summary>
+    private static async Task BeforeInFujieAsync(Driver d, string first, string second)
+    {
+        var order = await d.SectionOrderAsync("TH64", "TH65");
+        d.Log($"藤江〜大道寺の走行順: {string.Join("・", order)}");
+        var (a, b) = (order.IndexOf(first), order.IndexOf(second));
+        if (a < 0 || b < 0 || b < a) throw new InvalidOperationException($"{first} が {second} より先に走行順に入っていません: {string.Join("・", order)}");
     }
 
     /// <summary>

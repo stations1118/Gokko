@@ -1994,10 +1994,16 @@
     };
   }
 
-  // 継続乗務申請（運転画面を出たあとも残している在線。5分で消える）と、出現待ちの列車
+  // 継続乗務申請（運転画面を出たあとも残している在線。フリー運転は5分で消え、ダイヤ運転中は3分で自動運転が引き継ぐ）と、出現待ちの列車
   function continuePanel({ el, act }) {
     // 誤操作を防ぐため、在線を消す・参加者を切断するのどちらも「はい／いいえ」で確かめる
     el.addEventListener("click", async (ev) => {
+      const auto = ev.target.closest("button[data-ghost-auto]");
+      if (auto) {
+        auto.disabled = true;
+        try { await act("POST", "/continue/auto", { id: auto.dataset.ghostAuto }); } finally { auto.disabled = false; }
+        return;
+      }
       const g = ev.target.closest("button[data-ghost]");
       if (g) {
         if (await ask("残している在線を消しますか？", `${g.dataset.train} の継続乗務申請（残している在線）を消します。元に戻せません`))
@@ -2005,21 +2011,21 @@
         return;
       }
       const k = ev.target.closest("button[data-kick]");
-      if (k && await ask("この参加者を切断しますか？", `${k.dataset.train || "列番なし"}${k.dataset.name ? `（${k.dataset.name}）` : ""} の接続を切ります（その人のクライアントは、つなぎ直すまで切れたままになります）`))
+      if (k && await ask("この参加者を切断しますか？", `${k.dataset.train || "列番なし"}${k.dataset.name ? `（${k.dataset.name}）` : ""} の接続を切ります（その人のクライアントは、つなぎ直すまで切れたままになります）。ダイヤ運転中は、列車を自動運転が引き継ぎます`))
         await act("POST", "/players/kick", { id: k.dataset.kick });
     });
     return {
       update(d) {
         const c = (d && d.continues) || [], a = (d && d.appear) || [], ps = (d && d.players) || [];
         const left = (t) => Math.max(0, Math.round((Date.parse(t) - GokkoClock.now()) / 1000));
-        const until = (x) => new Date(x.until).getFullYear() > 9000 ? "消すまで残す（ダイヤ運転中）"
+        const until = (x) => x.auto ? "3分で引き継ぎ" : new Date(x.until).getFullYear() > 9000 ? "消すまで残す"
           : `あと${Math.floor(left(x.until) / 60)}分${left(x.until) % 60}秒`;
         const html = `<div class="row" style="margin-bottom:4px"><b title="運転画面を出たあとも在線を残している列車。同じ番線から次のシナリオを始めると、新しい列番になります">継続乗務申請</b>
             </div>
-          ${c.length === 0 ? `<div class="muted">継続乗務申請はありません</div>` : `<table class="ft">${cols(90, 100, 0, 200, 106)}${c.map((x) =>
+          ${c.length === 0 ? `<div class="muted">継続乗務申請はありません</div>` : `<table class="ft">${cols(80, 80, 0, 96, 250)}${c.map((x) =>
             `<tr data-k="${esc(x.id)}"><td>${trainTag(x.train)}</td><td>${esc(x.name || "")}</td><td class="muted">${esc(x.circuits.join(" "))}</td>
-              <td style="font-size:12px">${hhmm(Date.parse(x.since), true)} から・${until(x)}</td>
-              <td style="white-space:nowrap"><button class="danger" data-ghost="${esc(x.id)}" data-train="${esc(x.train)}">在線を消す</button></td></tr>`).join("")}</table>`}
+              <td style="font-size:12px">${hhmm(Date.parse(x.since), true)} から<br>${until(x)}</td>
+              <td style="white-space:nowrap">${x.auto ? `<button data-ghost-auto="${esc(x.id)}">自動運転に引き継ぐ</button> ` : ""}<button class="danger" data-ghost="${esc(x.id)}" data-train="${esc(x.train)}">在線を消す</button></td></tr>`).join("")}</table>`}
           <div class="row" style="margin:8px 0 4px"><b title="サーバーの列車として扱っていない列車">出現待ち</b>
             </div>
           ${a.length === 0 ? `<div class="muted">出現待ちの列車はいません</div>` : `<table class="ft">${cols(110, 0)}${a.map((x) =>
@@ -2600,7 +2606,7 @@
     const name = "aiMode" + (++aiPanelSeq);
     el.innerHTML = `<h2 title="サーバーだけで走る列車。ロープレ時刻が動いている間だけ走ります。運転画面を出た継続乗務の列車は、3分たつと自動運転が引き継ぎます">${esc(title)}</h2>
       <div class="row"><b>自動運転列車</b>
-        <label title="ダイヤの列車を時刻に合わせて出します（出勤した行路の列車・入力された列番は除く）"><input type="radio" name="${name}" value="on"> アリ</label>
+        <label title="ダイヤの列車を時刻に合わせて出します（プレイヤーが運転している列車は除く）"><input type="radio" name="${name}" value="on"> アリ</label>
         <label><input type="radio" name="${name}" value="off"> ナシ</label>
       </div>
       <div class="row"><b title="走らせる運行番号に印を付けます。再起動すると「なし」に戻ります">試運転</b>
