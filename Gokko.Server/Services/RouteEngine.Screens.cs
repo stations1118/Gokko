@@ -135,10 +135,10 @@ public sealed partial class RouteEngine
     public Func<IReadOnlyList<AiTrains.PendingTrain>> UserPendingTrains { get; set; } = () => [];
 
     /// <summary>
-    /// 走行順に入れる、まだ走っていない列車: 出現前の自動運転列車と、まだ乗っていないユーザーの列車（User）。
+    /// 走行順に入れる、まだ走っていない列車: 出現前の自動運転列車と、まだ乗っていないユーザーの列車（User）、自動運転列車の後運用（After。RouteEngine.FollowOns.cs）。
     /// ユーザーの列車も、ダイヤの時刻で走行順に入れる（入れないと、ユーザーが列番を入れるまで対向列車が先に単線区間を取り、ダイヤの順が崩れる）
     /// </summary>
-    private IEnumerable<AiTrains.PendingTrain> OrderPendingTrains() => PendingTrains().Concat(UserPendingTrains());
+    private IEnumerable<AiTrains.PendingTrain> OrderPendingTrains() => PendingTrains().Concat(UserPendingTrains()).Concat(FollowPendingTrains());
 
     /// <summary>
     /// ダイヤグラムに出す、出現前の列車（ダイヤ運転中だけ）。線はダイヤの時刻（◆で決めた発車時刻・遅れの分だけずらす。単線区間では走っている対向列車を待つ）。

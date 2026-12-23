@@ -28,7 +28,7 @@ public sealed partial class RouteEngine
         // 同じ向きの列車は、司令員が2本とも走行順に入れて先にしたときだけ待つ
         before.AddRange(order.TakeWhile(t => t != run.Train)
             .Where(t => RunByTrain(t) == null && pending.ContainsKey(t) && TrainInfo(t) is { } ti && !IsLaterPartOf(run, t)
-                        && (ti.Dir != run.Dir || PendingAheadByHand(run, st, next, t)))
+                        && (ti.Dir != run.Dir || PendingAheadByHand(run, st, next, t)) && !FollowCannotCome(run, st, t, order))
             .Select(t => pending[t] ? $"{t}（乗務前）" : $"{t}（出現前）"));
         var nextName = _data.Line.StationName(next);
         return new SectionOrderResult(before.Count > 0 ? $"走行順待ち（{st.St.Name}〜{nextName}: {string.Join("・", before)} が先）" : null);
