@@ -1004,7 +1004,7 @@ public sealed partial class MainForm : Form
     private void ToggleClock()
     {
         if (_clock.Toggle())
-            ShowMessage("ロープレ時計を開きました");
+            ShowMessage("ロープレ時計を開きました（ドラッグで移動、右下の角で大きさ、右クリックでメニュー）");
     }
 
     // クライアントのログインの合い札は、合言葉を入れてサーバーに接続できるまでは「仮」で、タブレット・メニューでは使えない。

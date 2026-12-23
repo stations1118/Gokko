@@ -200,7 +200,9 @@ internal sealed class LoginDialog : CrewDialogBase
         var discord = new Button { Text = "Discord でログイン", AutoSize = true, BackColor = Color.FromArgb(0x58, 0x65, 0xf2), ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
         var login = new Button { Text = "ログイン", AutoSize = true };
         var pwNote = Note("社員番号とパスワードでも入れます。");
-        new ToolTip { AutoPopDelay = 20000 }.SetToolTip(discord, "まだ紐づけていない人は、開いたブラウザで社員番号とパスワードを入れると紐づけられます。");
+        var tips = new ToolTip { AutoPopDelay = 20000 };
+        FormClosed += (_, _) => tips.Dispose();
+        tips.SetToolTip(discord, "まだ紐づけていない人は、開いたブラウザで社員番号とパスワードを入れると紐づけられます。");
         Wide(Note("Discord でログインしてください（ブラウザが開きます）。はじめての人もここから申請できます。"));
         Wide(Buttons(resume, discord));
         Wide(pwNote);

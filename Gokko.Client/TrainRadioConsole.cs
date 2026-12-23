@@ -1051,7 +1051,7 @@ public sealed class TrainRadioConsole : Form
 
         // 司令操作盤
         DrawText(g, "司令操作盤", big, Beige, new(390, 49, 280, 32));
-        DrawText(g, $"呼出待ち（応答キーで{(_answerPrivate ? "個別" : "共通")}で応答）", small, Muted, new(390, 85, 300, 22));
+        DrawText(g, $"呼出待ち（応答キーの応答先: {(_answerPrivate ? "個別" : "共通")}）", small, Muted, new(390, 85, 300, 22));
         if (!_requests.Visible)
             DrawText(g, my is { IsBroadcast: true } ? "全列車へ一斉通告中" : my != null ? "通話中" : _state?.Outgoing != null ? "個別呼出中" : "呼出なし",
                 mid, green, new(390, 135, 290, 40));

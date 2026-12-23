@@ -113,7 +113,7 @@ public sealed class RadioSettingsForm : Form
             () => _settings.OnboardOutputDeviceId ?? "", v => _settings.OnboardOutputDeviceId = v);
 
         // ---- 放送の2つめの入力 ----
-        var second = NewCard(page, "放送の2つめの入力", "車内・車外放送中だけ、このデバイスの音もマイクの声に混ぜて送ります。");
+        var second = NewCard(page, "放送の2つめの入力", "車内・車外放送と連絡で送っている間だけ、このデバイスの音もマイクの声に混ぜて送ります。");
         _tips.SetToolTip(second.Controls[1], "録音した放送を仮想オーディオデバイス経由で流すときなどに使います。マイクの感度と自動音量はかからず、下の音量だけかかります。");
         AddDeviceBox(second, "2つめの入力デバイス", "使わない", "選んでいたデバイスは、今はつながっていません", RadioMicrophone.Devices,
             () => _settings.OnboardSecondInputDeviceId ?? "", v => _settings.OnboardSecondInputDeviceId = v);
