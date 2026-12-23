@@ -430,13 +430,32 @@ public sealed partial class CarAssign
                 var key = sim[id].OutReason == Monthly ? poolOf[id] : poolOf[id] + "#major";
                 started[key] = started.GetValueOrDefault(key) + 1;
             }
-            // 検査の周期を過ぎたものは入場。前に決めた表で、その日に検査に入る編成も入場
-            foreach (var id in order.Where(id => InDepot(id) && MustS(sim[id], abs)).ToList()) Enter(id);
+            // 検査の周期を過ぎたものは入場（修繕などから戻った日でも）。前に決めた表で、その日に検査に入る編成も入場
+            foreach (var id in order.Where(id => !used.Contains(id) && sim[id].OutUntil == 0 && MustS(sim[id], abs)).ToList()) Enter(id);
             if (pin != null)
                 foreach (var id in order.Where(id => InDepot(id) && pin.GetValueOrDefault(id) is Monthly or Major or Overhaul).ToList()) Enter(id);
 
+            // 車庫へ戻る日までに周期を過ぎる編成 id を、同じ夜に車庫にいた同じ表の編成と入れ替える。
+            // 相手の運行なら周期を過ぎる前に戻れて、相手の編成も awayDays のあいだに周期を過ぎないときだけ。返すのは、代わりに出す編成
+            string? SwapInDepot(string id, string pool, int awayDays)
+            {
+                foreach (var v in next.Keys.Where(v => src[v] is ("chain", var from) && _day.Cycle[from].DepotNight)
+                    .OrderBy(v => _day.NightsAway(v)).ThenBy(v => v, Gokko.Common.Unyo.Comparer).ToList())
+                {
+                    if (MustS(sim[id], abs, _day.NightsAway(v))) return null; // ここから先は、もっと長く戻らない運行だけ
+                    var i = next[v].FindIndex(x => poolOf[x] == pool && !MustS(sim[x], abs, awayDays));
+                    if (i < 0) continue;
+                    var other = next[v][i];
+                    next[v][i] = id;
+                    src[v] = ("depot", "");
+                    return other;
+                }
+                return null;
+            }
+
             // 空いた輪の運行を、戻った編成と同じ表の車庫の編成（前に決めた表でその運行に入っていたもの、なければ走行キロの少ないもの）で埋める
-            foreach (var u in ringUnyos.Where(u => !next.ContainsKey(u) && !weekVacant.Contains(u)))
+            // 出せる編成が限られるので、車庫へ戻るまでの日数が長い運行から先に決める
+            foreach (var u in ringUnyos.Where(u => !next.ContainsKey(u) && !weekVacant.Contains(u)).OrderByDescending(u => _day.NightsAway(u)).ToList())
             {
                 if (!srcPools.TryGetValue(u, out var need)) { weekVacant.Add(u); shortage.Add(u); continue; }
                 var got = new List<string>();
@@ -448,8 +467,9 @@ public sealed partial class CarAssign
                     // 次に車庫へ戻る日までに検査の周期を過ぎる編成は、ほかに出せる編成がないときだけ使う
                     pick ??= order.Where(Usable).OrderBy(id => MustS(sim[id], abs, away)).ThenBy(id => Peek(id).Km + (DueS(id, sim[id], abs) ? 1e9 : 0)).FirstOrDefault();
                     if (pick == null) continue;
-                    got.Add(pick);
                     used.Add(pick);
+                    if (MustS(sim[pick], abs, away) && SwapInDepot(pick, pool, away) is { } other) pick = other;
+                    got.Add(pick);
                 }
                 if (got.Count > 0) { next[u] = got; src[u] = ("depot", ""); }
                 if (got.Count < need.Count) { weekVacant.Add(u); shortage.Add(u); }
@@ -458,16 +478,39 @@ public sealed partial class CarAssign
             // 車庫に残った編成で、検査の日が来ているものも入場（表ごとに1日の上限まで）。前に決めた表がある日は、その表にないものは入れない
             if (pin == null)
             {
+                var runOf = next.SelectMany(kv => kv.Value.Select(id => (id, kv.Key))).GroupBy(x => x.id).ToDictionary(g => g.Key, g => g.First().Key);
+                // 周期を過ぎる前に必ず入場する日（このあとの運行の輪をたどる。days 日先まで。なければ null）
+                int? ForcedDay(string id, int days)
+                {
+                    var u = runOf.GetValueOrDefault(id);
+                    for (var day = abs + 1; day <= abs + days; day++)
+                    {
+                        if (u == null) { if (MustS(sim[id], day)) return day; continue; }
+                        if (!_day.Cycle.TryGetValue(u, out var c)) return null;
+                        if ((c.Exchange || c.DepotNight) && MustS(sim[id], day, c.Exchange ? 0 : _day.NightsAway(c.Next))) return day;
+                        u = c.Exchange ? null : c.Next;
+                    }
+                    return null;
+                }
+                // 期限の前に入れてよいか: 検査から戻るまでの毎日、必ず入場する編成を除いても、同じ表の編成で今の運行を埋められる
+                bool HasSpare(string id)
+                {
+                    var days = Math.Max(1, (BigS(sim[id], abs) ? _day.Inspect.GetValueOrDefault(sim[id].MajorKind) ?? majorRule : monthly ?? majorRule).Out);
+                    var mates = order.Where(x => x != id && poolOf[x] == poolOf[id]).ToList();
+                    var need = mates.Count(runOf.ContainsKey);
+                    var forced = mates.Where(x => sim[x].OutUntil == 0).ToDictionary(x => x, x => ForcedDay(x, days - 1));
+                    return Enumerable.Range(abs, days).All(day => mates.Count(x => sim[x].OutUntil <= day && !(forced.GetValueOrDefault(x) <= day)) >= need);
+                }
                 var skipped = new HashSet<string>();
                 foreach (var id in order.Where(id => InDepot(id) && DueS(id, sim[id], abs) && BigS(sim[id], abs)).OrderBy(id => sim[id].MajorDay).ToList())
                 {
-                    if (started.GetValueOrDefault(poolOf[id] + "#major") >= 1) { skipped.Add(id); continue; }
+                    if (started.GetValueOrDefault(poolOf[id] + "#major") >= 1 || !HasSpare(id)) { skipped.Add(id); continue; }
                     Enter(id);
                 }
                 foreach (var id in order.Where(id => InDepot(id) && !skipped.Contains(id) && DueS(id, sim[id], abs)).OrderBy(id => sim[id].MonthlyDay).ToList())
                 {
                     var limit = Math.Max(1, (int)Math.Ceiling(_tables.Sets[poolOf[id]].Count / 6.0));
-                    if (started.GetValueOrDefault(poolOf[id]) >= limit) continue;
+                    if (started.GetValueOrDefault(poolOf[id]) >= limit || !HasSpare(id)) continue;
                     Enter(id);
                 }
             }

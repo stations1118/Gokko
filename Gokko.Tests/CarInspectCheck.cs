@@ -7,6 +7,7 @@ namespace Gokko.Tests;
 /// 車両の検査の周期・休車・休車明けの試運転（CarAssign）。本番と同じ表を一時フォルダに写して、日を進めて確かめる（サーバーは起動しない）。--data で見る。
 ///  ・周期の版がない前の記録を読むと、検査の予定だけ振り直す。何日目か・手で決めた車両・修繕は残り、元の記録の控えができる。次に読むときは振り直さない
 ///  ・日を進めても、どの検査も周期を過ぎず、車両が足りない運行が出ない。走行キロの上限に近づいた編成は、日数を待たずに入場する
+///  ・週予定に出した明日の運行と入場・出場が、次の日にそのとおりになる（休車・修繕をはさんでも）
 ///  ・休車の日数だけ月検査・重要部検査・全般検査の期限が延び、列車検査は延びない。試運転が済むまで運用に入らない（特急の編成も）
 ///  ・途中で切り上げると実際の日数だけ延びる。休車にした当日なら取り消せる。司令が試運転を取りやめたら待ち続ける。読み直しても続く
 /// </summary>
@@ -17,7 +18,7 @@ public static class CarInspectCheck
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
         foreach (var (name, check) in new (string, Action<string, Action<bool, string>>)[]
-            { ("前の記録", OldRecord), ("周期", Periods), ("走行キロ", Km), ("休車", Resting), ("休車の切り上げ", RestCut), ("試運転の取りやめ", TrialOff) })
+            { ("前の記録", OldRecord), ("周期", Periods), ("走行キロ", Km), ("週予定と実際", Forecast), ("休車", Resting), ("休車の切り上げ", RestCut), ("試運転の取りやめ", TrialOff) })
         {
             try { check(Path.Combine(root, "Gokko.Server", "Data"), (ok, what) => Need(ok, $"{name}: {what}")); }
             catch (Exception e) { bad.Add($"{name}: {e}"); }
@@ -79,6 +80,25 @@ public static class CarInspectCheck
         need(kinds.IsSupersetOf(["月検査", "重要部検査", "全般検査"]), $"行われない検査がある（{string.Join("・", kinds)}）");
     }
 
+    /// <summary>週予定・車両運用報に出した明日の運行と入場・出場が、次の日にそのとおりになる（休車・修繕をはさんでも）。</summary>
+    private static void Forecast(string dir, Action<bool, string> need)
+    {
+        using var w = new World(dir);
+        var late = w.Cars.Days().Sets.Where(s => s is { Out: false, Pool: "江原4連", MajorIn: < 40 }).MaxBy(s => s.MajorIn)!;
+        w.Cars.SetRepair(late.Set, late.MajorIn + 2); // 修繕のあいだに重要部・全般検査の日を過ぎる
+        for (var i = 0; i < 45; i++)
+        {
+            if (i % 9 == 2) w.Cars.SetRest(w.Cars.Days().Sets.First(s => !s.Out && s.Pool == "江原2連").Set, 3);
+            var week = w.Cars.Week();
+            w.Cars.NextDay();
+            var now = w.Cars.Week();
+            string Moves(CarAssign.WeekView v, int d) => string.Join(" ", v.Moves.Where(m => m.Day == d).Select(m => $"{m.Set}{(m.Enter ? "入" : "出")}{m.Work}{m.Trial}").Order());
+            need(Moves(week, 1) == Moves(now, 0), $"{i + 1}日後: 入場・出場が予定と違う（予定 {Moves(week, 1)} / 実際 {Moves(now, 0)}）");
+            foreach (var (was, row) in week.Rows.Zip(now.Rows).Where(x => x.First.Cells[1].Unyo.Length > 0 || x.First.Cells[1].Out))
+                need(was.Cells[1].Text == row.Cells[0].Text, $"{i + 1}日後: {row.Set} が予定（{was.Cells[1].Text}）と違う（{row.Cells[0].Text}）");
+        }
+    }
+
     private static void Km(string dir, Action<bool, string> need)
     {
         using var w = new World(dir);
@@ -102,10 +122,15 @@ public static class CarInspectCheck
         var week = w.Cars.Week();
         need(week.Days.SequenceEqual(["12月28日", "12月29日", "12月30日", "12月31日", "1月1日", "1月2日", "1月3日"]), $"週予定の日付が違う（{string.Join("・", week.Days)}）");
         need(before.Keys.All(id => week.Rows.First(r => r.Set == id).Cells.All(c => c.Text == "休車") && week.Moves.Any(m => m is { Enter: true, Day: 0, Work: "休車" } && m.Set == id)), "週予定に休車が出ない");
-        var other = w.Cars.All().List.First(a => a.Parts.Count == 1 && a.Table == "江般-2").Unyo;
+        var other = w.Cars.All().List.First(a => a.Parts.Count == 1 && a.Table == "江般-2" && a.Sets != Local).Unyo;
         need(w.Cars.SetManual(other, Local, CarAssign.ByRollingStock) != null && w.Cars.SetManual(other, Local) != null, "休車中の編成を手で運用に入れられる");
+        // 併結で走っている片方を休車にしても、相手だけ替えられる。次の日の計画には入れられない
+        var pair = w.Cars.All().List.First(a => a.Parts.Count == 2 && a.Parts.All(p => p.Set != null) && !a.Parts.Any(p => before.ContainsKey(p.Set!)));
+        w.Cars.SetRest(pair.Parts[0].Set, 5);
+        need(w.Cars.SetManual(pair.Unyo, pair.Sets, CarAssign.ByRollingStock) == null, "走行中の編成を休車にすると、その運行の車両を決め直せない");
         for (var i = 1; i <= 7; i++)
         {
+            if (i == 7) need(w.Cars.SetPlan("30", Local) != null, "明日 休車が明ける編成を、試運転の前に次の日の計画へ入れられる");
             if (i == 4) w.Reload(); // 途中でサーバーを起動し直しても続く
             w.Cars.NextDay();
             foreach (var (id, was) in before)

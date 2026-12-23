@@ -124,6 +124,7 @@
     .content, .sheet { padding: 0; border: none; background: #fff; overflow: visible; min-height: 0; }
     .ho { max-width: none; }
     .ho input, .ho select, .ho textarea { box-shadow: none; border: none; appearance: none; background: none; }
+    .ho textarea { height: auto; field-sizing: content; }
     .ho th, .ho td { position: static; background: none; box-shadow: none; border: 1px solid #000; }
   }
   /* 箱ダイヤ */
@@ -431,7 +432,7 @@
         : f.out || so ? "" : `<button class="small" data-repair="${esc(f.set)}">修繕へ</button> <select data-rest="${esc(f.set)}" aria-label="${esc(f.set)} を休車にする日数"><option value="">休車へ</option><option value="7">7日</option><option value="14">14日</option><option value="30">1ヶ月</option><option value="ask">日数を入力</option></select>`;
       rows.push(`<tr class="${f.out ? "off" : ""} ${dirty ? "dirty" : ""}"><td><b>${esc(f.set)}</b>${f.plan ? ` <span class="tag tag-計画">計画 ${esc(f.plan)}</span>` : ""}</td><td>${esc(f.model)}</td><td class="num">${f.cars}</td>
         <td>${ro ? (ro.days > 0 ? `修繕へ（${ro.days}日）` : "修繕を取り消す") : so ? (so.days > 0 ? `休車へ（${so.days}日）` : "休車を終える") : esc(f.where)}</td><td class="num">${Number(f.km).toLocaleString()}</td>
-        <td>${f0.rest || f0.trial ? '<span class="muted" title="休車明けの試運転の前に行います">－</span>' : left(f.dailyIn)}</td>
+        <td>${f0.rest || f0.trial || f0.repair ? '<span class="muted" title="期限が来ていれば、運用に戻る前に行います">－</span>' : left(f.dailyIn)}</td>
         <td><span class="bar"><i class="${cls}" style="width:${w}px"></i></span> ${left(f.monthlyIn)}</td>
         <td${f.majorKmLeft != null ? ` title="走行キロでは、あと${f.majorKmLeft.toLocaleString()}km"` : ""}>${esc(f.nextMajor)}まで ${left(f.majorIn)}</td>
         <td>${early}</td><td>${repair}</td></tr>`);
@@ -693,7 +694,11 @@
     const b = ev.target.closest("button"); if (!b || !ho) return;
     if (b.dataset.hoAdd) ho[b.dataset.hoAdd].push(b.dataset.hoAdd === "in" ? { date: "", set: "", place: HO_PLACE, work: "" } : { date: "", set: "", place: HO_PLACE, trial: "なし", note: "" });
     else if (b.dataset.hoDel) { const [k, i] = b.dataset.hoDel.split(":"); ho[k].splice(+i, 1); }
-    else if (b.id === "hoMake") { if (!confirm("書いた内容を消して、今の週予定から作り直しますか？")) return; ho = makeHo(); }
+    else if (b.id === "hoMake") { if (!confirm("書いた内容を消して、今の週予定から作り直しますか？")) return;
+      try { week = await api("GET", "/week"); } catch (e) { return status(e.message); }
+      drawWeek();
+      ho = makeHo();
+    }
     else if (b.id === "hoPrint") return print();
     else if (b.id === "hoCopy") {
       try { await navigator.clipboard.writeText(hoText()); status("車両運用報をコピーしました"); } catch (e) { status("コピーできませんでした"); }

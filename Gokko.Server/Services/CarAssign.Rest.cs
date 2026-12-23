@@ -108,7 +108,7 @@ public sealed partial class CarAssign
         foreach (var (id, s) in _state!.Sets.Where(kv => kv.Value.OutUntil == 0 && kv.Value.MajorDay > day && kv.Value.Km - kv.Value.MajorKm >= rule.Km - KmMargin))
         {
             s.MajorDay = day;
-            Note($"{day}日目: {id} は走行キロが上限に近いので、{s.MajorKind}の日を早める", day);
+            Note($"{id} は走行キロが上限に近いので、{s.MajorKind}の日を早める");
         }
     }
 

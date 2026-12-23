@@ -238,7 +238,9 @@ public sealed partial class CarAssign
             }
             if (parts.Count == 0) return "編成番号を入れてください";
             var trialRun = _rail.TrialUnyos().Contains(u);
-            foreach (var p in parts.Where(p => p.Set != null))
+            // 今この運行で走っている編成は、休車にした当日ならそのまま残せる（併結の相手だけ替えるときなど）
+            var running = (_manual.GetValueOrDefault(u) ?? _byUnyo.GetValueOrDefault(u))?.Parts.Select(p => p.Set).ToHashSet() ?? [];
+            foreach (var p in parts.Where(p => p.Set != null && !running.Contains(p.Set)))
                 if (S(p.Set!) is { OutUntil: > 0 } o && (o.OutReason == Rest || o.OutReason == Trial && !trialRun))
                     return o.OutReason == Rest ? $"{p.Set} は{OutText(p.Set!)}です" : $"{p.Set} は、休車明けの試運転が済むまで運用に入れられません";
             var table = _byUnyo.TryGetValue(u, out var was) ? was.Table : "手で決めた";

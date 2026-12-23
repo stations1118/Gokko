@@ -352,7 +352,6 @@ public sealed partial class CarAssign
         catch (Exception ex) { _log?.LogWarning(ex, "車両の割り当て: 週予定を作れませんでした（明日の運行は車庫からの出庫で決めます）"); }
         // 走行キロ（その日に走った運行の目安を、編成ごとに足す。併結の 30・32 は、併結の分も入れてある）
         AddKm();
-        MajorByKm(newDay);
         var trialDone = TrialDone();
         var eff = Night(); // 特発臨で入れ替えた運行は、入れ替えたあとの編成をつなぐ（外した編成は車庫に戻っている）
         var swaps = Swaps();
@@ -460,6 +459,7 @@ public sealed partial class CarAssign
         EndRinji(st);
         st.Day = newDay;
         _manual = new();
+        MajorByKm(newDay + 1); // 次の週予定から、その日に入場するものとして扱う
         _pendingTrials = st.TrialsOn.ToList();
         Note($"{newDay}日目", newDay);
         _log?.LogInformation("車両の割り当て: {Day}日目にしました（試運転 {Trials}）", newDay, st.TrialsOn.Count > 0 ? string.Join("・", st.TrialsOn) : "なし");
