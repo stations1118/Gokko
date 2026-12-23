@@ -738,7 +738,7 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
         string message;
         lock (p)
         {
-            if (p.Mode != ShareMode.Shared) return "在線を共有するモードで使えます";
+            if (p.Mode != ShareMode.Shared) return "運転士として参加すると使えます";
             if (p.ShuntMove == ShuntMoveState.Leaving) return $"シナリオを終了してください（{p.ShuntSpot}入換をやめるときは「取消」）";
             if (p.ShuntMove != ShuntMoveState.Moving && ShuntGhostOf(p) is { } parked)
                 return $"{parked.Info.ShuntSpot}入換中です。{ShuntSpotOf(parked.Info.ShuntSpot)?.Start}のシナリオを始めてください（やめるときは「取消」）";

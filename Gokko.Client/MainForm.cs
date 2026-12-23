@@ -1403,11 +1403,11 @@ public sealed partial class MainForm : Form
         _connectButton.Text = running ? "切断" : "接続";
         _passwordBox.Enabled = !running;
         (_modeLabel.Text, _modeLabel.ForeColor) = _role == CrewRole.Conductor
-            ? ("モード: 車掌として乗る（在線共有）", Color.FromArgb(90, 220, 120))
+            ? ("モード: 車掌として参加", Color.FromArgb(90, 220, 120))
             : _role == CrewRole.Rider
-            ? (_config.Passenger ? "モード: 添乗（乗客として乗る）" : "モード: 添乗（在線共有）", Color.FromArgb(190, 160, 255))
+            ? (_config.Passenger ? "モード: 乗客として参加" : "モード: 添乗として参加", Color.FromArgb(190, 160, 255))
             : _mode == ShareMode.Shared
-            ? ("モード: 在線を共有（集中モード）", Color.FromArgb(255, 120, 110))
+            ? ("モード: 運転士として参加", Color.FromArgb(255, 120, 110))
             : ("モード: 特発だけを共有", Color.FromArgb(120, 180, 255));
 
         (_serverLabel.Text, _serverLabel.ForeColor) = _server.Status switch
@@ -1493,7 +1493,7 @@ public sealed partial class MainForm : Form
         _routeTab.Enabled = shared;
         if (!shared)
         {
-            _routeMessage.Text = "進路は、在線を共有するモードで接続したときに使えます";
+            _routeMessage.Text = "進路は、特発だけを共有するモードでは使えません";
             _routeMessage.ForeColor = Mon.Caption;
             _routeMessageRow.Height = Font.Height + 8;
             _planGrid.Rows.Clear();
