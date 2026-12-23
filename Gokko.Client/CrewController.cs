@@ -189,6 +189,9 @@ public sealed partial class CrewController
     {
         ReleaseAllHeld(); // 周期の処理を止めると期限切れも効かなくなるので、先に離す
         _timer.Stop();
+        if (_role == CrewRole.Driver) StopConductor(); // 自動車掌が鳴らしている乗降促進・ブザーを止める
+        if (_heldPanelButtons.Remove("JoukouSokusin")) _tci.SetButton("JoukouSokusin", false); // 運転士から届いた分（添乗・車掌）
+        await _tci.FlushJoukouAsync();
         _keyHook?.Dispose();
         _keyHook = null;
         _keyBuzzer = false;
@@ -197,6 +200,7 @@ public sealed partial class CrewController
         if (_role != _baseRole) SwitchRole(_baseRole); // 交代の途中で抜けた: 映していたノッチを残さない
         ReleaseControl();
         ClosePanel();
+        await _tci.FlushJoukouAsync();
         CloseLog();
     }
 
