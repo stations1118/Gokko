@@ -74,8 +74,9 @@ public sealed partial class CarAssign
     private DateTime _decidedUtc;
     private string? _decidedGameTime;
 
-    public CarAssign(GameClock clock, RailData rail, string dataDir, ILogger<CarAssign>? log = null)
+    public CarAssign(GameClock clock, RailData rail, string dataDir, ILogger<CarAssign>? log = null, TimeProvider? time = null)
     {
+        _time = time ?? TimeProvider.System;
         _clock = clock;
         _rail = rail;
         _dataDir = dataDir;
@@ -133,6 +134,7 @@ public sealed partial class CarAssign
             outside = a.Parts.Where(p => p.Set != null && _tables.SetTables.TryGetValue(p.Set, out var l) && table != null && !l.Contains(table))
                 .Select(p => ((CarPart, List<string>)?)(p, _tables.SetTables[p.Set!])).FirstOrDefault();
         }
+        if (OnTrial(a)) return null; // 休車明けの試運転は、どの形式も試運転の列車で走る
         if (a.Parts.FirstOrDefault(p => p.Set != null && OutText(p.Set) != null) is { } off)
             return $"{off.Set} は{OutText(off.Set!)}です";
         if (outside is { } o)
@@ -235,6 +237,10 @@ public sealed partial class CarAssign
                 return $"「{item}」は編成の表にない編成番号です（編成番号のない車両は「50000形」のように形式で書きます）";
             }
             if (parts.Count == 0) return "編成番号を入れてください";
+            var trialRun = _rail.TrialUnyos().Contains(u);
+            foreach (var p in parts.Where(p => p.Set != null))
+                if (S(p.Set!) is { OutUntil: > 0 } o && (o.OutReason == Rest || o.OutReason == Trial && !trialRun))
+                    return o.OutReason == Rest ? $"{p.Set} は{OutText(p.Set!)}です" : $"{p.Set} は、休車明けの試運転が済むまで運用に入れられません";
             var table = _byUnyo.TryGetValue(u, out var was) ? was.Table : "手で決めた";
             if (parts.Any(p => p.Set == null) && NumberedOnly(_tables, table, 0))
                 return $"{table} には編成番号のある車両しか入れられません（{string.Join("・", parts.Where(p => p.Set == null).Select(p => p.Model))}）";

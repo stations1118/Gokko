@@ -7,9 +7,10 @@
 <!--
   車両部: 編成ごとの検査の予定・運用の入り方を見て、車両の割り当てを扱う（/api/sharyo。乗務タブレットと同じログイン。役職「車両部」の人だけ）。
   ・今日の割り当て: 運行番号ごとの車両を差し替える（司令用管理画面の「手で決める」と同じ）。司令が決めた運行と特発臨は、司令が優先（変えられない）
-  ・編成: 走行キロ・月検査からの日数・次の大きな検査。検査を早める・修繕
+  ・編成: 走行キロ・列車検査と月検査と次の大きな検査までの日数。検査を早める・修繕・休車
   ・次の日の計画: 車庫で夜を越す運行の次の日に、どの編成を出すか（車庫に余っている編成を、交換点でない日に輪へ入れられる）
-  ・週予定: 編成ごとの今日から6日後までの運行番号の予定（明日から6日後までは、この表のとおりに回る）と、日ごとの差し替え（予備に回す・運行番号を充てる。押すとすぐサーバーへ送る）
+  ・週予定: 編成ごとの今日から1週間分の運行番号の予定（明日からは、この表のとおりに回る）と、日ごとの差し替え（予備に回す・運行番号を充てる。押すとすぐサーバーへ送る）
+  ・車両運用報: 入場・出場・試運転を知らせる運転社内報のテンプレート。週予定から埋め、直した内容はブラウザに保存する
   ・箱ダイヤ: 運行番号ごとに、どの列番に入り、どの駅からどの駅まで走るか
   見た目は運転課（untenka.html）と同じ、昔の Windows の事務用アプリ風
 -->
@@ -64,7 +65,7 @@
   .tag-車両部 { color: #00468c; border-color: #00468c; background: #e3ecf8; }
   .tag-計画 { color: #006000; border-color: #006000; background: #e4f4e4; }
   .tag-検査 { color: #8a5a00; border-color: #8a5a00; background: #fff4d8; }
-  /* 月検査までの日数の棒（周期30日） */
+  /* 月検査までの残り日数の棒（周期30日） */
   .bar { display: inline-block; width: 70px; height: 9px; background: #fff; vertical-align: middle; box-shadow: inset 1px 1px #808080, inset -1px -1px #fff; position: relative; }
   .bar i { position: absolute; left: 1px; top: 1px; bottom: 1px; background: #3a7a3a; }
   .bar i.due { background: #c08000; }
@@ -108,6 +109,23 @@
   button.part { min-width: 5.5em; height: 21px; }
   .split { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 10px; align-items: start; }
   @media (max-width: 860px) { .split { grid-template-columns: 1fr; } }
+  /* 車両運用報 */
+  .ho { max-width: 860px; }
+  .ho h2 { font-size: 18px; text-align: center; margin: 4px 0 8px; letter-spacing: .3em; }
+  .ho h3 { font-size: 13px; margin: 14px 0 4px; }
+  .ho td { padding: 2px 3px; }
+  .ho td input, .ho td select, .ho textarea { width: 100%; }
+  .ho textarea { font: inherit; height: 60px; border: 1px solid #808080; border-radius: 0; resize: vertical; }
+  .ho .meta { display: flex; flex-wrap: wrap; gap: 4px 16px; justify-content: flex-end; }
+  @media print {
+    @page { margin: 15mm; }
+    html, body { height: auto; background: #fff; display: block; }
+    .titlebar, .toolbar, .statusbar, .tabs, .draftbar, #login, .picker, .noprint { display: none !important; }
+    .content, .sheet { padding: 0; border: none; background: #fff; overflow: visible; min-height: 0; }
+    .ho { max-width: none; }
+    .ho input, .ho select, .ho textarea { box-shadow: none; border: none; appearance: none; background: none; }
+    .ho th, .ho td { position: static; background: none; box-shadow: none; border: 1px solid #000; }
+  }
   /* 箱ダイヤ */
   .box { background: #fff; margin-bottom: 10px; box-shadow: inset 1px 1px #808080, inset -1px -1px #fff, inset 2px 2px #404040, inset -2px -2px #dfdfdf; padding: 2px; overflow-x: auto; }
   .boxhead { background: #000080; color: #fff; padding: 2px 6px; font-weight: bold; display: flex; gap: 12px; }
@@ -156,6 +174,7 @@
     <div class="tab" data-tab="fleet">編成管理</div>
     <div class="tab" data-tab="plan">翌日計画</div>
     <div class="tab" data-tab="week">週予定</div>
+    <div class="tab" data-tab="ho">車両運用報</div>
     <div class="tab" data-tab="box">箱ダイヤ</div>
     <div class="tab" data-tab="log">履歴</div>
   </div>
@@ -169,8 +188,10 @@
         分類: <select id="poolFilter"><option value="">すべて</option></select>
         <label><input type="checkbox" id="dueOnly"> 検査が近い編成だけ</label>
         <span class="muted" id="fleetCount"></span>
+        <span style="flex:1"></span>
+        <span id="guideBtns">検査の説明: </span>
       </div>
-      <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>運用</th><th class="num">走行キロ</th><th>月検査から</th><th>次の大きな検査</th><th>検査を早める</th><th>修繕</th></tr></thead><tbody id="fleetRows"></tbody></table></div>
+      <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>運用</th><th class="num">走行キロ</th><th>列車検査まで</th><th>月検査まで</th><th>次の大きな検査まで</th><th>検査を早める</th><th>修繕・休車</th></tr></thead><tbody id="fleetRows"></tbody></table></div>
     </div>
     <div data-page="plan" hidden>
       <fieldset><legend>車庫内の編成</legend>
@@ -179,10 +200,25 @@
       <div class="list"><table><thead><tr><th>運行</th><th>運行計画</th><th>計画</th></tr></thead><tbody id="planRows"></tbody></table></div>
     </div>
     <div data-page="week" hidden>
-      <p class="note">修繕や司令の変更があると、この表は決め直します。下線の番号は、次の日を変えられません。</p>
+      <p class="note">修繕・休車や司令の変更があると、この表は決め直します。下線の番号は停泊で、次の日を変えられません。</p>
       <div class="row"><label><input type="radio" name="wkView" value="set" checked> 編成ごと</label> <label><input type="radio" name="wkView" value="unyo"> 運行番号ごと</label></div>
       <ul class="ng" id="weekWarn" style="margin:2px 0 6px"></ul>
       <div class="list"><table><thead id="weekHead"></thead><tbody id="weekRows"></tbody></table></div>
+    </div>
+    <div data-page="ho" hidden>
+      <div class="ho">
+        <div class="row noprint"><button id="hoMake">週予定から作り直す</button> <button id="hoCopy">文章をコピー</button> <button id="hoPrint">印刷</button></div>
+        <h2>車両運用報</h2>
+        <div class="meta"><label>発行日 <input data-ho="issued" size="10"></label><label>発行者 <input data-ho="by" size="16"></label><label>対象期間 <input data-ho="period" size="22"></label></div>
+        <h3>入場</h3>
+        <table><thead><tr><th style="width:14%">月日</th><th style="width:16%">編成</th><th style="width:22%">入場先</th><th>作業内容</th><th class="noprint" style="width:1%"></th></tr></thead><tbody id="hoIn"></tbody></table>
+        <button class="small noprint" data-ho-add="in">行を足す</button>
+        <h3>出場</h3>
+        <table><thead><tr><th style="width:14%">月日</th><th style="width:16%">編成</th><th style="width:22%">出場元</th><th style="width:14%">試運転</th><th>備考</th><th class="noprint" style="width:1%"></th></tr></thead><tbody id="hoOut"></tbody></table>
+        <button class="small noprint" data-ho-add="out">行を足す</button>
+        <h3>連絡事項</h3>
+        <textarea data-ho="note" aria-label="連絡事項"></textarea>
+      </div>
     </div>
     <div data-page="box" hidden>
       <div class="split">
@@ -221,7 +257,7 @@
   let cars = null, tomorrow = null, boxes = null, week = null, tab = "today", boxSel = "";
 
   // ---- 反映していない変更（運転課と同じく、ブラウザに保存しておき、［反映］でまとめてサーバーへ送る） ----
-  // op: { key, kind: car|plan|early|repair, unyo|set, text|kind|days, label }。同じ key は後のもので置き換える
+  // op: { key, kind: car|plan|early|repair|rest, unyo|set, text|kind|days, label }。同じ key は後のもので置き換える
   const draftKey = () => "gokkoSharyoDraft:" + (GokkoCrew.id() || "");
   let draft = [];
   const loadDraft = () => { try { draft = JSON.parse(localStorage.getItem(draftKey()) || "[]"); } catch (e) { draft = []; } };
@@ -241,12 +277,12 @@
   $("draftList").onclick = (ev) => { const b = ev.target.closest("[data-undo]"); if (b) stage({ key: b.dataset.undo }, true); };
   $("draftDiscard").onclick = () => { if (confirm("反映していない変更をすべて捨てますか？")) { draft = []; saveDraft(); drawAll(); } };
   $("draftApply").onclick = async () => {
-    // 修繕・検査を先に、当日運用、翌日計画の順に送る。だめだったものは残す
-    const order = { repair: 0, early: 1, car: 2, plan: 3 };
+    // 修繕・休車・検査を先に、当日運用、翌日計画の順に送る。だめだったものは残す
+    const order = { repair: 0, rest: 0, early: 1, car: 2, plan: 3 };
     const ops = [...draft].sort((a, b) => order[a.kind] - order[b.kind]);
     const errors = [];
     for (const o of ops) {
-      const path = { car: "/cars", plan: "/cars/plan", early: "/cars/early", repair: "/cars/repair" }[o.kind];
+      const path = { car: "/cars", plan: "/cars/plan", early: "/cars/early", repair: "/cars/repair", rest: "/cars/rest" }[o.kind];
       const body = o.kind === "car" || o.kind === "plan" ? { unyo: o.unyo, text: o.text } : o.kind === "early" ? { set: o.set, kind: o.early } : { set: o.set, days: o.days };
       try { await api("POST", path, body); draft = draft.filter((x) => x.key !== o.key); }
       catch (e) { errors.push(`${o.label}: ${e.message}`); }
@@ -306,6 +342,9 @@
       closePicker();
       send(index >= 0 ? parts.map((p, i) => (i === index ? v : p)) : [...parts, v]);
     };
+    placePicker(btn);
+  }
+  function placePicker(btn) {
     const r = btn.getBoundingClientRect();
     picker.style.left = Math.max(4, Math.min(r.left, innerWidth - picker.offsetWidth - 8)) + "px";
     const below = r.bottom + 4;
@@ -371,25 +410,30 @@
     const rows = [];
     for (const f0 of cars.fleet) {
       if (sel && f0.pool !== sel) continue;
-      // 変更を入れた形（検査を早める・修繕）
-      const eo = opOf("early:" + f0.set), ro = opOf("repair:" + f0.set);
-      const f = { ...f0, early: eo ? eo.early : f0.early, repair: ro ? ro.days > 0 : f0.repair, out: ro ? ro.days > 0 || (f0.out && !f0.repair) : f0.out };
-      const dirty = !!(eo || ro);
-      const near = f.sinceMonthly >= 24 || f.majorIn <= 7 || f.early;
+      // 変更を入れた形（検査を早める・修繕・休車）
+      const eo = opOf("early:" + f0.set), ro = opOf("repair:" + f0.set), so = opOf("rest:" + f0.set);
+      const f = { ...f0, early: eo ? eo.early : f0.early, repair: ro ? ro.days > 0 : f0.repair, rest: so ? so.days > 0 : f0.rest,
+        out: ro ? ro.days > 0 || (f0.out && !f0.repair) : so ? so.days > 0 || f0.out : f0.out };
+      const dirty = !!(eo || ro || so);
+      const near = f.monthlyIn <= 6 || f.majorIn <= 7 || f.early;
       if (dueOnly && !near) continue;
-      if (f.pool !== pool) { pool = f.pool; rows.push(`<tr class="group"><td colspan="9">${esc(pool)}</td></tr>`); }
+      if (f.pool !== pool) { pool = f.pool; rows.push(`<tr class="group"><td colspan="10">${esc(pool)}</td></tr>`); }
       n++;
-      const w = Math.min(68, Math.round(f.sinceMonthly / 30 * 68));
-      const cls = f.sinceMonthly >= 30 ? "over" : f.sinceMonthly >= 24 ? "due" : "";
+      const w = Math.max(0, Math.min(68, Math.round(f.monthlyIn / (f.monthlyIn + f.sinceMonthly) * 68)));
+      const cls = f.monthlyIn <= 0 ? "over" : f.monthlyIn <= 6 ? "due" : "";
+      const left = (n) => n < 0 ? `<span class="ng">${-n}日超過</span>` : n === 0 ? '<span class="warn">今日まで</span>' : `あと${n}日`;
       const kinds = ["月検査", f.nextMajor];
       const early = f.out ? `<span class="muted">－</span>`
         : f.early ? `<span class="tag tag-検査">${esc(f.early)}</span> <button class="small" data-early-clear="${esc(f.set)}">取り消す</button>`
         : `<select data-early="${esc(f.set)}"><option value="">－</option>${kinds.map((k) => `<option>${esc(k)}</option>`).join("")}</select>`;
-      const repair = f.repair ? `<button class="small" data-repair-clear="${esc(f.set)}">修繕を取り消す</button>` : f.out ? "" : `<button class="small" data-repair="${esc(f.set)}">修繕へ</button>`;
+      const repair = f.repair ? `<button class="small" data-repair-clear="${esc(f.set)}">修繕を取り消す</button>`
+        : f.rest ? `<button class="small" data-rest-clear="${esc(f.set)}" title="翌日に試運転をしてから運用に戻ります">休車を終える</button>`
+        : f.out || so ? "" : `<button class="small" data-repair="${esc(f.set)}">修繕へ</button> <select data-rest="${esc(f.set)}" aria-label="${esc(f.set)} を休車にする日数"><option value="">休車へ</option><option value="7">7日</option><option value="14">14日</option><option value="30">1ヶ月</option><option value="ask">日数を入力</option></select>`;
       rows.push(`<tr class="${f.out ? "off" : ""} ${dirty ? "dirty" : ""}"><td><b>${esc(f.set)}</b>${f.plan ? ` <span class="tag tag-計画">計画 ${esc(f.plan)}</span>` : ""}</td><td>${esc(f.model)}</td><td class="num">${f.cars}</td>
-        <td>${ro ? (ro.days > 0 ? `修繕へ（${ro.days}日）` : "修繕を取り消す") : esc(f.where)}</td><td class="num">${Number(f.km).toLocaleString()}</td>
-        <td><span class="bar"><i class="${cls}" style="width:${w}px"></i></span> ${f.sinceMonthly}日</td>
-        <td>${esc(f.nextMajor)} ${f.majorIn <= 0 ? '<span class="warn">（日が来ています）</span>' : `あと${f.majorIn}日`}</td>
+        <td>${ro ? (ro.days > 0 ? `修繕へ（${ro.days}日）` : "修繕を取り消す") : so ? (so.days > 0 ? `休車へ（${so.days}日）` : "休車を終える") : esc(f.where)}</td><td class="num">${Number(f.km).toLocaleString()}</td>
+        <td>${f0.rest || f0.trial ? '<span class="muted" title="休車明けの試運転の前に行います">－</span>' : left(f.dailyIn)}</td>
+        <td><span class="bar"><i class="${cls}" style="width:${w}px"></i></span> ${left(f.monthlyIn)}</td>
+        <td${f.majorKmLeft != null ? ` title="走行キロでは、あと${f.majorKmLeft.toLocaleString()}km"` : ""}>${esc(f.nextMajor)}まで ${left(f.majorIn)}</td>
         <td>${early}</td><td>${repair}</td></tr>`);
     }
     $("fleetRows").innerHTML = rows.join("");
@@ -398,19 +442,48 @@
   $("poolFilter").onchange = drawFleet;
   $("dueOnly").onchange = drawFleet;
   $("fleetRows").onchange = (ev) => {
+    const r = ev.target.closest("select[data-rest]");
+    if (r && r.value) {
+      const set = r.dataset.rest;
+      const d = r.value === "ask" ? prompt(`${set} を何日 休車にしますか？（1〜365。当日の運用はそのまま。差し替えは当日運用で）`, "21") : r.value;
+      r.value = "";
+      if (d == null) return;
+      if (!/^\d+$/.test(d.trim()) || +d < 1 || +d > 365) return alert("休車の日数は 1〜365 で入れてください");
+      return stage({ key: "rest:" + set, kind: "rest", set, days: +d, label: `${set} を休車へ（${+d}日）` }, false);
+    }
     const s = ev.target.closest("select[data-early]"); if (!s || !s.value) return;
     stage({ key: "early:" + s.dataset.early, kind: "early", set: s.dataset.early, early: s.value, label: `${s.dataset.early} の${s.value}を早める` }, false);
   };
   $("fleetRows").onclick = (ev) => {
     const b = ev.target.closest("button"); if (!b) return;
-    const set = b.dataset.earlyClear || b.dataset.repairClear || b.dataset.repair;
+    const set = b.dataset.earlyClear || b.dataset.repairClear || b.dataset.repair || b.dataset.restClear;
     const f = fleetOf(set);
     if (b.dataset.earlyClear) stage({ key: "early:" + set, kind: "early", set, early: "", label: `${set} の検査を早めるのを取り消す` }, !f.early);
     else if (b.dataset.repairClear) stage({ key: "repair:" + set, kind: "repair", set, days: 0, label: `${set} の修繕を取り消す` }, !f.repair);
+    else if (b.dataset.restClear) stage({ key: "rest:" + set, kind: "rest", set, days: 0, label: `${set} の休車を終える（翌日に試運転）` }, !f.rest);
     else if (b.dataset.repair) {
       const d = prompt(`${set} を何日 修繕に入れますか？（当日の運用はそのまま。差し替えは当日運用で）`, "3");
       if (d && +d > 0) stage({ key: "repair:" + set, kind: "repair", set, days: +d, label: `${set} を修繕へ（${+d}日）` }, false);
     }
+  };
+
+  // ---- 検査の説明 ----
+  const GUIDE = {
+    "列車検査": ["列車検査（列検）", "10日以内", "", "車両を分解せず、目視・打音・触手検査や機器の動作確認を中心に行います。"],
+    "月検査": ["月検査（月検）", "1ヶ月以内", "実物は3ヶ月以内", "列車検査よりも詳細に、機器の蓋を開けたり、測定器を使用したりして検査します。基本的に機器を車両に取り付けた状態（在姿状態）で実施します。"],
+    "重要部検査": ["重要部検査（重検）", "3ヶ月以内または30万km以内の早い方", "実物は4年以内または60万km以内の早い方", "車両工場に入場させ、走行や安全に関係する重要な機器を取り外して分解検査します。"],
+    "全般検査": ["全般検査（全検）", "6ヶ月以内", "実物は8年以内", "定期検査の中で最も大規模な検査です。重要部検査の対象に加え、車体や客室設備、付属機器など車両全般にわたって検査します。"],
+    "休車": ["休車扱い", "", "", "休車扱いにするための最低日数は、国の法令では定められていません。列検は対象外です。休車にした期間分、月検・重検・全検の検査までの期間を延長できます。休車明けの際は、必ず試運転を実施しなければ運用に戻せません。"],
+  };
+  $("guideBtns").insertAdjacentHTML("beforeend", Object.keys(GUIDE).map((k) => `<button class="small" data-pk data-guide="${k}">${k}</button>`).join(" "));
+  $("guideBtns").onclick = (ev) => {
+    const b = ev.target.closest("[data-guide]"); if (!b) return;
+    const [name, period, real, text] = GUIDE[b.dataset.guide];
+    picker.innerHTML = `<div class="pkhead"><b>${name}</b><span style="flex:1"></span><button class="small" data-pick-close>×</button></div>
+      ${period ? `<div>検査周期: <b>${period}</b>${real ? `（${real}）` : ""}</div>` : ""}<p style="margin:6px 0 2px;white-space:normal">${text}</p>`;
+    picker.hidden = false;
+    picker.onclick = (e) => { if (e.target.closest("[data-pick-close]")) closePicker(); };
+    placePicker(b);
   };
 
   // ---- 次の日の計画 ----
@@ -421,7 +494,7 @@
     const planned = new Set(tomorrow.rows.flatMap((t) => planOf(t)));
     const idle = cars.fleet.filter((f) => !f.out && !f.early && f.tonight);
     idleSets = new Set(idle.map((f) => f.set));
-    $("idleSets").innerHTML = idle.length ? idle.map((f) => `<span class="chip ${f.sinceMonthly >= 24 ? "due" : ""} ${planned.has(f.set) ? "planned" : ""}" title="${esc(f.model)} ${f.cars}両・${esc(f.where)}・月検査から${f.sinceMonthly}日">${esc(f.set)}<span class="muted">（${f.cars}・${f.where === "江ノ原検車区" ? "休み" : esc(f.where)}）</span></span>`).join("") : "なし";
+    $("idleSets").innerHTML = idle.length ? idle.map((f) => `<span class="chip ${f.monthlyIn <= 6 ? "due" : ""} ${planned.has(f.set) ? "planned" : ""}" title="${esc(f.model)} ${f.cars}両・${esc(f.where)}・月検査まで あと${f.monthlyIn}日">${esc(f.set)}<span class="muted">（${f.cars}・${f.where === "江ノ原検車区" ? "休み" : esc(f.where)}）</span></span>`).join("") : "なし";
     $("planRows").innerHTML = tomorrow.rows.map((t) => {
       const parts = planOf(t);
       return `<tr class="${t.canPlan ? "" : "off"} ${opOf("plan:" + t.unyo) ? "dirty" : ""}" title="${esc(t.why)}">
@@ -572,6 +645,64 @@
   document.addEventListener("mousedown", (ev) => { if (!wkMenu.hidden && !wkMenu.contains(ev.target) && !ev.target.closest?.("td.wk.edit")) closeWkMenu(); });
   document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !wkMenu.hidden) closeWkMenu(); });
 
+  // ---- 車両運用報 ----
+  // 項目を足す・減らすときは、HO_COLS と、上の表の見出しを直す
+  const HO_COLS = { in: ["date", "set", "place", "work"], out: ["date", "set", "place", "trial", "note"] };
+  const HO_PLACE = "江ノ原検車区";
+  const hoKey = () => "gokkoSharyoHo:" + (GokkoCrew.id() || "");
+  let ho = null, hoName = "";
+  const saveHo = () => { try { localStorage.setItem(hoKey(), JSON.stringify(ho)); } catch (e) {} };
+  // 週予定の入場・出場から埋める
+  function makeHo() {
+    const row = (m) => ({ date: week.days[m.day], set: m.set, place: HO_PLACE });
+    const moves = [...week.moves].sort((a, b) => a.day - b.day || a.set.localeCompare(b.set));
+    return {
+      issued: week.days[0], by: hoName ? `車両部 ${hoName}` : "車両部", period: `${week.days[0]}〜${week.days[6]}`, note: "",
+      in: moves.filter((m) => m.enter).map((m) => ({ ...row(m), work: m.work })),
+      out: moves.filter((m) => !m.enter).map((m) => ({ ...row(m), trial: m.trial ? "あり" : "なし", note: m.work + "明け" })),
+    };
+  }
+  function drawHo() {
+    if (!week) return;
+    if (!ho) {
+      try { ho = JSON.parse(localStorage.getItem(hoKey()) || "null"); } catch (e) {}
+      ho ||= makeHo();
+    }
+    for (const el of document.querySelectorAll("[data-ho]")) el.value = ho[el.dataset.ho] || "";
+    for (const k of ["in", "out"])
+      $(k === "in" ? "hoIn" : "hoOut").innerHTML = ho[k].map((r, i) => `<tr>${HO_COLS[k].map((c) => `<td>${c === "trial"
+        ? `<select data-k="${k}" data-i="${i}" data-c="${c}" aria-label="試運転">${["あり", "なし"].map((v) => `<option ${v === r[c] ? "selected" : ""}>${v}</option>`).join("")}</select>`
+        : `<input data-k="${k}" data-i="${i}" data-c="${c}" value="${esc(r[c] || "")}">`}</td>`).join("")}<td class="noprint"><button class="small" data-ho-del="${k}:${i}" title="この行を消す">×</button></td></tr>`).join("");
+  }
+  function hoText() {
+    const list = (rows, f) => rows.length ? rows.map(f).join("\n") : "なし";
+    return [`【車両運用報】`, `発行日: ${ho.issued}　発行者: ${ho.by}`, `対象期間: ${ho.period}`, "",
+      "■入場", list(ho.in, (r) => `${r.date}　${r.set}　${r.place}に入場　${r.work}`), "",
+      "■出場", list(ho.out, (r) => `${r.date}　${r.set}　${r.place}を出場　試運転${r.trial}${r.note ? `（${r.note}）` : ""}`),
+      ...(ho.note.trim() ? ["", "■連絡事項", ho.note.trim()] : [])].join("\n");
+  }
+  const hoPage = document.querySelector('[data-page="ho"]');
+  hoPage.oninput = (ev) => {
+    const el = ev.target;
+    if (!ho) return;
+    if (el.dataset.ho) ho[el.dataset.ho] = el.value;
+    else if (el.dataset.k) ho[el.dataset.k][+el.dataset.i][el.dataset.c] = el.value;
+    saveHo();
+  };
+  hoPage.onclick = async (ev) => {
+    const b = ev.target.closest("button"); if (!b || !ho) return;
+    if (b.dataset.hoAdd) ho[b.dataset.hoAdd].push(b.dataset.hoAdd === "in" ? { date: "", set: "", place: HO_PLACE, work: "" } : { date: "", set: "", place: HO_PLACE, trial: "なし", note: "" });
+    else if (b.dataset.hoDel) { const [k, i] = b.dataset.hoDel.split(":"); ho[k].splice(+i, 1); }
+    else if (b.id === "hoMake") { if (!confirm("書いた内容を消して、今の週予定から作り直しますか？")) return; ho = makeHo(); }
+    else if (b.id === "hoPrint") return print();
+    else if (b.id === "hoCopy") {
+      try { await navigator.clipboard.writeText(hoText()); status("車両運用報をコピーしました"); } catch (e) { status("コピーできませんでした"); }
+      return;
+    }
+    saveHo();
+    drawHo();
+  };
+
   // ---- 箱ダイヤ ----
   // 線を運行ごとの箱に並べる: 線の上に列番、線の左右の端の外に発車・到着の時刻（番線）。折返は終点の駅で縦につなぐ。
   // ○は出庫、△は入庫・留置。連結している間は二重線（相手の運行番号を書く）
@@ -646,10 +777,13 @@
 
   // ---- 全体 ----
   function drawLog() { $("logRows").innerHTML = (cars.log || []).map((l) => `<tr><td>${esc(l)}</td></tr>`).join(""); }
-  function drawAll() { if (!cars) return; drawDraft(); drawToday(); drawFleet(); drawPlan(); drawWeek(); drawBoxes(); drawLog(); }
+  function drawAll() { if (!cars) return; drawDraft(); drawToday(); drawFleet(); drawPlan(); drawWeek(); drawHo(); drawBoxes(); drawLog(); }
   async function load() {
-    [cars, tomorrow, boxes, week] = await Promise.all([api("GET", "/cars"), api("GET", "/tomorrow"), api("GET", "/boxes"), api("GET", "/week")]);
+    let me;
+    [cars, tomorrow, boxes, week, me] = await Promise.all([api("GET", "/cars"), api("GET", "/tomorrow"), api("GET", "/boxes"), api("GET", "/week"), api("GET", "/me")]);
+    hoName = me.name;
     loadDraft();
+    ho = null;
     drawAll();
     $("count").textContent = `運行 ${cars.rows.length}・編成 ${cars.fleet.length}`;
     status(`更新 ${new Date().toLocaleTimeString()}`);
