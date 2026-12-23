@@ -87,6 +87,9 @@ public sealed class AutoConductor
     /// <summary>停車予告を鳴らす、停目までの残り（m）。</summary>
     public const double NoticeDistance = 500;
 
+    /// <summary>停目までこれより遠く（m）に止まったら、駅に止まったとみなさない（信号待ち、ダイヤで通過の駅にシナリオに合わせて止まったとき）。</summary>
+    private const double StationWithin = 100;
+
     /// <summary>ドアのボタンを押す（DoorOpnLeft・DoorClsLeft・DoorOpnRight・DoorClsRight）。</summary>
     public Action<string>? Press { get; set; }
 
@@ -108,6 +111,7 @@ public sealed class AutoConductor
     private long _stoppedMs, _sentMs, _openedMs, _closedMs, _joukouMs, _buzzerMs;
     private TimeSpan _openedAt;
     private bool _joukouOn, _buzzerOn, _forceClose;
+    private bool _outside; // 停車駅の手前に止まっている（予定が変わって、ここが停車駅になれば扱う）
     private bool _offStop; // 停目からずれて止まったので任せている（停目に戻れば開け直す）
     private long _reopenUntilMs;
     private bool _sawRunning; // 入れてから走ったか（走る前に止まっていてドアが開いていれば、シナリオの始めの所定）
@@ -161,6 +165,7 @@ public sealed class AutoConductor
         Release();
         _phase = Phase.Running;
         _sawRunning = false;
+        _outside = false;
         _noticeMs = 0;
         EndTest();
         Note = "待機中";
@@ -234,6 +239,7 @@ public sealed class AutoConductor
             if (_phase is Phase.Open or Phase.Joukou or Phase.Opening or Phase.Terminal && !s.AllClose)
                 Message?.Invoke("自動車掌: ドアが開いたまま走り出しました");
             _sawRunning = true;
+            _outside = false;
             if (_phase != Phase.Running) { Release(); _phase = Phase.Running; Waiting = false; _forceClose = false; }
             Note = "走行中";
             // 停車予告: 止まる駅の停目の手前で1回
@@ -272,6 +278,7 @@ public sealed class AutoConductor
                     return;
                 }
                 if (!s.AllClose) { HandOver("止まったときにドアが開いていたので、この駅は運転士に任せます"); return; }
+                if (s.Remaining > StationWithin) { _outside = true; _phase = Phase.Done; Note = $"{s.Station} の手前に停車"; return; }
                 if (s.Kind is "運転停車" or "通過") { _phase = Phase.Done; Note = $"{s.Station}: 運転停車（ドアは開けません）"; return; }
                 if (s.DoorSide == null) { HandOver($"{s.Station}: 入った番線が確定しない・開く側が分からないので、この駅は運転士に任せます"); return; }
                 if (s.DoorSide == "None") { HandOver($"{s.Station}: 客扱いしない番線なので開けません。運転士に任せます"); return; }
@@ -334,6 +341,11 @@ public sealed class AutoConductor
                     _stoppedMs = now;
                     Note = $"{s.Station}: 停目に戻りました";
                 }
+                return;
+
+            case Phase.Done when _outside && s.Remaining <= StationWithin:
+                _outside = false;
+                _phase = Phase.Running; // 次の周期から、この駅に止まったものとして扱う
                 return;
 
             case Phase.Terminal:
