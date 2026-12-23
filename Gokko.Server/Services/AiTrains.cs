@@ -907,8 +907,6 @@ public sealed partial class AiTrains : BackgroundService
                         {
                             if (t.Dwelling && t.Plan[t.DwellIndex].StationId == StandInStation)
                             {
-                                t.Handing = true;
-                                _handedOver[(waitingConn, t.Number)] = 0;
                                 handOvers.Add((waitingConn, t, $"にぎやかし: {t.Number} は赤山町に着いたので、待っていたユーザーの列車に引き継ぎました"));
                                 continue;
                             }
@@ -916,7 +914,6 @@ public sealed partial class AiTrains : BackgroundService
                         // ほかの駅で待っているユーザーの列車: 待っている番線に止まったら引き継ぐ（終点で待っている後運用の列番は、終点で終わってから）
                         else if (Waiter(t) is { } waiter)
                         {
-                            t.Handing = true;
                             handOvers.Add((waiter, t, $"にぎやかし: {t.Number} は {t.Plan[t.DwellIndex].Name} で、待っていたユーザーの列車に引き継ぎました"));
                             continue;
                         }
@@ -973,12 +970,16 @@ public sealed partial class AiTrains : BackgroundService
                 foreach (var (conn, from, note) in handOvers)
                 {
                     var taken = _players.HandOver(conn, from.Id);
-                    if (taken) _log.Note(note);
-                    else _handedOver.TryRemove((conn, from.Number), out _); // 待つのをやめていた: 自動運転の列車が走り続ける
+                    // 引き継いだ記録（赤山町で待たせない印）は、引き継がせてから付ける: 先に付けると、その間に届いた報告が、引き継がずに待ちを解く
+                    if (taken)
+                    {
+                        if (standIn.GetValueOrDefault(from.Number) == conn) _handedOver[(conn, from.Number)] = 0;
+                        _log.Note(note);
+                    } // 待つのをやめていたら、自動運転の列車が走り続ける
                     lock (_lock)
                     {
-                        from.Handing = false;
                         if (taken) _trains.Remove(from.Id);
+                        _handPoints = HandPoints();
                     }
                 }
                 // 踏切の深刻な特発で出す・止める防護無線と、司令への報告（ProtectionRadio のロックは、自分のロックの外で。AiTrains.Crossing.cs）
@@ -2441,7 +2442,8 @@ public sealed partial class AiTrains : BackgroundService
     /// <summary>自動運転の列車 t が、この列番の列車か（途中で次の列番に変わった列車は、前の列番でも次の列番でも）。</summary>
     private static bool Runs(Train t, string number) => t.Number == number || RailData.NormalizeTrain(t.Dia.Number) == number;
 
-    /// <summary>自動運転の列車がこれから止まる番線（<see cref="_handPoints"/>）を作る。_lock の中で呼ぶ。</summary>
+    /// <summary>自動運転の列車がこれから止まる番線（<see cref="_handPoints"/>）を作る。_lock の中で呼ぶ。引き継がせている途中の列車も、外すまで入れる
+    /// （先に抜くと、その間に届いた報告が「待つ列車がいない」とみなして待ちを解き、次の周期まで在線が2本になる）</summary>
     private Dictionary<string, List<HandPoint>> HandPoints()
     {
         var map = new Dictionary<string, List<HandPoint>>();
@@ -2453,13 +2455,13 @@ public sealed partial class AiTrains : BackgroundService
         foreach (var t in _trains.Values)
         {
             // 終点で終わった列車は、そこで後運用の列番を待っているユーザーに引き継ぐまで待たせる
-            if (t is { FinishedUtc: not null, Handing: false, NextUser: { } user } && _waitNumbers.Contains(user))
+            if (t is { FinishedUtc: not null, NextUser: { } user } && _waitNumbers.Contains(user))
             {
                 foreach (var w in _waitAt.Values.Where(w => w.Number == user && t.Info.TrackCircuits.Contains(w.Circuit)).Distinct())
                     Put(user, new HandPoint(t.Plan[t.DwellIndex].Name, t.Plan[t.DwellIndex].Track ?? 0, w.Circuit));
                 continue;
             }
-            if (t.FinishedUtc != null || t.ExitUtc != null || t.Shunting || t.Handing) continue;
+            if (t.FinishedUtc != null || t.ExitUtc != null || t.Shunting) continue;
             var now = RailData.NormalizeTrain(t.Dia.Number);
             for (var i = t.Dwelling ? t.DwellIndex : t.PlanIndex; i < t.Plan.Count; i++)
             {
@@ -3482,7 +3484,6 @@ public sealed partial class AiTrains : BackgroundService
         public required DiaTrain Dia { get; set; }
         public string? Shown { get; set; }
         public string? NextUser { get; set; }     // 終点で終わったときの、ユーザーが走らせる次の列番（HandOver）
-        public bool Handing { get; set; }         // 待っていたユーザーに引き継がせている間（一覧から外すまで）
         public Dir Dir { get; set; }
         public int Cars { get; set; }
         public double Length { get; set; }
