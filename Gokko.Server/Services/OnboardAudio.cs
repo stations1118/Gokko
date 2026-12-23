@@ -75,7 +75,8 @@ public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRo
             if (r.TrainNumber.Length > 0)
                 list[r.ConnectionId] = new Person(r.ConnectionId, CrewRole.Rider, r.TrainNumber, r.CrewId, r.Passenger);
 
-        _handovers = central.DiaMode ? HandoverTalk.Find(snapshot, conductors, riders, relay.IsApprovedConductor, relay.IsDeclinedConductor, players.SameRun) : new List<HandoverPair>();
+        _handovers = central.DiaMode ? HandoverTalk.Find(snapshot, conductors, riders, relay.IsApprovedConductor, relay.IsDeclinedConductor, players.SameRun).Where(h => h.InRange).ToList()
+            : new List<HandoverPair>();
         _handoverConductors = conductors.Where(c => _handovers.Any(h => h.Old == c.ConnectionId || h.New == c.ConnectionId))
             .ToDictionary(c => c.ConnectionId, c => new Person(c.ConnectionId, CrewRole.Conductor, c.TrainNumber, c.CrewId, false));
 

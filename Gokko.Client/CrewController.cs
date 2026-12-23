@@ -16,7 +16,7 @@ namespace Gokko.Client;
 /// 1列車に運転士1人・車掌1人まで（サーバーが断る）。
 /// 運転の記録は、この exe のフォルダの crew-logs\ にだけ CSV で残す（サーバーには残さない）。
 /// </summary>
-public sealed class CrewController
+public sealed partial class CrewController
 {
     private const int StaleMs = 3000;
 
@@ -39,7 +39,7 @@ public sealed class CrewController
     /// <summary>添乗: 運転士のゲームのドアと食い違ったら、これだけ待ってから自分のゲームのドアを合わせる（開くとき・閉まりきったとき）。</summary>
     private const int RiderDoorMs = 300;
 
-    private readonly CrewRole _role;
+    private CrewRole _role; // 駅での交代の間だけ、参加したときの役（_baseRole）から変わる
     private readonly GameLink _game;
     private readonly ClientConfig _config;
     private readonly TciLink _tci = new();
@@ -104,7 +104,7 @@ public sealed class CrewController
 
     public CrewController(CrewRole role, GameLink game, ClientConfig config)
     {
-        _role = role;
+        _role = _baseRole = role;
         _game = game;
         _config = config;
         _held = new HeldKeys(PhoneHold);
@@ -194,6 +194,7 @@ public sealed class CrewController
         _keyBuzzer = false;
         _buzzerDown.Clear();
         await _crew.StopAsync();
+        if (_role != _baseRole) SwitchRole(_baseRole); // 交代の途中で抜けた: 映していたノッチを残さない
         ReleaseControl();
         ClosePanel();
         CloseLog();
@@ -300,7 +301,7 @@ public sealed class CrewController
             Interlocked.Exchange(ref _latestInputMs, 0);
             Interlocked.Exchange(ref _lastSeq, -1);
         }
-        _crew.SetTrain(train);
+        _crew.SetTrain(train, _role);
     }
 
     private string _staffTrain = "";
@@ -344,6 +345,7 @@ public sealed class CrewController
         _timer.Stop();
         _keyHook?.Dispose();
         _keyHook = null;
+        if (_role != _baseRole) SwitchRole(_baseRole);
         ReleaseControl();
         ClosePanel();
         CloseLog();
@@ -490,9 +492,9 @@ public sealed class CrewController
     {
         // 送り元が替わった（運転士がつなぎ直した）ら、番号を数え直す
         var last = Interlocked.Read(ref _lastSeq);
-        if (input.Seq <= last && last - input.Seq < 100_000) return;
-        Interlocked.Exchange(ref _lastSeq, input.Seq);
         var now = Environment.TickCount64;
+        if (input.Seq <= last && last - input.Seq < 100_000 && now - Interlocked.Read(ref _latestInputMs) < SenderGapMs) return;
+        Interlocked.Exchange(ref _lastSeq, input.Seq);
         var prev = Interlocked.Exchange(ref _prevArrivalMs, now);
         if (prev > 0) Interlocked.Exchange(ref _arrivalGapMs, now - prev);
         Interlocked.Exchange(ref _latestInputMs, now);
@@ -1191,6 +1193,7 @@ public sealed class CrewController
         {
             _speedCheckTold = false;
             _ownAllClose = null;
+            if (!Following) ForgetDriverShift(); // 追従中は、一瞬読めなかっただけで基準を失うと急に加減速するので残す
             CloseLog();
             _fromConductor.Clear(); // 運転画面の外で届いた車掌のドアの操作は、あとで押さない
             return;
@@ -1327,6 +1330,7 @@ public sealed class CrewController
             _tci.SetReverser(input.Reverser);
             _ownDecel = Decel(_ownSpeeds, now, s.Speed);
             LearnAccel(s, now);
+            CalibrateGap(input, s, age);
             if (!ReferenceEquals(input, _appliedInput)) _driverDecel = Decel(_driverSpeeds, input.ClientMs, input.Speed);
             var (power, brake) = CatchUp(input, s, age, now);
             _tci.SetNotch(power, brake);
@@ -1772,6 +1776,12 @@ public sealed class CrewController
             return;
         }
 
+        if (_role == CrewRole.StationStaff && _baseRole != CrewRole.StationStaff)
+        {
+            Summary = "　交代待ち（到着する列車のブレーキとドアに合わせています）";
+            return;
+        }
+
         if (_panel == null && _role != CrewRole.Rider) return;
         string link;
         var ok = false;
@@ -1800,7 +1810,7 @@ public sealed class CrewController
         if (s is { IsDriver: false }) { link = "ゲームを運転士モードにしてください"; ok = false; }
         if (_role == CrewRole.Rider)
         {
-            Summary = $"　添乗: {link}";
+            Summary = $"　{(Following ? "追従" : "添乗")}: {link}";
             return;
         }
 
@@ -2139,13 +2149,10 @@ public sealed class CrewController
     /// </summary>
     private double Gap(DriverInput input, TciState? s, long ageMs)
     {
-        if (s != null && input.NextStation.Length > 0 && input.NextStation == s.NextStation)
-        {
-            var driverRemaining = input.NextStationDistance - MovedSince(input, ageMs);
-            return driverRemaining - s.NextStationDistance;
-        }
+        if (s != null && input.NextStation.Length > 0 && input.NextStation == s.NextStation && !_biasPending)
+            return StationGap(input, s, ageMs) - _gapBias;
 
-        return (_game.Latest?.TraveledDistance ?? 0) - input.TraveledDistance;
+        return (_game.Latest?.TraveledDistance ?? 0) - input.TraveledDistance - _driverShift;
     }
 
     /// <summary>運転士の操作が届いてから、運転士の列車が進んだはずの距離（m）。ブレーキ中は減速しながら進んだとして見る。</summary>

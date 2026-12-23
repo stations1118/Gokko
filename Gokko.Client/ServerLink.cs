@@ -53,9 +53,13 @@ public sealed partial class ServerLink
     /// <summary>乗務の役割（車掌なら、在線として数えない）。</summary>
     public CrewRole Role { get; private set; }
 
+    /// <summary>交代のあとに追従している列車の列番（サーバーが決めたもの）。つなぎ直したときに、追従の続きとして参加する。</summary>
+    public string? FollowTrain { get; private set; }
+
     public void Start(string url, string password, ShareMode mode, string crewToken, CrewRole role = CrewRole.Driver)
     {
         Role = role;
+        FollowTrain = null;
         _cts?.Cancel();
         _cts = new CancellationTokenSource();
         var ct = _cts.Token;
@@ -176,6 +180,26 @@ public sealed partial class ServerLink
         catch (Exception)
         {
             return "送れませんでした";
+        }
+    }
+
+    /// <summary>駅での交代ボタン（押す・取り消す）。</summary>
+    public Task<string> PressHandoverAsync(bool on) => HandoverCommandAsync(Protocol.PressHandover, on);
+
+    /// <summary>交代したあとの追従を終える。</summary>
+    public Task<string> EndHandoverFollowAsync() => HandoverCommandAsync(Protocol.EndHandoverFollow);
+
+    private async Task<string> HandoverCommandAsync(string method, params object?[] args)
+    {
+        var conn = _conn;
+        if (conn == null || !_joined) return "サーバーに接続していません";
+        try
+        {
+            return await conn.InvokeCoreAsync<string>(method, args);
+        }
+        catch (Exception)
+        {
+            return "交代の操作を送れませんでした";
         }
     }
 
@@ -316,6 +340,7 @@ public sealed partial class ServerLink
                 {
                     Interlocked.Exchange(ref _stateReceivedTick, Environment.TickCount64);
                     _state = s;
+                    FollowTrain = s.Handover?.FollowTrain;
                     _onboard = s.Onboard;
                     AcceptRadioState(s.TrainRadio);
                 });
@@ -330,7 +355,7 @@ public sealed partial class ServerLink
             connected: async (conn, untilClosed) =>
             {
                 var result = await conn.InvokeAsync<JoinResult>(
-                    Protocol.Join, new JoinRequest { ProtocolVersion = Protocol.Version, Password = password, Mode = Mode, Role = Role, CrewToken = crewToken, Passenger = Passenger, ClientBuild = SandboxClient.Build }, ct);
+                    Protocol.Join, new JoinRequest { ProtocolVersion = Protocol.Version, Password = password, Mode = Mode, Role = Role, CrewToken = crewToken, Passenger = Passenger, FollowTrain = FollowTrain, ClientBuild = SandboxClient.Build }, ct);
                 if (result.Ok && Role == CrewRole.Rider && !result.Onboard)
                     result = new JoinResult { Message = "このサーバーは添乗を扱えません（サーバーが古い版です）" }; // 古いサーバーは、添乗を運転士として数えてしまう
                 if (result.Ok && Role == CrewRole.StationStaff && !result.StationStaff)

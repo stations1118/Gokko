@@ -815,6 +815,7 @@ public sealed partial class MainForm : Form
                 await _server.StopAsync();
                 foreach (var f in _requestForms.Values.ToList()) f.CloseSilently(); // 抜けたら、届いていた申し込みの窓も閉じる
                 _requestForms.Clear();
+                CloseHandover();
                 if (_crewPanel != null) await _crewPanel.StopAsync();
                 await ClearSharedStateAsync();
             }
@@ -1154,7 +1155,8 @@ public sealed partial class MainForm : Form
             // ゲームの状態をサーバーへ（応答は待たない）
             if (_server.IsJoined)
             {
-                _crewPanel?.SetTrain(trainNumber);
+                UpdateHandover(_server.State);
+                _crewPanel?.SetHandover(_handover, trainNumber);
                 _ = _server.ReportAsync(CreateReport(game, gameConnected, trainNumber));
             }
 
@@ -1666,6 +1668,7 @@ public sealed partial class MainForm : Form
             Passenger = _role == CrewRole.Rider && _config.Passenger,
             AutoDriving = _role == CrewRole.Conductor && _crewPanel?.AutoDriving == true,
             HandoverTalk = _onboardAudio != null,
+            BrakeOn = _crewPanel?.BrakeOn == true,
             Link = _link.Health
         };
         if (shared && gameConnected && game != null)
@@ -2016,6 +2019,7 @@ public sealed partial class MainForm : Form
                 foreach (var f in _requestForms.Values.ToList()) f.CloseSilently(); // 届いていた申し込みの窓も閉じる
                 _requestForms.Clear();
             });
+            Step("交代の窓", CloseHandover);
             Step("通信状況", () =>
             {
                 _linkForm?.Close();

@@ -23,6 +23,15 @@ public sealed class ConductorInfo
 
     public bool TrainCrewConnected { get; set; }
 
+    /// <summary>交代を終えた人: 追従する列車の列番（"" なら追従しない）。ふつうの添乗・車掌は null。</summary>
+    public string? FollowTrain { get; set; }
+
+    /// <summary>交代を終えた人: 運転画面を出たら戻す役。</summary>
+    public CrewRole Origin { get; init; }
+
+    /// <summary>交代を終えた人: 運転画面を出てからの時刻（運転画面にいる間は null）。</summary>
+    public DateTime? OutSinceUtc { get; set; }
+
     /// <summary>踏んでいる軌道回路（車掌だけ。引き継ぎの会話の相手を探す）。</summary>
     public List<string> TrackCircuits { get; set; } = new();
 
@@ -99,6 +108,43 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
             ConnectionId = connectionId, CrewId = crewId, JoinedUtc = DateTime.UtcNow, LastReportUtc = DateTime.UtcNow, Passenger = passenger
         };
 
+    // ---- 交代を終えた人（自分のゲームを、交代した人の列車に追従させる。添乗と同じ扱い） ----
+
+    /// <summary>運転画面を出てからこれだけたったら、元の役に戻す（読み込みなどの一瞬の途切れでは戻さない）。</summary>
+    private static readonly TimeSpan FollowOutTime = TimeSpan.FromSeconds(3);
+
+    public void AddFollower(string connectionId, string crewId, CrewRole origin, string followTrain) =>
+        _riders[connectionId] = new ConductorInfo
+        {
+            ConnectionId = connectionId, CrewId = crewId, JoinedUtc = DateTime.UtcNow, LastReportUtc = DateTime.UtcNow, Origin = origin,
+            FollowTrain = followTrain, TrainNumber = followTrain
+        };
+
+    public string? FollowTrainOf(string connectionId)
+    {
+        if (!_riders.TryGetValue(connectionId, out var c)) return null;
+        lock (c) return c.FollowTrain;
+    }
+
+    /// <summary>追従をやめる（交代を終えた人のまま）。追従していなければ false。</summary>
+    public bool StopFollowing(string connectionId)
+    {
+        if (!_riders.TryGetValue(connectionId, out var c)) return false;
+        lock (c)
+        {
+            if (c.FollowTrain is not { Length: > 0 }) return false;
+            c.FollowTrain = c.TrainNumber = "";
+            return true;
+        }
+    }
+
+    /// <summary>交代を終えた人が運転画面を出ていれば、戻す役と社員番号。</summary>
+    public (CrewRole Origin, string CrewId)? FollowEnded(string connectionId, DateTime now)
+    {
+        if (!_riders.TryGetValue(connectionId, out var c)) return null;
+        lock (c) return c.FollowTrain != null && c.OutSinceUtc is { } at && now - at >= FollowOutTime ? (c.Origin, c.CrewId) : null;
+    }
+
     public bool IsRider(string connectionId) => _riders.ContainsKey(connectionId);
 
     public void UpdateRider(string connectionId, ClientReport report)
@@ -110,6 +156,8 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
             if (c.TrainNumber.Length > 64) c.TrainNumber = c.TrainNumber[..64];
             c.InGame = report.InGame;
             c.TraveledDistance = report.TraveledDistance;
+            if (c.FollowTrain != null) c.TrainNumber = c.FollowTrain; // 自分のゲームの列番ではなく、追従する列車に乗っているとみなす
+            c.OutSinceUtc = report.InGame ? null : c.OutSinceUtc ?? DateTime.UtcNow;
             c.Passenger = report.Passenger;
             c.TrainCrewConnected = report.TrainCrewConnected;
             c.Link = report.Link;
@@ -186,6 +234,14 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
 
     /// <summary>許可した組み合わせ（列番・運転士の社員番号・車掌の社員番号）。</summary>
     private readonly HashSet<(string Train, string Driver, string Conductor)> _approved = new();
+
+    /// <summary>運転士の交代: 前の列番で許可されて乗っている車掌を、交代した運転士（社員番号 driver）の許可済みにする。</summary>
+    public void CarryApproval(string oldTrain, string newTrain, string driver)
+    {
+        lock (_joinLock)
+            foreach (var c in _members.Values.Where(x => x.Role == CrewRole.Conductor && x.Approval == ApprovalState.Approved && x.TrainNumber == oldTrain))
+                _approved.Add((newTrain, driver, c.CrewId));
+    }
 
     private static string Group(string train, CrewRole role) =>
         $"{role switch { CrewRole.Driver => "d", CrewRole.Rider => "r", CrewRole.StationStaff => "s", _ => "c" }}:{train}";

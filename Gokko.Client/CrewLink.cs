@@ -15,7 +15,7 @@ public sealed class CrewLink
     private volatile HubConnection? _conn;
     private volatile bool _joined;
     private string _password = "";
-    private CrewRole _role;
+    private volatile CrewRole _role;
     private volatile string _train = "";
     private string _joinedTrain = "";
     private readonly SemaphoreSlim _joinLock = new(1, 1);
@@ -74,15 +74,20 @@ public sealed class CrewLink
     }
 
     private long _rejectedMs;
+    private int _retryMs = 5000;
 
     /// <summary>
     /// 乗る列番（空なら、まだ乗らない。毎周期呼ぶ）。変わったら入り直す。
     /// 断られていたら（その列番にもう同じ役割の人がいる）、5秒ごとに入り直す。
+    /// 役が変わったとき（駅での交代）は1秒ごと（前の人が抜けるのを待つだけなので）。
     /// </summary>
-    public void SetTrain(string train)
+    public void SetTrain(string train, CrewRole role)
     {
         train = (train ?? "").Trim();
-        if (train == _train && !(_rejectedMs > 0 && Environment.TickCount64 - _rejectedMs > 5000)) return;
+        if (role != _role) _retryMs = 1000;
+        else if (train != _train) _retryMs = 5000;
+        else if (!(_rejectedMs > 0 && Environment.TickCount64 - _rejectedMs > _retryMs)) return;
+        _role = role;
         _train = train;
         _rejectedMs = 0;
         _ = JoinAsync();

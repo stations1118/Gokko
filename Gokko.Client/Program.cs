@@ -50,6 +50,13 @@ internal static class Program
             return;
         }
 
+        // 開発用: GOKKO_HANDOVER_PREVIEW に PNG のパスを入れると、交代の窓の見本の画像を作って終わる
+        if (Environment.GetEnvironmentVariable("GOKKO_HANDOVER_PREVIEW") is { Length: > 0 } handoverPath)
+        {
+            HandoverForm.SavePreview(handoverPath);
+            return;
+        }
+
         // 開発用: GOKKO_MAIN_PREVIEW に PNG のパスを入れると、メイン画面（運転台のモニター風）の見本の画像を作って終わる
         if (Environment.GetEnvironmentVariable("GOKKO_MAIN_PREVIEW") is { Length: > 0 } mainPath)
         {

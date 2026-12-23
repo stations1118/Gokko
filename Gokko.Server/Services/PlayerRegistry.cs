@@ -62,6 +62,12 @@ public sealed class PlayerInfo
 
     /// <summary>引き継ぎの会話に対応したクライアントか（最後の報告）。</summary>
     public bool HandoverTalk { get; set; }
+
+    /// <summary>ブレーキが入っているか（最後の報告）。</summary>
+    public bool BrakeOn { get; set; }
+
+    /// <summary>交代ボタンで運転を引き継ぎ、まだ動き出していない（停止位置が分からなくても、会話の範囲にいるとみなす）。</summary>
+    public bool TookOver { get; set; }
     public bool DoorsOpen { get; set; }
 
     public float Speed { get; set; }
@@ -374,9 +380,23 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
             var other = NormalizeTrainNumber(q.CountedTrainNumber);
             if (other.Length == 0) continue;
             if (other == mine || unyo != null && UnyoOf(other) == unyo && DifferentCars?.Invoke(mine, other) != true)
-                return $"{HandoverPrefix}{other} をほかの運転士がまだ動かしています（運番 {unyo ?? mine}。前の運転士が運転画面を出てから、同じ番線で始めてください）";
+                return $"{HandoverPrefix}{other} をほかの運転士がまだ動かしています（運番 {unyo ?? mine}。同じ番線で始めて、双方が交代ボタンを押すか、前の運転士が運転画面を出ると始まります）";
         }
         return null;
+    }
+
+    /// <summary>交代ボタンでの運転士の交代: 「交代前」で待っている人の出現待ちを解き、fromId の列車（進路・駅の状態）を引き継がせる。待っていなければ false。</summary>
+    public bool TakeOver(string connectionId, string fromId)
+    {
+        if (!_players.TryGetValue(connectionId, out var p)) return false;
+        lock (p)
+        {
+            if (!p.InGame || p.AppearReason?.StartsWith(HandoverPrefix, StringComparison.Ordinal) != true) return false;
+            p.AppearReason = null;
+            p.TakesOver = fromId;
+            p.TookOver = true;
+        }
+        return true;
     }
 
     /// <summary>「無視して続ける」（ワープの疑い・交代前の出現待ちのときだけ）。次の報告で、その確かめを飛ばして在線に出す。</summary>
@@ -892,6 +912,8 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
             p.Link = report.Link;
             p.ReportedSpeed = report.Speed;
             p.HandoverTalk = report.HandoverTalk;
+            p.BrakeOn = report.BrakeOn;
+            if (!nowIn || Math.Abs(report.Speed) > 5) p.TookOver = false;
 
             // データにない回路だけを踏んでいるときは、前の位置を保つ（運転画面を出たら消す）
             if (zones.Count > 0 || !report.InGame || circuits.Count == 0)
