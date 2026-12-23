@@ -559,6 +559,8 @@ public sealed partial class RouteEngine
         {
             if (PendingShift(p) is not { } ps || TrainInfo(p.Number) is not { } info) continue;
             var (dia, from, shift, leave) = ps;
+            // 後運用も同じ（前の列車の遅れだけでは走行順を変えない）
+            if (p.After != null) { var due = FollowLeave(p); shift -= leave - due; leave = due; }
             // まだ乗っていないユーザーの列車は、ダイヤの時刻（◆で決めた発車時刻）の位置に置く。遅れだけでは走行順を変えない
             // （時刻を過ぎて今にずらすと、乗るのが遅れた分だけ、ダイヤで後の対向列車より後ろになる）
             if (p.User) { shift -= leave - NearNow(DiaTime.DaySec(p.Due.TotalSeconds)); leave = NearNow(DiaTime.DaySec(p.Due.TotalSeconds)); }
@@ -588,6 +590,7 @@ public sealed partial class RouteEngine
         if (from < 0 || NearSec(dia.Stops[from].Dep ?? dia.Stops[from].Arr) is not { } diaDep) return null;
         var due = NearNow(DiaTime.DaySec(p.Due.TotalSeconds));
         var leave = Math.Max(due, NowSec());
+        if (p.After is { } prev && FollowedRun(prev) is { } before && ReadyAt(before, p.Station) is { } ready) leave = Math.Max(leave, NowSec() + ready); // 前の列車が着くまで出られない
         return (dia, from, leave - diaDep, leave);
     }
 
@@ -4593,7 +4596,7 @@ public sealed partial class RouteEngine
         // 出現前の自動運転列車（next から区間へ出る）。抑止中・時刻を過ぎても出せていない列車は待たない
         foreach (var x in PendingSectionEntries(st.St.Id, next))
         {
-            if (x.Entry != next || x.P.Held || x.P.Late || Until(x.T) >= mineArrNext) continue;
+            if (x.Entry != next || x.P.Held || x.P.Late || Until(x.T) >= mineArrNext || FollowCannotCome(run, st, x.P.Number, [])) continue;
             return $"ダイヤの列車（{x.P.Number}（{(x.P.User ? "乗務前" : "出現前")}））に道をゆずる（{nextName}から）";
         }
         return null;

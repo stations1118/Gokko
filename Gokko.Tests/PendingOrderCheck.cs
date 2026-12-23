@@ -23,6 +23,9 @@ public static class PendingOrderCheck
             catch (Exception e) { bad.Add(e.ToString()); }
         try { With(root, w => { w.AsUser("1511A"); Opposing(w, Need); }); }
         catch (Exception e) { bad.Add(e.ToString()); }
+        foreach (var check in new[] { Follow, FollowBehind, FollowBlocked, FollowBlockedOther, FollowHeld })
+            try { With(root, w => check(w, Need), new TimeSpan(22, 34, 0)); }
+            catch (Exception e) { bad.Add(e.ToString()); }
         Console.WriteLine($"出現前の列車を入れた走行順: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
         foreach (var b in bad) Console.WriteLine($"  ✗ {b}");
         return bad.Count == 0 ? 0 : 1;
@@ -135,10 +138,79 @@ public static class PendingOrderCheck
         need(w.Wait("1646", "TH64") == wait, $"並べ替えずに決定しても、1646 の待ちは変わらない（{wait} ⇒ {w.Wait("1646", "TH64")}）");
     }
 
-    private static void With(string root, Action<World> check)
+    // 自動運転の 5273（下り。大道寺4番線 22:37:55 着）は、折り返して 5272B（上り。22:43 発）になる。対向の 2095C（下り。藤江 22:46:05 発）は、ダイヤでは 5272B のあと。
+    // 2095C の大道寺の番線を変えておく（同じ番線だと「折り返す列車」の決まりで先に待つので、走行順の待ちが見えない）
+    private static void Turnback(World w, string at5273, string at2095C)
+    {
+        w.FollowOf("5272B", "5273");
+        w.Track("2095C", "TH65", w.TrackOf("5273", "TH65") == 3 ? 4 : 3);
+        w.Spawn("2095C", at2095C); // 先に出す（5273 の進路が開いた番線には出られない）
+        w.Spawn("5273", at5273);
+        w.Ticks(4);
+    }
+
+    /// <summary>後運用は、前の列車が着く前からダイヤの位置に入り、対向列車が待つ。前の列車が遅れても順は変わらない。</summary>
+    private static void Follow(World w, Action<bool, string> need)
+    {
+        Turnback(w, w.Circuit("5273", "TH65"), w.Circuit("2095C", "TH64"));
+        need(w.Before("TH65", "TH64", "5272B", "2095C"), $"後運用の 5272B が、ダイヤどおり 2095C より先に入っている（{w.Text("TH65", "TH64")}）");
+        need(w.Wait("2095C", "TH64").Contains("5272B（出現前）"), $"2095C は藤江で、後運用の 5272B を待つ（{w.Wait("2095C", "TH64")}）");
+        w.Clock(new TimeSpan(22, 58, 0));
+        w.Ticks(3);
+        need(w.Before("TH65", "TH64", "5272B", "2095C") && w.Wait("2095C", "TH64").Contains("5272B（出現前）"), $"発車時刻を10分過ぎても、順は変わらない（{w.Text("TH65", "TH64")}・{w.Wait("2095C", "TH64")}）");
+    }
+
+    /// <summary>前の列車が、対向列車の後ろを走っている: 後運用も前の列車より先にはならず、対向列車は待たない（待つと前の列車が着けない）。</summary>
+    private static void FollowBehind(World w, Action<bool, string> need)
+    {
+        Turnback(w, w.Circuit("5273", "TH63"), w.Circuit("2095C", "TH64"));
+        need(w.Before("TH65", "TH64", "2095C", "5273") && w.Before("TH65", "TH64", "5273", "5272B"), $"前を走る 2095C が先になり、後運用の 5272B は 5273 のあとになる（{w.Text("TH65", "TH64")}）");
+        need(!w.Wait("2095C", "TH64").Contains("5272B"), $"5273 が後ろにいる 2095C は、5272B を待たない（{w.Wait("2095C", "TH64")}）");
+    }
+
+    /// <summary>前の列車が着く番線に、待つ列車よりあとの対向列車がいる: その列車は番線を空けられないので、待たない。</summary>
+    private static void FollowBlocked(World w, Action<bool, string> need)
+    {
+        Turnback(w, "TH65_13LT", w.Circuit("2095C", "TH64"));
+        var later = w.Order("TH65", "TH64").SkipWhile(t => t != "2095C").Skip(1).First(t => w.IsUp(t) && t != "5272B");
+        w.Track(later, "TH65", w.TrackOf("5273", "TH65"));
+        w.Spawn(later, w.Circuit("5273", "TH65"));
+        w.Ticks(3);
+        need(w.Before("TH65", "TH64", "5272B", "2095C") && w.Before("TH65", "TH64", "2095C", later), $"前提: {later} は 2095C よりあと（{w.Text("TH65", "TH64")}）");
+        need(!w.Wait("2095C", "TH64").Contains("5272B"), $"5273 の着く番線に {later} がいる間は、2095C は 5272B を待たない（{w.Wait("2095C", "TH64")}）");
+    }
+
+    /// <summary>司令員が前の列車の番線を変えた: 変えた番線に、あとの対向列車がいれば待たない。ダイヤの番線にいるだけなら待つ。</summary>
+    private static void FollowBlockedOther(World w, Action<bool, string> need)
+    {
+        var dia = w.TrackOf("5273", "TH65");
+        var moved = dia == 3 ? 4 : 3;
+        w.Track("5273", "TH65", moved);
+        Turnback(w, "TH65_13LT", w.Circuit("2095C", "TH64"));
+        var later = w.Order("TH65", "TH64").SkipWhile(t => t != "2095C").Skip(1).First(t => w.IsUp(t) && t != "5272B");
+        w.Track(later, "TH65", moved);
+        w.Spawn(later, w.Circuit("5273", "TH65", moved));
+        w.Ticks(3);
+        need(!w.Wait("2095C", "TH64").Contains("5272B"), $"5273 の変えた番線（{moved}番線）に {later} がいる間は、2095C は 5272B を待たない（{w.Wait("2095C", "TH64")}）");
+    }
+
+    /// <summary>前の列車が場内で抑止されている間は、後運用を待たない。外せばまた待つ。</summary>
+    private static void FollowHeld(World w, Action<bool, string> need)
+    {
+        Turnback(w, w.Between("5273", "TH64", "TH65"), w.Circuit("2095C", "TH64"));
+        need(w.Wait("2095C", "TH64").Contains("5272B（出現前）"), $"前提: 5273 が大道寺の手前にいる間も、2095C は 5272B を待つ（{w.Wait("2095C", "TH64")}）");
+        w.Hold("5273", "TH65", HoldKind.Arrive);
+        w.Ticks(2);
+        need(!w.Wait("2095C", "TH64").Contains("5272B"), $"5273 を大道寺の場内で抑止したら待たない（{w.Wait("2095C", "TH64")}）");
+        w.Hold("5273", "TH65", HoldKind.None);
+        w.Ticks(2);
+        need(w.Wait("2095C", "TH64").Contains("5272B（出現前）"), $"抑止を外したら、また待つ（{w.Wait("2095C", "TH64")}）");
+    }
+
+    private static void With(string root, Action<World> check, TimeSpan? at = null)
     {
         var temp = Directory.CreateTempSubdirectory("gokko-pending-");   // 乗務員の記録はリポジトリのものを使わない
-        try { check(new World(Path.Combine(root, "Gokko.Server", "Data"), temp.FullName)); }
+        try { check(new World(Path.Combine(root, "Gokko.Server", "Data"), temp.FullName, at ?? new TimeSpan(16, 16, 30))); }
         finally
         {
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
@@ -157,7 +229,7 @@ public static class PendingOrderCheck
         private readonly Dictionary<string, string> _at = new();
         private readonly List<AiTrains.PendingTrain> _pending = [];
 
-        public World(string dir, string temp)
+        public World(string dir, string temp, TimeSpan now)
         {
             var data = GameData.Load(dir);
             _rail = RailData.Load(dir, data.Line);
@@ -166,7 +238,6 @@ public static class PendingOrderCheck
             var log = new IncidentManager(data, _clock, new RandomOptions(), NullLogger<IncidentManager>.Instance);
             _routes = new RouteEngine(_rail, new RunTimeModel(_rail), _central, _players, log, _clock, new ConnectionTable(_rail), new CrewRoster(temp), new EventStops());
             _central.SetDiaMode(true);
-            var now = new TimeSpan(16, 16, 30);
             Clock(now);
             // これから60分に始発駅を出る列車を、出現前の一覧にする
             foreach (var d in _rail.Dia.Values)
@@ -174,14 +245,18 @@ public static class PendingOrderCheck
                 if (_rail.IsIdleTrial(d) || _routes.FirstMarkStop(d) is not (var i and >= 0) || !TimeSpan.TryParse(d.Stops[i].Dep, out var t)) continue;
                 if (t > now && t < now + TimeSpan.FromMinutes(60)) _pending.Add(new(d.Number, d.Stops[i].StationId!, d.Stops[i].Track, false, t, false, false));
             }
-            _routes.PendingTrains = () => _pending.Where(p => !p.User).ToList();
+            _routes.PendingTrains = () => _pending.Where(p => !p.User && p.After == null).ToList();
             _routes.UserPendingTrains = () => _pending.Where(p => p.User).ToList();
+            _routes.FollowPendingTrains = () => _pending.Where(p => p.After != null).ToList();
         }
 
         public void Clock(TimeSpan t) => _clock.Set(t, false);
 
         /// <summary>出現前の列車を、まだ乗っていないユーザーの列車にする。</summary>
         public void AsUser(string train) => Pend(train, p => p with { User = true });
+        /// <summary>出現前の列車を、自動運転列車 after の後運用にする。</summary>
+        public void FollowOf(string train, string after) => Pend(train, p => p with { After = after });
+        public bool IsUp(string train) => _routes.DirOfTrain(train) == Dir.Up;
         public bool IsUser(string train) => _pending.Any(p => p.Number == train && p.User);
         public void Pend(string train, Func<AiTrains.PendingTrain, AiTrains.PendingTrain> f)
         {
@@ -202,6 +277,16 @@ public static class PendingOrderCheck
 
         /// <summary>番線を司令員が決める。</summary>
         public void Track(string train, string station, int track) => _central.SetTrack(train, station, track, InstructionSource.Dispatcher);
+
+        /// <summary>2駅の間の、その列車の向きの閉塞信号機が守る回路。</summary>
+        public string Between(string train, string a, string b)
+        {
+            var (x, y) = (_rail.Line.ZoneOfStation(a), _rail.Line.ZoneOfStation(b));
+            return _rail.Signals.Values.Where(s => s.Direction == _routes.DirOfTrain(train)).SelectMany(s => s.Protects)
+                .First(c => _rail.Line.ZoneOfCircuit(c) is { } z && z > Math.Min(x, y) && z < Math.Max(x, y));
+        }
+
+        public void Hold(string train, string station, HoldKind kind) => _central.SetHold(train, station, kind != HoldKind.None, InstructionSource.Dispatcher, kind == HoldKind.None ? HoldKind.Both : kind);
 
         /// <summary>その駅のダイヤの番線。</summary>
         public int TrackOf(string train, string station) => _rail.Dia[train].Stops.First(s => s.StationId == station).Track!.Value;
