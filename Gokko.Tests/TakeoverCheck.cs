@@ -137,6 +137,27 @@ public static class TakeoverCheck
             w.Report(Train, [Hamazono]);
             need(PlayerRegistry.IsStandInWaiting(w.Players.Get(Conn)!), $"位置が分かったら、着くまで待つ（{Reason(w)}）");
         }
+        // 終点で折り返す列番で運転画面に入り、位置がまだ分からない: 前の列車は終点で待ち、位置が分かったら引き継ぐ
+        using (var w = Start(root, "13:00:20"))
+        {
+            Spawn(w, "大道寺", need);
+            w.Report("1385C", []);
+            Live(w, 1);
+            need(Ai(w), "後運用の列番の位置が分からない報告で、終点の自動運転の列車が消えた");
+            var id = w.Trains(PlayerRegistry.AiPrefix).FirstOrDefault()?.ConnectionId;
+            var on = w.Rail.Stations["TH65"].TrackCircuit[2];
+            w.Report("1385C", [on]);
+            Live(w, 3, () => !Ai(w), () => w.Report("1385C", [on]));
+            need(!Ai(w) && id != null && w.Players.Get(Conn)!.TakesOver == id, $"位置が分かったら、終点の列車を引き継ぐ（自動運転 {Ai(w)}・{Reason(w)}・引き継いだ列車 {w.Players.Get(Conn)!.TakesOver ?? "なし"}）");
+        }
+        // 位置が届かないまま: 前の列車をいつまでも待たせない
+        using (var w = Start(root, "13:00:20"))
+        {
+            Spawn(w, "大道寺", need);
+            w.Report("1385C", []);
+            Live(w, 15, () => !Ai(w));
+            need(!Ai(w), "後運用の列番の位置が届かないまま、終点の自動運転の列車が残り続けた");
+        }
         // 同じ列番を先の駅と手前の駅で待っている: 先に着く番線の人が引き継ぐ
         using (var w = Start(root, "12:52:20"))
         {
@@ -199,52 +220,82 @@ public static class TakeoverCheck
     /// <summary>
     /// 周期が引き継ぐ列車を決めてから、引き継がせる（PlayerRegistry.HandOver）までの間に、待っている人の報告が届いても、待ちは解けず、1本のまま引き継ぐ。
     /// 前は、その報告が「待つ列車がもういない」とみなして引き継がずに出てきて、次の周期まで在線が2本になり、進路も移らなかった（2026-12-23 CI で1回）。
-    /// 順の固定: 周期が参加者を複製し終えて AiTrains のロックで止まっている間に、待っている人のロックを取り、HandOver の手前で止めて報告を入れる。引き継ぐまで毎周期くり返す
+    /// 終点で待つ後運用の列番は、位置が分からないまま運転画面に入り、周期の途中（参加者を複製したあと）で待ち始めても同じ（2026-12-24）
     /// </summary>
     private static void ReportWhileHanding(string root, Action<bool, string> need)
     {
-        const System.Reflection.BindingFlags Private = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
-        foreach (var (what, train, number, station, track, at) in new[]
+        foreach (var (what, train, number, station, track, at, late) in new[]
                  {
-                     ("浜園", Train, Train, "浜園", 1, "12:52:20"),
-                     ("終点で待つ後運用の列番", Train, "1385C", "大道寺", 2, "13:00:20"),
-                     ("赤山町", "1325A", "1325A", "赤山町", 3, "13:51:30")
+                     ("浜園", Train, Train, "浜園", 1, "12:52:20", false),
+                     ("終点で待つ後運用の列番", Train, "1385C", "大道寺", 2, "13:00:20", false),
+                     ("周期の途中で待ち始めた後運用の列番", Train, "1385C", "大道寺", 2, "13:00:20", true),
+                     ("赤山町", "1325A", "1325A", "赤山町", 3, "13:51:30", false)
                  })
         {
-            using var w = Start(root, at);
-            w.Ai.SetEnabled(true);
-            var (ok, message) = w.Ai.Add(train, 0, station);
-            var on = w.Rail.Stations.Values.First(s => s.Name == station).TrackCircuit[track];
+            var hit = false;
+            for (var i = 0; i < 5 && !hit; i++) hit = Interrupt(root, need, what, train, number, station, track, at, late); // 順を固定できなかった回は判定に使わない
+            need(hit, $"前提: {what}で、割り込む順を固定できた");
+        }
+    }
+
+    /// <summary>
+    /// 引き継がせる手前で周期を止めて、待っている人の報告を入れる。その順にできたら、引き継いだかを確かめて true（PC が遅くて順を固定できなければ false）。
+    /// 周期が参加者を複製し終えて AiTrains のロックで止まっている間に、待っている人のロックを取ると、周期は HandOver か次の複製の手前で止まる。引き継ぐまで毎周期くり返す
+    /// </summary>
+    /// <param name="late">位置が分からないまま運転画面に入り、2周目の周期が参加者を複製したあとで待ち始める</param>
+    private static bool Interrupt(string root, Action<bool, string> need, string what, string train, string number, string station, int track, string at, bool late)
+    {
+        const System.Reflection.BindingFlags Private = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        using var w = Start(root, at);
+        object? Field(string name) => typeof(AiTrains).GetField(name, Private)!.GetValue(w.Ai);
+        w.Ai.SetEnabled(true);
+        var (ok, message) = w.Ai.Add(train, 0, station);
+        var on = w.Rail.Stations.Values.First(s => s.Name == station).TrackCircuit[track];
+        void Wait()
+        {
             w.Report(number, [on]);
             need(ok && PlayerRegistry.IsStandInWaiting(w.Players.Get(Conn)!), $"前提: {what}で待つ（{message}・{Reason(w)}）");
-            var id = w.Trains(PlayerRegistry.AiPrefix).First(p => p.TrainNumber == train).ConnectionId;
-
-            var gate = typeof(AiTrains).GetField("_lock", Private)!.GetValue(w.Ai)!;
-            var points = typeof(AiTrains).GetField("_handPoints", Private)!;
-            var me = ((System.Collections.Concurrent.ConcurrentDictionary<string, PlayerInfo>)typeof(PlayerRegistry).GetField("_players", Private)!.GetValue(w.Players)!)[Conn];
-            bool Gone() => w.Ai.List().All(t => t.Train != train);
-
-            var stops = 0;
-            Monitor.Enter(gate);
-            w.Ai.StartAsync(default).Wait();
-            for (var i = 0; i < 20; i++)
-            {
-                Thread.Sleep(300); // 周期が、参加者の複製を終えてロックで止まるまで
-                Monitor.Enter(me);
-                var before = points.GetValue(w.Ai);
-                Monitor.Exit(gate);
-                if (SpinWait.SpinUntil(() => points.GetValue(w.Ai) != before, 500)) stops++; // 引き継ぐ列車を決め終えた
-                w.Report(number, [on]);
-                Monitor.Enter(gate); // 先に取り直す（次の周期が、止める前に引き継ぎまで進まないように。周期は me を待つ間 gate を持たない）
-                Monitor.Exit(me);
-                if (Gone()) break;
-            }
-            Monitor.Exit(gate);
-            w.Ai.StopAsync(default).Wait();
-            var user = w.Players.Get(Conn)!;
-            need(stops > 0 && Gone(), $"前提: {what}で、引き継がせる手前で止め、引き継ぎが終わった（{stops}回）");
-            need(user.AppearReason == null && user.TakesOver == id, $"{what}: 引き継ぐ途中に報告が届いても、自動運転の列車を引き継ぐ（{user.AppearReason}・引き継いだ列車 {user.TakesOver ?? "なし"}）");
         }
+        if (late) w.Report(number, []); // 運転画面に入った直後で、位置がまだ分からない
+        else Wait();
+        var id = w.Trains(PlayerRegistry.AiPrefix).First(p => p.TrainNumber == train).ConnectionId;
+        var gate = Field("_lock")!;
+        var me = ((System.Collections.Concurrent.ConcurrentDictionary<string, PlayerInfo>)typeof(PlayerRegistry).GetField("_players", Private)!.GetValue(w.Players)!)[Conn];
+
+        bool hit = false, done = false;
+        Monitor.Enter(gate);
+        w.Ai.StartAsync(default).Wait();
+        if (late) // 1周目は、列車がまだ終点の処理に入らないので、止めずに通す
+        {
+            var first = Field("_handPoints");
+            Monitor.Exit(gate);
+            SpinWait.SpinUntil(() => Field("_handPoints") != first, 5000);
+            Thread.Sleep(50); // 1周目の残り（2周目は200ミリ秒後）
+            Monitor.Enter(gate);
+        }
+        for (var i = 0; i < 20 && !done; i++)
+        {
+            Thread.Sleep(300); // 周期が、参加者の複製を終えてロックで止まるまで
+            if (late && i == 0) Wait();
+            Monitor.Enter(me);
+            var before = Field("_handPoints");
+            Monitor.Exit(gate);
+            var decided = SpinWait.SpinUntil(() => Field("_handPoints") != before, 500); // 周期が、引き継ぐ列車を決め終えた
+            if (decided) w.Report(number, [on]);
+            Monitor.Enter(gate); // 先に取り直す（次の周期が、止める前に引き継ぎまで進まないように。この周期は me を待つ間 gate を持たない）
+            // 待ち始めた周期の複製に、待っている人がまだいない
+            if (late && i == 0) hit = decided && !((HashSet<string>)Field("_waitNumbers")!).Contains(number);
+            Monitor.Exit(me);
+            done = SpinWait.SpinUntil(() => Reason(w) == null, 300);
+            if (done && !late) hit = decided;
+        }
+        Monitor.Exit(gate);
+        var gone = SpinWait.SpinUntil(() => w.Ai.List().All(t => t.Train != train), 5000);
+        w.Ai.StopAsync(default).Wait();
+        if (!hit) return false;
+        var user = w.Players.Get(Conn)!;
+        need(done && gone && user.TakesOver == id, $"{what}: 引き継ぐ途中に報告が届いても、自動運転の列車を引き継ぐ（{user.AppearReason}・引き継いだ列車 {user.TakesOver ?? "なし"}）");
+        return true;
     }
 
     /// <summary>抜けた列車: 駅に停車中・駅間を操作ですぐに引き継ぐ。戻ってきたとき・別の人が入ったときも1本のまま。</summary>

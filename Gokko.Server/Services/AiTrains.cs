@@ -143,6 +143,8 @@ public sealed partial class AiTrains : BackgroundService
     {
         foreach (var number in seen.Where(x => DiaTime.Wrap(now - x.Value) < -TimeSpan.FromHours(1)).Select(x => x.Key).ToList()) seen.Remove(number);
     }
+    private HashSet<string> _unplaced = new();         // 運転画面に入った直後で、位置がまだ分からないユーザーの列番
+    private static readonly TimeSpan UnplacedHold = TimeSpan.FromSeconds(10); // その列番の前の列車を、終点で待たせる長さ（位置が届かないままなら、待たずに終える）
     private HashSet<string> _waitNumbers = new();      // 自動運転の列車が着くのを、赤山町のほかの駅で待っているユーザーの列番（_waitAt のうち、いま待っている人）
     private HashSet<string> _userTrains = new();       // ユーザーの列車（運転画面で運転している列番。UserTrains）
     private HashSet<string> _userInGame = new();       // 運転画面に出ているユーザーの列番
@@ -821,6 +823,7 @@ public sealed partial class AiTrains : BackgroundService
                     .Select(p => RailData.NormalizeTrain(p.CountedTrainNumber)).ToHashSet(); // 入換で動かしている人は、残した在線の列番
                 // 運転画面に入った直後で位置がまだ分からない人は数えない（待つか、すぐ始めるかを、位置が分かってから決める）
                 var driving = snapshot.Where(p => IsDriving(p) && p.AppearReason == null && p.TrackCircuits.Count > 0).Select(p => RailData.NormalizeTrain(p.CountedTrainNumber)).ToHashSet();
+                var unplaced = snapshot.Where(p => IsDriving(p) && p.AppearReason == null && p.CoupledInto == null && p.TrackCircuits.Count == 0).Select(p => RailData.NormalizeTrain(p.CountedTrainNumber)).ToHashSet();
                 // 運転画面で動いているユーザーの列番（走らせた列番として覚える。_userRan）。出現待ち・赤山町で待っている列車は数えない
                 var userMoving = snapshot.Where(p => !PlayerRegistry.IsVirtual(p.ConnectionId) && p.InGame && p.AppearReason == null && !PlayerRegistry.IsStandInWaiting(p)
                         && p.TrackCircuits.Count > 0 && p.CountedTrainNumber.Length > 0 && Math.Abs(p.ReportedSpeed) >= UserRanKmh)
@@ -860,6 +863,7 @@ public sealed partial class AiTrains : BackgroundService
                 {
                     _userTrains = users;
                     _userInGame = inGame;
+                    _unplaced = unplaced;
                     _waitNumbers = waits.Keys.Select(k => k.Number).ToHashSet();
                     if (_clock.Now is { } ranAt)
                         foreach (var number in userMoving) _userRan[number] = ranAt;
@@ -1196,6 +1200,19 @@ public sealed partial class AiTrains : BackgroundService
         // 止まっている（駅で）
         if (t.Dwelling)
         {
+            // 終点で、後運用の列番のユーザーが運転画面に入った直後（位置がまだ分からない）: 終えずに待つ。先に終えて消えると、そのユーザーが
+            // この番線で始めても引き継げず、進路も移らない。位置が分かれば、引き継ぎを待つ（StandInReason）か、別の所で始める
+            if (t.FinishedUtc == null && t.CutStation == null && !t.Plan.Skip(t.DwellIndex + 1).Any() && NextNumber(t.Dia) is { } nextNo && _unplaced.Contains(RailData.NormalizeTrain(nextNo)))
+            {
+                t.UnplacedSince ??= utcNow;
+                if (utcNow - t.UnplacedSince < UnplacedHold)
+                {
+                    t.Status = $"{t.Plan[t.DwellIndex].Name} に到着（{nextNo} のユーザーの位置を待っています）";
+                    UpdateInfo(t);
+                    return;
+                }
+            }
+            else t.UnplacedSince = null;
             // 終着で、ダイヤの「次の列番」（大道寺で 1651 → 回1651 など）があれば、その列番の停車駅を続ける。
             // 進路は RouteEngine が列番を読み替えて作る（番線に入りきって止まったら）
             if (!t.Plan.Skip(t.DwellIndex + 1).Any()) ChainNext(t);
@@ -2487,12 +2504,15 @@ public sealed partial class AiTrains : BackgroundService
                 if (now != t.Number) Put(now, point);
                 // 終点で折り返して・続けて走る列番: 終点に着いたら、ユーザーの列車なのでそこで消える（HandOver）。それまで待たせる
                 if (i == t.Plan.Count - 1 && t.CutStation == null
-                    && (t.Dia.Next?.Number ?? (_rail.Turns.TurnOf(t.Dia) is { Kind: "折返", Number: { Length: > 0 } tn } ? tn : null)) is { } next)
+                    && NextNumber(t.Dia) is { } next)
                     Put(RailData.NormalizeTrain(next), point);
             }
         }
         return map;
     }
+
+    /// <summary>終点で、続けて・折り返して走る列番（なければ null）。</summary>
+    private string? NextNumber(DiaTrain d) => d.Next?.Number ?? (_rail.Turns.TurnOf(d) is { Kind: "折返", Number: { Length: > 0 } tn } ? tn : null);
 
     private bool IsUserTrain(string number) => _userTrains.Contains(RailData.NormalizeTrain(number)) || _userInGame.Contains(RailData.NormalizeTrain(number));
 
@@ -3529,6 +3549,7 @@ public sealed partial class AiTrains : BackgroundService
         public required string Number { get; set; }
         public required DiaTrain Dia { get; set; }
         public string? Shown { get; set; }
+        public DateTime? UnplacedSince { get; set; } // 終点で、後運用の列番のユーザーの位置を待ち始めた時刻
         public string? NextUser { get; set; }     // 終点で終わったときの、ユーザーが走らせる次の列番（HandOver）
         public Dir Dir { get; set; }
         public int Cars { get; set; }
