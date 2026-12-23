@@ -37,6 +37,7 @@ public sealed class RadioSettingsForm : Form
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 50 };
     private readonly ToolTip _tips = new() { AutoPopDelay = 30000 };
     private string _speakerKey = "";
+    private readonly CheckBox _handoverMute;
 
     public RadioSettingsForm(RadioSettings settings, ISoundSettingsAudio audio, Action save)
     {
@@ -102,7 +103,7 @@ public sealed class RadioSettingsForm : Form
 
         // ---- 引き継ぎの会話 ----
         var handover = NewCard(page, "引き継ぎの会話", "ダイヤ運転中、駅の停止位置の前後20mでは、交代の相手や添乗と話せるようにマイクが自動で入になります。");
-        AddCheck(handover, "自分の声をミュートする", "相手の声は聞こえます（音量は連絡音量と同じ）。",
+        _handoverMute = AddCheck(handover, "自分の声をミュートする", "相手の声は聞こえます（音量は連絡音量と同じ）。",
             settings.HandoverMute, v => settings.HandoverMute = v);
 
         // ---- 出力デバイス ----
@@ -143,6 +144,7 @@ public sealed class RadioSettingsForm : Form
 
     private void Tick()
     {
+        if (_handoverMute.Checked != _settings.HandoverMute) _handoverMute.Checked = _settings.HandoverMute; // キーで切り替えたら合わせる
         _meter.Level = _audio.MicLevel;
         _meter.Gate = _settings.Gate;
         _meter.Open = _audio.Transmitting || (_audio.MicTest && _audio.MicLevel >= _settings.Gate);

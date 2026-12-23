@@ -96,7 +96,7 @@ public sealed class ClientConfig
     /// <summary>放送装置のポップを、列車に乗ったときに自動で出すか（閉じるボタンで隠したら false）。</summary>
     public bool OnboardPopupOpen { get; set; } = true;
 
-    /// <summary>放送装置のキー（"Inside"・"Outside"・"Intercom" → キーかコントローラーのボタン。"N|Joy0:5" のように両方も可）。押すたびに入・切。</summary>
+    /// <summary>放送装置のキー（"Inside"・"Outside"・"Intercom"・"HandoverMute" → キーかコントローラーのボタン。"N|Joy0:5" のように両方も可）。押すたびに入・切。</summary>
     public Dictionary<string, string> OnboardKeys { get; set; } = new();
 
     /// <summary>クライアント本体の画面の拡大率（1.0 = 100%。0.3〜2.0）。ゲームの画面にかぶせて使うときに縮める。</summary>

@@ -232,7 +232,8 @@
     if (on) $("extBox").classList.add("hidden");
     $("closeBtn").textContent = on ? "閉じる" : "受話器を閉じる";
   }
-  let answerChime = null; // 呼出に司令が応答したときのチャイム（PC の無線機と同じ音）
+  let answerChime = null; // 呼出に応答して通話が始まったときのチャイム（PC の無線機と同じ音）
+  let chimedKey = ""; // チャイムの対象にした応答（もう一度は鳴らさない）
   let held = false; // 保留: 通話はつないだまま、マイクの声を送らない。通話が終われば解除する
   let muted = false, gateUntil = 0, micLevel = 0, rxLevel = 0;
   // 話した人の接続ID ごとに展開して流す（voice.js）
@@ -258,7 +259,7 @@
     voiceFx = GokkoVoiceFx.radio(ctx); voiceFx.output.connect(outGain); // 受けた声は無線風にしてから音量へ
     GokkoVoice.unlock(ctx); // 先に無音を鳴らして、iPhone で音が出る状態にする
     const ac = ctx;
-    fetch("radio-call-chime.wav").then((r) => r.arrayBuffer()).then((b) => ac.decodeAudioData(b))
+    fetch("radio-answer-chime.wav").then((r) => r.arrayBuffer()).then((b) => ac.decodeAudioData(b))
       .then((b) => { answerChime = b; }).catch(() => {}); // 読めなければ、今までの電子音
 
     ({ stream, node: micNode, encoder, opus } = await GokkoVoice.openMic(ctx, onFrame));
@@ -346,11 +347,15 @@
       return;
     }
     const before = lastCallId;
-    const waiting = !!(status && status.linked && status.radio && status.radio.ownRequestPending); // 呼び出して応答を待っていた
+    const prev = status && status.linked ? status.radio : null; // 受話器を開く前からの通話では、チャイムを鳴らさない
     status = s;
     const call = myCall();
     lastCallId = call ? call.id : null;
-    if (call && before == null) { if (!(waiting && call.answeredId > 0 && playAnswerChime())) beep([880, 1320]); if (textOnly) vibrate([120, 60, 120]); }
+    const key = call && call.answeredId > 0 ? `${s.radio.selfId}/${call.answeredId}` : "";
+    const answered = !!prev && key !== "" && key !== chimedKey;
+    if (key) chimedKey = key;
+    const chimed = answered && playAnswerChime();
+    if (call && before == null) { if (!chimed) beep([880, 1320]); if (textOnly) vibrate([120, 60, 120]); }
     if (!call && before != null) { beep([660]); if (textOnly) vibrate([200]); }
     render();
   }

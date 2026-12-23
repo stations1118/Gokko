@@ -51,8 +51,8 @@ public sealed partial class MainForm
         _onboardTimer.Tick += (_, _) => UpdateOnboard();
         _onboardTimer.Start();
 
-        // キー・コントローラーのボタン（運転士・車掌）。ゲームを前面にしたままでも効く
-        if (_role is CrewRole.Driver or CrewRole.Conductor)
+        // キー・コントローラーのボタン（添乗は引き継ぎの会話のミュートだけ）。ゲームを前面にしたままでも効く
+        if (_role is CrewRole.Driver or CrewRole.Conductor or CrewRole.Rider)
         {
             _onboardKeyHook = new GlobalKeyboardHook();
             _onboardKeyHook.KeyDown += k => OnOnboardBinding(k.ToString());
@@ -66,7 +66,7 @@ public sealed partial class MainForm
         }
     }
 
-    // ---- キー（車内・車外・連絡。押すたびに入・切） ----
+    // ---- キー（車内・車外・連絡・引き継ぎの会話のミュート。押すたびに入・切） ----
 
     private GlobalKeyboardHook? _onboardKeyHook;
     private readonly JoystickPoller _onboardJoystick = new();
@@ -75,12 +75,21 @@ public sealed partial class MainForm
     {
         if (_closing || Form.ActiveForm is KeyCaptureDialog or OnboardKeyDialog) return; // キーを決めている間は扱わない
         var action = _config.OnboardKeys.FirstOrDefault(kv => CrewController.SplitBindings(kv.Value).Contains(binding)).Key;
+        if (_role == CrewRole.Rider && action != "HandoverMute") return;
         switch (action)
         {
             case "Inside": _ = ToggleBroadcastAsync(OnboardChannel.Inside); break;
             case "Outside": _ = ToggleBroadcastAsync(OnboardChannel.Outside); break;
             case "Intercom": _ = ToggleIntercomAsync(); break;
+            case "HandoverMute": ToggleHandoverMute(); break;
         }
+    }
+
+    private void ToggleHandoverMute()
+    {
+        _config.Radio.HandoverMute = !_config.Radio.HandoverMute;
+        _config.Save();
+        ShowMessage(_config.Radio.HandoverMute ? "引き継ぎの会話のマイクをミュートしました" : "引き継ぎの会話のミュートを解除しました");
     }
 
     private void EditOnboardKeys()

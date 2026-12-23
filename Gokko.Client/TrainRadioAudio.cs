@@ -135,13 +135,13 @@ public sealed class TrainRadioAudio : VoiceAudioBase, ISoundSettingsAudio
 
         _chime.Gain = volume * _duck; // 防護受報中は小さく（防護の警報を優先）
 
-        // 列車からの呼出に司令が応答した: 呼んだ人と応答した司令員で1回鳴らす（スマホが受話器なら、スマホで鳴る）
+        // 呼出に応答して通話が始まった（どちらからの呼出でも）: 当事者の乗務員と司令員で1回鳴らす（スマホが受話器なら、スマホで鳴る）
         if (_state is { MyCall: { AnsweredId: > 0 } answered } s0
             && (answered.Caller?.Id == s0.SelfId || answered.Dispatcher.Id == s0.SelfId)
             && $"{s0.SelfId}/{answered.AnsweredId}" is var key && key != _answerKey)
         {
             _answerKey = key;
-            if (!s0.PhoneLinked) _answerChime.StartAnswer();
+            if (!s0.PhoneLinked) _answerChime.Start(false);
         }
 
         _answerChime.Gain = volume * _duck;
