@@ -16,7 +16,7 @@ public static class TakeoverCheck
     {
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
-        foreach (var check in new Action<string, Action<bool, string>>[] { TypedOnly, Enter, Leave, Forced })
+        foreach (var check in new Action<string, Action<bool, string>>[] { TypedOnly, Enter, NoGap, Leave, Forced })
             try { check(root, Need); }
             catch (Exception e) { bad.Add($"{check.Method.Name}: {e}"); }
         Console.WriteLine($"自動運転の列車の引き継ぎ: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
@@ -157,6 +157,43 @@ public static class TakeoverCheck
             Live(w, 3, () => !Ai(w), () => w.Report(Train, [circuit]));
             need(!Ai(w), $"{what}で始めたら、自動運転の列車を消す");
         }
+    }
+
+    /// <summary>
+    /// 引き継ぐ瞬間に進路の判断が一覧を作っても、列車はちょうど1本いる（0本だと、止めていた対向列車の進路が開く。2本だと、番線がふさがって見える）。
+    /// 一覧は、参加者を複製してから自動運転の列車を足す。その間に引き継ぎを終わらせる（足す前・足した後）
+    /// </summary>
+    private static void NoGap(string root, Action<bool, string> need)
+    {
+        foreach (var (what, number, station, circuit, at) in new[]
+                 {
+                     ("同じ列番", Train, "浜園", Hamazono, "12:52:20"),
+                     ("終点で待つ後運用の列番", "1385C", "大道寺", "", "13:00:20")
+                 })
+            foreach (var late in new[] { false, true })
+            {
+                using var w = Start(root, at);
+                Spawn(w, station, need);
+                var on = circuit.Length > 0 ? circuit : w.Rail.Stations["TH65"].TrackCircuit[2];
+                w.Report(number, [on]);
+                need(PlayerRegistry.IsStandInWaiting(w.Players.Get(Conn)!), $"前提: {what}で待つ（{Reason(w)}）");
+                var ai = w.Players.VirtualTrains!;
+                var me = Environment.CurrentManagedThreadId;
+                bool Done() => SpinWait.SpinUntil(() => !Ai(w), 8000);
+                w.Players.VirtualTrains = () =>
+                {
+                    if (Environment.CurrentManagedThreadId != me) return ai();
+                    if (!late) { Done(); return ai(); }
+                    var before = ai().ToList();
+                    Done();
+                    return before;
+                };
+                w.Ai.StartAsync(default).Wait();
+                var trains = w.Players.Snapshot().Where(p => p.InGame && p.TrackCircuits.Contains(on)).Select(p => p.ConnectionId).ToList();
+                w.Ai.StopAsync(default).Wait();
+                need(!Ai(w), $"前提: {what}で引き継ぎが終わった（{w.Ai.List().FirstOrDefault()?.Status}・{Reason(w)}）");
+                need(trains is [Conn], $"{what}: 引き継ぐ瞬間も、ユーザーの列車が1本だけいる（一覧を作る途中で、自動運転の列車を{(late ? "足した後" : "足す前")}に引き継ぐ。いた列車: {string.Join(" ", trains)}）");
+            }
     }
 
     /// <summary>抜けた列車: 駅に停車中・駅間を操作ですぐに引き継ぐ。戻ってきたとき・別の人が入ったときも1本のまま。</summary>

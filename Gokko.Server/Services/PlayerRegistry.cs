@@ -249,7 +249,7 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
     {
         var list = new List<PlayerInfo>();
         var parked = ParkedShuntGhosts();
-        foreach (var p in _players.Values)
+        PlayerInfo Copy(PlayerInfo p)
         {
             PlayerInfo c;
             lock (p) c = p.Clone();
@@ -259,8 +259,9 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
             // 自動運転の列車が着くのを待っている列車（StandInPrefix・AiArrivalPrefix）も出さない。その間は自動運転の列車がその列車として走り、
             // その列車や先の列車がこの番線に入ってくる。在線を出すと、その列車の信号が R になって詰まる
             if (c.CoupledInto != null || c.ShuntMove == ShuntMoveState.Moving || IsStandInWaiting(c)) (c.TrackCircuits, c.Zones) = (new List<string>(), new List<int>());
-            list.Add(c);
+            return c;
         }
+        list.AddRange(_players.Values.Select(Copy));
 
         lock (_ghosts)
         {
@@ -274,6 +275,13 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
             var trains = ai.ToList();
             var taken = trains.Where(t => t.TakesOver != null).Select(t => t.TakesOver!).ToHashSet();
             if (taken.Count > 0) list.RemoveAll(p => p.ConnectionId.StartsWith(GhostPrefix) && taken.Contains(p.ConnectionId));
+            // 駅で待っていたユーザーの列車が自動運転の列車を引き継ぐ瞬間も、どちらか1本だけにする。AiTrains は、引き継がせて（HandOver）から自動運転の列車を外す:
+            // 参加者を複製したあとで引き継いでいたら、複製し直す（しないと、待っている人だけが残って在線が途切れ、対向列車の進路が開く）。
+            // 引き継がれた自動運転の列車は、外される前でも数えない
+            for (var i = 0; i < list.Count; i++)
+                if (IsStandInWaiting(list[i]) && _players.TryGetValue(list[i].ConnectionId, out var waiting) && Copy(waiting) is { TakesOver: not null } now && !IsStandInWaiting(now)) list[i] = now;
+            var handed = list.Where(p => p.TakesOver?.StartsWith(AiPrefix, StringComparison.Ordinal) == true).Select(p => p.TakesOver!).ToHashSet();
+            if (handed.Count > 0) trains.RemoveAll(t => handed.Contains(t.ConnectionId));
             list.AddRange(trains);
         }
         return list;
@@ -436,19 +444,20 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
     /// </summary>
     public Func<string, string, IReadOnlyList<string>, string?>? StandInHold { get; set; }
 
-    /// <summary>駅で待っていた列車に、着いた自動運転の列車（fromId）を引き継がせる（出現待ちを解き、進路・駅の状態を移す）。</summary>
-    public void HandOver(string connectionId, string fromId)
+    /// <summary>駅で待っていた列車に、着いた自動運転の列車（fromId）を引き継がせる（出現待ちを解き、進路・駅の状態を移す）。もう待っていなければ false。</summary>
+    public bool HandOver(string connectionId, string fromId)
     {
-        if (!_players.TryGetValue(connectionId, out var p)) return;
+        if (!_players.TryGetValue(connectionId, out var p)) return false;
         string number;
         lock (p)
         {
-            if (!IsStandInWaiting(p)) return;
+            if (!IsStandInWaiting(p)) return false;
             p.AppearReason = null;
             p.TakesOver = fromId;
             number = p.TrainNumber;
         }
         Changed?.Invoke($"駅に着いた自動運転の列車を、ユーザーの列車 {number} が引き継ぎました");
+        return true;
     }
 
     public List<Ghost> Ghosts()
