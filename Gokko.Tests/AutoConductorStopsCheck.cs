@@ -243,8 +243,36 @@ public static class AutoConductorStopsCheck
                 }
                 need(r.Pressed.Count == 0, $"停目を過ぎて止まっている間は開けない（{string.Join("・", r.Pressed)}）");
                 for (var i = 0; i < 40; i++) r.Step(2000, 0, i < 10 ? after : ["丙2T"], new GameSignal("丙出発1", "R", 10), new GameSignal("丙出発2", "R", 10));
+                need(wait < 12 || r.Messages.Count == 1 && r.Messages[0].Contains("丙: 停目からずれて"), $"過ぎて止まったことを、その駅の名前で1回だけ知らせる（{string.Join("・", r.Messages)}）");
                 need(r.Pressed.SequenceEqual(["DoorOpnRight"]), $"戻ったら右を開ける（{wait * 0.1:0.0}秒後、回路 {string.Join("・", after)}: {string.Join("・", r.Pressed)}、{r.Note}）");
             }
+
+        // 過ぎて止まった瞬間に軌道回路の情報が途切れていても同じ
+        var blink = Enter(60, []);
+        for (var i = 0; i < 20; i++) blink.Step(2060, 0, i < 3 ? [] : ["丙2T"]);
+        for (var i = 0; i < 20; i++) blink.Step(2000, 0, ["丙2T"]);
+        need(blink.Pressed.SequenceEqual(["DoorOpnRight"]), $"止まった瞬間に軌道回路が途切れていても、戻ったら右を開ける（{string.Join("・", blink.Pressed)}、{blink.Note}）");
+
+        // 同じ駅が続けて並ぶ入換（2番線を出て1番線へ）: 軌道回路で確かめるまで、前の番線の側を開けない
+        List<GameStop> shunt = [new("丙", "丙駅2番上り", true, 2000), new("丙", "丙駅1番上り", true, 2500)];
+        foreach (var arrived in new[] { false, true })
+        {
+            var s = new Ride(shunt, Plan(null), "101").RunTo(2000, "丙出発2", ["丙2T"], 40);
+            s.Pressed.Clear();
+            for (var pos = 2005; pos < 2500; pos += 5) s.Step(pos, 30, pos < 2100 ? ["丙2T"] : ["丙先T"], new GameSignal("丙出発1", "R", 2510 - pos), new GameSignal("丙出発2", "R", 2510 - pos));
+            need(s.Last is { Track: "1", TrackSeen: false }, $"前の番線を、次に入る番線として残さない（{s.Last.Track}番線）");
+            for (var i = 0; i < 20; i++) s.Step(2500, 0, [arrived ? "丙1T" : "丙先T"], new GameSignal("丙出発1", "R", 10), new GameSignal("丙出発2", "R", 10));
+            need(s.Pressed.SequenceEqual(arrived ? ["DoorOpnLeft"] : []), $"入換のあとは、確かめた番線の側だけ開ける（{(arrived ? "回路あり" : "回路なし")}: {string.Join("・", s.Pressed)}、{s.Last.Station}{s.Last.Track} {s.Last.TrackSeen} {s.Last.Remaining:0}m、{s.Note}）");
+        }
+
+        // 停目から 30m ずれて止まって発車したあと、最後尾が番線にいるうちに止まっても、過走とは扱わない
+        var off = new Ride(Line(), Plan(null), "101").RunTo(1000, "乙信号", ["乙T"], 40);
+        for (var pos = 1400; pos < 1970; pos += 5) off.Step(pos, 40, pos < 1900 ? ["丙手前T"] : ["丙1T"], new GameSignal("丙出発1", "G", 2010 - pos));
+        for (var i = 0; i < 30; i++) off.Step(1970, 0, ["丙1T"], new GameSignal("丙出発1", "G", 40));
+        var told = off.Messages.Count;
+        for (var pos = 1975; pos <= 2060; pos += 5) off.Step(pos, 30, ["丙1T"]);
+        for (var i = 0; i < 30; i++) off.Step(2060, 0, ["丙1T"]);
+        need(off.Last.Station == "丁" && off.Messages.Count == told, $"ずれて止まって発車したあとも、過走と知らせない（{off.Last.Station}、{string.Join("・", off.Messages)}）");
 
         // 別の番線の場内が開いた・別の番線の軌道回路に入ったら、そちらに変える
         var d2 = new StopDistance(Table);

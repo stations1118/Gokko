@@ -86,14 +86,20 @@ public sealed partial class StopDistance
     private (int Index, string Track, double At)? _confirmed;
     private (int Index, double At)? _gameMark;
 
-    /// <summary>自列車の軌道回路で確かめた番線（駅の並びの番号ごと）。軌道回路の情報が途切れたときと、人の運転で番線の軌道回路を外れたときに使う。</summary>
-    private readonly Dictionary<int, string> _seenTracks = new();
+    /// <summary>自列車の軌道回路で確かめた番線と、最後に確かめた位置（駅の並びの番号ごと。走った距離で）。軌道回路の情報が途切れたときと、人の運転で番線の軌道回路を外れたときに使う。</summary>
+    private readonly Dictionary<int, (string Track, double At)> _seenTracks = new();
 
     /// <summary>場内信号機で分かった番線（駅の並びの番号ごと）。人の運転で、場内を過ぎてから軌道回路に入るまで使う。</summary>
     private readonly Dictionary<int, string> _signalTracks = new();
 
     /// <summary>止まらずに停目を過ぎた駅（駅の並びの番号）。次にどこかの駅に止まるまで。</summary>
     private int? _overrun;
+
+    /// <summary>停目の前後 <see cref="PassedBeyond"/> m に止まったことのある駅（駅の並びの番号）。そのあと停目を過ぎても、過走ではなく発車とみなす。</summary>
+    private int? _stoppedAround;
+
+    /// <summary>番線の軌道回路を外れても、最後に確かめた位置からこの距離（m）までなら、まだその番線を出ていないとみなす。</summary>
+    private const double TrackHeldWithin = 150;
 
     /// <summary>
     /// ホームの位置を見るための数え方（駅係員の放送の範囲）: 通過する駅も数え、止まった駅も、走り出してから
@@ -167,7 +173,7 @@ public sealed partial class StopDistance
         _gameMark = null;
         _seenTracks.Clear();
         _signalTracks.Clear();
-        _overrun = null;
+        _overrun = _stoppedAround = null;
     }
 
     /// <summary>
@@ -229,9 +235,10 @@ public sealed partial class StopDistance
             if (r.Remaining < -PassedBeyond)
             {
                 _doneIndex = target; // 止まらずに過ぎた。起点はそのまま
-                _overrun = target;
+                _overrun = _stoppedAround == target ? null : target;
                 continue;
             }
+            if (x.Speed < StoppedSpeed && r.Remaining <= PassedBeyond) _stoppedAround = target;
             return r;
         }
     }
@@ -315,10 +322,12 @@ public sealed partial class StopDistance
         if (rows.Count == 0) return (scenarioTrack, scenarioTrack.Length == 0);
         if (rows.FirstOrDefault(r => r.Circuit != null && x.OwnCircuits.Contains(r.Circuit)) is { } inside)
         {
-            _seenTracks[index] = inside.Track;
+            // 同じ駅が続けて並ぶ入換（番線を変える）では、出る前の番線の軌道回路にいる間の番線を、次に入る番線として残さない
+            if (!x.Manual || !LeavingSameStation(x, index, station, dir, inside.Track)) _seenTracks[index] = (inside.Track, x.Traveled);
             return (inside.Track, true);
         }
-        if ((x.Manual || x.OwnCircuits.Count == 0) && _seenTracks.TryGetValue(index, out var known)) return (known, true);
+        if (_seenTracks.TryGetValue(index, out var known)
+            && (x.Manual ? Math.Abs(x.Traveled - known.At) <= TrackHeldWithin : x.OwnCircuits.Count == 0)) return (known.Track, true);
         // 場内信号機は、1つの番線だけに入るものだけ使う（館浜 5L のように、どの番線にも入る場内では番線が分からない）
         var shared = rows.SelectMany(r => r.ArriveSignals).GroupBy(n => n).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
         var open = rows
@@ -331,9 +340,18 @@ public sealed partial class StopDistance
         return (open.Row?.Track ?? scenarioTrack, false);
     }
 
-    /// <summary>自列車が、r の駅・番線の軌道回路にいるか。</summary>
+    /// <summary>1つ前の停車駅も同じ駅・方向で、そこで確かめた番線と同じか（まだ前の番線を出ていない）。</summary>
+    private bool LeavingSameStation(StopDistanceInput x, int index, string station, string dir, string track)
+    {
+        if (_doneIndex < 0 || _doneIndex >= index || !_seenTracks.TryGetValue(_doneIndex, out var before) || before.Track != track) return false;
+        var (s, _, d) = ParseStopPos(x.Stations[_doneIndex].StopPosName, x.Stations[_doneIndex].Name);
+        return s == station && d == dir;
+    }
+
+    /// <summary>自列車が、r の駅・番線の軌道回路にいるか。軌道回路の情報が途切れていれば、前に確かめた番線がまだ使えるかで見る。</summary>
     private bool InTrack(StopDistanceInput x, StopDistanceResult r) =>
-        Find(r.Dir, r.Station, r.Track)?.Circuit is { } circuit && x.OwnCircuits.Contains(circuit);
+        x.OwnCircuits.Count == 0 ? r.TrackSeen && r.Track.Length > 0
+            : Find(r.Dir, r.Station, r.Track)?.Circuit is { } circuit && x.OwnCircuits.Contains(circuit);
 
     /// <summary>その駅・番線の行。番線の行がなければ、番線のない行。</summary>
     /// <summary>
