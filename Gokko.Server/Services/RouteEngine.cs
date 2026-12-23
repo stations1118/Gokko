@@ -1022,7 +1022,8 @@ public sealed partial class RouteEngine
         List<RouteKey>? ConductorDeletes = null,
         string? PlanDetail = null,
         (string Text, string? Next)? NumberCheck = null,
-        Dictionary<string, string>? DiaDeps = null);
+        Dictionary<string, string>? DiaDeps = null,
+        List<DiaStopView>? DiaStops = null);
 
     private readonly Dictionary<string, Output> _outputs = new();
 
@@ -2283,6 +2284,28 @@ public sealed partial class RouteEngine
     /// </summary>
     private string? StopChange(string train, DiaTrain? dia, string stationId) =>
         _central.StopOverride(train, stationId) ?? (dia != null && EventStops.Applies(dia, stationId) ? "停車" : null);
+
+    /// <summary>
+    /// ダイヤの駅ごとの停車・通過と終着（停車の変更を入れたもの）。路線の外の駅は入れない。
+    /// 特急・準急などのダイヤには、進路を扱わない通過駅が書かれていないので、走る区間の書かれていない駅を通過として足す。
+    /// </summary>
+    private List<DiaStopView> DiaStopViews(string train, DiaTrain dia)
+    {
+        DiaStopView View(string name, string stationId, string stop, bool last)
+        {
+            var change = _central.StopKind(train, stationId) ?? StopChange(train, dia, stationId); // 臨時の運転停車は、停車と分けて送る
+            return new DiaStopView { Name = name, StopType = change == "打ち切り" ? "停車" : change ?? stop, Terminal = last || change == "打ち切り" };
+        }
+
+        var views = dia.Stops.Where(x => x.StationId != null)
+            .Select(x => View(x.Name, x.StationId!, x.Stop switch { "停" => "停車", "運停" => "運転停車", _ => "通過" }, x == dia.Stops[^1])).ToList();
+        var written = dia.Stops.Where(x => x.StationId != null).Select(x => x.StationId!).ToHashSet();
+        var zones = written.Select(_data.Line.ZoneOfStation).Where(z => z >= 0).ToList();
+        if (zones.Count > 0)
+            views.AddRange(_data.Line.StationIds.Where(id => !written.Contains(id) && _data.Line.ZoneOfStation(id) is var z && z > zones.Min() && z < zones.Max())
+                .Select(id => View(_data.Line.StationName(id), id, "通過", false)));
+        return views;
+    }
 
     /// <summary>
     /// 列車別設定の臨時停車・臨時通過・打ち切り（サーバーの扱いだけ。ゲームの停車駅は変わらない）。催物用臨停設定の臨時停車も入る。
@@ -4956,8 +4979,10 @@ public sealed partial class RouteEngine
                 DepartHeld = (_central.Hold(run.Train, s.St.Id) & HoldKind.Depart) != 0
             }).ToList();
             // ダイヤの全停車駅の発車時刻（駅名 → "HH:mm:ss"）。予定（plan）は進路を扱う駅だけなので、自動ツーマンの車掌のために別に送る
-            var diaDeps = DiaMode && run.Dia != null && !run.ConnId.StartsWith(PlayerRegistry.AiPrefix)
-                ? run.Dia.Stops.Where(x => x.StationId != null && x.Stop == "停")
+            var diaStops = DiaMode && run.Dia != null && !run.ConnId.StartsWith(PlayerRegistry.AiPrefix) ? DiaStopViews(run.Train, run.Dia) : null;
+            var stopping = diaStops?.Where(x => x.StopType == "停車").Select(x => x.Name).ToHashSet();
+            var diaDeps = stopping != null
+                ? run.Dia!.Stops.Where(x => x.StationId != null && stopping.Contains(x.Name))
                     .Select(x => (x.Name, Sec: DiaDaySec(run, x.StationId!, depart: true)))
                     .Where(x => x.Sec != null).GroupBy(x => x.Name)
                     .ToDictionary(g => g.Key, g => TimeSpan.FromSeconds(DiaTime.Mod(Math.Floor(g.First().Sec!.Value))).ToString(@"hh\:mm\:ss"))
@@ -4982,7 +5007,7 @@ public sealed partial class RouteEngine
             // 後ろを走る車掌がまだ使う進路を消して、運転士が抜けたあとの赤い信号に車掌を引っかけてしまうため）
             var conductorDeletes = run.Requests.Where(r => !r.Released && r.CancelledUtc != null)
                 .Select(r => new RouteKey { Interlocking = r.Def.Interlock, RouteName = r.Def.Name }).ToList();
-            _outputs[run.ConnId] = new Output(routes, deletes, plan, canDepart, label, message, conductorDeletes, planDetail, NumberCheckOf(run), diaDeps);
+            _outputs[run.ConnId] = new Output(routes, deletes, plan, canDepart, label, message, conductorDeletes, planDetail, NumberCheckOf(run), diaDeps, diaStops);
         }
 
         foreach (var (conn, a) in _appear)

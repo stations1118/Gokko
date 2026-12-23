@@ -905,13 +905,15 @@ public sealed partial class CrewController
     }
 
     private List<StationPlanView> _plan = new();
+    private readonly StopPlan _stopPlan = new(); // 列番のダイヤで止まる駅（ダイヤ運転中）
 
     /// <summary>サーバーから届いた自列車の、この先の駅ごとの予定（臨時停車・発車時刻・出発抑止。変わったときだけ届く）。</summary>
-    public void SetPlan(List<StationPlanView> plan, bool diaMode, Dictionary<string, string>? diaDeps)
+    public void SetPlan(List<StationPlanView> plan, bool diaMode, Dictionary<string, string>? diaDeps, List<DiaStopView>? diaStops)
     {
         _plan = plan;
         _diaMode = diaMode;
         _diaDeps = diaDeps;
+        _stopPlan.Set(plan, diaMode ? diaStops : null);
     }
 
     // ダイヤの全停車駅の発車時刻（予定は進路を扱う駅だけなので、こちらを先に見る）
@@ -920,9 +922,6 @@ public sealed partial class CrewController
     // ダイヤ運転中だけ、サーバーの発車時刻を使う（ゲームの時計がロープレ時刻に合っている）。ほかはゲームのシナリオの時刻
     // （フリーで列番を打ち換えると、サーバーの時刻は新しい列番のダイヤになり、ゲームの時計と合わない）
     private bool _diaMode;
-
-    /// <summary>サーバーの予定の停車種別（臨時停車・運転停車・通過）。予定になければ null（ゲームの停車駅の一覧で決める）。</summary>
-    private string? PlanKind(string station) => _plan.FirstOrDefault(p => p.Name == station) is { StopType.Length: > 0 } p ? p.StopType : null;
 
     /// <summary>サーバーの予定の発車時刻（時刻を変えたらその時刻）。なければ null。</summary>
     private TimeSpan? PlanDepTime(string station) =>
@@ -969,8 +968,9 @@ public sealed partial class CrewController
         var list = raw.stationList;
         var index = StationIndex(raw, stop);
         var here = index >= 0 ? list![index] : null;
-        var terminal = index >= 0 && list!.FindLastIndex(x => x.stopType != StopType.Passing) == index;
-        var kind = here == null ? "" : PlanKind(stop.Station) ?? (here.stopType == StopType.StopForOperation ? "運転停車" : here.stopType == StopType.Passing ? "通過" : "停車");
+        var terminal = index >= 0 && _stopPlan.IsTerminal(stop.Station, _stopPlan.Apply(_gameStops).FindLastIndex(x => x.Stops) == index);
+        var kind = here == null ? "" : _stopPlan.Kind(stop.Station, here.stopType == StopType.StopForOperation ? "運転停車" : here.stopType == StopType.Passing ? "通過" : "停車",
+            _crew.Status?.TrainNumber is { Length: > 0 } number ? number : s.DiaName, terminal);
         var depTime = here == null ? (TimeSpan?)null : _diaMode ? PlanDepTime(stop.Station) : here.DepTime > TimeSpan.Zero ? here.DepTime : null;
 
         string? side = null;
@@ -995,7 +995,7 @@ public sealed partial class CrewController
 
     /// <summary>開く側（ホームのある側）。入った番線が確定しているときだけ表から引く。自動車掌とモニターの表示で使う。</summary>
     private DoorSide? PlatformDoor(TrainState raw, StopDistanceResult stop) =>
-        stop.Kind == StopDistanceKind.Confirmed && StationIndex(raw, stop) >= 0 ? _stopTable?.FindDoor(stop.Dir, stop.Station, stop.Track) : null;
+        StationIndex(raw, stop) >= 0 ? StopDistance.DoorFor(_stopTable, stop) : null;
 
     // ---- 運転士 ----
 
@@ -1518,6 +1518,7 @@ public sealed partial class CrewController
     {
         var stops = GameStops(raw, out var stopsChanged);
         WatchTrainChange(s, raw, stopsChanged);
+        if (_auto == null) stops = _stopPlan.Apply(stops); // 自動運転はゲームの停車駅だけに止まる
         var cars = raw.CarStates?.Count ?? 0;
         var input = new StopDistanceInput(
             raw.TotalLength, s.Speed, cars,
@@ -1589,13 +1590,13 @@ public sealed partial class CrewController
         {
             var x = list![i];
             var g = _gameStops[i];
-            same = g.Name == (x.Name ?? "") && g.StopPosName == (x.StopPosName ?? "") && g.Stops == (x.stopType != StopType.Passing) && g.TotalLength == x.TotalLength;
+            same = g.Name == (x.Name ?? "") && g.StopPosName == (x.StopPosName ?? "") && g.Stops == (x.stopType != StopType.Passing) && g.Operation == (x.stopType == StopType.StopForOperation) && g.TotalLength == x.TotalLength;
         }
 
         if (!same)
         {
             changed = n > 0; // 新しい一覧が届いた（頼み直すと、いったん空になってから届く）
-            _gameStops = (list ?? []).Select(x => new GameStop(x.Name ?? "", x.StopPosName ?? "", x.stopType != StopType.Passing, x.TotalLength)).ToList();
+            _gameStops = (list ?? []).Select(x => new GameStop(x.Name ?? "", x.StopPosName ?? "", x.stopType != StopType.Passing, x.TotalLength, x.stopType == StopType.StopForOperation)).ToList();
         }
         return _gameStops;
     }

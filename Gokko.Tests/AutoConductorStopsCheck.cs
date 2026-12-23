@@ -1,0 +1,246 @@
+using Gokko.Client;
+using Gokko.Common;
+using Gokko.Server;
+using Gokko.Server.Services;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Gokko.Tests;
+
+/// <summary>
+/// 自動車掌がどの駅で・どちら側を開けるか（StopPlan.cs・StopDistance.cs・AutoConductor.cs）と、そのためにサーバーが送るダイヤの停車駅。--data で見る。
+/// クライアントの側は、作った線（駅・番線・信号機・開く側はどれも作り物）を走らせて確かめる。
+/// </summary>
+public static class AutoConductorStopsCheck
+{
+    public static int Run(string root)
+    {
+        var bad = new List<string>();
+        void Need(bool ok, string what) { if (!ok) bad.Add(what); }
+        foreach (var check in new Action<Action<bool, string>>[] { DiaStopsDoors, DiaPasses, FreeMode, Anchor, Track, Deadhead, n => ServerStops(root, n) })
+        {
+            try { check(Need); }
+            catch (Exception e) { bad.Add($"{check.Method.Name}: {e}"); }
+        }
+        Console.WriteLine($"自動車掌の止まる駅: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
+        foreach (var b in bad) Console.WriteLine($"  ✗ {b}");
+        return bad.Count == 0 ? 0 : 1;
+    }
+
+    // ---- 作った線: 甲（始発）→ 乙（1面。番線なし）→ 丙（1・2番線。開く側が逆）→ 丁（終着）----
+
+    private static readonly StopTargetTable Table = new()
+    {
+        Targets =
+        [
+            new() { Station = "乙", Dir = "up", Signal = "乙信号", Before = 10 },
+            new() { Station = "丙", Dir = "up", Track = "1", Signal = "丙出発1", Before = 10, Circuit = "丙1T", ArriveSignals = ["丙場内1"] },
+            new() { Station = "丙", Dir = "up", Track = "2", Signal = "丙出発2", Before = 10, Circuit = "丙2T", ArriveSignals = ["丙場内2"] },
+            new() { Station = "丁", Dir = "up", Track = "1", Signal = "丁出発1", Before = 10, Circuit = "丁1T" },
+            new() { Station = "丁", Dir = "up", Track = "5", Signal = "丁出発5", Before = 10, Circuit = "丁5T" },
+        ],
+        Doors =
+        [
+            new() { Station = "乙", Dir = "up", Side = "Left", Before = 1, After = 1 },
+            new() { Station = "丙", Dir = "up", Track = "1", Side = "Left", Before = 1, After = 1 },
+            new() { Station = "丙", Dir = "up", Track = "2", Side = "Right", Before = 1, After = 1 },
+            new() { Station = "丁", Dir = "up", Track = "1", Side = "Left", Before = 1, After = 1 },
+            new() { Station = "丁", Dir = "up", Track = "5", Side = "None", Before = 1, After = 1 },
+        ],
+    };
+
+    private static List<GameStop> Line(bool stopsAtB = true, string trackC = "1", string trackD = "1", double shiftB = 0) =>
+    [
+        new("甲", "甲駅上り", true, 0),
+        new("乙", "乙駅上り", stopsAtB, 1000 + shiftB),
+        new("丙", $"丙駅{trackC}番上り", true, 2000),
+        new("丁", $"丁駅{trackD}番上り", true, 3000),
+    ];
+
+    private static List<DiaStopView> Dia(string b = "停車", string c = "停車", string last = "丁") =>
+        new (string Name, string Kind)[] { ("甲", "停車"), ("乙", b), ("丙", c), ("丁", "停車") }
+            .Select(x => new DiaStopView { Name = x.Name, StopType = x.Kind, Terminal = x.Name == last }).ToList();
+
+    /// <summary>走ってきて止まり、自動車掌が扱い終えるまで。押したドアのボタンと、最後の様子・停目の残りを返す。</summary>
+    private sealed class Ride(List<GameStop> stops, StopPlan plan, string number)
+    {
+        private readonly StopDistance _distance = new(Table);
+        private readonly AutoConductor _conductor = new();
+        private readonly List<GameStop> _stops = stops;
+        private long _now;
+        private bool _closed = true;
+
+        public List<string> Pressed { get; } = [];
+        public List<string> Noticed { get; } = [];
+        public StopDistanceResult Last { get; private set; } = StopDistanceResult.Nothing;
+        public string Note => _conductor.Note;
+
+        public Ride Step(double pos, float speed, string[] circuits, params GameSignal[] signals)
+        {
+            _conductor.Press = a => { Pressed.Add(a); _closed = a.StartsWith("DoorCls"); };
+            _conductor.Hold = (name, on) => { if (name == "Buzzer" && on && speed > 5 && Noticed.LastOrDefault() != Last.Station) Noticed.Add(Last.Station); };
+            var applied = plan.Apply(_stops);
+            Last = _distance.Update(new StopDistanceInput(pos, speed, 6, applied, signals, circuits));
+            var index = applied.FindIndex(x => x.Key == Last.Key);
+            var terminal = index >= 0 && plan.IsTerminal(Last.Station, applied.FindLastIndex(x => x.Stops) == index);
+            var scenario = index < 0 ? "" : _stops[index].Operation ? "運転停車" : _stops[index].Stops ? "停車" : "通過";
+            var door = StopDistance.DoorFor(Table, Last);
+            _conductor.Step(new AutoConductorInput(true, speed, _closed, TimeSpan.FromHours(10) + TimeSpan.FromMilliseconds(_now), Last.Key, Last.Station,
+                index < 0 ? "" : plan.Kind(Last.Station, scenario, number, terminal), null, terminal, door?.Side,
+                door == null ? null : StopDistance.WithinDoor(Last.Remaining, Last.Game, door.Before, door.After), true,
+                Last.Kind == StopDistanceKind.None ? null : Last.Remaining), _now);
+            _now += 100;
+            return this;
+        }
+
+        /// <summary>at の 600m 手前から走ってきて、止まって seconds 秒。signal は停目の 10m 先の信号機。</summary>
+        public Ride RunTo(double at, string signal, string[] circuits, double seconds = 60, double from = 600)
+        {
+            for (var d = from; d > 0; d -= 5) Step(at - d, 60, [], new GameSignal(signal, "G", d + 10));
+            for (var t = 0.0; t < seconds; t += 0.1) Step(at, 0, circuits, new GameSignal(signal, "G", 10));
+            return this;
+        }
+    }
+
+    private static StopPlan Plan(List<DiaStopView>? dia, List<StationPlanView>? plan = null)
+    {
+        var p = new StopPlan();
+        p.Set(plan ?? [], dia);
+        return p;
+    }
+
+    /// <summary>シナリオで通過の駅でも、列番のダイヤで止まるなら、停車予告を鳴らして開け、閉める。終着はダイヤで決める。</summary>
+    private static void DiaStopsDoors(Action<bool, string> need)
+    {
+        var r = new Ride(Line(stopsAtB: false), Plan(Dia()), "101").RunTo(1000, "乙信号", ["乙T"]);
+        need(r.Pressed.SequenceEqual(["DoorOpnLeft", "DoorClsLeft", "DoorClsRight"]), $"シナリオで通過・ダイヤで停車の駅で開け閉めする（{string.Join("・", r.Pressed)}、{r.Note}）");
+        need(r.Noticed.SequenceEqual(["乙"]), $"その駅の停車予告が鳴る（{string.Join("・", r.Noticed)}）");
+        r.RunTo(2000, "丙出発1", ["丙1T"]);
+        need(r.Last.Station == "丙" && r.Pressed.Count == 6, $"次の停車駅も扱う（{r.Last.Station}、{string.Join("・", r.Pressed)}）");
+
+        var end = new Ride(Line(), Plan(Dia(last: "丙")), "101").RunTo(1000, "乙信号", ["乙T"]).RunTo(2000, "丙出発1", ["丙1T"]);
+        need(end.Pressed.Count == 4 && end.Pressed[^1] == "DoorOpnLeft", $"シナリオが先へ続いても、ダイヤの終着では開けたままにする（{string.Join("・", end.Pressed)}、{end.Note}）");
+
+        // ダイヤにない駅名（信号場など）は、サーバーの予定で決める
+        var planOnly = Plan(Dia().Where(x => x.Name != "乙").ToList(), [new() { Name = "乙", StopType = "停車" }]).Apply(Line(stopsAtB: false));
+        need(planOnly[1].Stops, "ダイヤの一覧にない駅は、サーバーの予定の停車を使う");
+    }
+
+    /// <summary>シナリオで停車・ダイヤで通過の駅は止まる駅にしない。最初と最後の駅・運転停車は残す。</summary>
+    private static void DiaPasses(Action<bool, string> need)
+    {
+        var r = new Ride(Line(), Plan(Dia(b: "通過")), "201C");
+        for (var d = 600; d > 0; d -= 5) r.Step(1000 - d, 60, [], new GameSignal("乙信号", "G", d + 10));
+        need(r.Last.Station == "丙" && r.Noticed.Count == 0, $"ダイヤで通過の駅は停車予告を鳴らさず、その先の駅を出す（{r.Last.Station}）");
+
+        var all = Dia().Select(x => new DiaStopView { Name = x.Name, StopType = "通過" }).ToList();
+        var kept = Plan(all).Apply([.. Line().Select((s, i) => i == 2 ? s with { Operation = true } : s)]);
+        need(kept.Select(s => s.Stops).SequenceEqual([true, false, true, true]), $"最初・最後の駅と運転停車は残す（{string.Join("・", kept.Select(s => s.Stops))}）");
+
+        // 引上線と番線で同じ駅が2つある: 通過の引上線を止まる駅に変えない
+        var siding = Plan(Dia()).Apply([new("乙引上線", "乙駅5番上り", false, 500), .. Line()]);
+        need(!siding[0].Stops && siding[2].Stops, "同じ駅の引上線を止まる駅に変えない");
+    }
+
+    /// <summary>ダイヤ運転でなければシナリオのまま。</summary>
+    private static void FreeMode(Action<bool, string> need)
+    {
+        var stops = Line(stopsAtB: false);
+        need(ReferenceEquals(Plan(null, [new() { Name = "乙", StopType = "停車" }]).Apply(stops), stops), "フリー運転では、シナリオの停車駅のまま");
+    }
+
+    /// <summary>シナリオで通過の駅は一覧の位置が停目からずれている。そこに止まっても、次の駅までの残りはずれない。</summary>
+    private static void Anchor(Action<bool, string> need)
+    {
+        var r = new Ride(Line(stopsAtB: false, shiftB: 40), Plan(Dia()), "101").RunTo(1000, "乙信号", ["乙T"], 40);
+        r.Step(1100, 60, []);
+        need(r.Last.Station == "丙" && Math.Abs(r.Last.Remaining - 900) < 1, $"次の駅までの残りは 900m（{r.Last.Station} {r.Last.Remaining:0}m）");
+    }
+
+    /// <summary>入った番線を軌道回路で確かめられないときは、シナリオの番線の側を開けない。</summary>
+    private static void Track(Action<bool, string> need)
+    {
+        // シナリオは2番線（右）、入ったのは1番線（左）。並んでいる出発信号機は両方見える
+        Ride Go(string[] circuits) => new Ride(Line(trackC: "2"), Plan(null), "101").RunTo(2000, "丙出発2", circuits, 5);
+        var lost = Go([]);
+        need(lost.Last is { Kind: StopDistanceKind.Confirmed, TrackSeen: false } && lost.Pressed.Count == 0, $"軌道回路が分からなければ開けない（{string.Join("・", lost.Pressed)}、{lost.Note}）");
+        var known = Go(["丙2T"]);
+        need(known.Pressed.SequenceEqual(["DoorOpnRight"]), $"軌道回路で2番線と分かれば右を開ける（{string.Join("・", known.Pressed)}）");
+
+        // 1番線の軌道回路に入ったあとで情報が途切れても、1番線のまま
+        var r = new Ride(Line(trackC: "2"), Plan(null), "101");
+        GameSignal[] Signals(double d) => [new("丙出発1", "G", d + 10), new("丙出発2", "R", d + 10)];
+        for (var d = 600.0; d > 0; d -= 5) r.Step(2000 - d, 60, d < 100 ? ["丙1T"] : ["丙手前T"], Signals(d));
+        for (var i = 0; i < 50; i++) r.Step(2000, 0, [], Signals(0));
+        need(r.Last.Track == "1" && r.Pressed.SequenceEqual(["DoorOpnLeft"]), $"確かめた1番線の側を開ける（{r.Last.Track}番線、{string.Join("・", r.Pressed)}）");
+    }
+
+    /// <summary>回送は途中の駅で開けない。終着はホームのある番線だけ開ける。</summary>
+    private static void Deadhead(Action<bool, string> need)
+    {
+        foreach (var number in new[] { "回101", "臨回101", "試101" })
+        {
+            var r = new Ride(Line(), Plan(null), number).RunTo(1000, "乙信号", ["乙T"], 5);
+            need(r.Pressed.Count == 0, $"{number} は、シナリオが営業列車でも途中の駅で開けない（{string.Join("・", r.Pressed)}）");
+        }
+        Ride End(string track) => new Ride([new("甲", "甲駅上り", true, 0), new("丁", $"丁駅{track}番上り", true, 3000)], Plan(null), "回101").RunTo(3000, $"丁出発{track}", [$"丁{track}T"], 5);
+        need(End("5").Pressed.Count == 0, "回送の終着が客扱いしない番線なら開けない");
+        need(End("1").Pressed.SequenceEqual(["DoorOpnLeft"]), "回送の終着がホームのある番線なら開ける（折り返して営業列車になる）");
+        need(new Ride(Line(), Plan(null), "臨101").RunTo(1000, "乙信号", ["乙T"], 5).Pressed.Count == 1, "臨時の営業列車は開ける");
+    }
+
+    /// <summary>サーバーは、進路を扱わない駅も含めて、列番のダイヤの停車・通過と終着を送る。</summary>
+    private static void ServerStops(string root, Action<bool, string> need)
+    {
+        var temp = Directory.CreateTempSubdirectory("gokko-stops-");
+        try
+        {
+            var dir = Path.Combine(root, "Gokko.Server", "Data");
+            var data = GameData.Load(dir);
+            var rail = RailData.Load(dir, data.Line);
+            var clock = new GameClock();
+            var central = new CentralControl(clock);
+            var players = new PlayerRegistry(data, central);
+            var log = new IncidentManager(data, clock, new RandomOptions(), NullLogger<IncidentManager>.Instance);
+            var routes = new RouteEngine(rail, new RunTimeModel(rail), central, players, log, clock, new ConnectionTable(rail), new CrewRoster(temp.FullName), new EventStops());
+            central.SetDiaMode(true);
+            clock.Set(new TimeSpan(12, 56, 0), false);
+
+            RouteEngine.Output? Out(string train)
+            {
+                if (!players.IsJoined("me")) players.Add("me", ShareMode.Shared, "c-me");
+                players.ApplyReport("me", new ClientReport { TrainNumber = train, TrainNumberTyped = true, TrainCrewConnected = true, InGame = true, TrackCircuits = ["TH70_1RAT"] });
+                routes.Tick();
+                return routes.GetOutput("me");
+            }
+            string? Kind(RouteEngine.Output? o, string station) => o?.DiaStops?.FirstOrDefault(x => x.Name == station)?.StopType;
+
+            // 普通は河原崎（進路を扱わない駅）に止まる。準急は通るが、ダイヤには河原崎が書かれていない
+            string Number(string type, bool written) => rail.BaseDia.Values.First(d => d.Type == type && int.Parse(new string(d.Number.Where(char.IsDigit).ToArray())) % 2 == 0
+                && d.Stops.Any(s => s.Name == "河原崎") == written && d.Stops.Any(s => s.Name == "浜園") && d.Stops.Any(s => s.Name == "館浜")).Number;
+            var local = Number("普通", true);
+            var o = Out(local);
+            need(Kind(o, "河原崎") == "停車" && o!.DiaDeps!.ContainsKey("河原崎"), $"{local} の河原崎は停車（{Kind(o, "河原崎") ?? "なし"}）");
+            var lastStop = rail.BaseDia[local].Stops[^1];
+            need(o?.DiaStops?.Where(x => x.Terminal).Select(x => x.Name).SequenceEqual(lastStop.StationId != null ? [lastStop.Name] : []) == true, $"{local} の終着は、ダイヤの最後の駅だけ");
+            var express = Number("準急", false);
+            o = Out(express);
+            need(Kind(o, "河原崎") == "通過" && !o!.DiaDeps!.ContainsKey("河原崎"), $"{express} の河原崎は通過（{Kind(o, "河原崎") ?? "なし"}）");
+
+            // 臨時停車・臨時の運転停車・打ち切り
+            foreach (var (kind, sent) in new[] { ("停車", "停車"), ("運転停車", "運転停車"), ("打ち切り", "停車") })
+            {
+                central.SetStop(express, "TH74", kind, InstructionSource.Dispatcher);
+                var view = Out(express)?.DiaStops?.FirstOrDefault(x => x.Name == "河原崎");
+                need(view?.StopType == sent && view.Terminal == (kind == "打ち切り"), $"{express} の河原崎を{kind}にすると、{sent}で送る（{view?.StopType}）");
+            }
+
+            central.SetDiaMode(false);
+            need(Out(express) is { DiaStops: null }, "ダイヤ運転でなければ送らない");
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            try { temp.Delete(true); } catch (IOException) { /* 使用中なら残す */ }
+        }
+    }
+}
