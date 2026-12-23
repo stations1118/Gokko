@@ -58,22 +58,22 @@ public sealed class ModeDialog : Form
         layout.Controls.Add(Choice("特発だけを共有する",
             "他列車の表示・進路・信号はゲームのままです。",
             ShareMode.CrossingOnly, Color.SteelBlue));
-        layout.Controls.Add(Choice("在線を共有する（集中モード）",
-            "ゲームの他列車は消えます。シナリオを始める前に接続してください。",
+        layout.Controls.Add(Choice("運転士として参加",
+            "在線を共有します。ゲームの他列車は消えるので、シナリオを始める前に接続してください。",
             ShareMode.Shared, Color.Firebrick,
             tip: "他の参加者の位置に合わせて、進路が開通し信号が変わります。特発も共有します。"));
-        layout.Controls.Add(Choice("車掌として乗る（在線共有）",
-            "ゲームは運転士モードで、運転士と同じシナリオを始めてください。",
+        layout.Controls.Add(Choice("車掌として参加",
+            "同じ列番の列車に乗務します。ゲームは運転士モードで、運転士と同じシナリオを始めてください。",
             ShareMode.Shared, Color.DarkGreen, CrewRole.Conductor,
-            tip: "同じ列番の運転士の列車に乗ります。列車は運転士のノッチで動き、ドアは自分で扱います。"));
+            tip: "列車は運転士のノッチで動き、ドアは自分で扱います。"));
         layout.Controls.Add(Choice(OnboardTexts.RiderChoiceTitle, OnboardTexts.RiderChoiceBody, // 文言は OnboardTexts.cs
             ShareMode.Shared, Color.MediumPurple, CrewRole.Rider, OnboardTexts.RiderChoiceTip));
-        layout.Controls.Add(Choice("駅係員として立つ",
+        layout.Controls.Add(Choice("駅係員として参加",
             "ゲームは運転士モードで、そのホームに止まるシナリオを始めてください。",
             ShareMode.CrossingOnly, Color.Teal, CrewRole.StationStaff,
             "そのホームの列車の放送を聞き、自分の放送を流します。扉とブレーキは入ってきた列車に合わせて動きます（加速はしません）。"));
-        layout.Controls.Add(Choice("司令として参加（列車無線）",
-            "TRAIN CREW は起動しなくてかまいません。",
+        layout.Controls.Add(Choice("司令員として参加",
+            "列車無線を扱います。TRAIN CREW は起動しなくてかまいません。",
             ShareMode.CrossingOnly, Color.DarkOrange, CrewRole.Dispatcher,
             "司令機で呼出に応答し、全列車への一斉通告と区間防護を扱います。"));
         Controls.Add(layout);

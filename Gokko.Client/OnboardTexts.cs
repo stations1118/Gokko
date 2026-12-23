@@ -8,9 +8,9 @@ internal static class OnboardTexts
 {
     // ---- 起動時のモード選択（ModeDialog） ----
 
-    public const string RiderChoiceTitle = "乗客・添乗（在線共有）";
+    public const string RiderChoiceTitle = "添乗・乗客として参加";
 
-    public const string RiderChoiceBody = "同じ列番の運転士の操作を映すだけの乗り方です。";
+    public const string RiderChoiceBody = "同じ列番の運転士の操作を映して見ます。";
 
     public const string RiderChoiceTip = "「乗客として乗る」にすると、聞こえるのは車内・車外放送だけになります。";
 

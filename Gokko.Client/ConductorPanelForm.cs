@@ -774,7 +774,7 @@ public sealed class ConductorPanelForm : Form
             using var f = new Font("Yu Gothic UI", 8.5f);
 
             // 開のロックは、上の戸閉保安装置の表示灯（走行・解錠）で出す
-            var text = _key ? (_open ? "開　（上を押すと閉）" : "閉　（下を押すと開）") : "真ん中を押すと鍵";
+            var text = _key ? (_open ? "開" : "閉") : "真ん中を押すと鍵";
             TextRenderer.DrawText(g, text, f, new Rectangle(board.X, board.Bottom - hint - 2, board.Width, hint),
                 _key ? Color.FromArgb(40, 46, 56) : Color.FromArgb(110, 118, 130),
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);

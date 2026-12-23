@@ -88,7 +88,7 @@ internal sealed class DispatcherKeyDialog : Form
         _answer.AccessibleName = "応答キー"; _mode.AccessibleName = "共通・個別切替キー";
         Bind(_answer, k => Selection.Answer = k); Bind(_mode, k => Selection.Mode = k);
         var tips = new ToolTip();
-        foreach (var c in new Control[] { a, m, _answer, _mode }) tips.SetToolTip(c, "司令として参加している間は、ゲームなどほかの画面を操作中でも効きます。");
+        foreach (var c in new Control[] { a, m, _answer, _mode }) tips.SetToolTip(c, "司令員として参加している間は、ゲームなどほかの画面を操作中でも効きます。");
         Disposed += (_, _) => tips.Dispose();
         var ok = new Button { Text = "保存", Location = new Point(245, 145), Size = new Size(80, 30) };
         var cancel = new Button { Text = "戻る", DialogResult = DialogResult.Cancel, Location = new Point(335, 145), Size = new Size(80, 30) };

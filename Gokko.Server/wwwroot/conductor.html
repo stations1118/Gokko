@@ -620,7 +620,7 @@
       const lever = box.querySelector(".lever"), src = open ? "conductor/open.png" : "conductor/close.png";
       if (!lever.src.endsWith(src)) lever.src = src;
       box.querySelector(".keyimg").classList.toggle("hidden", !key);
-      box.querySelector(".hint").textContent = key ? (open ? "開　（上を押すと閉）" : "閉　（下を押すと開）") : "真ん中を押すと鍵";
+      box.querySelector(".hint").textContent = key ? (open ? "開" : "閉") : "真ん中を押すと鍵";
     }
     $("buzzer").classList.toggle("on", !!s.buzzer);
     $("joukou").classList.toggle("on", !!s.joukou);
