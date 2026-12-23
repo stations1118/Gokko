@@ -48,7 +48,7 @@
      "approachIf": [{"circuits": ["上り68T", "上り74T"], "signals": ["1RB"]}, {"circuits": ["TH71_1RT", "TH71_21T"], "points": {"21": "N"}}]},
     { "name": "6LC", "lever": "6", "side": "L", "dest": "C", "points": { "24": "N" }, "circuits": ["TH71_6LT", "TH71_24T", "TH71_6LCT"],
       "lockGroups": [["TH71_6LT", "TH71_24T"]], "approach": ["TH70_2LT", "下り89T"], "approachTime": 60,
-     "approachIf": [{"circuits": ["TH70_5LT", "TH70_21イT", "TH70_5LBT"], "other": ["浜園連動装置/2L"]}]},
+     "approachIf": [{"circuits": ["TH70_5LT", "TH70_21イT", "TH70_5LBT"], "other": ["浜園連動装置/2L"]}], "groupTimes": [0]},
     { "name": "6LD", "lever": "6", "side": "L", "dest": "D", "points": { "24": "R" }, "circuits": ["TH71_6LT", "TH71_24T", "TH71_6LDT"],
       "lockGroups": [["TH71_6LT", "TH71_24T"], ["TH71_6LDT"]], "groupTimes": [0, 30],
       "approach": ["TH70_2LT", "下り89T"], "approachTime": 60, "stops": ["3L"],
