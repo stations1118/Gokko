@@ -1207,11 +1207,15 @@ const SCREENS = {
   }},
 
   buzzer: {title:'ブザー設定', key:'menu', draw(){
-    [['発車合図','depart',122], ['停車予告','stop',174]].forEach(([name, which, py]) => {
-      text(name, 8, py+22);
-      select(100, py, 360, 44, state[which], d => send('buzzer', {which, delta:d}));
+    const rows = (list, top) => list.forEach(([name, which], i) => {
+      text(name, 8, top + i*52 + 22);
+      select(244, top + i*52, 360, 44, state[which], d => send('buzzer', {which, delta:d}));
     });
-    wrapLines(state.note, 644, 16, 2).forEach((s, i) => text(s, 8, 246 + i*18, 16, C.gray));
+    if (state.driver){
+      rows([['発車合図','depart'], ['停車予告','stop']], 122);
+      wrapLines(state.note, 644, 16, 1).forEach(s => text(s, 8, 236, 16, C.gray));
+    }
+    rows([['乗降促進ボタン動作（通勤車）','commuter'], ['乗降促進ボタン動作（特急車）','limited']], state.driver ? 266 : 122);
     key('戻る', 280, 382, 100, 44, false, () => send('detailBack'));
   }}
 };

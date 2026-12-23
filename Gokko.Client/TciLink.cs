@@ -9,7 +9,11 @@ namespace Gokko.Client;
 public sealed class TciLink : IDisposable
 {
     private bool _ready;
+    private readonly JoukouPush _joukou;
     private int _lastPower = int.MinValue, _lastBrake = int.MinValue, _lastReverser = int.MinValue;
+
+    public TciLink(JoukouSetting joukou) => _joukou = new JoukouPush(on => Send(InputAction.JoukouSokusin, on),
+        () => joukou.IsAlternate(LastRaw?.CarStates?.Select(c => c.CarModel ?? "") ?? []));
 
     /// <summary>DLL が使えないときの理由（使えれば空）。</summary>
     public string Error { get; private set; } = "";
@@ -83,6 +87,7 @@ public sealed class TciLink : IDisposable
             var gs = TrainCrewInput.gameState;
             var s = TrainCrewInput.GetTrainState();
             LastRaw = s;
+            _joukou.Tick(gs.gameScreen is GameScreen.MainGame or GameScreen.MainGame_Pause, gs.gameScreen == GameScreen.MainGame_Pause, Environment.TickCount64);
             if (s == null) return null;
             // 停車駅の一覧は頼まないと届かない（頼むまで stationList が空）。自動運転の間、空なら3秒ごとに頼む
             if (WantStations && (s.stationList == null || s.stationList.Count == 0) && Environment.TickCount64 - _lastStaRequestMs > 3000)
@@ -161,6 +166,24 @@ public sealed class TciLink : IDisposable
     public bool SetButton(string action, bool on)
     {
         if (!_ready || !Enum.TryParse<InputAction>(action, out var a)) return false;
+        if (a != InputAction.JoukouSokusin) return Send(a, on);
+        _joukou.Set(on, Environment.TickCount64);
+        return true;
+    }
+
+    /// <summary>乗降促進の残りの押下を送り終える（周期の処理を止めたあとに呼ぶ）。</summary>
+    public async Task FlushJoukouAsync()
+    {
+        for (var i = 0; i < 50 && _ready && !_joukou.Idle; i++)
+        {
+            _joukou.Tick(true, false, Environment.TickCount64);
+            await Task.Delay(20);
+        }
+    }
+
+    private bool Send(InputAction a, bool on)
+    {
+        if (!_ready) return false;
         try
         {
             TrainCrewInput.SetButton(a, on);

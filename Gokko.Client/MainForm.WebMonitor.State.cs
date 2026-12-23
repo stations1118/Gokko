@@ -157,7 +157,7 @@ public sealed partial class MainForm
             ["route"] = true, ["door"] = driver && _doorPage >= 0, ["switch"] = driver,
             ["state"] = _statePage >= 0, ["faults"] = false, ["ac"] = _acPage >= 0, // 故障一覧は場所だけ
             ["broadcast"] = _broadcastPage >= 0, ["radio"] = true, ["link"] = true,
-            ["settings"] = true, ["keys"] = driver, ["buzzer"] = driver, ["screen"] = true,
+            ["settings"] = true, ["keys"] = driver, ["buzzer"] = _crewPanel != null, ["screen"] = true,
             ["mode"] = true, ["clock"] = true, ["tablet"] = true, ["browser"] = true, ["pair"] = true
         };
     }
