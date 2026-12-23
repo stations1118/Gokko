@@ -1008,17 +1008,15 @@ public sealed partial class CrewController
         var gameBuzzerNow = s is { InGame: true, Buzzer: true } && !_conductorBuzzerOn;
         if (gameBuzzerNow != _driverGameBuzzer) { _driverGameBuzzer = gameBuzzerNow; LogBuzzerEdge(gameBuzzerNow, "ゲーム"); }
         if (s is { InGame: true }) LogOccupancy(s);
-        if (s is { InGame: true })
-        {
-            _panel?.SyncDoors(s.AllClose, s.DoorSide); // 運転台の車掌スイッチの絵をゲームのドアに合わせる
-            _panel?.SetOpenLocked(s.Speed > 0.05f);   // 走っている間は開をロック（戸閉保安装置の表示灯も）
-        }
+        if (s is { InGame: true }) _panel?.SetOpenLocked(s.Speed > 0.05f); // 走っている間は開をロック（戸閉保安装置の表示灯も）
         string? platform = null;
+        var scenarioSide = ""; // シナリオの開く側（シナリオと同じ番線に入ったと確かめたときだけ）
         if (s is { InGame: true, IsDriver: true } && _tci.LastRaw is { } raw)
         {
             var signals = _tci.Signals();
             _lastDriverStop = UpdateStop(s, raw, signals); // スマホの車掌盤の停目にも使う
             platform = PlatformDoor(raw, _lastDriverStop)?.Side;
+            if (_lastDriverStop.TrackSeen && _lastDriverStop.Track == _lastDriverStop.ScenarioTrack) scenarioSide = s.DoorSide;
             if (_trainChanged is { } why)
             {
                 // 列車が替わった: 自動車掌も初めから（前の列車の終着のまま止まらないように）
@@ -1032,7 +1030,11 @@ public sealed partial class CrewController
             AutoConductorTick(s, raw, signals, _lastDriverStop, now);
             Record("manual", s, raw, _lastDriverStop, signals, 0, 0, now);
         }
-        if (s is { InGame: true }) _openDoors.Update(s.AllClose, platform, now);
+        if (s is { InGame: true })
+        {
+            _openDoors.Update(s.AllClose, platform, now);
+            _panel?.SyncDoors(s.AllClose, scenarioSide, _openDoors.Shown(scenarioSide)); // 運転台の車掌スイッチの絵をゲームのドアに合わせる
+        }
 
         foreach (var (binding, down) in _joystick.Poll()) OnDriverInputDevice(binding, down); // コントローラーのボタン
         while (_fromConductor.TryDequeue(out var c))

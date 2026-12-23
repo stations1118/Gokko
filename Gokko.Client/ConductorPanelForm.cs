@@ -334,17 +334,22 @@ public sealed class ConductorPanelForm : Form
 
     /// <summary>
     /// ドアの絵をゲームのドアに合わせる（毎周期呼ぶ）。ゲームから読めるのは「全部閉まっている」かどうかだけなので、
-    /// 全部閉なら左右とも閉、開いているのにどちらの絵も閉なら、最後に開けた側（なければ駅の開く側 side）を開にする。
+    /// 全部閉なら左右とも閉、開いているのにどちらの絵も閉なら、駅の開く側 side（なければ最後に開けた側）を開にする。
+    /// 開いている側が分かっていれば（運転士）、known のとおりにする。
     /// 操作盤で扱った直後は、ゲームのドアが動き終わるまで待つ（開は 3 秒、閉は閉まりきるまで 10 秒）。
     /// 待っても変わらなければ（指令が効かなかったら）、ゲームのほうに戻す。
     /// </summary>
-    public void SyncDoors(bool allClose, string side)
+    public void SyncDoors(bool allClose, string side, (bool Left, bool Right)? known = null)
     {
         if (Environment.TickCount64 - _doorActionMs < (_doorActionOpen ? DoorOpenSettleMs : DoorCloseSettleMs)) return;
         bool left = _leftOpen, right = _rightOpen;
         if (allClose)
         {
             left = right = false;
+        }
+        else if (known is { } k)
+        {
+            (left, right) = k;
         }
         else if (!left && !right)
         {

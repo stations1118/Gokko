@@ -72,6 +72,23 @@ public static class OpenDoorSidesCheck
         d.Update(true, null, 1000 + OpenDoorSides.OpenSettleMs - 1);
         Is(d, true, false, "開を押して、動き出すのを待っている");
 
+        // 運転台の車掌スイッチに出す側
+        void Shown(OpenDoorSides o, string fallback, bool left, bool right, string what)
+        {
+            if (o.Shown(fallback) != (left, right)) bad.Add($"車掌スイッチ、{what}: {o.Shown(fallback)}（正しくは 左 {left}・右 {right}）");
+        }
+        d = new OpenDoorSides();
+        d.Note("DoorOpnRight", 0);
+        d.Update(false, null, 100);
+        Shown(d, "Left", false, true, "シナリオの側が左でも、自動車掌が開けた右");
+        d = new OpenDoorSides();
+        d.Update(false, "Right", 0);
+        Shown(d, "Left", false, true, "シナリオの側が左でも、入った番線のホームの側の右");
+        d = new OpenDoorSides();
+        d.Update(false, null, 0);
+        Shown(d, "Left", true, false, "側が分からず、シナリオと同じ番線");
+        Shown(d, "", true, true, "側も番線も分からない");
+
         Console.WriteLine($"ドアが開いている側: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
         foreach (var b in bad) Console.WriteLine($"  ✗ {b}");
         return bad.Count == 0 ? 0 : 1;
