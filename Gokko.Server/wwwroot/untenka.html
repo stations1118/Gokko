@@ -119,7 +119,6 @@
         <div class="row"><button id="draftRestore">戻す</button><button id="draftDiscard">捨てる</button></div>
       </div>
       <fieldset><legend>グループ</legend>
-        <div class="note">催し物ごとに臨時列車をまとめます（例「野球臨」）。承認されたグループは、司令用管理画面でまとめて走らせられます。</div>
         <div class="list" id="groups">－</div>
         <div class="row"><button id="newGroup">新しいグループ</button></div>
       </fieldset>
@@ -127,7 +126,7 @@
     <div id="editor" hidden>
       <fieldset><legend>グループの内容</legend>
         <div class="row">名前: <input id="gName" type="text" maxlength="30" size="18">
-          <label title="終電から始発までの間に走らせる列車を作ります。1日は3時〜翌3時の1周で、27時を過ぎた分は翌朝の3時として左側（朝）に入ります。2日・3日続けて走らせるときは、同じ1周をくり返します。留置になる所定の列車を前運用にしたり、翌朝の所定の列車（始発）を後運用にしたりできます"><input type="checkbox" id="gOvernight"> 終夜</label>
+          <label title="終電から始発までの列車を作ります。27時を過ぎた分は図の左側（朝）に入ります。留置の所定列車を前運用に、翌朝の始発を後運用にできます"><input type="checkbox" id="gOvernight"> 終夜</label>
           <span id="gStatus"></span> <span id="gApplied"></span> <span class="muted" id="gOwner"></span></div>
         <div class="row" id="gCommentRow" hidden><span class="muted">ひとこと:</span> <span id="gComment"></span></div>
         <div class="row">
@@ -148,15 +147,15 @@
       <fieldset><legend>列車（運行番号ごと）</legend>
         <div class="list" id="trains" style="max-height:220px"></div>
         <div id="cancelBox" hidden>
-          <div class="row" style="margin-top:4px"><b>運休</b> <span class="muted">全区間・打ち切り（駅から先を運休）は、運行番号でつながる後の列車も運休になります。途中始発（駅まで運休）は、その列車だけです</span></div>
+          <div class="row" style="margin-top:4px"><b>運休</b></div>
           <div class="list" id="cancels" style="max-height:200px"></div>
         </div>
         <div class="row" id="trainBtns">
           <button id="addTrain">列車を追加</button>
-          <button id="addBase" title="所定の列車の時刻・番線・停車を変えます（時変・着発線変更）。適用している間だけ、所定のダイヤのその列車を差し替えます。種別・運行番号・後運用は所定のまま">所定の列車を変更</button>
-          <button id="addCancel" title="所定の列車を運休にします（全区間・駅から先・駅まで）。適用している間だけ、その列車を出しません。全区間・駅から先の運休は、運行番号でつながる後の列車も運休になります">所定の列車を運休</button>
-          <button id="addSplit" title="走っている列車（このグループの列車か所定の列車）から、途中の停車駅や終点で車両を切り離して、別の列車として走らせます">切り離しを追加</button>
-          <button id="addYard" title="選んでいる列車の終点の駅の中で、番線から番線へ入換を続けます（江ノ原信号場 10番線 → 13番線 → 11番線 など）。入換1回ごとに、その駅だけの回送を作ってつなぎます">構内入換を追加</button>
+          <button id="addBase" title="所定の列車の時刻・番線・停車を変えます（適用している間だけ）">所定の列車を変更</button>
+          <button id="addCancel" title="適用している間、所定の列車を出しません。全区間・駅から先の運休は、運行番号でつながる後の列車も運休になります">所定の列車を運休</button>
+          <button id="addSplit" title="途中の停車駅や終点で車両を切り離し、別の列車として走らせます">切り離しを追加</button>
+          <button id="addYard" title="選んでいる列車の終点の駅で、番線から番線へ入換を続けます">構内入換を追加</button>
           <button id="dupTrain">複製</button>
           <button id="delTrain">列車を削除</button>
           <button id="check">確認</button>
@@ -168,16 +167,15 @@
           両数: <input id="sCars" type="text" size="2" inputmode="numeric" placeholder="2">
           <button id="sMake">作る</button>
           <button id="sCancel">やめる</button>
-          <div class="note" id="sNote">切り離した車両は「解＋元の列番」の回送になります。作ったあと、終点を選んで［駅を並べる］で行き先までの時刻を入れます（後運用も選べます）。</div>
+          <div class="note" id="sNote">作ったあと、終点を選んで［駅を並べる］を押します。</div>
         </div>
         <div class="row" id="yardBox" hidden>
           <span id="yHead"></span><span id="ySteps"></span>
           <button id="yAdd" class="small" title="もう1回入換する">番線を足す</button>
           <button id="yDel" class="small" title="最後の入換をやめる">1つ戻す</button>
-          後運用: <select id="yNext"></select>
+          後運用: <select id="yNext" title="後運用を選ぶと、最後の入換はその列車の始発の入換になります"></select>
           <button id="yMake">作る</button>
           <button id="yCancel">やめる</button>
-          <div class="note" id="yNote">入換1回ごとに、その駅だけの回送（入換で入った番線に、その時刻に着く列車）を作り、前の列車の終点のあとを「入換」にしてつなぎます。列番は運行番号と時刻から入ります（入換の向きで奇数・偶数が決まります）。後運用を選ぶと、最後の入換はその列車の始発の入換になり、その列車の発車の番線を最後の番線にします。</div>
         </div>
       </fieldset>
 
@@ -190,10 +188,8 @@
           <span id="dgSteps"></span>
           <button id="dgGo" class="small" title="このグループの列車の所まで動かす">このグループへ</button>
           <label title="所定の試運転の線を出す（ふだんは出さない）"><input type="checkbox" id="dgTrial"> 試運転を表示</label>
-          <label title="このグループの列車に関係する所定の列車（追い越す・追い越される・交換・同じ番線など）だけ濃くし、ほかの所定の列車を薄く描く。外すと、所定の列車をすべて濃く描く"><input type="checkbox" id="dgEmph"> 関係列車を強調する</label>
+          <label title="このグループの列車に関係する所定の列車だけを濃く描きます"><input type="checkbox" id="dgEmph"> 関係列車を強調する</label>
         </div>
-        <div class="note">このグループの列車を濃く、所定の列車を薄く描き、運行番号ごとに折返をつなぎます。関係する列車（追い越す・追い越される、単線で交換する、続行で間隔が詰まる、同じ番線を同じ時間に使う）は少し濃く描き、下に一覧を出します。<br>
-          ◆を横にずらすと、その駅から先の時刻をまとめてずらします（Shift を押しながらだとその駅だけ）。詳細表示で縦にずらすと番線を変えます。◆をダブルクリックすると停車・通過を切り替えます。何もない所をつかむと横に動きます。</div>
         <div class="list" id="dia"></div>
         <div id="diaTip"></div>
         <ul class="msgs" id="relations"></ul>
@@ -211,11 +207,11 @@
         </div>
         <div class="row">
           発駅: <select id="tFrom"></select>
-          <span id="tPrevBox" hidden>前運用: <select id="tPrev" title="発駅でほかの列車（このグループの列車か所定の列車）から切り離した車両で出るとき（「解＋元の列番」の切り離しの列車を作ってつなぎます）。このグループで発駅から先を運休（打ち切り）にした所定の列車から、そのまま続けて走るときも。終夜なら、留置になる所定の列車（滞泊など）から続けて走るときも"></select></span>
-          発車: <input id="tDep" class="t-in" placeholder="10:00">
+          <span id="tPrevBox" hidden>前運用: <select id="tPrev" title="切り離した車両で出るときや、打ち切り・留置の列車から続けて走るときに選びます"></select></span>
+          発車: <input id="tDep" class="t-in" placeholder="10:00" title="10:05 か 10:05:30 の形で入れます">
           終点: <select id="tTo"></select>
           <button id="lay">駅を並べる</button>
-          <button id="fill" title="発駅の発車時刻から、標準運転時分で各駅の時刻を入れる（停車駅は、指定がなければ20秒停車）">標準運転時分で埋める</button>
+          <button id="fill" title="発駅の発車時刻から、標準運転時分で各駅の時刻を入れる（停車駅は、指定がなければ20秒停車）。時刻を手で直したあとは、自動では入れ直しません">標準運転時分で埋める</button>
           <span class="muted" id="tDir"></span>
         </div>
         <div class="row">
@@ -234,8 +230,6 @@
         <div class="list" style="max-height:none">
           <table><thead><tr><th>駅</th><th>番線</th><th>停車</th><th>着</th><th>発（通過）</th></tr></thead><tbody id="stops"></tbody></table>
         </div>
-        <div class="note">時刻は 10:05 か 10:05:30 の形で入れます。発駅の発車時刻を入れると、標準運転時分（停車駅は、指定がなければ20秒停車）でほかの駅の時刻をざっと入れます。途中の時刻を手で直したあとは自動では入れ直しません（［標準運転時分で埋める］で入れ直します）。<br>
-          番線は、同じ向きのいつもの番線を最初に入れています。</div>
       </fieldset>
     </div>
   </div>
@@ -1024,7 +1018,7 @@
   }
 
   function drawHint(t) {
-    if (t.base) { $("tHint").textContent = "所定の列車の変更: 時刻・番線・停車／通過を変えられます（種別・運行番号・後運用は所定のまま。適用している間だけ差し替えます）"; return; }
+    if (t.base) { $("tHint").textContent = "所定の列車は、時刻・番線・停車／通過だけ変えられます"; return; }
     const type = base.types.find((x) => x.type === t.type);
     const d = dirOf(t);
     const hint = t.turnHow === "連結" ? "増結車の列番は「連＋連結する列車の列番」" : makeNumber(t) ? "列番は運行番号と発車時刻から自動で入ります（手で直せます）" : t.unyo && (parseInt(t.unyo, 10) || 0) % 2 === 1 ? "列番を自動で入れるには、運行番号を偶数にします" : t.type === "回送" ? "列番は「回」で始める" : type && type.suffix ? `列番の末尾は ${type.suffix}` : "列番の末尾に種別の文字を付けない";
@@ -2188,7 +2182,7 @@
   }
 
   async function start() {
-    if (!login.token()) { status("ログインしてください（乗務タブレットと同じ社員番号・パスワード）"); $("groups").textContent = "－"; cur = null; drawEditor(); login.show(""); return; }
+    if (!login.token()) { status("ログインしてください"); $("groups").textContent = "－"; cur = null; drawEditor(); login.show(""); return; }
     try {
       syncDraft(); // 前の乗務員の下書きは、前の乗務員のところに置いておく
       base = await api("GET", "/base");

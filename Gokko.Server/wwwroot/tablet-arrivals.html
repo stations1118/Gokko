@@ -147,7 +147,7 @@
       ${data ? `<div class="boards">${upFirst(data.boards).map(board).join("")}</div>` : `<div class="pane err">${esc(error)}</div>`}
       <div class="status"><span><span class="dot ${ok ? "ok" : "ng"}"></span>サーバー${ok ? "" : "（更新が止まっています）"}</span>
         <span>最終更新 ${age == null ? "-" : age + "秒前"}</span>
-        <span>・・・・ は時刻なし（通過など）。「予定」はまだ現れていないダイヤの列車</span>
+        <span>「予定」はまだ現れていない列車</span>
         <span><a href="tablet.html">乗務タブレットに戻る</a></span>${data && error ? `<span class="err">${esc(error)}</span>` : ""}</div>`;
     document.getElementById("st").onchange = (ev) => choose(ev.target.value);
   }

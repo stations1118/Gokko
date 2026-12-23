@@ -70,7 +70,7 @@
       const own = new Set([...buttons()].map(b => b.dataset.pop));
       const others = [...document.querySelectorAll('.pop.stowed')].filter(b => !own.has(b._pop.url));
       if (others.length) { for (const b of others) { b.classList.remove('stowed'); b.style.zIndex = ++popZ; } markStowed(); return; }
-      const u = prompt('小窓で開く画面（このサーバーの中の画面。例: tid.html?names=1）', 'tid.html');
+      const u = prompt('小さいウィンドウで開く画面（例: tid.html?names=1）', 'tid.html');
       if (!u) return;
       const url = new URL(u, location.href);
       if (url.origin !== location.origin) { if (onForeign) onForeign(); return; }

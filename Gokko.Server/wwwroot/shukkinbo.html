@@ -70,7 +70,6 @@
 <body>
 <div class="header">
   <h1>出勤簿</h1>
-  <span class="muted">行路と運転士・車掌、各駅の信号扱い、司令員（行路番号を押すと箱ダイヤ）</span>
   <span class="spacer"></span>
   <a href="menu.html" data-menu-link>乗務メニューへ</a>
   <span class="clock" id="clock"></span>
@@ -181,14 +180,14 @@
   }
   function drawMe() {
     if (!me) {
-      setHtml($("me"), `<span class="none">行路を選んで運転士か車掌で出勤するには、乗務メニューでログインしてから、乗務メニューの［出勤簿］で開いてください。</span>`);
+      setHtml($("me"), `<span class="none">出勤するには、乗務メニューでログインしてから［出勤簿］を開いてください。</span>`);
       return;
     }
     const who = `<span class="n">${esc(me.name || me.id)}</span>${me.depot ? `<span class="muted">（${esc(me.depot)}）</span>` : ""}`;
     const state = me.conductorDuty ? `<span class="tag att">出勤</span> 行路 <b>${esc(me.conductorDuty)}</b> の車掌です。列車の車掌の操作には、乗るときに運転士の許可が要ります`
       : me.duties.length ? `<span class="tag att">出勤</span> 行路 <b>${me.duties.map(esc).join("・")}</b> を担当しています`
-      : me.attended ? `<span class="tag att">出勤</span> 行路はまだありません。下の一覧で［この行路で出勤］を押すと、その行路を担当します`
-      : `<span class="tag no">未出勤</span> 下の一覧で［この行路で出勤］（運転士）か［車掌で出勤］を押します（タブレットの［出勤］なら、運転士として空いている行路がランダムに決まります）`;
+      : me.attended ? `<span class="tag att">出勤</span> 行路はまだありません`
+      : `<span class="tag no">未出勤</span> 下の一覧で［この行路で出勤］（運転士）か［車掌で出勤］を押します`;
     setHtml($("me"), `${who}<span>${state}</span><span class="spacer"></span>${
       me.attended || me.duties.length || me.conductorDuty ? `<button id="leave">退勤</button>` : ""}<a href="tablet.html">乗務タブレットへ</a>`);
   }

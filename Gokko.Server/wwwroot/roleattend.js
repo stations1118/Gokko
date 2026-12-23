@@ -74,10 +74,10 @@
     m.className = "ra-modal";
     m.innerHTML = `<div class="ra-sheet" role="dialog" aria-modal="true">
       <h2>${esc(role)}として出勤</h2>
-      <div class="ra-msg">${relay ? "出勤する場所を選んで出勤してください。" : "この画面を開く前に出勤してください。"}出勤すると、出勤者の欄に名前が出ます。終わったら出勤者の欄の［退勤］を押してください。</div>
+      <div class="ra-msg">${relay ? "出勤する場所を選んでください。" : "この画面を開く前に出勤してください。"}</div>
       ${relay ? `<div class="ra-step"><span class="ra-label">出勤する場所</span><div class="ra-stations ra-places">${
           r && r.stations && r.stations.length ? r.stations.map(choice).join("") : `<span class="ra-none">信号制御盤のある駅を読めませんでした</span>`}${
-          sections.length ? `<button type="button" class="ra-central" data-central="1"><span>総合司令所サーバー</span><small>区間の駅の進路を、まとめて画面から取る（人間卒業モード）</small></button>` : ""}</div></div>
+          sections.length ? `<button type="button" class="ra-central" data-central="1"><span>総合司令所サーバー</span><small>人間卒業モード</small></button>` : ""}</div></div>
         <div class="ra-step ra-section-step" hidden><span class="ra-label">区間</span><div class="ra-stations ra-sections">${sections.map(choice).join("")}</div></div>` : ""}
       <div class="ra-err"></div>
       <div class="ra-buttons"><button type="button" class="ra-cancel">やめる</button><button type="button" class="ra-go"${relay ? " disabled" : ""}>出勤して開く</button></div></div>`;

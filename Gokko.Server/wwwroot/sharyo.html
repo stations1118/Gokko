@@ -179,7 +179,7 @@
       <div class="list"><table><thead><tr><th>運行</th><th>運行計画</th><th>計画</th></tr></thead><tbody id="planRows"></tbody></table></div>
     </div>
     <div data-page="week" hidden>
-      <p class="note">明日から6日後までは、この表のとおりに回します（修繕・司令の変更などがあると決め直します）。下線の番号は、その夜を駅などで過ごすので次の日を変えられません。</p>
+      <p class="note">修繕や司令の変更があると、この表は決め直します。下線の番号は、次の日を変えられません。</p>
       <div class="row"><label><input type="radio" name="wkView" value="set" checked> 編成ごと</label> <label><input type="radio" name="wkView" value="unyo"> 運行番号ごと</label></div>
       <ul class="ng" id="weekWarn" style="margin:2px 0 6px"></ul>
       <div class="list"><table><thead id="weekHead"></thead><tbody id="weekRows"></tbody></table></div>
@@ -551,7 +551,7 @@
     }).join("");
     wkMenu.innerHTML = `<div class="pkhead"><b>運行${esc(unyo)}</b> <span class="muted">${esc(week.days[d])}${u.need != null ? `・${u.need}両（今 ${cars}両）` : ""}</span><span style="flex:1"></span><button class="small" data-wk-close>×</button></div>
       ${now}
-      <div class="pkgroup">編成を充てる${left != null ? `<span class="muted">（週予定で充てた編成に足していきます。あと${left}両まで）</span>` : ""}</div>
+      <div class="pkgroup">編成を充てる${left != null ? `<span class="muted">（あと${left}両まで）</span>` : ""}</div>
       <div>${pick || '<span class="muted">充てられる編成がありません</span>'}</div>`;
     wkMenu.hidden = false;
     wkMenu.onclick = (e) => {
@@ -657,7 +657,7 @@
   $("reload").onclick = () => start();
 
   async function start() {
-    if (!login.token()) { status("ログインしてください（乗務タブレットと同じ社員番号・パスワード。役職「車両部」の人だけ）"); login.show(""); return; }
+    if (!login.token()) { status("ログインしてください（役職「車両部」の人だけ）"); login.show(""); return; }
     try { await load(); } catch (e) { status(e.message); }
   }
   start();

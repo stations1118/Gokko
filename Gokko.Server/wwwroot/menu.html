@@ -108,7 +108,7 @@
     <button type="submit" id="loginGo">ログイン</button>
   </span>
   <span class="err" id="loginErr"></span>
-  <span class="muted" id="loginNote">ここでログインすると、メニューから開く画面では入り直さなくて済みます。</span>
+  <span class="muted" id="loginNote"></span>
 </form>
 
 <div class="linkbox" id="linkBox" hidden>
@@ -124,7 +124,6 @@
       <svg viewBox="0 0 24 24"><rect x="4" y="2.5" width="16" height="19" rx="2"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>
     </span>
     <span class="name">乗務タブレット</span>
-    <span class="desc">行路・時刻表・後運用。運転士と車掌が乗務中に見る画面</span>
   </a>
 
   <a class="tile" href="tablet-arrivals.html">
@@ -132,7 +131,6 @@
       <svg viewBox="0 0 24 24"><path d="M4 20V8l8-4 8 4v12"/><path d="M8 20v-6h8v6M8 11h8"/></svg>
     </span>
     <span class="name">駅の接近案内</span>
-    <span class="desc">駅へ向かってくる列車と到着番線を、着く順に出す</span>
   </a>
 
   <a class="tile" href="radio.html" data-handoff>
@@ -140,7 +138,7 @@
       <svg viewBox="0 0 24 24"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/></svg>
     </span>
     <span class="name">列車無線</span>
-    <span class="desc">スマホを受話器にする。PC のクライアントで参加している本人の無線機につながる</span>
+    <span class="desc">スマホを受話器にする</span>
   </a>
 
   <a class="tile" href="radio.html?mode=text" data-handoff>
@@ -148,7 +146,7 @@
       <svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/></svg>
     </span>
     <span class="name">列車無線（文字）</span>
-    <span class="desc">スマホから文字で列車無線を送る。声と音は PC のまま（PC で運転士・車掌として参加している間）</span>
+    <span class="desc">スマホから文字で送る</span>
   </a>
 
   <a class="tile" href="conductor.html" data-handoff>
@@ -156,7 +154,7 @@
       <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M12 3v18M9 12h-2M17 12h-2"/></svg>
     </span>
     <span class="name">車掌盤</span>
-    <span class="desc">スマホで車掌のドア・ブザーを扱う。停目・時刻表・時刻と列車無線も出す（PC で車掌として乗っている間）</span>
+    <span class="desc">スマホでドア・ブザーを扱う</span>
   </a>
 
   <a class="tile" href="radio-monitor.html" data-handoff>
@@ -164,7 +162,7 @@
       <svg viewBox="0 0 24 24"><rect x="5" y="7" width="14" height="15" rx="1.5"/><path d="M8 7V2M8 11h8M8 14h8M8 17h4"/></svg>
     </span>
     <span class="name">列車無線モニター</span>
-    <span class="desc">共通通話と一斉通告を聞くだけ（話せない）。スマホでも聞ける</span>
+    <span class="desc">聞くだけ</span>
   </a>
 
   <a class="tile" href="radio-log.html" id="radioLogTile" data-handoff hidden>
@@ -172,7 +170,6 @@
       <svg viewBox="0 0 24 24"><path d="M3 12h2l2-5 3 10 3-12 3 9 2-2h3"/></svg>
     </span>
     <span class="name">列車無線 交信記録</span>
-    <span class="desc">共通通話と一斉通告の交信の一覧。時刻や列番で探せる</span>
   </a>
 
   <a class="tile" href="notice-history.html">
@@ -180,7 +177,6 @@
       <svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4M9 11h7M9 14h7M9 17h4"/></svg>
     </span>
     <span class="name">通告の履歴</span>
-    <span class="desc">運転整理の運転通告券・運転通告書を運転日ごとに見る。受領した人と時刻、取消・訂正の印も出る</span>
   </a>
 
   <a class="tile" href="shukkinbo.html" data-handoff>
@@ -188,7 +184,7 @@
       <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/><path d="M15 15.5l1.5 1.5 3-3"/></svg>
     </span>
     <span class="name">出勤簿</span>
-    <span class="desc">行路と担当する運転士・車掌、各駅の信号扱い、司令員の出勤を一覧で見る。空いている行路を選んで出勤できる</span>
+    <span class="desc">行路を選んで出勤する</span>
   </a>
 
   <a class="tile" href="passenger.html">
@@ -196,7 +192,7 @@
       <svg viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="14" rx="3"/><path d="M6 11h12M9 20l-2 2M15 20l2 2"/></svg>
     </span>
     <span class="name">列車走行位置</span>
-    <span class="desc">お客様向けの列車の位置と、駅の接近案内・列車の停車駅と到着見込み</span>
+    <span class="desc">お客様向け</span>
   </a>
 
   <a class="tile" href="tid.html">
@@ -204,7 +200,7 @@
       <svg viewBox="0 0 24 24"><path d="M2 9h20M2 15h20"/><rect x="6" y="7" width="5" height="4" rx="1"/><rect x="13" y="13" width="5" height="4" rx="1"/></svg>
     </span>
     <span class="name">在線位置</span>
-    <span class="desc">路線のどこに列車がいるか。軌道回路・進路・列番</span>
+    <span class="desc">軌道回路・進路・列番</span>
   </a>
 
   <a class="tile" href="unyo.html">
@@ -212,7 +208,7 @@
       <svg viewBox="0 0 24 24"><rect x="2" y="7" width="9" height="10" rx="2"/><rect x="13" y="7" width="9" height="10" rx="2"/><path d="M11 12h2M5 10h3M16 10h3"/></svg>
     </span>
     <span class="name">運用表</span>
-    <span class="desc">運行番号ごとの車両（編成番号・形式・組成）。ロープレ時刻を設定し直すたびに決め直す</span>
+    <span class="desc">運行番号ごとの車両</span>
   </a>
 
   <a class="tile" href="diagramview.html">
@@ -220,7 +216,7 @@
       <svg viewBox="0 0 24 24"><path d="M3 4v16h18"/><path d="M6 17l5-8 3 4 5-8"/></svg>
     </span>
     <span class="name">ダイヤグラム</span>
-    <span class="desc">走っている列車と計画の線を見る。運行の編集はしない</span>
+    <span class="desc">見るだけ</span>
   </a>
 
   <a class="tile" href="manual.html">
@@ -228,7 +224,6 @@
       <svg viewBox="0 0 24 24"><path d="M4 5c3-1.5 5.5-1.5 8 0v14c-2.5-1.5-5-1.5-8 0z"/><path d="M12 5c2.5-1.5 5-1.5 8 0v14c-3-1.5-5.5-1.5-8 0"/></svg>
     </span>
     <span class="name">マニュアル</span>
-    <span class="desc">どの画面で何ができるか。運転士・車掌・司令員・信号扱いとして参加する方法</span>
   </a>
 
   <a class="tile" href="untenka.html" id="untenkaTile" data-handoff hidden>
@@ -236,7 +231,7 @@
       <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h4"/><path d="M14 17l1.5 1.5L19 15"/></svg>
     </span>
     <span class="name">運転課</span>
-    <span class="desc">催物用の臨時列車を作って申請する。承認は運転課課長代理</span>
+    <span class="desc">催物用の臨時列車を申請する</span>
   </a>
 
   <a class="tile" href="sharyo.html" id="sharyoTile" data-handoff hidden>
@@ -244,7 +239,7 @@
       <svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="10" rx="2"/><path d="M3 11h18M8 6v5M16 6v5"/><circle cx="7.5" cy="18.5" r="1.5"/><circle cx="16.5" cy="18.5" r="1.5"/></svg>
     </span>
     <span class="name">車両部</span>
-    <span class="desc">編成ごとの検査の予定と運用の入り方を見る。差し替え・検査を早める・次の日の計画・箱ダイヤ</span>
+    <span class="desc">編成の検査と運用</span>
   </a>
 
   <a class="tile" href="relaypanel.html" id="relayTile" data-handoff data-role="信号扱い" hidden>
@@ -252,7 +247,7 @@
       <svg viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="2"/><circle cx="8" cy="12" r="2.5"/><path d="M8 12l2.5-2.5M14 10h4M14 14h4"/></svg>
     </span>
     <span class="name">信号制御盤<span class="who">信号扱い</span></span>
-    <span class="desc">てこと着点ボタンで駅の進路を扱う。指でも扱える</span>
+    <span class="desc">駅の進路を扱う</span>
   </a>
 
   <a class="tile" href="kintai.html" id="kintaiTile" data-handoff hidden>
@@ -260,7 +255,7 @@
       <svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="17" rx="2"/><path d="M3.5 9h17M8 2.5v3M16 2.5v3M7.5 13h3M7.5 17h3M13.5 13h3M13.5 17h3"/></svg>
     </span>
     <span class="name">勤怠管理<span class="who">司令員・管理者</span></span>
-    <span class="desc">行路の割り当て・出勤者への自動割り当て・臨変。乗務員の登録は管理者だけ</span>
+    <span class="desc">行路の割り当て</span>
   </a>
 
   <a class="tile" href="diasettings.html" id="diaTile" data-handoff data-role="司令員" hidden>
@@ -268,7 +263,7 @@
       <svg viewBox="0 0 24 24"><path d="M3 4v16h18"/><path d="M6 16l4-6 3 3 4-6"/><circle cx="18" cy="6" r="2.5"/></svg>
     </span>
     <span class="name">司令用管理画面<span class="who">司令員</span></span>
-    <span class="desc">ダイヤグラムの操作・運転整理・接続待ち・特発の解除</span>
+    <span class="desc">運転整理・特発の解除</span>
   </a>
 
   <button class="tile" type="button" id="qrTile" hidden>
@@ -276,7 +271,7 @@
       <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3M21 14v.01M14 21h3M21 18v3h-3"/></svg>
     </span>
     <span class="name">スマホでログイン</span>
-    <span class="desc">QR コードを出す。スマホで読むと、同じ社員番号でログインできる</span>
+    <span class="desc">QR コードを出す</span>
   </button>
 
   <button class="tile" type="button" id="profileTile" hidden>
@@ -284,7 +279,7 @@
       <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/></svg>
     </span>
     <span class="name">プロフィールの変更</span>
-    <span class="desc">自分のユーザー名を変える。社員番号・所属は変わらない</span>
+    <span class="desc">ユーザー名を変える</span>
   </button>
 </div>
 
@@ -303,14 +298,13 @@
     <h2>プロフィールの変更</h2>
     <div class="muted" id="profileId"></div>
     <label class="field">ユーザー名<input id="profileName" maxlength="20" autocomplete="nickname"></label>
-    <div class="muted">20文字まで。ほかの人と同じ名前と、社員番号と同じ形の名前は使えません。</div>
     <div class="err" id="profileErr"></div>
     <div class="buttons"><button type="button" id="profileClose">やめる</button><button type="submit" class="go" id="profileSave">変える</button></div>
   </form>
 </div>
 
 
-<footer>ここでログインすると、このメニューのタイルから開いた画面では入り直さなくて済みます。画面のアドレスを直接開いたときは、勝手に扱われないように、もう一度ログインを求めます。ダイヤグラム・在線位置・駅の接近案内・マニュアルは、ログインなしで見られます。</footer>
+<footer>ダイヤグラム・在線位置・駅の接近案内・マニュアルは、ログインなしで見られます。</footer>
 
 <script>
   // 乗務メニューがログインの元。合い札はこのブラウザ（localStorage の gokkoTabletId・gokkoTabletToken）に覚え、役職はサーバーに聞く（/api/tid/crew/me）

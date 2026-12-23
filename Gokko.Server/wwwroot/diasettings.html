@@ -269,8 +269,8 @@
       <div id="noticeWaiting"></div>
     </div>
     <div class="dl-half">
-      <h2>運転通告券の受領</h2>
-      <div class="muted one" style="margin-bottom:6px"><a href="notice-history.html" target="_blank" style="color:inherit">通告の履歴</a>（前の日・運転通告書）・タブレットで乗務員が［受領］を押したものを出します</div>
+      <h2 title="タブレットで乗務員が［受領］を押したものを出します">運転通告券の受領</h2>
+      <div class="muted one" style="margin-bottom:6px"><a href="notice-history.html" target="_blank" style="color:inherit">通告の履歴</a>（前の日・運転通告書）</div>
       <div id="ticketReceipts" class="muted">読み込み中…</div>
     </div>
   </section>
@@ -323,12 +323,10 @@
   </section>
   <section id="occLogSec" data-fit="620" data-group="ログ" data-title="在線の記録">
     <h2>在線の記録</h2>
-    <div class="muted" style="margin-bottom:6px">新しい順。回路が変わったときだけ。サーバーの logs フォルダにも occupancy-日付.log で残ります</div>
     <div id="occLog" class="muted">読み込み中…</div>
   </section>
   <section id="tokuLogSec" data-fit="620" data-group="ログ" data-title="特発動作記録">
-    <h2>特発動作記録</h2>
-    <div class="muted" style="margin-bottom:6px">新しい順。画面はサーバーを起動してからの分。サーバーの logs フォルダにも tokuhatsu-日付.log で残ります</div>
+    <h2 title="サーバーを起動してからの分を、新しい順に出します">特発動作記録</h2>
     <div id="tokuLog" class="muted">読み込み中…</div>
   </section>
   <section id="incidentSec" data-fit="740" data-group="運行" data-title="特発動作監視">
@@ -363,7 +361,7 @@
     </div>
     <div class="row">
       <input id="clockHour" placeholder="時" size="3" inputmode="numeric" title="0〜23">
-      <button id="clockHourSet">時だけ設定（分・秒は今の日本時間）</button>
+      <button id="clockHourSet" title="分・秒は今の日本時間になります">時だけ設定</button>
     </div>
     <div id="mode" style="margin-top:12px; padding-top:10px; border-top:1px solid var(--line); min-height:32px"></div>
   </section>
@@ -377,8 +375,7 @@
   </section>
   <section id="restartSec" data-fit="620" data-group="サーバー設定" data-title="サーバーの再起動">
     <h2>サーバーの再起動</h2>
-    <p class="muted" style="margin:0 0 8px">サーバーの調子がおかしいとき、とりあえず入れ直して戻らないか試すためのものです。保存すべきものを書き出してから終わり、すぐに起動し直します。押せるのは役職「管理者」の人だけです。</p>
-    <div class="row"><button id="restartOpen" class="danger">サーバーを再起動…</button><span id="restartNote" class="muted"></span></div>
+    <div class="row"><button id="restartOpen" class="danger" title="サーバーの調子がおかしいときに、入れ直します">サーバーを再起動…</button><span id="restartNote" class="muted"></span></div>
   </section>
   <section id="loadSec" data-fit="620" data-group="ログ" data-title="サーバーの負荷">
     <h2>サーバーの負荷 <span id="loadNote" class="muted"></span></h2>
@@ -394,7 +391,7 @@
 <dialog id="restartDialog" class="rs-dialog">
   <h3>本当に再起動しますか？</h3>
   <p id="restartMsg"></p>
-  <p class="muted">保存すべきもの（乗務員・運転整理の記録・催物用臨時列車・列車無線の記録など）を書き出してから終わります。起動し直すまで、少しのあいだこの画面も使えません。ロープレ時刻・運転モード・自動運転列車・ランダム特発の入／切は、起動し直したら自動で元に戻ります。番線の変更など手で入れたダイヤの指示と、駅の扱いは戻りません。</p>
+  <p class="muted">起動し直すまで、この画面も使えません。手で入れたダイヤの指示（番線の変更など）と駅の扱いは戻りません。ロープレ時刻・運転モード・自動運転列車・ランダム特発の入／切は、元に戻ります。</p>
   <p id="restartErr" class="ng"></p>
   <div class="rs-btns"><button id="restartCancel">やめる</button><button id="restartGo" class="danger">再起動する</button></div>
 </dialog>
@@ -456,7 +453,7 @@
         try { up = (await fetch("/healthz", { cache: "no-store" })).ok; } catch (e) {}
         if (!up) wentDown = true;
         if (up && (wentDown || Date.now() - started > 15000)) { note.textContent = "戻りました。読み直します…"; location.reload(); return; }
-        if (Date.now() - started > 180000) { note.textContent = "3分たっても戻りません。サーバーの様子（journal）を見てください"; return; }
+        if (Date.now() - started > 180000) { note.textContent = "3分たっても戻りません。サーバーの状態を確かめてください"; return; }
       }
     }
   })();
@@ -637,10 +634,10 @@
       sec.scrollTop = 0;
     },
   });
-  const queue = GokkoDia.queuePanel({ el: $("queue"), api, help: false });
-  const continues = GokkoDia.continuePanel({ el: $("continues"), act, help: false });
-  const blockSignals = GokkoDia.blockSignalPanel({ el: $("blockSignals"), api, act, help: false, logEl: $("occLog"), title: "閉塞信号機強制進行" });
-  const mode = GokkoDia.modePanel({ el: $("mode"), act, help: false });
+  const queue = GokkoDia.queuePanel({ el: $("queue"), api });
+  const continues = GokkoDia.continuePanel({ el: $("continues"), act });
+  const blockSignals = GokkoDia.blockSignalPanel({ el: $("blockSignals"), api, act, logEl: $("occLog"), title: "閉塞信号機強制進行" });
+  const mode = GokkoDia.modePanel({ el: $("mode"), act });
   const stationModes = GokkoDia.stationModePanel({ el: $("stationModes"), act });
   const passing = GokkoDia.passingPanel({ el: $("passing"), act });
   // 手動進路構成: 不用意に取り消さないよう、取消のたびに「通告は完了したか？」を確かめる（開通は確かめない）
@@ -733,12 +730,11 @@
            ${applied ? "" : `<button id="suggestApply" class="primary">この案を入れる</button>`}</div>`
       : `<div class="sg-head"><div class="two">${esc(s.status)}<span class="muted">（重みつきの遅れの合計 ${minutes(s.scoreBefore)}）</span></div></div>`;
     const list = changes.length === 0 ? "" : `${ok ? "" : `<div class="muted">試した整理（案にはしない）</div>`}<ol>${changes.map((c) => `<li>${esc(c.label)} <span class="muted">（約${minutes(c.gainSeconds)}縮む）</span></li>`).join("")}</ol>`;
-    const table = trains.length === 0 ? "" : `<table class="ft">${GokkoDia.cols(180, 100, 90, 90, 0)}<tr class="muted"><td>列車</td><td class="num">いまの見込み</td><td class="num">案のあと</td><td class="num">差</td><td></td></tr>${trains.map((t) => `
+    const table = trains.length === 0 ? "" : `<table class="ft">${GokkoDia.cols(180, 100, 90, 90, 0)}<tr class="muted"><td>列車</td><td class="num">いまの見込み</td><td class="num">案のあと</td><td class="num" title="停車駅ごとの着の遅れの合計（後運用の分を含む。重みなし）の差">差</td><td></td></tr>${trains.map((t) => `
         <tr data-k="${esc(t.train)}"><td>${GokkoDia.trainTag(t.train)}${t.user ? ` <span class="muted">（ユーザー）</span>` : ""}</td>
           <td class="num">${minutes(t.before)}</td><td class="num">${minutes(t.after)}</td>
           <td class="num ${t.after > t.before ? "ng" : "ok"}">${sign(t.after - t.before)}</td>
-          <td>${t.worse ? `<b class="ng">遅れが増える</b>` : ""}</td></tr>`).join("")}</table>
-        <div class="muted" style="font-size:12px">遅れは停車駅ごとの着の遅れの合計（折返の後運用の分を含む）。重みなし</div>`;
+          <td>${t.worse ? `<b class="ng">遅れが増える</b>` : ""}</td></tr>`).join("")}</table>`;
     const cands = (s.candidates || []).length === 0 ? "" : `<details><summary class="muted">試した候補（縮む順に上位 ${s.candidates.length}件・候補 ${s.stats ? s.stats.candidates : "?"}件）</summary>
         <table class="ft">${GokkoDia.cols(0, 90)}${s.candidates.map((c) => `<tr><td class="wrap">${esc(c.label)}</td><td class="num ${c.gainSeconds > 0 ? "ok" : c.gainSeconds < 0 ? "ng" : "muted"}">${sign(-c.gainSeconds)}</td></tr>`).join("")}</table></details>`;
     setHtml($("suggest"), head + list + table + cands);
@@ -967,7 +963,7 @@
   });
 
   // 特発臨（運転整理のために、その場で立てる臨時列車。tokuhatsu-rinji.js）
-  GokkoRinji.panel({ el: $("rinji"), api, act, help: false, title: "特発臨", onMessage: (m, ok) => { if (ok) msg.ok(m); else msg.error(m); } });
+  GokkoRinji.panel({ el: $("rinji"), api, act, title: "特発臨", onMessage: (m, ok) => { if (ok) msg.ok(m); else msg.error(m); } });
 
   // 自動運転列車（にぎやかし）。速さは管理画面だけに出す
   // 運休の候補（遅れが10分を超えた自動運転列車。司令員の出勤中はサーバーが消さない。AiTrains.RemoveIfLate）は、詰まりと同じく上に目立たせて出す
@@ -978,7 +974,7 @@
     head.textContent = late.length ? `⚠ 運休の候補 ${late.length}本: ${late.map((t) => `${t.train}（${t.lateMinutes}分遅れ）`).join("・")}` : "";
   }
   $("lateAlert").onclick = () => GokkoLayout.show($("aiTrains"));
-  GokkoDia.aiTrainPanel({ el: $("aiTrains"), api, help: false, onTrains: renderLate, title: "自動運転列車" });
+  GokkoDia.aiTrainPanel({ el: $("aiTrains"), api, onTrains: renderLate, title: "自動運転列車" });
 
   // ランダム特発設定（開始と停止だけ。間隔・確率などは管理画面で変える）
   async function refreshRandom() {
@@ -1101,7 +1097,7 @@
   function cancelTable(g) {
     const cs = g.cancels || [];
     if (!cs.length) return "";
-    return `<div class="muted" style="margin:4px 0 2px">運休・差し替え（運休の列車は、適用している間は出しません。走っている自動運転の列車は、全区間・途中始発なら消します）</div>
+    return `<div class="muted" style="margin:4px 0 2px" title="運休の列車は、適用している間は出しません。走っている自動運転の列車は、全区間・途中始発なら消します">運休・差し替え</div>
       <table class="ft" style="font-size:12px">${GokkoDia.cols(92, 64, 92, 116, 126, 0)}${cs.map((c) => `<tr><td><b>${esc(c.number)}</b></td><td>${esc(c.type || "")}</td><td>運行${esc(c.unyo || "？")}</td>
         <td>${esc(c.from)} ${esc(short(c.dep))}発</td><td>→ ${esc(c.to)} ${esc(short(c.arr))}着</td>
         <td style="color:${c.kind === "差替" ? "#1565c0" : "#c62828"}"><b>${esc(c.text)}</b>${c.by && !c.swapTo ? `<span class="muted">（${esc(c.by)} の運休で）</span>` : ""}</td></tr>`).join("")}</table>`;

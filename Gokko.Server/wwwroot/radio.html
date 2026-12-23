@@ -98,7 +98,6 @@
 
   <!-- ログイン（乗務タブレットと同じ社員番号とパスワード。合い札はタブレットと共用） -->
   <section class="card hidden" id="loginView">
-    <div class="muted">PC のクライアントと同じ社員番号でログインしてください。</div>
     <div id="pwPart" style="display:contents"><label for="loginId">社員番号</label>
     <input type="text" id="loginId" inputmode="numeric" autocomplete="username">
     <label for="loginPw">パスワード</label>
@@ -111,20 +110,14 @@
   <section class="card hidden" id="startView">
     <div>このスマホを、PC のクライアントで参加しているあなたの<b>受話器</b>にします。</div>
     <ul class="note">
-      <li>PC で運転士・車掌として参加していると、つながります（司令員は対象外）。</li>
-      <li>つないでいる間、PC のマイクは使わず、声はこのスマホから送ります。司令の声もこのスマホから聞こえます。</li>
-      <li>マイクの使用を許可してください。</li>
-      <li><b>画面を消したり、ほかのアプリに切り替えたりすると止まります。</b>使う間は、この画面を開いたままにしてください。</li>
+      <li>PC で運転士・車掌として参加しているとつながります。</li>
+      <li>つないでいる間、PC のマイクは使わず、このスマホで話して聞きます。</li>
+      <li><b>画面を消したり、ほかのアプリに切り替えたりすると止まります。</b></li>
       <li>自動運転列車・自動の司令と話すときは、あなたの声をブラウザの音声認識で文字にしてサーバーへ送ります（声そのものは今までどおり無線で流れます）。Android の Chrome などでは、文字にするために<b>声が Google に送られます</b>。音声認識が使えない端末では、言うことを選ぶボタンになります。</li>
     </ul>
     <button class="wide" id="startBtn">受話器を開く</button>
     <hr style="border:0;border-top:1px solid var(--line);margin:16px 0 12px">
-    <div><b>文字だけで使う</b>こともできます。声と音は今までどおり PC で扱い、このスマホからは文字で送ります。</div>
-    <ul class="note">
-      <li>マイクは使いません。PC のマイクと音もそのままです（受話器と同時に開いてもかまいません）。</li>
-      <li>司令呼出・終了と、ボタンで組んだ文・手打ちの文（司令員が相手のとき）を送れます。ボタンで組んだ文は、PC の設定の声で無線にも流れます。</li>
-      <li>送るのは、同じ社員番号で PC のクライアント（またはブラウザの車掌盤）から参加している列車として、です。</li>
-    </ul>
+    <div><b>文字だけで使う</b>こともできます。声と音は PC のままです。ボタンで組んだ文は、PC の設定の声で無線にも流れます。</div>
     <button class="wide sub" id="textOnlyBtn" style="font-weight:600">文字だけで使う</button>
     <div class="error" id="startError"></div>
     <div style="text-align:right"><button class="link" id="logoutBtn">ログアウト</button></div>
@@ -169,7 +162,7 @@
       </div>
     </div>
     <div class="card" id="textPrefsBox">
-      <label style="display:flex;align-items:center;gap:8px;margin:0;color:var(--fg)"><input type="checkbox" id="listenOnly"> 聞き専（声を出さず、ボタンと文字で話す）</label>
+      <label style="display:flex;align-items:center;gap:8px;margin:0;color:var(--fg)"><input type="checkbox" id="listenOnly"> 聞き専（声は送らず、文字で話す）</label>
       <div id="voicePart" class="hidden"><label for="textVoice">ボタンで組んだ文を流す声</label><select id="textVoice"></select></div>
       <div style="margin-top:8px"><button class="sub" id="textOpen">文字の列車無線を開く</button></div>
     </div>
@@ -179,8 +172,7 @@
     <div id="extBox" class="hidden"></div>
     <button class="sub hidden" id="resumeBtn">音が止まりました。押して再開</button>
     <ul class="note" id="audioNote">
-      <li>画面を消すと止まります。使う間は開いたままにしてください。</li>
-      <li>通話は、PC の無線機（F6）からも操作できます。</li>
+      <li>画面を消すと止まります。</li>
     </ul>
     <div style="text-align:right"><button class="link" id="closeBtn">受話器を閉じる</button></div>
   </section>

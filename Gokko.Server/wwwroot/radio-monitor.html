@@ -129,7 +129,6 @@
   <!-- ログイン（乗務タブレットと同じ社員番号とパスワード。合い札はタブレットと共用） -->
   <section class="card hidden" id="loginView">
     <h2>列車無線モニター</h2>
-    <div style="font-size:13px;color:var(--muted)">乗務タブレットと同じ社員番号でログインします。</div>
     <div id="pwPart" style="display:contents"><label for="loginId">社員番号</label>
     <input type="text" id="loginId" inputmode="numeric" autocomplete="username">
     <label for="loginPw">パスワード</label>
@@ -162,7 +161,7 @@
     <div class="info">
       <div class="row"><span>音量</span><input id="volume" type="range" min="0" max="2" step="0.05"></div>
       <div id="callsBox"></div>
-      <div id="hint">黄色のボタンで受信を始めます。聞こえるのは共通通話と一斉通告だけです（話すことはできません）。</div>
+      <div id="hint">黄色のボタンで受信を始めます（聞くだけです）。</div>
       <div class="err" id="error"></div>
     </div>
   </div>
@@ -346,8 +345,8 @@
     $("l1").textContent = l1;
     $("l2").textContent = l2;
     $("lcd").classList.toggle("off", !on);
-    $("hint").textContent = listening ? "聞こえるのは共通通話と一斉通告だけです（話すことはできません）。"
-      : "黄色のボタンで受信を始めます。聞こえるのは共通通話と一斉通告だけです（話すことはできません）。";
+    $("hint").textContent = listening ? ""
+      : "黄色のボタンで受信を始めます（聞くだけです）。";
 
     $("callsBox").innerHTML = calls.length === 0 ? "" :
       `<div>いま聞こえている通話</div><ul class="calls">${calls.map((c) => `<li>${esc(callText(c))}${(c.responders || []).length ? `（応答: ${c.responders.map((r) => esc(r.label)).join("、")}）` : ""}</li>`).join("")}</ul>`;
