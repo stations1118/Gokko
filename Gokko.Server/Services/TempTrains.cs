@@ -22,6 +22,7 @@ public sealed class TempTrains
     public const string Pending = "申請中";
     public const string Approved = "承認";
     public const string Rejected = "差戻し";
+    public const string FerryPurpose = "検査の回送";
 
     /// <summary>種別 → 列番の末尾の文字（RouteEngine の列番の読み方と同じ）。普通は文字なし、回送は頭に「回」。</summary>
     public static readonly (string Type, string Suffix)[] Types =
@@ -59,6 +60,8 @@ public sealed class TempTrains
         public string Status { get; set; } = Draft;
         public string Owner { get; set; } = "";
         public string OwnerName { get; set; } = "";
+        /// <summary>用途（空はふつうの臨時列車。「検査の回送」は、承認すると司令の適用なしでダイヤに重ね、車両部が編成を充てた運行だけ走る）。</summary>
+        public string Purpose { get; set; } = "";
         /// <summary>差戻しの理由・承認のひとこと。</summary>
         public string Comment { get; set; } = "";
         public string ApprovedBy { get; set; } = "";
@@ -73,6 +76,9 @@ public sealed class TempTrains
         /// </summary>
         public bool Overnight { get; set; }
         public List<TrainSpec> Trains { get; set; } = new();
+
+        [System.Text.Json.Serialization.JsonIgnore]
+        public bool IsFerry => Purpose == FerryPurpose;
 
         /// <summary>走らせる列車（走らせないにした運行番号の列車を除く）。</summary>
         public IEnumerable<TrainSpec> Running() => Trains.Where(t => !OffUnyo.Contains(t.Unyo));
@@ -195,7 +201,7 @@ public sealed class TempTrains
         {
             // 起動したとき: 適用していたグループを重ね直す（承認でなくなっていたものは外す）
             foreach (var g in _groups.Where(g => g.Applied && g.Status != Approved)) g.Applied = false;
-            if (_groups.Any(g => g.Applied))
+            if (_groups.Any(g => g.Applied || g.IsFerry && g.Status == Approved))
             {
                 var msg = ApplyLayer();
                 if (msg != null) _log?.LogWarning("臨時列車: {Message}", msg);
@@ -250,7 +256,7 @@ public sealed class TempTrains
     /// <summary>司令用管理画面に出すグループ（承認したものと適用中のもの）。</summary>
     public List<Group> ApprovedGroups()
     {
-        lock (_lock) return _groups.Where(g => g.Status == Approved || g.Applied).Select(Clone).ToList();
+        lock (_lock) return _groups.Where(g => !g.IsFerry && (g.Status == Approved || g.Applied)).Select(Clone).ToList();
     }
 
     public Group? Get(string? id)
@@ -263,7 +269,7 @@ public sealed class TempTrains
     private static bool Editable(Group g) => g.Status is Draft or Rejected;
 
     /// <summary>グループを作る・直す（下書き・差戻しのものだけ、作った人が）。うまくいけば (id, 注意) を返す。</summary>
-    public (string? Id, string? Error, List<string> Warnings) Save(string? id, string name, List<TrainSpec> trains, string user, string userName, bool overnight = false)
+    public (string? Id, string? Error, List<string> Warnings) Save(string? id, string name, List<TrainSpec> trains, string user, string userName, bool overnight = false, string purpose = "")
     {
         name = (name ?? "").Trim();
         if (name.Length == 0) return (null, "グループの名前を入れてください", new());
@@ -271,6 +277,8 @@ public sealed class TempTrains
         if ((trains?.Count ?? 0) > 200) return (null, "1つのグループの列車は200本までにしてください", new());
         trains = Normalize(trains ?? new());
         var (errors, warnings) = Check(trains, id, overnight);
+        purpose = purpose == FerryPurpose ? FerryPurpose : "";
+        if (purpose == FerryPurpose) CheckFerry(trains, errors, warnings);
         if (errors.Count > 0) return (null, string.Join("\n", errors), warnings);
         lock (_lock)
         {
@@ -291,6 +299,7 @@ public sealed class TempTrains
             }
             g.Name = name;
             g.Overnight = overnight;
+            g.Purpose = purpose;
             g.Trains = trains;
             g.UpdatedUtc = DateTime.UtcNow;
             if (SaveOrUndo(before, seqBefore) is { } saveErr) return (null, saveErr, warnings);
@@ -326,9 +335,12 @@ public sealed class TempTrains
                 case "withdraw":
                     if (!mine && !approver) return "作った人か運転課課長代理だけが取り下げられます";
                     if (g.Applied) return "適用中です。先に司令用管理画面で取り消してください";
+                    if (g.IsFerry && g.Running().Any(t => _rail.FerriesOn.Contains(t.Unyo)))
+                        return "編成を充てた回送があります。先に司令用管理画面で運休にしてください";
                     if (g.Status is not (Pending or Approved)) return "申請中・承認のグループだけ取り下げられます";
                     g.Status = Draft;
                     g.ApprovedBy = "";
+                    if (g.IsFerry) return SaveAndLayer(g, before, seqBefore);
                     break;
                 case "approve":
                     if (!approver) return "運転課課長代理だけが承認できます";
@@ -338,6 +350,7 @@ public sealed class TempTrains
                     g.Status = Approved;
                     g.ApprovedBy = user;
                     g.Comment = (comment ?? "").Trim();
+                    if (g.IsFerry) return SaveAndLayer(g, before, seqBefore);
                     break;
                 case "reject":
                     if (!approver) return "運転課課長代理だけが差し戻せます";
@@ -358,6 +371,33 @@ public sealed class TempTrains
         }
     }
 
+    // 検査の回送の承認・取り下げ: ダイヤに重ね直してから保存する（_lock の中で）
+    private string? SaveAndLayer(Group g, List<Group> before, int seqBefore)
+    {
+        g.UpdatedUtc = DateTime.UtcNow;
+        var error = ApplyLayer() ?? Save();
+        if (error == null) return null;
+        _groups = before;
+        _seq = seqBefore;
+        ApplyLayer();
+        return error;
+    }
+
+    // 検査の回送の確かめ: 所定の運行番号は使えない。車庫と新大路を結ばない運行は注意
+    public void CheckFerry(List<TrainSpec> trains, List<string> errors, List<string> warnings)
+    {
+        var used = _rail.BaseDia.Values.Select(d => d.Unyo).OfType<string>().ToHashSet();
+        foreach (var g in trains.GroupBy(t => t.Unyo))
+        {
+            if (used.Contains(g.Key)) errors.Add($"運行{g.Key}: 所定の運行番号は、検査の回送に使えません");
+            var run = g.Where(t => t.Stops.Count > 0).OrderBy(t => DaySec(t.Stops[0].Dep ?? t.Stops[0].Arr) ?? 0).ToList();
+            if (run.Count == 0) continue;
+            var (from, to) = (StopName(run[0].Stops[0]), StopName(run[^1].Stops[^1]));
+            if (!(from == RailData.FerryDepotStop && to == RailData.FerryShopStop || from == RailData.FerryShopStop && to == RailData.FerryDepotStop))
+                warnings.Add($"運行{g.Key}: {RailData.FerryDepotStop}と{RailData.FerryShopStop}を結ぶ運行ではないので、検査の回送に使えません");
+        }
+    }
+
     // =========================================================================================
     // 適用・取消（司令用管理画面）
     // =========================================================================================
@@ -372,6 +412,7 @@ public sealed class TempTrains
         {
             var g = _groups.FirstOrDefault(x => x.Id == id);
             if (g == null) return "そのグループはありません";
+            if (g.IsFerry) return "検査の回送は、適用しなくても車両部が使えます";
             if (on && g.Status != Approved) return "承認されたグループだけ適用できます";
             if (g.Applied == on) return null;
             if (on)
@@ -387,7 +428,7 @@ public sealed class TempTrains
             // 取消: 臨時列車を消す。所定の列車の変更・運休は、元に戻るだけ（走っている列車は消さない）
             removed = on ? cancels.Where(c => c.Value.Kind != CancelInfo.After).Select(c => c.Key).ToList()
                 : g.Trains.Where(t => !t.Base && !t.IsCancel).Select(t => t.Number).ToList();
-            var msg = ApplyLayer();
+            var msg = ApplyLayer() ?? (on ? AssignedFerryClash() : null);
             if (msg != null) { g.Applied = !on; ApplyLayer(); return msg; }
             // 保存できなければ適用・取消を戻す（再起動すると保存の中身に戻るので、画面と食い違わないように）
             if (Save() is { } saveErr) { g.Applied = !on; ApplyLayer(); return saveErr; }
@@ -420,7 +461,7 @@ public sealed class TempTrains
             }
             if (on) g.OffUnyo.Remove(u); else g.OffUnyo.Add(u);
             removed = !on && g.Applied ? g.Trains.Where(t => t.Unyo == u && !t.Base).Select(t => t.Number).ToList() : new();
-            if (g.Applied && ApplyLayer() is { } msg)
+            if (g.Applied && (ApplyLayer() ?? (on ? AssignedFerryClash() : null)) is { } msg)
             {
                 if (on) g.OffUnyo.Add(u); else g.OffUnyo.Remove(u);
                 ApplyLayer();
@@ -437,6 +478,41 @@ public sealed class TempTrains
         return null;
     }
 
+    // 重ねたことで、編成を充てた回送が走れなくなるなら、その理由（_lock の中）
+    private string? AssignedFerryClash() => _rail.Ferries.FirstOrDefault(f => f.Blocked.Length > 0 && _rail.FerriesOn.Contains(f.Unyo)) is { } f
+        ? $"回送の運行{f.Unyo} に編成を充てています（{f.Blocked}）。先に回送を運休にしてください" : null;
+
+    // 検査の回送を重ねる（_lock の中）。適用中の臨時列車・ほかの回送と、列番・運行番号・車庫の番線と時刻が重なる運行は、重ねずに理由を付ける
+    private List<RailData.Ferry> LayerFerries(List<DiaTrain> extra)
+    {
+        var ferries = new List<RailData.Ferry>();
+        var others = _groups.Where(g => g.Applied && !g.IsFerry).SelectMany(g => g.Running().Where(t => !t.IsCancel).Select(t => (Group: g.Name, t.Number, t.Unyo, t.Base))).ToList();
+        var depot = extra.SelectMany(d => DepotTimes(d).Select(x => (d.Number, x.Track, x.At))).ToList();
+        foreach (var g in _groups.Where(g => g.IsFerry && g.Status == Approved))
+            foreach (var u in g.Running().Where(t => !t.Base && !t.IsCancel).GroupBy(t => t.Unyo))
+            {
+                var (built, _) = Build(u.ToList(), g.Overnight);
+                var run = built.Where(d => d.Stops.Count > 0).OrderBy(d => DaySec(d.Stops[0].Dep ?? d.Stops[0].Arr) ?? 0).ToList();
+                if (run.Count == 0) continue;
+                var (from, to) = (run[0].Stops[0].Name, run[^1].Stops[^1].Name);
+                var outbound = from == RailData.FerryDepotStop && to == RailData.FerryShopStop;
+                if (!outbound && !(from == RailData.FerryShopStop && to == RailData.FerryDepotStop)) continue;
+                var numbers = run.Select(d => d.Number).ToList();
+                var blocked = others.FirstOrDefault(o => !o.Base && numbers.Contains(o.Number)) is { Group: { } n } ? $"臨時列車「{n}」と列番が重なります"
+                    : others.FirstOrDefault(o => o.Unyo == u.Key) is { Group: { } m } ? $"臨時列車「{m}」と運行番号が重なります"
+                    : ferries.Any(f => f.Unyo == u.Key || f.Numbers.Intersect(numbers).Any()) ? "ほかの回送と列番か運行番号が重なります"
+                    : numbers.Any(_rail.BaseDia.ContainsKey) ? "所定の時刻表と列番が重なります"
+                    : run.SelectMany(DepotTimes).SelectMany(x => depot.Where(o => o.Track == x.Track && (o.At - x.At).Duration() <= RailData.DepotGap)).Select(o => o.Number).FirstOrDefault() is { } c ? $"{RailData.FerryDepotStop}で {c} と重なります"
+                    : "";
+                if (blocked.Length == 0) extra.AddRange(built);
+                ferries.Add(new RailData.Ferry(u.Key, outbound, TimeSpan.TryParse(run[0].Stops[0].Dep ?? run[0].Stops[0].Arr, out var dep) ? dep : TimeSpan.Zero, numbers, blocked));
+            }
+        return ferries;
+    }
+
+    private static IEnumerable<(int Track, TimeSpan At)> DepotTimes(DiaTrain d) => d.Stops.Where(s => s.Name == RailData.FerryDepotStop && s.Track != null)
+        .Select(s => (s.Track!.Value, TimeSpan.TryParse(s.Dep ?? s.Arr, out var t) ? t : TimeSpan.Zero));
+
     /// <summary>適用中のグループの列車を、所定のダイヤに重ねる（_lock の中）。うまくいかなければ理由を返す。走らせないにした運行番号の列車は除く。</summary>
     private string? ApplyLayer()
     {
@@ -444,7 +520,7 @@ public sealed class TempTrains
         var replace = new List<DiaTrain>();
         var swapped = new List<DiaTrain>();
         var cancels = new Dictionary<string, CancelInfo>();
-        foreach (var g in _groups.Where(g => g.Applied))
+        foreach (var g in _groups.Where(g => g.Applied && !g.IsFerry))
         {
             var (e, r) = Build(g.Running().ToList(), g.Overnight);
             var errs = new List<string>();
@@ -471,7 +547,9 @@ public sealed class TempTrains
             .Concat(extra.Where(d => d.Turn is { Kind: "折返", Number: { } tn } && _rail.BaseDia.ContainsKey(tn)).GroupBy(d => d.Turn!.Number!).Where(x => x.Count() > 1).Select(x => x.Key)).ToList();
         if (twice.Count > 0)
             return $"所定の列車 {string.Join("、", twice)} を、2つのグループで変えているか、2本の臨時列車でつないでいます（ほかの適用中のグループと重なっています）";
+        var ferries = LayerFerries(extra);
         var skipped = _rail.SetExtraTrains("催物", extra, replace, cancels);
+        _rail.SetFerries(ferries);
         return skipped.Count > 0 ? $"所定のダイヤにある列番は足せませんでした: {string.Join("、", skipped)}" : null;
     }
 
@@ -564,6 +642,16 @@ public sealed class TempTrains
     }
 
     public string StationName(string id) { _ = Stations; return _extById!.TryGetValue(id, out var s) ? s.Name : _rail.Line.StationName(id); }
+
+    private HashSet<(string St, int Track)>? _depotStops;
+
+    /// <summary>ダイヤに載せる停車駅の名前。車庫（江原検）の番線は、所定の時刻表と同じく「江原検」にする（駅の ID は江ノ原信号場と同じ）。</summary>
+    private string StopName(StopSpec s)
+    {
+        _depotStops ??= _rail.BaseDia.Values.SelectMany(d => d.Stops)
+            .Where(x => x.Name == RailData.FerryDepotStop && x.StationId != null && x.Track != null).Select(x => (x.StationId!, x.Track!.Value)).ToHashSet();
+        return s.Track is { } t && _depotStops.Contains((s.St, t)) ? RailData.FerryDepotStop : StationName(s.St);
+    }
 
     /// <summary>駅名 → 駅 ID（路線の外の駅も）。</summary>
     public string? StationIdByName(string name) => _rail.Line.StationIdByName(name) ?? Stations.FirstOrDefault(s => s.Name == name)?.Id;
@@ -1394,7 +1482,7 @@ public sealed class TempTrains
                 foreach (var s in t.Stops)
                 {
                     // 注記（Note）は付けない: スタフの駅の欄に「併B」などの停止位置目標が出ないように（新野崎には併A・併B の停止位置目標がない）
-                    d.Stops.Add(new DiaStop(StationName(s.St), s.St, s.Stop, NormTime(s.Arr), NormTime(s.Dep), s.Track));
+                    d.Stops.Add(new DiaStop(StopName(s), s.St, s.Stop, NormTime(s.Arr), NormTime(s.Dep), s.Track));
                     d.Stations[s.St] = (s.Stop == "停" ? "停車" : "通過", s.Track);
                 }
                 var last = t.Stops[^1].St;

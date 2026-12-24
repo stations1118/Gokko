@@ -600,8 +600,65 @@ public sealed class RailData
         TrialVersion++;
     }
 
-    /// <summary>走らない試運転か（選ばれていない運行番号の試運転）。自動運転の列車として出さず、ダイヤグラムの計画の線も引かない。</summary>
-    public bool IsIdleTrial(DiaTrain d) => IsTrial(d) && !(d.Unyo is { } u && _trialsOn.Contains(u));
+    /// <summary>
+    /// 走らない試運転（選ばれていない運行番号の試運転）か、走らない検査の回送（車両部が編成を充てていない運行番号）か。
+    /// 自動運転の列車として出さず、ダイヤグラムの計画の線も引かない。
+    /// </summary>
+    public bool IsIdleTrial(DiaTrain d) => IsTrial(d) && !(d.Unyo is { } u && _trialsOn.Contains(u))
+        || _ferryNumbers.Contains(d.Number) && !(d.Unyo is { } f && _ferriesOn.Contains(f));
+
+    // ---- 検査の回送（運転課の用途「検査の回送」のグループ。承認したものは常にダイヤに重ねておき、編成を充てた運行だけ走らせる） ----
+    private volatile HashSet<string> _ferryNumbers = new();
+    private volatile HashSet<string> _ferriesOn = new();
+    private volatile IReadOnlyList<Ferry> _ferries = [];
+
+    /// <summary>車庫（回送と試運転が出入りする所）の駅の名前と、検査の回送の相手の駅の名前。</summary>
+    public const string FerryDepotStop = "江原検", FerryShopStop = "新大路";
+
+    /// <summary>
+    /// 検査の回送の運行1つ。Outbound は送り込み（車庫を出て新大路へ）。Dep は最初の列車の発車の時刻。Numbers は列番。
+    /// Blocked は、ほかの臨時列車と重なって今は走れない理由（走れるなら ""。走れない運行はダイヤに重ねない）。
+    /// </summary>
+    public sealed record Ferry(string Unyo, bool Outbound, TimeSpan Dep, IReadOnlyList<string> Numbers, string Blocked = "");
+
+    /// <summary>車庫の同じ番線で、この時間以内に出入りする2本は重なる。</summary>
+    public static readonly TimeSpan DepotGap = TimeSpan.FromMinutes(10);
+
+    /// <summary>向きの分かる検査の回送（発車の順）。</summary>
+    public IReadOnlyList<Ferry> Ferries => _ferries;
+
+    /// <summary>検査の回送を決める（臨時列車をダイヤに重ねたあと）。</summary>
+    public void SetFerries(IEnumerable<Ferry> ferries)
+    {
+        var list = ferries.OrderBy(f => f.Dep).ThenBy(f => f.Unyo, Gokko.Common.Unyo.Comparer).ToList();
+        _ferryNumbers = list.Where(f => f.Blocked.Length == 0).SelectMany(f => f.Numbers).Select(NormalizeTrain).ToHashSet();
+        _ferries = list;
+        TrialVersion++;
+    }
+
+    /// <summary>今日、編成を充てた回送の運行番号。</summary>
+    public IReadOnlyCollection<string> FerriesOn => _ferriesOn;
+
+    public bool IsFerry(DiaTrain d) => _ferryNumbers.Contains(d.Number);
+
+    public void SetFerriesOn(IEnumerable<string> unyos)
+    {
+        var on = unyos.ToHashSet();
+        if (on.SetEquals(_ferriesOn)) return;
+        _ferriesOn = on;
+        TrialVersion++;
+    }
+
+    private static TimeSpan StopTime(string? s) => TimeSpan.TryParse(s, out var t) ? t : TimeSpan.Zero;
+
+    /// <summary>車庫を、同じ番線で、近い時刻（10分以内）に出入りする2つの運行か。</summary>
+    public bool DepotClash(string unyo, string other)
+    {
+        List<(int Track, TimeSpan At)> Times(string u) => Dia.Values.Where(d => d.Unyo == u && (IsTrial(d) || _ferryNumbers.Contains(d.Number)))
+            .SelectMany(d => d.Stops.Where(s => s.Name == FerryDepotStop && s.Track != null).Select(s => (s.Track!.Value, StopTime(s.Dep ?? s.Arr)))).ToList();
+        var b = Times(other);
+        return Times(unyo).Any(x => b.Any(y => x.Track == y.Track && (x.At - y.At).Duration() <= DepotGap));
+    }
 
     private TurnChanges? _turns;
 

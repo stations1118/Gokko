@@ -127,6 +127,7 @@
       <fieldset><legend>グループの内容</legend>
         <div class="row">名前: <input id="gName" type="text" maxlength="30" size="18">
           <label title="終電から始発までの列車を作ります。27時を過ぎた分は図の左側（朝）に入ります。留置の所定列車を前運用に、翌朝の始発を後運用にできます"><input type="checkbox" id="gOvernight"> 終夜</label>
+          <label>用途 <select id="gPurpose"><option value="">臨時列車</option><option>検査の回送</option></select></label>
           <span id="gStatus"></span> <span id="gApplied"></span> <span class="muted" id="gOwner"></span></div>
         <div class="row" id="gCommentRow" hidden><span class="muted">ひとこと:</span> <span id="gComment"></span></div>
         <div class="row">
@@ -369,6 +370,8 @@
     $("gName").disabled = !ed;
     $("gOvernight").checked = !!cur.overnight;
     $("gOvernight").disabled = !ed;
+    $("gPurpose").value = cur.purpose || "";
+    $("gPurpose").disabled = !ed;
     $("gStatus").innerHTML = `<span class="st st-${esc(cur.status)}">${esc(cur.status)}</span>`;
     $("gApplied").innerHTML = cur.applied ? '<span class="applied">適用中</span>' : "";
     $("gOwner").textContent = cur.id ? `作成 ${cur.ownerName || cur.owner}${cur.approvedBy ? `・承認 ID:${cur.approvedBy}` : ""}` : "（まだ保存していません）";
@@ -510,6 +513,7 @@
   };
 
   $("gName").oninput = () => { cur.name = $("gName").value; dirty = true; };
+  $("gPurpose").onchange = () => { cur.purpose = $("gPurpose").value; dirty = true; syncDraft(); };
   $("gOvernight").onchange = () => {
     cur.overnight = $("gOvernight").checked;
     dirty = true;
@@ -2026,7 +2030,7 @@
   $("check").onclick = async () => {
     try {
       const filled = fillAllPassTimes();
-      const j = await api("POST", "/check", { id: cur.id, trains: allTrains(), overnight: !!cur.overnight });
+      const j = await api("POST", "/check", { id: cur.id, trains: allTrains(), overnight: !!cur.overnight, purpose: cur.purpose || "" });
       if (j.cancels) { cancelView = j.cancels; drawCancels(); scheduleDia(); }
       if (filled) j.warnings = [`時刻を入れていなかった通過駅 ${filled}駅に、線が通る時刻を入れました`, ...j.warnings];
       showMsgs(j.errors, j.warnings, j.errors.length ? "" : "入力に誤りはありません");
@@ -2042,7 +2046,7 @@
   async function saveOnce() {
     try {
       fillAllPassTimes(); // 時刻を入れていない通過駅は、線が通る時刻を入れてから保存する
-      const j = await api("POST", "/groups", { id: cur.id, name: cur.name, trains: allTrains(), overnight: !!cur.overnight });
+      const j = await api("POST", "/groups", { id: cur.id, name: cur.name, trains: allTrains(), overnight: !!cur.overnight, purpose: cur.purpose || "" });
       dirty = false;
       syncDraft(); // サーバーに保存できたので、ブラウザの下書きは消す
       await loadGroups(j.id);

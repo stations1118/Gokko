@@ -9,8 +9,8 @@ namespace Gokko.Server;
 /// </summary>
 public static class UntenkaEndpoints
 {
-    public sealed record SaveRequest(string? Id, string? Name, List<TempTrains.TrainSpec>? Trains, bool Overnight = false);
-    public sealed record CheckRequest(string? Id, List<TempTrains.TrainSpec>? Trains, bool Overnight = false);
+    public sealed record SaveRequest(string? Id, string? Name, List<TempTrains.TrainSpec>? Trains, bool Overnight = false, string? Purpose = null);
+    public sealed record CheckRequest(string? Id, List<TempTrains.TrainSpec>? Trains, bool Overnight = false, string? Purpose = null);
     public sealed record ActRequest(string? Id, string? Action, string? Comment);
     public sealed record UnyoRunRequest(string? Id, string? Unyo, bool On);
 
@@ -138,13 +138,14 @@ public static class UntenkaEndpoints
         {
             var trains = req.Trains?.Select(Copy).ToList() ?? new();
             var (errors, warnings) = temp.Check(trains, req.Id, req.Overnight);
+            if (req.Purpose == TempTrains.FerryPurpose) temp.CheckFerry(trains, errors, warnings);
             return Results.Ok(new { errors, warnings, cancels = CancelsView(temp, trains) });
         });
 
         g.MapPost("/groups", (SaveRequest req, HttpContext ctx, CrewRoster crew, TempTrains temp) =>
         {
             var me = Me(ctx, crew);
-            var (id, error, warnings) = temp.Save(req.Id, req.Name ?? "", req.Trains?.Select(Copy).ToList() ?? new(), me, crew.InfoOf(me)?.Name ?? "", req.Overnight);
+            var (id, error, warnings) = temp.Save(req.Id, req.Name ?? "", req.Trains?.Select(Copy).ToList() ?? new(), me, crew.InfoOf(me)?.Name ?? "", req.Overnight, req.Purpose ?? "");
             return error != null ? Results.BadRequest(new { ok = false, message = error, warnings }) : Results.Ok(new { ok = true, id, warnings });
         });
 

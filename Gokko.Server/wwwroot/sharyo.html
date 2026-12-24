@@ -7,7 +7,7 @@
 <!--
   車両部: 編成ごとの検査の予定・運用の入り方を見て、車両の割り当てを扱う（/api/sharyo。乗務タブレットと同じログイン。役職「車両部」の人だけ）。
   ・今日の割り当て: 運行番号ごとの車両を差し替える（司令用管理画面の「手で決める」と同じ）。司令が決めた運行と特発臨は、司令が優先（変えられない）
-  ・修繕明け・重検明け・全検明け試運転待ち: 修繕を終えた編成と検査を出場した編成を、当日の試運転の運行に充当する（線区の外の検車区で検査した編成は［試運転］を押す）。充当すると「試運転実施済み承認待ち」に移り、承認すると運用に戻る（押すとすぐサーバーへ送る）
+  ・試運転承認: 送り込み待ち・返却待ちの編成を検査の回送に充てる。修繕明けは当日の試運転の運行に充当して承認する。重検明け・全検明けは、検車区の［試運転］で返却待ちになり、江ノ原に戻ってからもう一度、試運転の運行に充当して承認する（押すとすぐサーバーへ送る）
   ・編成: 走行キロ・列車検査と月検査と次の大きな検査までの日数。検査を早める・修繕・休車
   ・次の日の計画: 車庫で夜を越す運行の次の日に、どの編成を出すか（車庫に余っている編成を、交換点でない日に輪へ入れられる）
   ・週予定: 編成ごとの今日から1週間分の運行番号の予定（明日からは、この表のとおりに回る）と、日ごとの差し替え（予備に回す・運行番号を充てる。押すとすぐサーバーへ送る）
@@ -199,6 +199,9 @@
       <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>所属</th><th>運用</th><th class="num">走行キロ</th><th>列車検査まで</th><th>月検査まで</th><th>次の大きな検査まで</th><th>検査を早める</th><th>修繕・休車</th></tr></thead><tbody id="fleetRows"></tbody></table></div>
     </div>
     <div data-page="trial" hidden>
+      <fieldset data-ferry-box="out" hidden><legend>送り込み待ち<span data-ferry-count="out"></span></legend>
+        <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>入場先</th><th>回送</th></tr></thead><tbody data-ferry="out"></tbody></table></div>
+      </fieldset>
       <fieldset><legend>修繕明け試運転待ち<span data-wait-count="waitRepair"></span></legend>
         <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>所属</th><th>試運転の充当</th></tr></thead><tbody data-wait="waitRepair"></tbody></table></div>
       </fieldset>
@@ -207,6 +210,12 @@
       </fieldset>
       <fieldset><legend>全検明け試運転待ち<span data-wait-count="waitOverhaul"></span></legend>
         <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>所属</th><th>検査した所</th><th>試運転の充当</th></tr></thead><tbody data-wait="waitOverhaul"></tbody></table></div>
+      </fieldset>
+      <fieldset data-ferry-box="in" hidden><legend>返却待ち<span data-ferry-count="in"></span></legend>
+        <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>検査した所</th><th>区分</th><th>回送</th></tr></thead><tbody data-ferry="in"></tbody></table></div>
+      </fieldset>
+      <fieldset><legend>江ノ原試運転待ち<span data-wait-count="waitHome"></span></legend>
+        <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>所属</th><th>区分</th><th>試運転の充当</th></tr></thead><tbody data-wait="waitHome"></tbody></table></div>
       </fieldset>
       <fieldset><legend>試運転実施済み承認待ち<span data-wait-count="approve"></span></legend>
         <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>所属</th><th>区分</th><th>試運転</th><th>承認</th></tr></thead><tbody data-wait="approve"></tbody></table></div>
@@ -324,7 +333,7 @@
   const q = new URLSearchParams(location.search);
   if (q.get("unyo")) boxSel = q.get("unyo");
   { const name = q.get("tab") || "";
-    const t = document.querySelector(`.tab[data-tab="${CSS.escape(["waitRepair", "waitMajor", "waitOverhaul", "approve"].includes(name) ? "trial" : name)}"]`); if (t) showTab(t); }
+    const t = document.querySelector(`.tab[data-tab="${CSS.escape(["waitRepair", "waitMajor", "waitOverhaul", "waitHome", "approve"].includes(name) ? "trial" : name)}"]`); if (t) showTab(t); }
 
   // ---- 車両を選ぶ窓（司令用管理画面と同じ選び方: 同じ両数の編成を先に。走行中・検査中の編成は選べない） ----
   const picker = document.createElement("div");
@@ -491,7 +500,7 @@
   };
 
   // ---- 重検・全検明けの試運転と承認（押すとすぐサーバーへ送る） ----
-  const WAIT_TABS = { waitRepair: "修繕明け試運転待ち", waitMajor: "重検明け試運転待ち", waitOverhaul: "全検明け試運転待ち", approve: "試運転実施済み承認待ち" };
+  const WAIT_TABS = { waitRepair: "修繕明け試運転待ち", waitMajor: "重検明け試運転待ち", waitOverhaul: "全検明け試運転待ち", waitHome: "江ノ原試運転待ち", approve: "試運転実施済み承認待ち" };
   const WAIT_STATES = [WAIT_TABS.waitRepair, WAIT_TABS.waitMajor, WAIT_TABS.waitOverhaul];
   const AFTER = { "修繕": "修繕明け", "重要部検査": "重検明け", "全般検査": "全検明け" };
   const isTrialRun = (r) => r.table === "試運転";
@@ -504,17 +513,55 @@
       document.querySelector(`[data-wait-count="${k}"]`).textContent = list.length ? `（${list.length}）` : "";
       document.querySelector(`[data-wait="${k}"]`).innerHTML = list.map((f) => `<tr><td><b>${esc(f.set)}</b></td><td>${esc(f.model)}</td><td class="num">${f.cars}</td><td>${esc(f.home)}</td>`
         + (k === "approve" ? `<td>${esc(AFTER[f.trialAfter] || "")}</td><td>${esc(f.trialRun)}</td><td><button class="small" data-approve="${esc(f.set)}">承認</button> <button class="small" data-trial-clear="${esc(f.set)}">試運転待ちに戻す</button></td>`
-          : `${k === "waitRepair" ? "" : `<td>${esc(f.shop)}</td>`}<td>${f.trialAt ? `<button class="small" data-trial="${esc(f.set)}" data-unyo="試運転">試運転</button>` : free.length ? free.map((u) => `<button class="small" data-trial="${esc(f.set)}" data-unyo="${esc(u)}">運行${esc(u)}</button>`).join(" ") : '<span class="muted">今日の試運転の運行は、すべて使っています</span>'}</td>`) + "</tr>").join("")
+          : `${k === "waitRepair" ? "" : `<td>${esc(k === "waitHome" ? AFTER[f.trialAfter] || "" : f.shop)}</td>`}<td>${f.trialAt ? `<button class="small" data-trial="${esc(f.set)}" data-unyo="試運転">試運転</button>` : free.length ? free.map((u) => `<button class="small" data-trial="${esc(f.set)}" data-unyo="${esc(u)}">運行${esc(u)}</button>`).join(" ") : '<span class="muted">今日の試運転の運行は、すべて使っています</span>'}</td>`) + "</tr>").join("")
         || `<tr><td colspan="${k === "waitRepair" ? 5 : k === "approve" ? 7 : 6}" class="muted">なし</td></tr>`;
     }
+    total += drawFerry();
     document.querySelector('.tab[data-tab="trial"] span').textContent = total ? `（${total}）` : "";
   }
+  // 重要部・全般検査の回送（送り込み・返却）。返すのは、まだ回送に充てていない編成の数
+  function drawFerry() {
+    let waiting = 0;
+    for (const [k, outbound] of [["out", true], ["in", false]]) {
+      const list = (cars.ferrySets || []).filter((x) => x.outbound === outbound);
+      const runs = (cars.ferryRuns || []).filter((r) => r.outbound === outbound);
+      const free = list.filter((x) => !x.unyo).length;
+      waiting += free;
+      document.querySelector(`[data-ferry-box="${k}"]`).hidden = !list.length;
+      document.querySelector(`[data-ferry-count="${k}"]`).textContent = list.length ? `（${list.length}）` : "";
+      document.querySelector(`[data-ferry="${k}"]`).innerHTML = list.map((x) => {
+        const mine = runs.find((r) => r.unyo === x.unyo);
+        const after = outbound ? "" : `<td>${esc(AFTER[cars.fleet.find((f) => f.set === x.set)?.trialAfter] || "")}</td>`;
+        // 検車区の側の試運転を押し間違えたとき（返却の回送が発車する前まで）
+        const back = outbound ? "" : ` <button class="small" data-trial-back="${esc(x.set)}">試運転待ちに戻す</button>`;
+        const choices = runs.filter((r) => !r.set);
+        const cell = x.unyo
+          ? `運行${esc(x.unyo)} ${esc(mine?.dep || "")}発 <button class="small" data-ferry-set="${esc(x.set)}" data-unyo="">取り消す</button>`
+          : !runs.length ? "次の日に江ノ原へ戻ります" : choices.map((r) => `<button class="small" data-ferry-set="${esc(x.set)}" data-unyo="${esc(r.unyo)}" ${r.blocked ? "disabled" : ""}>運行${esc(r.unyo)} ${esc(r.dep)}発</button>${r.blocked ? ` <span class="muted">${esc(r.blocked)}</span>` : ""}`).join(" ")
+            || '<span class="muted">今日の回送は、すべて使っています</span>';
+        return `<tr><td><b>${esc(x.set)}</b></td><td>${esc(x.model)}</td><td class="num">${x.cars}</td><td>${esc(x.shop)}</td>${after}<td>${cell}${back}</td></tr>`;
+      }).join("");
+    }
+    return waiting;
+  }
+  for (const body of document.querySelectorAll("[data-ferry]")) body.onclick = async (ev) => {
+    const b = ev.target.closest("button"); if (!b) return;
+    const undo = b.dataset.trialBack;
+    if (undo && !confirm(`${undo} を試運転待ちに戻しますか？`)) return;
+    const set = undo || b.dataset.ferrySet, unyo = undo ? "" : b.dataset.unyo;
+    for (const x of body.querySelectorAll("button")) x.disabled = true;
+    let msg = undo ? `${set} を試運転待ちに戻しました` : unyo ? `${set} を回送の運行${unyo} に充当しました` : `${set} の回送の充当を取り消しました`;
+    try { await api("POST", undo ? "/cars/trial" : "/cars/ferry", { set, unyo }); }
+    catch (e) { msg = e.message; alert(msg); }
+    try { await load(); } catch (e) { msg = e.message; drawWait(); }
+    status(msg);
+  };
   for (const body of document.querySelectorAll("[data-wait]")) body.onclick = async (ev) => {
     const b = ev.target.closest("button"); if (!b) return;
     const d = b.dataset, set = d.approve || d.trialClear || d.trial;
     if (d.trialClear && !confirm(`${set} を試運転待ちに戻しますか？`)) return;
     for (const x of document.querySelectorAll("[data-wait] button")) x.disabled = true;
-    let msg = d.approve ? `${set} を運用に戻しました` : d.trialClear ? `${set} を試運転待ちに戻しました` : d.unyo === "試運転" ? `${set} を承認待ちにしました` : `${set} を運行${d.unyo} に充当しました`;
+    let msg = d.approve ? `${set} を運用に戻しました` : d.trialClear ? `${set} を試運転待ちに戻しました` : d.unyo === "試運転" ? `${set} を返却待ちにしました` : `${set} を運行${d.unyo} に充当しました`;
     try { await api("POST", d.approve ? "/cars/approve" : "/cars/trial", { set, unyo: d.unyo || "" }); }
     catch (e) { msg = e.message; alert(msg); }
     try { await load(); } catch (e) { msg = e.message; drawWait(); }
@@ -583,7 +630,7 @@
   };
 
   // ---- 週予定 ----
-  const shortText = (t) => ({ "重要部検査": "重要部", "全般検査": "全般", "修繕明け試運転待ち": "試運転待ち", "重検明け試運転待ち": "試運転待ち", "全検明け試運転待ち": "試運転待ち", "試運転実施済み承認待ち": "承認待ち" }[t] || t);
+  const shortText = (t) => ({ "重要部検査": "重要部", "全般検査": "全般", "修繕明け試運転待ち": "試運転待ち", "重検明け試運転待ち": "試運転待ち", "全検明け試運転待ち": "試運転待ち", "江ノ原試運転待ち": "試運転待ち", "試運転実施済み承認待ち": "承認待ち" }[t] || t);
   let wkView = localStorage.getItem("gokkoWeekView") === "unyo" ? "unyo" : "set";
   document.querySelectorAll('input[name="wkView"]').forEach((r) => {
     r.checked = r.value === wkView;
@@ -717,7 +764,7 @@
     return {
       issued: week.days[0], by: hoName ? `車両部 ${hoName}` : "車両部", period: `${week.days[0]}〜${week.days[6]}`, note: "",
       in: moves.filter((m) => m.enter).map((m) => ({ ...row(m), work: m.work })),
-      out: moves.filter((m) => !m.enter).map((m) => ({ ...row(m), trial: m.trial ? "あり" : "なし", note: m.work + "明け" })),
+      out: moves.filter((m) => !m.enter).map((m) => ({ ...row(m), trial: m.trial ? "あり" : "なし", note: m.work === "返却" ? "回送で返却" : m.work + "明け" })),
     };
   }
   function drawHo() {
@@ -735,7 +782,7 @@
   function hoText() {
     const list = (rows, f) => rows.length ? rows.map(f).join("\n") : "なし";
     return [`【車両運用報】`, `発行日: ${ho.issued}　発行者: ${ho.by}`, `対象期間: ${ho.period}`, "",
-      "■入場", list(ho.in, (r) => `${r.date}　${r.set}　${r.place}に入場　${r.work}`), "",
+      "■入場", list(ho.in, (r) => r.work === "送り込み" ? `${r.date}　${r.set}　${r.place}へ回送で送り込み` : `${r.date}　${r.set}　${r.place}に入場　${r.work}`), "",
       "■出場", list(ho.out, (r) => `${r.date}　${r.set}　${r.place}を出場　試運転${r.trial}${r.note ? `（${r.note}）` : ""}`),
       ...(ho.note.trim() ? ["", "■連絡事項", ho.note.trim()] : [])].join("\n");
   }

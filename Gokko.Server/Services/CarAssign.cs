@@ -225,6 +225,9 @@ public sealed partial class CarAssign
         if (Gokko.Common.Unyo.Normalize(unyo) is not { } u) return "運行番号を入れてください";
         lock (_lock)
         {
+            if (_rail.Ferries.Any(f => f.Unyo == u)) return $"運行{u} は検査の回送です。編成は車両部が充てます";
+            if (_rail.TrialUnyos().Contains(u) && !string.IsNullOrWhiteSpace(text) && _state?.Ferries.Keys.FirstOrDefault(f => _rail.DepotClash(u, f)) is { } ferry)
+                return $"運行{u} は、回送の運行{ferry} と{RailData.FerryDepotStop}で重なります";
             Refresh();
             EnsureExtra();
             // 司令が手で決めたもの（特発臨など）は、司令が優先。車両部の画面からは変えられない
@@ -257,7 +260,7 @@ public sealed partial class CarAssign
             // 今この運行で走っている編成は、休車にした当日ならそのまま残せる（併結の相手だけ替えるときなど）
             var running = (_manual.GetValueOrDefault(u) ?? _byUnyo.GetValueOrDefault(u))?.Parts.Select(p => p.Set).ToHashSet() ?? [];
             foreach (var p in parts.Where(p => p.Set != null && !running.Contains(p.Set)))
-                if (S(p.Set!) is { OutUntil: > 0 } o && (o.OutReason is Rest or Approval || (o.OutReason == Trial || IsWait(o.OutReason)) && !trialRun))
+                if (S(p.Set!) is { OutUntil: > 0 } o && (o.OutReason is Rest or Approval || IsFerryState(o.OutReason) || (o.OutReason == Trial || IsWait(o.OutReason)) && !trialRun))
                     return o.OutReason == Trial ? $"{p.Set} は、休車明けの試運転が済むまで運用に入れられません" : $"{p.Set} は{OutText(p.Set!)}です";
                 else if (S(p.Set!) is { OutUntil: > 0 } w && IsWait(w.OutReason) && TrialAt(p.Set!, w) is { Length: > 0 } away)
                     return $"{p.Set} は{away}で試運転をするので、試運転の運行には入れられません";

@@ -64,6 +64,8 @@ public sealed partial class CarAssign
         public Dictionary<int, Dictionary<string, string>> WeekPlan { get; set; } = new();
         public Dictionary<string, SetState> Sets { get; set; } = new();
         public List<string> TrialsOn { get; set; } = new();
+        /// <summary>今日の検査の回送（運行番号 → 充てた編成。CarAssign.Ferry.cs）。次の日になったら消す。</summary>
+        public Dictionary<string, string> Ferries { get; set; } = new();
         /// <summary>出庫の特発臨に充てた編成（CarAssign.Rinji.cs）。次の日になったら消す。</summary>
         public List<RinjiCars> Rinji { get; set; } = new();
         /// <summary>後運用の差し替えで運行番号が変わった列車 → その運行番号（CarAssign.Turns.cs）。次の日になったら消す。</summary>
@@ -105,6 +107,8 @@ public sealed partial class CarAssign
         /// <summary>修繕明け・重要部検査明け・全般検査明けの試運転に充当した運行と日（承認した当日まで使う）。</summary>
         public string? TrialUnyo { get; set; }
         public int TrialDay { get; set; }
+        /// <summary>重要部・全般検査のあと、検車区の側の試運転を済ませて江ノ原に戻った（次の試運転は線区内）。</summary>
+        public bool Returned { get; set; }
     }
 
     private const string Daily = "列車検査";
@@ -230,6 +234,7 @@ public sealed partial class CarAssign
         {
             Refresh();
             _pendingTrials = null;
+            SyncFerries();
             return _state!.TrialsOn.ToList();
         }
     }
@@ -407,6 +412,9 @@ public sealed partial class CarAssign
         st.Plan.Clear();
         // 検査・修繕から戻る
         var waiting = new List<string>(); // 休車明けの試運転を待つ編成
+        st.Ferries.Clear();
+        st.TrialsOn = []; // 回送を充てるときに、前の日の試運転を重なりに数えない
+        _pendingTrials = [];
         foreach (var (id, s) in st.Sets.Where(kv => kv.Value.OutUntil > 0).OrderBy(kv => kv.Key, StringComparer.Ordinal))
         {
             if (s.OutUntil > newDay)
@@ -427,6 +435,20 @@ public sealed partial class CarAssign
                 continue;
             }
             if (IsWait(s.OutReason) || s.OutReason == Approval) { s.OutUntil = newDay + 1; continue; } // 試運転の充当・承認を待つ
+            if (s.OutReason == SendRun) { EnterInspection(id, newDay, true, arrived: true); continue; }
+            if (s.OutReason == SendWait)
+            {
+                if (FerryCount(true) == 0) EnterInspection(id, newDay, true, arrived: true);
+                else if (!AutoFerry(id, s, true, newDay)) s.OutUntil = newDay + 1;
+                continue;
+            }
+            // 返却: 回送に充てた翌日に江ノ原へ戻る。回送が1本もなければ、次の日に戻ったものとする
+            if (s.OutReason == ReturnRun || s.OutReason == ReturnWait && FerryCount(false) == 0) { ArriveHome(id, s, newDay); continue; }
+            if (s.OutReason == ReturnWait)
+            {
+                if (!AutoFerry(id, s, false, newDay)) s.OutUntil = newDay + 1;
+                continue;
+            }
             // 修繕のあいだに重要部・全般検査の日が来ていれば、続けて入場する（試運転は出場のあとの1回）
             if (s.OutReason == Repair && (s.MajorDay <= newDay || s.Early is Major or Overhaul))
             {
@@ -467,7 +489,7 @@ public sealed partial class CarAssign
         StartInspections(newDay, used, must: true);
         // 試運転: 休車明けの編成は、どの形式も1本ずつ別の運行で走らせる（運行が足りなければ次の日）。
         // 修繕明け・重要部検査明け・全般検査明けの編成は、車両部が当日に充当する（SetTrial）
-        var trialUnyos = _rail.TrialUnyos();
+        var trialUnyos = _rail.TrialUnyos().Where(t => !st.Ferries.Keys.Any(f => _rail.DepotClash(t, f))).ToList();
         st.TrialsOn = [];
         foreach (var id in TrialSets(waiting, trialUnyos))
         {
@@ -484,6 +506,7 @@ public sealed partial class CarAssign
         st.ManualBy.Clear();
         EndRinji(st);
         st.Day = newDay;
+        SyncFerries();
         _manual = new();
         MajorByKm(newDay + 1); // 次の週予定から、その日に入場するものとして扱う
         _pendingTrials = st.TrialsOn.ToList();
@@ -513,16 +536,30 @@ public sealed partial class CarAssign
     {
         var s = S(id);
         var mr = _day.Inspect.GetValueOrDefault(Monthly);
-        return !string.IsNullOrEmpty(s.Early) || s.MajorDay <= day || mr != null && day - s.MonthlyDay >= mr.Period;
+        return !string.IsNullOrEmpty(s.Early) || s.MajorDay <= day + Math.Min(1, FerryCount(true)) || mr != null && day - s.MonthlyDay >= mr.Period;
     }
 
     /// <summary>1本を検査に入場させる（重要部・全般検査の日が来ていたか、早めたのが重要部・全般検査ならそれ、そうでなければ月検査。big は、週予定でどちらに入れると決めたか）。</summary>
-    private void EnterInspection(string id, int day, bool? big = null)
+    private void ArriveHome(string id, SetState s, int day)
+    {
+        (s.OutReason, s.OutUntil, s.Returned) = (WaitHome, day + 1, true);
+        Note($"{day}日目: {id} が{ShopOf(id)}から{Depot}に戻る（{WaitHome}）", day);
+    }
+
+    private void EnterInspection(string id, int day, bool? big = null, bool arrived = false)
     {
         var s = S(id);
         var majorRule = _day.Inspect.GetValueOrDefault(Major) ?? new(90, 14, 14);
+        var major = big ?? (s.MajorDay - MajorEarly <= day && s.Early != Monthly || s.Early is Major or Overhaul);
+        // 送り込みの回送があるときは、回送に充てた翌日に入場する。空きがなければ次の日（車庫の外で作業中だった編成は、待ちにする）
+        if (major && !arrived && FerryCount(true) > 0)
+        {
+            if (!AutoFerry(id, s, true, day) && s.OutUntil > 0) (s.OutReason, s.OutUntil) = (SendWait, day + 1);
+            return;
+        }
         s.OutFrom = s.DailyDay = day; // 大きい検査は、列車検査を兼ねる
-        if (big ?? (s.MajorDay - MajorEarly <= day && s.Early != Monthly || s.Early is Major or Overhaul))
+        s.Returned = false;
+        if (major)
         {
             var rule = _day.Inspect.GetValueOrDefault(s.MajorKind) ?? majorRule;
             s.OutUntil = day + Math.Max(1, rule.Out);
@@ -706,7 +743,7 @@ public sealed partial class CarAssign
         var trials = _rail.TrialsOn.Where(u => !_manual.ContainsKey(u) && (!_byUnyo.TryGetValue(u, out var a) || a.Parts.Count == 0)).ToList();
         // 臨時列車（所定のダイヤにない列車）の運行番号
         var extra = _rail.Dia.Count == _rail.BaseDia.Count ? []
-            : _rail.Dia.Values.Where(d => d.Unyo != null && !_rail.BaseDia.ContainsKey(d.Number) && !RailData.IsTrial(d))
+            : _rail.Dia.Values.Where(d => d.Unyo != null && !_rail.BaseDia.ContainsKey(d.Number) && !RailData.IsTrial(d) && !_rail.IsFerry(d))
                 .GroupBy(d => d.Unyo!).Where(g => !st.Today.ContainsKey(g.Key) && !_manual.ContainsKey(g.Key) && !_rail.BaseDia.Values.Any(b => b.Unyo == g.Key)).ToList();
         if (trials.Count == 0 && extra.Count == 0) return;
         var busy = Effective().Values.SelectMany(p => p).Where(p => p.Set != null).Select(p => p.Set!).Concat(st.Rinji.SelectMany(r => r.Parts))
@@ -768,6 +805,8 @@ public sealed partial class CarAssign
         var d = new Dictionary<string, List<CarPart>>();
         foreach (var (u, a) in _byUnyo) d[u] = a.Parts.ToList();
         foreach (var (u, a) in _manual) d[u] = a.Parts.ToList();
+        foreach (var (u, id) in _state?.Ferries ?? [])
+            if (AllSets().FirstOrDefault(p => p.Set == id) is { } part) d[u] = [part];
         return d;
     }
 
@@ -785,6 +824,7 @@ public sealed partial class CarAssign
     private string? OutText(string id)
     {
         if (_state == null || !_state.Sets.TryGetValue(id, out var s) || s.OutUntil <= _state.Day) return null;
+        if (IsFerryState(s.OutReason)) return _state.Ferries.FirstOrDefault(kv => kv.Value == id).Key is { } f ? $"{s.OutReason}（運行{f}）" : s.OutReason;
         if (s.OutReason == Trial) return "試運転待ち";
         if (IsWait(s.OutReason) || s.OutReason == Approval) return s.OutReason;
         if (s.OutReason is Major or Overhaul) return $"{s.OutReason}中（{ShopOf(id)}・{DateText(s.OutUntil - 1)}まで）";
@@ -894,7 +934,7 @@ public sealed partial class CarAssign
                     _day.Inspect.GetValueOrDefault(Major)?.Km is > 0 and var limit ? Math.Max(0, Math.Round(limit - (s.Km - s.MajorKm))) : null,
                     out_ != null && s.OutReason == Rest, out_ != null && s.OutReason == Trial,
                     HomeOf(p.Set!), ShopOf(p.Set!), out_ != null ? s.OutReason ?? "" : "", s.OutReason == Approval ? $"{(s.TrialUnyo != null ? "運行" + s.TrialUnyo : TrialAt(p.Set!, s))}（{DateText(s.TrialDay)}）" : "",
-                    s.OutReason == Approval ? s.BackFrom ?? "" : "",
+                    s.OutReason is Approval or WaitHome or ReturnWait or ReturnRun ? s.BackFrom ?? "" : "",
                     out_ != null && IsWait(s.OutReason) ? TrialAt(p.Set!, s) : "");
             })).ToList();
             var links = new Dictionary<string, (string, bool, string)>();
