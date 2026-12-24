@@ -16,7 +16,7 @@ public static class WaitingTrainCheck
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
         foreach (var check in new Action<string, Action<bool, string>>[] { Returned, Behind, Waiting, DispatchPair, Turnback,
-                     SwappedUnit, MidwayUnit, SwappedGhost, SwapWhileAppearing })
+                     SwappedUnit, MidwayUnit, SwappedGhost, SwappedWarp, SwapWhileAppearing })
             try { check(root, Need); }
             catch (Exception e) { bad.Add($"{check.Method.Name}: {e}"); }
         Console.WriteLine($"出現待ち・折り返し・組の進路: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
@@ -147,6 +147,23 @@ public static class WaitingTrainCheck
             w.Report("1485C", [], inGame: false);
             w.Players.Remove(User);
             w.Players.Add(User, ShareMode.Shared);
+        }
+    }
+
+    /// <summary>残した在線から離れて始めるときの判定（ワープの疑い）も、差し替えたあとの編成で見る。</summary>
+    private static void SwappedWarp(string root, Action<bool, string> need)
+    {
+        foreach (var swap in new[] { true, false })
+        {
+            using var w = Start(root, "13:30:00");
+            w.Report("1382C", ["TH76_27T"], conn: Other);
+            w.Turn();
+            w.Report("1382C", ["TH76_27T"], inGame: false, conn: Other);
+            if (swap) w.Rail.Turns.Set("1382C", "1485C");
+            w.Report("1485C", ["TH76_5LCT"]);
+            var reason = w.Players.Get(User)?.AppearReason;
+            need((reason?.StartsWith(PlayerRegistry.WarpPrefix, StringComparison.Ordinal) == true) == swap,
+                $"1382C の在線を残して 1485C を離れた番線で始めた（{(swap ? "差し替えあり" : "差し替えなし")}）: {reason}");
         }
     }
 
