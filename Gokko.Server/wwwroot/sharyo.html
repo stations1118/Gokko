@@ -36,6 +36,7 @@
   button:focus-visible { outline: 1px dotted #000; outline-offset: -5px; }
   button:active:not(:disabled) { box-shadow: inset -1px -1px #fff, inset 1px 1px #0a0a0a, inset -2px -2px #dfdfdf, inset 2px 2px #808080; padding: 1px 9px 0 11px; }
   button:disabled { color: #808080; text-shadow: 1px 1px #fff; }
+  button[aria-pressed="true"] { background: #e8e8e8; box-shadow: inset -1px -1px #fff, inset 1px 1px #0a0a0a, inset -2px -2px #dfdfdf, inset 2px 2px #808080; }
   button.small { min-width: 0; height: 20px; padding: 0 6px; font-size: 11px; }
   .tabs { display: flex; gap: 2px; padding-left: 4px; position: relative; top: 1px; }
   .tab { padding: 3px 12px; border: 1px solid #919b9c; border-bottom: none; background: linear-gradient(#fff, #ecebe5); border-radius: 3px 3px 0 0; cursor: default; }
@@ -172,41 +173,41 @@
     <ul id="draftList"></ul>
   </div>
   <div class="tabs" id="tabs">
-    <div class="tab on" data-tab="today">当日運用</div>
-    <div class="tab" data-tab="fleet">編成管理</div>
-    <div class="tab" data-tab="waitMajor">重検明け試運転待ち<span></span></div>
-    <div class="tab" data-tab="waitOverhaul">全検明け試運転待ち<span></span></div>
-    <div class="tab" data-tab="approve">試運転実施済み承認待ち<span></span></div>
+    <div class="tab on" data-tab="fleet">編成管理</div>
+    <div class="tab" data-tab="today">当日運用</div>
     <div class="tab" data-tab="plan">翌日計画</div>
     <div class="tab" data-tab="week">週予定</div>
+    <div class="tab" data-tab="trial">試運転承認<span></span></div>
     <div class="tab" data-tab="ho">車両運用報</div>
     <div class="tab" data-tab="box">箱ダイヤ</div>
     <div class="tab" data-tab="log">履歴</div>
   </div>
   <div class="sheet">
-    <div data-page="today">
+    <div data-page="today" hidden>
       <ul class="ng" id="problems" style="margin:2px 0 6px"></ul>
       <div class="list"><table><thead><tr><th class="fit">運行</th><th class="fit">編成</th><th class="fit">分類</th><th>注意</th><th class="fit">前日</th><th class="fit">翌日</th></tr></thead><tbody id="todayRows"></tbody></table></div>
     </div>
-    <div data-page="fleet" hidden>
+    <div data-page="fleet">
       <div class="row">
         分類: <select id="poolFilter"><option value="">すべて</option></select>
         <label><input type="checkbox" id="dueOnly"> 検査が近い編成だけ</label>
         <span class="muted" id="fleetCount"></span>
         <span style="flex:1"></span>
         <button class="small" id="depotBtn" data-pk>所属一覧</button>
-        <span id="guideBtns">検査の説明: </span>
+        <span id="inspectBtns">検査で絞り込み: </span>
       </div>
       <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>所属</th><th>運用</th><th class="num">走行キロ</th><th>列車検査まで</th><th>月検査まで</th><th>次の大きな検査まで</th><th>検査を早める</th><th>修繕・休車</th></tr></thead><tbody id="fleetRows"></tbody></table></div>
     </div>
-    <div data-page="waitMajor" hidden>
-      <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>所属</th><th>検査した所</th><th>試運転の充当</th></tr></thead><tbody data-wait="waitMajor"></tbody></table></div>
-    </div>
-    <div data-page="waitOverhaul" hidden>
-      <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>所属</th><th>検査した所</th><th>試運転の充当</th></tr></thead><tbody data-wait="waitOverhaul"></tbody></table></div>
-    </div>
-    <div data-page="approve" hidden>
-      <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>所属</th><th>試運転</th><th>承認</th></tr></thead><tbody data-wait="approve"></tbody></table></div>
+    <div data-page="trial" hidden>
+      <fieldset><legend>重検明け試運転待ち<span data-wait-count="waitMajor"></span></legend>
+        <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>所属</th><th>検査した所</th><th>試運転の充当</th></tr></thead><tbody data-wait="waitMajor"></tbody></table></div>
+      </fieldset>
+      <fieldset><legend>全検明け試運転待ち<span data-wait-count="waitOverhaul"></span></legend>
+        <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>所属</th><th>検査した所</th><th>試運転の充当</th></tr></thead><tbody data-wait="waitOverhaul"></tbody></table></div>
+      </fieldset>
+      <fieldset><legend>試運転実施済み承認待ち<span data-wait-count="approve"></span></legend>
+        <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>所属</th><th>試運転</th><th>承認</th></tr></thead><tbody data-wait="approve"></tbody></table></div>
+      </fieldset>
     </div>
     <div data-page="plan" hidden>
       <fieldset><legend>車庫内の編成</legend>
@@ -319,7 +320,8 @@
   // ?tab=box&unyo=62 で、そのタブ・その運行の箱ダイヤを開く
   const q = new URLSearchParams(location.search);
   if (q.get("unyo")) boxSel = q.get("unyo");
-  { const t = document.querySelector(`.tab[data-tab="${CSS.escape(q.get("tab") || "")}"]`); if (t) showTab(t); }
+  { const name = q.get("tab") || "";
+    const t = document.querySelector(`.tab[data-tab="${CSS.escape(["waitMajor", "waitOverhaul", "approve"].includes(name) ? "trial" : name)}"]`); if (t) showTab(t); }
 
   // ---- 車両を選ぶ窓（司令用管理画面と同じ選び方: 同じ両数の編成を先に。走行中・検査中の編成は選べない） ----
   const picker = document.createElement("div");
@@ -425,6 +427,7 @@
     const rows = [];
     for (const f0 of cars.fleet) {
       if (sel && f0.pool !== sel) continue;
+      if (inspect && f0.state !== inspect) continue;
       // 変更を入れた形（検査を早める・修繕・休車）
       const eo = opOf("early:" + f0.set), ro = opOf("repair:" + f0.set), so = opOf("rest:" + f0.set);
       const f = { ...f0, early: eo ? eo.early : f0.early, repair: ro ? ro.days > 0 : f0.repair, rest: so ? so.days > 0 : f0.rest,
@@ -452,7 +455,7 @@
         <td${f.majorKmLeft != null ? ` title="走行キロでは、あと${f.majorKmLeft.toLocaleString()}km"` : ""}>${inShop ? '<span class="muted">－</span>' : `${esc(f.nextMajor)}まで ${left(f.majorIn)}`}</td>
         <td>${early}</td><td>${repair}</td></tr>`);
     }
-    $("fleetRows").innerHTML = rows.join("");
+    $("fleetRows").innerHTML = rows.join("") || '<tr><td colspan="11" class="muted">該当する編成はありません</td></tr>';
     $("fleetCount").textContent = `${n}本`;
   }
   $("poolFilter").onchange = drawFleet;
@@ -489,14 +492,17 @@
   const isTrialRun = (r) => r.table === "試運転";
   function drawWait() {
     const free = cars.rows.filter((r) => isTrialRun(r) && !(r.parts || []).length).map((r) => r.unyo);
+    let total = 0;
     for (const [k, state] of Object.entries(WAIT_TABS)) {
       const list = cars.fleet.filter((f) => f.state === state);
-      document.querySelector(`.tab[data-tab="${k}"] span`).textContent = list.length ? `（${list.length}）` : "";
+      total += list.length;
+      document.querySelector(`[data-wait-count="${k}"]`).textContent = list.length ? `（${list.length}）` : "";
       document.querySelector(`[data-wait="${k}"]`).innerHTML = list.map((f) => `<tr><td><b>${esc(f.set)}</b></td><td>${esc(f.model)}</td><td class="num">${f.cars}</td><td>${esc(f.home)}</td>`
         + (k === "approve" ? `<td>${esc(f.trialRun)}</td><td><button class="small" data-approve="${esc(f.set)}">承認</button> <button class="small" data-trial-clear="${esc(f.set)}">試運転待ちに戻す</button></td>`
           : `<td>${esc(f.shop)}</td><td>${free.length ? free.map((u) => `<button class="small" data-trial="${esc(f.set)}" data-unyo="${esc(u)}">運行${esc(u)}</button>`).join(" ") : '<span class="muted">今日の試運転の運行は、すべて使っています</span>'}</td>`) + "</tr>").join("")
         || '<tr><td colspan="6" class="muted">なし</td></tr>';
     }
+    document.querySelector('.tab[data-tab="trial"] span').textContent = total ? `（${total}）` : "";
   }
   for (const body of document.querySelectorAll("[data-wait]")) body.onclick = async (ev) => {
     const b = ev.target.closest("button"); if (!b) return;
@@ -522,23 +528,15 @@
     placePicker($("depotBtn"));
   };
 
-  // ---- 検査の説明 ----
-  const GUIDE = {
-    "列車検査": ["列車検査（列検）", "10日以内", "", "車両を分解せず、目視・打音・触手検査や機器の動作確認を中心に行います。"],
-    "月検査": ["月検査（月検）", "1ヶ月以内", "実物は3ヶ月以内", "列車検査よりも詳細に、機器の蓋を開けたり、測定器を使用したりして検査します。基本的に機器を車両に取り付けた状態（在姿状態）で実施します。"],
-    "重要部検査": ["重要部検査（重検）", "3ヶ月以内または30万km以内の早い方", "実物は4年以内または60万km以内の早い方", "車両工場に入場させ、走行や安全に関係する重要な機器を取り外して分解検査します。入場は14日間で、新長野検車区か南吉岡検車区で行います。出場後は、試運転と承認が済むまで運用に戻せません。"],
-    "全般検査": ["全般検査（全検）", "6ヶ月以内", "実物は8年以内", "定期検査の中で最も大規模な検査です。重要部検査の対象に加え、車体や客室設備、付属機器など車両全般にわたって検査します。入場は21日間で、新長野検車区か南吉岡検車区で行います。出場後は、試運転と承認が済むまで運用に戻せません。"],
-    "休車": ["休車扱い", "", "", "休車扱いにするための最低日数は、国の法令では定められていません。列検は対象外です。休車にした期間分、月検・重検・全検の検査までの期間を延長できます。休車明けの際は、必ず試運転を実施しなければ運用に戻せません。"],
-  };
-  $("guideBtns").insertAdjacentHTML("beforeend", Object.keys(GUIDE).map((k) => `<button class="small" data-pk data-guide="${k}">${k}</button>`).join(" "));
-  $("guideBtns").onclick = (ev) => {
-    const b = ev.target.closest("[data-guide]"); if (!b) return;
-    const [name, period, real, text] = GUIDE[b.dataset.guide];
-    picker.innerHTML = `<div class="pkhead"><b>${name}</b><span style="flex:1"></span><button class="small" data-pick-close>×</button></div>
-      ${period ? `<div>検査周期: <b>${period}</b>${real ? `（${real}）` : ""}</div>` : ""}<p style="margin:6px 0 2px;white-space:normal">${text}</p>`;
-    picker.hidden = false;
-    picker.onclick = (e) => { if (e.target.closest("[data-pick-close]")) closePicker(); };
-    placePicker(b);
+  // ---- 検査中の編成だけを出す（もう一度押すと解除） ----
+  const INSPECTS = ["列車検査", "月検査", "重要部検査", "全般検査", "休車"];
+  let inspect = "";
+  $("inspectBtns").insertAdjacentHTML("beforeend", INSPECTS.map((k) => `<button class="small" data-inspect="${k}" aria-pressed="false">${k}</button>`).join(" "));
+  $("inspectBtns").onclick = (ev) => {
+    const b = ev.target.closest("[data-inspect]"); if (!b) return;
+    inspect = inspect === b.dataset.inspect ? "" : b.dataset.inspect;
+    for (const x of $("inspectBtns").querySelectorAll("button")) x.setAttribute("aria-pressed", x.dataset.inspect === inspect);
+    if (cars) drawFleet();
   };
 
   // ---- 次の日の計画 ----
