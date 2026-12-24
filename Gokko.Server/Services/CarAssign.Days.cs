@@ -861,7 +861,7 @@ public sealed partial class CarAssign
 
     /// <summary>編成ごとの今の様子。</summary>
     public sealed record SetView(string Set, string Pool, string Model, int Cars, double Km, string Where, int SinceMonthly, string NextMajor, int MajorIn, bool Out, bool Repair, string Early = "", string Plan = "", bool Tonight = false,
-        int DailyIn = 0, int MonthlyIn = 0, double? MajorKmLeft = null, bool Rest = false, bool Trial = false, string Home = "", string Shop = "", string State = "", string TrialRun = "", string TrialAfter = "");
+        int DailyIn = 0, int MonthlyIn = 0, double? MajorKmLeft = null, bool Rest = false, bool Trial = false, string Home = "", string Shop = "", string State = "", string TrialRun = "", string TrialAfter = "", string TrialAt = "");
 
     /// <summary>何日目・試運転・編成ごとの様子・記録・運行ごとの前の日からのつながりと今夜の交換。</summary>
     public (int Day, IReadOnlyList<string> Trials, IReadOnlyList<SetView> Sets, IReadOnlyList<string> Log, IReadOnlyDictionary<string, (string From, bool Exchange, string Next)> Links) Days()
@@ -893,8 +893,9 @@ public sealed partial class CarAssign
                     (_day.Inspect.GetValueOrDefault(Daily)?.Period ?? 10) - (st.Day - s.DailyDay), (_day.Inspect.GetValueOrDefault(Monthly)?.Period ?? 30) - (st.Day - s.MonthlyDay),
                     _day.Inspect.GetValueOrDefault(Major)?.Km is > 0 and var limit ? Math.Max(0, Math.Round(limit - (s.Km - s.MajorKm))) : null,
                     out_ != null && s.OutReason == Rest, out_ != null && s.OutReason == Trial,
-                    HomeOf(p.Set!), ShopOf(p.Set!), out_ != null ? s.OutReason ?? "" : "", s.OutReason == Approval ? $"運行{s.TrialUnyo}（{DateText(s.TrialDay)}）" : "",
-                    s.OutReason == Approval ? s.BackFrom ?? "" : "");
+                    HomeOf(p.Set!), ShopOf(p.Set!), out_ != null ? s.OutReason ?? "" : "", s.OutReason == Approval ? $"{(s.TrialUnyo != null ? "運行" + s.TrialUnyo : TrialAt(p.Set!, s))}（{DateText(s.TrialDay)}）" : "",
+                    s.OutReason == Approval ? s.BackFrom ?? "" : "",
+                    out_ != null && IsWait(s.OutReason) ? TrialAt(p.Set!, s) : "");
             })).ToList();
             var links = new Dictionary<string, (string, bool, string)>();
             var moves = Moves();

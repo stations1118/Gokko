@@ -259,6 +259,8 @@ public sealed partial class CarAssign
             foreach (var p in parts.Where(p => p.Set != null && !running.Contains(p.Set)))
                 if (S(p.Set!) is { OutUntil: > 0 } o && (o.OutReason is Rest or Approval || (o.OutReason == Trial || IsWait(o.OutReason)) && !trialRun))
                     return o.OutReason == Trial ? $"{p.Set} は、休車明けの試運転が済むまで運用に入れられません" : $"{p.Set} は{OutText(p.Set!)}です";
+                else if (S(p.Set!) is { OutUntil: > 0 } w && IsWait(w.OutReason) && TrialAt(p.Set!, w) is { Length: > 0 } away)
+                    return $"{p.Set} は{away}で試運転をするので、試運転の運行には入れられません";
             var table = _byUnyo.TryGetValue(u, out var was) ? was.Table : "手で決めた";
             if (parts.Any(p => p.Set == null) && NumberedOnly(_tables, table, 0))
                 return $"{table} には編成番号のある車両しか入れられません（{string.Join("・", parts.Where(p => p.Set == null).Select(p => p.Model))}）";
