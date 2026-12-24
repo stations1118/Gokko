@@ -383,7 +383,7 @@ public sealed class TempTrains
         return error;
     }
 
-    // 検査の回送の確かめ: 所定の運行番号は使えない。車庫と新大路を結ばない運行は注意
+    // 検査の回送の確かめ: 所定の運行番号は使えない。回送の向きにならない運行は注意
     public void CheckFerry(List<TrainSpec> trains, List<string> errors, List<string> warnings)
     {
         var used = _rail.BaseDia.Values.Select(d => d.Unyo).OfType<string>().ToHashSet();
@@ -392,9 +392,8 @@ public sealed class TempTrains
             if (used.Contains(g.Key)) errors.Add($"運行{g.Key}: 所定の運行番号は、検査の回送に使えません");
             var run = g.Where(t => t.Stops.Count > 0).OrderBy(t => DaySec(t.Stops[0].Dep ?? t.Stops[0].Arr) ?? 0).ToList();
             if (run.Count == 0) continue;
-            var (from, to) = (StopName(run[0].Stops[0]), StopName(run[^1].Stops[^1]));
-            if (!(from == RailData.FerryDepotStop && to == RailData.FerryShopStop || from == RailData.FerryShopStop && to == RailData.FerryDepotStop))
-                warnings.Add($"運行{g.Key}: {RailData.FerryDepotStop}と{RailData.FerryShopStop}を結ぶ運行ではないので、検査の回送に使えません");
+            if (RailData.FerryDirection(StopName(run[0].Stops[0]), StopName(run[^1].Stops[^1])) == null)
+                warnings.Add($"運行{g.Key}: {RailData.FerryDepotStop}と新大路か大路を結ぶ運行ではないので、検査の回送に使えません");
         }
     }
 
@@ -494,9 +493,7 @@ public sealed class TempTrains
                 var (built, _) = Build(u.ToList(), g.Overnight);
                 var run = built.Where(d => d.Stops.Count > 0).OrderBy(d => DaySec(d.Stops[0].Dep ?? d.Stops[0].Arr) ?? 0).ToList();
                 if (run.Count == 0) continue;
-                var (from, to) = (run[0].Stops[0].Name, run[^1].Stops[^1].Name);
-                var outbound = from == RailData.FerryDepotStop && to == RailData.FerryShopStop;
-                if (!outbound && !(from == RailData.FerryShopStop && to == RailData.FerryDepotStop)) continue;
+                if (RailData.FerryDirection(run[0].Stops[0].Name, run[^1].Stops[^1].Name) is not { } outbound) continue;
                 var numbers = run.Select(d => d.Number).ToList();
                 var blocked = others.FirstOrDefault(o => !o.Base && numbers.Contains(o.Number)) is { Group: { } n } ? $"臨時列車「{n}」と列番が重なります"
                     : others.FirstOrDefault(o => o.Unyo == u.Key) is { Group: { } m } ? $"臨時列車「{m}」と運行番号が重なります"

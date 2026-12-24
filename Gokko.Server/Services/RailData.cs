@@ -615,11 +615,21 @@ public sealed class RailData
     private volatile HashSet<string> _ferriesOn = new();
     private volatile IReadOnlyList<Ferry> _ferries = [];
 
-    /// <summary>車庫（回送と試運転が出入りする所）の駅の名前と、検査の回送の相手の駅の名前。</summary>
-    public const string FerryDepotStop = "江原検", FerryShopStop = "新大路";
+    /// <summary>車庫（回送と試運転が出入りする所）の駅の名前。</summary>
+    public const string FerryDepotStop = "江原検";
+
+    // 検査の回送の、検車区の側の駅の名前
+    private static readonly string[] FerryShopStops = ["新大路", "大路"];
 
     /// <summary>
-    /// 検査の回送の運行1つ。Outbound は送り込み（車庫を出て新大路へ）。Dep は最初の列車の発車の時刻。Numbers は列番。
+    /// 検査の回送の向き。運行の最初の駅と最後の駅で決め、途中の折り返しと列番は見ない。
+    /// true は送り込み（車庫を出て新大路か大路で終わる）、false は返却（新大路か大路を出て車庫に入る）、null は回送ではない。
+    /// </summary>
+    public static bool? FerryDirection(string from, string to) =>
+        from == FerryDepotStop && FerryShopStops.Contains(to) ? true : to == FerryDepotStop && FerryShopStops.Contains(from) ? false : null;
+
+    /// <summary>
+    /// 検査の回送の運行1つ。Outbound は送り込み（車庫を出て検車区の側の駅へ）。Dep は最初の列車の発車の時刻。Numbers は列番。
     /// Blocked は、ほかの臨時列車と重なって今は走れない理由（走れるなら ""。走れない運行はダイヤに重ねない）。
     /// </summary>
     public sealed record Ferry(string Unyo, bool Outbound, TimeSpan Dep, IReadOnlyList<string> Numbers, string Blocked = "");
