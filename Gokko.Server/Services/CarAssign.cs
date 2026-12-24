@@ -13,6 +13,8 @@ public sealed record CarAssignment(string Unyo, string Table, string Outcome, IR
 
     /// <summary>特発臨で途中から編成を入れ替えた運行の、入れ替えたあとの車両（「1561 から 4321F(4)」）。なければ空。</summary>
     public string Later { get; init; } = "";
+    /// <summary>後運用の差し替えで行き先が変わるときの文（「1485C から 運行84」）。</summary>
+    public string Turn { get; init; } = "";
 
     public int Cars => Parts.Sum(p => p.Cars);
 
@@ -107,7 +109,8 @@ public sealed partial class CarAssign
             EnsureExtra();
             // 並びは運行番号の順。S・T など英字の付く運行（地下鉄・長野区の車両）は、英字ごとに下へまとめる。取り消した臨時列車の運行は出さない
             var live = LiveUnyos();
-            var list = _byUnyo.Keys.Union(_manual.Keys).Where(live.Contains).Select(u => WithLater(_manual.GetValueOrDefault(u) ?? _byUnyo[u]))
+            var moves = Moves();
+            var list = _byUnyo.Keys.Union(_manual.Keys).Where(live.Contains).Select(u => WithTurn(WithLater(_manual.GetValueOrDefault(u) ?? _byUnyo[u]), moves))
                 .OrderBy(a => Suffix(a.Unyo), StringComparer.Ordinal).ThenBy(a => a.Unyo, Gokko.Common.Unyo.Comparer).ToList();
             // 同じ編成を2つの運行に出しているとき（手で決めるときに断るので、ふつうは出ない。念のため）。前運用でつながる臨時列車は同じ編成でよい
             var twice = list.Where(a => !a.Outcome.StartsWith(FromPrevious)).SelectMany(a => a.Parts.Where(p => p.Set != null).Select(p => (p.Set!, a.Unyo))).GroupBy(x => x.Item1).Where(g => g.Count() > 1)
@@ -256,6 +259,8 @@ public sealed partial class CarAssign
             foreach (var p in parts.Where(p => p.Set != null && !running.Contains(p.Set)))
                 if (S(p.Set!) is { OutUntil: > 0 } o && (o.OutReason is Rest or Approval || (o.OutReason == Trial || IsWait(o.OutReason)) && !trialRun))
                     return o.OutReason == Trial ? $"{p.Set} は、休車明けの試運転が済むまで運用に入れられません" : $"{p.Set} は{OutText(p.Set!)}です";
+                else if (S(p.Set!) is { OutUntil: > 0 } w && IsWait(w.OutReason) && TrialAt(p.Set!, w) is { Length: > 0 } away)
+                    return $"{p.Set} は{away}で試運転をするので、試運転の運行には入れられません";
             var table = _byUnyo.TryGetValue(u, out var was) ? was.Table : "手で決めた";
             if (parts.Any(p => p.Set == null) && NumberedOnly(_tables, table, 0))
                 return $"{table} には編成番号のある車両しか入れられません（{string.Join("・", parts.Where(p => p.Set == null).Select(p => p.Model))}）";

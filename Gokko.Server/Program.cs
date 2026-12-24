@@ -299,7 +299,7 @@ app.Services.GetRequiredService<PlayerRegistry>().DifferentCars = rinjiCars.Diff
 app.Services.GetRequiredService<PlayerRegistry>().DiaUnyo = rail.UnyoOfNumber;
 rinji.Cleared += rinjiCars.ClearRinji;
 rinji.Changed += _ => rinjiCars.SyncRinji(rinji.DepotCars());
-rail.Turns.Changed += _ => rinjiCars.SyncRinji(rinji.DepotCars());
+rail.Turns.Changed += _ => { rinjiCars.SyncTurns(); rinjiCars.SyncRinji(rinji.DepotCars()); };
 
 app.RestoreAfterRestart(dataDir); // 司令用管理画面から再起動したときは、前のロープレ時刻・運転モードに戻す（Data/RestartState.json）
 

@@ -66,6 +66,8 @@ public sealed partial class CarAssign
         public List<string> TrialsOn { get; set; } = new();
         /// <summary>出庫の特発臨に充てた編成（CarAssign.Rinji.cs）。次の日になったら消す。</summary>
         public List<RinjiCars> Rinji { get; set; } = new();
+        /// <summary>後運用の差し替えで運行番号が変わった列車 → その運行番号（CarAssign.Turns.cs）。次の日になったら消す。</summary>
+        public Dictionary<string, string> Turns { get; set; } = new();
         /// <summary>入場・出場などの記録（新しいものが後ろ。古いものは消す）。</summary>
         public List<string> Log { get; set; } = new();
     }
@@ -358,6 +360,7 @@ public sealed partial class CarAssign
         var trialDone = TrialDone();
         var eff = Night(); // 特発臨で入れ替えた運行は、入れ替えたあとの編成をつなぐ（外した編成は車庫に戻っている）
         var swaps = Swaps();
+        var moves = Moves(); // eff と swaps は行き先の運行番号で引く。手で決めた車両などは、今走っている運行番号（SourceOf）で引く
         var next = new Dictionary<string, DayRun>();
         var used = new HashSet<string>();
         if (wk != null)
@@ -371,7 +374,7 @@ public sealed partial class CarAssign
                 {
                     var was = eff.GetValueOrDefault(prev);
                     var tokens = was != null && was.Where(p => p.Set != null).Select(p => p.Set!).SequenceEqual(sets) ? Tokens(was) : sets.ToList();
-                    run = new DayRun { Parts = tokens, Outcome = swaps.TryGetValue(prev, out var sw) ? $"{RinjiPrefix}{sw.Number} で交換" : (_manual.GetValueOrDefault(prev) ?? _byUnyo.GetValueOrDefault(prev))?.Outcome ?? "", From = $"運行{prev} から" };
+                    run = new DayRun { Parts = tokens, Outcome = swaps.TryGetValue(prev, out var sw) ? $"{RinjiPrefix}{sw.Number} で交換" : (_manual.GetValueOrDefault(SourceOf(prev, moves)) ?? _byUnyo.GetValueOrDefault(SourceOf(prev, moves)))?.Outcome ?? "", From = $"運行{prev} から" };
                 }
                 else if (kind == "plan") run = new DayRun { Parts = sets.ToList(), Outcome = "車両部の計画", From = "車両部の計画（車庫で交換）" };
                 else if (kind == "week") run = new DayRun { Parts = sets.ToList(), From = "週予定（車庫で交換）" };
@@ -397,8 +400,8 @@ public sealed partial class CarAssign
         foreach (var (u, parts) in eff.OrderBy(kv => kv.Key, Gokko.Common.Unyo.Comparer))
         {
             if (!_day.Cycle.TryGetValue(u, out var c) || c.Next.Length == 0 || parts.Count == 0 || parts.Any(p => p.Set != null) || next.ContainsKey(c.Next) || c.Exchange) continue;
-            if (c.DepotNight && (swaps.ContainsKey(u) || IsFallback(u))) continue;
-            next[c.Next] = new DayRun { Parts = Tokens(parts), Outcome = swaps.TryGetValue(u, out var sw) ? $"{RinjiPrefix}{sw.Number} で交換" : (_manual.GetValueOrDefault(u) ?? _byUnyo.GetValueOrDefault(u))?.Outcome ?? "", From = $"運行{u} から" };
+            if (c.DepotNight && (swaps.ContainsKey(u) || IsFallback(SourceOf(u, moves)))) continue;
+            next[c.Next] = new DayRun { Parts = Tokens(parts), Outcome = swaps.TryGetValue(u, out var sw) ? $"{RinjiPrefix}{sw.Number} で交換" : (_manual.GetValueOrDefault(SourceOf(u, moves)) ?? _byUnyo.GetValueOrDefault(SourceOf(u, moves)))?.Outcome ?? "", From = $"運行{u} から" };
         }
         st.Week.RemoveAll(w => w.Day < newDay);
         st.Plan.Clear();
@@ -858,7 +861,7 @@ public sealed partial class CarAssign
 
     /// <summary>編成ごとの今の様子。</summary>
     public sealed record SetView(string Set, string Pool, string Model, int Cars, double Km, string Where, int SinceMonthly, string NextMajor, int MajorIn, bool Out, bool Repair, string Early = "", string Plan = "", bool Tonight = false,
-        int DailyIn = 0, int MonthlyIn = 0, double? MajorKmLeft = null, bool Rest = false, bool Trial = false, string Home = "", string Shop = "", string State = "", string TrialRun = "", string TrialAfter = "");
+        int DailyIn = 0, int MonthlyIn = 0, double? MajorKmLeft = null, bool Rest = false, bool Trial = false, string Home = "", string Shop = "", string State = "", string TrialRun = "", string TrialAfter = "", string TrialAt = "");
 
     /// <summary>何日目・試運転・編成ごとの様子・記録・運行ごとの前の日からのつながりと今夜の交換。</summary>
     public (int Day, IReadOnlyList<string> Trials, IReadOnlyList<SetView> Sets, IReadOnlyList<string> Log, IReadOnlyDictionary<string, (string From, bool Exchange, string Next)> Links) Days()
@@ -890,13 +893,15 @@ public sealed partial class CarAssign
                     (_day.Inspect.GetValueOrDefault(Daily)?.Period ?? 10) - (st.Day - s.DailyDay), (_day.Inspect.GetValueOrDefault(Monthly)?.Period ?? 30) - (st.Day - s.MonthlyDay),
                     _day.Inspect.GetValueOrDefault(Major)?.Km is > 0 and var limit ? Math.Max(0, Math.Round(limit - (s.Km - s.MajorKm))) : null,
                     out_ != null && s.OutReason == Rest, out_ != null && s.OutReason == Trial,
-                    HomeOf(p.Set!), ShopOf(p.Set!), out_ != null ? s.OutReason ?? "" : "", s.OutReason == Approval ? $"運行{s.TrialUnyo}（{DateText(s.TrialDay)}）" : "",
-                    s.OutReason == Approval ? s.BackFrom ?? "" : "");
+                    HomeOf(p.Set!), ShopOf(p.Set!), out_ != null ? s.OutReason ?? "" : "", s.OutReason == Approval ? $"{(s.TrialUnyo != null ? "運行" + s.TrialUnyo : TrialAt(p.Set!, s))}（{DateText(s.TrialDay)}）" : "",
+                    s.OutReason == Approval ? s.BackFrom ?? "" : "",
+                    out_ != null && IsWait(s.OutReason) ? TrialAt(p.Set!, s) : "");
             })).ToList();
             var links = new Dictionary<string, (string, bool, string)>();
+            var moves = Moves();
             foreach (var u in _byUnyo.Keys.Union(_manual.Keys))
             {
-                var c = _day.Cycle.GetValueOrDefault(u);
+                var c = _day.Cycle.GetValueOrDefault(moves.GetValueOrDefault(u, u)); // 後運用を差し替えた運行は、行き先の運行の翌日につながる
                 links[u] = (st.Today.GetValueOrDefault(u)?.From ?? "", c?.Exchange == true, c?.Next ?? "");
             }
             return (st.Day, st.TrialsOn.ToList(), sets, st.Log.TakeLast(30).Reverse().ToList(), links);

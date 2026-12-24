@@ -606,6 +606,9 @@ public sealed partial class RouteEngine
         return points.Count > 1 ? new PlanResult(points, arrAt, depAt) : null;
     }
 
+    /// <summary>shuntSeconds に書いていない入換にかかる秒数。</summary>
+    public const int DefaultShuntMoveSeconds = 75;
+
     /// <summary>
     /// 引上線・入換線（新野崎の5番線、大道寺のY線など）にいる始発の列車の見込み: スタフの入換時刻まではその段にいて、
     /// 入換にかかる秒数（shuntSeconds、なければ 75 秒）で出る番線へ移る。入れないと、引上線にいる間ずっと出る番線にいることになり、
@@ -619,7 +622,7 @@ public sealed partial class RouteEngine
         if (r.Dia?.Stops.FirstOrDefault(s => s.StationId == sid) is not { Dep: not null } diaStop) return;
         var track = r.Stations.FirstOrDefault(s => s.Zone == r.Front)?.Track ?? diaStop.Track;
         var speed = _clock.Now != null && _clock.Speed > 0 ? _clock.Speed : 1;
-        var move = (track != null && st.ShuntSeconds.TryGetValue($"{row}>{track}", out var sec) ? sec : 75) / speed;
+        var move = (track != null && st.ShuntSeconds.TryGetValue($"{row}>{track}", out var sec) ? sec : DefaultShuntMoveSeconds) / speed;
         DateTime? start = ShuntSec(r.Dia.Number) is { } t ? now.AddSeconds((t - NowSec()) / speed)
             : leave?.AddSeconds(-move);
         if (start == null) return;

@@ -35,7 +35,7 @@ public static class AdminEndpoints
             // 日をまたぐ運用: 何日目・その日の試運転・編成ごとの様子（走行キロ・検査）・入場出場の記録
             day, trials, log,
             fleet = setViews.Select(v => new { set = v.Set, pool = v.Pool, model = v.Model, cars = v.Cars, km = v.Km, where = v.Where, sinceMonthly = v.SinceMonthly, nextMajor = v.NextMajor, majorIn = v.MajorIn, @out = v.Out, repair = v.Repair, early = v.Early, plan = v.Plan, tonight = v.Tonight,
-                dailyIn = v.DailyIn, monthlyIn = v.MonthlyIn, majorKmLeft = v.MajorKmLeft, rest = v.Rest, trial = v.Trial, home = v.Home, shop = v.Shop, state = v.State, trialRun = v.TrialRun, trialAfter = v.TrialAfter }),
+                dailyIn = v.DailyIn, monthlyIn = v.MonthlyIn, majorKmLeft = v.MajorKmLeft, rest = v.Rest, trial = v.Trial, home = v.Home, shop = v.Shop, state = v.State, trialRun = v.TrialRun, trialAfter = v.TrialAfter, trialAt = v.TrialAt }),
             // 差し替えの候補: 編成（どの運行で走行中か）と、編成番号のない車両
             catalog = new
             {
@@ -45,6 +45,7 @@ public static class AdminEndpoints
             },
             rows = list.Select(a => new { unyo = a.Unyo, table = a.Table, outcome = a.Outcome, formation = a.Parts.Count > 0 ? a.Formation : "", sets = a.Sets, cars = a.Cars, text = a.Parts.Count > 0 ? a.Text : "", manual = a.Manual, limit = cars.Limit(a), numbered = cars.NumberedOnly(a.Table),
                 later = a.Later, // 特発臨で途中から入れ替えた編成
+                turn = a.Turn, // 後運用の差し替えで変わる行き先
                 parts = a.Parts.Select(p => p.Set ?? p.Model), // 編成ごとの入力の枠に入れる値（編成番号のない車両は「4000形 6両」）
                 manualBy = a.Manual ? by.GetValueOrDefault(a.Unyo, CarAssign.ByDispatcher) : "", // 手で決めたのは誰か（司令・車両部）
                 from = links.TryGetValue(a.Unyo, out var l) ? l.From : "", exchange = l.Exchange, next = l.Next }) // 前の日からのつながり・今夜 車庫で交換するか・翌日の運行

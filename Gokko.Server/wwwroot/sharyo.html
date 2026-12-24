@@ -7,7 +7,7 @@
 <!--
   車両部: 編成ごとの検査の予定・運用の入り方を見て、車両の割り当てを扱う（/api/sharyo。乗務タブレットと同じログイン。役職「車両部」の人だけ）。
   ・今日の割り当て: 運行番号ごとの車両を差し替える（司令用管理画面の「手で決める」と同じ）。司令が決めた運行と特発臨は、司令が優先（変えられない）
-  ・修繕明け・重検明け・全検明け試運転待ち: 修繕を終えた編成と検査を出場した編成を、当日の試運転の運行に充当する。充当すると「試運転実施済み承認待ち」に移り、承認すると運用に戻る（押すとすぐサーバーへ送る）
+  ・修繕明け・重検明け・全検明け試運転待ち: 修繕を終えた編成と検査を出場した編成を、当日の試運転の運行に充当する（線区の外の検車区で検査した編成は［試運転］を押す）。充当すると「試運転実施済み承認待ち」に移り、承認すると運用に戻る（押すとすぐサーバーへ送る）
   ・編成: 走行キロ・列車検査と月検査と次の大きな検査までの日数。検査を早める・修繕・休車
   ・次の日の計画: 車庫で夜を越す運行の次の日に、どの編成を出すか（車庫に余っている編成を、交換点でない日に輪へ入れられる）
   ・週予定: 編成ごとの今日から1週間分の運行番号の予定（明日からは、この表のとおりに回る）と、日ごとの差し替え（予備に回す・運行番号を充てる。押すとすぐサーバーへ送る）
@@ -273,7 +273,7 @@
     return j;
   }
 
-  let cars = null, tomorrow = null, boxes = null, week = null, tab = "today", boxSel = "";
+  let cars = null, tomorrow = null, boxes = null, week = null, tab = "fleet", boxSel = "";
 
   // ---- 反映していない変更（運転課と同じく、ブラウザに保存しておき、［反映］でまとめてサーバーへ送る） ----
   // op: { key, kind: car|plan|early|repair|rest, unyo|set, text|kind|days, label }。同じ key は後のもので置き換える
@@ -398,7 +398,8 @@
         : o && !o.text ? `<span class="muted">自動の割り当てに戻す</span>`
         : partButtons("t:" + r.unyo, partsOf(r), !!o) + ((r.manual || o) ? ` <button class="small" data-reset="${esc(r.unyo)}" title="手で決める前に戻す">戻す</button>` : "");
       const later = r.later ? `<div class="mono" title="特発臨で車両を交換します">→ ${esc(r.later)}</div>` : "";
-      return `<tr class="${locked ? "off" : ""} ${o ? "dirty" : ""}"><td><b>${esc(r.unyo)}</b></td><td>${cell}${later}</td><td>${esc(r.table)}</td>
+      const turn = r.turn ? `<div class="mono" title="後運用の差し替えで行き先が変わります">→ ${esc(r.turn)}</div>` : "";
+      return `<tr class="${locked ? "off" : ""} ${o ? "dirty" : ""}"><td><b>${esc(r.unyo)}</b></td><td>${cell}${later}${turn}</td><td>${esc(r.table)}</td>
         <td class="warn">${esc(r.limit || "")}</td><td class="muted">${prev}</td><td>${next}</td></tr>`;
     }).join("");
   }
@@ -414,7 +415,7 @@
     const used = usedMap();
     openPicker(b, {
       title: "運行" + unyo, parts: partsOf(row), index: +b.dataset.i, literals: !row.numbered,
-      why: (x) => used[x.set] === unyo ? "この運行で使っています" : used[x.set] ? `運行${used[x.set]} で走行中です` : (x.usedBy || "").startsWith("特発臨") ? `${x.usedBy} に充てています` : fleetOf(x.set)?.out && !(isTrialRun(row) && WAIT_STATES.includes(fleetOf(x.set).state)) ? fleetOf(x.set).where : "",
+      why: (x) => used[x.set] === unyo ? "この運行で使っています" : used[x.set] ? `運行${used[x.set]} で走行中です` : (x.usedBy || "").startsWith("特発臨") ? `${x.usedBy} に充てています` : fleetOf(x.set)?.out && !(isTrialRun(row) && WAIT_STATES.includes(fleetOf(x.set).state) && !fleetOf(x.set).trialAt) ? fleetOf(x.set).where : "",
       send: (parts) => stage({ key: "car:" + unyo, kind: "car", unyo, text: parts.join("+"), label: `運行${unyo} を ${parts.join("+") || "（なし）"} にする` },
         parts.join("+") === (row.parts || []).join("+")),
     });
@@ -503,7 +504,7 @@
       document.querySelector(`[data-wait-count="${k}"]`).textContent = list.length ? `（${list.length}）` : "";
       document.querySelector(`[data-wait="${k}"]`).innerHTML = list.map((f) => `<tr><td><b>${esc(f.set)}</b></td><td>${esc(f.model)}</td><td class="num">${f.cars}</td><td>${esc(f.home)}</td>`
         + (k === "approve" ? `<td>${esc(AFTER[f.trialAfter] || "")}</td><td>${esc(f.trialRun)}</td><td><button class="small" data-approve="${esc(f.set)}">承認</button> <button class="small" data-trial-clear="${esc(f.set)}">試運転待ちに戻す</button></td>`
-          : `${k === "waitRepair" ? "" : `<td>${esc(f.shop)}</td>`}<td>${free.length ? free.map((u) => `<button class="small" data-trial="${esc(f.set)}" data-unyo="${esc(u)}">運行${esc(u)}</button>`).join(" ") : '<span class="muted">今日の試運転の運行は、すべて使っています</span>'}</td>`) + "</tr>").join("")
+          : `${k === "waitRepair" ? "" : `<td>${esc(f.shop)}</td>`}<td>${f.trialAt ? `<button class="small" data-trial="${esc(f.set)}" data-unyo="試運転">試運転</button>` : free.length ? free.map((u) => `<button class="small" data-trial="${esc(f.set)}" data-unyo="${esc(u)}">運行${esc(u)}</button>`).join(" ") : '<span class="muted">今日の試運転の運行は、すべて使っています</span>'}</td>`) + "</tr>").join("")
         || `<tr><td colspan="${k === "waitRepair" ? 5 : k === "approve" ? 7 : 6}" class="muted">なし</td></tr>`;
     }
     document.querySelector('.tab[data-tab="trial"] span').textContent = total ? `（${total}）` : "";
@@ -513,7 +514,7 @@
     const d = b.dataset, set = d.approve || d.trialClear || d.trial;
     if (d.trialClear && !confirm(`${set} を試運転待ちに戻しますか？`)) return;
     for (const x of document.querySelectorAll("[data-wait] button")) x.disabled = true;
-    let msg = d.approve ? `${set} を運用に戻しました` : d.trialClear ? `${set} を試運転待ちに戻しました` : `${set} を運行${d.unyo} に充当しました`;
+    let msg = d.approve ? `${set} を運用に戻しました` : d.trialClear ? `${set} を試運転待ちに戻しました` : d.unyo === "試運転" ? `${set} を承認待ちにしました` : `${set} を運行${d.unyo} に充当しました`;
     try { await api("POST", d.approve ? "/cars/approve" : "/cars/trial", { set, unyo: d.unyo || "" }); }
     catch (e) { msg = e.message; alert(msg); }
     try { await load(); } catch (e) { msg = e.message; drawWait(); }
@@ -850,6 +851,22 @@
     status(`更新 ${new Date().toLocaleTimeString()}`);
   }
   $("reload").onclick = () => start();
+
+  // 当日運用を開いている間は、割り当てが変わったら表を描き直す（反映していない変更は残る。車両を選んでいる間は待つ）
+  const seenOf = (c) => JSON.stringify([c.rows, c.fleet, c.problems]);
+  let pollDead = ""; // ログインが切れた合い札では、もう取りに行かない（ログインの画面を30秒ごとに出さない）
+  setInterval(async () => {
+    if (tab !== "today" || document.hidden || !picker.hidden || !cars || !login.token() || login.token() === pollDead) return;
+    const was = cars;
+    let now;
+    const token = login.token();
+    try { now = await api("GET", "/cars"); } catch (e) { if (/ログイン/.test(e.message)) pollDead = token; return; }
+    if (cars !== was || !picker.hidden || seenOf(now) === seenOf(was)) return;
+    cars = now;
+    drawDraft(); drawToday(); drawFleet(); drawWait();
+    $("count").textContent = `運行 ${cars.rows.length}・編成 ${cars.fleet.length}`;
+    status(`更新 ${new Date().toLocaleTimeString()}`);
+  }, 30000);
 
   async function start() {
     if (!login.token()) { status("ログインしてください（役職「車両部」の人だけ）"); login.show(""); return; }

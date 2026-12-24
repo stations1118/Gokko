@@ -272,6 +272,10 @@ public sealed partial class RouteEngine
         _log.Note($"入換: {run.Train} {st.St.Name} 向きを変えて {string.Join("・", path.Select(x => x.Name))}");
     }
 
+    /// <summary>引上線で折り返し作業中の自動運転の列車は、番線への入換の進路をまだ取らない（早く取ってほかの列車をふさがない）。</summary>
+    private static string? TurnbackWorkHold(TrainRun run) =>
+        run.Player.TurnbackWorkUntil is { } until ? $"折り返し作業中（{until:hh\\:mm\\:ss} まで）" : null;
+
     /// <summary>
     /// ダイヤ運転中の始発の入換（検車区・引上線からホームへ）: スタフに入換時刻があれば、その30秒前まで開けない（遅れていれば、空きしだい）。
     /// 引き上げてすぐ入れ換えて、ホームを早くからふさがないように。時刻が書かれていなければ待たない。
@@ -3781,7 +3785,7 @@ public sealed partial class RouteEngine
             var wait = st.ForceShunt ? InterlockConflict(run, path, occupied, st.CouplePartner)
                 : PanelControlled(run, st) ? PanelWait
                 : _central.IsHeld(run.Train, st.St.Id) ? "抑止（集中扱い）"
-                : DiaShuntHold(run, st) ?? ManualShuntHold(run, st) ?? AfterHold(run, st, path) ?? DiaShuntTrackHold(run, st, to)
+                : TurnbackWorkHold(run) ?? DiaShuntHold(run, st) ?? ManualShuntHold(run, st) ?? AfterHold(run, st, path) ?? DiaShuntTrackHold(run, st, to)
                   ?? DepartFirstHold(run, st, path.Concat(choice.ThenRoutes))
                   ?? (st.CoupleWaiting is { } cw ? $"増結車（{cw}）が番線に入るまで" : null)
                   ?? (st.CouplePartner is { } cpart ? InterlockConflict(run, path, occupied, cpart) : Conflict(run, st, path, occupied, departure: false));
