@@ -42,10 +42,13 @@ public sealed partial class RouteEngine
             if (!_data.Routes.TryGetValue((interlock, routeName), out var def)) return (false, $"{interlock} に進路 {routeName} はありません");
             var stName = _data.Line.StationName(def.StationId);
             var mine = _dispatch.FirstOrDefault(d => d.Def == def);
+            // 組で開ける進路（新野崎の 25LD と 22L = 第2入換）。ゲームは関連進路を自動で開けないので、一緒に取る・取り消す
+            var related = def.Related.Select(n => _data.Routes.GetValueOrDefault((interlock, n))).OfType<RouteDef>().ToList();
             if (!set)
             {
                 if (mine == null) return (false, $"{stName} {routeName} は司令員の進路として取っていません");
                 _dispatch.Remove(mine);
+                _dispatch.RemoveAll(d => related.Contains(d.Def));
                 PublishDispatch();
                 _log.Note($"{InstructionSource.Dispatcher.Label}: 進路 {stName} {routeName} を取消（手動介入）");
                 return (true, $"{stName} {routeName} を取り消しました");
@@ -54,17 +57,18 @@ public sealed partial class RouteEngine
             if (mine != null) return (false, $"{stName} {routeName} はもう取っています");
             if (_central.PanelControlReason(def.StationId) is { } why) return (false, $"{routeName} は取れません（{stName}は{why}）");
 
-            var circuits = def.Circuits.ToHashSet();
+            var added = related.Where(r => _dispatch.All(d => d.Def != r)).Prepend(def).ToList();
+            var circuits = added.SelectMany(d => d.Circuits).ToHashSet();
             var occupied = new Dictionary<string, TrainRun>();
             foreach (var run in _runs.Values)
             foreach (var c in run.Player.TrackCircuits)
                 occupied[c] = run;
-            foreach (var c in def.Circuits)
+            foreach (var c in circuits)
                 if (occupied.TryGetValue(c, out var o)) return (false, $"{routeName} は取れません（在線: {o.Train}）");
 
             foreach (var other in _runs.Values)
             {
-                if (other.Requests.FirstOrDefault(r => r.Def == def && StillHeld(other, r) && !r.Entered) is not null)
+                if (other.Requests.FirstOrDefault(r => added.Contains(r.Def) && StillHeld(other, r) && !r.Entered) is not null)
                     return (false, $"{routeName} は {other.Train} の進路として自動で取っています");
                 if (other.Requests.FirstOrDefault(r => StillHeld(other, r) && LiveCircuits(other, r).Any(circuits.Contains)) is { } hit)
                     return (false, $"{routeName} は取れません（{other.Train} の進路 {hit.Def.Name} と重なります。先に取り消してください）");
@@ -84,16 +88,17 @@ public sealed partial class RouteEngine
                 _levers[ds.Section] = (ds.Dir, true); // すぐに倒す（次の周期を待たずに、対向の出発を止める）
             }
 
-            _dispatch.Add(new DispatchRouteItem
-            {
-                Def = def,
-                TakenUtc = DateTime.UtcNow,
-                Command = new RouteCommand
+            foreach (var d in added)
+                _dispatch.Add(new DispatchRouteItem
                 {
-                    Id = Interlocked.Increment(ref _dispatchIdSeq), Interlocking = def.Interlock, RouteName = def.Name,
-                    Indicator = def.IsDepartureSignal ? "" : def.Indicator, UseTrainType = def.IsDepartureSignal, StopType = "停車"
-                }
-            });
+                    Def = d,
+                    TakenUtc = DateTime.UtcNow,
+                    Command = new RouteCommand
+                    {
+                        Id = Interlocked.Increment(ref _dispatchIdSeq), Interlocking = d.Interlock, RouteName = d.Name,
+                        Indicator = d.IsDepartureSignal ? "" : d.Indicator, UseTrainType = d.IsDepartureSignal, StopType = "停車"
+                    }
+                });
             PublishDispatch();
             _log.Note($"{InstructionSource.Dispatcher.Label}: 進路 {stName} {routeName} を開通（手動介入）");
             return (true, $"{stName} {routeName} を開通させます");

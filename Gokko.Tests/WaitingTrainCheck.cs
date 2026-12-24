@@ -1,0 +1,122 @@
+using Gokko.Common;
+using Gokko.Server.Services;
+
+namespace Gokko.Tests;
+
+/// <summary>
+/// 出現待ちの列車がほかの列車を止めない・自動運転の列車の折り返しの停車・司令員の組の進路（12/24 の不具合）。
+/// サーバーは起動せず、参加者の一覧・進路の判断・自動運転の列車の周期だけを動かす。
+/// </summary>
+public static class WaitingTrainCheck
+{
+    private const string User = "user", Other = "other", Daidoji = "大道寺連動装置";
+
+    public static int Run(string root)
+    {
+        var bad = new List<string>();
+        void Need(bool ok, string what) { if (!ok) bad.Add(what); }
+        foreach (var check in new Action<string, Action<bool, string>>[] { Returned, Behind, Waiting, DispatchPair, Turnback })
+            try { check(root, Need); }
+            catch (Exception e) { bad.Add($"{check.Method.Name}: {e}"); }
+        Console.WriteLine($"出現待ち・折り返し・組の進路: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
+        foreach (var b in bad) Console.WriteLine($"  ✗ {b}");
+        return bad.Count == 0 ? 0 : 1;
+    }
+
+    private static RunOnCheck.World Start(string root, string at)
+    {
+        var w = new RunOnCheck.World(root);
+        w.Clock.Set(TimeSpan.Parse(at), false);
+        w.Players.Add(Other, ShareMode.Shared);
+        return w;
+    }
+
+    private static List<string> Open(RunOnCheck.World w, string conn) => (w.Routes.GetOutput(conn)?.Routes ?? []).Select(r => r.RouteName).ToList();
+
+    /// <summary>後ろの 1215A が大道寺の場内を取ったあと、先の 1383C が4番線に現れる（復帰）。1383C を受け付けて、1215A の進路を取り消す。</summary>
+    private static void Returned(string root, Action<bool, string> need)
+    {
+        using var w = Start(root, "13:04:30");
+        w.Report("1215A", ["DF1T"], 40, conn: Other);
+        for (var i = 0; i < 3; i++) w.Turn();
+        var before = Open(w, Other);
+        need(before.Contains("12L"), $"前提: 1215A が大道寺の場内 12L を取る（{string.Join(" ", before)}）");
+
+        w.Report("1383C", ["TH65_12LT"]);
+        for (var i = 0; i < 3; i++) w.Turn();
+        need(w.Routes.HasRun(User), "先に出る 1383C が出現待ちのまま");
+        need(!Open(w, Other).Contains("12L"), "後ろの 1215A の場内 12L が残っている");
+        need(Open(w, User).Contains("6L"), $"1383C の出発が開かない（{w.Routes.GetOutput(User)?.Message}）");
+    }
+
+    /// <summary>ダイヤで後の列車が現れたときは、順序を変えず、出現待ちのまま。待っている列車の在線は、ほかの列車の信号に入れない。</summary>
+    private static void Behind(string root, Action<bool, string> need)
+    {
+        using var w = Start(root, "13:00:30");
+        w.Report("1383C", ["DF1T"], 40, conn: Other);
+        for (var i = 0; i < 3; i++) w.Turn();
+        need(Open(w, Other).Contains("12L"), "前提: 1383C が大道寺の場内 12L を取る");
+
+        w.Report("1215A", ["TH65_12LT"]);
+        for (var i = 0; i < 3; i++) w.Turn();
+        need(!w.Routes.HasRun(User), "ダイヤで後の 1215A が、先の 1383C より先に受け付けられた");
+        need(Open(w, Other).Contains("12L"), "先の 1383C の場内が取り消された");
+        need(w.Routes.WaitingConnections(w.Players.Snapshot()).SetEquals([User]), "鎖錠中の出現待ちの在線が、信号に入っている");
+    }
+
+    /// <summary>交代前で待つ人の在線は、ほかの列車の信号に入れない（館浜3番の 1382C と 1383C）。走っていれば入れる。</summary>
+    private static void Waiting(string root, Action<bool, string> need)
+    {
+        using var w = Start(root, "13:30:00");
+        w.Report("1383C", ["TH76_27T"], 40, conn: Other);
+        w.Turn();
+        w.Report("1382C", ["TH76_5LCT"]);
+        w.Turn();
+        need(w.Players.Get(User)?.AppearReason?.StartsWith(PlayerRegistry.HandoverPrefix, StringComparison.Ordinal) == true,
+            $"前提: 1382C は交代前で待つ（{w.Players.Get(User)?.AppearReason}）");
+        need(w.Routes.WaitingConnections(w.Players.Snapshot()).SetEquals([User]), "交代前の人の在線が、信号に入っている");
+        w.Report("1382C", ["TH76_5LCT"], 20);
+        w.Turn();
+        need(w.Routes.WaitingConnections(w.Players.Snapshot()).Count == 0, "走っている出現待ちの列車の在線が、信号から外れた");
+    }
+
+    /// <summary>司令員が新野崎の 25LD を取る・取り消すと、組の 22L（第2入換）も一緒に取る・取り消す。</summary>
+    private static void DispatchPair(string root, Action<bool, string> need)
+    {
+        using var w = Start(root, "14:18:00");
+        var (ok, message) = w.Routes.DispatchRoute("新野崎連動装置", "25LD", true);
+        need(ok, $"前提: 25LD を取れる（{message}）");
+        need(w.Routes.DispatchRouteList().Count == 2, "25LD を取っても、22L が取られない");
+        w.Routes.DispatchRoute("新野崎連動装置", "25LD", false);
+        need(w.Routes.DispatchRouteList().Count == 0, "25LD を取り消しても、22L が残る");
+    }
+
+    /// <summary>遅れて館浜に着いた自動運転の列車は、折り返しても、着いてから3分は発車しない。</summary>
+    private static void Turnback(string root, Action<bool, string> need)
+    {
+        const string Arriving = "1399C", Next = "1498C";
+        using var w = Start(root, "14:05:00");
+        var (ok, message) = w.Ai.Add(Arriving, 0, "館浜");
+        need(ok, $"前提: {Arriving} を館浜に出す（{message}）");
+
+        using var stop = new CancellationTokenSource();
+        w.Ai.StartAsync(stop.Token).Wait();
+        w.Errors.Lines.Clear();
+        void Live(double seconds, Func<bool> done)
+        {
+            for (var until = DateTime.UtcNow.AddSeconds(seconds); DateTime.UtcNow < until && !done(); Thread.Sleep(50)) w.Turn();
+        }
+        AiTrains.View? Turned() => w.Ai.List().FirstOrDefault(t => t.Train == Next);
+
+        Live(30, () => Turned() != null);
+        need(Turned() != null, $"前提: {Next} に折り返す（{string.Join("・", w.Ai.List().Select(t => t.Train + " " + t.Status))}／{message}／{string.Join(" / ", w.Errors.Lines.Take(5))}）");
+        // 着いて2分半: まだ発車しない（直す前は、停車15秒で発車した）
+        w.Clock.Set(TimeSpan.Parse("14:07:30"), true);
+        Live(20, () => Turned()?.SpeedKmh > 0);
+        need(Turned() is { SpeedKmh: 0 }, $"着いてから3分たたないうちに発車した（{Turned()?.Status}）");
+        w.Clock.Set(TimeSpan.Parse("14:08:30"), true);
+        Live(20, () => Turned()?.SpeedKmh > 0);
+        need(Turned() is { SpeedKmh: > 0 }, $"3分たっても発車しない（{Turned()?.Status}）");
+        w.Ai.StopAsync(default).Wait();
+    }
+}
