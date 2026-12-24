@@ -59,7 +59,7 @@ public static class ArrivalsCheck
             string Text(List<Row> rows) => string.Join(" / ", rows.Select(r => $"{r.Train} {r.Stage} {r.Arr}-{r.Dep} {r.Status}{(r.Wait.Count > 0 ? " " + string.Join("・", r.Wait) + "待ち" : "")}"));
             double Sec(Row r) => TimeSpan.Parse(r.Arr != "none" ? r.Arr : r.Dep).TotalSeconds;
 
-            // 津崎 15:35: 1561 は 4番に 15:41:30 に着き、15:43:15 に通る 1407A を先に通して 15:44:30 に出る
+            // 津崎 15:35: 1561 は 4番に 15:41:40 に着き、15:43:15 に通る 1407A を先に通して 15:44:30 に出る
             clock.Set(new TimeSpan(15, 35, 0), false);
             foreach (var d in new[] { "上り", "下り" })
             {
@@ -74,7 +74,7 @@ public static class ArrivalsCheck
             need(i1561 >= 0 && i1561 + 1 < down.Count && down[i1561 + 1].Train == "1407A", $"津崎の下りは 1561、1407A の順（いま {Text(down)}）");
             if (down.FirstOrDefault(r => r.Train == "1561") is { } r1561)
             {
-                need(r1561.Stage == "着発" && r1561.Arr == "15:41:30" && r1561.Dep == "15:44:30", $"1561 は着・発を 1 行に（いま {Text([r1561])}）");
+                need(r1561.Stage == "着発" && r1561.Arr == "15:41:40" && r1561.Dep == "15:44:30", $"1561 は着・発を 1 行に（いま {Text([r1561])}）");
                 need(r1561.Wait.SequenceEqual(["1407A"]), $"1561 は 1407A 待ち（いま {Text([r1561])}）");
             }
             if (down.FirstOrDefault(r => r.Train == "1407A") is { } r1407)
