@@ -301,12 +301,15 @@ public sealed partial class CarAssign
     /// <summary>司令用管理画面の［1日目からやり直す］。走行キロ・検査の予定も決め直す。</summary>
     public void ResetDays()
     {
+        List<string> gone;
         lock (_lock)
         {
             Refresh();
             EndRinji(_state!);
+            gone = [.. _rail.Ferries.Where(f => _state!.Ferries.ContainsKey(f.Unyo)).SelectMany(f => f.Numbers)];
             _state = new DayState { InspectVersion = CurrentInspect, LastGameTime = _clock.Now?.ToString(@"hh\:mm\:ss"), TrialsOn = [] };
             _dayChanges++;
+            SyncFerries();
             var problems = new List<string>();
             Fixup(problems);
             Build();
@@ -314,6 +317,7 @@ public sealed partial class CarAssign
             _problems = [.. _tables.Problems, .. _day.Problems, .. problems];
             _pendingTrials = [];
         }
+        if (gone.Count > 0) FerryCanceled?.Invoke(gone);
         FlushTrials();
     }
 

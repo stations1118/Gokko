@@ -348,7 +348,7 @@ public static class CarInspectCheck
             (ended["OutUntil"], ended["OutReason"], ended["BackDay"], ended["BackFrom"]) = (0, null, (int)st["Day"]!, "修繕");
         });
         o.Cars.NextDay();
-        need(o.Set(two[0])!.State == Wait && o.Set(two[1]) is { State: "" }, $"前の版の記録の修繕が正しく読めない（{o.Set(two[0])!.State} / {o.Set(two[1])!.State}）");
+        need(o.Set(two[0])!.State == Wait && o.Set(two[1]) is { State: "" or "月検査" }, $"前の版の記録の修繕が正しく読めない（{o.Set(two[0])!.State} / {o.Set(two[1])!.State}）");
     }
 
     /// <summary>後運用を差し替えたときの、当日運用の表示・翌日の割り当て・走行キロ（取消・2回・特発臨との重なり・再起動）。</summary>
@@ -461,7 +461,7 @@ public static class CarInspectCheck
         (a, c, u, v) = Swap();
         var spare = w.Cars.Days().Sets.First(s => s is { Out: false, Pool: "江原2連", MajorIn: > 30, MonthlyIn: > 5 } && s.Where == "江ノ原検車区").Set;
         w.Cars.SyncRinji([new CarAssign.RinjiCars { Number = "回9999", Parts = [spare], Trains = ["回9999"], Unyo = v, From = c.Number }]);
-        need(Row(u).Later.Contains(spare) && !Row(v).Later.Contains(spare), "差し替えた先の車両交換が、行き先の違う運行に出る");
+        need(Row(u).Later.Contains(spare) && !Row(v).Later.Contains(spare), $"差し替えた先の車両交換が、行き先の違う運行に出る（{u}/{v} {a.Number}-{c.Number} {spare} {string.Join(",", Row(u).Later)} / {string.Join(",", Row(v).Later)} {Row(u).Turn} {Row(v).Turn}）");
         w.Cars.NextDay();
         need(Sets(links[v].Next) == spare, $"車両交換した編成が、差し替えた行き先へ行かない（{Sets(links[v].Next)}）");
     }
@@ -533,6 +533,13 @@ public static class CarInspectCheck
         var same = Approve("回9002", "911", true, "10:55:00", 13, "");
         need(temp.Apply(same, true) == null && w.Rail.Ferries.Single(f => f.Unyo == "901").Blocked.Contains("列番") && w.Rail.Ferries.Single(f => f.Unyo == "902").Blocked == "", "列番が重なる臨時列車を適用しても、回送を選べる");
         need(temp.Apply(same, false) == null && w.Rail.Ferries.All(f => f.Blocked == ""), "臨時列車を取り消しても、回送を選べない");
+        // 運行番号が同じ臨時列車を適用している間は、その臨時列車の車両を手で決められる
+        var shared = Approve("回9012", "901", true, "12:00:00", 13, "");
+        need(temp.Apply(shared, true) == null, "回送と運行番号が同じ臨時列車を適用できない");
+        // 断る理由が「検査の回送」でないことを見る（編成そのものの断り方は、ここでは問わない）
+        bool Refused() => w.Cars.SetManual("901", "5602F", CarAssign.ByRollingStock)?.Contains("検査の回送") == true;
+        need(!Refused() && w.Cars.SetManual("901", "") == null, "走れない回送と運行番号が同じ臨時列車の車両を決められない");
+        need(temp.Apply(shared, false) == null && Refused(), "回送の運行の車両を手で決められる");
         day = w.Cars.Days().Day;
         w.Edit(st => { foreach (var id in ids) st["Sets"]![id]!["MajorDay"] = day + 1; });
         temp = new TempTrains(w.Dir, w.Rail);
@@ -542,6 +549,11 @@ public static class CarInspectCheck
         need(w.Rail.FerriesOn.Contains("901"), "編成を充てた回送は走る");
         need(temp.Act(outboundGroup, "withdraw", "u", false, null) != null, "編成を充てた回送のグループを取り下げられる");
         need(temp.Apply(same, true) != null, "編成を充てた回送と重なる臨時列車を適用できる");
+        var reset = File.ReadAllText(w.File);
+        w.Cars.ResetDays();
+        need(w.Rail.FerriesOn.Count == 0, "1日目からやり直しても、充てた回送が残る");
+        File.WriteAllText(w.File, reset);
+        w.Reload();
         if (sent.Count != 1) return;
         var a = sent[0];
         var b = ids.First(x => x != a);

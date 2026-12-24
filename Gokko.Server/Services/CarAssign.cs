@@ -225,7 +225,8 @@ public sealed partial class CarAssign
         if (Gokko.Common.Unyo.Normalize(unyo) is not { } u) return "運行番号を入れてください";
         lock (_lock)
         {
-            if (_rail.Ferries.Any(f => f.Unyo == u)) return $"運行{u} は検査の回送です。編成は車両部が充てます";
+            // 走れない回送（臨時列車と重なる日）の運行番号は、臨時列車の車両を決められるようにする。車両を外すのはいつでもできる
+            if (!string.IsNullOrWhiteSpace(text) && _rail.Ferries.Any(f => f.Unyo == u && f.Blocked.Length == 0)) return $"運行{u} は検査の回送です。編成は車両部が充てます";
             if (_rail.TrialUnyos().Contains(u) && !string.IsNullOrWhiteSpace(text) && _state?.Ferries.Keys.FirstOrDefault(f => _rail.DepotClash(u, f)) is { } ferry)
                 return $"運行{u} は、回送の運行{ferry} と{RailData.FerryDepotStop}で重なります";
             Refresh();

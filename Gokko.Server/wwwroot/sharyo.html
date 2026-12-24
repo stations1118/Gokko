@@ -501,7 +501,7 @@
 
   // ---- 重検・全検明けの試運転と承認（押すとすぐサーバーへ送る） ----
   const WAIT_TABS = { waitRepair: "修繕明け試運転待ち", waitMajor: "重検明け試運転待ち", waitOverhaul: "全検明け試運転待ち", waitHome: "江ノ原試運転待ち", approve: "試運転実施済み承認待ち" };
-  const WAIT_STATES = [WAIT_TABS.waitRepair, WAIT_TABS.waitMajor, WAIT_TABS.waitOverhaul];
+  const WAIT_STATES = [WAIT_TABS.waitRepair, WAIT_TABS.waitMajor, WAIT_TABS.waitOverhaul, WAIT_TABS.waitHome];
   const AFTER = { "修繕": "修繕明け", "重要部検査": "重検明け", "全般検査": "全検明け" };
   const isTrialRun = (r) => r.table === "試運転";
   function drawWait() {
