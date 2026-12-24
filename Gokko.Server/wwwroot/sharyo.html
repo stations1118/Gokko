@@ -7,7 +7,7 @@
 <!--
   車両部: 編成ごとの検査の予定・運用の入り方を見て、車両の割り当てを扱う（/api/sharyo。乗務タブレットと同じログイン。役職「車両部」の人だけ）。
   ・今日の割り当て: 運行番号ごとの車両を差し替える（司令用管理画面の「手で決める」と同じ）。司令が決めた運行と特発臨は、司令が優先（変えられない）
-  ・重検明け試運転待ち・全検明け試運転待ち: 検査を出場した編成を、当日の試運転の運行に充当する。充当すると「試運転実施済み承認待ち」に移り、承認すると運用に戻る（押すとすぐサーバーへ送る）
+  ・修繕明け・重検明け・全検明け試運転待ち: 修繕を終えた編成と検査を出場した編成を、当日の試運転の運行に充当する。充当すると「試運転実施済み承認待ち」に移り、承認すると運用に戻る（押すとすぐサーバーへ送る）
   ・編成: 走行キロ・列車検査と月検査と次の大きな検査までの日数。検査を早める・修繕・休車
   ・次の日の計画: 車庫で夜を越す運行の次の日に、どの編成を出すか（車庫に余っている編成を、交換点でない日に輪へ入れられる）
   ・週予定: 編成ごとの今日から1週間分の運行番号の予定（明日からは、この表のとおりに回る）と、日ごとの差し替え（予備に回す・運行番号を充てる。押すとすぐサーバーへ送る）
@@ -199,6 +199,9 @@
       <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>所属</th><th>運用</th><th class="num">走行キロ</th><th>列車検査まで</th><th>月検査まで</th><th>次の大きな検査まで</th><th>検査を早める</th><th>修繕・休車</th></tr></thead><tbody id="fleetRows"></tbody></table></div>
     </div>
     <div data-page="trial" hidden>
+      <fieldset><legend>修繕明け試運転待ち<span data-wait-count="waitRepair"></span></legend>
+        <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>所属</th><th>試運転の充当</th></tr></thead><tbody data-wait="waitRepair"></tbody></table></div>
+      </fieldset>
       <fieldset><legend>重検明け試運転待ち<span data-wait-count="waitMajor"></span></legend>
         <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>所属</th><th>検査した所</th><th>試運転の充当</th></tr></thead><tbody data-wait="waitMajor"></tbody></table></div>
       </fieldset>
@@ -206,7 +209,7 @@
         <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>所属</th><th>検査した所</th><th>試運転の充当</th></tr></thead><tbody data-wait="waitOverhaul"></tbody></table></div>
       </fieldset>
       <fieldset><legend>試運転実施済み承認待ち<span data-wait-count="approve"></span></legend>
-        <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>所属</th><th>試運転</th><th>承認</th></tr></thead><tbody data-wait="approve"></tbody></table></div>
+        <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>所属</th><th>区分</th><th>試運転</th><th>承認</th></tr></thead><tbody data-wait="approve"></tbody></table></div>
       </fieldset>
     </div>
     <div data-page="plan" hidden>
@@ -321,7 +324,7 @@
   const q = new URLSearchParams(location.search);
   if (q.get("unyo")) boxSel = q.get("unyo");
   { const name = q.get("tab") || "";
-    const t = document.querySelector(`.tab[data-tab="${CSS.escape(["waitMajor", "waitOverhaul", "approve"].includes(name) ? "trial" : name)}"]`); if (t) showTab(t); }
+    const t = document.querySelector(`.tab[data-tab="${CSS.escape(["waitRepair", "waitMajor", "waitOverhaul", "approve"].includes(name) ? "trial" : name)}"]`); if (t) showTab(t); }
 
   // ---- 車両を選ぶ窓（司令用管理画面と同じ選び方: 同じ両数の編成を先に。走行中・検査中の編成は選べない） ----
   const picker = document.createElement("div");
@@ -487,8 +490,9 @@
   };
 
   // ---- 重検・全検明けの試運転と承認（押すとすぐサーバーへ送る） ----
-  const WAIT_TABS = { waitMajor: "重検明け試運転待ち", waitOverhaul: "全検明け試運転待ち", approve: "試運転実施済み承認待ち" };
-  const WAIT_STATES = [WAIT_TABS.waitMajor, WAIT_TABS.waitOverhaul];
+  const WAIT_TABS = { waitRepair: "修繕明け試運転待ち", waitMajor: "重検明け試運転待ち", waitOverhaul: "全検明け試運転待ち", approve: "試運転実施済み承認待ち" };
+  const WAIT_STATES = [WAIT_TABS.waitRepair, WAIT_TABS.waitMajor, WAIT_TABS.waitOverhaul];
+  const AFTER = { "修繕": "修繕明け", "重要部検査": "重検明け", "全般検査": "全検明け" };
   const isTrialRun = (r) => r.table === "試運転";
   function drawWait() {
     const free = cars.rows.filter((r) => isTrialRun(r) && !(r.parts || []).length).map((r) => r.unyo);
@@ -498,9 +502,9 @@
       total += list.length;
       document.querySelector(`[data-wait-count="${k}"]`).textContent = list.length ? `（${list.length}）` : "";
       document.querySelector(`[data-wait="${k}"]`).innerHTML = list.map((f) => `<tr><td><b>${esc(f.set)}</b></td><td>${esc(f.model)}</td><td class="num">${f.cars}</td><td>${esc(f.home)}</td>`
-        + (k === "approve" ? `<td>${esc(f.trialRun)}</td><td><button class="small" data-approve="${esc(f.set)}">承認</button> <button class="small" data-trial-clear="${esc(f.set)}">試運転待ちに戻す</button></td>`
-          : `<td>${esc(f.shop)}</td><td>${free.length ? free.map((u) => `<button class="small" data-trial="${esc(f.set)}" data-unyo="${esc(u)}">運行${esc(u)}</button>`).join(" ") : '<span class="muted">今日の試運転の運行は、すべて使っています</span>'}</td>`) + "</tr>").join("")
-        || '<tr><td colspan="6" class="muted">なし</td></tr>';
+        + (k === "approve" ? `<td>${esc(AFTER[f.trialAfter] || "")}</td><td>${esc(f.trialRun)}</td><td><button class="small" data-approve="${esc(f.set)}">承認</button> <button class="small" data-trial-clear="${esc(f.set)}">試運転待ちに戻す</button></td>`
+          : `${k === "waitRepair" ? "" : `<td>${esc(f.shop)}</td>`}<td>${free.length ? free.map((u) => `<button class="small" data-trial="${esc(f.set)}" data-unyo="${esc(u)}">運行${esc(u)}</button>`).join(" ") : '<span class="muted">今日の試運転の運行は、すべて使っています</span>'}</td>`) + "</tr>").join("")
+        || `<tr><td colspan="${k === "waitRepair" ? 5 : k === "approve" ? 7 : 6}" class="muted">なし</td></tr>`;
     }
     document.querySelector('.tab[data-tab="trial"] span').textContent = total ? `（${total}）` : "";
   }
@@ -578,7 +582,7 @@
   };
 
   // ---- 週予定 ----
-  const shortText = (t) => ({ "重要部検査": "重要部", "全般検査": "全般", "重検明け試運転待ち": "試運転待ち", "全検明け試運転待ち": "試運転待ち", "試運転実施済み承認待ち": "承認待ち" }[t] || t);
+  const shortText = (t) => ({ "重要部検査": "重要部", "全般検査": "全般", "修繕明け試運転待ち": "試運転待ち", "重検明け試運転待ち": "試運転待ち", "全検明け試運転待ち": "試運転待ち", "試運転実施済み承認待ち": "承認待ち" }[t] || t);
   let wkView = localStorage.getItem("gokkoWeekView") === "unyo" ? "unyo" : "set";
   document.querySelectorAll('input[name="wkView"]').forEach((r) => {
     r.checked = r.value === wkView;

@@ -20,7 +20,7 @@ public static class CarInspectCheck
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
         foreach (var (name, check) in new (string, Action<string, Action<bool, string>>)[]
-            { ("前の記録", OldRecord), ("周期", Periods), ("走行キロ", Km), ("週予定と実際", Forecast), ("休車", Resting), ("休車の切り上げ", RestCut), ("試運転の取りやめ", TrialOff), ("所属", Depots), ("検査明けの承認", Approve) })
+            { ("前の記録", OldRecord), ("周期", Periods), ("走行キロ", Km), ("週予定と実際", Forecast), ("休車", Resting), ("休車の切り上げ", RestCut), ("試運転の取りやめ", TrialOff), ("所属", Depots), ("検査明けの承認", Approve), ("修繕明けの試運転", RepairTrial) })
         {
             try { check(Path.Combine(root, "Gokko.Server", "Data"), (ok, what) => Need(ok, $"{name}: {what}")); }
             catch (Exception e) { bad.Add($"{name}: {e}"); }
@@ -277,6 +277,53 @@ public static class CarInspectCheck
         need(m.Set(mid)!.State == "月検査", "月検査に入らない");
         m.Cars.NextDay();
         need(m.Set(mid)!.State == "", $"月検査が1日で終わらない（{m.Set(mid)!.State}）");
+    }
+
+    /// <summary>修繕明けの試運転待ち → 充当 → 取り消し → 承認、修繕の取り消し、検査と重なる場合、前の版の記録。</summary>
+    private static void RepairTrial(string dir, Action<bool, string> need)
+    {
+        const string Wait = "修繕明け試運転待ち", Done = "試運転実施済み承認待ち";
+        using var w = new World(dir);
+        var ids = w.Cars.Days().Sets.Where(s => s is { Pool: "江原2連", Out: false, Tonight: true, MajorIn: > 30 }).Select(s => s.Set).Take(3).ToList();
+        var (id, cancel, big) = (ids[0], ids[1], ids[2]);
+        need(w.Cars.SetRepair(cancel, 2) == null && w.Cars.SetRepair(cancel, 0) == null && w.Set(cancel) is { Out: false, State: "" }, "修繕の取り消しで、元に戻らない");
+        w.Cars.SetRepair(id, 2);
+        w.Cars.SetRepair(big, 2);
+        w.Edit(st => st["Sets"]![big]!["MajorDay"] = (int)st["Day"]! + 1);
+        var kind = w.Set(big)!.NextMajor;
+        w.Cars.NextDay();
+        need(w.Cars.SetPlan("30", id) != null, "明日 修繕が終わる編成を、試運転の前に次の日の計画へ入れられる");
+        w.Cars.NextDay();
+        need(w.Set(id)!.State == "修繕", "修繕が早く終わる");
+        var ahead = w.Cars.Week();
+        w.Cars.NextDay();
+        need(ahead.Moves.Any(m => m is { Day: 1, Enter: false, Trial: true, Work: "修繕" } && m.Set == id) && ahead.Rows.First(r => r.Set == id).Cells[1].Text == w.Cars.Week().Rows.First(r => r.Set == id).Cells[0].Text, "修繕明けの日の予定と実際が違う");
+        need(w.Set(id) is { Out: true, State: Wait, Repair: false }, $"修繕明けが試運転待ちにならない（{w.Set(id)!.State}）");
+        need(w.Set(big)!.State == kind, $"検査の日が来た修繕明けが、続けて入場しない（{w.Set(big)!.State}）");
+        need(w.Cars.Week().Moves.Any(m => m is { Day: 0, Enter: false, Trial: true, Work: "修繕" } && m.Set == id), "修繕の出場が週予定に出ない");
+        need(w.Cars.Week().Rows.First(r => r.Set == id).Cells.All(c => c.Out), "試運転待ちの編成が週予定で運用に入る");
+        w.Cars.NextDay();
+        w.Reload();
+        need(w.Set(id)!.State == Wait && w.RunOf(id) == null, "充当しないのに待ちが終わる");
+        need(w.Cars.SetManual("30", id) != null && w.Cars.SetPlan("30", id) != null && w.Cars.SetRepair(id, 0) != null && w.Cars.SetRepair(id, 3) != null && w.Cars.SetRest(id, 3) != null, "修繕明け試運転待ちの編成を運用・修繕・休車に入れられる");
+        var u = w.Rail.TrialUnyos().First(x => w.Cars.Of(x) is not { Parts.Count: > 0 });
+        need(w.Cars.SetTrial(id, u) == null && w.Set(id) is { State: Done, TrialAfter: "修繕" }, "試運転に充当できない");
+        need(w.Cars.SetTrial(id, "") == null && w.Set(id)!.State == Wait, "差し戻すと修繕明け試運転待ちに戻らない");
+        need(w.Cars.SetTrial(id, u) == null && w.Cars.ApproveTrial(id) == null && w.Set(id) is { Out: false, State: "" }, "承認しても運用に戻らない");
+        for (var i = 0; i < 30 && w.Set(big)!.State == kind; i++) w.Cars.NextDay();
+        need(w.Set(big)!.State == (kind == "重要部検査" ? "重検明け試運転待ち" : "全検明け試運転待ち"), $"続けて入場した編成が、出場のあとの試運転待ちにならない（{w.Set(big)!.State}）");
+
+        // 前の版の記録: 修繕中は終わると試運転待ち。修繕がもう終わっている編成はそのまま
+        using var o = new World(dir);
+        var two = o.Cars.Days().Sets.Where(s => s is { Pool: "江原2連", Out: false, MajorIn: > 30 }).Select(s => s.Set).Take(2).ToList();
+        o.Edit(st =>
+        {
+            var (running, ended) = (st["Sets"]![two[0]]!, st["Sets"]![two[1]]!);
+            (running["OutUntil"], running["OutReason"]) = ((int)st["Day"]! + 1, "修繕");
+            (ended["OutUntil"], ended["OutReason"], ended["BackDay"], ended["BackFrom"]) = (0, null, (int)st["Day"]!, "修繕");
+        });
+        o.Cars.NextDay();
+        need(o.Set(two[0])!.State == Wait && o.Set(two[1]) is { State: "" }, "前の版の記録の修繕が正しく読めない");
     }
 
     /// <summary>併結した2編成の試運転、司令が決めた試運転、特急の編成の承認、起動し直し。</summary>

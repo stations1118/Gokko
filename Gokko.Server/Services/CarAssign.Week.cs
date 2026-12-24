@@ -204,7 +204,7 @@ public sealed partial class CarAssign
         var cells = order.ToDictionary(id => id, _ => new WeekCell[7]);
         var warnings = new List<string>();
         var moves = new List<WeekMove>();
-        void Move(int d, bool enter, string id, string work, bool trial = false) => moves.Add(new WeekMove(d, enter, id, info[id].Model, info[id].Cars, work, trial || !enter && work is Major or Overhaul, work is Major or Overhaul ? ShopOf(id) : Depot));
+        void Move(int d, bool enter, string id, string work, bool trial = false) => moves.Add(new WeekMove(d, enter, id, info[id].Model, info[id].Cars, work, trial || !enter && work is Major or Overhaul or Repair, work is Major or Overhaul ? ShopOf(id) : Depot));
         var trialUnyos = _rail.TrialUnyos();
         var trialDone = TrialDone();
         var poolsOn = new Dictionary<string, HashSet<string>>(); // 運行 → 入っている編成の表（今日から6日後までの見込み）
@@ -282,9 +282,16 @@ public sealed partial class CarAssign
                     waiting.Add(id);
                     continue;
                 }
-                // 重要部・全般検査明けは、試運転の充当と承認を車両部がするまで戻らない（この表の間は戻らないものとする）
+                // 修繕明け・重要部検査明け・全般検査明けは、試運転の充当と承認を車両部がするまで戻らない（この表の間は戻らないものとする）
                 if (IsWait(s.OutReason) || s.OutReason == Approval) { s.OutUntil = abs + 7; continue; }
-                if (s.OutReason is Major or Overhaul)
+                // 修繕のあいだに重要部・全般検査の日が来ていれば、続けて入場する（Advance と同じ）
+                if (s.OutReason == Repair && (s.MajorDay <= abs || s.Early is Major or Overhaul))
+                {
+                    EnterSim(s, abs, true);
+                    Move(d, true, id, s.OutReason!);
+                    continue;
+                }
+                if (s.OutReason is Major or Overhaul or Repair)
                 {
                     back.Add((id, s.OutReason));
                     (s.OutReason, s.OutUntil) = (WaitAfter(s.OutReason), abs + 7);
@@ -454,7 +461,7 @@ public sealed partial class CarAssign
             bool Free(string x, int day, Dictionary<string, (int Day, bool Big)?> forced)
             {
                 var s = sim[x];
-                if (s.OutUntil > 0) return !IsWait(s.OutReason) && s.OutReason != Approval && s.OutUntil + (s.OutReason is Major or Overhaul ? TrialMargin : 0) <= day;
+                if (s.OutUntil > 0) return !IsWait(s.OutReason) && s.OutReason != Approval && s.OutUntil + (s.OutReason is Major or Overhaul or Repair ? TrialMargin : 0) <= day;
                 return forced[x] is not { } f || day < f.Day || !f.Big && day >= f.Day + Math.Max(1, monthly?.Out ?? 1);
             }
             // 期限の前に入れてよいか: 検査から戻るまでの毎日、必ず入場する編成を除いても、同じ表の編成で運行を埋められる。

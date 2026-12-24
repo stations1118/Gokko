@@ -75,7 +75,7 @@ public sealed partial class CarAssign
         }
     }
 
-    /// <summary>休車明け・重要部検査明け・全般検査明けの編成が、試運転の列車に入っているか。</summary>
+    /// <summary>休車明け・修繕明け・重要部検査明け・全般検査明けの編成が、試運転の列車に入っているか。</summary>
     private bool OnTrial(CarAssignment a)
     {
         lock (_lock)
