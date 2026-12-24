@@ -39,9 +39,28 @@ public sealed partial class AiTrains : BackgroundService
     private const double DefaultStationCircuit = 150;
     private const double DefaultLineCircuit = 450;
     private const int MinDwellSeconds = 15;
-    /// <summary>折り返した列車を、遅れて着いても番線に止めておく時間（ロープレ時刻の秒）。乗務員が交代できるように。</summary>
-    private const int TurnbackHoldSeconds = 180;
     private const double ShuntSpeed = 25 / 3.6; // 入換の速さ
+    /// <summary>折り返した列車を、遅れて着いても番線に止めておく時間（ロープレ時刻の秒）の下限と上限。乗務員が交代できるように。</summary>
+    private const int TurnbackHoldMin = 90, TurnbackHoldMax = 180;
+    /// <summary>車内点検がある折り返し: 特急が館浜に着いたときは、上限の時間を止める。</summary>
+    private const string InspectionStation = "TH76", InspectionType = "特急";
+
+    /// <summary>折り返しの停車時間を下限〜上限（秒。両端を含む）から選ぶ。テストでは固定の値に差し替える。</summary>
+    public Func<int, int, int> PickTurnbackSeconds { get; set; } = (min, max) => Random.Shared.Next(min, max + 1);
+
+    /// <summary>
+    /// 折り返しの停車時間（秒）。折り返しごとに1回だけ決める。arrived は着いた列車、nextDep は次の列車の発時刻（番線に入る時刻が
+    /// ダイヤにない引上線経由では null）。ダイヤ上の折り返し時間のほうが短ければそれにする（定刻に着いた列車を遅らせない）が、下限は下回らない
+    /// </summary>
+    private int TurnbackSeconds(DiaTrain arrived, string stationId, TimeSpan? nextDep)
+    {
+        if (stationId == InspectionStation && arrived.Type == InspectionType) return TurnbackHoldMax;
+        var seconds = PickTurnbackSeconds(TurnbackHoldMin, TurnbackHoldMax);
+        if (nextDep is { } dep && DiaTime.TimeOfDay(arrived.Stops.LastOrDefault(s => s.StationId == stationId)?.Arr) is { } arr
+            && DiaTime.Wrap(dep - arr).TotalSeconds is var planned && planned < seconds)
+            seconds = (int)Math.Max(TurnbackHoldMin, planned);
+        return seconds;
+    }
 
     // ---- 三郷（ゲームの線区の新大路方の端。上りは1番線、下りは2番線） ----
     /// <summary>上りがここに入ったら、ExitSeconds（ロープレ時刻の秒）で消す: 13RT（1番線の先、新大路方の出口）。</summary>
@@ -1222,12 +1241,12 @@ public sealed partial class AiTrains : BackgroundService
             var stopNow = t.Plan[t.DwellIndex];
             var depAt = stopNow.Dep ?? stopNow.Arr;
             var ready = (utcNow - t.ArrivedUtc).TotalSeconds * _clock.Speed >= MinDwellSeconds && (depAt == null || nowGame == null || DiaTime.IsLater(nowGame.Value, depAt.Value));
-            // 折り返した列車: 遅れて着いても、着いてから3分は止める
-            if (t.TurnHold && nowGame is { } held)
+            // 折り返した列車: 遅れて着いても、着いてから決めた時間は止める
+            if (t.TurnHoldSeconds > 0 && nowGame is { } held)
             {
-                var until = (t.ArrivedGame ??= held) + TimeSpan.FromSeconds(TurnbackHoldSeconds);
+                var until = (t.ArrivedGame ??= held) + TimeSpan.FromSeconds(t.TurnHoldSeconds);
                 var left = DiaTime.Wrap(until - held);
-                if (left > TimeSpan.Zero && left <= TimeSpan.FromSeconds(TurnbackHoldSeconds))
+                if (left > TimeSpan.Zero && left <= TimeSpan.FromSeconds(t.TurnHoldSeconds))
                 {
                     t.TurnHolding = ready;
                     ready = false;
@@ -1354,7 +1373,7 @@ public sealed partial class AiTrains : BackgroundService
                 t.PlanIndex = t.DwellIndex + 1;
                 t.FromShunt = false;
                 t.CoupleStage = 0;
-                (t.TurnHold, t.ArrivedGame) = (false, null);
+                (t.TurnHoldSeconds, t.ArrivedGame) = (0, null);
                 t.Status = "走行中";
                 UpdateInfo(t);
                 return;
@@ -1539,6 +1558,7 @@ public sealed partial class AiTrains : BackgroundService
         var i = nd.Stops.FindIndex(s => s.StationId == here.StationId);
         var old = t.Number;
         NoteSpawned(number);
+        var arrived = t.Dia;
         t.Number = number;
         t.Dia = nd;
         (t.CutStation, t.CutRest, t.CutWasStop) = (null, null, false);
@@ -1548,8 +1568,8 @@ public sealed partial class AiTrains : BackgroundService
         t.StartTrack = -1;
         t.FromShunt = true;
         t.ShuntMoved = false;
-        // 引上線などで折り返した: 番線に入ってから3分は止める（着いた時刻は、番線に入ったときに入れ直す）
-        if (dir != wasDir) (t.TurnHold, t.ArrivedGame) = (true, null);
+        // 引上線などで折り返した: 番線に入ってから止める（着いた時刻は、番線に入ったときに入れ直す）
+        if (dir != wasDir) (t.TurnHoldSeconds, t.ArrivedGame) = (TurnbackSeconds(arrived, here.StationId, null), null);
         t.Plan.Clear();
         foreach (var s in nd.Stops.Skip(Math.Max(0, i)))
         {
@@ -1804,10 +1824,11 @@ public sealed partial class AiTrains : BackgroundService
     private void Become(Train t, string number, DiaTrain nd, Dir dir, StationDef st, int track, string platform, int i, TimeSpan? depFallback, DateTime utcNow)
     {
         NoteSpawned(number);
+        // 向きが変わる（折り返し）なら、着いてからしばらく止める。着いた時刻と種別は変わる前の列車のもの
+        if (dir != t.Dir)
+            (t.TurnHoldSeconds, t.ArrivedGame) = (TurnbackSeconds(t.Dia, st.Id, DiaTime.TimeOfDay(nd.Stops[i].Dep) ?? depFallback), t.ArrivedGame ?? _clock.Now);
         t.Number = number;
         t.Dia = nd;
-        // 向きが変わる（折り返し）なら、着いてから3分は止める。着いた時刻は変わる前の列車のもの
-        if (dir != t.Dir) (t.TurnHold, t.ArrivedGame) = (true, t.ArrivedGame ?? _clock.Now);
         // 前の列番の打ち切り（特発臨の元の列車は発駅で打ち切り）の印は外す。残すと、打ち切りが外れたときに、前の列番の打ち切った先の駅を
         // 新しい列番の停車駅のあとに足し戻してしまう（浜園で特発臨 9684C（新野崎行）に変わった 1684C が、新野崎で折り返さず江ノ原へ向かった）
         (t.CutStation, t.CutRest, t.CutWasStop) = (null, null, false);
@@ -3618,8 +3639,8 @@ public sealed partial class AiTrains : BackgroundService
         /// <summary>司令員の「その場で待機」で止まっている（AiTrains.Voice.cs）。運転再開の指示まで動かない。</summary>
         public bool VoiceHold { get; set; }
         public bool Dwelling { get; set; }
-        /// <summary>折り返した列車。番線に着いてから <see cref="TurnbackHoldSeconds"/> は発車しない。</summary>
-        public bool TurnHold { get; set; }
+        /// <summary>折り返した列車が、番線に着いてから発車しない時間（秒。折り返しでなければ 0）。</summary>
+        public int TurnHoldSeconds { get; set; }
         /// <summary>今の番線に着いたロープレ時刻（折り返しの停車を数える）。</summary>
         public TimeSpan? ArrivedGame { get; set; }
         /// <summary>折り返しの停車で待っている（遅れに数えない）。</summary>

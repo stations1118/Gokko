@@ -15,7 +15,7 @@ public static class WaitingTrainCheck
     {
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
-        foreach (var check in new Action<string, Action<bool, string>>[] { Returned, Behind, Waiting, DispatchPair, Turnback })
+        foreach (var check in new Action<string, Action<bool, string>>[] { Returned, Behind, Waiting, DispatchPair, TurnbackLate, TurnbackOnTime, TurnbackExpress })
             try { check(root, Need); }
             catch (Exception e) { bad.Add($"{check.Method.Name}: {e}"); }
         Console.WriteLine($"出現待ち・折り返し・組の進路: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
@@ -92,32 +92,45 @@ public static class WaitingTrainCheck
         need(w.Routes.DispatchRouteList().Count == 0, "25LD を取り消しても、22L が残る");
     }
 
-    /// <summary>遅れて館浜に着いた自動運転の列車は、折り返しても、着いてから3分は発車しない。</summary>
-    private static void Turnback(string root, Action<bool, string> need)
+    /// <summary>遅れて館浜に着いた自動運転の列車は、折り返しても、90〜180秒は発車しない。</summary>
+    private static void TurnbackLate(string root, Action<bool, string> need) =>
+        Turnback(root, need, "1399C", "1498C", "14:05:00", null, heldAt: "14:06:05", goAt: "14:08:01");
+
+    /// <summary>定刻に着いた 1881C は、選んだ時間が長くても、ダイヤの折り返し（110秒）で発車する。</summary>
+    private static void TurnbackOnTime(string root, Action<bool, string> need) =>
+        Turnback(root, need, "1881C", "1880C", "18:26:10", 180, heldAt: "18:27:20", goAt: "18:28:05");
+
+    /// <summary>館浜に着いた特急は、車内点検があるので、選んだ時間が短くても180秒は止まる。</summary>
+    private static void TurnbackExpress(string root, Action<bool, string> need) =>
+        Turnback(root, need, "1815A", "回1914A", "19:27:00", 90, heldAt: "19:29:20", goAt: "19:30:05");
+
+    /// <summary>
+    /// arriving を at に館浜へ出して next に折り返させ、heldAt から20秒はまだ発車せず、goAt には発車することを見る。
+    /// pick は停車時間の乱数の代わりの値（null なら乱数のまま）。
+    /// </summary>
+    private static void Turnback(string root, Action<bool, string> need, string arriving, string next, string at, int? pick, string heldAt, string goAt)
     {
-        const string Arriving = "1399C", Next = "1498C";
-        using var w = Start(root, "14:05:00");
-        var (ok, message) = w.Ai.Add(Arriving, 0, "館浜");
-        need(ok, $"前提: {Arriving} を館浜に出す（{message}）");
+        using var w = Start(root, at);
+        if (pick is { } seconds) w.Ai.PickTurnbackSeconds = (_, _) => seconds;
+        var (ok, message) = w.Ai.Add(arriving, 0, "館浜");
+        need(ok, $"前提: {arriving} を館浜に出す（{message}）");
 
         using var stop = new CancellationTokenSource();
         w.Ai.StartAsync(stop.Token).Wait();
-        w.Errors.Lines.Clear();
         void Live(double seconds, Func<bool> done)
         {
             for (var until = DateTime.UtcNow.AddSeconds(seconds); DateTime.UtcNow < until && !done(); Thread.Sleep(50)) w.Turn();
         }
-        AiTrains.View? Turned() => w.Ai.List().FirstOrDefault(t => t.Train == Next);
+        AiTrains.View? Turned() => w.Ai.List().FirstOrDefault(t => t.Train == next);
 
         Live(30, () => Turned() != null);
-        need(Turned() != null, $"前提: {Next} に折り返す（{string.Join("・", w.Ai.List().Select(t => t.Train + " " + t.Status))}／{message}／{string.Join(" / ", w.Errors.Lines.Take(5))}）");
-        // 着いて2分半: まだ発車しない（直す前は、停車15秒で発車した）
-        w.Clock.Set(TimeSpan.Parse("14:07:30"), true);
+        need(Turned() != null, $"前提: {next} に折り返す（{string.Join("・", w.Ai.List().Select(t => t.Train + " " + t.Status))}）");
+        w.Clock.Set(TimeSpan.Parse(heldAt), true);
+        Live(19, () => Turned()?.SpeedKmh > 0);
+        need(Turned() is { SpeedKmh: 0 }, $"{next}: {heldAt} より前に発車した（{Turned()?.Status}）");
+        w.Clock.Set(TimeSpan.Parse(goAt), true);
         Live(20, () => Turned()?.SpeedKmh > 0);
-        need(Turned() is { SpeedKmh: 0 }, $"着いてから3分たたないうちに発車した（{Turned()?.Status}）");
-        w.Clock.Set(TimeSpan.Parse("14:08:30"), true);
-        Live(20, () => Turned()?.SpeedKmh > 0);
-        need(Turned() is { SpeedKmh: > 0 }, $"3分たっても発車しない（{Turned()?.Status}）");
+        need(Turned() is { SpeedKmh: > 0 }, $"{next}: {goAt} に発車しない（{Turned()?.Status}）");
         w.Ai.StopAsync(default).Wait();
     }
 }
