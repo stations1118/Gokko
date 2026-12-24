@@ -13,6 +13,8 @@ public sealed record CarAssignment(string Unyo, string Table, string Outcome, IR
 
     /// <summary>特発臨で途中から編成を入れ替えた運行の、入れ替えたあとの車両（「1561 から 4321F(4)」）。なければ空。</summary>
     public string Later { get; init; } = "";
+    /// <summary>後運用の差し替えで行き先が変わるときの文（「1485C から 運行84」）。</summary>
+    public string Turn { get; init; } = "";
 
     public int Cars => Parts.Sum(p => p.Cars);
 
@@ -107,7 +109,8 @@ public sealed partial class CarAssign
             EnsureExtra();
             // 並びは運行番号の順。S・T など英字の付く運行（地下鉄・長野区の車両）は、英字ごとに下へまとめる。取り消した臨時列車の運行は出さない
             var live = LiveUnyos();
-            var list = _byUnyo.Keys.Union(_manual.Keys).Where(live.Contains).Select(u => WithLater(_manual.GetValueOrDefault(u) ?? _byUnyo[u]))
+            var moves = Moves();
+            var list = _byUnyo.Keys.Union(_manual.Keys).Where(live.Contains).Select(u => WithTurn(WithLater(_manual.GetValueOrDefault(u) ?? _byUnyo[u]), moves))
                 .OrderBy(a => Suffix(a.Unyo), StringComparer.Ordinal).ThenBy(a => a.Unyo, Gokko.Common.Unyo.Comparer).ToList();
             // 同じ編成を2つの運行に出しているとき（手で決めるときに断るので、ふつうは出ない。念のため）。前運用でつながる臨時列車は同じ編成でよい
             var twice = list.Where(a => !a.Outcome.StartsWith(FromPrevious)).SelectMany(a => a.Parts.Where(p => p.Set != null).Select(p => (p.Set!, a.Unyo))).GroupBy(x => x.Item1).Where(g => g.Count() > 1)
