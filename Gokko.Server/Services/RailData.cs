@@ -578,6 +578,9 @@ public sealed class RailData
 
     public DiaTrain? DiaOf(string train) => Dia.GetValueOrDefault(NormalizeTrain(train));
 
+    /// <summary>列番の運行番号（後運用の差し替えを反映）。ダイヤにない列番は null。</summary>
+    public string? UnyoOfNumber(string train) => DiaOf(train) is { } d ? Turns.UnyoOf(d) : null;
+
     // ---- 試運転（所定の臨時列車）: 普段は走らせず、司令が選んだ運行番号だけ走らせる。選択は再起動で「なし」に戻る ----
     private volatile HashSet<string> _trialsOn = new();
 

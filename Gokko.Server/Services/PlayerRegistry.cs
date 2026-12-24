@@ -131,6 +131,9 @@ public sealed class PlayerInfo
     /// <summary>ユーザーの列車として数える列番（入換で動かしている人は、残した在線の列番）。</summary>
     public string CountedTrainNumber => ShuntTrain ?? TrainNumber;
 
+    /// <summary>自動運転の列車が引上線で折り返し作業を終える時刻（ロープレ時刻）。それまで入換の進路を要求しない。</summary>
+    public TimeSpan? TurnbackWorkUntil { get; set; }
+
     public PlayerInfo Clone()
     {
         var copy = (PlayerInfo)MemberwiseClone();
@@ -379,12 +382,18 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
     /// <summary>同じ運番でも別の編成で走る2つの列番か（特発臨で車両を交換した運行。Program.cs で CarAssign につなぐ）。</summary>
     public Func<string, string, bool>? DifferentCars { get; set; }
 
-    /// <summary>列番の運番（列番の付け方から求めた運行番号）。解・連の列車など、読めなければ null。</summary>
+    /// <summary>
+    /// ダイヤにある列番の運行番号（後運用の差し替え・途中折返しを反映。Program.cs で TurnChanges につなぐ）。ダイヤになければ null。
+    /// 参加者のロックの中から呼ぶので、つなぐ先は参加者の一覧を呼ばないこと。
+    /// </summary>
+    public Func<string, string?>? DiaUnyo { get; set; }
+
+    /// <summary>列番の運番。ダイヤにない列番は、列番の付け方から求める。解・連の列車など、読めなければ null。</summary>
     private string? UnyoOf(string number)
     {
         var n = NormalizeTrainNumber(number);
         if (n.Length == 0 || n.StartsWith('解') || n.StartsWith('連')) return null;
-        return Gokko.Common.Unyo.FromTrain(n);
+        return DiaUnyo?.Invoke(n) is { Length: > 0 } unyo ? unyo : Gokko.Common.Unyo.FromTrain(n);
     }
 
     private static string NormalizeTrainNumber(string number) => RailData.NormalizeTrain(number ?? "");
