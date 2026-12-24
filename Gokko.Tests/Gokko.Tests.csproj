@@ -22,6 +22,7 @@
     <Compile Include="..\Gokko.Client\MonitorControl.cs" Link="Client\MonitorControl.cs" />
     <Compile Include="..\Gokko.Client\AspectResize.cs" Link="Client\AspectResize.cs" />
     <Compile Include="..\Gokko.Client\OpenDoorSides.cs" Link="Client\OpenDoorSides.cs" />
+    <Compile Include="..\Gokko.Client\CrewSpeedCap.cs" Link="Client\CrewSpeedCap.cs" />
     <EmbeddedResource Include="..\Gokko.Client\Data\Pantograph.csv" LogicalName="Pantograph.csv" />
     <Reference Include="TrainCrewInput">
       <HintPath>..\Gokko.Client\lib\TrainCrewInput.dll</HintPath>
