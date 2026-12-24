@@ -1122,6 +1122,7 @@ public sealed partial class AiTrains : BackgroundService
         // ダイヤの表が差し替わったら（臨時停車の時刻・臨時列車の適用で「終点のあと」を差し替えた列車など）、新しい表の列車を読む。
         // 進路の判断（RouteEngine）は毎周期読み直しているので、こちらだけ古い「終点のあと」で折り返さないようにする
         if (_rail.Dia.TryGetValue(t.Dia.Number, out var curDia) && !ReferenceEquals(curDia, t.Dia)) t.Dia = curDia;
+        t.TurnHolding = false;
         Extend(t);
         if (!t.Shunting) RefreshEventStops(t);
         if (!t.Shunting) ApplyCut(t);
@@ -1222,7 +1223,6 @@ public sealed partial class AiTrains : BackgroundService
             var depAt = stopNow.Dep ?? stopNow.Arr;
             var ready = (utcNow - t.ArrivedUtc).TotalSeconds * _clock.Speed >= MinDwellSeconds && (depAt == null || nowGame == null || DiaTime.IsLater(nowGame.Value, depAt.Value));
             // 折り返した列車: 遅れて着いても、着いてから3分は止める
-            t.TurnHolding = false;
             if (t.TurnHold && nowGame is { } held)
             {
                 var until = (t.ArrivedGame ??= held) + TimeSpan.FromSeconds(TurnbackHoldSeconds);

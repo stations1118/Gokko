@@ -42,6 +42,7 @@ public static class WaitingTrainCheck
         var before = Open(w, Other);
         need(before.Contains("12L"), $"前提: 1215A が大道寺の場内 12L を取る（{string.Join(" ", before)}）");
 
+        w.Report("1215A", ["DF1T"], 0, conn: Other); // 場内の手前で止まった
         w.Report("1383C", ["TH65_12LT"]);
         for (var i = 0; i < 3; i++) w.Turn();
         need(w.Routes.HasRun(User), "先に出る 1383C が出現待ちのまま");
@@ -49,7 +50,7 @@ public static class WaitingTrainCheck
         need(Open(w, User).Contains("6L"), $"1383C の出発が開かない（{w.Routes.GetOutput(User)?.Message}）");
     }
 
-    /// <summary>ダイヤで後の列車が現れたときは、順序を変えず、出現待ちのまま。待っている列車の在線は、ほかの列車の信号に入れない。</summary>
+    /// <summary>ダイヤで後の列車が現れたときは、順序を変えず、出現待ちのまま。鎖錠中の在線は、信号の計算に入れたまま（番線に実際にいるかもしれない）。</summary>
     private static void Behind(string root, Action<bool, string> need)
     {
         using var w = Start(root, "13:00:30");
@@ -61,7 +62,7 @@ public static class WaitingTrainCheck
         for (var i = 0; i < 3; i++) w.Turn();
         need(!w.Routes.HasRun(User), "ダイヤで後の 1215A が、先の 1383C より先に受け付けられた");
         need(Open(w, Other).Contains("12L"), "先の 1383C の場内が取り消された");
-        need(w.Routes.WaitingConnections(w.Players.Snapshot()).SetEquals([User]), "鎖錠中の出現待ちの在線が、信号に入っている");
+        need(!PlayerRegistry.NotYetOnTrack(w.Players.Get(User)!), "鎖錠中の出現待ちの在線が、信号から外れた");
     }
 
     /// <summary>交代前で待つ人の在線は、ほかの列車の信号に入れない（館浜3番の 1382C と 1383C）。走っていれば入れる。</summary>
@@ -74,10 +75,10 @@ public static class WaitingTrainCheck
         w.Turn();
         need(w.Players.Get(User)?.AppearReason?.StartsWith(PlayerRegistry.HandoverPrefix, StringComparison.Ordinal) == true,
             $"前提: 1382C は交代前で待つ（{w.Players.Get(User)?.AppearReason}）");
-        need(w.Routes.WaitingConnections(w.Players.Snapshot()).SetEquals([User]), "交代前の人の在線が、信号に入っている");
+        need(PlayerRegistry.NotYetOnTrack(w.Players.Get(User)!), "交代前の人の在線が、信号に入っている");
         w.Report("1382C", ["TH76_5LCT"], 20);
         w.Turn();
-        need(w.Routes.WaitingConnections(w.Players.Snapshot()).Count == 0, "走っている出現待ちの列車の在線が、信号から外れた");
+        need(!PlayerRegistry.NotYetOnTrack(w.Players.Get(User)!), "走っている出現待ちの列車の在線が、信号から外れた");
     }
 
     /// <summary>司令員が新野崎の 25LD を取る・取り消すと、組の 22L（第2入換）も一緒に取る・取り消す。</summary>

@@ -14,6 +14,8 @@ public sealed partial class RouteEngine
     private sealed class DispatchRouteItem
     {
         public required RouteDef Def { get; init; }
+        /// <summary>組の進路として一緒に取ったときの、主の進路（25LD と一緒に取った 22L）。主の取消で一緒に取り消す。</summary>
+        public RouteDef? With { get; init; }
         public required RouteCommand Command { get; init; }
         public DateTime TakenUtc { get; init; }
 
@@ -42,13 +44,13 @@ public sealed partial class RouteEngine
             if (!_data.Routes.TryGetValue((interlock, routeName), out var def)) return (false, $"{interlock} に進路 {routeName} はありません");
             var stName = _data.Line.StationName(def.StationId);
             var mine = _dispatch.FirstOrDefault(d => d.Def == def);
-            // 組で開ける進路（新野崎の 25LD と 22L = 第2入換）。ゲームは関連進路を自動で開けないので、一緒に取る・取り消す
-            var related = def.Related.Select(n => _data.Routes.GetValueOrDefault((interlock, n))).OfType<RouteDef>().ToList();
+            // 組で開ける入換の進路（新野崎の 25LD と 22L = 第2入換）。ゲームは関連進路を自動で開けないので、一緒に取る・取り消す
+            var related = def.Kind.Contains("入換") ? def.Related.Select(n => _data.Routes.GetValueOrDefault((interlock, n))).OfType<RouteDef>().ToList() : [];
             if (!set)
             {
                 if (mine == null) return (false, $"{stName} {routeName} は司令員の進路として取っていません");
                 _dispatch.Remove(mine);
-                _dispatch.RemoveAll(d => related.Contains(d.Def));
+                _dispatch.RemoveAll(d => d.With == def);
                 PublishDispatch();
                 _log.Note($"{InstructionSource.Dispatcher.Label}: 進路 {stName} {routeName} を取消（手動介入）");
                 return (true, $"{stName} {routeName} を取り消しました");
@@ -92,6 +94,7 @@ public sealed partial class RouteEngine
                 _dispatch.Add(new DispatchRouteItem
                 {
                     Def = d,
+                    With = d == def ? null : def,
                     TakenUtc = DateTime.UtcNow,
                     Command = new RouteCommand
                     {

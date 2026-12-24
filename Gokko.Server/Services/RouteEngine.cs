@@ -1296,8 +1296,11 @@ public sealed partial class RouteEngine
                     continue;
                 }
 
-                if (AppearBlocker(p) is var (blocker, onTrain) && blocker != null && !(!onTrain && YieldToAppearing(p, number, requested, blocker, now)))
+                var blockers = AppearBlockers(p);
+                var onTrain = blockers.Any(b => b.Occupied);
+                if (blockers.Count > 0 && (onTrain || !YieldToAppearing(p, number, requested, blockers.Select(b => b.Run).ToList(), now)))
                 {
+                    var blocker = blockers.FirstOrDefault(b => b.Occupied == onTrain).Run;
                     // 踏みつぶし（ほかの列車がいる回路）・鎖錠中（ほかの列車の進路がかかった回路）: 在線として受け付けない。運転士には理由を出す（無視はできない）
                     _appear[p.ConnectionId] = (number, onTrain
                         ? $"踏みつぶし: {blocker.Train} がいる軌道回路に現れました（{blocker.Train} が抜けたら始まります）"
@@ -1483,61 +1486,68 @@ public sealed partial class RouteEngine
 
     /// <summary>
     /// 現れた列車（まだサーバーの列車になっていない）の踏んでいる軌道回路に、他の列車がいる、
-    /// または他の列車がまだ入っていない（これから通る）開通中・要求中の進路がかかっていれば、その列車。
+    /// または他の列車がまだ入っていない（これから通る）開通中・要求中の進路がかかっていれば、その列車（全部）。
     /// </summary>
-    private (TrainRun? Run, bool Occupied) AppearBlocker(PlayerInfo p)
+    private List<(TrainRun Run, bool Occupied)> AppearBlockers(PlayerInfo p)
     {
+        var found = new List<(TrainRun, bool)>();
         var mine = p.TrackCircuits.ToHashSet();
-        if (mine.Count == 0) return (null, false);
+        if (mine.Count == 0) return found;
         foreach (var r in _runs.Values)
         {
             if (r.ConnId == p.ConnectionId) continue;
             // 切り離した車両（解874・そこから折り返した 回933）は、元の列車（874・975）と同じ番線に現れる
             if ((SplitOriginOf(RailData.NormalizeTrain(p.TrainNumber)) != null) != (SplitOriginOf(r.Train) != null)) continue;
-            if (r.Player.TrackCircuits.Any(mine.Contains)) return (r, true);
+            if (r.Player.TrackCircuits.Any(mine.Contains)) found.Add((r, true));
             // 進路に入ったあとも、列車がまだ通っていない回路（番線に入りきるまでの番線など）にいれば待つ。入った進路を見ないと、
             // 遅れて館浜に入ってくる列車が場内に入ったとたん、その番線に出した自動運転の列車が始まって出発進路を要求し、入ってくる列車が番線に入れない
-            if (r.Requests.Any(q => !q.Released && q.CancelledUtc == null && LiveCircuits(r, q).Any(mine.Contains))) return (r, false);
+            else if (r.Requests.Any(q => !q.Released && q.CancelledUtc == null && LiveCircuits(r, q).Any(mine.Contains))) found.Add((r, false));
         }
 
-        return (null, false);
+        return found;
     }
 
     /// <summary>
     /// 鎖錠中の出現待ちのうち、現れた列車がダイヤ（司令員の出発順序があればその順）で先に出る列車なら、後ろの列車のまだ入っていない進路を取り消して受け付ける。
-    /// 待たせると、後ろの列車は場内が開いても番線に入れず、現れた列車は後ろの列車の進路が抜けるのを待って、お互いに進めなくなる
-    /// （12/24 大道寺4番の 1383C と 1215A）。順序は変えない。ダイヤ運転でない・番線にいない・人が取った進路・列車が進路に入っているときは、そのまま待たせる
+    /// 待たせると、後ろの列車は現れた列車の在線で場内が停止のまま入れず、現れた列車は後ろの列車の進路が抜けるのを待って、お互いに進めなくなる
+    /// （12/24 大道寺4番の 1383C と 1215A）。順序は変えない。進路のかかる列車が何本かあれば、全部がこの条件のときだけ
     /// </summary>
-    private bool YieldToAppearing(PlayerInfo p, string number, string requested, TrainRun blocker, DateTime now)
+    private bool YieldToAppearing(PlayerInfo p, string number, string requested, List<TrainRun> blockers, DateTime now)
     {
         if (!DiaMode || TrainInfo(number) is not { } info || (_data.DiaOf(number) ?? _data.DiaOf(requested)) is not { } dia) return false;
         var mine = p.TrackCircuits.ToHashSet();
-        var stations = blocker.Requests.Where(q => !q.Released && q.CancelledUtc == null && LiveCircuits(blocker, q).Any(mine.Contains))
-            .Select(q => q.Station).Distinct().ToList();
-        if (stations.Count == 0) return false;
-        var open = new List<(StationRun St, List<RouteReq> Reqs)>();
-        foreach (var st in stations)
+        var open = new List<(TrainRun Blocker, StationRun St, List<RouteReq> Reqs)>();
+        foreach (var blocker in blockers)
         {
-            if (!st.St.TrackCircuit.Values.Any(mine.Contains)) return false; // 駅間に現れたときは、順序が分からないので待たせる
-            if (HandledByPerson(st.St.Id) || PanelControlled(blocker, st) || _central.IsForced(blocker.Train, st.St.Id) || st.ForceArrive || st.ForceDepart) return false;
-            var reqs = OpenRequests(blocker, st).ToList();
-            if (reqs.Any(r => r.Manual || r.Entered || r.Def.Circuits.Any(blocker.Player.TrackCircuits.Contains))) return false;
+            var stations = blocker.Requests.Where(q => !q.Released && q.CancelledUtc == null && LiveCircuits(blocker, q).Any(mine.Contains))
+                .Select(q => q.Station).Distinct().ToList();
+            if (stations.Count == 0) return false;
+            foreach (var st in stations)
+            {
+                if (!st.St.TrackCircuit.Values.Any(mine.Contains)) return false; // 駅間に現れたときは、順序が分からないので待たせる
+                if (HandledByPerson(st.St.Id) || PanelControlled(blocker, st) || _central.IsForced(blocker.Train, st.St.Id) || st.ForceArrive || st.ForceDepart) return false;
+                var reqs = OpenRequests(blocker, st).ToList();
+                if (reqs.Any(r => r.Manual || r.Entered || r.Def.Circuits.Any(blocker.Player.TrackCircuits.Contains))) return false;
+                // 人が運転して接近区間を走っている列車の目の前では、信号を変えない
+                if (!PlayerRegistry.IsVirtual(blocker.ConnId) && Math.Abs(blocker.Player.ReportedSpeed) >= 1
+                    && reqs.Any(r => !CanCancelQuietly(blocker, st, r.Def))) return false;
 
-            var manual = info.Dir == blocker.Dir ? CentralOrder(st.St.Id, info.Dir)?.ToList() : null;
-            var (mineAt, theirsAt) = (manual?.IndexOf(number) ?? -1, manual?.IndexOf(blocker.Train) ?? -1);
-            if (mineAt >= 0 && theirsAt >= 0)
-            {
-                if (mineAt > theirsAt) return false;
+                var manual = info.Dir == blocker.Dir ? CentralOrder(st.St.Id, info.Dir)?.ToList() : null;
+                var (mineAt, theirsAt) = (manual?.IndexOf(number) ?? -1, manual?.IndexOf(blocker.Train) ?? -1);
+                if (mineAt >= 0 && theirsAt >= 0)
+                {
+                    if (mineAt > theirsAt) return false;
+                }
+                else
+                {
+                    if (dia.Stops.FirstOrDefault(s => s.StationId == st.St.Id) is not { } stop || DiaTime.TimeOfDay(stop.Dep ?? stop.Arr) is not { } myDep) return false;
+                    if (DiaSec(blocker, st.St.Id, depart: true) is not { } theirDep || DiaTime.DaySec(myDep.TotalSeconds) >= theirDep) return false;
+                }
+                open.Add((blocker, st, reqs));
             }
-            else
-            {
-                if (dia.Stops.FirstOrDefault(s => s.StationId == st.St.Id) is not { } stop || DiaTime.TimeOfDay(stop.Dep ?? stop.Arr) is not { } myDep) return false;
-                if (DiaSec(blocker, st.St.Id, depart: true) is not { } theirDep || DiaTime.DaySec(myDep.TotalSeconds) >= theirDep) return false;
-            }
-            open.Add((st, reqs));
         }
 
-        foreach (var (st, reqs) in open)
+        foreach (var (blocker, st, reqs) in open)
         {
             foreach (var r in reqs) r.CancelledUtc = now;
             if (reqs.Any(r => !r.Departure)) (st.Arrive, st.ArriveWait) = (GroupState.None, "");
@@ -1545,19 +1555,7 @@ public sealed partial class RouteEngine
             _log.Note($"出現: {number} が{st.St.Name}に現れたので、ダイヤで後の {blocker.Train} の {string.Join("・", reqs.Select(r => r.Def.Name))} を取消（{number} が出てから取り直します）");
         }
 
-        return true;
-    }
-
-    /// <summary>
-    /// 出現待ちで止まっている列車の接続ID（交代前・列番の手入力待ち・踏みつぶし・鎖錠中など）。ほかの列車の信号の計算には、在線を入れない:
-    /// まだ受け付けていない列車の在線で、着く列車の場内が停止のままになる（12/24 館浜3番で、交代を待つ 1382C が 1383C を止めた）。
-    /// 走っている出現待ちの列車は、実際に線路を走っているので入れる
-    /// </summary>
-    public HashSet<string> WaitingConnections(IEnumerable<PlayerInfo> players)
-    {
-        lock (_lock)
-            return players.Where(p => (p.AppearReason != null || _appear.ContainsKey(p.ConnectionId)) && Math.Abs(p.ReportedSpeed) < 1)
-                .Select(p => p.ConnectionId).ToHashSet();
+        return open.Count > 0;
     }
 
     /// <summary>列車が要求している・開いている進路の、まだ使う軌道回路（自動運転の列車を出す番線を選ぶため。ゲームにまだ開いていない進路も含む）。</summary>
