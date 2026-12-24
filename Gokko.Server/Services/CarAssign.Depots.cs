@@ -3,7 +3,7 @@ namespace Gokko.Server.Services;
 /// <summary>
 /// 編成の所属と、修繕明け・重要部検査明け・全般検査明けの試運転・承認。
 /// ・所属と「重検・全検の入場先」は Data/CarSets.csv。列車検査・月検査はどの車庫でもでき、重要部検査・全般検査は新長野検車区か南吉岡検車区だけでできる
-/// ・重要部検査・全般検査を出場した編成は「試運転待ち」になる。車両部が試運転の運行に充当すると「承認待ち」になり、承認すると運用に戻る。どちらも、操作があるまで日が進んでも待ち続ける
+/// ・重要部検査・全般検査を出場した編成は「試運転待ち」になる。車両部が試運転の運行に充当する（線区の外の検車区では［試運転］）と「承認待ち」になり、承認すると運用に戻る。どちらも、操作があるまで日が進んでも待ち続ける
 /// ・列車検査・月検査と、休車明けの試運転（CarAssign.Rest.cs）は、承認なしで運用に戻る
 /// </summary>
 public sealed partial class CarAssign
@@ -25,7 +25,19 @@ public sealed partial class CarAssign
     private string ShopOf(string id) => _tables.Depots.TryGetValue(id, out var d) ? d.Shop : Shops[0];
 
     /// <summary>
+    /// 検査・作業をした所が線区の外なら、その検車区の名前（線区内の試運転の運行は使わず、検車区の側で試運転をする）。江ノ原検車区なら ""。
+    /// 重要部検査・全般検査は入場先、修繕・休車・月検査は江ノ原検車区。作業の場所が変わったら、ここを直す。
+    /// </summary>
+    private string TrialAt(string id, SetState s)
+    {
+        var work = s.OutReason switch { WaitRepair => Repair, WaitMajor => Major, WaitOverhaul => Overhaul, _ => s.BackFrom };
+        var place = work is Major or Overhaul ? ShopOf(id) : Depot;
+        return place == Depot ? "" : place;
+    }
+
+    /// <summary>
     /// 修繕明け・重要部検査明け・全般検査明けの編成を、今日の試運転の運行に充当する（unyo が空なら、充当を取り消して試運転待ちに戻す）。
+    /// 線区の外の検車区で検査した編成は、unyo に「試運転」を渡すと、検車区の側で試運転をしたものとして承認待ちにする。
     /// 返すのは、だめなときの理由（よければ null）。
     /// </summary>
     public string? SetTrial(string? set, string? unyo)
@@ -59,6 +71,14 @@ public sealed partial class CarAssign
             return null;
         }
         if (!IsWait(s.OutReason)) return $"{id} は試運転待ちではありません";
+        if (TrialAt(id, s) is { Length: > 0 } away)
+        {
+            if (unyo.Trim() != Trial) return $"{id} は{away}で試運転をします（試運転の運行には入れられません）";
+            (s.OutReason, s.TrialUnyo, s.TrialDay) = (Approval, null, st.Day);
+            Note($"{id} が{away}で試運転（承認待ち）");
+            RepinSets([id]);
+            return null;
+        }
         if (Gokko.Common.Unyo.Normalize(unyo) is not { } u || !_rail.TrialUnyos().Contains(u)) return $"運行{unyo} は試運転の運行ではありません";
         if (Effective().GetValueOrDefault(u) is { Count: > 0 } on) return $"運行{u} は {string.Join("+", Tokens(on))} が使っています";
         if (SetManualCore(u, id, ByRollingStock) is { } bad) return bad;
@@ -110,7 +130,7 @@ public sealed partial class CarAssign
         var eff = Effective();
         var on = (_pendingTrials ?? _rail.TrialsOn).ToHashSet(); // 日が進んだ直後は、まだ伝えていない今日の試運転
         var changed = new List<string>();
-        foreach (var (id, s) in st.Sets.Where(kv => kv.Value.OutReason == Approval && kv.Value.TrialDay == st.Day))
+        foreach (var (id, s) in st.Sets.Where(kv => kv.Value.OutReason == Approval && kv.Value.TrialDay == st.Day && kv.Value.TrialUnyo != null)) // 検車区の側の試運転は、運行を持たない
         {
             var u = s.TrialUnyo ?? "";
             if (eff.GetValueOrDefault(u)?.Any(p => p.Set == id) == true) continue;
@@ -119,7 +139,7 @@ public sealed partial class CarAssign
             changed.Add(id);
         }
         foreach (var u in _rail.TrialUnyos())
-            foreach (var id in (eff.GetValueOrDefault(u) ?? []).Where(p => p.Set != null && IsWait(S(p.Set).OutReason)).Select(p => p.Set!))
+            foreach (var id in (eff.GetValueOrDefault(u) ?? []).Where(p => p.Set != null && IsWait(S(p.Set).OutReason) && TrialAt(p.Set, S(p.Set)).Length == 0).Select(p => p.Set!))
             {
                 var s = S(id);
                 (s.OutReason, s.TrialUnyo, s.TrialDay) = (Approval, u, st.Day);

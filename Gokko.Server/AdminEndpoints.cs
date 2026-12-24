@@ -35,7 +35,7 @@ public static class AdminEndpoints
             // 日をまたぐ運用: 何日目・その日の試運転・編成ごとの様子（走行キロ・検査）・入場出場の記録
             day, trials, log,
             fleet = setViews.Select(v => new { set = v.Set, pool = v.Pool, model = v.Model, cars = v.Cars, km = v.Km, where = v.Where, sinceMonthly = v.SinceMonthly, nextMajor = v.NextMajor, majorIn = v.MajorIn, @out = v.Out, repair = v.Repair, early = v.Early, plan = v.Plan, tonight = v.Tonight,
-                dailyIn = v.DailyIn, monthlyIn = v.MonthlyIn, majorKmLeft = v.MajorKmLeft, rest = v.Rest, trial = v.Trial, home = v.Home, shop = v.Shop, state = v.State, trialRun = v.TrialRun, trialAfter = v.TrialAfter }),
+                dailyIn = v.DailyIn, monthlyIn = v.MonthlyIn, majorKmLeft = v.MajorKmLeft, rest = v.Rest, trial = v.Trial, home = v.Home, shop = v.Shop, state = v.State, trialRun = v.TrialRun, trialAfter = v.TrialAfter, trialAt = v.TrialAt }),
             // 差し替えの候補: 編成（どの運行で走行中か）と、編成番号のない車両
             catalog = new
             {
