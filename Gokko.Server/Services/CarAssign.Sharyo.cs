@@ -120,7 +120,7 @@ public sealed partial class CarAssign
             {
                 var s = S(id);
                 if (s.OutUntil > 0 && s.OutReason is Rest or Trial) return $"{id} は、休車明けの試運転が済むまで運用に入れられません";
-                if (s.OutUntil > 0 && (s.OutReason is Repair or Major or Overhaul or Approval || IsWait(s.OutReason))) return $"{id} は{StateText(s.OutReason)}です。終わったあと、試運転と承認が済むまで運用に入れられません";
+                if (s.OutUntil > 0 && (s.OutReason is Repair or Major or Overhaul or Approval || IsWait(s.OutReason) || IsFerryState(s.OutReason))) return $"{id} は{StateText(s.OutReason)}です。終わったあと、試運転と承認が済むまで運用に入れられません";
                 if (s.OutUntil > st.Day + 1) return $"{id} は{s.OutReason}中です（{DateText(s.OutUntil - 1)}まで）";
                 if (!string.IsNullOrEmpty(s.Early)) return $"{id} は{s.Early}を早めています（次の夜に入場します）";
                 // 今夜 車庫にいる編成だけ（今日走っていない・今日の運行が車庫で夜を越す）

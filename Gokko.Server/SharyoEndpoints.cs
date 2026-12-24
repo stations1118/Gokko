@@ -72,7 +72,14 @@ public static class SharyoEndpoints
         g.MapPost("/cars/trial", (HttpContext ctx, TrialRequest req, CarAssign cars, CrewRoster crew, IncidentManager incidents) =>
         {
             if (cars.SetTrial(req.Set, req.Unyo) is { } err) return Results.BadRequest(new { message = err });
-            incidents.Note(string.IsNullOrWhiteSpace(req.Unyo) ? $"車両の割り当て（{Who(ctx, crew)}）: {req.Set} の試運転の充当を取り消す" : req.Unyo.Trim() == "試運転" ? $"車両の割り当て（{Who(ctx, crew)}）: {req.Set} を検車区の試運転で承認待ちにする" : $"車両の割り当て（{Who(ctx, crew)}）: {req.Set} を試運転（運行{req.Unyo}）に充当");
+            incidents.Note(string.IsNullOrWhiteSpace(req.Unyo) ? $"車両の割り当て（{Who(ctx, crew)}）: {req.Set} の試運転の充当を取り消す" : req.Unyo.Trim() == "試運転" ? $"車両の割り当て（{Who(ctx, crew)}）: {req.Set} を検車区の試運転で返却待ちにする" : $"車両の割り当て（{Who(ctx, crew)}）: {req.Set} を試運転（運行{req.Unyo}）に充当");
+            return Results.Ok(new { ok = true });
+        });
+        // 重要部・全般検査の回送に編成を充てる（unyo が空なら取り消す）
+        g.MapPost("/cars/ferry", (HttpContext ctx, TrialRequest req, CarAssign cars, CrewRoster crew, IncidentManager incidents) =>
+        {
+            if (cars.SetFerry(req.Set, req.Unyo) is { } err) return Results.BadRequest(new { message = err });
+            incidents.Note(string.IsNullOrWhiteSpace(req.Unyo) ? $"車両の割り当て（{Who(ctx, crew)}）: {req.Set} の回送の充当を取り消す" : $"車両の割り当て（{Who(ctx, crew)}）: {req.Set} を回送（運行{req.Unyo}）に充当");
             return Results.Ok(new { ok = true });
         });
         // 修繕明け・重検明け・全検明けの試運転の承認（車両部だけ。承認すると運用に戻る）

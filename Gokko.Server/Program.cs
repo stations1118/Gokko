@@ -137,6 +137,8 @@ app.Services.GetRequiredService<Gokko.Server.Services.RadioVoice.RadioTextServic
     var carAssign = app.Services.GetRequiredService<CarAssign>();
     var carAi = app.Services.GetRequiredService<AiTrains>();
     carAssign.TrialsDecided += unyos => carAi.SetTrials(unyos);
+    carAssign.FerryCanceled += numbers => carAi.RemoveNumbers(numbers);
+    app.Services.GetRequiredService<TempTrains>(); // 検査の回送をダイヤに重ねてから、日の変わり目の割り当てをする
     carAi.SetTrials(carAssign.Start());
 }
 

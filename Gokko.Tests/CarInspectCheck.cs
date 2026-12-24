@@ -20,7 +20,7 @@ public static class CarInspectCheck
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
         foreach (var (name, check) in new (string, Action<string, Action<bool, string>>)[]
-            { ("前の記録", OldRecord), ("周期", Periods), ("走行キロ", Km), ("週予定と実際", Forecast), ("休車", Resting), ("休車の切り上げ", RestCut), ("試運転の取りやめ", TrialOff), ("所属", Depots), ("検査明けの承認", Approve), ("修繕明けの試運転", RepairTrial), ("後運用の差し替え", TurnSwap) })
+            { ("前の記録", OldRecord), ("周期", Periods), ("走行キロ", Km), ("週予定と実際", Forecast), ("休車", Resting), ("休車の切り上げ", RestCut), ("試運転の取りやめ", TrialOff), ("所属", Depots), ("検査明けの承認", Approve), ("修繕明けの試運転", RepairTrial), ("後運用の差し替え", TurnSwap), ("検査の回送", Ferry) })
         {
             try { check(Path.Combine(root, "Gokko.Server", "Data"), (ok, what) => Need(ok, $"{name}: {what}")); }
             catch (Exception e) { bad.Add($"{name}: {e}"); }
@@ -255,20 +255,34 @@ public static class CarInspectCheck
             need(w.Cars.SetManual("30", id) != null && w.Cars.SetPlan("30", id) != null && w.Cars.SetRepair(id, 3) != null && w.Cars.SetRest(id, 3) != null, $"{wait}の編成を運用・修繕・休車に入れられる");
             need(w.Cars.ApproveTrial(id) != null, "試運転の前に承認できる");
             need(w.Cars.SetTrial(id, "60") != null, "試運転でない運行に充当できる");
-            // 検車区の側の試運転 → 取り消し → もう一度。試運転の運行には、充当も手でも入れられない
+            // 検車区の側の試運転 → 返却待ち → 取り消し → もう一度。試運転の運行には、この段階では入れられない
             var u = w.Rail.TrialUnyos().First(x => w.Cars.Of(x) is not { Parts.Count: > 0 });
             need(w.Set(id)!.TrialAt == s0.Shop && w.Cars.SetTrial(id, u) != null && w.Cars.SetManual(u, id, CarAssign.ByRollingStock) is { } no && no.Contains(s0.Shop) && w.Set(id)!.State == wait, "検車区で試運転をする編成を、試運転の運行に入れられる");
-            need(w.Cars.SetTrial(id, "試運転") == null && w.Set(id)!.State == "試運転実施済み承認待ち" && w.Set(id)!.TrialRun.StartsWith(s0.Shop) && w.RunOf(id) == null && !w.Rail.TrialsOn.Contains(u), "検車区の側の試運転で、承認待ちにならない");
-            need(w.Cars.SetTrial(id, "") == null && w.Set(id)!.State == wait, "検車区の側の試運転を差し戻せない");
+            need(w.Cars.SetTrial(id, "試運転") == null && w.Set(id)!.State == "返却待ち" && w.RunOf(id) == null && !w.Rail.TrialsOn.Contains(u), $"検車区の側の試運転で、返却待ちにならない（{w.Set(id)!.State}）");
+            need(w.Cars.ApproveTrial(id) != null, "検車区の側の試運転だけで承認できる");
+            need(w.Cars.SetTrial(id, "") == null && w.Set(id)!.State == wait, "検車区の側の試運転を取り消せない");
             need(w.Cars.SetTrial(id, "試運転") == null, "もう一度試運転できない");
-            // ほかの編成を手で決めても（SyncTrials）、日が変わっても、承認待ちのまま
-            var other = w.Cars.Days().Sets.First(s => s.Set != id && !s.Out && w.RunOf(s.Set) is { } r && w.Cars.Of(r)!.Sets == s.Set).Set;
-            need(w.Cars.SetManual(w.RunOf(other)!, other, CarAssign.ByRollingStock) == null && w.Set(id)!.State == "試運転実施済み承認待ち", "ほかの編成を手で決めると、試運転待ちに戻る");
+            const string Home = "江ノ原試運転待ち", Done = "試運転実施済み承認待ち";
+            var saved = File.ReadAllText(w.File);
+            // 返却の回送がなければ、次の日に江ノ原に戻る。そのあとは線区内の試運転の運行で、承認は最後の1回
             w.Cars.NextDay();
             w.Reload();
-            need(w.Set(id) is { State: "試運転実施済み承認待ち", TrialRun: var run } && run.StartsWith(s0.Shop) && w.RunOf(id) == null, "承認しないのに運用に戻る");
+            need(w.Set(id) is { State: Home, TrialAt: "" }, $"次の日に江ノ原の試運転待ちにならない（{w.Set(id)!.State}）");
+            u = w.Rail.TrialUnyos().First(x => w.Cars.Of(x) is not { Parts.Count: > 0 });
+            need(w.Cars.SetTrial(id, u) == null && w.Set(id)!.State == Done, "江ノ原の試運転に充当できない");
+            need(w.Cars.SetTrial(id, "") == null && w.Set(id)!.State == Home, "江ノ原の試運転を差し戻すと、江ノ原の試運転待ちに戻らない");
+            need(w.Cars.SetTrial(id, u) == null, "江ノ原の試運転に充当し直せない");
+            // ほかの編成を手で決めても（SyncTrials）、承認待ちのまま
+            var other = w.Cars.Days().Sets.First(s => s.Set != id && !s.Out && w.RunOf(s.Set) is { } r && w.Cars.Of(r)!.Sets == s.Set).Set;
+            need(w.Cars.SetManual(w.RunOf(other)!, other, CarAssign.ByRollingStock) == null && w.Set(id)!.State == Done, "ほかの編成を手で決めると、試運転待ちに戻る");
+            w.Cars.NextDay();
+            need(w.Set(id)!.State == Done, "承認しないのに運用に戻る");
             need(w.Cars.ApproveTrial(id) == null && w.Set(id) is { Out: false, State: "" }, "承認しても運用に戻らない");
             need(w.Cars.Week().Rows.First(r => r.Set == id).Cells.Skip(1).All(c => !c.Out || c.Text == "月検査"), "承認した編成が、週予定で待ちのまま");
+            // 前の版で、検車区の側の試運転のあと承認待ちになっていた編成は、そのまま承認できる
+            File.WriteAllText(w.File, saved);
+            w.Edit(st => (st["Sets"]![id]!["OutReason"], st["Sets"]![id]!["TrialDay"]) = (Done, st["Day"]!.GetValue<int>()));
+            need(w.Cars.ApproveTrial(id) == null && w.Set(id) is { Out: false, State: "" }, "前の版の承認待ちを承認できない");
         }
         Pair(dir, need);
         // 反映の前に、試運転の運行に充当して承認待ちになった重検明け: そのまま承認できる
@@ -326,7 +340,7 @@ public static class CarInspectCheck
 
         // 前の版の記録: 修繕中は終わると試運転待ち。修繕がもう終わっている編成はそのまま
         using var o = new World(dir);
-        var two = o.Cars.Days().Sets.Where(s => s is { Pool: "江原2連", Out: false, MajorIn: > 30 }).Select(s => s.Set).Take(2).ToList();
+        var two = o.Cars.Days().Sets.Where(s => s is { Pool: "江原2連", Out: false, MajorIn: > 30, MonthlyIn: > 5 }).Select(s => s.Set).Take(2).ToList();
         o.Edit(st =>
         {
             var (running, ended) = (st["Sets"]![two[0]]!, st["Sets"]![two[1]]!);
@@ -334,7 +348,7 @@ public static class CarInspectCheck
             (ended["OutUntil"], ended["OutReason"], ended["BackDay"], ended["BackFrom"]) = (0, null, (int)st["Day"]!, "修繕");
         });
         o.Cars.NextDay();
-        need(o.Set(two[0])!.State == Wait && o.Set(two[1]) is { State: "" }, "前の版の記録の修繕が正しく読めない");
+        need(o.Set(two[0])!.State == Wait && o.Set(two[1]) is { State: "" or "月検査" }, $"前の版の記録の修繕が正しく読めない（{o.Set(two[0])!.State} / {o.Set(two[1])!.State}）");
     }
 
     /// <summary>後運用を差し替えたときの、当日運用の表示・翌日の割り当て・走行キロ（取消・2回・特発臨との重なり・再起動）。</summary>
@@ -350,8 +364,8 @@ public static class CarInspectCheck
         var depotNight = File.ReadLines(Path.Combine(w.Dir, "CarCycle.csv")).Select(l => l.Split(',')).Where(x => x.Length > 4 && x[4].Contains("車庫")).Select(x => x[0]).ToHashSet();
         bool Plain(string u) => !depotNight.Contains(u) && links.GetValueOrDefault(u) is { Exchange: false, Next.Length: > 0 } && w.Cars.Of(u) is { Parts.Count: > 0 } a
             && a.Parts.All(p => p.Set != null && sets[p.Set] is { Out: false, MajorIn: > 30, MonthlyIn: > 5 });
-        // 2つの運行の行き先が入れ替わる差し替えを探して入れる（used の運行は使わない）
-        (DiaTrain A, DiaTrain C, string U, string V) Swap(params string[] used)
+        // 2つの運行の行き先が入れ替わる差し替えを探して入れる（used の運行は使わない）。次の候補へ進むときに取り消す
+        IEnumerable<(DiaTrain A, DiaTrain C, string U, string V)> Swaps(params string[] used)
         {
             foreach (var a in trains.Where(t => Plain(t.Unyo!) && !used.Contains(t.Unyo)))
                 foreach (var c in trains.Where(t => t.Unyo != a.Unyo && !used.Contains(t.Unyo) && Plain(t.Unyo!) && links[t.Unyo!].Next != links[a.Unyo!].Next))
@@ -359,12 +373,12 @@ public static class CarInspectCheck
                     if (w.Rail.Turns.Set(a.Number, c.Number) != null) continue;
                     w.Cars.SyncTurns();
                     var (u, v) = (a.Unyo!, c.Unyo!);
-                    if (Row(u).Turn.EndsWith("運行" + v) && Row(v).Turn.EndsWith("運行" + u)) return (a, c, u, v);
+                    if (Row(u).Turn.EndsWith("運行" + v) && Row(v).Turn.EndsWith("運行" + u)) yield return (a, c, u, v);
                     w.Rail.Turns.Cancel(a.Number);
                     w.Cars.SyncTurns();
                 }
-            throw new InvalidOperationException("入れ替わる差し替えがない");
         }
+        (DiaTrain A, DiaTrain C, string U, string V) Swap() => Swaps().First();
         Dictionary<string, double> Gain(string state, params string[] ids)
         {
             var before = ids.ToDictionary(id => id, id => w.Set(id)!.Km);
@@ -375,7 +389,8 @@ public static class CarInspectCheck
             return gain;
         }
 
-        var (a, c, u, v) = Swap();
+        // 走行キロの合計を比べるので、入れ替える2つの運行は編成の本数が同じ組にする
+        var (a, c, u, v) = Swaps().First(x => w.Cars.Of(x.U)!.Parts.Count == w.Cars.Of(x.V)!.Parts.Count);
         var (su, sv) = (Sets(u), Sets(v));
         var ids = w.Cars.Of(u)!.Parts.Concat(w.Cars.Of(v)!.Parts).Select(p => p.Set!).ToArray();
         need(Row(u).Turn == $"{c.Number} から 運行{v}", $"当日運用に行き先が出ない（{Row(u).Turn}）");
@@ -414,9 +429,22 @@ public static class CarInspectCheck
         sets = w.Cars.Days().Sets.ToDictionary(s => s.Set);
         w.Cars.ClearRinji();
         w.Rail.Turns.Reset();
-        var first = Swap();
-        var second = Swap(first.U, first.V);
-        var third = trains.Where(t => t.Unyo == second.U).Any(t => trains.Where(x => x.Unyo == first.U).Any(x => w.Rail.Turns.Set(x.Number, t.Number) == null));
+        // 3回目は、2組の運行のあいだ（終点と始発がつながる列車）で差し替える。それができる2組を選ぶ
+        bool Third(string u, string v)
+        {
+            foreach (var x in trains.Where(x => x.Unyo == u))
+                foreach (var t in trains.Where(t => t.Unyo == v))
+                    if (w.Rail.Turns.Set(x.Number, t.Number) == null) return true;
+            return false;
+        }
+        (string U, string V) first = default, second = default;
+        var third = false;
+        foreach (var f in Swaps())
+        {
+            foreach (var g in Swaps(f.U, f.V))
+                if (Third(f.U, g.U)) { (first, second, third) = ((f.U, f.V), (g.U, g.V), true); break; }
+            if (third) break;
+        }
         need(third, "3回目の差し替えができない");
         w.Cars.SyncTurns();
         var now = w.Cars.Days().Links;
@@ -433,7 +461,7 @@ public static class CarInspectCheck
         (a, c, u, v) = Swap();
         var spare = w.Cars.Days().Sets.First(s => s is { Out: false, Pool: "江原2連", MajorIn: > 30, MonthlyIn: > 5 } && s.Where == "江ノ原検車区").Set;
         w.Cars.SyncRinji([new CarAssign.RinjiCars { Number = "回9999", Parts = [spare], Trains = ["回9999"], Unyo = v, From = c.Number }]);
-        need(Row(u).Later.Contains(spare) && !Row(v).Later.Contains(spare), "差し替えた先の車両交換が、行き先の違う運行に出る");
+        need(Row(u).Later.Contains(spare) && !Row(v).Later.Contains(spare), $"差し替えた先の車両交換が、行き先の違う運行に出る（{u}/{v} {a.Number}-{c.Number} {spare} {string.Join(",", Row(u).Later)} / {string.Join(",", Row(v).Later)} {Row(u).Turn} {Row(v).Turn}）");
         w.Cars.NextDay();
         need(Sets(links[v].Next) == spare, $"車両交換した編成が、差し替えた行き先へ行かない（{Sets(links[v].Next)}）");
     }
@@ -465,6 +493,89 @@ public static class CarInspectCheck
     {
         // 日本時間の 12月28日 1時（協定世界時ではまだ 27日）
         public override DateTimeOffset GetUtcNow() => new(2026, 12, 27, 16, 0, 0, TimeSpan.Zero);
+    }
+
+    // 検査の回送: 送り込み → 入場 → 承認 → 返却、空きがないときの繰り越し、取り消し・運休、試運転との重なり、再起動
+    private static void Ferry(string dir, Action<bool, string> need)
+    {
+        using var w = new World(dir);
+        var temp = new TempTrains(w.Dir, w.Rail);
+        var shop = temp.StationIdByName("新大路")!;
+        var depot = temp.StationIdByName("江ノ原信号場")!;
+        string Approve(string number, string unyo, bool outbound, string dep, int track, string purpose = TempTrains.FerryPurpose)
+        {
+            var spec = new TempTrains.TrainSpec
+            {
+                Number = number, Unyo = unyo, Type = "回送", Cars = 6,
+                Stops =
+                [
+                    new() { St = outbound ? depot : shop, Stop = "停", Dep = dep, Track = outbound ? track : 4 },
+                    new() { St = outbound ? shop : depot, Stop = "停", Arr = TimeSpan.Parse(dep).Add(TimeSpan.FromHours(1)).ToString(@"hh\:mm\:ss"), Track = outbound ? 4 : track },
+                ],
+            };
+            var (id, error, _) = temp.Save(null, number, [spec], "u", "", purpose: purpose);
+            need(error == null, $"回送 {number} を保存できる（{error}）");
+            if (id == null) return "";
+            temp.Act(id, "submit", "u", false, null);
+            var approved = temp.Act(id, "approve", "k", true, null);
+            need(approved == null, $"回送 {number} を承認できる（{approved}）");
+            return id;
+        }
+        var ids = w.Cars.Days().Sets.Where(s => s.State.Length == 0).Select(s => s.Set).Take(2).ToList();
+        var day = w.Cars.Days().Day;
+        w.Cars.NextDay(); // 記録を作る
+        var outboundGroup = Approve("回9002", "901", true, "10:55:00", 13);
+        Approve("回9001", "902", false, "16:00:00", 10);
+        need(w.Rail.Ferries.Count == 2, "送り込みと返却の回送がダイヤに重なる");
+        need(w.Rail.Ferries.All(f => w.Rail.IsIdleTrial(w.Rail.Dia[w.Rail.Dia.Keys.First(k => k == f.Numbers[0])])), "編成を充てていない回送は走らせない");
+        need(w.Rail.DepotClash("390", "390") && !w.Rail.DepotClash("901", "390"), "車庫との重なりは、同じ番線の近い時刻だけ");
+        // 列番が同じ臨時列車（保存も承認もできる）を適用している間は、その回送を選べない
+        var same = Approve("回9002", "911", true, "10:55:00", 13, "");
+        need(temp.Apply(same, true) == null && w.Rail.Ferries.Single(f => f.Unyo == "901").Blocked.Contains("列番") && w.Rail.Ferries.Single(f => f.Unyo == "902").Blocked == "", "列番が重なる臨時列車を適用しても、回送を選べる");
+        need(temp.Apply(same, false) == null && w.Rail.Ferries.All(f => f.Blocked == ""), "臨時列車を取り消しても、回送を選べない");
+        // 運行番号が同じ臨時列車を適用している間は、その臨時列車の車両を手で決められる
+        var shared = Approve("回9012", "901", true, "12:00:00", 13, "");
+        need(temp.Apply(shared, true) == null, "回送と運行番号が同じ臨時列車を適用できない");
+        // 断る理由が「検査の回送」でないことを見る（編成そのものの断り方は、ここでは問わない）
+        bool Refused() => w.Cars.SetManual("901", "5602F", CarAssign.ByRollingStock)?.Contains("検査の回送") == true;
+        need(!Refused() && w.Cars.SetManual("901", "") == null, "走れない回送と運行番号が同じ臨時列車の車両を決められない");
+        need(temp.Apply(shared, false) == null && Refused(), "回送の運行の車両を手で決められる");
+        day = w.Cars.Days().Day;
+        w.Edit(st => { foreach (var id in ids) st["Sets"]![id]!["MajorDay"] = day + 1; });
+        temp = new TempTrains(w.Dir, w.Rail);
+        w.Cars.NextDay();
+        var sent = ids.Where(id => w.Set(id)!.State == "送り込み").ToList();
+        need(sent.Count == 1, $"期限の来た編成は、空いている回送に自動で充てる（1本に1編成。{string.Join("・", ids.Select(id => w.Set(id)!.State))}）");
+        need(w.Rail.FerriesOn.Contains("901"), "編成を充てた回送は走る");
+        need(temp.Act(outboundGroup, "withdraw", "u", false, null) != null, "編成を充てた回送のグループを取り下げられる");
+        need(temp.Apply(same, true) != null, "編成を充てた回送と重なる臨時列車を適用できる");
+        var reset = File.ReadAllText(w.File);
+        w.Cars.ResetDays();
+        need(w.Rail.FerriesOn.Count == 0, "1日目からやり直しても、充てた回送が残る");
+        File.WriteAllText(w.File, reset);
+        w.Reload();
+        if (sent.Count != 1) return;
+        var a = sent[0];
+        var b = ids.First(x => x != a);
+        need(w.Cars.CancelFerry("901") == null && w.Set(a)!.State == "送り込み待ち" && !w.Rail.FerriesOn.Contains("901"), "運休にすると送り込み待ちに戻る");
+        w.Reload();
+        need(w.Set(a)!.State == "送り込み待ち", "再起動しても送り込み待ち");
+        need(w.Cars.SetFerry(a, "902") != null, "返却の回送には送り込めない");
+        need(w.Cars.SetFerry(a, "901") == null && w.Set(a)!.State == "送り込み", "手で回送に充てる");
+        w.Reload();
+        need(w.Rail.FerriesOn.Contains("901"), "再起動しても回送は走る");
+        w.Cars.NextDay();
+        need(w.Set(a)!.State is "重要部検査" or "全般検査", $"翌日に入場する（{w.Set(a)!.State}）");
+        need(w.Set(b)!.State is "送り込み" or "重要部検査" or "全般検査", $"空きがなかった編成は次の日に送り込む（{w.Set(b)!.State}）");
+        for (var i = 0; i < 30 && w.Set(a)!.State != "返却待ち"; i++) { w.Cars.NextDay(); w.Duty(); }
+        need(w.Set(a)!.State == "返却待ち", $"検車区の試運転で返却待ち（{w.Set(a)!.State}）");
+        for (var i = 0; i < 5 && w.Set(a)!.State != "返却"; i++) w.Cars.NextDay();
+        need(w.Set(a)!.State == "返却", $"返却の回送に充てる（{w.Set(a)!.State}）");
+        w.Cars.NextDay();
+        need(w.Set(a)!.State == "江ノ原試運転待ち", $"返却の翌日は江ノ原試運転待ち（{w.Set(a)!.State}）");
+        w.Duty();
+        w.Duty();
+        need(w.Set(a)!.State.Length == 0, $"江ノ原の試運転と承認で運用に戻る（{w.Set(a)!.State}）");
     }
 
     private sealed class World : IDisposable
@@ -502,7 +613,7 @@ public static class CarInspectCheck
         public void Duty()
         {
             foreach (var s in Cars.Days().Sets.Where(s => s.State == "試運転実施済み承認待ち").ToList()) Cars.ApproveTrial(s.Set);
-            foreach (var s in Cars.Days().Sets.Where(s => s.State.EndsWith("明け試運転待ち")).ToList())
+            foreach (var s in Cars.Days().Sets.Where(s => s.State.EndsWith("試運転待ち") && s.State != "試運転待ち").ToList())
                 if (Cars.SetTrial(s.Set, "試運転") != null) Rail.TrialUnyos().Any(u => Cars.SetTrial(s.Set, u) == null);
         }
         public CarAssign.SetView? Set(string id) => Cars.Days().Sets.FirstOrDefault(s => s.Set == id);

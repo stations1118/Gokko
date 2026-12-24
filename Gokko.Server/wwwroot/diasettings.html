@@ -314,6 +314,7 @@
   <section id="carAssignSec" data-fit="860" data-group="運行" data-title="車両の割り当て">
     <h2>車両の割り当て</h2>
     <div id="carWarn"><div id="carAssignError" style="font-weight:bold" hidden></div><div id="carProblems"></div></div>
+    <div id="carFerry"></div>
     <div id="carAssign" class="muted">読み込み中…</div>
     <details id="carFleetBox" style="margin-top:8px"><summary>編成の様子（走行キロ・検査・修繕）</summary><div id="carFleet" class="muted">読み込み中…</div></details>
     <details id="carLogBox" style="margin-top:4px"><summary>入場・出場の記録</summary><div id="carLog" class="muted"></div></details>
@@ -1301,6 +1302,10 @@
         + (j.rows.some((r) => r.limit) ? `<div><b>⚠ 運用制限に合いません:</b> ${j.rows.filter((r) => r.limit).map((r) => `運行${esc(r.unyo)}（${esc(r.limit)}）`).join("　")}</div>` : "")
         + (over.length ? `<div><b>⚠ 6両を超えています:</b> ${over.map((r) => `運行${esc(r.unyo)}（${r.cars}両）`).join("　")}</div>` : "");
       GokkoDia.patch($("carProblems"), warn);
+      // 今日走る検査の回送
+      const ferries = (j.ferryRuns || []).filter((r) => r.set);
+      GokkoDia.patch($("carFerry"), ferries.map((r) => `<div>検査の回送 運行${esc(r.unyo)}（${r.outbound ? "送り込み" : "返却"}・${esc(r.dep)}発）${esc(r.set)}
+          <button data-ferry-cancel="${esc(r.unyo)}">運休</button></div>`).join(""));
       const html = (j.rows.length === 0 ? `<div class="muted">割り当てた運行はありません</div>`
           : `<table class="ft ca" style="font-size:12px">${GokkoDia.cols(64, 0, 62, 326, 64, 100, 88)}<tr class="muted"><td>運行</td><td>形式・組成</td><td>両数</td><td>編成番号</td><td>分類</td><td>前の日から</td><td>今夜</td></tr>${j.rows.map((r) => `<tr data-k="${esc(r.unyo)}">
               <td style="white-space:nowrap"><b>運行${esc(r.unyo)}</b></td>
@@ -1388,9 +1393,20 @@
     const below = r.bottom + 4;
     picker.style.top = (below + picker.offsetHeight > innerHeight - 8 ? Math.max(4, r.top - picker.offsetHeight - 4) : below) + "px";
   }
-  // 修繕
+  // 修繕・検査の回送の運休
   document.getElementById("carAssignSec").addEventListener("click", async (ev) => {
     const b = ev.target.closest("button");
+    if (b?.dataset.ferryCancel) {
+      const unyo = b.dataset.ferryCancel;
+      if (!confirm(`回送の運行${unyo} を運休にしますか？`)) return;
+      gokkoDiaMsg.clear();
+      try {
+        await api("POST", { unyo }, "/api/dia/cars/ferry/cancel");
+        gokkoDiaMsg.ok(`回送の運行${unyo} を運休にしました`);
+        load();
+      } catch (e) { $("carAssignError").textContent = e.message; $("carAssignError").hidden = false; }
+      return;
+    }
     if (!b || !b.dataset.carRepair) return;
     const errBox = $("carAssignError");
     gokkoDiaMsg.clear();

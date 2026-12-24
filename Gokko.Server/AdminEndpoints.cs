@@ -29,11 +29,15 @@ public static class AdminEndpoints
         var nagano = cars.NaganoCars();
         var (day, trials, setViews, log, links) = cars.Days();
         var by = cars.ManualByAll();
+        var (ferryRuns, ferrySets) = cars.FerryView();
         return new
         {
             decidedUtc = decided, gameTime, problems,
             // 日をまたぐ運用: 何日目・その日の試運転・編成ごとの様子（走行キロ・検査）・入場出場の記録
             day, trials, log,
+            // 検査の回送: 承認済みの回送と、送り込み・返却を待つ編成
+            ferryRuns = ferryRuns.Select(r => new { unyo = r.Unyo, outbound = r.Outbound, dep = r.Dep, numbers = r.Numbers, set = r.Set, blocked = r.Blocked }),
+            ferrySets = ferrySets.Select(x => new { set = x.Set, model = x.Model, cars = x.Cars, outbound = x.Outbound, state = x.State, unyo = x.Unyo, shop = x.Shop }),
             fleet = setViews.Select(v => new { set = v.Set, pool = v.Pool, model = v.Model, cars = v.Cars, km = v.Km, where = v.Where, sinceMonthly = v.SinceMonthly, nextMajor = v.NextMajor, majorIn = v.MajorIn, @out = v.Out, repair = v.Repair, early = v.Early, plan = v.Plan, tonight = v.Tonight,
                 dailyIn = v.DailyIn, monthlyIn = v.MonthlyIn, majorKmLeft = v.MajorKmLeft, rest = v.Rest, trial = v.Trial, home = v.Home, shop = v.Shop, state = v.State, trialRun = v.TrialRun, trialAfter = v.TrialAfter, trialAt = v.TrialAt }),
             // 差し替えの候補: 編成（どの運行で走行中か）と、編成番号のない車両
@@ -364,6 +368,13 @@ public static class AdminEndpoints
         {
             if (cars.SetManual(req.Unyo, req.Text) is { } err) return Results.BadRequest(new { message = err });
             incidents.Note(string.IsNullOrWhiteSpace(req.Text) ? $"車両の割り当て: 運行{req.Unyo} を元に戻す" : $"車両の割り当て: 運行{req.Unyo} を {req.Text.Trim()} にする");
+            return Results.Ok(new { ok = true });
+        });
+        // 検査の回送の運休。編成は送り込み待ち・返却待ちに戻る
+        dia.MapPost("/cars/ferry/cancel", (CarManualRequest req, CarAssign cars, IncidentManager incidents) =>
+        {
+            if (cars.CancelFerry(req.Unyo) is { } err) return Results.BadRequest(new { message = err });
+            incidents.Note($"車両の割り当て: 回送の運行{req.Unyo} を運休");
             return Results.Ok(new { ok = true });
         });
         // 日をまたぐ運用: ［次の日へ］［1日目からやり直す］（ふだんは、ロープレ時刻を2時間より前へ戻すと次の日）
@@ -1304,9 +1315,12 @@ public static class AdminEndpoints
             return Results.Ok(new { ok = true, enabled = ai.Enabled });
         });
         // 試運転（所定の臨時列車）を走らせる運行番号。空なら1本も出さない
-        g.MapPost("/ai-trains/trial", (AiTrialRequest req, AiTrains ai, RailData rail) =>
+        g.MapPost("/ai-trains/trial", (AiTrialRequest req, AiTrains ai, RailData rail, CarAssign cars) =>
         {
-            var message = ai.SetTrials((req.Unyos ?? new()).Select(u => u.ValueKind == System.Text.Json.JsonValueKind.String ? u.GetString() : u.GetRawText()).OfType<string>());
+            var unyos = (req.Unyos ?? new()).Select(u => u.ValueKind == System.Text.Json.JsonValueKind.String ? u.GetString() : u.GetRawText()).OfType<string>().ToList();
+            foreach (var u in unyos)
+                if (cars.FerryClashing(u) is { } ferry) return Results.BadRequest(new { ok = false, message = $"運行{u} は、回送の運行{ferry} と車庫で重なります" });
+            var message = ai.SetTrials(unyos);
             return Results.Ok(new { ok = true, message, trialsOn = rail.TrialsOn });
         });
         g.MapPost("/ai-trains/add", (AiTrainRequest req, AiTrains ai) =>
