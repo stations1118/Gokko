@@ -1851,7 +1851,6 @@ public sealed partial class CrewController
     private const double BrakeSpeedTau = 1.5;     // 目指す速度との差を、何秒で戻すつもりで減速度を決めるか
     private const int NotchResendMs = 300;      // ゲームのノッチが送った値とこれだけ違っていたら、送り直す
     private const int CatchUpHoldMs = 800;      // 足し引きを変えたら、これだけは続ける（加速の側だけ。減速の側はすぐ）
-    private const double LimitMargin = 1.5;     // 加速の側に足すのは、制限速度・ATS の速度よりこれだけ下まで（km/h）
     private const double PlanDecel = 2.0;       // 先の制限まで減速しきれるかを見るときの減速度（km/h/s。ゆるめに見る）
     private const double PlanMargin = 20;       // 同じく、減速しきるのに要る距離に足す余裕（m）
     private const double PatternMaxDv = 3;      // ATS のパターン（P・停P・終端P）が出ている間、運転士より速くしてよい分（km/h）
@@ -1865,8 +1864,6 @@ public sealed partial class CrewController
     private const double DistCreepTau = 1.0;    // 距離優先: 止まっている運転士へ詰めるときの同じ値（短いほどきびきび）
     private const double DistKeepTolerance = 0.2; // 距離優先: 今の段の加速度が、欲しい加速度とこれより近ければ段を変えない（km/h/s）
     private const int DistStepMs = 200;         // 距離優先: 段を変えたら、これだけは続ける
-    private const double AtsFreeSpeed = 1000;   // ATS の速度がこれ以上（3000 など）なら、ATS は今の制限速度を見張っていない（超えても止められない）
-    private const double AtsBelow = 3;          // ATS が見張っている区間は、ATS の速度（制限速度 +5）よりこれだけ下を制限とみなす（km/h）
 
     /// <summary>
     /// 車掌のゲームへ送るノッチ。寄せ方は操作盤で切り替える（<see cref="CatchUpMode"/>）。
@@ -1880,7 +1877,7 @@ public sealed partial class CrewController
     /// ・加速の側は、制限速度・ATS の速度より少し下まで、先の制限までに減速しきれる間だけ。ATS の「接近」・ATS のブレーキのときは加速しない
     ///   （ATS のブレーキが動くと、ゲームが勝手に止めてずれがかえって広がるため）。ATS のパターン（P・停P・終端P）が出ている間は、
     ///   運転士より 3km/h 速いところまで
-    /// ・制限速度を超えそうなら、運転士のノッチにかかわらず N、超えたら B1、ATS の「接近」なら B2 以上にする
+    /// ・守る速度（<see cref="CrewSpeedCap"/>）を超えそうなら、運転士のノッチにかかわらず N、超えたら B1、ATS の「接近」なら B2 以上にする
     /// </summary>
     private (int Power, int Brake) CatchUp(DriverInput input, TciState s, long ageMs, long now)
     {
@@ -1898,19 +1895,18 @@ public sealed partial class CrewController
             return (input.Power, input.Brake);
         }
 
-        // 守る制限速度: ATS が見張っている区間は ATS の速度（制限速度 +5）より少し下、見張っていない区間（ATS の速度が 3000 など）は無し
-        // （フリー運転では 110km/h を超えても止められない）。ATS の速度が読めなければ、制限速度
-        var atsFree = s.AtsSpeed >= AtsFreeSpeed;
-        var limit = atsFree ? 999f : s.AtsSpeed > 0 ? (float)(s.AtsSpeed - AtsBelow) : s.SpeedLimit > 0 ? s.SpeedLimit : 999f;
         var atsWarning = s.AtsBrake || s.AtsState.Contains("接近");
         var atsPattern = !atsWarning && s.AtsState.Length > 0 && s.AtsState != "無表示"; // P・停P・終端P（パターンがあるだけ）
 
+        // 守る速度（距離優先で ATS の表示がなければ、速い運転士に合わせて ATS の速度の手前まで）
+        var cap = CrewSpeedCap.For(s.AtsSpeed, s.SpeedLimit, input.Speed, mode == "distance" && !atsWarning && !atsPattern);
+
         // 制限速度と先の制限から、今出してよい速度（先の制限まで、ゆるめの減速度で減速しきれる速度）。
         // 先の制限は ATS が見張るか分からないので見張るとみなすが、後ろにいる自分が運転士と同じ速度なら大丈夫なので、運転士の速度までは出してよい
-        var vAllow = (double)limit - LimitMargin;
+        var vAllow = cap.Max;
         if (s.NextSpeedLimit >= 0 && s.NextSpeedLimitDistance >= 0)
         {
-            var vn = Math.Max(0, s.NextSpeedLimit + 5 - AtsBelow - LimitMargin);
+            var vn = Math.Max(0, s.NextSpeedLimit + 5 - CrewSpeedCap.AtsBelow - CrewSpeedCap.LimitMargin);
             var d = Math.Max(0, s.NextSpeedLimitDistance - PlanMargin);
             var vPlan = Math.Sqrt(vn * vn + 7.2 * PlanDecel * d);
             if (vPlan < vAllow) vAllow = Math.Max(vPlan, Math.Min(input.Speed, vAllow));
@@ -1995,8 +1991,8 @@ public sealed partial class CrewController
         // 制限速度・ATS の守り（運転士のノッチにかかわらず）
         var guard = "";
         if (atsWarning) { adj = Math.Min(adj, -2); guard = "ATS"; }
-        else if (s.Speed > limit + 1) { adj = Math.Min(adj, -1); guard = "制限速度"; }
-        else if (s.Speed > limit - 1) { adj = Math.Min(adj, 0); guard = "制限速度"; }
+        else if (s.Speed > cap.BrakeAbove) { adj = Math.Min(adj, -1); guard = "制限速度"; }
+        else if (s.Speed > cap.CoastAbove) { adj = Math.Min(adj, 0); guard = "制限速度"; }
 
         var diff = adj - scale;
         _catchUpNote = guard.Length > 0 && diff < 0 ? $"{guard}で減速" : diff > 0 ? "寄せ 加速" : diff < 0 ? "寄せ 減速" : "";
@@ -2034,7 +2030,7 @@ public sealed partial class CrewController
     /// 距離優先のノッチ（力行はプラス、ブレーキはマイナス）。とにかく運転士のいる位置（±5m）を目指して走る。
     /// ・運転士のノッチにしばられない。運転士が N や定速で走っていても、後ろにいれば力行して追いつく。
     ///   力行は一番強い段（見込み P5。ゲームが受け付けなければその段まで）、ブレーキは B7 まで使う
-    /// ・目指す速度は「運転士の速度＋ずれ 1m あたり 2km/h（上限 30km/h）」。今出してよい速度（制限速度・先の制限・ATS）は超えない。
+    /// ・目指す速度は「運転士の速度＋ずれ 1m あたり 2km/h（上限 30km/h）」。今出してよい速度（制限速度・先の制限・ATS。<see cref="CrewSpeedCap"/>）は超えない。
     ///   ATS のパターンが出ていれば、運転士より 3km/h 速いところまで
     /// ・運転士がブレーキで止まろうとしている間と、止まったあとは、運転士が止まる位置（今の減速度から予測）をめがけて止まる。
     ///   その位置で止まるのに要る減速度を、そのまま出す（2.5km/h/s で止まれる速度までは、目指す速度で寄っていく）
