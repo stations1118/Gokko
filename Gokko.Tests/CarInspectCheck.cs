@@ -20,7 +20,7 @@ public static class CarInspectCheck
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
         foreach (var (name, check) in new (string, Action<string, Action<bool, string>>)[]
-            { ("前の記録", OldRecord), ("周期", Periods), ("走行キロ", Km), ("週予定と実際", Forecast), ("休車", Resting), ("休車の切り上げ", RestCut), ("試運転の取りやめ", TrialOff), ("所属", Depots), ("検査明けの承認", Approve), ("修繕明けの試運転", RepairTrial), ("後運用の差し替え", TurnSwap), ("検査の回送", Ferry) })
+            { ("前の記録", OldRecord), ("周期", Periods), ("走行キロ", Km), ("週予定と実際", Forecast), ("休車", Resting), ("休車の切り上げ", RestCut), ("試運転の取りやめ", TrialOff), ("所属", Depots), ("検査明けの承認", Approve), ("修繕明けの試運転", RepairTrial), ("後運用の差し替え", TurnSwap), ("検査の回送", Ferry), ("途中で折り返す回送", FerryViaTurn) })
         {
             try { check(Path.Combine(root, "Gokko.Server", "Data"), (ok, what) => Need(ok, $"{name}: {what}")); }
             catch (Exception e) { bad.Add($"{name}: {e}"); }
@@ -576,6 +576,42 @@ public static class CarInspectCheck
         w.Duty();
         w.Duty();
         need(w.Set(a)!.State.Length == 0, $"江ノ原の試運転と承認で運用に戻る（{w.Set(a)!.State}）");
+    }
+
+    // 検車区の側が大路で、途中の駅で番線を移って折り返し、列番が変わる回送
+    private static void FerryViaTurn(string dir, Action<bool, string> need)
+    {
+        using var w = new World(dir);
+        var temp = new TempTrains(w.Dir, w.Rail);
+        TempTrains.TrainSpec Run(string unyo, string number, string from, int fromTrack, string dep, string to, int toTrack, string arr) => new()
+        {
+            Number = number, Unyo = unyo, Type = "回送", Cars = 6,
+            Stops =
+            [
+                new() { St = temp.StationIdByName(from)!, Stop = "停", Dep = dep, Track = fromTrack },
+                new() { St = temp.StationIdByName(to)!, Stop = "停", Arr = arr, Track = toTrack }
+            ]
+        };
+        foreach (var (name, trains) in new[]
+        {
+            ("送り込み", new List<TempTrains.TrainSpec>
+            {
+                Run("396", "回9597", "江ノ原信号場", 11, "15:47:45", "浜園", 2, "15:55:00"),
+                Run("396", "回9696", "浜園", 1, "16:00:00", "大路", 2, "16:58:20")
+            }),
+            ("返却", new List<TempTrains.TrainSpec>
+            {
+                Run("398", "回9099", "大路", 2, "10:41:00", "新野崎", 4, "11:37:20"),
+                Run("398", "回9198", "新野崎", 2, "11:43:00", "江ノ原信号場", 11, "11:45:30")
+            })
+        })
+        {
+            var (id, error, warnings) = temp.Save(null, name, trains, "u", "", purpose: TempTrains.FerryPurpose);
+            need(error == null && !warnings.Any(x => x.Contains("検査の回送")), $"{name}を保存できない（{error} {string.Join(" ", warnings)}）");
+            need(temp.Act(id, "submit", "u", false, null) == null && temp.Act(id, "approve", "k", true, null) == null, $"{name}を承認できない");
+        }
+        var runs = string.Join(" / ", w.Rail.Ferries.OrderBy(f => f.Unyo).Select(f => $"{f.Unyo} {(f.Outbound ? "送り込み" : "返却")} {f.Dep:hh\\:mm} {string.Join(",", f.Numbers)} {f.Blocked}".TrimEnd()));
+        need(runs == "396 送り込み 15:47 回9597,回9696 / 398 返却 10:41 回9099,回9198", $"折り返す運行が、1つの回送にならない（{runs}）");
     }
 
     private sealed class World : IDisposable
