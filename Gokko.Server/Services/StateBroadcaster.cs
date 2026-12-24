@@ -201,7 +201,7 @@ public sealed class StateBroadcaster : BackgroundService
         var activeNames = active.Select(i => i.Crossing).ToList();
         var gameTime = _clock.NowText;
         var shared = players.Where(p => p.Mode == ShareMode.Shared && p.InGame).ToList();
-        var occupancy = Occupancy.Of(shared); // 在線共有の列車がいる回路（1人ごとに全員の回路を集め直さないように、1回だけ数える）
+        var occupancy = Occupancy.Of(shared.Where(p => !PlayerRegistry.NotYetOnTrack(p)).ToList()); // 在線共有の列車がいる回路（1人ごとに全員の回路を集め直さないように、1回だけ数える）
         var leverStops = _routes.LeverStopSignals().Concat(_routes.ClearTimeStopSignals()).ToList(); // 方向てこの向きと、現示時素（踏切）で停止にする信号機
         var forced = _blocks.Forced(); // 強制進行にした閉塞信号機
         var sweep = _blocks.SweepActive(DateTime.UtcNow); // 10秒ごとに、停止にしていない閉塞信号機へ None を送り直す（赤の固定を解く）

@@ -354,6 +354,14 @@ public sealed class PlayerRegistry(GameData data, CentralControl central)
     /// <summary>赤山町で、三郷から来る自動運転の列車を待っている列車か。</summary>
     public static bool IsEdgeWaiting(PlayerInfo p) => p.AppearReason?.StartsWith(StandInPrefix, StringComparison.Ordinal) == true;
 
+    /// <summary>
+    /// 駅で始まるのを待っていて、まだ在線を出していない列車か（交代前・列番の手入力待ちで止まっている）。ほかの列車の信号の計算には在線を入れない:
+    /// 入れると、引き継ぐ列車や着く列車の場内が停止のままになる（12/24 館浜3番で、交代を待つ 1382C が 1383C を止めた）。
+    /// 位置がおかしい出現待ち（踏みつぶし・ワープの疑い・開始番線違いなど）と、走っている列車は、在線があるものとして入れる
+    /// </summary>
+    public static bool NotYetOnTrack(PlayerInfo p) =>
+        (p.AppearReason == NeedTypedNumber || p.AppearReason?.StartsWith(HandoverPrefix, StringComparison.Ordinal) == true) && Math.Abs(p.ReportedSpeed) < 1;
+
     // ---- 在線の報告を受け付けない場合（同じ列番が2本になる・在線が飛ぶのを、入り口で止める） ----
     // 踏みつぶし（ほかの列車がいる回路に出た）と鎖錠中（ほかの列車の進路がかかった回路に出た）は RouteEngine が見る（AppearBlocker）。
     // ここでは、運番（列番から求めた運行番号）で見る2つ。どちらも運転士が「無視して続ける」を選べる
