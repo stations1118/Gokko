@@ -131,6 +131,9 @@ public sealed class PlayerInfo
     /// <summary>ユーザーの列車として数える列番（入換で動かしている人は、残した在線の列番）。</summary>
     public string CountedTrainNumber => ShuntTrain ?? TrainNumber;
 
+    /// <summary>自動運転の列車が引上線で折り返し作業を終える時刻（ロープレ時刻）。それまで入換の進路を要求しない。</summary>
+    public TimeSpan? TurnbackWorkUntil { get; set; }
+
     public PlayerInfo Clone()
     {
         var copy = (PlayerInfo)MemberwiseClone();
