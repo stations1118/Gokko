@@ -1,13 +1,14 @@
 namespace Gokko.Server.Services;
 
 /// <summary>
-/// 編成の所属と、重要部検査・全般検査明けの試運転・承認。
+/// 編成の所属と、修繕明け・重要部検査明け・全般検査明けの試運転・承認。
 /// ・所属と「重検・全検の入場先」は Data/CarSets.csv。列車検査・月検査はどの車庫でもでき、重要部検査・全般検査は新長野検車区か南吉岡検車区だけでできる
 /// ・重要部検査・全般検査を出場した編成は「試運転待ち」になる。車両部が試運転の運行に充当すると「承認待ち」になり、承認すると運用に戻る。どちらも、操作があるまで日が進んでも待ち続ける
 /// ・列車検査・月検査と、休車明けの試運転（CarAssign.Rest.cs）は、承認なしで運用に戻る
 /// </summary>
 public sealed partial class CarAssign
 {
+    private const string WaitRepair = "修繕明け試運転待ち";
     private const string WaitMajor = "重検明け試運転待ち";
     private const string WaitOverhaul = "全検明け試運転待ち";
     private const string Approval = "試運転実施済み承認待ち";
@@ -16,15 +17,15 @@ public sealed partial class CarAssign
     /// <summary>重要部・全般検査を出場してから、試運転と承認が済むまでに見込む日数（入場してよいかを決めるときに使う）。</summary>
     private const int TrialMargin = 2;
 
-    private static bool IsWait(string? reason) => reason is WaitMajor or WaitOverhaul;
-    private static string WaitAfter(string? work) => work == Overhaul ? WaitOverhaul : WaitMajor;
+    private static bool IsWait(string? reason) => reason is WaitRepair or WaitMajor or WaitOverhaul;
+    private static string WaitAfter(string? work) => work == Repair ? WaitRepair : work == Overhaul ? WaitOverhaul : WaitMajor;
     /// <summary>「月検査中」「重検明け試運転待ち」。</summary>
     private static string StateText(string? reason) => IsWait(reason) || reason == Approval ? reason! : reason + "中";
     private string HomeOf(string id) => _tables.Depots.TryGetValue(id, out var d) ? d.Home : Depot;
     private string ShopOf(string id) => _tables.Depots.TryGetValue(id, out var d) ? d.Shop : Shops[0];
 
     /// <summary>
-    /// 重要部・全般検査明けの編成を、今日の試運転の運行に充当する（unyo が空なら、充当を取り消して試運転待ちに戻す）。
+    /// 修繕明け・重要部検査明け・全般検査明けの編成を、今日の試運転の運行に充当する（unyo が空なら、充当を取り消して試運転待ちに戻す）。
     /// 返すのは、だめなときの理由（よければ null）。
     /// </summary>
     public string? SetTrial(string? set, string? unyo)
