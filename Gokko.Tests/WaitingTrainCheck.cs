@@ -15,7 +15,7 @@ public static class WaitingTrainCheck
     {
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
-        foreach (var check in new Action<string, Action<bool, string>>[] { Returned, Behind, Waiting, DispatchPair, TurnbackLate, TurnbackOnTime, TurnbackExpress })
+        foreach (var check in new Action<string, Action<bool, string>>[] { Returned, Behind, Waiting, DispatchPair, TurnbackLate, TurnbackOnTime, TurnbackExpress, TurnbackSiding })
             try { check(root, Need); }
             catch (Exception e) { bad.Add($"{check.Method.Name}: {e}"); }
         Console.WriteLine($"出現待ち・折り返し・組の進路: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
@@ -103,6 +103,45 @@ public static class WaitingTrainCheck
     /// <summary>館浜に着いた特急は、車内点検があるので、選んだ時間が短くても180秒は止まる。</summary>
     private static void TurnbackExpress(string root, Action<bool, string> need) =>
         Turnback(root, need, "1815A", "回1914A", "19:27:00", 90, heldAt: "19:29:20", goAt: "19:30:05");
+
+    /// <summary>
+    /// 引上線で折り返す列車（新野崎の 1264 → 1365）は、引上線に止まってから選んだ時間がたつまで番線へ動かない。
+    /// 番線に入ったあとは重ねて止めない。
+    /// </summary>
+    private static void TurnbackSiding(string root, Action<bool, string> need)
+    {
+        using var w = Start(root, "12:50:30");
+        w.Ai.PickTurnbackSeconds = (_, _) => 120;
+        var (ok, message) = w.Ai.Add("1264", 0, "新野崎");
+        need(ok, $"前提: 1264 を新野崎に出す（{message}）");
+
+        w.Clock.SetSpeed(4); w.Clock.SetRunning(true); // 入換の移動を早送りする
+        using var stop = new CancellationTokenSource();
+        w.Ai.StartAsync(stop.Token).Wait();
+        void Live(double seconds, Func<bool> done)
+        {
+            for (var until = DateTime.UtcNow.AddSeconds(seconds); DateTime.UtcNow < until && !done(); Thread.Sleep(50)) w.Turn();
+        }
+        AiTrains.View? Turned() => w.Ai.List().FirstOrDefault(t => t.Train == "1365");
+        bool Working() => Turned()?.Status.Contains("折り返し作業中") == true;
+
+        Live(120, Working);
+        need(Working(), $"前提: 引上線で折り返し作業に入る（{string.Join("・", w.Ai.List().Select(t => t.Train + " " + t.Status))}）");
+        var stopped = w.Clock.Now!.Value;
+        w.Clock.Set(stopped + TimeSpan.FromSeconds(90), true);
+        Live(3, () => !Working());
+        need(Working() && Turned() is { SpeedKmh: 0 }, $"1365: 引上線で 90 秒の時点で動いた（{Turned()?.Status}）");
+
+        // 発車時刻を過ぎた時刻にする。作業が終われば入換で番線に入り、番線では乗降の停車だけで出る
+        w.Clock.Set(TimeSpan.Parse("13:16:30"), true);
+        Live(5, () => Turned()?.SpeedKmh > 0);
+        need(Turned() is { SpeedKmh: > 0 }, $"1365: 折り返し作業のあと番線へ動かない（{Turned()?.Status}）");
+        Live(150, () => Turned() is { SpeedKmh: 0 });
+        need(Turned() is { SpeedKmh: 0 }, $"前提: 番線に入って止まる（{Turned()?.Status}）");
+        Live(45, () => Turned()?.SpeedKmh > 0);
+        need(Turned() is { SpeedKmh: > 0 }, $"1365: 番線で重ねて待っている（{Turned()?.Status}）");
+        w.Ai.StopAsync(default).Wait();
+    }
 
     /// <summary>
     /// arriving を at に館浜へ出して next に折り返させ、heldAt から20秒はまだ発車せず、goAt には発車することを見る。
