@@ -45,6 +45,7 @@ public static class AdminEndpoints
             },
             rows = list.Select(a => new { unyo = a.Unyo, table = a.Table, outcome = a.Outcome, formation = a.Parts.Count > 0 ? a.Formation : "", sets = a.Sets, cars = a.Cars, text = a.Parts.Count > 0 ? a.Text : "", manual = a.Manual, limit = cars.Limit(a), numbered = cars.NumberedOnly(a.Table),
                 later = a.Later, // 特発臨で途中から入れ替えた編成
+                turn = a.Turn, // 後運用の差し替えで変わる行き先
                 parts = a.Parts.Select(p => p.Set ?? p.Model), // 編成ごとの入力の枠に入れる値（編成番号のない車両は「4000形 6両」）
                 manualBy = a.Manual ? by.GetValueOrDefault(a.Unyo, CarAssign.ByDispatcher) : "", // 手で決めたのは誰か（司令・車両部）
                 from = links.TryGetValue(a.Unyo, out var l) ? l.From : "", exchange = l.Exchange, next = l.Next }) // 前の日からのつながり・今夜 車庫で交換するか・翌日の運行

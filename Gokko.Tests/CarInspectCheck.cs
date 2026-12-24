@@ -20,7 +20,7 @@ public static class CarInspectCheck
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
         foreach (var (name, check) in new (string, Action<string, Action<bool, string>>)[]
-            { ("前の記録", OldRecord), ("周期", Periods), ("走行キロ", Km), ("週予定と実際", Forecast), ("休車", Resting), ("休車の切り上げ", RestCut), ("試運転の取りやめ", TrialOff), ("所属", Depots), ("検査明けの承認", Approve), ("修繕明けの試運転", RepairTrial) })
+            { ("前の記録", OldRecord), ("周期", Periods), ("走行キロ", Km), ("週予定と実際", Forecast), ("休車", Resting), ("休車の切り上げ", RestCut), ("試運転の取りやめ", TrialOff), ("所属", Depots), ("検査明けの承認", Approve), ("修繕明けの試運転", RepairTrial), ("後運用の差し替え", TurnSwap) })
         {
             try { check(Path.Combine(root, "Gokko.Server", "Data"), (ok, what) => Need(ok, $"{name}: {what}")); }
             catch (Exception e) { bad.Add($"{name}: {e}"); }
@@ -324,6 +324,106 @@ public static class CarInspectCheck
         });
         o.Cars.NextDay();
         need(o.Set(two[0])!.State == Wait && o.Set(two[1]) is { State: "" }, "前の版の記録の修繕が正しく読めない");
+    }
+
+    /// <summary>後運用を差し替えたときの、当日運用の表示・翌日の割り当て・走行キロ（取消・2回・特発臨との重なり・再起動）。</summary>
+    private static void TurnSwap(string dir, Action<bool, string> need)
+    {
+        using var w = new World(dir);
+        var trains = w.Rail.BaseDia.Values.Where(d => d.Unyo != null && d.Stops.Count > 1).OrderBy(d => d.Number, StringComparer.Ordinal).ToList();
+        var links = w.Cars.Days().Links;
+        var sets = w.Cars.Days().Sets.ToDictionary(s => s.Set);
+        string Sets(string u) => w.Cars.Of(u)?.Sets ?? "";
+        CarAssignment Row(string u) => w.Cars.All().List.First(a => a.Unyo == u);
+        // 車庫で交換せず、次の日へそのままつながり、編成が検査にかからない運行
+        bool Plain(string u) => links.GetValueOrDefault(u) is { Exchange: false, Next.Length: > 0 } && w.Cars.Of(u) is { Parts.Count: > 0 } a
+            && a.Parts.All(p => p.Set != null && sets[p.Set] is { Out: false, MajorIn: > 30, MonthlyIn: > 5 });
+        // 2つの運行の行き先が入れ替わる差し替えを探して入れる（used の運行は使わない）
+        (DiaTrain A, DiaTrain C, string U, string V) Swap(params string[] used)
+        {
+            foreach (var a in trains.Where(t => Plain(t.Unyo!) && !used.Contains(t.Unyo)))
+                foreach (var c in trains.Where(t => t.Unyo != a.Unyo && !used.Contains(t.Unyo) && Plain(t.Unyo!) && links[t.Unyo!].Next != links[a.Unyo!].Next))
+                {
+                    if (w.Rail.Turns.Set(a.Number, c.Number) != null) continue;
+                    w.Cars.SyncTurns();
+                    var (u, v) = (a.Unyo!, c.Unyo!);
+                    if (Row(u).Turn.EndsWith("運行" + v) && Row(v).Turn.EndsWith("運行" + u)) return (a, c, u, v);
+                    w.Rail.Turns.Cancel(a.Number);
+                    w.Cars.SyncTurns();
+                }
+            throw new InvalidOperationException("入れ替わる差し替えがない");
+        }
+        Dictionary<string, double> Gain(string state, params string[] ids)
+        {
+            var before = ids.ToDictionary(id => id, id => w.Set(id)!.Km);
+            w.Cars.NextDay();
+            var gain = ids.ToDictionary(id => id, id => w.Set(id)!.Km - before[id]);
+            File.WriteAllText(w.File, state);
+            w.Reload();
+            return gain;
+        }
+
+        var (a, c, u, v) = Swap();
+        var (su, sv) = (Sets(u), Sets(v));
+        var ids = w.Cars.Of(u)!.Parts.Concat(w.Cars.Of(v)!.Parts).Select(p => p.Set!).ToArray();
+        need(Row(u).Turn == $"{c.Number} から 運行{v}", $"当日運用に行き先が出ない（{Row(u).Turn}）");
+        // 取り消すと、表示が消える
+        w.Rail.Turns.Cancel(a.Number);
+        w.Cars.SyncTurns();
+        need(Row(u).Turn == "" && Row(v).Turn == "" && w.Cars.Days().Links[u].Next == links[u].Next, "取り消しても行き先が戻らない");
+        var plain = Gain(File.ReadAllText(w.File), ids);
+        need(w.Rail.Turns.Set(a.Number, c.Number) == null, "差し替え直せない");
+        w.Cars.SyncTurns();
+        var swapped = File.ReadAllText(w.File);
+        var gain = Gain(swapped, ids);
+        need(ids.Any(id => Math.Abs(gain[id] - plain[id]) > 0.5) && Math.Abs(gain.Values.Sum() - plain.Values.Sum()) < 20, $"走行キロに差し替えが反映されない（{string.Join(" ", ids.Select(id => $"{plain[id]:0}→{gain[id]:0}"))}）");
+
+        // 再起動で差し替えが消えても、記録から次の日へつなぐ
+        w.Rail.Turns.Reset();
+        w.Reload();
+        w.Cars.ClearRinji(); // ロープレ時刻が設定されていない（解除した）あいだは、差し替えを残す
+        w.Cars.SyncTurns();
+        need(Row(u).Turn == $"{c.Number} から 運行{v}", "再起動すると行き先が消える");
+        w.Cars.NextDay();
+        need(Sets(links[v].Next) == su && Sets(links[u].Next) == sv, $"翌日の割り当てに反映されない（{Sets(links[v].Next)} / {su}）");
+        need(w.Cars.All().List.All(x => x.Turn == ""), "次の日にも行き先の表示が残る");
+        // 次の日に、同じ差し替えを取り消して入れ直すと、また反映する
+        need(w.Rail.Turns.Set(a.Number, c.Number) == null, "次の日に差し替えられない");
+        w.Cars.SyncTurns();
+        w.Cars.NextDay();
+        w.Rail.Turns.Cancel(a.Number);
+        w.Cars.SyncTurns();
+        w.Rail.Turns.Set(a.Number, c.Number);
+        w.Cars.SyncTurns();
+        need(Row(u).Turn.EndsWith("運行" + v), $"取り消して入れ直した差し替えが反映されない（{Row(u).Turn}）");
+
+        // 2回差し替える: 表示の行き先どおりに、次の日へつながる
+        links = w.Cars.Days().Links;
+        sets = w.Cars.Days().Sets.ToDictionary(s => s.Set);
+        w.Cars.ClearRinji();
+        w.Rail.Turns.Reset();
+        var first = Swap();
+        var second = Swap(first.U, first.V);
+        var third = trains.Where(t => t.Unyo == second.U).Any(t => trains.Where(x => x.Unyo == first.U).Any(x => w.Rail.Turns.Set(x.Number, t.Number) == null));
+        need(third, "3回目の差し替えができない");
+        w.Cars.SyncTurns();
+        var now = w.Cars.Days().Links;
+        var runs = new[] { first.U, first.V, second.U, second.V }.ToDictionary(x => x, x => (Sets: Sets(x), now[x].Next));
+        need(runs.Values.Select(x => x.Next).Distinct().Count() == 4, "2回差し替えると、行き先が重なる");
+        w.Cars.NextDay();
+        foreach (var (unyo, x) in runs) need(Sets(x.Next) == x.Sets, $"2回差し替えた運行{unyo} の翌日が違う（{Sets(x.Next)} / {x.Sets}）");
+
+        // 特発臨の車両交換と重なる: 交換した編成が、差し替えた行き先へ行く
+        w.Cars.ClearRinji();
+        w.Rail.Turns.Reset();
+        links = w.Cars.Days().Links;
+        sets = w.Cars.Days().Sets.ToDictionary(s => s.Set);
+        (a, c, u, v) = Swap();
+        var spare = w.Cars.Days().Sets.First(s => s is { Out: false, Pool: "江原2連", MajorIn: > 30, MonthlyIn: > 5 } && s.Where == "江ノ原検車区").Set;
+        w.Cars.SyncRinji([new CarAssign.RinjiCars { Number = "回9999", Parts = [spare], Trains = ["回9999"], Unyo = v, From = c.Number }]);
+        need(Row(u).Later.Contains(spare) && !Row(v).Later.Contains(spare), "差し替えた先の車両交換が、行き先の違う運行に出る");
+        w.Cars.NextDay();
+        need(Sets(links[v].Next) == spare, $"車両交換した編成が、差し替えた行き先へ行かない（{Sets(links[v].Next)}）");
     }
 
     /// <summary>併結した2編成の試運転、司令が決めた試運転、特急の編成の承認、起動し直し。</summary>

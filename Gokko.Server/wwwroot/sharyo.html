@@ -273,7 +273,7 @@
     return j;
   }
 
-  let cars = null, tomorrow = null, boxes = null, week = null, tab = "today", boxSel = "";
+  let cars = null, tomorrow = null, boxes = null, week = null, tab = "fleet", boxSel = "";
 
   // ---- 反映していない変更（運転課と同じく、ブラウザに保存しておき、［反映］でまとめてサーバーへ送る） ----
   // op: { key, kind: car|plan|early|repair|rest, unyo|set, text|kind|days, label }。同じ key は後のもので置き換える
@@ -398,7 +398,8 @@
         : o && !o.text ? `<span class="muted">自動の割り当てに戻す</span>`
         : partButtons("t:" + r.unyo, partsOf(r), !!o) + ((r.manual || o) ? ` <button class="small" data-reset="${esc(r.unyo)}" title="手で決める前に戻す">戻す</button>` : "");
       const later = r.later ? `<div class="mono" title="特発臨で車両を交換します">→ ${esc(r.later)}</div>` : "";
-      return `<tr class="${locked ? "off" : ""} ${o ? "dirty" : ""}"><td><b>${esc(r.unyo)}</b></td><td>${cell}${later}</td><td>${esc(r.table)}</td>
+      const turn = r.turn ? `<div class="mono" title="後運用の差し替えで行き先が変わります">→ ${esc(r.turn)}</div>` : "";
+      return `<tr class="${locked ? "off" : ""} ${o ? "dirty" : ""}"><td><b>${esc(r.unyo)}</b></td><td>${cell}${later}${turn}</td><td>${esc(r.table)}</td>
         <td class="warn">${esc(r.limit || "")}</td><td class="muted">${prev}</td><td>${next}</td></tr>`;
     }).join("");
   }
@@ -850,6 +851,22 @@
     status(`更新 ${new Date().toLocaleTimeString()}`);
   }
   $("reload").onclick = () => start();
+
+  // 当日運用を開いている間は、割り当てが変わったら表を描き直す（反映していない変更は残る。車両を選んでいる間は待つ）
+  const seenOf = (c) => JSON.stringify([c.rows, c.fleet, c.problems]);
+  let pollDead = ""; // ログインが切れた合い札では、もう取りに行かない（ログインの画面を30秒ごとに出さない）
+  setInterval(async () => {
+    if (tab !== "today" || document.hidden || !picker.hidden || !cars || !login.token() || login.token() === pollDead) return;
+    const was = cars;
+    let now;
+    const token = login.token();
+    try { now = await api("GET", "/cars"); } catch (e) { if (/ログイン/.test(e.message)) pollDead = token; return; }
+    if (cars !== was || !picker.hidden || seenOf(now) === seenOf(was)) return;
+    cars = now;
+    drawDraft(); drawToday(); drawFleet(); drawWait();
+    $("count").textContent = `運行 ${cars.rows.length}・編成 ${cars.fleet.length}`;
+    status(`更新 ${new Date().toLocaleTimeString()}`);
+  }, 30000);
 
   async function start() {
     if (!login.token()) { status("ログインしてください（役職「車両部」の人だけ）"); login.show(""); return; }

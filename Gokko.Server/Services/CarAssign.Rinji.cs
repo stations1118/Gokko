@@ -50,8 +50,12 @@ public sealed partial class CarAssign
             Refresh();
             _rinjiSeen.Clear();
             _rinjiEnded.Clear();
-            if (_state!.Rinji.Count == 0) return;
+            // ロープレ時刻の設定は、後運用の差し替えも消す。解除では残す（このあと翌朝の時刻を設定すると、次の日へのつなぎに使う）
+            var turns = _clock.Now != null && _state!.Turns.Count > 0;
+            if (_clock.Now != null) { _turnSeen.Clear(); _turnEnded.Clear(); }
+            if (_state!.Rinji.Count == 0 && !turns) return;
             _state.Rinji.Clear();
+            if (turns) _state.Turns.Clear();
             Save();
         }
     }
@@ -61,6 +65,7 @@ public sealed partial class CarAssign
     {
         _rinjiEnded.UnionWith(_rinjiSeen);
         st.Rinji.Clear();
+        EndTurns(st);
     }
 
     /// <summary>長野区（新長野公園の近くの車庫。線区の外）。出庫の特発臨には、長野区の車両（表「長般-6」に書いた車両）を充てる。</summary>
@@ -135,9 +140,15 @@ public sealed partial class CarAssign
         return used;
     }
 
-    // 運行 → その日の終わりに走っている特発臨の編成（同じ運行を2回入れ替えたら、あとの列車のもの。_lock の中で）
-    private Dictionary<string, RinjiCars> Swaps() => _state!.Rinji.Where(r => r.Unyo != null && r.From != null)
-        .GroupBy(r => r.Unyo!).ToDictionary(g => g.Key, g => g.OrderBy(r => DepOf(r.From!)).Last());
+    // 特発臨で入れ替えた運行番号（後運用を差し替えた先の列車につながったら、その運行番号）
+    private string RinjiUnyo(RinjiCars r) => _state!.Turns.GetValueOrDefault(r.From!, r.Unyo!);
+
+    // 運行番号 → その日の終わりにその番号で走っている特発臨の編成（同じ運行を2回入れ替えたら、あとの列車のもの。_lock の中で）
+    private Dictionary<string, RinjiCars> SwapsByUnyo() => _state!.Rinji.Where(r => r.Unyo != null && r.From != null)
+        .GroupBy(RinjiUnyo).ToDictionary(g => g.Key, g => g.OrderBy(r => DepOf(r.From!)).Last());
+
+    // 同じものを、編成が夜を越す運行で引く
+    private Dictionary<string, RinjiCars> Swaps() => Moved(SwapsByUnyo(), Moves());
 
     // 列車の発車時刻（分。0時すぎは前の日の続きなので後ろに並べる）
     private int DepOf(string number)
@@ -148,33 +159,41 @@ public sealed partial class CarAssign
         return (int)t.TotalMinutes + (t.TotalHours < 3 ? 1440 : 0);
     }
 
-    /// <summary>その日の終わりの、運行ごとの車両（特発臨で入れ替えた運行は、入れ替えたあとの編成。次の日へつなぐもの）。</summary>
+    /// <summary>
+    /// その日の終わりの、運行ごとの車両（次の日へつなぐもの）。特発臨で入れ替えた運行は、入れ替えたあとの編成。
+    /// 後運用を差し替えた運行は、行き先の運行に付け替える。
+    /// </summary>
     private Dictionary<string, List<CarPart>> Night()
     {
         var d = Effective();
-        foreach (var (u, r) in Swaps())
+        foreach (var (u, r) in SwapsByUnyo())
             if (d.ContainsKey(u) && Parse(r.Parts) is { Count: > 0 } parts) d[u] = parts;
-        return d;
+        return Moved(d, Moves());
     }
 
-    // その日に走ったキロを、編成に足す。入れ替えた運行は、所定の列車の本数で分ける（_lock の中で）
+    // その日に走ったキロを、編成に足す。運行のキロは所定の列車の本数で分け、列車ごとに、その日その列車を走った編成に足す（_lock の中で）
     private void AddKm()
     {
-        var swaps = _state!.Rinji.Where(r => r.Unyo != null && r.From != null).GroupBy(r => r.Unyo!)
+        var turns = _state!.Turns;
+        var swaps = _state.Rinji.Where(r => r.Unyo != null && r.From != null).GroupBy(RinjiUnyo)
             .ToDictionary(g => g.Key, g => g.OrderBy(r => DepOf(r.From!)).ToList());
+        var trains = _rail.BaseDia.Values.Where(t => t.Unyo != null).ToList();
+        var count = trains.GroupBy(t => t.Unyo!).ToDictionary(g => g.Key, g => g.Count());
+        var runs = trains.Select(t => (Unyo: turns.GetValueOrDefault(t.Number, t.Unyo!), Dep: DepOf(t.Number),
+            Km: (_day.Cycle.GetValueOrDefault(t.Unyo!)?.Km ?? 0) / count[t.Unyo!])).ToLookup(x => x.Unyo);
         foreach (var (u, first) in Effective())
         {
-            var km = _day.Cycle.GetValueOrDefault(u)?.Km ?? 0;
-            if (km <= 0) continue;
+            // 所定の列車がない運行（臨時列車など）は、輪の表のキロをそのまま足す
+            var whole = count.ContainsKey(u) ? 0 : _day.Cycle.GetValueOrDefault(u)?.Km ?? 0;
             var legs = new List<(List<CarPart> Parts, int From)> { (first, int.MinValue) };
             foreach (var r in swaps.GetValueOrDefault(u) ?? [])
                 if (Parse(r.Parts) is { Count: > 0 } p) legs.Add((p, DepOf(r.From!)));
-            var deps = legs.Count == 1 ? [] : _rail.BaseDia.Values.Where(t => t.Unyo == u).Select(t => DepOf(t.Number)).ToList();
             for (var i = 0; i < legs.Count; i++)
             {
                 var to = i + 1 < legs.Count ? legs[i + 1].From : int.MaxValue;
-                var share = deps.Count == 0 ? i == 0 ? 1.0 : 0 : deps.Count(x => x >= legs[i].From && x < to) / (double)deps.Count;
-                foreach (var p in legs[i].Parts.Where(p => p.Set != null)) S(p.Set!).Km += km * share;
+                var km = (i == 0 ? whole : 0) + runs[u].Where(x => x.Dep >= legs[i].From && x.Dep < to).Sum(x => x.Km);
+                if (km <= 0) continue;
+                foreach (var p in legs[i].Parts.Where(p => p.Set != null)) S(p.Set!).Km += km;
             }
         }
     }
@@ -206,7 +225,7 @@ public sealed partial class CarAssign
     // 特発臨で入れ替えた運行に、入れ替えたあとの編成の文を付ける（_lock の中で）
     private CarAssignment WithLater(CarAssignment a)
     {
-        var later = _state!.Rinji.Where(r => r.Unyo == a.Unyo && r.From != null).OrderBy(r => DepOf(r.From!))
+        var later = _state!.Rinji.Where(r => r.Unyo != null && r.From != null && RinjiUnyo(r) == a.Unyo).OrderBy(r => DepOf(r.From!))
             .Select(r => (r, Parts: Parse(r.Parts))).Where(x => x.Parts is { Count: > 0 })
             .Select(x => $"{x.r.From} から {new CarAssignment("", "", "", x.Parts!).Text}").ToList();
         return later.Count == 0 ? a : a with { Later = string.Join("、", later) };

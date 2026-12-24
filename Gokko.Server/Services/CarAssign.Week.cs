@@ -244,6 +244,7 @@ public sealed partial class CarAssign
 
         // ---- 今日: 今の実際の割り当て ----
         var swaps = Swaps();
+        var moved = Moves();
         var tonight = Night().Where(kv => live.Contains(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value);
         var runs0 = tonight.ToDictionary(kv => kv.Key, kv => kv.Value.Where(p => p.Set != null).Select(p => p.Set!).ToList());
         var special0 = new Dictionary<string, string>();
@@ -255,7 +256,7 @@ public sealed partial class CarAssign
             if (s.OutUntil > st.Day && s.OutFrom == st.Day && s.OutReason != Trial && !IsWait(s.OutReason) && s.OutReason != Approval) Move(0, true, id, s.OutReason ?? "");
             if (s.BackDay == st.Day && s.BackFrom != null) Move(0, false, id, s.BackFrom, trialUnyos.Any(u => st.Today.GetValueOrDefault(u)?.Parts.Contains(id) == true));
         }
-        Snapshot(0, runs0, u => NightOutside(u) || swaps.ContainsKey(u) || st.ManualBy.GetValueOrDefault(u) == ByDispatcher, special0);
+        Snapshot(0, runs0, u => NightOutside(u) || swaps.ContainsKey(u) || st.ManualBy.GetValueOrDefault(SourceOf(u, moved)) == ByDispatcher, special0);
 
         // ---- 次の日から ----
         var runs = runs0;
@@ -318,7 +319,7 @@ public sealed partial class CarAssign
                     foreach (var id in sets) lap[id] = _day.RingLength.GetValueOrDefault(u, 1);
                     continue;
                 }
-                if (d == 1 && c.DepotNight && !swaps.ContainsKey(u) && IsFallback(u)) continue;
+                if (d == 1 && c.DepotNight && !swaps.ContainsKey(u) && IsFallback(SourceOf(u, moved))) continue;
                 if (d == 1 && c.DepotNight && swaps.ContainsKey(u) && tonight.GetValueOrDefault(u)?.Any(p => p.Set == null) == true) continue;
                 if (c.DepotNight && sets.Any(id => MustS(sim[id], abs, _day.NightsAway(c.Next)))) continue;
                 if (c.DepotNight && pin != null && sets.Any(id => pin.GetValueOrDefault(id) is Monthly or Major or Overhaul)) continue; // 前に決めた表で、車庫の編成と入れ替えて検査に入る
