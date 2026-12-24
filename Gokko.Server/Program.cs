@@ -296,6 +296,7 @@ rinji.Removed += numbers => rinjiAi.RemoveNumbers(numbers);
 var rinjiCars = app.Services.GetRequiredService<CarAssign>();
 rinji.CheckSets = rinjiCars.CheckRinji;
 app.Services.GetRequiredService<PlayerRegistry>().DifferentCars = rinjiCars.DifferentCars;
+app.Services.GetRequiredService<PlayerRegistry>().DiaUnyo = rail.UnyoOfNumber;
 rinji.Cleared += rinjiCars.ClearRinji;
 rinji.Changed += _ => rinjiCars.SyncRinji(rinji.DepotCars());
 rail.Turns.Changed += _ => rinjiCars.SyncRinji(rinji.DepotCars());

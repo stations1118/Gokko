@@ -62,7 +62,7 @@ public static class RunOnCheck
             var data = GameData.Load(dir);
             var rail = Rail = RailData.Load(dir, data.Line);
             Central = new CentralControl(Clock);
-            Players = new PlayerRegistry(data, Central);
+            Players = new PlayerRegistry(data, Central) { DiaUnyo = rail.UnyoOfNumber };
             var log = new IncidentManager(data, Clock, new RandomOptions(), NullLogger<IncidentManager>.Instance);
             var crew = new CrewRoster(_temp.FullName);
             Routes = new RouteEngine(rail, new RunTimeModel(rail), Central, Players, log, Clock, new ConnectionTable(rail), crew, new EventStops());
