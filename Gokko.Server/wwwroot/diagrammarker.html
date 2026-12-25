@@ -132,6 +132,7 @@
     if (!res.ok) {
       const err = new Error(Gokko.errorText(json, res));
       err.login = !!(json && json.login);
+      err.json = json;
       throw err;
     }
     return json;

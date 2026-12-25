@@ -238,7 +238,10 @@
 
   async function act(method, path, body) {
     try { const r = await api(method, path, body); $("error").textContent = ""; await refresh(); return r; }
-    catch (e) { $("error").textContent = e.message; }
+    catch (e) {
+      if (e.json && e.json.needConfirm) return e.json; // 呼んだ側で確かめる
+      $("error").textContent = e.message;
+    }
   }
 
   function render(s) {

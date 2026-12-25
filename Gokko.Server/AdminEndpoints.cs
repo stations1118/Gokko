@@ -125,9 +125,10 @@ public static class AdminEndpoints
     public sealed record AiTrialRequest(List<System.Text.Json.JsonElement>? Unyos);
 
     /// <summary>駅の出発順序（Direction は使わない。上下まとめて1つの順序）。</summary>
-    public sealed record OrderRequest(string Station, string? Direction, List<string>? Trains);
+    /// <remarks>Confirmed は、列車が互いに待つという警告を確かめたうえで入れる（走行順も同じ）。</remarks>
+    public sealed record OrderRequest(string Station, string? Direction, List<string>? Trains, bool Confirmed = false);
 
-    public sealed record SectionOrderRequest(string A, string B, List<string>? Trains);
+    public sealed record SectionOrderRequest(string A, string B, List<string>? Trains, bool Confirmed = false);
 
     /// <summary>駅扱い（強制進路）。Action は "arrive:1" "depart:2" "through" "shunt:3" など（◆・表のボタンが持っている値）。</summary>
     public sealed record ManualRequest(string Train, string Station, string Action, string? Label);
@@ -1621,9 +1622,9 @@ public static class AdminEndpoints
             if (!rail.IsSingleTrack(req.A ?? "", req.B ?? "")) return Results.BadRequest(new { ok = false, message = "単線区間ではありません" });
             // 出現前・乗務前の列車も、表に並ぶので決めた順のまま入れる（RouteEngine.InSectionOrder）
             var trains = engine.OnlyInSectionOrder(req.Trains?.Where(t => !string.IsNullOrWhiteSpace(t)));
-            // 入れたあとの全体の順で、列車どうしが互いに相手を待つ輪になるなら、入れずに訳を返す（RouteEngine.OrderCheck.cs）
-            if (trains is { Count: > 0 } && engine.OrderLoopIfEntered([], [(req.A!, req.B!, trains)]) is { } loop)
-                return Results.BadRequest(new { ok = false, message = loop });
+            // 入れたあとの全体の順で、列車どうしが互いに相手を待つ輪になるなら、確かめるまで入れずに警告を返す（RouteEngine.OrderCheck.cs）
+            if (!req.Confirmed && trains is { Count: > 0 } && engine.OrderLoopIfEntered([], [(req.A!, req.B!, trains)]) is { } loop)
+                return Results.BadRequest(new { ok = false, needConfirm = true, message = loop });
             central.SetSectionOrder(req.A!, req.B!, trains, InstructionSource.Dispatcher);
             return Results.Ok(new { ok = true });
         });
@@ -1641,13 +1642,13 @@ public static class AdminEndpoints
             if (!rail.Stations.ContainsKey(req.Station)) return Results.BadRequest(new { ok = false, message = "駅IDが違います" });
             var trains = engine.OnlyRunning(req.Trains?.Where(t => !string.IsNullOrWhiteSpace(t))); // 出現前の列車は入れない
             Dir? dir = req.Direction switch { "上り" => Dir.Up, "下り" => Dir.Down, _ => null };
-            // 入れたあとの全体の順で、列車どうしが互いに相手を待つ輪になるなら、入れずに訳を返す（RouteEngine.OrderCheck.cs）
-            if (trains is { Count: > 0 })
+            // 入れたあとの全体の順で、列車どうしが互いに相手を待つ輪になるなら、確かめるまで入れずに警告を返す（RouteEngine.OrderCheck.cs）
+            if (!req.Confirmed && trains is { Count: > 0 })
             {
                 var check = dir is { } cd ? [(req.Station, cd, (IReadOnlyList<string>)trains)]
                     : new[] { Dir.Down, Dir.Up }.Select(x => (req.Station, x, (IReadOnlyList<string>)trains.Where(t => engine.DirOfTrain(t) == x).ToList()))
                         .Where(x => x.Item3.Count > 0).ToList();
-                if (engine.OrderLoopIfEntered(check, []) is { } loop) return Results.BadRequest(new { ok = false, message = loop });
+                if (engine.OrderLoopIfEntered(check, []) is { } loop) return Results.BadRequest(new { ok = false, needConfirm = true, message = loop });
             }
             if (dir is { } d) { central.SetOrder(req.Station, d, trains, InstructionSource.Dispatcher); return Results.Ok(new { ok = true }); }
             foreach (var x in new[] { Dir.Down, Dir.Up })

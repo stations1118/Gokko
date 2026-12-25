@@ -276,6 +276,7 @@ public sealed partial class RouteEngine
             var depSec = cutHere ? null : depBase;
             if (plans != null && depSec != null && SingleTrackWait(number, dia, i, z, info.Dir, depSec.Value, shift, plans, runs, UtcOf, speed, now, sectionOrders ??= new(this)) is { } wait && wait > 0)
             {
+                if (i != from && arrSec == null) forecast.Add(new { t = UtcOf(depSec.Value), y = (double)z }); // 通過する駅で待つなら、着いて待つ線にする
                 shift += wait;
                 depSec += wait;
             }
