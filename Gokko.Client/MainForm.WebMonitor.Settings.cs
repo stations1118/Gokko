@@ -38,7 +38,7 @@ public sealed partial class MainForm
         _ => null
     };
 
-    private bool CanRestore => _server.IsJoined && _restoreButton.Enabled;
+    private bool CanRestore => _server.IsJoined && _restoreButton.Enabled && TrainStopped;
 
     /// <summary>ポップのキー。kind はいま出ているポップと同じときだけ受ける。</summary>
     private bool RunPopupCommand(string name, JsonElement args)
@@ -113,9 +113,11 @@ public sealed partial class MainForm
         };
     }
 
-    private object ScreenSettingsState() => new
+    private object ScreenSettingsState(bool device = false, bool can = true) => new
     {
-        items = _screenToggles.Select(t => new { name = t.Setting.Name, description = t.Setting.Description, on = t.Toggle.Checked }).ToArray()
+        can,
+        items = _screenToggles.Select((t, index) => (t, index)).Where(x => !device || x.t.Setting.Device)
+            .Select(x => new { x.index, name = x.t.Setting.Name, description = x.t.Setting.Description, on = x.t.Toggle.Checked }).ToArray()
     };
 
     private object LinkState() => new

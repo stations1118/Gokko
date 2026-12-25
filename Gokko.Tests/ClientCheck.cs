@@ -24,12 +24,28 @@ public static class ClientCheck
 
         // パンタグラフの位置: 形式と両数で引く。編成番号が同じ号車の連続を1編成とし、引けなければ中央
         {
-            static (string?, string?, bool) Car(string? set, string model, bool has = true) => (set, model, has);
+            static (string?, string?, bool, bool) Car(string? set, string model, bool has = true, bool cab = false) => (set, model, has, cab);
             static string At(PantoMark?[] marks) => string.Join(",", marks.Select(m => m is { } p ? p.At + (p.Diamond ? "◇" : "") : "-"));
             var joined = Pantograph.Marks([Car("A", "4800形"), Car("A", "4800形"), Car("B", "5300"), Car("B", "5300"), Car("B", "5300", false), Car("B", "5300")]);
             Expect(At(joined) == "both◇,center◇,center,both,-,center", $"パンタグラフ: 連結は編成ごとに引く（{At(joined)}）");
             var noSet = Pantograph.Marks([Car(null, "5600形"), Car(null, "5600形")]);
             Expect(At(noSet) == "both,center", $"パンタグラフ: 編成番号がなければ列車全体で引く（{At(noSet)}）");
+            // 編成番号がないとき: 運転台の並びで分ける。P はパンタグラフあり、T はなし、C は運転台あり
+            string Joined(params string[] cars) => At(Pantograph.Marks(cars.Select(c => Car(null, c.Split(' ')[0], c.Contains('P'), c.Contains('C'))).ToList()));
+            var two53 = At(Pantograph.Marks([Car("A", "5300"), Car("A", "5300", false), Car("B", "5320"), Car("B", "5320", false), Car("B", "5320", false), Car("B", "5320")]));
+            Expect(two53 == "both,-,right,-,-,left", $"パンタグラフ: 5300 の2両は1号車に左右の2基（{two53}）");
+            var noSetTwoFour = Joined("5300 PC", "5300 TC", "5320 PC", "5320 T", "5320 T", "5320 PC");
+            Expect(noSetTwoFour == "both,-,right,-,-,left", $"パンタグラフ: 編成番号がなくても、違う形式の連結を分ける（{noSetTwoFour}）");
+            var noSetTwos = Joined("5300 PC", "5300 TC", "4300 PC", "4300 TC", "4600 PC", "4600 TC");
+            Expect(noSetTwos == "both,-,center,-,center,-", $"パンタグラフ: 2両3本を分け、一覧にない2両は中央（{noSetTwos}）");
+            var sameModel = Joined("5300 PC", "5300 TC", "5300 PC", "5300 TC");
+            Expect(sameModel == "both,-,both,-", $"パンタグラフ: 同じ形式の2両どうしを分ける（{sameModel}）");
+            var sameFourTwo = Joined("5300 TC", "5300 P", "5300 T", "5300 TC", "5300 PC", "5300 TC");
+            Expect(sameFourTwo == "-,both,-,-,both,-", $"パンタグラフ: 同じ形式の4両と2両を分ける（{sameFourTwo}）");
+            var innerCab = Joined("5300 TC", "5300 PC", "5300 TC", "5300 TC");
+            Expect(innerCab == "-,both,-,-", $"パンタグラフ: 途中に運転台があっても、一覧の4両と一致すれば分けない（{innerCab}）");
+            var unpaired = Joined("5300 PC", "5300 TC", "5320 P", "5320 T", "5320 T", "5320 PC");
+            Expect(unpaired == "center,-,center,-,-,center", $"パンタグラフ: 編成の並びとして読めなければ分けない（{unpaired}）");
             var unknown = Pantograph.Marks([Car(null, "9999形"), Car(null, "9999形", false)]);
             Expect(At(unknown) == "center,-", $"パンタグラフ: 一覧になければ中央（{At(unknown)}）");
             var suffix = Pantograph.Marks([Car("A", "3300V"), Car("A", "3300V", false), Car("A", "3300V")]);

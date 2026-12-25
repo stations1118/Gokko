@@ -44,7 +44,7 @@ const webViewTransport = () => ({
 // 操作は PC へ送り、結果を受け取る。実行してよいかは PC が判定する。自動では送り直さず、切れているあいだの操作はためない。
 // 端末から送る操作（ここにないものは送らない。押している間のキーは hold・release として別に送る）
 const DEVICE_COMMANDS = ['takeControl','acTarget','acCar','acOp','dispCell','dispGo','trainKey','trainPrefix','trainClear','trainBack','trainSet',
-  'track','routeToggle','depart','shunt','shuntCancel','ignoreAppear','restore','door'];
+  'track','routeToggle','depart','shunt','shuntCancel','ignoreAppear','restore','door','screenSet'];
 const RESULT_WAIT_MS = 3000;
 function hubTransport(){
   const TOKEN = 'gokkoMonitorToken';
@@ -63,7 +63,7 @@ function hubTransport(){
   let joined = false, hostOnline = false, stopped = false, number = '', error = '';
   let last = null; // PC から届いた状態
   const view = {screen:'driver', stateView:'Run', destMode:false, destPage:-1, help:false};
-  const dismissed = {incident:null, number:null};
+  let incidentOpen = false, numberDismissed = null; // 特発は［特発］を押したときだけ開く
   let session = '', seq = 0, beat = 0; // 参加ごとの識別子・連番・最後に受け取ったサーバーの時刻
   const waiting = new Map(); // 連番 → 結果を待つタイマー
 
@@ -126,16 +126,26 @@ function hubTransport(){
     return {title:'車両モニター', lines:['接続しています…']};
   }
   function emit(){
+    if (!last) incidentOpen = false;
     if (!joined || !hostOnline || !last || number){ deliver({type:'notice', ...notice()}); return; }
     const pops = last.pops || {};
-    if (!pops.incident) dismissed.incident = null;
-    if (!pops.number) dismissed.number = null;
-    const overlay = pops.incident && dismissed.incident !== pops.incident.text ? pops.incident
+    if (!pops.incident) incidentOpen = false;
+    if (!pops.number) numberDismissed = null;
+    const overlay = pops.incident && incidentOpen ? pops.incident
       : pops.help ? pops.help
-      : pops.number && dismissed.number !== pops.number.text ? pops.number : null;
+      : pops.number && numberDismissed !== pops.number.text ? pops.number : null;
     if (last.tooBig){ deliver({type:'state', screen:last.screen, body:{tooBig:true}, head:{keys:last.head.keys}}); return; } // 値は出さず、下のキーだけ
     deliver({type:'state', screen:last.screen, body:last.body,
       head:{...last.head, overlay, incident:!!pops.incident && overlay?.kind !== 'incident', operable:!!last.operable, stopped:!!last.stopped}});
+  }
+  // 停車でドア操作に切り替える（PC の画面と同じ速度で）
+  function autoDoor(){
+    const {below, above} = last.autoDoor || {}, speed = parseFloat(last.head?.speed);
+    if (below == null || isNaN(speed)) return;
+    const to = view.screen === 'driver' && speed < below ? 'door' : view.screen === 'door' && speed > above ? 'driver' : null;
+    if (!to) return;
+    view.screen = to;
+    pushView();
   }
   const pushView = () => { if (joined && conn?.state === 'Connected') conn.invoke('SetView', view).catch(() => {}); };
 
@@ -182,7 +192,7 @@ function hubTransport(){
     s.src = 'https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.7/signalr.min.js';
     s.onload = () => {
       conn = new signalR.HubConnectionBuilder().withUrl('/monitor').build();
-      conn.on('ReceiveState', json => { last = JSON.parse(json); hostOnline = true; emit(); });
+      conn.on('ReceiveState', json => { last = JSON.parse(json); hostOnline = true; autoDoor(); emit(); });
       conn.on('ReceiveBeat', t => { beat = t; });
       conn.on('ReceiveResult', r => { if (r.session === session && !(!r.ok && holdRefused(r.seq, r.message))) finish(r.seq, r.ok, r.message); });
       conn.on('ReceiveApproved', t => { token = t; store.set(t); number = ''; error = ''; join().catch(() => {}); });
@@ -252,12 +262,16 @@ function hubTransport(){
         case 'dispItem': view.destMode = !!args.dest; break;
         case 'dispPage': view.destPage = Math.max(0, (last.body.page || 0) + args.delta); break;
         case 'help': view.help = !view.help; break;
-        case 'incident': dismissed.incident = null; emit(); return;
+        case 'incident': incidentOpen = true; emit(); return;
         case 'overlay':
-          if (args.action === 'go' && args.kind === 'number'){ dismissed.number = last.pops?.number?.text; show('train'); emit(); break; }
+          if (args.action === 'go' && args.kind === 'number'){ numberDismissed = last.pops?.number?.text; show('train'); emit(); break; }
           if (args.action !== 'close') return;
           if (args.kind === 'help') view.help = false;
-          else { dismissed[args.kind] = last.pops?.[args.kind]?.text; emit(); return; }
+          else {
+            if (args.kind === 'incident') incidentOpen = false;
+            else numberDismissed = last.pops?.number?.text;
+            emit(); return;
+          }
           break;
         default: return;
       }
@@ -1151,10 +1165,10 @@ const SCREENS = {
     const pages = Math.max(1, Math.ceil(items.length / SIZE));
     listPage = Math.max(0, Math.min(listPage, pages-1));
     items.slice(listPage*SIZE, listPage*SIZE + SIZE).forEach((item, i) => {
-      const py = 120 + i*86, index = listPage*SIZE + i;
+      const py = 120 + i*86;
       text(fitText(item.name, 540), 8, py+10);
       wrapLines(item.description, 540, 16, 3).forEach((s, n) => text(s, 8, py+30 + n*18, 16, C.gray));
-      key(item.on ? '入' : '切', 560, py, 92, 74, item.on, () => send('screenSet', {index, on:!item.on}), 32);
+      btn(item.on ? '入' : '切', 560, py, 92, 74, !!state.can, item.on, () => send('screenSet', {index:item.index, on:!item.on}), 32);
     });
     pager(pages, 508, 382);
     key('戻る', 280, 382, 100, 44, false, () => go('menu'));
@@ -1553,9 +1567,19 @@ const PORTRAIT = {
   },
 
   menu(){
-    const items = [['進路情報','route'], ['ドア操作','door'], ['状態監視','state'], ['空調設定','ac'], ['放送','broadcast'], ['列車無線','radio']];
-    const h = Math.min(96, Math.floor((mainKeysTop() - contentTop - 8) / 3) - 8);
+    const items = [['進路情報','route'], ['ドア操作','door'], ['状態監視','state'], ['空調設定','ac'], ['放送','broadcast'], ['列車無線','radio'], ['画面設定','screen']];
+    const h = Math.min(96, Math.floor((mainKeysTop() - contentTop - 8) / 4) - 8);
     grid(items.map(([s, item]) => [s, false, !!state.items?.[item], () => send('menuItem', {item})]), 8, contentTop + 8, 2, VW - 16, h);
+  },
+
+  screen(){
+    (state.items || []).forEach((item, i) => {
+      const py = contentTop + 12 + i*96;
+      wrapLines(item.name, VW - 100, 16, 1).forEach(s => text(s, 8, py + 10));
+      wrapLines(item.description, VW - 100, 16, 3).forEach((s, n) => text(s, 8, py + 32 + n*18, 16, C.gray));
+      btn(item.on ? '入' : '切', VW - 84, py, 76, 76, !!state.can, item.on, () => send('screenSet', {index:item.index, on:!item.on}), 32);
+    });
+    grid([['戻る', false, true, () => go('menu')]], 8, mainKeysTop() - 56, 1, VW - 16, 48);
   },
 
   state(){

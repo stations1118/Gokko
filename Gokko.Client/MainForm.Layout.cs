@@ -118,13 +118,13 @@ public sealed partial class MainForm
         _pageTitle.Margin = new Padding(0, 2, 0, 6);
         _pageTitle.Padding = new Padding(0, 0, 4, 0);
         screen.Controls.Add(_pageTitle, 0, 1);
-        // 見出しの帯の右端: 小さな［i］（説明）とと、［特発］（特発のポップを閉じたあとにまた開く）
+        // 見出しの帯の右端: 小さな［i］（説明）とと、［特発］（特発のポップを開く）
         _incidentKey.Dock = DockStyle.Right;
         _incidentKey.Width = 60;
         _incidentKey.Font = Font;
 
         _incidentKey.BackColor = Mon.Red;
-        _incidentKey.Click += (_, _) => ReopenIncident();
+        _incidentKey.Click += (_, _) => OpenIncident();
         var help = new MonitorKey { Text = "i", Dock = DockStyle.Right, Width = 30, Font = new Font("Georgia", 11f, FontStyle.Bold | FontStyle.Italic), TakesFocus = false };
         help.Click += (_, _) => ShowHelp(!_helpPopup.Visible);
         _tips.SetToolTip(help, "この画面の説明");

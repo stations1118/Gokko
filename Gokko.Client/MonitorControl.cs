@@ -264,7 +264,7 @@ internal readonly record struct MonitorKeyState(bool Show, bool Enabled, bool On
 
 /// <summary>端末の操作を判定するときの、PC のいまの条件。PC がどの画面を出しているかは含まない。</summary>
 internal sealed record MonitorConditions(int Cars, bool Ac, bool TempStep, bool Display, Func<string, MonitorKeyState> Key,
-    bool Door = false, bool Moving = false);
+    bool Door = false, bool Moving = false, Func<int, bool>? ScreenItem = null);
 
 /// <summary>端末の操作の許可リストと、引数の型・範囲・押せる条件の判定。一覧にない名前は実行しない。</summary>
 internal static class MonitorCommands
@@ -332,6 +332,9 @@ internal static class MonitorCommands
                 if (key == "keep" && Confirmed(key) is { } why) return why;
                 var box = now.Key(key);
                 return Operable(box.Show && box.Enabled && box.On != on);
+            case "screenSet": // 端末から変えられる項目だけ
+                if (Num("index") is not { } index || Flag("on") == null) return Operable(true, false);
+                return Operable(true) ?? (now.ScreenItem?.Invoke(index) == true ? null : Refused);
             case "depart":
                 var depart = now.Key(name);
                 return Operable(depart.Show && depart.Enabled);
@@ -339,6 +342,20 @@ internal static class MonitorCommands
             default: return Refused;
         }
     }
+}
+
+/// <summary>特発の表示と復帰は、自分の列車が止まっているときだけ。</summary>
+internal static class IncidentRule
+{
+    /// <summary>上の段の速度が 0km/h になる速さ。</summary>
+    public const float StoppedKmh = 0.5f;
+
+    /// <summary>この秒数を過ぎても新しい値が届かなければ、速度は分からないとみる。</summary>
+    public const double StaleSeconds = 2;
+
+    /// <summary>止まっていると分かっているか。速度が取れない（ゲームにつながっていない・運転画面の外・値が古い）ときは false。</summary>
+    public static bool Stopped(bool connected, bool inGame, double ageSeconds, float speed) =>
+        connected && inGame && ageSeconds <= StaleSeconds && Math.Abs(speed) < StoppedKmh;
 }
 
 /// <summary>列番のキーでの入力（PC の入力欄と、端末ごとの入力で同じ決まりを使う）。</summary>

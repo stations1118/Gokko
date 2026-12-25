@@ -124,7 +124,8 @@ public sealed partial class MainForm
 
             var snap = BuildSnapshot();
             var conditions = new MonitorConditions(snap.Cars, AcCanOperate, AcCanOperate && AcStepEnabled(snap), DispCanOperate, RouteKey,
-                _crewPanel?.MonitorDoorReady == true, _crewPanel?.MonitorMoving == true);
+                _crewPanel?.MonitorDoorReady == true, _crewPanel?.MonitorMoving == true,
+                index => index >= 0 && index < _screenToggles.Count && _screenToggles[index].Setting.Device);
             if (MonitorCommands.Check(name, args, _control.IsOperator(deviceId), conditions) is { } refusal) return (false, refusal);
 
             const string disabled = "いまは操作できません";
@@ -186,6 +187,7 @@ public sealed partial class MainForm
                 case "shuntCancel": return (true, await ShuntCancelCoreAsync());
                 case "ignoreAppear": return (true, await IgnoreAppearCoreAsync());
                 case "restore": return (true, await RestoreCoreAsync());
+                case "screenSet": _screenToggles[Num(args, "index")!.Value].Toggle.Checked = Flag(args, "on") == true; break; // 変えたときの処理は、PC の画面のキーと同じ
             }
 
             return (true, "");
