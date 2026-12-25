@@ -21,7 +21,7 @@ public static class YardTakeoverCheck
         var bad = new ConcurrentQueue<string>();
         void Need(bool ok, string what) { if (!ok) bad.Enqueue(what); }
         // 場面ごとに別の World を使うので、並べて動かす
-        Parallel.ForEach(new Action<string, Action<bool, string>>[] { ToPlatform, Followed, Shinnozaki, Komano, NoNext, InUse, UserStarts, Deleted, Relinked },
+        Parallel.ForEach(new Action<string, Action<bool, string>>[] { ToPlatform, Followed, Shinnozaki, Komano, Straddle, Stabled, NoNext, InUse, NextGhost, UserStarts, Deleted, Relinked },
             new ParallelOptions { MaxDegreeOfParallelism = 8 }, check =>
             {
                 try { check(root, Need); }
@@ -106,21 +106,26 @@ public static class YardTakeoverCheck
     {
         using var w = Start(root, "19:02:20");
         Leave(w, Arrived, Yard, need);
-        Stale(w);
         var (ok, message) = w.Ai.Add("1890C", 0, "大道寺");
         need(ok, $"前提: 1890C を大道寺に出す（{message}）");
-        Run(w, "19:02:20");
         var wrong = 0;
         var shunted = false;
-        Live(w, 60, () => shunted, () =>
+        Live(w, 1.5, () => false, Watch); // 在線が残っている間に、後続が引上げを待つ
+        Stale(w);
+        need(AiOn(w, Next, Yard), $"後続が引上げを待っていても引き継ぐ（{State(w)}）");
+        Run(w, "19:02:20");
+        Live(w, 60, () => shunted, Watch);
+        need(wrong == 0, $"Y線がふさがっているのに、1890C のY線への進路が開いた（{wrong}回）");
+        need(shunted, $"{Next} がY線を出たら、1890C のY線への進路が開く（{w.Clock.Now}・{State(w)}）");
+
+        void Watch()
         {
             var open = w.Trains(PlayerRegistry.AiPrefix).Where(p => p.TrainNumber == "1890C").SelectMany(p => p.GameRoutes)
                 .Any(k => w.Rail.Routes.TryGetValue(k, out var r) && r.Circuits.Contains(Yard));
-            if (open && AiOn(w, Next, Yard)) wrong++;
-            shunted = open && !AiOn(w, Next, Yard);
-        });
-        need(wrong == 0, $"{Next} がY線にいるのに、1890C のY線への進路が開いた（{wrong}回）");
-        need(shunted, $"{Next} がY線を出たら、1890C のY線への進路が開く（{w.Clock.Now}・{State(w)}）");
+            var busy = AiOn(w, Next, Yard) || w.Players.Ghosts().Count > 0;
+            if (open && busy) wrong++;
+            shunted = open && !busy;
+        }
     }
 
     /// <summary>新野崎5番線（引上線）から番線への入換。</summary>
@@ -159,6 +164,7 @@ public static class YardTakeoverCheck
                  {
                      ("滞泊", "2398", null), ("後運用なし", "2274", null),
                      ("大道寺で打ち切り", Arrived, w => w.Central.SetStop(Arrived, Daidoji, "打ち切り", InstructionSource.Dispatcher)),
+                     ("次の列番が大道寺で打ち切り", Arrived, w => w.Central.SetStop(Next, Daidoji, "打ち切り", InstructionSource.Dispatcher)),
                      ("Y線から出られない番線", Arrived, w => w.Central.SetTrack(Next, Daidoji, 6, InstructionSource.Dispatcher))
                  })
         {
@@ -168,6 +174,29 @@ public static class YardTakeoverCheck
             Stale(w);
             need(w.Players.Ghosts().Count == 0 && w.Ai.List().Count == 0 && w.On(Yard) == 0, $"{what}: 在線を消す（{State(w)}）");
         }
+    }
+
+    /// <summary>E線とY線にまたがって止まった（入換の途中）: 今までどおり在線を消す。後ろが分岐にかかっているだけなら引き継ぐ。</summary>
+    private static void Straddle(string root, Action<bool, string> need)
+    {
+        foreach (var (behind, keep) in new[] { ("TH65_ET", false), ("TH65_50ロT", true) })
+        {
+            using var w = Start(root, "19:02:20");
+            foreach (var inGame in new[] { true, true, false }) { w.Report(Arrived, inGame ? [behind, Yard] : [], inGame: inGame); w.Turn(); }
+            need(w.Players.Ghosts().Count == 1, $"前提: {behind} にかかった在線が残った");
+            Stale(w);
+            need(w.Players.Ghosts().Count == 0 && AiOn(w, Next, Yard) == keep && w.Ai.List().Count == (keep ? 1 : 0), $"{behind} にかかった在線（{State(w)}）");
+        }
+    }
+
+    /// <summary>留置線（大道寺5番線）に入り終わった 1653 は 2152 になる。3分待たない操作でも同じ。</summary>
+    private static void Stabled(string root, Action<bool, string> need)
+    {
+        using var w = Start(root, "21:20:00");
+        Leave(w, "1653", "TH65_5T", need);
+        var (ok, message) = w.Ai.TakeOverNow(w.Players.Ghosts()[0].Id);
+        w.Turn();
+        need(ok && AiOn(w, "2152", "TH65_5T") && w.Players.Ghosts().Count == 0, $"大道寺5番線の 1653 は 2152 になる（{message}・{State(w)}）");
     }
 
     /// <summary>次の列番がもういる: 2本出さず、在線を消す。位置がまだ分からないユーザーなら、分かるまで待つ。</summary>
@@ -197,6 +226,27 @@ public static class YardTakeoverCheck
             Stale(w, 6.1);
             need(w.Ai.List().Count == 0 && w.Players.Ghosts().Count == 0, $"位置が分からないまま6分たったら在線を消す（{State(w)}）");
         }
+    }
+
+    /// <summary>次の列番の在線も残っている: 2本出さない。</summary>
+    private static void NextGhost(string root, Action<bool, string> need)
+    {
+        using var w = Start(root, "19:06:00");
+        var platform = w.Rail.Stations[Daidoji].TrackCircuit[3];
+        Leave(w, Arrived, Yard, need);
+        // 同じ運行番号の在線があると、ふつうの操作では2本目は残らないので、直接足す
+        var ghosts = (Dictionary<string, PlayerRegistry.Ghost>)typeof(PlayerRegistry).GetField("_ghosts", Private)!.GetValue(w.Players)!;
+        lock (ghosts)
+        {
+            var g = ghosts.Values.First();
+            var info = g.Info.Clone();
+            (info.ConnectionId, info.TrainNumber, info.TrackCircuits) = (g.Id + "1", Next, [platform]);
+            ghosts[info.ConnectionId] = g with { Id = info.ConnectionId, Owner = Other, Info = info };
+        }
+        w.Turn();
+        need(w.Players.Ghosts().Count == 2, $"前提: {Next} の在線も残った（{State(w)}）");
+        Stale(w);
+        need(Count(w, Next) == 1 && AiOn(w, Next, platform) && w.Players.Ghosts().Count == 0 && w.On(Yard) == 0, $"{Next} は番線の在線から1本だけ引き継ぐ（{State(w)}）");
     }
 
     /// <summary>次の列番を入れただけのユーザーがいても引き継ぎ、そのユーザーがY線・ほかの番線で始めたら譲る。</summary>

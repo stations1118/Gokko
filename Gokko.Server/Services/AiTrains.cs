@@ -2892,7 +2892,7 @@ public sealed partial class AiTrains : BackgroundService
 
     /// <summary>
     /// 着いた列番のまま yard の入換の線・留置線にいる列車の「終点のあと」（後運用の差し替え・直接折返・途中折返しを反映）。
-    /// その駅で別の列番に折り返さない（打ち切り・特発臨に変わる・後運用がない・次の列番が運休）なら null
+    /// その駅で別の列番に折り返さない（打ち切り・特発臨に変わる・後運用がない・次の列番がこの駅から運休か打ち切り）なら null
     /// </summary>
     private DiaTurn? TurnInYard(DiaTrain dia, string number, string yard)
     {
@@ -2902,7 +2902,7 @@ public sealed partial class AiTrains : BackgroundService
         if (dia.Stops.Any(s => s.StationId is { } id && id != direct && _central.StopOverride(number, id) == "打ち切り") || Rinji?.PendingFor(number) != null) return null;
         if (_rail.Turns.TurnOf(dia) is not { Kind: "折返", Number: { Length: > 0 } next } turn || _rail.DiaOf(next) is not { } nd) return null;
         var i = nd.Stops.FindIndex(s => s.StationId == yard);
-        return i < 0 || i == nd.Stops.Count - 1 || _rail.IsCancelledAt(next, yard, departure: true) ? null : turn;
+        return i < 0 || i == nd.Stops.Count - 1 || _rail.IsCancelledAt(next, yard, departure: true) || _central.StopOverride(RailData.NormalizeTrain(next), yard) == "打ち切り" ? null : turn;
     }
 
     /// <summary>
@@ -2932,7 +2932,8 @@ public sealed partial class AiTrains : BackgroundService
 
     /// <summary>
     /// 着いた列番のまま引上線・留置線に残った在線を、自動運転の列車が引き上げて止まったのと同じにして、次の列番に変える（<see cref="ShuntReverse"/>）。
-    /// 引上げの行き先の線に入りきっていない・その線から次の列番の番線への入換がないなら null（出しても先へ進めない）
+    /// 引上げの行き先の線にいない・2つの線にまたがっている・その線から次の列番の番線への入換がないなら null（出しても先へ進めない）。
+    /// 後ろが手前の分岐にかかっているだけなら、その線に入りきったことにする
     /// </summary>
     private (bool Ok, string Message, bool Retry)? TakeOverInSiding(PlayerInfo info, DiaTrain dia, string number, Dir dir, StationDef st, string next)
     {
