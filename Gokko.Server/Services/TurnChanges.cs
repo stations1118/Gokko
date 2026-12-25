@@ -165,7 +165,7 @@ public sealed class TurnChanges(RailData rail)
                 _viewsVersion = Version;
             }
             if (_views.TryGetValue(d.Number, out var kept) && ReferenceEquals(kept.Dia, d)) return kept.View;
-            var view = BuildView(d);
+            var view = new PreparedJson(BuildView(d)); // 1列車で20KBを超えるので、JSON も1回だけ作る
             _views[d.Number] = (d, view);
             return view;
         }

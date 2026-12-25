@@ -51,17 +51,30 @@ public sealed partial class RouteEngine
         _whatIf != null && _whatIf.Tracks.TryGetValue((r.Train, stationId), out var t) ? t : null;
 
     /// <summary>
+    /// 単線区間の走行順（<see cref="EffectiveSectionOrder"/>）を、画面1回分の計算の間だけキャッシュする。_lock を持ち続けている間だけ使う
+    /// （ロックを離すと走行順が変わるので、次の計算には持ち越さない）
+    /// </summary>
+    private sealed class SectionOrderCache(RouteEngine engine)
+    {
+        private readonly Dictionary<(string, string), IReadOnlyList<string>?> _orders = new();
+
+        public IReadOnlyList<string>? Of(string a, string b) =>
+            _orders.TryGetValue((a, b), out var o) ? o : _orders[(a, b)] = engine.EffectiveSectionOrder(a, b);
+    }
+
+    /// <summary>
     /// 見込みの線（ダイヤグラムの点線）の、列車ごとの着・発。1回目はスジずらし（発車時刻）だけを入れ、2回目から、
     /// 走行順・出発順序の先の列車を待つ時間と、先の列車に詰まる分（駅間で追いつかない・同じ番線は先の列車が出てから）を足す。
     /// 先の列車が詰まれば後ろの列車も詰まるので、変わらなくなるまで（4回まで）。
     /// why・bends は、線を遅らせた理由と遅らせた分（最後の回のもの。渡さなければ集めない）。_lock の中で呼ぶ
     /// </summary>
     private Dictionary<TrainRun, PlanResult> ForecastPlans(DateTime now, List<TrainRun> runs,
-        Dictionary<(TrainRun, int, bool), string>? why = null, Dictionary<TrainRun, List<(int Z, bool Dep, double Sec)>>? bends = null)
+        Dictionary<(TrainRun, int, bool), string>? why = null, Dictionary<TrainRun, List<(int Z, bool Dep, double Sec)>>? bends = null,
+        SectionOrderCache? sectionOrders = null)
     {
         why ??= new();
         // 走行順・出発順序は、この計算の間は変わらないので、区間・駅ごとに1回だけ出す
-        var sectionOrders = new Dictionary<(string, string), IReadOnlyList<string>?>();
+        sectionOrders ??= new SectionOrderCache(this);
         var stationOrders = new Dictionary<(string, Dir), IReadOnlyList<string>?>();
         var basePlans = runs.ToDictionary(r => r, r => Plan(r, now, z => SlideDepart(r, z)));
         var plans = basePlans;
@@ -78,8 +91,6 @@ public sealed partial class RouteEngine
         }
         return plans;
 
-        IReadOnlyList<string>? SectionOrderOf(string a, string b) =>
-            sectionOrders.TryGetValue((a, b), out var o) ? o : sectionOrders[(a, b)] = EffectiveSectionOrder(a, b);
         IReadOnlyList<string>? StationOrderOf(string sid, Dir dir) =>
             stationOrders.TryGetValue((sid, dir), out var o) ? o : stationOrders[(sid, dir)] = EffectiveOrder(sid, dir);
         DateTime? MinDepart(TrainRun r, int z)
@@ -91,7 +102,7 @@ public sealed partial class RouteEngine
 
             // 単線区間の走行順: 先の列車が区間を通り終えるまで（同じ向きなら先の列車がこの駅を出たあと、逆向きなら先の列車がこの駅に着いたあと）。
             // 手で決めていなければ、運転と同じ自動の走行順（EffectiveSectionOrder）で。単線区間に同じ時刻に2本いる線にしない
-            if (NextControlStation(r, st) is { } nx && _data.IsSingleTrack(sid, nx) && SectionOrderOf(sid, nx) is { } so && so.Contains(r.Train))
+            if (NextControlStation(r, st) is { } nx && _data.IsSingleTrack(sid, nx) && sectionOrders.Of(sid, nx) is { } so && so.Contains(r.Train))
                 foreach (var name in so.TakeWhile(t => t != r.Train))
                     // 待たない例外は運転の SingleTrackHold と同じ（RouteEngine.OrderWaits.cs）
                     if (RunByTrain(name) is { } p && basePlans.TryGetValue(p, out var pp) && SectionOrderWaitsFor(r, st, nx, p))

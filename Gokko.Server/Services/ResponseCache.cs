@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
+using System.IO.Compression;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http.Json;
 using Microsoft.Extensions.Options;
+using Microsoft.Net.Http.Headers;
 
 namespace Gokko.Server.Services;
 
@@ -9,13 +11,14 @@ namespace Gokko.Server.Services;
 /// 何人もの画面が同じものを短い間隔で読みに来る API の答えを、少しのあいだ使い回す。
 /// ダイヤグラム（/diagram）は開いている画面ごとに1秒に1回読まれ、毎回すべての列車の見込みを計算し直していた。
 /// 答えは JSON にしたバイト列で持つ（同じものを何度も JSON にしない。JSON にしている最中に中身が変わることもない）。
+/// gzip で圧縮したものも一緒に持つ（<see cref="CachedJson"/>）。前段の Caddy は、圧縮していない応答を、読みに来た画面ごとに圧縮し直す。
 /// </summary>
 public sealed class ResponseCache(IOptions<JsonOptions> json)
 {
     private sealed class Entry
     {
         public readonly object Gate = new();
-        public byte[]? Body;
+        public CachedJson? Body;
         public long At;
         public long Version;
     }
@@ -41,11 +44,11 @@ public sealed class ResponseCache(IOptions<JsonOptions> json)
         {
             if (e.Body == null || e.Version != version)
             {
-                e.Body = JsonSerializer.SerializeToUtf8Bytes(build(), _options);
+                e.Body = new CachedJson(JsonSerializer.SerializeToUtf8Bytes(build(), _options));
                 e.Version = version;
             }
 
-            return Results.Bytes(e.Body, "application/json; charset=utf-8");
+            return e.Body;
         }
     }
 
@@ -58,11 +61,49 @@ public sealed class ResponseCache(IOptions<JsonOptions> json)
             var now = System.Diagnostics.Stopwatch.GetTimestamp();
             if (e.Body == null || System.Diagnostics.Stopwatch.GetElapsedTime(e.At, now) >= ttl)
             {
-                e.Body = JsonSerializer.SerializeToUtf8Bytes(build(), _options);
+                e.Body = new CachedJson(JsonSerializer.SerializeToUtf8Bytes(build(), _options));
                 e.At = now;
             }
 
-            return Results.Bytes(e.Body, "application/json; charset=utf-8");
+            return e.Body;
         }
     }
+}
+
+/// <summary>
+/// JSON の応答1つ。gzip を受け付ける相手には圧縮したものを返す。圧縮は、初めて要るときに1回だけする
+/// （<see cref="ResponseCache"/> が作り直すまで、読みに来た全員で使い回す）。
+/// </summary>
+public sealed class CachedJson(byte[] json) : IResult
+{
+    /// <summary>これより小さい応答は圧縮しない（減る量がわずか）。</summary>
+    private const int MinGzipBytes = 512;
+
+    // 毎秒作り直すものなので、速さを優先する
+    private readonly Lazy<byte[]> _gzip = new(() =>
+    {
+        using var buffer = new MemoryStream(json.Length / 4);
+        using (var gzip = new GZipStream(buffer, CompressionLevel.Fastest)) gzip.Write(json);
+        return buffer.ToArray();
+    });
+
+    /// <summary>圧縮していない JSON（UTF-8）。</summary>
+    public ReadOnlyMemory<byte> Json => json;
+
+    public async Task ExecuteAsync(HttpContext ctx)
+    {
+        var body = json;
+        ctx.Response.ContentType = "application/json; charset=utf-8";
+        ctx.Response.Headers.Append(HeaderNames.Vary, HeaderNames.AcceptEncoding);
+        if (json.Length >= MinGzipBytes && AcceptsGzip(ctx.Request))
+        {
+            body = _gzip.Value;
+            ctx.Response.Headers.ContentEncoding = "gzip";
+        }
+        ctx.Response.ContentLength = body.Length;
+        await ctx.Response.Body.WriteAsync(body, ctx.RequestAborted);
+    }
+
+    private static bool AcceptsGzip(HttpRequest request) =>
+        request.GetTypedHeaders().AcceptEncoding.Any(e => e.Value.Equals("gzip", StringComparison.OrdinalIgnoreCase) && e.Quality != 0);
 }

@@ -585,7 +585,7 @@ public sealed class RailData
     private volatile HashSet<string> _trialsOn = new();
 
     /// <summary>試運転か（列番が「試」で始まる。時刻表の種別は試運転）。</summary>
-    public static bool IsTrial(DiaTrain d) => d.Number.StartsWith("試");
+    public static bool IsTrial(DiaTrain d) => d.Number.StartsWith('試'); // 全列車に対して呼ぶので、文字で比べる（文字列の StartsWith は言語の規則で比べるので遅い）
 
     /// <summary>試運転の運行番号（時刻表の並び）。</summary>
     public List<string> TrialUnyos() => Dia.Values.Where(d => IsTrial(d) && d.Unyo != null).Select(d => d.Unyo!).Distinct().Order(Gokko.Common.Unyo.Comparer).ToList()!;

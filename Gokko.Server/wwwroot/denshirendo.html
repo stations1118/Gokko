@@ -531,10 +531,20 @@
       if (es.readyState === EventSource.CLOSED) { es.close(); setTimeout(() => connect(st), 3000); }
     };
   }
-  async function pollTid() {
+  // タブが裏にある間は、5回に1回だけ読む（tid.html と同じ。?always=1 を付けると、裏でもいつもの間隔で読む）。進路・鳴動は /events で届くので変わらない
+  const always = /[?&]always=1/.test(location.search);
+  let hiddenTicks = 0, readingTid = false;
+  async function readTid() {
+    if (readingTid) return;
+    readingTid = true;
     try { const j = await (await fetch('/api/tid/state', { cache: 'no-store' })).json(); tid = j.tid || tid; draw(); } catch (e) {}
+    readingTid = false;
+  }
+  async function pollTid() {
+    if (always || !document.hidden || ++hiddenTicks % 5 === 0) await readTid();
     setTimeout(pollTid, 1000);
   }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) readTid(); }); // 見える所に戻ったら、すぐ読む
 
   setInterval(() => { blink = !blink; draw(); }, 450);
   const tick = () => { document.getElementById('clock').textContent = window.GokkoClock ? GokkoClock.fmt(Date.now(), true) : new Date().toLocaleTimeString(); };

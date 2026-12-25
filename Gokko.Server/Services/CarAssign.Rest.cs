@@ -79,8 +79,9 @@ public sealed partial class CarAssign
     private bool OnTrial(CarAssignment a)
     {
         lock (_lock)
-            return _state != null && a.Parts.Count > 0 && _rail.TrialUnyos().Contains(a.Unyo)
-                && a.Parts.All(p => p.Set != null && _state.Sets.GetValueOrDefault(p.Set) is { } s && (s.OutUntil == 0 || Testing(s))) && a.Parts.Any(p => Testing(_state.Sets[p.Set!]));
+            return _state != null && a.Parts.Count > 0
+                && a.Parts.All(p => p.Set != null && _state.Sets.GetValueOrDefault(p.Set) is { } s && (s.OutUntil == 0 || Testing(s))) && a.Parts.Any(p => Testing(_state.Sets[p.Set!]))
+                && _rail.TrialUnyos().Contains(a.Unyo); // 全列車を調べるので最後に見る
         bool Testing(SetState s) => s.OutUntil > 0 ? s.OutReason is Trial or Approval || IsWait(s.OutReason) : s.TrialDay == _state!.Day && s.TrialUnyo == a.Unyo;
     }
 
