@@ -115,6 +115,7 @@
   .ho { max-width: 860px; }
   .ho h2 { font-size: 18px; text-align: center; margin: 4px 0 8px; letter-spacing: .3em; }
   .ho h3 { font-size: 13px; margin: 14px 0 4px; }
+  .ho th { position: static; } /* 短い表なので固定しない（固定すると、下の表の行に重なる） */
   .ho td { padding: 2px 3px; }
   .ho td input, .ho td select, .ho textarea { width: 100%; }
   .ho textarea { font: inherit; height: 60px; border: 1px solid #808080; border-radius: 0; resize: vertical; }
@@ -131,7 +132,8 @@
   }
   /* 不定期回送の通知（PNG） */
   .kn { display: grid; grid-template-columns: minmax(0, 420px) minmax(0, 420px); gap: 10px; align-items: start; }
-  .kn label { display: grid; grid-template-columns: 5.5em minmax(0, 1fr); align-items: center; margin-bottom: 4px; }
+  .kn label, .kn .section { display: grid; grid-template-columns: 5.5em minmax(0, 1fr); align-items: center; margin-bottom: 4px; }
+  .kn .section { grid-template-columns: 5.5em minmax(0, 1fr) auto minmax(0, 1fr) auto; column-gap: 6px; }
   .kn textarea { font: inherit; height: 60px; border: 1px solid #808080; border-radius: 0; resize: vertical; }
   .kn canvas { width: 100%; height: auto; background: #fff; border: 1px solid #808080; }
   @media (max-width: 860px) { .kn { grid-template-columns: 1fr; } }
@@ -260,13 +262,13 @@
         <div class="kn">
           <div>
             <label>発行日 <input type="date" data-kn="issued"></label>
-            <label>号 <input type="number" data-kn="no" min="1" max="20"></label>
             <label>事由 <select data-kn="reason"><option>車両運用</option><option>車両性能試験</option><option>入場</option><option>出場</option></select></label>
             <label>期日 <input type="date" data-kn="date"></label>
             <label>列車番号 <input data-kn="train"></label>
-            <label>区間 <input data-kn="section" placeholder="〇〇～〇〇"></label>
+            <div class="section"><span>区間</span><input data-kn="from" aria-label="区間の始まり"><span>～</span><input data-kn="to" aria-label="区間の終わり"><span>間</span></div>
             <label>運用 <select data-kn="use"><option>入庫</option><option>出庫</option><option>試運転</option></select></label>
-            <label>編成 <input data-kn="sets"></label>
+            <label>編成 <input data-kn="sets" placeholder="5001F+5002F"></label>
+            <div class="ng" id="knUnknown"></div>
             <label>他 <textarea data-kn="other"></textarea></label>
             <div class="row"><button id="knSave">PNGを保存</button> <button id="knNext">次の通知を作る</button></div>
           </div>
@@ -884,8 +886,24 @@
   const knKeep = () => knStore({ draft: kn, made: ymd(new Date()) });
   const knNew = () => {
     const today = ymd(new Date());
-    return { issued: today, no: (knLoad().last?.[today] || 0) + 1, reason: "車両運用", date: today, train: "", section: "", use: "入庫", sets: "", auto: true, other: "" };
+    return { issued: today, no: 0, noDate: "", reason: "車両運用", date: today, train: "", from: "", to: "", use: "入庫", sets: "", auto: true, other: "" };
   };
+  // 号はサーバーが発行日ごとに数える。まだ保存していない通知（no が 0）には、次の号を見せる
+  let knPeek = { date: "", no: 0 };
+  async function knAsk() {
+    const date = kn.issued;
+    try { knPeek = { date, no: (await api("GET", "/notice?date=" + date)).no }; } catch (e) { return status(e.message); }
+    knPaint();
+  }
+  const knNo = () => kn.noDate === kn.issued ? kn.no : 0;
+  // 編成欄の編成番号を読み、両数を数える。一覧にない番号があるときは、書いたままにする
+  function knFormation() {
+    const words = kn.sets.normalize("NFKC").split(/[+,、\s]+/).filter(Boolean);
+    const found = words.map((w) => cars.fleet.find((f) => [f.set, f.set.replace(/F$/i, "")].some((x) => x.toUpperCase() === w.toUpperCase())));
+    const unknown = words.filter((_, i) => !found[i]);
+    const text = !words.length || unknown.length ? kn.sets.trim() : `${found.map((f) => f.set).join("+")}（${found.reduce((n, f) => n + f.cars, 0)}両）`;
+    return { text, unknown };
+  }
   // 列番と期日から、その列車に充てている編成を埋める（今日は当日運用と回送の充当、明日からは週予定）。手で書いたあとは変えない
   const knNumber = () => kn.train.normalize("NFKC").trim().replace(/列車$/, "");
   function knSets() {
@@ -901,8 +919,7 @@
       const ferry = !sets.length && (cars.ferryRuns || []).find((r) => r.unyo === unyo && r.set);
       return ferry ? [ferry.set] : sets;
     }))];
-    const total = list.reduce((n, s) => n + (cars.fleet.find((f) => f.set === s)?.cars || 0), 0);
-    return list.length ? `${list.join("+")}（${total}両）` : "";
+    return list.join("+");
   }
   function knDateText(value) {
     if (!value) return "";
@@ -916,13 +933,13 @@
     c.fillStyle = "#fff"; c.fillRect(0, 0, 1414, 2000);
     c.fillStyle = "#000"; c.textBaseline = "alphabetic"; c.textAlign = "left";
     const [, m, d] = kn.issued.split("-");
-    const no = Number(kn.no), mark = no >= 1 && no <= 20 ? String.fromCharCode(0x2460 + no - 1) : "";
-    text(`司令第${m || ""}${d || ""}-${mark || kn.no}号`, 173, 204, 32);
+    const no = knNo() || (knPeek.date === kn.issued ? knPeek.no : 0), mark = no >= 1 && no <= 20 ? String.fromCharCode(0x2460 + no - 1) : no || "";
+    text(`司令第${m || ""}${d || ""}-${mark}号`, 173, 204, 32);
     c.textAlign = "center"; text("不定期回送列車の運転について", 707, 428, 56); c.textAlign = "left";
     text("次の通り、不定期回送列車を運転するので通知する。", 173, 519);
-    const train = knNumber(), section = kn.section.trim();
-    const items = [["事由", kn.reason], ["期日", knDateText(kn.date)], ["運転", train && `${train}列車`], ["区間", section && (section.endsWith("間") ? section : `${section}間`)],
-      ["運用", kn.use], ["編成", kn.sets.trim()], ["他", kn.other.trim()]];
+    const train = knNumber(), from = kn.from.trim(), to = kn.to.trim().replace(/間$/, "");
+    const items = [["事由", kn.reason], ["期日", knDateText(kn.date)], ["運転", train && `${train}列車`], ["区間", (from || to) && `${from}～${to}間`],
+      ["運用", kn.use], ["編成", knFormation().text], ["他", kn.other.trim()]];
     let y = 646;
     items.forEach(([label, value], i) => {
       text(`${i + 1}.`, 214, y); text(label, 257, y);
@@ -936,13 +953,18 @@
       c.fillText(line, 332, y);
       y += 85;
     });
+    // 「他」の2行下に、右の余白へ揃えて締める
+    c.textAlign = "right"; text("以上", 1241, y); c.textAlign = "left";
   }
   function drawKn() {
     if (!week || !cars || !boxes) return;
-    if (!kn) { const saved = knLoad(); kn = saved.made === ymd(new Date()) && saved.draft || knNew(); }
+    if (!kn) { const saved = knLoad(); kn = saved.made === ymd(new Date()) && saved.draft?.from !== undefined ? saved.draft : knNew(); }
     if (kn.auto && document.activeElement?.dataset.kn !== "sets") kn.sets = knSets();
     for (const el of document.querySelectorAll("[data-kn]")) if (el !== document.activeElement) el.value = kn[el.dataset.kn];
+    const unknown = knFormation().unknown;
+    $("knUnknown").textContent = unknown.length ? `${unknown.join("・")} は編成一覧にありません` : "";
     knPaint();
+    if (!knNo() && knPeek.date !== kn.issued) knAsk();
   }
   hoPage.addEventListener("input", (ev) => {
     const key = ev.target.dataset.kn;
@@ -950,27 +972,35 @@
     kn[key] = ev.target.value;
     if (key === "sets") kn.auto = !kn.sets; // 空にすると、また自動で入る
     else if (kn.auto) kn.sets = knSets();
-    if (key === "issued") { kn.no = (knLoad().last?.[kn.issued] || 0) + 1; }
     knKeep();
     drawKn();
   });
   hoPage.addEventListener("focusout", (ev) => { if (ev.target.dataset.kn === "sets") setTimeout(drawKn); });
-  $("knSave").onclick = () => {
+  $("knSave").onclick = async () => {
     if (!kn) return;
+    // 同じ通知を直して保存し直すときは、同じ号のまま
+    if (!knNo()) {
+      // 応答を待つ間は、二重押しと書き換えを止める（号が飛んだり、ほかの日付の通知に入ったりしない）
+      const box = $("knSave").closest("fieldset");
+      box.disabled = true;
+      try { const date = kn.issued; kn.no = (await api("POST", "/notice", { date })).no; kn.noDate = date; }
+      catch (e) { return status(e.message); }
+      finally { box.disabled = false; }
+      knPeek = { date: "", no: 0 };
+      knKeep();
+    }
     knPaint();
     $("knCanvas").toBlob((blob) => {
       if (!blob) return status("PNGを作れませんでした");
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
-      a.download = `司令第${kn.issued.slice(5).replace("-", "")}-${kn.no}号.png`;
+      a.download = `司令第${kn.issued.slice(5).replace("-", "")}-${knNo()}号.png`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-      const last = knLoad().last || {};
-      knStore({ draft: kn, made: ymd(new Date()), last: { ...last, [kn.issued]: Math.max(last[kn.issued] || 0, Number(kn.no) || 0) } });
       status(`${a.download} を保存しました`);
     }, "image/png");
   };
-  $("knNext").onclick = () => { kn = knNew(); knKeep(); drawKn(); };
+  $("knNext").onclick = () => { kn = knNew(); knPeek = { date: "", no: 0 }; knKeep(); drawKn(); };
 
   // ---- 箱ダイヤ ----
   // 線を運行ごとの箱に並べる: 線の上に列番、線の左右の端の外に発車・到着の時刻（番線）。折返は終点の駅で縦につなぐ。

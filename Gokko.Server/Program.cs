@@ -45,6 +45,7 @@ builder.Services.AddSingleton<IncidentManager>();
 builder.Services.AddSingleton<RunTimeModel>();
 builder.Services.AddSingleton<SignalCalculator>();
 builder.Services.AddSingleton<CentralControl>();
+builder.Services.AddSingleton(new NoticeNumbers(dataDir)); // 車両部の通知の号（Data/NoticeNumbers.json）
 builder.Services.AddSingleton(sp => new DiaChangeLog(dataDir, sp.GetRequiredService<RailData>(), sp.GetRequiredService<GameClock>(), sp.GetService<ILogger<DiaChangeLog>>())); // 運転整理の記録（通常ダイヤからの変更。Data/DiaChanges.db）
 builder.Services.AddSingleton<DiaNoticeDrafts>(); // 通告の下書き（列車ごとに、最後の変更から20秒で出す。1秒ごとの見回り）
 builder.Services.AddHostedService(sp => sp.GetRequiredService<DiaNoticeDrafts>());

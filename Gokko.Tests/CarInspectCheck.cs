@@ -20,7 +20,7 @@ public static class CarInspectCheck
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
         foreach (var (name, check) in new (string, Action<string, Action<bool, string>>)[]
-            { ("前の記録", OldRecord), ("周期", Periods), ("走行キロ", Km), ("週予定と実際", Forecast), ("休車", Resting), ("休車の切り上げ", RestCut), ("試運転の取りやめ", TrialOff), ("所属", Depots), ("検査明けの承認", Approve), ("修繕明けの試運転", RepairTrial), ("後運用の差し替え", TurnSwap), ("検査の回送", Ferry), ("途中で折り返す回送", FerryViaTurn), ("試運転の予約", Booking) })
+            { ("前の記録", OldRecord), ("周期", Periods), ("走行キロ", Km), ("週予定と実際", Forecast), ("休車", Resting), ("休車の切り上げ", RestCut), ("試運転の取りやめ", TrialOff), ("所属", Depots), ("検査明けの承認", Approve), ("修繕明けの試運転", RepairTrial), ("後運用の差し替え", TurnSwap), ("検査の回送", Ferry), ("途中で折り返す回送", FerryViaTurn), ("試運転の予約", Booking), ("通知の号", NoticeNo) })
         {
             try { check(Path.Combine(root, "Gokko.Server", "Data"), (ok, what) => Need(ok, $"{name}: {what}")); }
             catch (Exception e) { bad.Add($"{name}: {e}"); }
@@ -698,6 +698,20 @@ public static class CarInspectCheck
         w.Cars.NextDay();
         // 回送が1本もなければ次の日に江ノ原へ戻るので、予約どおり走る
         need(w.Set(b)!.State == "試運転実施済み承認待ち", $"回送がないときに予約が走らない（{w.Set(b)!.State} {Row(b)?.Dropped}）");
+    }
+
+    // 通知の号は発行日ごとの通し番号で、起動し直しても続く
+    private static void NoticeNo(string dir, Action<bool, string> need)
+    {
+        var temp = Directory.CreateTempSubdirectory("gokko-notice-");
+        try
+        {
+            var n = new NoticeNumbers(temp.FullName);
+            need(n.Next("2026-12-25", false) == 1 && n.Next("2026-12-25", true) == 1 && n.Next("2026-12-25", true) == 2, "号が順に増えない");
+            need(n.Next("2026-12-26", true) == 1 && new NoticeNumbers(temp.FullName).Next("2026-12-25", false) == 3, "発行日ごとに数えない・記録が残らない");
+            need(n.Next("12/25", true) == null && n.Next(null, true) == null, "日付でない字を受け付ける");
+        }
+        finally { temp.Delete(true); }
     }
 
     private sealed class World : IDisposable

@@ -12,6 +12,7 @@ public static class SharyoEndpoints
     public sealed record EarlyRequest(string? Set, string? Kind);
     public sealed record TrialRequest(string? Set, string? Unyo);
     public sealed record BookRequest(string? Set, int Day, string? Unyo); // 試運転の予約（Day は何日目か）
+    public sealed record NoticeRequest(string? Date); // 通知の発行日（yyyy-MM-dd）
     public sealed record PlanRequest(string? Unyo, string? Text);
     public sealed record WeekRequest(int Day, string? Set, string? Unyo, bool Remove);
 
@@ -97,6 +98,10 @@ public static class SharyoEndpoints
             incidents.Note($"車両の割り当て（{Who(ctx, crew)}）: {req.Set} の試運転を承認");
             return Results.Ok(new { ok = true });
         });
+        // 通知の号: 見るだけ（GET）と、保存するときに使う（POST）
+        static IResult Notice(int? no) => no is { } n ? Results.Ok(new { no = n }) : Results.BadRequest(new { message = "発行日を入れてください" });
+        g.MapGet("/notice", (string? date, NoticeNumbers numbers) => Notice(numbers.Next(date, false)));
+        g.MapPost("/notice", (NoticeRequest req, NoticeNumbers numbers) => Notice(numbers.Next(req.Date, true)));
         g.MapGet("/depots", (CarAssign cars) => Results.Ok(cars.DepotFleet()));
         // 次の日の計画（text が空なら取り消す）
         g.MapPost("/cars/plan", (HttpContext ctx, PlanRequest req, CarAssign cars, CrewRoster crew, IncidentManager incidents) =>
