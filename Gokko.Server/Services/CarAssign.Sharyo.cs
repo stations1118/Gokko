@@ -43,6 +43,7 @@ public sealed partial class CarAssign
                 if (kind != Monthly && kind != s.MajorKind) return $"{id} の次の大きな検査は{s.MajorKind}です";
                 if (s.OutUntil > 0) return $"{id} は{StateText(s.OutReason)}です";
                 s.Early = kind;
+                if (kind != Monthly && ActiveFerryBooking(id) is { Outbound: true } booked) DropFerry(id, booked, "検査を早めたため");
                 foreach (var (u, sets) in _state!.Plan.Where(kv => kv.Value.Contains(id)).ToList()) _state.Plan.Remove(u);
                 Note($"{id} の{kind}を早める（次に車庫で夜を越すときに入場）");
             }

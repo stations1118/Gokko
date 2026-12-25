@@ -226,6 +226,9 @@
       <fieldset><legend>江ノ原試運転待ち<span data-wait-count="waitHome"></span></legend>
         <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>所属</th><th>区分</th><th>試運転の充当</th></tr></thead><tbody data-wait="waitHome"></tbody></table></div>
       </fieldset>
+      <fieldset data-fbook-box hidden><legend>送り込み・返却の予約</legend>
+        <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>状態</th><th>区分</th><th>日付</th><th>運行</th><th>予約</th></tr></thead><tbody data-fbook></tbody></table></div>
+      </fieldset>
       <fieldset data-book-box hidden><legend>試運転の予約</legend>
         <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>状態</th><th>日付</th><th>運行</th><th>予約</th></tr></thead><tbody data-book></tbody></table></div>
       </fieldset>
@@ -553,6 +556,7 @@
         || `<tr><td colspan="${k === "waitRepair" ? 5 : k === "approve" ? 7 : 6}" class="muted">なし</td></tr>`;
     }
     total += drawFerry();
+    drawFerryBook();
     drawBook();
     document.querySelector('.tab[data-tab="trial"] span').textContent = total ? `（${total}）` : "";
   }
@@ -591,13 +595,50 @@
     try { await load(); } catch (e) { msg = e.message; drawWait(); }
     status(msg);
   };
+  // 検査の回送の予約。試運転の予約と同じ操作
+  const fbookPick = {};
+  function drawFerryBook() {
+    const list = cars.ferryBookSets || [];
+    document.querySelector("[data-fbook-box]").hidden = !list.length;
+    document.querySelector("[data-fbook]").innerHTML = list.map((x) => {
+      const pick = fbookPick[x.set] || {};
+      const days = (cars.bookDays || []).filter((d) => d.day >= x.from && d.day <= x.last);
+      const day = days.some((d) => d.day === pick.day) ? pick.day : days.some((d) => d.day === x.day) ? x.day : x.from;
+      const runs = (cars.ferryBookRuns || []).filter((r) => r.outbound === x.outbound);
+      const unyo = pick.unyo || x.unyo;
+      const opt = (v, text, on) => `<option value="${esc(v)}" ${on ? "selected" : ""}>${esc(text)}</option>`;
+      const can = days.length && runs.length;
+      return `<tr data-fbook-set="${esc(x.set)}"><td><b>${esc(x.set)}</b></td><td>${esc(x.model)}</td><td class="num">${x.cars}</td><td>${esc(x.state)}${x.dropped ? `<br><span class="muted">${esc(x.dropped)}</span>` : ""}</td>`
+        + `<td>${x.outbound ? "送り込み" : "返却"}</td>`
+        + `<td>${can ? `<select data-fbook-day aria-label="日付">${days.map((d) => opt(d.day, d.text, d.day === day)).join("")}</select>` : ""}</td>`
+        + `<td>${can ? `<select data-fbook-unyo aria-label="運行">${runs.map((r) => opt(r.unyo, `運行${r.unyo}（${r.dep}発）`, r.unyo === unyo)).join("")}</select>` : ""}</td>`
+        + `<td>${can ? `<button class="small" data-fbook-go>${x.day ? "変更" : "予約"}</button>` : ""}`
+        + (x.day ? ` <button class="small" data-fbook-off>取り消す</button> <span class="muted">${esc(x.date)} 運行${esc(x.unyo)}</span>` : "") + "</td></tr>";
+    }).join("");
+  }
+  document.querySelector("[data-fbook]").onchange = (ev) => {
+    const tr = ev.target.closest("[data-fbook-set]"); if (!tr) return;
+    fbookPick[tr.dataset.fbookSet] = { day: Number(tr.querySelector("[data-fbook-day]").value), unyo: tr.querySelector("[data-fbook-unyo]").value };
+    drawFerryBook();
+  };
+  document.querySelector("[data-fbook]").onclick = async (ev) => {
+    const b = ev.target.closest("button"); if (!b) return;
+    const tr = b.closest("[data-fbook-set]"), set = tr.dataset.fbookSet, off = b.hasAttribute("data-fbook-off");
+    const day = off ? 0 : Number(tr.querySelector("[data-fbook-day]").value), unyo = off ? "" : tr.querySelector("[data-fbook-unyo]").value;
+    for (const x of tr.querySelectorAll("button")) x.disabled = true;
+    let msg = off ? `${set} の回送の予約を取り消しました` : `${set} の回送を予約しました`;
+    try { await api("POST", "/cars/ferry/book", { set, day, unyo }); delete fbookPick[set]; }
+    catch (e) { msg = e.message; alert(msg); }
+    try { await load(); } catch (e) { msg = e.message; drawWait(); }
+    status(msg);
+  };
   // 重要部・全般検査の回送（送り込み・返却）。返すのは、まだ回送に充てていない編成の数
   function drawFerry() {
     let waiting = 0;
     for (const [k, outbound] of [["out", true], ["in", false]]) {
       const list = (cars.ferrySets || []).filter((x) => x.outbound === outbound);
       const runs = (cars.ferryRuns || []).filter((r) => r.outbound === outbound);
-      const free = list.filter((x) => !x.unyo).length;
+      const free = list.filter((x) => !x.unyo && !(cars.ferryBookSets || []).some((b) => b.set === x.set && b.day)).length;
       waiting += free;
       document.querySelector(`[data-ferry-box="${k}"]`).hidden = !list.length;
       document.querySelector(`[data-ferry-count="${k}"]`).textContent = list.length ? `（${list.length}）` : "";
