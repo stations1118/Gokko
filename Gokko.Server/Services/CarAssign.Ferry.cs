@@ -129,10 +129,11 @@ public sealed partial class CarAssign
         if (!st.Ferries.TryGetValue(unyo, out var id)) return;
         var s = S(id);
         // 返却の回送の日に試運転も充当していれば、先に試運転を外す（予約の扱いにして、理由を残す）
-        if (s.OutReason == Approval && s.TrialDay == st.Day && s.TrialUnyo is { } trial && _manual.GetValueOrDefault(trial)?.Parts.Any(p => p.Set == id) == true)
+        if (s.OutReason == Approval && s.TrialDay == st.Day && s.TrialUnyo is { } trial && _manual.GetValueOrDefault(trial)?.Parts.Any(p => p.Set == id) == true
+            && !(_clock.Now is { } now && _rail.TrialDeparture(trial) is { } dep && now >= dep))
         {
             var rest = string.Join("+", Tokens(_manual[trial].Parts.Where(p => p.Set != id)));
-            if (SetManualCore(trial, rest, ByRollingStock) == null)
+            if (SetManualCore(trial, rest, st.ManualBy.GetValueOrDefault(trial) ?? ByRollingStock) == null)
             {
                 SyncTrials(); // 回送に充てたままなので、回送中に戻る
                 Drop(id, st.Day, trial, "返却の回送を取りやめたため");

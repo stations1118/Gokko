@@ -21,6 +21,9 @@ public sealed partial class CarAssign
         public string Dropped { get; set; } = "";
     }
 
+    /// <summary>その日までの試運転を予約しているか。回送の自動充当は、この編成を先にする。</summary>
+    private bool BookedBy(string id, int day) => _state!.Bookings.GetValueOrDefault(id) is { Dropped.Length: 0 } b && b.Day <= day;
+
     private bool CanBook(string id, SetState s) => s.OutReason is ReturnWait or ReturnRun || IsWait(s.OutReason) && TrialAt(id, s).Length == 0;
 
     // 予約できる最初の日。返却の回送が決まっていなければ、次の日から
@@ -104,10 +107,10 @@ public sealed partial class CarAssign
     private void ApplyBookings()
     {
         var st = _state!;
+        foreach (var id in st.Bookings.Keys.Where(id => !CanBook(id, S(id))).ToList()) st.Bookings.Remove(id);
         foreach (var (id, b) in st.Bookings.Where(kv => kv.Value.Dropped.Length == 0).OrderBy(kv => kv.Key, StringComparer.Ordinal).ToList())
         {
             var s = S(id);
-            if (!CanBook(id, s)) { st.Bookings.Remove(id); continue; }
             if (b.Day > st.Day) continue;
             var why = b.Day < st.Day ? "予約の日を過ぎたため"
                 : s.OutReason == ReturnWait ? "返却の回送が決まっていないため"

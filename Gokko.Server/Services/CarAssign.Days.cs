@@ -423,7 +423,7 @@ public sealed partial class CarAssign
         st.Ferries.Clear();
         st.TrialsOn = []; // 回送を充てるときに、前の日の試運転を重なりに数えない
         _pendingTrials = [];
-        foreach (var (id, s) in st.Sets.Where(kv => kv.Value.OutUntil > 0).OrderBy(kv => kv.Key, StringComparer.Ordinal))
+        foreach (var (id, s) in st.Sets.Where(kv => kv.Value.OutUntil > 0).OrderBy(kv => !BookedBy(kv.Key, newDay)).ThenBy(kv => kv.Key, StringComparer.Ordinal))
         {
             if (s.OutUntil > newDay)
             {
@@ -750,7 +750,7 @@ public sealed partial class CarAssign
         var st = _state!;
         var changed = false;
         var random = Random.Shared;
-        var trials = _rail.TrialsOn.Where(u => !_manual.ContainsKey(u) && (!_byUnyo.TryGetValue(u, out var a) || a.Parts.Count == 0)).ToList();
+        var trials = (_pendingTrials ?? _rail.TrialsOn).Where(u => !_manual.ContainsKey(u) && (!_byUnyo.TryGetValue(u, out var a) || a.Parts.Count == 0)).ToList();
         // 臨時列車（所定のダイヤにない列車）の運行番号
         var extra = _rail.Dia.Count == _rail.BaseDia.Count ? []
             : _rail.Dia.Values.Where(d => d.Unyo != null && !_rail.BaseDia.ContainsKey(d.Number) && !RailData.IsTrial(d) && !_rail.IsFerry(d))

@@ -71,6 +71,7 @@ public sealed partial class CarAssign
                     gone.AddRange(f.Numbers);
                 }
                 if (run != null) st.Ferries.Remove(run);
+                st.Bookings.Remove(id);
                 (s.OutReason, s.OutUntil) = (WaitAfter(s.BackFrom), st.Day + 1);
                 Note($"{id} の試運転を取り消し（{s.OutReason}）");
                 SyncFerries();
