@@ -569,14 +569,20 @@ public sealed class RelayStation
         }
     }
 
-    // 単線区間へ出る出発進路: ほかの盤が反対向きの出発で区間を押さえていない。区間に列車がいれば、その列車と同じ向きのときだけ
+    /// <summary>盤でない側（自動進路構成・司令員）が取っている、単線区間へ出る出発進路の区間（SectionClaims.Norm）と向き。</summary>
+    private HashSet<((string, string) Section, Dir Dir)> _autoDepart = new();
+
+    /// <summary>盤でない側が、この区間へ、当駅へ向かう向きの出発進路を取っているか。</summary>
+    private bool AutoComing(RelayDirection d) => d.Section.Count == 2 && _autoDepart.Contains((SectionClaims.Norm(d.Key), d.DirOf(d.InSide)));
+
+    // 単線区間へ出る出発進路: ほかの盤も自動も、反対向きの出発で区間を押さえていない。区間に列車がいれば、その列車と同じ向きのときだけ
     private bool SectionOk(RelayRoute r)
     {
         foreach (var d in Data.Directions)
         {
             if (!d.Out.Contains(r.Name) || d.Section.Count != 2) continue;
             var dir = d.DirOf(d.OutSide);
-            if (!_claims.Free(d.Key, dir, Data.Id)) return false;
+            if (!_claims.Free(d.Key, dir, Data.Id) || AutoComing(d)) return false;
             if (d.Circuits.Any(_occ.Contains) && _sectionDir(d.Key) != dir) return false;
         }
         return true;
@@ -662,7 +668,14 @@ public sealed class RelayStation
     // 信号を停止に押さえる（HeldRoutes → RouteEngine.ClearTimeStopSignals。自動の進路の clearTimes と同じ仕組み）。
     // 時素がたってから送ると、ゲームでは進路が入った瞬間に信号が進行になり、踏切の警報時分が取れない
     private bool Ready(RelayRoute r) =>
-        _set.TryGetValue(r.Name, out var s) && !Back(r) && !s.Entered && s.ReleaseUntil == null && _allStop == "N" && !r.Circuits.Any(_occ.Contains);
+        _set.TryGetValue(r.Name, out var s) && !Back(r) && !s.Entered && s.ReleaseUntil == null && _allStop == "N" && !r.Circuits.Any(_occ.Contains)
+        && !Opposed(r);
+
+    /// <summary>
+    /// 単線区間へ出る出発進路で、反対側の駅で自動・司令員が、向かい合う出発進路を取っている。開通させるとき（SectionOk）だけでなく、進行にする間も見る:
+    /// 取り消したあとの時素の間や一斉停止の間は、自動の側からこの進路が見えず、向かい合う進路が取れる。そのあと取り直しても進行にしない
+    /// </summary>
+    private bool Opposed(RelayRoute r) => Data.Directions.Any(d => d.Out.Contains(r.Name) && AutoComing(d));
 
     /// <summary>
     /// 2つの進路をゲームへ組で送る進路（gameWith。新野崎の 25LD と 22L）は、列車が進路に入っても、着点の区分に入りきるまでは送り続ける。
@@ -750,9 +763,10 @@ public sealed class RelayStation
         var local = Local();
 
         // 方向てこ: てこの向きに変えるのは、駅間に列車がいなくて、今の向きの進路（選んで待っているものも）がないときだけ。
+        // 隣の駅で自動が当駅へ向かう出発進路を取っている間も、出す向きには変えない（変えると、出てくる列車と区間の向きが逆になる）
         // 新しい向きを待っている進路は数えない（数えると、進路は向きを、向きは進路を待って、てこを戻すまで動かなくなる）
         foreach (var d in Data.Directions)
-            if (_dirSet[d.N] != _dir[d.N] && (!local || !d.Circuits.Any(_occ.Contains)
+            if (_dirSet[d.N] != _dir[d.N] && (!local || !d.Circuits.Any(_occ.Contains) && !(_dir[d.N] == d.OutSide && AutoComing(d))
                     && !_set.Keys.Any(n => d.Out.Contains(n) || d.In.Contains(n))
                     && !_request.Values.Any(n => (_dirSet[d.N] == d.OutSide ? d.Out : d.In).Contains(n))))
                 _dirSet[d.N] = _dir[d.N];
@@ -1285,10 +1299,11 @@ public sealed class RelayStation
     public void Tick(HashSet<string> gameOcc, HashSet<string>? gameRoutes = null, IReadOnlyList<RelayTrain>? trains = null,
         IEnumerable<(string Interlock, string Route)>? autoRequests = null, IEnumerable<(string Interlock, string Route)>? autoHeld = null,
         IEnumerable<(string Interlock, string Route)>? autoOwned = null, IEnumerable<(string Interlock, string Route)>? autoOpen = null,
-        HashSet<string>? neighborOpen = null, IReadOnlyDictionary<string, string>? neighborPoints = null)
+        HashSet<string>? neighborOpen = null, IReadOnlyDictionary<string, string>? neighborPoints = null, HashSet<((string, string) Section, Dir Dir)>? autoDepart = null)
     {
         lock (_lock)
         {
+            _autoDepart = autoDepart ?? new();
             _otherRoutes = gameRoutes ?? new();
             _neighborOpen = neighborOpen;
             _neighborPoints = neighborPoints;
@@ -1636,10 +1651,15 @@ public sealed class RelayPanels : IDisposable
             var anyOpen = routes.Concat(open.Select(o => $"{o.Interlock}/{o.Route}"))
                 .Concat(_stations.Values.SelectMany(st => st.GameRoutes).Select(r => $"{r.Interlocking}/{r.RouteName}")).ToHashSet();
             var points = _stations.SelectMany(kv => kv.Value.TidPoints().Select(p => (Key: $"{kv.Key}_{p.Key}", p.Value))).ToDictionary(p => p.Key, p => p.Value);
+            // 自動・司令員が取っている、単線区間へ出る出発進路の区間と向き（盤の出発と向かい合わせないため）。
+            // 列車が駅間に入ったあとは、在線と区間の向きで止める（SectionOk）
+            var byAuto = auto.Concat(owned).Concat(open).Concat(_central.DispatchRoutes().Select(r => (Interlock: r.Interlocking, Route: r.RouteName))).ToHashSet();
+            var departing = _stations.Values.SelectMany(s => s.Data.Directions.Where(d => d.Section.Count == 2 && d.Out.Any(n => byAuto.Contains((s.Data.Interlock, n))))
+                .Select(d => (SectionClaims.Norm(d.Key), d.DirOf(d.OutSide)))).ToHashSet();
             // 1駅が例外を出しても、ほかの駅は続ける（後ろに並ぶ駅が毎回飛ばされないように）
             foreach (var (id, s) in _stations)
             {
-                try { s.Tick(occ, routes, trains, auto, held, owned, open, anyOpen, points); }
+                try { s.Tick(occ, routes, trains, auto, held, owned, open, anyOpen, points, departing); }
                 catch (Exception e) { LogError(id, e); }
             }
         }
