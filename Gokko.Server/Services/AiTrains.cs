@@ -503,11 +503,13 @@ public sealed partial class AiTrains : BackgroundService
         foreach (var dia in _rail.Dia.Values)
         {
             var number = RailData.NormalizeTrain(dia.Number);
-            if (running.Contains(number) || users.Contains(number) || covered.Contains(number) || number.StartsWith("解")) continue;
+            if (running.Contains(number) || users.Contains(number) || covered.Contains(number) || number.StartsWith('解')) continue;
             if (Rinji?.IsConversion(number) == true || _rail.IsIdleTrial(dia)) continue; // 列番を変えて走る特発臨は出さない（出庫の特発臨は出す）
+            var stops = dia.Stops.Where(s => s.StationId != null && _rail.Stations.TryGetValue(s.StationId, out var sd) && sd.RouteControl).ToList();
+            // 今から PendingHorizon までに発車する駅のない列車（ほとんどの列車）は、列番の解析と進路のロックが要る DirOfTrain の前に外す
+            if (!stops.Take(Math.Max(0, stops.Count - 1)).Any(s => DiaTime.TimeOfDay(s.Dep ?? s.Arr) is { } t && DiaTime.Wrap(t - now) is var ahead && ahead >= TimeSpan.Zero && ahead <= PendingHorizon)) continue;
             if (_routes.DirOfTrain(number) is not { } dir) continue;
             // 出す駅は Add で駅を指定しなかったときと同じ選び方
-            var stops = dia.Stops.Where(s => s.StationId != null && _rail.Stations.TryGetValue(s.StationId, out var sd) && sd.RouteControl).ToList();
             var start = stops.Take(Math.Max(0, stops.Count - 1))
                 .FirstOrDefault(s => DiaTime.TimeOfDay(s.Dep ?? s.Arr) is { } t && DiaTime.Wrap(t - now) >= TimeSpan.Zero && !PassesWithoutTrack(s, dir));
             if (start == null || DiaTime.TimeOfDay(start.Dep ?? start.Arr) is not { } dep || DiaTime.Wrap(dep - now) > PendingHorizon) continue;

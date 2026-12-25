@@ -25,7 +25,8 @@ public sealed partial class RouteEngine
             // 見込みの線（RouteEngine.WhatIf.cs）。線を遅らせた理由（列車・ゾーン・発か → 待った相手）は、記録に残す（NoteBends）
             var why = new Dictionary<(TrainRun, int, bool), string>();
             var bends = new Dictionary<TrainRun, List<(int Z, bool Dep, double Sec)>>();
-            var plans = ForecastPlans(now, runs, why, bends);
+            var sectionOrders = new SectionOrderCache(this); // 走行順は、出現前の列車の線でも同じものを使う
+            var plans = ForecastPlans(now, runs, why, bends, sectionOrders);
             NoteBends(now, bends, why);
 
             return runs.Select(r =>
@@ -124,7 +125,7 @@ public sealed partial class RouteEngine
                     unyo = r.Dia != null ? _data.Turns.UnyoOf(r.Dia) : null,
                     turn = DiaMode && r.Dia != null ? _data.Turns.View(r.Dia) : null
                 };
-            }).Cast<object>().Concat(PendingDiagram(now, runs, plans)).Concat(FarDiagram(now, runs)).ToList();
+            }).Cast<object>().Concat(PendingDiagram(now, runs, plans, sectionOrders)).Concat(FarDiagram(now, runs)).ToList();
         }
     }
 
@@ -146,7 +147,7 @@ public sealed partial class RouteEngine
     /// ◆の窓で、出る前から発車時刻・抑止・番線を入れておける（CentralControl は列番で覚えるので、出たあともそのまま効く）。
     /// _lock の中で呼ぶ（PendingTrains はロックを取らずに読める）
     /// </summary>
-    private IEnumerable<object> PendingDiagram(DateTime now, List<TrainRun> runs, Dictionary<TrainRun, PlanResult> plans)
+    private IEnumerable<object> PendingDiagram(DateTime now, List<TrainRun> runs, Dictionary<TrainRun, PlanResult> plans, SectionOrderCache sectionOrders)
     {
         if (!DiaMode) yield break;
         foreach (var p in PendingTrains())
@@ -155,7 +156,7 @@ public sealed partial class RouteEngine
             var from = dia.Stops.FindIndex(x => x.StationId == p.Station);
             var status = p.Held ? "出現前（抑止中なので出しません。外すと出します）"
                 : p.Late ? "出現前（時刻を過ぎましたが、番線があかないので出せていません）" : null;
-            if (NotYetRunning(now, dia, p.Number, from, NearNow(DiaTime.DaySec(p.Due.TotalSeconds)), p.Track, p.TrackFixed, NearSec, runs, plans, status) is { } view)
+            if (NotYetRunning(now, dia, p.Number, from, NearNow(DiaTime.DaySec(p.Due.TotalSeconds)), p.Track, p.TrackFixed, NearSec, runs, plans, status, sectionOrders: sectionOrders) is { } view)
                 yield return view;
         }
     }
@@ -235,7 +236,7 @@ public sealed partial class RouteEngine
     /// status は◆の説明（null なら、自動運転列車として出す時刻）。asPlanned なら、due が過ぎていても今からの発車にしない
     /// </summary>
     private object? NotYetRunning(DateTime now, DiaTrain dia, string number, int from, double due, int? startTrack, bool trackFixed,
-        Func<string?, double?> sec, List<TrainRun> runs, Dictionary<TrainRun, PlanResult>? plans, string? status, bool withTurn = true, bool asPlanned = false)
+        Func<string?, double?> sec, List<TrainRun> runs, Dictionary<TrainRun, PlanResult>? plans, string? status, bool withTurn = true, bool asPlanned = false, SectionOrderCache? sectionOrders = null)
     {
         var nowSec = NowSec();
         var speed = ClockSpeed;
@@ -273,7 +274,7 @@ public sealed partial class RouteEngine
             }
             var cutHere = i != from && _central.StopKind(number, s.StationId) == "打ち切り"; // 打ち切った駅で線を切る（始めの駅で切ると、◆が図から消えて打ち切りを取り消せない）
             var depSec = cutHere ? null : depBase;
-            if (plans != null && depSec != null && SingleTrackWait(number, dia, i, z, info.Dir, depSec.Value, shift, plans, runs, UtcOf, speed, now) is { } wait && wait > 0)
+            if (plans != null && depSec != null && SingleTrackWait(number, dia, i, z, info.Dir, depSec.Value, shift, plans, runs, UtcOf, speed, now, sectionOrders ??= new(this)) is { } wait && wait > 0)
             {
                 shift += wait;
                 depSec += wait;
@@ -387,7 +388,7 @@ public sealed partial class RouteEngine
     /// depSec はこの駅の発車（ロープレ時刻の秒）、shift はダイヤからのずれ（その先の駅の着に足す）
     /// </summary>
     private double? SingleTrackWait(string number, DiaTrain dia, int i, int z, Dir dir, double depSec, double shift, Dictionary<TrainRun, PlanResult> plans,
-        List<TrainRun> runs, Func<double, DateTime> utcOf, double speed, DateTime now)
+        List<TrainRun> runs, Func<double, DateTime> utcOf, double speed, DateTime now, SectionOrderCache sectionOrders)
     {
         var sid = dia.Stops[i].StationId!;
         if (!_data.Stations.TryGetValue(sid, out var a) || !a.RouteControl) return null;
@@ -399,7 +400,7 @@ public sealed partial class RouteEngine
         var (lo, hi) = (Math.Min(z, zb), Math.Max(z, zb));
 
         // 走行順に入っていれば（ダイヤ運転中）、運転と同じく、走行順で先の対向列車だけを待つ（その列車がこの駅に着くまで）
-        if (EffectiveSectionOrder(sid, nextId) is { } order && order.Contains(number))
+        if (sectionOrders.Of(sid, nextId) is { } order && order.Contains(number))
         {
             var dep0 = utcOf(depSec);
             DateTime? until = null;

@@ -7,7 +7,6 @@ using Gokko.Server.Services;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.Extensions.Logging;
 
 namespace Gokko.Tests;
@@ -16,6 +15,7 @@ namespace Gokko.Tests;
 /// 画面の API の応答のキャッシュ（ResponseCache）と、司令用管理画面の一覧での使い方。--data で見る。
 ///  ・期限の間は全員で共有し、同時に来た要求でも1回しか作らない。操作（GET 以外）のあとは作り直す
 ///  ・操作の応答を受け取った時点で、もう古い応答は返らない
+///  ・gzip を受け付ける相手にだけ圧縮したものを返し、戻すと圧縮しないものと同じ。作り直したら、圧縮したものも新しくなる
 ///  ・キャッシュがあっても、合言葉・管理キー・ログインのない要求には返さない（一時フォルダに写したサーバーを起動して確かめる。数秒）
 /// </summary>
 public static class ResponseCacheCheck
@@ -29,6 +29,8 @@ public static class ResponseCacheCheck
         try
         {
             Cache(Need);
+            Prepared(Need);
+            Gzip(Need).GetAwaiter().GetResult();
             ClearBeforeResponse(Need).GetAwaiter().GetResult();
             Endpoints(Need).GetAwaiter().GetResult();
         }
@@ -38,7 +40,7 @@ public static class ResponseCacheCheck
         return bad.Count == 0 ? 0 : 1;
     }
 
-    private static string Body(IResult r) => System.Text.Encoding.UTF8.GetString(((FileContentHttpResult)r).FileContents.Span);
+    private static string Body(IResult r) => System.Text.Encoding.UTF8.GetString(((CachedJson)r).Json.Span);
 
     private static void Cache(Action<bool, string> need)
     {
@@ -76,6 +78,53 @@ public static class ResponseCacheCheck
         need(count == 1, "版が同じなのに作り直した");
         cache.GetVersioned("v", 2, Build);
         need(count == 2, "版が変わったのに作り直さない");
+    }
+
+    /// <summary>先に JSON にしておいた値（PreparedJson）が、そのまま JSON にしたものと同じ中身になること。</summary>
+    private static void Prepared(Action<bool, string> need)
+    {
+        var value = new { Number = "回1007A", time = (string?)null, list = new[] { new { track = 1, name = "駅<&>\"" } } };
+        var options = new Microsoft.AspNetCore.Http.Json.JsonOptions().SerializerOptions;
+        need(JsonSerializer.Serialize<object>(new { a = 1, turn = new PreparedJson(value), b = 2 }, options) == JsonSerializer.Serialize<object>(new { a = 1, turn = value, b = 2 }, options),
+            "PreparedJson が、元の値の JSON と違う");
+    }
+
+    private static async Task Gzip(Action<bool, string> need)
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var app = builder.Build();
+        var cache = new ResponseCache(Microsoft.Extensions.Options.Options.Create(new Microsoft.AspNetCore.Http.Json.JsonOptions()));
+        var value = "駅1";
+        app.MapGet("/big", () => cache.Get("big", TimeSpan.FromMinutes(1), () => Enumerable.Repeat(value, 1000)));
+        app.MapGet("/small", () => cache.Get("small", TimeSpan.FromMinutes(1), () => value));
+        await app.StartAsync();
+        using var http = new HttpClient { BaseAddress = new Uri(app.Urls.First()) }; // 自動では gzip を頼まない・戻さない
+
+        async Task<(string Encoding, string Vary, int Bytes, string Text)> Read(string path, string? accept)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, path);
+            if (accept != null) req.Headers.TryAddWithoutValidation("Accept-Encoding", accept);
+            using var res = await http.SendAsync(req);
+            var body = await res.Content.ReadAsByteArrayAsync();
+            var encoding = string.Join(",", res.Content.Headers.ContentEncoding);
+            need(res.Content.Headers.ContentType?.ToString() == "application/json; charset=utf-8", $"{path} の Content-Type が違う");
+            using var stream = encoding == "gzip" ? new System.IO.Compression.GZipStream(new MemoryStream(body), System.IO.Compression.CompressionMode.Decompress) : (Stream)new MemoryStream(body);
+            using var reader = new StreamReader(stream);
+            return (encoding, string.Join(",", res.Headers.Vary), body.Length, await reader.ReadToEndAsync());
+        }
+
+        var plain = await Read("/big", null);
+        var zipped = await Read("/big", "gzip, deflate, br, zstd");
+        need(plain.Encoding == "" && plain.Vary == "Accept-Encoding", "gzip を頼んでいないのに圧縮する・Vary がない");
+        need(zipped.Encoding == "gzip" && zipped.Bytes < plain.Bytes && zipped.Text == plain.Text, "圧縮した応答が、圧縮しないものと違う");
+        need((await Read("/big", "gzip;q=0")).Encoding == "", "gzip を断っているのに圧縮する");
+        need((await Read("/small", "gzip")).Encoding == "", "小さい応答を圧縮する");
+        value = "駅2";
+        cache.Clear();
+        need((await Read("/big", "gzip")).Text.Contains("駅2"), "作り直したあとも、前の圧縮した応答を返す");
+        await app.StopAsync();
     }
 
     /// <summary>操作の応答が届いた時点で（操作の処理がまだ終わっていなくても）、キャッシュが捨ててあること。</summary>
