@@ -821,7 +821,7 @@
   // 設定は通常表示と詳細表示で別々に、見る人ごとにブラウザに残す。通常表示を「元に戻す」にしているときは、これまでどおり画面の幅に合わせる
   // ダイヤ運転中は、時刻表にあって走っていない列車の計画の線（スジ）を薄く引く（api を渡したときだけ。「計画の線」で消せる）
   function diagramView({ box, tip, filter, act, api, readOnly = false }) {
-    const RIGHT = 12, TOP = 18, BOTTOM = 24;
+    const RIGHT = 12, TOP = 18, BOTTOM = 18, AXIS = 18; // AXIS: 上下に固定する時刻の行の高さ
     const DEFAULTS = {
       // 通常表示（これまでの図: 幅 1000 に過去10分・先30分。駅の間隔は 17）
       n: { minPx: (1000 - 92 - RIGHT) / 40, stationPx: 17, trackPx: 14, pastMin: 10, futureMin: 30 },
@@ -882,7 +882,20 @@
     let dragging = null;
     let shown = "全部";
     try { shown = localStorage.getItem("gokkoDiagramFilter") || "全部"; } catch (e) {}
-    box.style.overflowX = "auto";
+    // 図は box の中で縦横にスクロールする。時刻の行（上下）と駅名の列（左）は position: sticky で固定する。
+    // 時刻の行は図の中身と別の要素にし、幅や時刻が変わったときだけ作る（列車が動くたびに作り直さない）
+    box.style.overflow = "auto";
+    box.innerHTML = `<div data-dg-sheet style="width:max-content; min-width:100%"><div data-dg-axis style="position:sticky; top:0; z-index:2"></div><div data-dg-body></div><div data-dg-axis style="position:sticky; bottom:0; z-index:2"></div></div><div data-dg-notes></div>`;
+    const axes = [...box.querySelectorAll("[data-dg-axis]")], body = box.querySelector("[data-dg-body]"), notesBox = box.querySelector("[data-dg-notes]");
+    let axisKey = "";
+    function drawAxis(L, texts) {
+      const key = [L.left, L.w, L.minPx, texts.join("")].join();
+      if (key === axisKey) return;
+      axisKey = key;
+      // 図（svg[data-dg-main]）と同じ幅・同じ左のずらしにして、横の座標をそろえる
+      for (const el of axes) el.innerHTML = `<div style="display:flex; background:var(--panel, #fff)"><div style="flex:none; width:${L.left}px; height:${AXIS}px; position:sticky; left:0; z-index:1; background:var(--panel, #fff)"></div>`
+        + `<svg viewBox="0 0 ${L.w} ${AXIS}" width="${L.w}" height="${AXIS}" style="display:block; flex:none; margin-left:-${L.left}px">${texts.join("")}</svg></div>`;
+    }
 
     const clamp = (k, v) => Math.round(Math.max(LIMITS[k][0], Math.min(LIMITS[k][1], v)));
     function save() { try { localStorage.setItem("gokkoDiagramView2", JSON.stringify(view)); } catch (e) {} }
@@ -905,37 +918,51 @@
       autoLeft = box.scrollLeft;
     }
 
-    const step = (k, label, unit) => `<span class="dg-set" title="${label}">${label}
-        <button data-dg-step="${k}" data-dg-dir="-1">−</button><b style="display:inline-block; min-width:2em; text-align:center">${Math.round(cur()[k])}</b>${unit}<button data-dg-step="${k}" data-dg-dir="1">＋</button></span>`;
-    // ボタンは、列車・表示・時間・大きさ・計画の線のグループに分けて、枠で囲んで並べる
+    // 上の操作欄: ふだん使うものだけを1行に並べ、残り（上り・下りの絞り込み、px の指定など）は［設定］を押すと下に開く行に置く
+    let settingsOpen = false;
+    const step = (k, label, unit) => `<span class="dg-set">${label}
+        <button data-dg-step="${k}" data-dg-dir="-1" aria-label="${label}を小さく">−</button><b style="display:inline-block; min-width:2em; text-align:center">${Math.round(cur()[k])}</b>${unit}<button data-dg-step="${k}" data-dg-dir="1" aria-label="${label}を大きく">＋</button></span>`;
     const group = (label, body) => `<span class="dg-group" style="display:inline-flex; align-items:center; gap:4px; border:1px solid var(--line); border-radius:8px; padding:3px 8px">
-        <span style="font-size:11px; color:var(--muted); margin-right:2px">${label}</span>${body}</span>`;
-    const toggle = (data, on, text, title) => `<button ${data} class="${on ? "primary" : ""}" title="${title}">${text}</button>`;
+        ${label ? `<span class="dg-label" style="font-size:11px; color:var(--muted); margin-right:2px">${label}</span>` : ""}${body}</span>`;
+    const toggle = (data, on, text, title, off) => `<button ${data} class="${on ? "primary" : ""}" title="${title}"${off ? " disabled" : ""}>${text}</button>`;
     function drawFilter() {
       if (!filter) return;
-      const lines = [[
-        group("列車", ["全部", "上りのみ", "下りのみ"].map((f) => toggle(`data-filter="${f}"`, f === shown, f, `${f}の列車を出す`)).join("")),
-        group("表示", toggle(`data-dg-detail="1"`, view.split, "詳細表示", "番線ごとの段に分け、番線の競合を見る")),
-        group("時間", `<button data-dg-now="1" class="${followOn() ? "primary" : ""}" title="今の時刻までスクロールする。押すと、時間が進むのに合わせて自動で追いかける（手でスクロール・拡大・縮小すると止まる）（3時〜翌4時を並べた図。3時台は左端と右端の両方に出す。図の何もない所をつかんで横に動かせる）">現在時刻</button>`)], [
-        group("大きさ", `<button data-dg-zoom="1.25" title="1分の幅・駅の間隔${view.split ? "・番線の段" : ""}をまとめて大きく（Ctrl+ホイールでも）">拡大</button>
-          <button data-dg-zoom="0.8" title="まとめて小さく">縮小</button>
-          ${step("minPx", "1分の幅", "px")} ${step("stationPx", "駅の間隔", "px")}
-          <button data-dg-reset="1" title="大きさの設定を最初に戻す">元に戻す</button> ${view.split ? step("trackPx", "番線の段", "px") : ""}`)], [
-        readOnly || orderAllowed() ? group("内容", toggle(`data-dg-content="live"`, !simpleOn() && !orderOn(), "実績と見込み", "走っている列車の実績（実線）と見込み（点線）、時刻表の計画の線を出す")
+      const fixedPlan = simpleOn() || orderOn(); // 計画の線をいつも出す表示
+      const bar = [
+        // 上り・下りに絞っている間は、絞っていることが分かるように、その名前も並べる
+        group("列車", toggle(`data-filter="全部"`, shown === "全部", "全部", "全部の列車を出す")
+          + (shown === "全部" ? "" : toggle(`data-filter="${esc(shown)}"`, true, esc(shown), "［設定］で変える"))),
+        group("", toggle(`data-dg-detail="1"`, view.split, "詳細表示", "番線ごとの段に分け、番線の競合を見る")),
+        group("", toggle(`data-dg-now="1"`, followOn(), "現在時刻", "今の時刻に戻り、自動で追いかける（横に動かす・拡大・縮小すると止まる）")),
+        readOnly || orderAllowed() ? group("", toggle(`data-dg-content="live"`, !fixedPlan, "実績と見込み", "走っている列車の実績（実線）と見込み（点線）、時刻表の計画の線を出す")
           + toggle(`data-dg-content="simple"`, simpleOn(), "時刻表だけ", readOnly ? "時刻表の線と時刻だけを出す" : "時刻表の線と時刻を濃く出し、実績と見込みを薄くする")
           + (orderAllowed() ? toggle(`data-dg-content="order"`, orderOn(), "進路の順番",
             "ダイヤ＋手直し: 走っている列車は、サーバーが運転で使う調整したダイヤ（ダイヤの時刻に、◆のずらし・出発順序・走行順の手直しを足した時刻。遅れは入れない）で線を引く。まだ走っていない列車は時刻表の線を順番どおりに並べる") : "")) : "",
-        (diaMode || readOnly) && api && !simpleOn() && !orderOn() ? group("計画", toggle(`data-dg-plan="1"`, planOn(), "計画の線", "時刻表にあって、いま走っていない列車の計画の線を薄く出す")
-          + (planOn() ? toggle(`data-dg-dash="1"`, dashOn(), "つなぎ線を点線", "折り返しの運行どうしをつなぐ線を点線にする（重なった線を見分けやすく）") : ""))
-          : simpleOn() || orderOn() ? group("計画", (simpleOn() ? toggle(`data-dg-time="1"`, timeOn(), "時刻", "所定時刻の分を駅ごとに出す") : "") + toggle(`data-dg-dash="1"`, dashOn(), "つなぎ線を点線", "折り返しの運行どうしをつなぐ線を点線にする（重なった線を見分けやすく）")) : ""
-      ]];
-      filter.innerHTML = lines.map((l) => `<span class="dg-line">${l.join("")}</span>`).join("");
+        // 効かない表示のときも消さずに押せなくする（右の［拡大］［縮小］［設定］の位置が動かないように）
+        (diaMode || readOnly) && api ? group("", toggle(`data-dg-plan="1"`, planOn() || fixedPlan, "計画の線", fixedPlan ? "この表示では、いつも出す" : "時刻表にあって、いま走っていない列車の計画の線を薄く出す", fixedPlan)
+          + toggle(`data-dg-dash="1"`, dashOn(), "つなぎ線を点線", "折り返しの運行どうしをつなぐ線を点線にする（重なった線を見分けやすく）", !planOn() && !fixedPlan)) : "",
+        group("", `<button data-dg-zoom="1.25" title="時間の幅を広げる（Ctrl+ホイールでも）">拡大</button><button data-dg-zoom="0.8" title="時間の幅を縮める（Ctrl+ホイールでも）">縮小</button>`
+          + `<button data-dg-settings="1" class="${settingsOpen ? "primary" : ""}" aria-expanded="${settingsOpen}">設定</button>`)
+      ];
+      const more = !settingsOpen ? [] : [
+        group("列車", ["上りのみ", "下りのみ"].map((f) => toggle(`data-filter="${f}"`, f === shown, f, `${f}の列車を出す`)).join("")),
+        group("大きさ", `${step("minPx", "1分の幅", "px")} ${step("stationPx", "駅の間隔", "px")} ${view.split ? step("trackPx", "番線の段", "px") : ""}
+          <button data-dg-reset="1" title="大きさの設定を最初に戻す">元に戻す</button>`),
+        simpleOn() ? group("時刻表だけ", toggle(`data-dg-time="1"`, timeOn(), "時刻", "所定時刻の分を駅ごとに出す")) : ""
+      ];
+      const html = [bar, more].filter((l) => l.length).map((l) => `<span class="dg-line">${l.join("")}</span>`).join("");
+      if (filter.dataset.html === html) return;
+      // 作り直しても、キーボードで続けて押せるように、同じボタンにフォーカスを戻す（マウスで押したときは戻さない。単体の画面の上の帯が濃いまま残るため）
+      const at = filter.contains(document.activeElement) && document.activeElement.matches(":focus-visible") ? [...document.activeElement.attributes].filter((x) => /^data-/.test(x.name)) : [];
+      filter.innerHTML = html; filter.dataset.html = html;
+      if (at.length) filter.querySelector(at.map((x) => `[${x.name}="${CSS.escape(x.value)}"]`).join(""))?.focus({ preventScroll: true });
     }
     if (filter) {
       filter.addEventListener("click", (ev) => {
         const b = ev.target.closest("button");
         if (!b) return;
         const v = cur();
+        if (b.dataset.dgSettings) { settingsOpen = !settingsOpen; drawFilter(); return; }
         if (b.dataset.dgStep || b.dataset.dgZoom || b.dataset.dgReset) view.follow = false; // 大きさを変えたら追従を止める
         if (b.dataset.filter) {
           shown = b.dataset.filter;
@@ -957,9 +984,10 @@
         redraw();
       });
     }
+    // 拡大・縮小は時間の幅だけ（文字を含む全体の大きさは、司令用管理画面の枠の表示倍率で変える）
     function zoom(f) {
       const v = cur();
-      for (const k of ["minPx", "stationPx", "trackPx"]) v[k] = clamp(k, v[k] * f);
+      v.minPx = clamp("minPx", v.minPx * f);
     }
     box.addEventListener("wheel", (ev) => {
       if (!ev.ctrlKey) return;
@@ -1580,19 +1608,21 @@
       const every = L.minPx >= 40 ? 1 : L.minPx >= 10 ? 5 : 10; // 時刻を書く間隔（分）
       // 目盛りはロープレ時刻のちょうどの分に引く（横軸は実際の時刻なので、ロープレ時刻の1分ぶんの間隔で）
       const g0 = GokkoClock.daySec(L.t0), step = 60000 / GokkoClock.speed();
-      const first = L.t0 + (Math.ceil(g0 / 60 - 1e-9) * 60 - g0) / GokkoClock.speed() * 1000;
+      const first = L.t0 + (Math.ceil(g0 / 60 - 1e-3) * 60 - g0) / GokkoClock.speed() * 1000;
+      const axisTexts = [];
       for (let t = first; t <= L.t1; t += step) {
-        const x = L.x(t), min = Math.round(GokkoClock.daySec(t) / 60) % 60, five = min % 5 === 0, half = min % 30 === 0;
+        const x = Math.round(L.x(t) * 100) / 100; // 時計の補正（数ミリ秒）で座標の文字が変わり、図を作り直さないように丸める
+        const min = Math.round(GokkoClock.daySec(t) / 60) % 60, five = min % 5 === 0, half = min % 30 === 0;
         if (L.minPx < 8 && !five) continue;
         // 0分・30分の線は濃く太く（時刻を読む目安に）
-        parts.push(half ? `<line x1="${x}" x2="${x}" y1="${TOP - 6}" y2="${L.height - 18}" stroke="var(--muted)" stroke-width="${min === 0 ? 1.6 : 1.2}" opacity="0.75"/>`
-          : `<line x1="${x}" x2="${x}" y1="${TOP - 6}" y2="${L.height - 18}" stroke="var(--line)" stroke-width="${five ? 1 : 0.4}"/>`);
-        if (min % every === 0) parts.push(`<text x="${x}" y="${L.height - 4}" text-anchor="middle" font-size="10" fill="var(--muted)">${hhmm(t)}</text>`);
+        parts.push(half ? `<line x1="${x}" x2="${x}" y1="0" y2="${L.height}" stroke="var(--muted)" stroke-width="${min === 0 ? 1.6 : 1.2}" opacity="0.75"/>`
+          : `<line x1="${x}" x2="${x}" y1="0" y2="${L.height}" stroke="var(--line)" stroke-width="${five ? 1 : 0.4}"/>`);
+        if (min % every === 0) axisTexts.push(`<text x="${x.toFixed(1)}" y="${AXIS - 5}" text-anchor="middle" font-size="10" fill="var(--muted)">${hhmm(t)}</text>`);
       }
       // 今の線は毎秒動くので、比べる中身には入れず、あとで線の位置だけ書き換える（終日表示の大きな図を毎秒作り直さないように）
       // 今が3時台なら、右端の3時台にも引く
       const nowAt = L.copies(L.now, L.now);
-      for (const o of nowAt) parts.push(`<line data-now="${o}" x1="0" x2="0" y1="${TOP - 10}" y2="${L.height - 18}" stroke="var(--danger)" stroke-width="1.2"/>`);
+      for (const o of nowAt) parts.push(`<line data-now="${o}" x1="0" x2="0" y1="0" y2="${L.height}" stroke="var(--danger)" stroke-width="1.2"/>`);
       // 時刻表だけのときは、走っている列車がいないものとして、全部の列車の計画の線を引く。進路の順番のときは、順番どおりに並べ直した線
       const simple = orderOn() || (readOnly && simpleOn()); // 実績・見込みを出さない
       const faint = simpleOn() ? ` opacity="0.4"` : "";
@@ -1660,14 +1690,18 @@
       for (const q of labelQueue) parts.push(placeLabel(q, L, obstacles));
       parts.push(...marks);
       parts.push(L.day ? `</svg></div>` : `</svg>`);
-      if (!simple && !simpleOn() && !d.trains.some(visible)) parts.push(`<div class="muted">表示する列車はいません</div>`);
+      const notes = [];
+      if (!simple && !simpleOn() && !d.trains.some(visible)) notes.push(`<div class="muted">表示する列車はいません</div>`);
       if (found.length > 0) {
         const name = (y) => (L.band[y] ? L.band[y].s.name : y);
-        parts.push(`<div style="color:var(--danger); margin-top:4px"><b>番線の競合</b> ` + found.map((c) =>
+        notes.push(`<div style="color:var(--danger); padding-top:4px"><b>番線の競合</b> ` + found.map((c) =>
           `${esc(name(c.y))} ${esc(rowName(c.track))}: ${esc(c.trains.join("・"))}（${hhmm(c.start, true)}〜${hhmm(c.end, true)}）`).join("／") + `</div>`);
       }
       const html = parts.join("");
-      if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
+      if (box.dataset.html !== html) { body.innerHTML = html; box.dataset.html = html; }
+      drawAxis(L, axisTexts);
+      const note = notes.join("");
+      if (notesBox.dataset.html !== note) { notesBox.innerHTML = note; notesBox.dataset.html = note; }
       for (const line of box.querySelectorAll("line[data-now]")) {
         const x = L.x(L.now + Number(line.dataset.now));
         line.setAttribute("x1", x); line.setAttribute("x2", x);
@@ -1854,7 +1888,7 @@
     // 直前に押した◆。1回目で図を描き直して◆の要素が入れ替わり、ブラウザーの dblclick は◆には発生しないので、ダブルクリックは pointerup で判定する
     let lastClick = null;
     box.addEventListener("pointermove", (ev) => {
-      if (panning) { box.scrollLeft = panning.left - (ev.clientX - panning.x); return; }
+      if (panning) { box.scrollLeft = panning.left - (ev.clientX - panning.x); box.scrollTop = panning.top - (ev.clientY - panning.y); return; }
       if (dragging) {
         const d = dragging, L = layout(diagram), p = svgPoint(ev);
         // 動かし始めの向きで決める: 横 → 発車時刻（スジずらし）、縦 → 番線（詳細表示のときだけ）
@@ -1889,11 +1923,11 @@
       if (ev.button !== undefined && ev.button !== 0) return; // 左ボタンだけ
       const m = ev.target.closest("g[data-train]");
       if (!m) {
-        // 終日表示: 図の何もない所をつかんで横に動かす
-        if (dayOn() && ev.target.closest("svg[data-dg-main]")) {
+        // 終日表示: 図の何もない所・時刻の行・駅名の列をつかんで動かす
+        if (dayOn() && ev.target.closest("[data-dg-sheet]")) {
           ev.preventDefault();
           box.setPointerCapture(ev.pointerId);
-          panning = { x: ev.clientX, left: box.scrollLeft };
+          panning = { x: ev.clientX, y: ev.clientY, left: box.scrollLeft, top: box.scrollTop };
           box.style.cursor = "grabbing";
         }
         return;
