@@ -243,7 +243,12 @@ public sealed partial class CarAssign
                 var s = sim[id];
                 var w = ChangeOf(abs, id);
                 WeekCell cell;
-                if (s.OutUntil > abs) cell = new WeekCell(s.OutReason ?? "検査", "", false, false, false, true);
+                if (s.OutUntil > abs)
+                {
+                    // 予約した日は、試運転の運行を出す
+                    var book = st.Bookings.GetValueOrDefault(id) is { Dropped.Length: 0 } b && b.Day == abs ? "試運転" + b.Unyo : null;
+                    cell = new WeekCell(book == null ? s.OutReason ?? "検査" : s.OutReason == ReturnRun ? $"{ReturnRun}・{book}" : book, "", false, false, false, true);
+                }
                 else if (where.TryGetValue(id, out var u))
                     cell = new WeekCell(u, u, isFixed(u), w != null && w.Unyo == u, false, false);
                 else if (partial != null && partial.TryGetValue(id, out var pu)) cell = new WeekCell(pu, pu, false, true, false, false, true);
@@ -265,6 +270,8 @@ public sealed partial class CarAssign
         {
             var s = Peek(id);
             if (s.OutUntil > st.Day && s.OutFrom == st.Day && s.OutReason != Trial && !IsWait(s.OutReason) && s.OutReason != Approval && s.OutReason is not (ReturnWait or SendWait)) Move(0, s.OutReason != ReturnRun, id, s.OutReason ?? "", s.OutReason == ReturnRun);
+            // 返却の回送の日に試運転も充当した編成（状態は承認待ち）
+            if (s.OutReason == Approval && st.Ferries.ContainsValue(id)) Move(0, false, id, ReturnRun, true);
             if (s.BackDay == st.Day && s.BackFrom != null) Move(0, false, id, s.BackFrom, trialUnyos.Any(u => st.Today.GetValueOrDefault(u)?.Parts.Contains(id) == true));
         }
         Snapshot(0, runs0, u => NightOutside(u) || swaps.ContainsKey(u) || st.ManualBy.GetValueOrDefault(SourceOf(u, moved)) == ByDispatcher, special0);
@@ -696,7 +703,7 @@ public sealed partial class CarAssign
                 var now = cell.Text == SpareText ? "" : cell.Text;
                 if (was == now) continue;
                 ex.PinsDiffer = true;
-                var reason = cell.Out ? (cell.Text is Repair or Trial or Approval || IsWait(cell.Text) || IsFerryState(cell.Text) ? $"{cell.Text}のため" : $"{cell.Text}に入るため")
+                var reason = cell.Out ? (cell.Text is Repair or Trial or Approval || IsWait(cell.Text) || IsFerryState(cell.Text) || cell.Text.Contains(Trial) ? $"{cell.Text}のため" : $"{cell.Text}に入るため")
                     : was is Monthly or Major or Overhaul or Repair or Rest or Trial or Approval || IsWait(was) || IsFerryState(was) ? "検査・修繕・休車の予定が変わったため"
                     : !string.IsNullOrEmpty(Peek(id).Early) ? "検査を早めたため" : "";
                 warnings.Add($"{DateText(st.Day + d)}: {id} の予定が {(was.Length == 0 ? SpareText : was)} から {(now.Length == 0 ? SpareText : now)} に変わりました" + (reason.Length > 0 ? $"（{reason}）" : ""));

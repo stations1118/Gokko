@@ -217,6 +217,9 @@
       <fieldset><legend>江ノ原試運転待ち<span data-wait-count="waitHome"></span></legend>
         <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>所属</th><th>区分</th><th>試運転の充当</th></tr></thead><tbody data-wait="waitHome"></tbody></table></div>
       </fieldset>
+      <fieldset data-book-box hidden><legend>試運転の予約</legend>
+        <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>状態</th><th>日付</th><th>運行</th><th>予約</th></tr></thead><tbody data-book></tbody></table></div>
+      </fieldset>
       <fieldset><legend>試運転実施済み承認待ち<span data-wait-count="approve"></span></legend>
         <div class="list"><table><thead><tr><th>編成</th><th>形式</th><th>両数</th><th>所属</th><th>区分</th><th>試運転</th><th>承認</th></tr></thead><tbody data-wait="approve"></tbody></table></div>
       </fieldset>
@@ -517,8 +520,44 @@
         || `<tr><td colspan="${k === "waitRepair" ? 5 : k === "approve" ? 7 : 6}" class="muted">なし</td></tr>`;
     }
     total += drawFerry();
+    drawBook();
     document.querySelector('.tab[data-tab="trial"] span').textContent = total ? `（${total}）` : "";
   }
+  // 江ノ原の試運転の予約。選んでいる途中の日付と運行は、描き直しても残す
+  const bookPick = {};
+  function drawBook() {
+    const list = cars.bookSets || [];
+    document.querySelector("[data-book-box]").hidden = !list.length;
+    document.querySelector("[data-book]").innerHTML = list.map((x) => {
+      const pick = bookPick[x.set] || {};
+      const days = (cars.bookDays || []).filter((d) => d.day >= x.from);
+      const day = days.some((d) => d.day === pick.day) ? pick.day : x.day || x.from;
+      const runs = (cars.bookRuns || []).filter((r) => day !== x.from || x.firstRuns.includes(r.unyo));
+      const unyo = pick.unyo || x.unyo;
+      const opt = (v, text, on) => `<option value="${esc(v)}" ${on ? "selected" : ""}>${esc(text)}</option>`;
+      return `<tr data-book-set="${esc(x.set)}"><td><b>${esc(x.set)}</b></td><td>${esc(x.model)}</td><td class="num">${x.cars}</td><td>${esc(x.state)}${x.dropped ? `<br><span class="muted">${esc(x.dropped)}</span>` : ""}</td>`
+        + `<td><select data-book-day aria-label="日付">${days.map((d) => opt(d.day, d.text, d.day === day)).join("")}</select></td>`
+        + `<td><select data-book-unyo aria-label="運行">${runs.map((r) => opt(r.unyo, `運行${r.unyo}（${r.dep}発）`, r.unyo === unyo)).join("")}</select></td>`
+        + `<td><button class="small" data-book-go ${runs.length ? "" : "disabled"}>${x.day ? "変更" : "予約"}</button>`
+        + (x.day ? ` <button class="small" data-book-off>取り消す</button> <span class="muted">${esc(x.date)} 運行${esc(x.unyo)}</span>` : "") + "</td></tr>";
+    }).join("");
+  }
+  document.querySelector("[data-book]").onchange = (ev) => {
+    const tr = ev.target.closest("[data-book-set]"); if (!tr) return;
+    bookPick[tr.dataset.bookSet] = { day: Number(tr.querySelector("[data-book-day]").value), unyo: tr.querySelector("[data-book-unyo]").value };
+    drawBook();
+  };
+  document.querySelector("[data-book]").onclick = async (ev) => {
+    const b = ev.target.closest("button"); if (!b) return;
+    const tr = b.closest("[data-book-set]"), set = tr.dataset.bookSet, off = b.hasAttribute("data-book-off");
+    const day = Number(tr.querySelector("[data-book-day]").value), unyo = off ? "" : tr.querySelector("[data-book-unyo]").value;
+    for (const x of tr.querySelectorAll("button")) x.disabled = true;
+    let msg = off ? `${set} の試運転の予約を取り消しました` : `${set} の試運転を予約しました`;
+    try { await api("POST", "/cars/trial/book", { set, day, unyo }); delete bookPick[set]; }
+    catch (e) { msg = e.message; alert(msg); }
+    try { await load(); } catch (e) { msg = e.message; drawWait(); }
+    status(msg);
+  };
   // 重要部・全般検査の回送（送り込み・返却）。返すのは、まだ回送に充てていない編成の数
   function drawFerry() {
     let waiting = 0;

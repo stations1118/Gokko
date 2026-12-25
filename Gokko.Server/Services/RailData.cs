@@ -664,6 +664,14 @@ public sealed class RailData
 
     private static TimeSpan StopTime(string? s) => TimeSpan.TryParse(s, out var t) ? t : TimeSpan.Zero;
 
+    /// <summary>この運行の試運転が、車庫を最初に発車する時刻。</summary>
+    public TimeSpan? TrialDeparture(string unyo) => Dia.Values.Where(d => d.Unyo == unyo && IsTrial(d))
+        .SelectMany(d => d.Stops.Where(s => s.Name == FerryDepotStop && s.Dep != null)).Select(s => (TimeSpan?)StopTime(s.Dep)).Min();
+
+    /// <summary>この運行の回送が、車庫に着く時刻。</summary>
+    public TimeSpan? DepotArrival(string unyo) => Dia.Values.Where(d => d.Unyo == unyo && _ferryNumbers.Contains(d.Number))
+        .SelectMany(d => d.Stops.Where(s => s.Name == FerryDepotStop && s.Arr != null)).Select(s => (TimeSpan?)StopTime(s.Arr)).Max();
+
     /// <summary>車庫を、同じ番線で、近い時刻（10分以内）に出入りする2つの運行か。</summary>
     public bool DepotClash(string unyo, string other)
     {

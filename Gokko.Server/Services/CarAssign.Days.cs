@@ -66,6 +66,8 @@ public sealed partial class CarAssign
         public List<string> TrialsOn { get; set; } = new();
         /// <summary>今日の検査の回送（運行番号 → 充てた編成。CarAssign.Ferry.cs）。次の日になったら消す。</summary>
         public Dictionary<string, string> Ferries { get; set; } = new();
+        /// <summary>江ノ原の試運転の予約（編成 → 日と運行。CarAssign.Booking.cs）。</summary>
+        public Dictionary<string, TrialBooking> Bookings { get; set; } = new();
         /// <summary>出庫の特発臨に充てた編成（CarAssign.Rinji.cs）。次の日になったら消す。</summary>
         public List<RinjiCars> Rinji { get; set; } = new();
         /// <summary>後運用の差し替えで運行番号が変わった列車 → その運行番号（CarAssign.Turns.cs）。次の日になったら消す。</summary>
@@ -267,6 +269,7 @@ public sealed partial class CarAssign
         if (now is { } t) _state.LastGameTime = t.ToString(@"hh\:mm\:ss");
         Build();
         Save();
+        if (advanced) ApplyBookings();
         _problems = [.. _tables.Problems, .. _day.Problems, .. problems];
         _decidedUtc = DateTime.UtcNow;
         _decidedGameTime = _clock.NowText;
@@ -292,6 +295,7 @@ public sealed partial class CarAssign
             InspectLeftover();
             Build();
             Save();
+            ApplyBookings();
             _problems = [.. _tables.Problems, .. _day.Problems, .. problems];
             PinWeek();
         }
@@ -493,7 +497,9 @@ public sealed partial class CarAssign
         StartInspections(newDay, used, must: true);
         // 試運転: 休車明けの編成は、どの形式も1本ずつ別の運行で走らせる（運行が足りなければ次の日）。
         // 修繕明け・重要部検査明け・全般検査明けの編成は、車両部が当日に充当する（SetTrial）
-        var trialUnyos = _rail.TrialUnyos().Where(t => !st.Ferries.Keys.Any(f => _rail.DepotClash(t, f))).ToList();
+        // 予約のある運行は、予約の編成が走る
+        var trialUnyos = _rail.TrialUnyos().Where(t => !st.Ferries.Keys.Any(f => _rail.DepotClash(t, f))
+            && !st.Bookings.Values.Any(b => b.Dropped.Length == 0 && b.Day == newDay && b.Unyo == t)).ToList();
         st.TrialsOn = [];
         foreach (var id in TrialSets(waiting, trialUnyos))
         {

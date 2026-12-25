@@ -119,6 +119,8 @@ public sealed partial class CarAssign
             if (FindSet(set) is not { } id) return $"「{set}」は編成の表にない編成番号です";
             var s = S(id);
             if (s.OutReason != Approval) return $"{id} は承認待ちではありません";
+            if (FerryOf(id) is { } back && _clock.Now is { } now && _rail.DepotArrival(back.Unyo) is { } arr && now < arr)
+                return $"返却の回送が{RailData.FerryDepotStop}に着くまで承認できません";
             s.Returned = false;
             (s.OutUntil, s.OutReason) = (0, null); // 今日の試運転の運行は、運用制限の注意を出さないために残す
             Note($"{id} の試運転を承認し、運用に戻す");
@@ -135,7 +137,10 @@ public sealed partial class CarAssign
 
     private void BackToWait(string id, SetState s)
     {
-        (s.OutReason, s.TrialUnyo, s.TrialDay) = (s.Returned ? WaitHome : WaitAfter(s.BackFrom), null, 0);
+        // 返却の回送の日に充当した試運転を取り消したら、回送中に戻す
+        var onFerry = FerryOf(id) != null;
+        if (onFerry) s.Returned = false;
+        (s.OutReason, s.TrialUnyo, s.TrialDay) = (onFerry ? ReturnRun : s.Returned ? WaitHome : WaitAfter(s.BackFrom), null, 0);
         Note($"{id} の試運転の充当を取り消し（{s.OutReason}）");
     }
 
@@ -167,6 +172,7 @@ public sealed partial class CarAssign
             {
                 var s = S(id);
                 (s.OutReason, s.TrialUnyo, s.TrialDay) = (Approval, u, st.Day);
+                st.Bookings.Remove(id);
                 on.Add(u);
                 Note($"{id} を試運転（運行{u}）に充当（承認待ち）");
                 changed.Add(id);
