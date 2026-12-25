@@ -886,7 +886,7 @@
   const knKeep = () => knStore({ draft: kn, made: ymd(new Date()) });
   const knNew = () => {
     const today = ymd(new Date());
-    return { issued: today, no: 0, reason: "車両運用", date: today, train: "", from: "", to: "", use: "入庫", sets: "", auto: true, other: "" };
+    return { issued: today, no: 0, noDate: "", reason: "車両運用", date: today, train: "", from: "", to: "", use: "入庫", sets: "", auto: true, other: "" };
   };
   // 号はサーバーが発行日ごとに数える。まだ保存していない通知（no が 0）には、次の号を見せる
   let knPeek = { date: "", no: 0 };
@@ -895,6 +895,7 @@
     try { knPeek = { date, no: (await api("GET", "/notice?date=" + date)).no }; } catch (e) { return status(e.message); }
     knPaint();
   }
+  const knNo = () => kn.noDate === kn.issued ? kn.no : 0;
   // 編成欄の編成番号を読み、両数を数える。一覧にない番号があるときは、書いたままにする
   function knFormation() {
     const words = kn.sets.normalize("NFKC").split(/[+,、\s]+/).filter(Boolean);
@@ -932,7 +933,7 @@
     c.fillStyle = "#fff"; c.fillRect(0, 0, 1414, 2000);
     c.fillStyle = "#000"; c.textBaseline = "alphabetic"; c.textAlign = "left";
     const [, m, d] = kn.issued.split("-");
-    const no = kn.no || (knPeek.date === kn.issued ? knPeek.no : 0), mark = no >= 1 && no <= 20 ? String.fromCharCode(0x2460 + no - 1) : no || "";
+    const no = knNo() || (knPeek.date === kn.issued ? knPeek.no : 0), mark = no >= 1 && no <= 20 ? String.fromCharCode(0x2460 + no - 1) : no || "";
     text(`司令第${m || ""}${d || ""}-${mark}号`, 173, 204, 32);
     c.textAlign = "center"; text("不定期回送列車の運転について", 707, 428, 56); c.textAlign = "left";
     text("次の通り、不定期回送列車を運転するので通知する。", 173, 519);
@@ -961,7 +962,7 @@
     const unknown = knFormation().unknown;
     $("knUnknown").textContent = unknown.length ? `${unknown.join("・")} は編成一覧にありません` : "";
     knPaint();
-    if (!kn.no && knPeek.date !== kn.issued) knAsk();
+    if (!knNo() && knPeek.date !== kn.issued) knAsk();
   }
   hoPage.addEventListener("input", (ev) => {
     const key = ev.target.dataset.kn;
@@ -969,7 +970,6 @@
     kn[key] = ev.target.value;
     if (key === "sets") kn.auto = !kn.sets; // 空にすると、また自動で入る
     else if (kn.auto) kn.sets = knSets();
-    if (key === "issued") kn.no = 0;
     knKeep();
     drawKn();
   });
@@ -977,8 +977,13 @@
   $("knSave").onclick = async () => {
     if (!kn) return;
     // 同じ通知を直して保存し直すときは、同じ号のまま
-    if (!kn.no) {
-      try { kn.no = (await api("POST", "/notice", { date: kn.issued })).no; } catch (e) { return status(e.message); }
+    if (!knNo()) {
+      // 応答を待つ間は、二重押しと書き換えを止める（号が飛んだり、ほかの日付の通知に入ったりしない）
+      const box = $("knSave").closest("fieldset");
+      box.disabled = true;
+      try { const date = kn.issued; kn.no = (await api("POST", "/notice", { date })).no; kn.noDate = date; }
+      catch (e) { return status(e.message); }
+      finally { box.disabled = false; }
       knPeek = { date: "", no: 0 };
       knKeep();
     }
@@ -987,7 +992,7 @@
       if (!blob) return status("PNGを作れませんでした");
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
-      a.download = `司令第${kn.issued.slice(5).replace("-", "")}-${kn.no}号.png`;
+      a.download = `司令第${kn.issued.slice(5).replace("-", "")}-${knNo()}号.png`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
       status(`${a.download} を保存しました`);
