@@ -16,7 +16,7 @@ public static class AutoConductorStopsCheck
     {
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
-        foreach (var check in new Action<Action<bool, string>>[] { DiaStopsDoors, DiaPasses, FreeMode, Anchor, Track, Overrun, AutoUnchanged, Deadhead, n => ServerStops(root, n) })
+        foreach (var check in new Action<Action<bool, string>>[] { DiaStopsDoors, DiaPasses, FreeMode, Anchor, Track, Overrun, Shunt, AutoUnchanged, Deadhead, n => ServerStops(root, n) })
         {
             try { check(Need); }
             catch (Exception e) { bad.Add($"{check.Method.Name}: {e}"); }
@@ -87,7 +87,7 @@ public static class AutoConductorStopsCheck
             var scenario = index < 0 ? "" : _stops[index].Operation ? "運転停車" : _stops[index].Stops ? "停車" : "通過";
             var door = StopDistance.DoorFor(Table, Last);
             _conductor.Step(new AutoConductorInput(true, speed, _closed, TimeSpan.FromHours(10) + TimeSpan.FromMilliseconds(_now), Last.Key, Last.Station,
-                index < 0 ? "" : plan.Kind(Last.Station, scenario, number, terminal), null, terminal, door?.Side,
+                index < 0 ? "" : plan.Kind(Last.Station, scenario, number, terminal), null, terminal && !StopPlan.ShuntsNext(applied, index), door?.Side,
                 door == null ? null : StopDistance.WithinDoor(Last.Remaining, Last.Game, door.Before, door.After), true,
                 Last.Kind == StopDistanceKind.None ? null : Last.Remaining), _now);
             _now += 100;
@@ -287,6 +287,34 @@ public static class AutoConductorStopsCheck
         for (var pos = 2005; pos <= 2060; pos += 5) left.Step(pos, 30, ["丙1T"]);
         for (var i = 0; i < 30; i++) left.Step(2060, 0, ["丙1T"]);
         need(left.Last.Station == "丁" && left.Messages.Count == 0, $"発車後に止まっても、過走と知らせない（{left.Last.Station}、{string.Join("・", left.Messages)}）");
+    }
+
+    /// <summary>終着のホームから同じ駅の引上線へ動く列車は、乗降のあとに閉めて発車の合図をする。引き上げない終着は開けたまま。</summary>
+    private static void Shunt(Action<bool, string> need)
+    {
+        string[] once = ["DoorOpnLeft", "DoorClsLeft", "DoorClsRight"];
+        var dia = Dia(last: "丙");
+        // 引上線の停止位置名は、番線の番号のものと「引上」のものがある
+        foreach (var siding in new GameStop[] { new("丙引上線", "丙駅5番上り", true, 2400, true), new("丙引上線", "丙駅引上上り", true, 2400, true) })
+            foreach (var number in new[] { "101", "回101" })
+            {
+                List<GameStop> stops = [.. Line().Take(3), siding];
+                var r = new Ride(stops, Plan(dia), number).RunTo(2000, "丙出発1", ["丙1T"]);
+                need(r.Pressed.SequenceEqual(once) && r.Note.Contains("発車の合図"), $"{number}: {siding.StopPosName}へ引き上げる前に閉める（{string.Join("・", r.Pressed)}、{r.Note}）");
+                // 引上線まで動いても、ドアは扱わない
+                for (var pos = 2005.0; pos < 2400; pos += 5) r.Step(pos, 30, pos < 2100 ? ["丙1T"] : ["丙引上T"]);
+                for (var i = 0; i < 100; i++) r.Step(2400, 0, ["丙引上T"]);
+                need(r.Pressed.SequenceEqual(once) && !r.Messages.Any(m => m.Contains("開いたまま")), $"{number}: 引上線では開けない（{string.Join("・", r.Pressed)}、{string.Join("・", r.Messages)}）");
+            }
+
+        foreach (var number in new[] { "101", "回101" })
+        {
+            var stay = new Ride([.. Line().Take(3)], Plan(dia), number).RunTo(2000, "丙出発1", ["丙1T"]);
+            need(stay.Pressed.SequenceEqual(["DoorOpnLeft"]), $"{number}: 引き上げない終着は開けたまま（{string.Join("・", stay.Pressed)}、{stay.Note}）");
+        }
+        need(!StopPlan.ShuntsNext(Line(), 2) && !StopPlan.ShuntsNext(Line(), 3) && !StopPlan.ShuntsNext(Line(), -1), "次に止まるのが別の駅・最後の駅・駅がないときは、引き上げとしない");
+        need(!StopPlan.ShuntsNext([new("江ノ原", "江ノ原駅下り", true, 0), new("江ノ原信号場", "江ノ原信号場下り", true, 900)], 0), "名前の始まりが同じ別の駅は、引き上げとしない");
+        need(!StopPlan.ShuntsNext([Line()[2], new("丙引上線", "丙駅5番上り", false, 2400), Line()[3]], 0), "通過する引上線は、引き上げとしない");
     }
 
     /// <summary>自動運転（Manual でない）の番線・残り・目指す駅は、番線の保持と過走した駅の扱いで変わらない。</summary>

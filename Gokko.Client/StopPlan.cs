@@ -55,6 +55,20 @@ public sealed partial class StopPlan
     public bool IsTerminal(string station, bool scenarioLast) => scenarioLast || _dia?.FirstOrDefault(d => d.Name == station)?.Terminal == true;
 
     /// <summary>
+    /// 次に止まるのが同じ駅の引上線・別の番線か（終着のホームから入換で動く）。ホームに着いたところで終着として開けたままにせず、乗降のあとに閉める。
+    /// stops は <see cref="Apply"/> の一覧、index は今の駅。引上線の停止位置名は「新野崎駅5番上り」「大道寺駅引上上り」の2通りある。
+    /// </summary>
+    public static bool ShuntsNext(IReadOnlyList<GameStop> stops, int index)
+    {
+        if (index < 0 || index >= stops.Count) return false;
+        var station = StopDistance.ParseStopPos(stops[index].StopPosName, stops[index].Name).Station;
+        var next = stops.Skip(index + 1).FirstOrDefault(s => s.Stops);
+        if (next == null || station.Length == 0) return false;
+        var to = StopDistance.ParseStopPos(next.StopPosName, next.Name).Station;
+        return to == station || to == station + "駅引上";
+    }
+
+    /// <summary>
     /// 自動車掌に渡す停車種別。scenario はシナリオの停車種別。回送の途中の停車は、シナリオが営業列車でも運転停車とする。
     /// 回送の終着は、折り返して営業列車になることがあるので停車のまま（客扱いしない番線では、番線の側で開けない）。
     /// </summary>

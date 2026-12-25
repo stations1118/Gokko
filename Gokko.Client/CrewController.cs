@@ -968,7 +968,8 @@ public sealed partial class CrewController
         var list = raw.stationList;
         var index = StationIndex(raw, stop);
         var here = index >= 0 ? list![index] : null;
-        var terminal = index >= 0 && _stopPlan.IsTerminal(stop.Station, _stopPlan.Apply(_gameStops).FindLastIndex(x => x.Stops) == index);
+        var stops = _stopPlan.Apply(_gameStops);
+        var terminal = index >= 0 && _stopPlan.IsTerminal(stop.Station, stops.FindLastIndex(x => x.Stops) == index);
         var kind = here == null ? "" : _stopPlan.Kind(stop.Station, here.stopType == StopType.StopForOperation ? "運転停車" : here.stopType == StopType.Passing ? "通過" : "停車",
             _crew.Status?.TrainNumber is { Length: > 0 } number ? number : s.DiaName, terminal);
         var depTime = here == null ? (TimeSpan?)null : _diaMode ? PlanDepTime(stop.Station) : here.DepTime > TimeSpan.Zero ? here.DepTime : null;
@@ -985,7 +986,7 @@ public sealed partial class CrewController
         var first = AutoDriver.OnRoute(signals).FirstOrDefault();
         var clear = first != null && !AutoDriver.IsStop(first.phase) && !DepartureHeld(stop.Station);
         _conductor.Step(new AutoConductorInput(s.InGame, s.Speed, s.AllClose, raw.NowTime, here == null ? "" : stop.Key, stop.Station, kind, depTime,
-            terminal, side, within, clear, stop.Kind == StopDistanceKind.None ? null : stop.Remaining, s.CarOccupancy), now);
+            terminal && !StopPlan.ShuntsNext(stops, index), side, within, clear, stop.Kind == StopDistanceKind.None ? null : stop.Remaining, s.CarOccupancy), now);
     }
 
     /// <summary>停目を出している駅の、ゲームの停車駅の一覧での番号（なければ -1）。</summary>
