@@ -271,8 +271,9 @@
               <div class="section"><span>区間</span><input data-kn="from" aria-label="区間の始まり"><span>～</span><input data-kn="to" aria-label="区間の終わり"><span>間</span></div>
               <label>運用 <select data-kn="use"><option>入庫</option><option>出庫</option><option>試運転</option></select></label>
               <label>編成 <input data-kn="sets" placeholder="5001F+5002F"></label>
+              <label class="knPickRow" hidden>送り込み待ち <select class="knPick"></select></label>
               <div class="ng knUnknown"></div>
-              <label>他 <textarea data-kn="other"></textarea></label>
+              <label>その他 <textarea data-kn="other"></textarea></label>
               <button class="small knDel">この列車を削除</button>
             </div></template>
             <div class="row"><button id="knAdd">列車を追加</button></div>
@@ -938,7 +939,7 @@
   }
   function knPaint() {
     const c = $("knCanvas").getContext("2d");
-    const font = (px) => `${px}px "MS Mincho", "Yu Mincho", "Hiragino Mincho ProN", serif`;
+    const font = (px) => `${px}px "MS Gothic", "Yu Gothic", "Hiragino Kaku Gothic ProN", sans-serif`;
     const text = (s, x, y, px = 28) => { c.font = font(px); c.fillText(s, x, y); };
     c.fillStyle = "#fff"; c.fillRect(0, 0, 1414, 2000);
     c.fillStyle = "#000"; c.textBaseline = "alphabetic"; c.textAlign = "left";
@@ -953,16 +954,16 @@
       if (kn.trains.length > 1) text(`（${k + 1}）`, 150, y, 26);
       const train = knNumber(t), from = t.from.trim(), to = t.to.trim().replace(/間$/, "");
       const items = [["事由", t.reason], ["期日", knDateText(t.date)], ["運転", train && `${train}列車`], ["区間", (from || to) && `${from}～${to}間`],
-        ["運用", t.use], ["編成", knFormation(t).text], ["他", t.other.trim()]];
+        ["運用", t.use], ["編成", knFormation(t).text], ["その他", t.other.trim()]];
       items.forEach(([label, value], i) => {
         text(`${i + 1}.`, 232, y, 26); text(label, 272, y, 26);
         // 長い値は、紙の右の余白の手前で折り返す
         let line = "";
         for (const ch of value) {
-          if (ch === "\n" || c.measureText(line + ch).width > 899) { c.fillText(line, 342, y); line = ""; y += 36; }
+          if (ch === "\n" || c.measureText(line + ch).width > 875) { c.fillText(line, 366, y); line = ""; y += 36; }
           if (ch !== "\n") line += ch;
         }
-        c.fillText(line, 342, y);
+        c.fillText(line, 366, y);
         y += 46;
       });
       y += 20;
@@ -988,11 +989,26 @@
       const unknown = knFormation(t).unknown;
       box.querySelector(".knUnknown").textContent = unknown.length ? `${unknown.join("・")} は編成一覧にありません` : "";
       box.querySelector(".knDel").hidden = kn.trains.length < 2;
+      const waiting = (cars.ferrySets || []).filter((x) => x.outbound);
+      box.querySelector(".knPickRow").hidden = !waiting.length;
+      box.querySelector(".knPick").innerHTML = '<option value="">選ぶ</option>' + waiting.map((x) => `<option value="${esc(x.set)}">${esc(x.set)}（${x.cars}両）</option>`).join("");
     });
     $("knAdd").hidden = kn.trains.length >= KN_MAX;
     knPaint();
     if (!knNo() && knPeek.date !== kn.issued) knAsk();
   }
+  // 送り込み待ちから選んだ編成を足す（自動で入っている編成は、置き換える）
+  $("knTrains").addEventListener("change", (ev) => {
+    if (!ev.target.classList.contains("knPick") || !ev.target.value || !kn) return;
+    const t = kn.trains[ev.target.closest(".knTrain").dataset.i];
+    const sets = t.auto ? [] : t.sets.split("+").map((x) => x.trim()).filter(Boolean);
+    if (!sets.includes(ev.target.value)) sets.push(ev.target.value);
+    t.sets = sets.join("+");
+    t.auto = false;
+    ev.target.blur();
+    knKeep();
+    drawKn();
+  });
   hoPage.addEventListener("input", (ev) => {
     const key = ev.target.dataset.kn;
     if (!key || !kn) return;
