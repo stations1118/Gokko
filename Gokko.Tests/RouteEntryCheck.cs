@@ -27,7 +27,7 @@ public static class RouteEntryCheck
         catch (Exception e) { bad.Add(e.ToString()); }
         Console.WriteLine($"進路に入る向き: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
         foreach (var b in bad) Console.WriteLine($"  ✗ {b}");
-        return bad.Count == 0 ? 0 : 1;
+        return Math.Max(bad.Count == 0 ? 0 : 1, ThroughWithDepartCheck.Run(root)); // 大道寺の出発と一緒に取る進路も続けて見る
     }
 
     private static void Check(string root, Action<bool, string> need)

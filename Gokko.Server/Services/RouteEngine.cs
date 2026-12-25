@@ -4902,6 +4902,18 @@ public sealed partial class RouteEngine
         _central.Hold(p.Train, entry) != HoldKind.None && p.Stations.FirstOrDefault(s => s.St.Id == entry && !s.Done) is { } es && !DepartedFrom(p, es);
 
     /// <summary>
+    /// 手前の駅の出発と一緒に取る駅（RouteRules.json の withPrevDepart。江ノ原信号場の下り）で、run がもう手前の駅の出発を取り、
+    /// 前にいる other がその駅の出発をまだ取っていないか。どちらが先に出るかは手前の駅で決まっているので、other は先行列車ではない
+    /// （大道寺の Y線・E線で入換を待つ江ノ原信号場止まりの回送を待ち、列車が大道寺を出て回送を追い抜くまで、江ノ原信号場の通過を取らなかった）。
+    /// 手前の駅に止まる列車だけ。通過する列車が取る位置は変えない
+    /// </summary>
+    private bool LeavesPrevFirst(TrainRun run, StationRun st, TrainRun other) =>
+        _data.WithPrevDepart.Contains((st.St.Id, run.Dir))
+        && run.Stations.TakeWhile(s => s != st).LastOrDefault() is { Depart: GroupState.Requested } prev && !IsPassingRoute(run, prev)
+        && other.Stations.FirstOrDefault(s => s.St.Id == prev.St.Id) is { Done: false } op
+        && op.Depart != GroupState.Requested && !DepartedFrom(other, op);
+
+    /// <summary>
     /// 同じ方向で前を走る列車が、まだこの駅を通っていなければ待つ（追い越しは待避駅で、別の番線に入るときだけ）。
     /// 江ノ原信号場のように1線しかない所で、後ろの列車に先に進路を渡さないため。出発要求前の始発列車は待たない。
     /// 場内は、前の列車と別の番線に入るならよい（単線区間の駅は2線ある）。
@@ -4913,6 +4925,7 @@ public sealed partial class RouteEngine
         foreach (var other in _runs.Values.Where(o => IsAheadOf(o, run)))
         {
             if (other.Stations.FirstOrDefault(s => s.St.Id == st.St.Id) is not { Done: false } os || IsCutOff(other, os)) continue;
+            if (LeavesPrevFirst(run, st, other)) continue;
             // この駅で終わる列車は抜けないので、番線に入りきったあとは待たない（番線のふさがりは在線・進路の重なりで判断）。
             // それまでは、別の番線に入るのでも前の列車が先。後ろの列車が先に取ると、前の列車は場内に入れず、後ろの列車も前の列車がいて進めない
             // （駒野から出た回送が、前を走る列車より先に館浜の場内を取る。江ノ原信号場で、検車区へ入る列車より先に後ろの通過列車が本線を取る）

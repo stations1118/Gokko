@@ -55,6 +55,7 @@ public static class Program
         if (args.Contains("--order-forecast")) return OrderForecastCheck.Run(FindRoot()); // 走行順を並べ替えたあとの見込みの線だけ
         if (args.Contains("--cars")) return CarInspectCheck.Run(FindRoot()); // 車両の検査と休車だけ
         if (args.Contains("--jam")) return JamAlertCheck.Run(FindRoot()); // 詰まりの警告だけ
+        if (args.Contains("--through")) return ThroughWithDepartCheck.Run(FindRoot()); // 大道寺の下り出発と江ノ原信号場の通過だけ
         if (args.Contains("--opposing")) return PanelOpposingCheck.Run(FindRoot()); // 単線の片方だけを盤で扱うときの出発だけ
         if (args.Contains("--cache")) return ResponseCacheCheck.Run(); // API の応答のキャッシュだけ
         if (args.Contains("--radio")) return Math.Max(RadioBandCheck.Run(FindRoot()), RadioOrderCheck.Run()); // 列車無線の帯域と「抑止」の読み方だけ
