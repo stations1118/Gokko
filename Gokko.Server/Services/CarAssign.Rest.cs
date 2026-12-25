@@ -160,7 +160,7 @@ public sealed partial class CarAssign
         catch (Exception ex) { _log?.LogWarning(ex, "車両の割り当て: 検査の予定を振り直す前の控えを作れませんでした"); }
         var was = st.Sets;
         st.Sets = new();
-        AddSets(AllSets().Select(p => p.Set!), Random.Shared);
+        AddSets(AllSets().Select(p => p.Set!), Rng);
         foreach (var (id, o) in was.Where(kv => kv.Value.OutUntil > 0))
         {
             if (!st.Sets.TryGetValue(id, out var s)) continue;

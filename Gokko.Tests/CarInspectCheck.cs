@@ -68,7 +68,9 @@ public static class CarInspectCheck
 
     private static void Periods(string dir, Action<bool, string> need)
     {
-        using var w = new World(dir);
+        // 落ちたときは、表示した種を GOKKO_CAR_SEED に入れると同じ日送りになる
+        var seed = int.TryParse(Environment.GetEnvironmentVariable("GOKKO_CAR_SEED"), out var n) ? n : Random.Shared.Next(100000);
+        using var w = new World(dir, seed);
         var kinds = new HashSet<string>();
         var shorts = new List<string>();
         for (var i = 0; i < 100; i++)
@@ -78,7 +80,7 @@ public static class CarInspectCheck
             var (day, _, sets, _, _) = w.Cars.Days();
             foreach (var s in sets.Where(s => s.Out)) kinds.Add(s.Where.Split('中')[0]);
             foreach (var s in sets.Where(s => !s.Out && (s.DailyIn < 0 || s.MonthlyIn < 0 || s.MajorIn < 0)))
-                need(false, $"{day}日目: {s.Set} が周期を過ぎた（列 {s.DailyIn}・月 {s.MonthlyIn}・大 {s.MajorIn}）");
+                need(false, $"種{seed}の{day}日目: {s.Set} が周期を過ぎた（列 {s.DailyIn}・月 {s.MonthlyIn}・大 {s.MajorIn}）");
             foreach (var a in w.Cars.All().List.Where(a => a.Outcome == "車両が足りません")) shorts.Add($"{day}日目の運行{a.Unyo}");
         }
         need(shorts.Count <= 8, $"車両が足りない運行が多い（{string.Join("・", shorts)}）");
@@ -705,19 +707,21 @@ public static class CarInspectCheck
         private readonly DirectoryInfo _temp = Directory.CreateTempSubdirectory("gokko-car-inspect-");
         public readonly RailData Rail;
         public CarAssign Cars;
+        private readonly Random _random = Random.Shared;
         public string Dir => _temp.FullName;
         public string File => Path.Combine(Dir, CarAssign.DaysFile);
 
-        public World(string dir)
+        public World(string dir, int? seed = null)
         {
             foreach (var f in Directory.GetFiles(dir, "Car*.csv")) System.IO.File.Copy(f, Path.Combine(Dir, Path.GetFileName(f)));
             Rail = RailData.Load(dir, GameData.Load(dir).Line);
+            if (seed is { } n) _random = new Random(n);
             Cars = Open();
         }
 
         private CarAssign Open()
         {
-            var cars = new CarAssign(new GameClock(), Rail, Dir, null, new Clock());
+            var cars = new CarAssign(new GameClock(), Rail, Dir, null, new Clock()) { Rng = _random };
             cars.TrialsDecided += u => Rail.SetTrialsOn(u);
             Rail.SetTrialsOn(cars.Start());
             return cars;
