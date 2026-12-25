@@ -350,6 +350,9 @@ public sealed class RailData
     /// <summary>ダイヤ運転中、出発も場内と一緒に（出発・場内の順に）要求する駅（浜園など）。RouteRules.json の departBeforeArrive。</summary>
     public HashSet<string> DepartBeforeArrive { get; } = new();
 
+    /// <summary>手前の駅で先に出発を取った列車が、まだ出発を取っていない列車を待たずに進路を取る駅・向き。RouteRules.json の withPrevDepart。</summary>
+    public HashSet<(string Station, Dir Dir)> WithPrevDepart { get; } = new();
+
     /// <summary>進路を扱う駅（路線の並び順）。</summary>
     public IEnumerable<StationDef> ControlStations =>
         Line.StationIds.Where(id => Stations.TryGetValue(id, out var s) && s.RouteControl).Select(id => Stations[id]);
@@ -873,6 +876,10 @@ public sealed class RailData
             if (root.TryGetProperty("afterStopSeconds", out var ms)) data.AfterStopSeconds = ms.GetInt32();
             if (root.TryGetProperty("departBeforeArrive", out var dba) && dba.ValueKind == JsonValueKind.Array)
                 foreach (var x in dba.EnumerateArray()) if (x.GetString() is { Length: > 0 } sid) data.DepartBeforeArrive.Add(sid);
+            if (root.TryGetProperty("withPrevDepart", out var wpd))
+                foreach (var st in wpd.EnumerateObject())
+                foreach (var x in st.Value.EnumerateArray())
+                    data.WithPrevDepart.Add((st.Name, x.GetString() == "上り" ? Dir.Up : Dir.Down));
             if (root.TryGetProperty("approachTrigger", out var at) && at.ValueKind == JsonValueKind.Object)
             {
                 if (at.TryGetProperty("enabled", out var ae)) data.ApproachTriggerEnabled = ae.GetBoolean();
