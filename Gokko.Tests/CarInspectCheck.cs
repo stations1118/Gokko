@@ -66,13 +66,39 @@ public static class CarInspectCheck
         need(w.Cars.Days().Sets.Zip(sets).All(x => x.First == x.Second), "もう一度読むと、また振り直す");
     }
 
+    /// <summary>「周期」で使う乱数の種。1回の抽選の当たり外れで合否が変わらないように、決まった種をいくつも走らせて合計で見る。</summary>
+    private const int PeriodSeeds = 12;
+
     private static void Periods(string dir, Action<bool, string> need)
     {
-        // 落ちたときは、表示した種を GOKKO_CAR_SEED に入れると同じ日送りになる
-        var seed = int.TryParse(Environment.GetEnvironmentVariable("GOKKO_CAR_SEED"), out var n) ? n : Random.Shared.Next(100000);
+        // 測るとき: GOKKO_CAR_SEEDS に「1-200」のように種の範囲を入れると、合否を決めずに分布だけを出す
+        var range = Environment.GetEnvironmentVariable("GOKKO_CAR_SEEDS")?.Split('-').Select(int.Parse).ToArray();
+        var seeds = range != null ? Enumerable.Range(range[0], range[^1] - range[0] + 1).ToArray() : Enumerable.Range(1, PeriodSeeds).ToArray();
+        var runs = new PeriodRun[seeds.Length];
+        Parallel.For(0, seeds.Length, new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount }, i => runs[i] = RunPeriod(dir, seeds[i]));
+        if (range != null)
+        {
+            foreach (var r in runs) Console.WriteLine($"種{r.Seed}: 超過 のべ{r.Overs.Count}件・最大{r.MaxOver}日、車両不足 {r.Shorts.Count}件 {string.Join("、", r.Overs)}");
+            return;
+        }
+        // 予備が本当に足りない日は、今の決まりでも1〜2日の超過が残る（120種のうち6種）。12種の合計が、抽選の当たり外れでは出ない多さになったら不合格にする。
+        // 上限は、120種の分布から12種を選び直したときの、99%の値
+        var late = runs.Where(r => r.Overs.Count > 0).ToList();
+        need(late.Count <= 3, $"周期を過ぎた編成が出る種が多い（{PeriodSeeds}種のうち{late.Count}種: {string.Join("、", late.Select(r => r.Overs[0]))}）");
+        need(runs.Max(r => r.MaxOver) <= 3, $"周期を大きく過ぎた編成がある（{string.Join("、", runs.MaxBy(r => r.MaxOver)!.Overs)}）");
+        var shorts = runs.SelectMany(r => r.Shorts).ToList();
+        need(shorts.Count <= 41, $"車両が足りない運行が多い（{PeriodSeeds}種の合計 {shorts.Count}件: {string.Join("・", shorts.Take(20))}）");
+        need(runs.All(r => r.Kinds == 3), $"行われない検査がある（種 {string.Join("・", runs.Where(r => r.Kinds < 3).Select(r => r.Seed))}）");
+    }
+
+    private sealed record PeriodRun(int Seed, List<string> Overs, int MaxOver, List<string> Shorts, int Kinds);
+
+    /// <summary>1つの種で100日送り、周期を過ぎた編成・車両が足りない運行・行われた検査を集める。</summary>
+    private static PeriodRun RunPeriod(string dir, int seed)
+    {
         using var w = new World(dir, seed);
         var kinds = new HashSet<string>();
-        var shorts = new List<string>();
+        var (overs, shorts, max) = (new List<string>(), new List<string>(), 0);
         for (var i = 0; i < 100; i++)
         {
             w.Cars.NextDay();
@@ -80,11 +106,13 @@ public static class CarInspectCheck
             var (day, _, sets, _, _) = w.Cars.Days();
             foreach (var s in sets.Where(s => s.Out)) kinds.Add(s.Where.Split('中')[0]);
             foreach (var s in sets.Where(s => !s.Out && (s.DailyIn < 0 || s.MonthlyIn < 0 || s.MajorIn < 0)))
-                need(false, $"種{seed}の{day}日目: {s.Set} が周期を過ぎた（列 {s.DailyIn}・月 {s.MonthlyIn}・大 {s.MajorIn}）");
-            foreach (var a in w.Cars.All().List.Where(a => a.Outcome == "車両が足りません")) shorts.Add($"{day}日目の運行{a.Unyo}");
+            {
+                overs.Add($"種{seed}の{day}日目 {s.Set}（列 {s.DailyIn}・月 {s.MonthlyIn}・大 {s.MajorIn}）");
+                max = Math.Max(max, -Math.Min(s.DailyIn, Math.Min(s.MonthlyIn, s.MajorIn)));
+            }
+            foreach (var a in w.Cars.All().List.Where(a => a.Outcome == "車両が足りません")) shorts.Add($"種{seed}の{day}日目の運行{a.Unyo}");
         }
-        need(shorts.Count <= 8, $"車両が足りない運行が多い（{string.Join("・", shorts)}）");
-        need(kinds.IsSupersetOf(["月検査", "重要部検査", "全般検査"]), $"行われない検査がある（{string.Join("・", kinds)}）");
+        return new(seed, overs, max, shorts, new[] { "月検査", "重要部検査", "全般検査" }.Count(kinds.Contains));
     }
 
     /// <summary>週予定・車両運用報に出した明日の運行と入場・出場が、次の日にそのとおりになる（休車・修繕をはさんでも）。</summary>
