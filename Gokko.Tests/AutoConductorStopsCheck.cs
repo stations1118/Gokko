@@ -16,7 +16,7 @@ public static class AutoConductorStopsCheck
     {
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
-        foreach (var check in new Action<Action<bool, string>>[] { DiaStopsDoors, DiaPasses, FreeMode, Anchor, Track, Overrun, Shunt, AutoUnchanged, Deadhead, n => ServerStops(root, n) })
+        foreach (var check in new Action<Action<bool, string>>[] { DiaStopsDoors, DiaPasses, FreeMode, Anchor, Track, Overrun, Shunt, PositionTable, PositionMeter, PositionDoors, PositionSwitch, AutoUnchanged, Deadhead, n => ServerStops(root, n) })
         {
             try { check(Need); }
             catch (Exception e) { bad.Add($"{check.Method.Name}: {e}"); }
@@ -75,6 +75,11 @@ public static class AutoConductorStopsCheck
         public string Note => _conductor.Note;
         public List<string> Messages { get; } = [];
 
+        /// <summary>自列車の位置から出す残り。Position は走った距離から、ゲームで届く位置（届かなければ null）を返す。Meter がなければ使わない。</summary>
+        public StopPositionMeter? Meter { get; set; }
+        public Func<double, GamePosition?>? Position { get; set; }
+        public long Now => _now;
+
         public Ride Step(double pos, float speed, string[] circuits, params GameSignal[] signals)
         {
             _conductor.Press = a => { Pressed.Add(a); _closed = a.StartsWith("DoorCls"); };
@@ -85,11 +90,12 @@ public static class AutoConductorStopsCheck
             var index = applied.FindIndex(x => x.Key == Last.Key);
             var terminal = index >= 0 && plan.IsTerminal(Last.Station, applied.FindLastIndex(x => x.Stops) == index);
             var scenario = index < 0 ? "" : _stops[index].Operation ? "運転停車" : _stops[index].Stops ? "停車" : "通過";
-            var door = StopDistance.DoorFor(Table, Last);
+            var position = Meter?.Update(Last, _distance.MarkerOffset(Last, 6), 6, pos, speed, Position?.Invoke(pos), _now);
+            var door = StopDistance.DoorFor(Table, Last, position != null);
             _conductor.Step(new AutoConductorInput(true, speed, _closed, TimeSpan.FromHours(10) + TimeSpan.FromMilliseconds(_now), Last.Key, Last.Station,
                 index < 0 ? "" : plan.Kind(Last.Station, scenario, number, terminal), null, terminal && !StopPlan.ShuntsNext(applied, index), door?.Side,
-                door == null ? null : StopDistance.WithinDoor(Last.Remaining, Last.Game, door.Before, door.After), true,
-                Last.Kind == StopDistanceKind.None ? null : Last.Remaining), _now);
+                door == null ? null : position is { } p ? StopDistance.WithinDoor(p, null, door.Before, door.After) : StopDistance.WithinDoor(Last.Remaining, Last.Game, door.Before, door.After), true,
+                Last.Kind == StopDistanceKind.None ? null : position ?? Last.Remaining), _now);
             _now += 100;
             return this;
         }
@@ -315,6 +321,131 @@ public static class AutoConductorStopsCheck
         need(!StopPlan.ShuntsNext(Line(), 2) && !StopPlan.ShuntsNext(Line(), 3) && !StopPlan.ShuntsNext(Line(), -1), "次に止まるのが別の駅・最後の駅・駅がないときは、引き上げとしない");
         need(!StopPlan.ShuntsNext([new("江ノ原", "江ノ原駅下り", true, 0), new("江ノ原信号場", "江ノ原信号場下り", true, 900)], 0), "名前の始まりが同じ別の駅は、引き上げとしない");
         need(!StopPlan.ShuntsNext([Line()[2], new("丙引上線", "丙駅5番上り", false, 2400), Line()[3]], 0), "通過する引上線は、引き上げとしない");
+    }
+
+    // ---- 自列車の位置と停止位置の表（値はどれも作り物。線の「走った距離」に 50000m を足した位置に停目がある） ----
+
+    private const string PositionCsv = "\uFEFFdir,station,track,offset,pos\r\nup,乙,,0,51000\r\nup,丙,1,0,52000\r\nup,丙,2,0,52000\r\nup,丁,1,0,53000\r\n" +
+                                       "down,戊,1,0,9000\r\ndown,戊,1,20,9020.5\r\ndown,戊,1,80,9082\r\ndown,戊,,0,8000\r\ndown,戊,,20,8020.5\r\n";
+
+    private static void PositionTable(Action<bool, string> need)
+    {
+        var t = StopPositionTable.Parse(PositionCsv);
+        need(t is { Count: 9 }, $"見出しと BOM を除いて読む（{t?.Count}行）");
+        need(t?.Find("down", "戊", "1", 20) == 9020.5, "番線と offset の行をそのまま使う");
+        need(t?.Find("down", "戊", "3", 20) == 8020.5, "番線の行がなければ番線のない行");
+        need(t?.Find("down", "戊", "1", 40) == null, "番線の行にない offset は、足し引きも番線のない行への読み替えもしない");
+        need(t?.Find("up", "戊", "1", 0) == null && t?.Find("up", "己", "", 0) == null, "方向・駅の行がなければ null");
+        need(StopPositionTable.Parse("<html></html>") == null && StopPositionTable.Parse("") == null && StopPositionTable.Parse("up,乙,,x,1\nup,乙,,0,NaN\nup,,,0,1\nleft,乙,,0,1") == null, "読める行がなければ null");
+    }
+
+    /// <summary>残りの向き・両数・使わない条件。</summary>
+    private static void PositionMeter(Action<bool, string> need)
+    {
+        StopTarget Markers() => new() { Station = "戊", Dir = "down", Track = "1", Signal = "戊出発1", Before = 10, Markers = [new() { Cars = 6, Offset = 0 }, new() { Cars = 4, Offset = 20 }, new() { Cars = 2, Offset = 80 }] };
+        var distance = new StopDistance(new StopTargetTable { Targets = [Markers()] });
+        double? R(int cars, double kilometer, double rough = 0, double speed = 0, double traveled = 700, GamePosition? at = null, long now = 1000, StopDistanceKind kind = StopDistanceKind.Confirmed, string station = "戊", string dir = "down")
+        {
+            var stop = new StopDistanceResult(rough, kind, station, "1", "1", Dir: dir, Key: "k", TrackSeen: true);
+            return new StopPositionMeter { Table = StopPositionTable.Parse(PositionCsv) }.Update(stop, distance.MarkerOffset(stop, cars), cars, traveled, speed, at ?? new GamePosition(kilometer, 700, 1000), now);
+        }
+        bool Is(double? v, double want) => v is { } x && Math.Abs(x - want) < 0.001;
+        need(Is(R(6, 9001.5), 1.5) && Is(R(6, 8998.5), -1.5), "下りは位置が減る（手前がプラス）");
+        need(Is(R(4, 9021), 0.5) && Is(R(2, 9082), 0), "両数の停目の行を使う");
+        var up = new StopDistanceResult(1, StopDistanceKind.Confirmed, "丙", "2", "1", Dir: "up", Key: "k", TrackSeen: true);
+        need(Is(new StopPositionMeter { Table = StopPositionTable.Parse(PositionCsv) }.Update(up, 0, 6, 0, 0, new GamePosition(51998.8, 0, 0), 0), 1.2), "上りは位置が増える。入った番線の行を使う");
+        need(Is(R(6, 9010, rough: 6, traveled: 703), 7), "届いたあとに走った距離の分を進める");
+        need(R(6, 9001, kind: StopDistanceKind.None) == null && R(6, 9001, station: "庚") == null, "止まる駅がない・停目の表に行がないときは使わない");
+        need(R(6, 9001, now: 1000 + StopPositionMeter.MaxAgeMs + 1) == null, "古い位置は使わない");
+        need(new StopPositionMeter().Update(up, 0, 6, 0, 0, new GamePosition(51999, 0, 0), 0) == null, "停止位置の表がなければ使わない");
+        need(R(6, 9000, rough: 6) == null && Is(R(6, 9000, rough: 4), 0), "信号機から出した残りと 5m より食い違えば使わない");
+        need(R(6, 9000, rough: 31, kind: StopDistanceKind.Rough) == null && Is(R(6, 9000, rough: 20, kind: StopDistanceKind.Rough), 0), "ゲームの距離から出した残りとは 30m まで");
+
+        // 走っているのに位置が変わらなければ使わない。また変われば使う
+        var frozen = new StopPositionMeter { Table = StopPositionTable.Parse(PositionCsv) };
+        double? F(double traveled, double km) => frozen.Update(up with { Remaining = 2000 - traveled }, 0, 6, traveled, 60, new GamePosition(km, traveled, 0), 0);
+        need(Is(F(1900, 51900), 100) && Is(F(1904, 51904), 96) && F(1912, 51904) == null && Is(F(1920, 51920), 80), "位置の更新が止まっている間は使わない");
+    }
+
+    /// <summary>位置から出した残りで開ける・開けない。信号機は停目から 2.5m ずれた所にあるものとして走らせる（開く幅は 1m）。</summary>
+    private static void PositionDoors(Action<bool, string> need)
+    {
+        const double Shift = 2.5;
+        Ride Go(double at, bool meter = true, List<GameStop>? stops = null, StopPlan? plan = null, string number = "101", string signal = "乙信号", string[]? circuits = null, double target = 1000, double signalShift = Shift, bool sees = true, double seconds = 5)
+        {
+            var r = new Ride(stops ?? Line(shiftB: 12), plan ?? Plan(null), number) { Meter = meter ? new() { Table = StopPositionTable.Parse(PositionCsv) } : null };
+            r.Position = x => new GamePosition(50000 + x, x, r.Now);
+            GameSignal[] Signals(double pos) => sees ? [new(signal, "G", target + 10 + signalShift - pos)] : [];
+            for (var d = 600.0; d > 0; d -= 5) r.Step(at - d, 60, [], Signals(at - d));
+            for (var t = 0.0; t < seconds; t += 0.1) r.Step(at, 0, circuits ?? ["乙T"], Signals(at));
+            return r;
+        }
+        string[] left = ["DoorOpnLeft"], right = ["DoorOpnRight"];
+        string Show(Ride r) => $"{string.Join("・", r.Pressed)}、{r.Note}";
+
+        need(Go(1000, meter: false) is { Pressed.Count: 0 }, "前提: 信号機から出した残りだけでは開かない");
+        var ok = Go(1000);
+        need(ok.Pressed.SequenceEqual(left) && ok.Messages.Count == 0, $"位置から出した残りが範囲内なら開ける（{Show(ok)}）");
+        // 信号機の値だけが範囲に入っていても、位置から出した残りが範囲の外なら開けない
+        need(Go(1002.5, meter: false).Pressed.SequenceEqual(left) && Go(1002.5).Pressed.Count == 0, "位置から出した残りを優先する（範囲の外なら開けない）");
+        need(Go(998.5).Pressed.Count == 0 && Go(1001.5).Pressed.Count == 0 && Go(999.2).Pressed.SequenceEqual(left), "開く幅は表のまま");
+        need(Go(1000, sees: false, stops: Line()).Pressed.SequenceEqual(left), "信号機が見えなくても、位置から残りが出れば開ける");
+        need(Go(1000, signalShift: 8).Pressed.Count == 0, "信号機と大きく食い違えば、信号機の方式に戻る");
+        need(Go(1040).Pressed.Count == 0 && Go(1100).Pressed.Count == 0, "停目を大きく過ぎたら開けない");
+        need(Go(1000, stops: Line(stopsAtB: false)).Pressed.Count == 0, "通過する駅では開けない");
+        need(Go(1000, stops: Line(stopsAtB: false, shiftB: 12), plan: Plan(Dia())).Pressed.SequenceEqual(left), "シナリオで通過・ダイヤで停車の駅は開ける");
+        need(Go(1000, stops: [.. Line().Select(s => s with { Operation = true })]).Pressed.Count == 0, "運転停車では開けない");
+        need(Go(1000, number: "回101").Pressed.Count == 0, "回送の途中の駅では開けない");
+
+        // 番線
+        Ride C(string scenario, string track, string[] circuits) => Go(2000, stops: Line(trackC: scenario).Where(s => s.Name != "乙").ToList(), signal: $"丙出発{track}", circuits: circuits, target: 2000);
+        need(C("1", "2", ["丙2T"]).Pressed.SequenceEqual(right) && C("2", "1", ["丙1T"]).Pressed.SequenceEqual(left), "シナリオと違う番線では、入った番線の側を開ける");
+        need(C("2", "2", []).Pressed.Count == 0, "番線を軌道回路で確かめられなければ開けない");
+    }
+
+    /// <summary>止まっている間に位置・表の有無が変わっても、開け閉めと知らせを繰り返さない。</summary>
+    private static void PositionSwitch(Action<bool, string> need)
+    {
+        // 停目の at で止まり、周期ごとに位置が届くか（has）・表があるか（table）を変える
+        Ride Stop(Func<int, bool> has, Func<int, bool> table, Func<int, double> at, int steps = 60)
+        {
+            var read = StopPositionTable.Parse(PositionCsv);
+            var r = new Ride(Line(shiftB: 12), Plan(null), "101") { Meter = new() { Table = table(-1) ? read : null } };
+            var on = has(-1);
+            r.Position = x => on ? new GamePosition(50000 + x, x, r.Now) : null;
+            for (var d = 600.0; d > 0; d -= 5) r.Step(at(0) - d, 60, [], new GameSignal("乙信号", "R", 1012.5 - at(0) + d));
+            for (var i = 0; i < steps; i++)
+            {
+                on = has(i);
+                r.Meter!.Table = table(i) ? read : null;
+                r.Step(at(i), 0, ["乙T"], new GameSignal("乙信号", "R", 1012.5 - at(i)));
+            }
+            return r;
+        }
+        string Show(Ride r) => $"{string.Join("・", r.Pressed)}、{string.Join("・", r.Messages)}";
+        bool Once(Ride r, int messages) => r.Pressed.SequenceEqual(["DoorOpnLeft"]) && r.Messages.Count == messages;
+
+        foreach (var period in new[] { 1, 3, 12, 25 })
+        {
+            var blink = Stop(i => i / period % 2 == 0, _ => true, _ => 1000);
+            need(Once(blink, 0), $"位置が{period}周期ごとに途切れても、1回だけ開ける（{Show(blink)}）");
+            var late = Stop(i => i / period % 2 == 1, _ => true, _ => 1000);
+            need(late.Pressed.SequenceEqual(["DoorOpnLeft"]) && late.Messages.Count <= 1, $"位置が{period}周期遅れて届き、途切れても、1回だけ開ける（{Show(late)}）");
+        }
+        var lost = Stop(i => i < 3, _ => true, _ => 1000);
+        need(Once(lost, 0), $"開ける前に位置が途切れても開ける（{Show(lost)}）");
+        var loaded = Stop(_ => true, i => i >= 30, _ => 1000);
+        need(Once(loaded, 1), $"止まってから表が読めたら、1回だけ知らせて1回だけ開ける（{Show(loaded)}）");
+        var never = Stop(_ => true, _ => false, _ => 1000);
+        need(never.Pressed.Count == 0 && never.Messages.Count == 1, $"表がなければ、信号機の方式のまま（{Show(never)}）");
+
+        // 止まったあと、ゲームが列車を停目へ動かす: 開ける前でも、任せたあとでも、開けたあとでも、開けるのは1回
+        foreach (var moved in new[] { 2, 5, 8, 12, 30 })
+            foreach (var from in new[] { 992.0, 1000.8, 1008.0 })
+            {
+                var r = Stop(_ => true, _ => true, i => i < moved ? from : 1000);
+                need(r.Pressed.SequenceEqual(["DoorOpnLeft"]) && r.Messages.Count <= 1, $"{from}m に止まり、{moved}周期あとに停目へ動いても、1回だけ開ける（{Show(r)}）");
+            }
     }
 
     /// <summary>自動運転（Manual でない）の番線・残り・目指す駅は、番線の保持と過走した駅の扱いで変わらない。</summary>

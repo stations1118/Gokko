@@ -9,6 +9,7 @@ namespace Gokko.Client;
 /// <param name="TrackCircuits">自列車が踏んでいる軌道回路だけ（他の列車の分は含まない）。</param>
 /// <param name="Screen">gameScreen の名前（MainGame、Menu など）。項目がなければ空。</param>
 /// <param name="Stops">自列車の停車駅（stationList から。時刻は読まない）。</param>
+/// <param name="Position">自列車の線路の上の位置（KilometerPost）。届いていなければ null。</param>
 /// <param name="Routes">ゲームに今設定されている進路（連動装置名・進路名・列車名）。進路データが届いていなければ null。</param>
 public sealed record GameState(
     List<string> TrackCircuits,
@@ -20,7 +21,8 @@ public sealed record GameState(
     float NextStationDistance,
     float Speed,
     List<(string Interlock, string Route, string Train)>? Routes,
-    string TrainClass);
+    string TrainClass,
+    GamePosition? Position = null);
 
 /// <summary>
 /// 自分のPCの TRAIN CREW（ws://127.0.0.1:50300/）との接続。
@@ -351,6 +353,7 @@ public sealed class GameLink
         // 停車駅（時刻は使わない）・距離・速度
         var stops = new List<Gokko.Common.StopInfo>();
         float traveled = 0, nextDist = 0, speed = 0;
+        GamePosition? position = null;
         if (my is { ValueKind: JsonValueKind.Object } mt)
         {
             if (Prop(mt, "stationList") is { ValueKind: JsonValueKind.Array } sl)
@@ -359,6 +362,9 @@ public sealed class GameLink
             traveled = Num(Prop(mt, "TotalLength"));
             nextDist = Num(Prop(mt, "nextStaDistance"));
             speed = Num(Prop(mt, "Speed"));
+            // 取れていない間は -1 が届く
+            if (Prop(mt, "KilometerPost") is { ValueKind: JsonValueKind.Number } kp && kp.TryGetDouble(out var km) && km >= 0)
+                position = new GamePosition(km, traveled, Environment.TickCount64);
         }
 
         // ゲームに今設定されている進路
@@ -375,7 +381,7 @@ public sealed class GameLink
         }
 
         var trainClass = my is { ValueKind: JsonValueKind.Object } mc ? Str(Prop(mc, "Class")) : "";
-        return new GameState(circuits, inGame, screen, diaName, stops, traveled, nextDist, speed, routes, trainClass);
+        return new GameState(circuits, inGame, screen, diaName, stops, traveled, nextDist, speed, routes, trainClass, position);
     }
 
     private static float Num(JsonElement? e) => e is { ValueKind: JsonValueKind.Number } v && v.TryGetSingle(out var f) ? f : 0;

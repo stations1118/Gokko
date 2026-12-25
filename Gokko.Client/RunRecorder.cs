@@ -41,7 +41,8 @@ public sealed class RunRecorder
 
     /// <summary>1周期ぶん。mode は "auto" か "manual"。gain は自動運転の覚えた効き方、stopOffset は駅ごとの補正（人の運転はどちらも 0）。</summary>
     public void Step(string mode, TciState s, TrainState raw, StopDistanceResult stop, IReadOnlyList<SignalInfo> signals,
-        IReadOnlyCollection<string> circuits, string train, double gain, double stopOffset, long now)
+        IReadOnlyCollection<string> circuits, string train, double gain, double stopOffset, long now,
+        double? kilometer = null, double? position = null)
     {
         if (!s.InGame || s.DiaName != _dia)
         {
@@ -95,6 +96,7 @@ public sealed class RunRecorder
                 R = Math.Round(stop.Remaining, 2),
                 K = (int)stop.Kind,
                 Rough = Math.Round(stop.Rough, 2),
+                Km = Round(kilometer),
                 Track = track != _lastTrack ? track : null,
                 ScenarioTrack = scenario != _lastScenarioTrack ? scenario : null,
                 Signal = signal != _lastSignal ? signal : null,
@@ -135,6 +137,8 @@ public sealed class RunRecorder
         run.StopRemaining = Math.Round(stop.Remaining, 2);
         run.StopKind = stop.Kind.ToString();
         run.StopRough = Math.Round(stop.Rough, 2);
+        run.StopKilometer = Round(kilometer);
+        run.StopPosition = Round(position);
         run.StopTraveled = Math.Round(raw.TotalLength, 2);
         run.StopSignals = signals.Select(x => new RunSignal { Name = x.name ?? "", Phase = x.phase ?? "", Distance = Math.Round(x.distance, 2) }).ToList();
         run.StopCircuits = circuits.ToList();
@@ -144,4 +148,6 @@ public sealed class RunRecorder
         _from = stop.Station;
         Completed?.Invoke(run);
     }
+
+    private static double? Round(double? v) => v is { } x ? Math.Round(x, 2) : null;
 }

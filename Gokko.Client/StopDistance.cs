@@ -179,9 +179,10 @@ public sealed partial class StopDistance
     /// <summary>
     /// ホームのある側。残りが信号機から確定していて、入った番線を軌道回路で確かめたときだけ引く。
     /// 確かめずにシナリオの番線で引くと、シナリオと違う番線に入ったときに反対側を開けてしまう。
+    /// positioned は、残りを自列車の位置から出せたか（<see cref="StopPositionMeter"/>。信号機から確定していなくてもよい）。
     /// </summary>
-    public static DoorSide? DoorFor(StopTargetTable? table, StopDistanceResult stop) =>
-        stop.Kind == StopDistanceKind.Confirmed && table?.FindDoor(stop.Dir, stop.Station, stop.Track) is { } door
+    public static DoorSide? DoorFor(StopTargetTable? table, StopDistanceResult stop, bool positioned = false) =>
+        (positioned || stop.Kind == StopDistanceKind.Confirmed) && stop.Kind != StopDistanceKind.None && table?.FindDoor(stop.Dir, stop.Station, stop.Track) is { } door
         && (door.Track.Length == 0 || stop.TrackSeen) ? door : null;
 
     /// <summary>
@@ -373,6 +374,10 @@ public sealed partial class StopDistance
     /// </summary>
     public double OffsetFor(StopDistanceResult r, int cars) =>
         r.Kind == StopDistanceKind.None ? 0 : Find(r.Dir, r.Station, r.Track)?.OffsetFor(cars) ?? 0;
+
+    /// <summary><see cref="OffsetFor"/> と同じ。停目の表にその駅の行がなければ null。</summary>
+    public double? MarkerOffset(StopDistanceResult r, int cars) =>
+        r.Kind == StopDistanceKind.None ? null : Find(r.Dir, r.Station, r.Track)?.OffsetFor(cars);
 
     private StopTarget? Find(string dir, string station, string track) =>
         track.Length > 0 && _rows.TryGetValue((dir, station, track), out var row) ? row

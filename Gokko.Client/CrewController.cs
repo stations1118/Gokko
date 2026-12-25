@@ -173,6 +173,9 @@ public sealed partial class CrewController
         _tci.WantStations = _role == CrewRole.Driver; // 運転士はランカーブを記録する（停車駅の一覧が要る）
         _ = LoadStopTableAsync();
         _ = LoadBrakeProfilesAsync();
+        _crewToken = crewToken;
+        _positionsLoaded = false;
+        _positionsNextMs = 0;
         if (_role == CrewRole.Driver && _keyHook == null)
         {
             _keyHook = new GlobalKeyboardHook();
@@ -930,7 +933,8 @@ public sealed partial class CrewController
     /// <summary>その駅で出発抑止がかかっているか。</summary>
     private bool DepartureHeld(string station) => _plan.FirstOrDefault(p => p.Name == station)?.DepartHeld == true;
 
-    private void AutoConductorTick(TciState s, TrainState raw, IReadOnlyList<SignalInfo> signals, StopDistanceResult stop, long now)
+    /// <param name="position">自列車の位置から出した、停目までの残り。出せなければ null（信号機から出した残りで見る）。</param>
+    private void AutoConductorTick(TciState s, TrainState raw, IReadOnlyList<SignalInfo> signals, StopDistanceResult stop, double? position, long now)
     {
         if (!_conductorWired)
         {
@@ -976,17 +980,18 @@ public sealed partial class CrewController
 
         string? side = null;
         bool? within = null;
-        if (PlatformDoor(raw, stop) is { } door)
+        if (PlatformDoor(raw, stop, position != null) is { } door)
         {
             side = door.Side;
-            // 表の幅（駅ごと。今は前後 2m）の中に止まっていれば（信号機から出した値・ゲームの距離から出した値のどちらかが入れば）開ける。外なら運転士に任せ、表の幅の中へ戻って止まれば開け直す（AutoConductor）
-            within = StopDistance.WithinDoor(stop.Remaining, stop.Game, door.Before, door.After);
+            // 自列車の位置から出した残りがあれば、それだけで見る。なければ、表の幅（駅ごと。今は前後 2m）の中に止まっていれば（信号機から出した値・ゲームの距離から出した値のどちらかが入れば）開ける。外なら運転士に任せ、表の幅の中へ戻って止まれば開け直す（AutoConductor）
+            within = position is { } p ? StopDistance.WithinDoor(p, null, door.Before, door.After)
+                : StopDistance.WithinDoor(stop.Remaining, stop.Game, door.Before, door.After);
         }
 
         var first = AutoDriver.OnRoute(signals).FirstOrDefault();
         var clear = first != null && !AutoDriver.IsStop(first.phase) && !DepartureHeld(stop.Station);
         _conductor.Step(new AutoConductorInput(s.InGame, s.Speed, s.AllClose, raw.NowTime, here == null ? "" : stop.Key, stop.Station, kind, depTime,
-            terminal && !StopPlan.ShuntsNext(stops, index), side, within, clear, stop.Kind == StopDistanceKind.None ? null : stop.Remaining, s.CarOccupancy), now);
+            terminal && !StopPlan.ShuntsNext(stops, index), side, within, clear, stop.Kind == StopDistanceKind.None ? null : position ?? stop.Remaining, s.CarOccupancy), now);
     }
 
     /// <summary>停目を出している駅の、ゲームの停車駅の一覧での番号（なければ -1）。</summary>
@@ -995,8 +1000,8 @@ public sealed partial class CrewController
             : raw.stationList.FindIndex(x => GameStop.KeyOf(x.Name, x.StopPosName) == stop.Key);
 
     /// <summary>開く側（ホームのある側）。入った番線が確定しているときだけ表から引く。自動車掌とモニターの表示で使う。</summary>
-    private DoorSide? PlatformDoor(TrainState raw, StopDistanceResult stop) =>
-        StationIndex(raw, stop) >= 0 ? StopDistance.DoorFor(_stopTable, stop) : null;
+    private DoorSide? PlatformDoor(TrainState raw, StopDistanceResult stop, bool positioned = false) =>
+        StationIndex(raw, stop) >= 0 ? StopDistance.DoorFor(_stopTable, stop, positioned) : null;
 
     // ---- 運転士 ----
 
@@ -1005,6 +1010,8 @@ public sealed partial class CrewController
         var now = Environment.TickCount64;
         // 停目の表（開く側も）が読めていなければ読み直す（サーバーの再起動中に乗務を始めると、読めないままになる）
         if (_stopTable == null && !_stopTableLoading && now - _stopTableTriedMs > StopTableRetryMs) _ = LoadStopTableAsync();
+        // 停止位置の表は、参加できてから読む（合い札は、参加するまで使えない）
+        if (!_positionsLoaded && !_positionsLoading && now >= _positionsNextMs && _crewToken.Length > 0 && _crew.Status != null) _ = LoadPositionsAsync();
         // ゲームのキーで押したブザーも記録する（自動車掌が鳴らしているものは除く）
         var gameBuzzerNow = s is { InGame: true, Buzzer: true } && !_conductorBuzzerOn;
         if (gameBuzzerNow != _driverGameBuzzer) { _driverGameBuzzer = gameBuzzerNow; LogBuzzerEdge(gameBuzzerNow, "ゲーム"); }
@@ -1028,8 +1035,11 @@ public sealed partial class CrewController
                     Message?.Invoke($"自動車掌: {why}ので、停車駅を読み直して初めから扱います");
                 }
             }
-            AutoConductorTick(s, raw, signals, _lastDriverStop, now);
-            Record("manual", s, raw, _lastDriverStop, signals, 0, 0, now);
+            var cars = raw.CarStates?.Count ?? 0;
+            var kilometer = _game.Latest?.Position;
+            var position = _positionMeter.Update(_lastDriverStop, _stopDistance.MarkerOffset(_lastDriverStop, cars), cars, raw.TotalLength, s.Speed, kilometer, now);
+            AutoConductorTick(s, raw, signals, _lastDriverStop, position, now);
+            Record("manual", s, raw, _lastDriverStop, signals, 0, 0, now, kilometer?.Kilometer, position);
         }
         if (s is { InGame: true })
         {
@@ -1444,6 +1454,17 @@ public sealed partial class CrewController
 
     /// <summary>停目の表が読めていないとき、読み直す間（ms）。表には開く側も入っていて、ないと自動車掌がどの駅でもドアを扱えない。</summary>
     private const int StopTableRetryMs = 30_000;
+
+    // 停止位置の表と、自列車の位置から出す残り（運転士の自動車掌と記録だけで使う。読めなければ信号機から出した残りで動く）
+    private readonly StopPositionMeter _positionMeter = new();
+    private static readonly HttpClient PositionsHttp = new() { Timeout = TimeSpan.FromSeconds(10) };
+    private string _crewToken = "";
+    private bool _positionsLoaded, _positionsLoading;
+    private long _positionsNextMs;
+
+    /// <summary>停止位置の表が読めなかったとき、読み直すまで（ms）。サーバーに表がなければ長く空ける。</summary>
+    private const int PositionsRetryMs = 30_000, PositionsMissingRetryMs = 5 * 60_000;
+
     private BrakeProfileTable? _brakeProfiles; // 自動運転の見込みの値（乗務を始めたときにサーバーから1回だけ読む。読めなければ null）
     private readonly RunRecorder _recorder = new(); // ランカーブ（運転士の人の運転・車掌の自動運転）
     private bool _autoBuzzer; // 発車の合図（ブザー）が鳴っていたか（鳴り始めを見る）
@@ -1516,6 +1537,28 @@ public sealed partial class CrewController
         _recorder.Reset();
     }
 
+    /// <summary>停止位置の表を読む。読めなければ間を空けて読み直す（前に読めた表があれば、それを使い続ける）。</summary>
+    private async Task LoadPositionsAsync()
+    {
+        _positionsLoading = true;
+        try
+        {
+            var token = _crewToken;
+            var (table, missing) = await StopPositionTable.LoadAsync(PositionsHttp, ServerAddress.Current, token);
+            if (token != _crewToken) return;
+            if (table != null)
+            {
+                _positionMeter.Table = table;
+                _positionsLoaded = true;
+            }
+            else _positionsNextMs = Environment.TickCount64 + (missing ? PositionsMissingRetryMs : PositionsRetryMs);
+        }
+        finally
+        {
+            _positionsLoading = false;
+        }
+    }
+
     /// <summary>停目までの残り（走った距離・両数・停車駅・信号機・軌道回路から）。</summary>
     private StopDistanceResult UpdateStop(TciState s, TrainState raw, IReadOnlyList<SignalInfo> signals)
     {
@@ -1566,12 +1609,14 @@ public sealed partial class CrewController
         {
             _stopDistance.Reset();
             _platformDistance.Reset();
+            _positionMeter.Reset();
             _recorder.Reset();
             _tci.RequestStations();
             _trainChanged = why;
         }
         else if (stopsChanged)
         {
+            _positionMeter.Reset();
             _stopDistance.Reset(); // 新しい一覧が届いた（頼み直した返事）。前の一覧の起点は使えない
             _platformDistance.Reset();
         }
@@ -1605,8 +1650,9 @@ public sealed partial class CrewController
     }
 
     /// <summary>ランカーブを1つ記録する（運転士は人の運転、車掌は自動運転の間だけ）。</summary>
-    private void Record(string mode, TciState s, TrainState raw, StopDistanceResult stop, IReadOnlyList<SignalInfo> signals, double gain, double stopOffset, long now) =>
-        _recorder.Step(mode, s, raw, stop, signals, _game.Latest?.TrackCircuits ?? [], _crew.Status?.TrainNumber is { Length: > 0 } t ? t : s.DiaName, gain, stopOffset, now);
+    private void Record(string mode, TciState s, TrainState raw, StopDistanceResult stop, IReadOnlyList<SignalInfo> signals, double gain, double stopOffset, long now,
+        double? kilometer = null, double? position = null) =>
+        _recorder.Step(mode, s, raw, stop, signals, _game.Latest?.TrackCircuits ?? [], _crew.Status?.TrainNumber is { Length: > 0 } t ? t : s.DiaName, gain, stopOffset, now, kilometer, position);
 
     /// <summary>自動運転を切る（入っていなければ何もしない）。ノッチは中立・常用最大ブレーキに戻す。</summary>
     private void StopAuto(string message)

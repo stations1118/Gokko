@@ -31,6 +31,9 @@ public sealed class RunCurve
     public string StopKind { get; set; } = "";
     /// <summary>止まったときの、ゲームの距離から出した残り（確定のときも入る）。</summary>
     public double StopRough { get; set; }
+    /// <summary>止まったときの自列車の位置（ゲームの KilometerPost。m）と、そこから出した停目までの残り（m）。取れなければ null。</summary>
+    public double? StopKilometer { get; set; }
+    public double? StopPosition { get; set; }
     /// <summary>止まったときの走った距離（m）。</summary>
     public double StopTraveled { get; set; }
     /// <summary>止まったときに見えていた信号機ぜんぶ（遠くても）。</summary>
@@ -76,6 +79,8 @@ public sealed class RunPoint
     public double R { get; set; }
     public int K { get; set; }
     public double Rough { get; set; }
+    /// <summary>自列車の位置（ゲームの KilometerPost。m）。取れなければ null。</summary>
+    public double? Km { get; set; }
     /// <summary>変わったときだけ入る: 入る番線・シナリオの番線・使った信号機の名前・自列車の軌道回路。ほかの行は null。</summary>
     public string? Track { get; set; }
     public string? ScenarioTrack { get; set; }
