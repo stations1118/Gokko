@@ -128,8 +128,8 @@ public sealed partial class MainForm
     // 画面設定（項目名＋入・切のキー。行は ScreenSettings の表から作る）
     // =====================================================================================
 
-    /// <summary>画面設定の1行（項目名・説明・今の値・変える）。</summary>
-    private sealed record ScreenSetting(string Name, string Description, Func<bool> Get, Action<bool> Set);
+    /// <summary>画面設定の1行（項目名・説明・今の値・変える）。Device は、端末からも変えられる項目（PC のウィンドウだけに効くものや、端末の接続が切れるものは false）。</summary>
+    private sealed record ScreenSetting(string Name, string Description, Func<bool> Get, Action<bool> Set, bool Device = false);
 
     /// <summary>画面設定の表。項目を足すときは、ここに1行足す（画面は表から作る）。</summary>
     private IReadOnlyList<ScreenSetting> ScreenSettings =>
@@ -137,7 +137,7 @@ public sealed partial class MainForm
         new("停車でドア操作に切り替える",
             "停車でドア操作の画面に、走り出すと運転士の画面に切り替えます。",
             () => _config.AutoDoorSwitch,
-            on => { _config.AutoDoorSwitch = on; _config.Save(); }),
+            on => { _config.AutoDoorSwitch = on; _config.Save(); }, Device: true),
         new("最前面に表示する",
             "ゲームなどより常に手前に出します。",
             () => _config.MainTopMost,

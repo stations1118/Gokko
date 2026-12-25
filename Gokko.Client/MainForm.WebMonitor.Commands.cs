@@ -74,7 +74,7 @@ public sealed partial class MainForm
             case "link": OpenLinkStatus(); break;
             case "help": ShowHelp(!_helpPopup.Visible); break;
             case "incident":
-                if (_incidentKey.Visible) ReopenIncident();
+                if (_incidentKey.Visible) OpenIncident();
                 break;
             case "drag":
                 if (WindowState == FormWindowState.Normal) BorderlessWindow.BeginMove(this);

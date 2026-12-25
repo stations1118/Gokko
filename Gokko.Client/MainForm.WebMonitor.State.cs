@@ -39,14 +39,14 @@ public sealed partial class MainForm
         return JsonSerializer.Serialize(new { type = "state", screen, head = HeadState(snap, OverlayState()), body });
     }
 
-    /// <summary>端末に出す画面で、この役・モードで使えるもの。接続・キー・ブザー・画面の設定などは、ここにないので送らない。</summary>
+    /// <summary>端末に出す画面で、この役・モードで使えるもの。接続・キー・ブザーの設定などは、ここにないので送らない。</summary>
     private string RemoteScreen(string screen)
     {
         var keys = MonitorKeys();
         var ok = screen switch
         {
             "train" or "driver" or "conductor" or "ac" or "comm" or "menu" => keys[screen],
-            "route" or "door" or "state" or "broadcast" or "radio" => MonitorMenuItems()[screen],
+            "route" or "door" or "state" or "broadcast" or "radio" or "screen" => MonitorMenuItems()[screen],
             "disp" => DispKeysEnabled,
             _ => false
         };
@@ -66,13 +66,14 @@ public sealed partial class MainForm
         {
             "conductor" => ConductorState(snap),
             "ac" => AcScreenState(snap, device, operable),
-            "menu" => new { items = MonitorMenuItems().ToDictionary(x => x.Key, x => x.Value && x.Key is "route" or "door" or "state" or "ac" or "broadcast" or "radio") },
+            "menu" => new { items = MonitorMenuItems().ToDictionary(x => x.Key, x => x.Value && x.Key is "route" or "door" or "state" or "ac" or "broadcast" or "radio" or "screen") },
             "state" => StateScreenState(snap, stateView),
             "route" => RouteState(operable),
             "door" => DoorState(snap),
             "train" => TrainInputState(device.TrainDraft ?? _confirmedTrain),
             "disp" => DispState(view.DestMode, view.DestPage, device.PendType, device.PendDest, operable && DispKeysEnabled),
             "comm" => new { broadcast = _broadcastPage >= 0 },
+            "screen" => ScreenSettingsState(device: true, operable),
             "broadcast" or "radio" => new { }, // 今のブラウザのページの案内だけ
             _ => DriverState(snap)
         };
@@ -81,7 +82,7 @@ public sealed partial class MainForm
         {
             "train" => _trainPage, "driver" => _driverPage, "conductor" => _conductorPage, "ac" => _acPage, "comm" => _commPage,
             "menu" => _menuPage, "route" => _routePage, "door" => _doorPage, "state" => _statePage, "broadcast" => _broadcastPage,
-            "radio" => _radioPage, _ => _dispPage
+            "radio" => _radioPage, "screen" => _screenPage, _ => _dispPage
         };
         var pops = new
         {
@@ -91,7 +92,9 @@ public sealed partial class MainForm
                 go = operable ? "運行設定へ" : "列車番号は PC で設定します", canRestore = false, seen = "" },
             help = view.Help ? new { kind = "help", title = "説明　―　" + _pages[page].Title, text = withHelp ? HelpTextOf(page) : "説明は PC で見てください", go = "", canRestore = false, seen = "" } : null
         };
-        return JsonSerializer.Serialize(new { type = "state", screen, head = HeadState(snap, null), body, pops, operable, stopped = _control.Stopped });
+        // 停車でドア操作に切り替える設定は、操作する端末の画面にも効かせる（切り替えは端末が速度を見て行う）
+        var autoDoor = operable && _config.AutoDoorSwitch && MonitorMenuItems()["door"] ? new { below = DoorBelowKmh, above = DoorAboveKmh } : null;
+        return JsonSerializer.Serialize(new { type = "state", screen, head = HeadState(snap, null), body, pops, operable, stopped = _control.Stopped, autoDoor });
     }
 
     /// <summary>状態が上限を超えるときに送る。値は入れず、下のキーでほかの画面へ移れるようにする。</summary>
@@ -165,7 +168,7 @@ public sealed partial class MainForm
     /// <summary>号車ごとのパンタグラフの印。</summary>
     private static object?[] PantoState(Snapshot snap) =>
         Pantograph.Marks(Enumerable.Range(0, snap.Cars)
-                .Select(i => (snap.Server[i]?.Set, snap.Game[i]?.Model, snap.Game[i]?.HasPantograph == true)).ToList())
+                .Select(i => (snap.Server[i]?.Set, snap.Game[i]?.Model, snap.Game[i]?.HasPantograph == true, snap.Game[i]?.HasCab == true)).ToList())
             .Select(p => p is { } m ? (object)new { at = m.At, diamond = m.Diamond } : null).ToArray();
 
     private bool? MonitorDown => Unyo.IsDown(MonitorTrain);

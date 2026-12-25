@@ -159,6 +159,19 @@ public static class MonitorControlCheck
                      ("dispGo", "{}"), ("restore", """{"seen":"1001Arestore"}""") })
             need(Check(name, json, isOperator: false) != null, $"操作権がない端末の操作を受けた: {name}");
 
+        // 画面設定: 端末から変えられる項目だけ。操作権がなければ変えられない
+        var screen = now with { ScreenItem = index => index == 0 };
+        need(Check("screenSet", """{"index":0,"on":true}""", at: screen) == null, "端末から変えられる画面設定を断った");
+        need(Check("screenSet", """{"index":0,"on":true}""", isOperator: false, at: screen) != null, "操作権がない端末の画面設定を受けた");
+        foreach (var json in new[] { """{"index":1,"on":true}""", """{"index":-1,"on":true}""", """{"index":0}""", """{"on":true}""", """{"index":0,"on":1}""" })
+            need(Check("screenSet", json, at: screen) != null, $"断るはずの画面設定を受けた: {json}");
+
+        // 特発は、止まっていると分かっているときだけ
+        need(IncidentRule.Stopped(true, true, 0.1, 0) && IncidentRule.Stopped(true, true, 0.1, 0.4f), "止まっているのに特発を出さない");
+        need(!IncidentRule.Stopped(true, true, 0.1, 0.5f) && !IncidentRule.Stopped(true, true, 0.1, -1), "動いているのに特発を出す");
+        need(!IncidentRule.Stopped(false, true, 0.1, 0) && !IncidentRule.Stopped(true, false, 0.1, 0) && !IncidentRule.Stopped(true, true, 3, 0),
+            "速度が分からないのに特発を出す");
+
         // 役やモードで使えないとき
         var off = now with { Ac = false, Display = false };
         need(Check("acOp", """{"action":"Fan"}""", at: off) != null && Check("dispGo", "{}", at: off) != null, "使えない役の空調・行先を受けた");

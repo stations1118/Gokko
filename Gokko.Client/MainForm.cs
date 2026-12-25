@@ -298,11 +298,10 @@ public sealed partial class MainForm : Form
     private int _trainPage, _driverPage = -1, _conductorPage = -1, _routePage, _acPage = -1, _commPage, _broadcastPage = -1, _menuPage, _settingsPage, _detailPage, _statePage = -1;
     private bool _blink;
 
-    // 特発のポップ（画面の上に重ねて出す）、上の段の「特発」ランプ、閉じたあとにまた開く［特発］キー
+    // 特発のポップ（画面の上に重ねて出す）、上の段の「特発」ランプ、ポップを開く［特発］キー
     private readonly Panel _incidentPopup = new() { Visible = false, BackColor = Mon.Red, Padding = new Padding(3) };
     private readonly MonitorLamp _incidentLamp = new() { Text = "特発", Cursor = Cursors.Hand };
     private readonly MonitorKey _incidentKey = new() { Text = "特発", Visible = false };
-    private string _incidentDismissed = ""; // ［閉じる］で閉じた特発（同じ特発のあいだは、ひとりでには出さない）
 
     // 説明のポップ（［説明］キーで、いま出している画面の説明を重ねて出す）
     private readonly Panel _helpPopup = new() { Visible = false, BackColor = Mon.Line, Padding = new Padding(2) };
@@ -419,11 +418,10 @@ public sealed partial class MainForm : Form
         return new Rectangle((host.Width - w) / 2, Math.Max(0, (host.Height - h) / 2), w, h);
     }
 
-    /// <summary>閉じた特発のポップを、また出す（上の段の「特発」ランプ・下の［特発］キー）。</summary>
-    private void ReopenIncident()
+    /// <summary>特発のポップを開く（［特発］キー。止まっているときだけ）。</summary>
+    private void OpenIncident()
     {
-        if (_incidentLamp.LampColor == Mon.Ng) { ShowMessage("この区間に、作動中の特発はありません"); return; }
-        _incidentDismissed = "";
+        if (!_incidentActive || !TrainStopped) return;
         ShowIncidentPopup(true);
         _incidentKey.Visible = false;
     }
@@ -546,8 +544,7 @@ public sealed partial class MainForm : Form
     }
 
     /// <summary>
-    /// 特発のポップ: 当該区間に入ると、どの画面の上にも重ねて、理由と［復帰］を出す。
-    /// ［閉じる］で閉じると同じ特発のあいだは出さない（上の段の「特発」を押すと、また出る）。
+    /// 特発のポップ: 理由と［復帰］。走行中は特発があることも出さず、止まったら右上に［特発］キーを出し、押したときだけ開く。
     /// </summary>
     private void BuildIncidentPopup()
     {
@@ -574,11 +571,23 @@ public sealed partial class MainForm : Form
         _pageHost.Resize += (_, _) => PlaceIncidentPopup();
     }
 
-    /// <summary>特発のポップの［閉じる］（同じ特発のあいだは、ひとりでには出さない）。</summary>
+    /// <summary>自分の列車が止まっている（特発の表示と復帰の条件）。</summary>
+    private bool TrainStopped =>
+        IncidentRule.Stopped(_game.IsConnected, _game.Latest?.InGame == true, _game.SecondsSinceData, _game.Latest?.Speed ?? 0);
+
     private void CloseIncidentPopup()
     {
-        _incidentDismissed = IncidentKey(_server.State?.VisibleIncidents);
         ShowIncidentPopup(false);
+        _incidentKey.Visible = _incidentActive;
+    }
+
+    /// <summary>特発の表示をすべて消す（動き出した・特発がなくなった）。</summary>
+    private void HideIncident()
+    {
+        _incidentActive = false;
+        _restoreButton.Enabled = false;
+        _incidentKey.Visible = false;
+        if (_incidentPopup.Visible) ShowIncidentPopup(false);
     }
 
     private void PlaceIncidentPopup()
@@ -599,10 +608,6 @@ public sealed partial class MainForm : Form
 
         _incidentPopup.Visible = show;
     }
-
-    /// <summary>今出ている特発をまとめた文字（変わったら、閉じていたポップをまた出す）。</summary>
-    private static string IncidentKey(IEnumerable<IncidentView>? visible) =>
-        string.Join("|", (visible ?? []).Select(v => $"{v.Crossing}/{v.Reason}/{v.StartedGameTime}"));
 
     /// <summary>進路: この先の駅ごとの番線（選べる）と状態、出発要求・入換・車掌乗務の許可・継続乗務。</summary>
     private Control BuildRoutePage()
@@ -1116,6 +1121,7 @@ public sealed partial class MainForm : Form
 
     private async Task<string> RestoreCoreAsync()
     {
+        if (!TrainStopped) return "停車中だけ操作できます"; // 確認の画面を出している間に動き出した
         _restoreButton.Enabled = false;
         return (await _server.RestoreAsync()).Message;
     }
@@ -1468,10 +1474,10 @@ public sealed partial class MainForm : Form
         if (_server.IsJoined && !_wasJoined) ShowPage(_mode != ShareMode.Shared ? _trainPage : _role == CrewRole.Driver ? _routePage : _conductorPage);
         _wasJoined = _server.IsJoined;
 
-        // 特発
+        // 特発（止まっているときだけ出す）
         var visible = state?.VisibleIncidents ?? new List<IncidentView>();
-        _incidentActive = visible.Count > 0;
-        if (visible.Count > 0)
+        _incidentActive = visible.Count > 0 && TrainStopped;
+        if (_incidentActive)
         {
             _incidentLabel.ForeColor = Mon.Red;
             _incidentLabel.Text = string.Join("\n", visible.Select(v =>
@@ -1483,19 +1489,15 @@ public sealed partial class MainForm : Form
             _incidentLabel.Text = "この区間に、作動中の特発はありません";
         }
 
-        var canRestore = visible.Count > 0 && _server.IsJoined;
+        var canRestore = _incidentActive && _server.IsJoined;
         _restoreButton.Enabled = canRestore;
         _restoreButton.BackColor = canRestore ? Mon.Red : Mon.Key;
         _restoreButton.ForeColor = Mon.Text;
-        // 特発のポップ: 出ていれば重ねて出す（［閉じる］で閉じた同じ特発は出さない）。上の段の「特発」ランプは赤く点滅
         _blink = !_blink;
-        var incidentKey = IncidentKey(visible);
-        if (visible.Count == 0) _incidentDismissed = "";
-        var showPopup = visible.Count > 0 && incidentKey != _incidentDismissed;
-        if (showPopup != _incidentPopup.Visible) ShowIncidentPopup(showPopup);
-        _incidentKey.Visible = visible.Count > 0 && !_incidentPopup.Visible; // 閉じたあとも、ここからまた開ける
+        if (!_incidentActive) HideIncident();
+        else _incidentKey.Visible = !_incidentPopup.Visible;
         if (_incidentKey.Visible) _incidentKey.BackColor = _blink ? Mon.Red : Color.FromArgb(110, 20, 20);
-        _incidentLamp.LampColor = visible.Count == 0 ? Mon.Ng : _blink ? Mon.Red : Color.FromArgb(110, 20, 20);
+        _incidentLamp.LampColor = !_incidentActive ? Mon.Ng : _blink ? Mon.Red : Color.FromArgb(110, 20, 20);
 
         // 進路
         var shared = _server.IsJoined && _server.Mode == ShareMode.Shared;

@@ -44,7 +44,7 @@ public sealed partial class MainForm
 
     // ---- ゲームの値と、サーバーの号車ごとの値を、1号車からの並びにそろえたもの ----
 
-    private readonly record struct CarGame(bool DoorOpen, bool HasMotor, bool HasPantograph, float Amp, float Bc, int? Load, string Model = "");
+    private readonly record struct CarGame(bool DoorOpen, bool HasMotor, bool HasPantograph, float Amp, float Bc, int? Load, string Model = "", bool HasCab = false);
 
     private sealed class Snapshot
     {
@@ -88,7 +88,7 @@ public sealed partial class MainForm
             var c = rawCars![reversed ? shorter - 1 - i : i];
             var load = c.occupancyRate * scale;
             snap.Game[i] = new CarGame(!c.DoorClose, c.HasMotor, c.HasPantograph, c.Ampare, c.BC_Press,
-                float.IsFinite(load) && load >= 0 ? (int)Math.Round(load) : null, c.CarModel ?? "");
+                float.IsFinite(load) && load >= 0 ? (int)Math.Round(load) : null, c.CarModel ?? "", c.HasDriverCab);
         }
 
         for (var i = 0; i < Math.Min(snap.Cars, serverCount); i++) snap.Server[i] = mon!.Cars[i];
@@ -112,6 +112,7 @@ public sealed partial class MainForm
         _inMonitor = true;
         try
         {
+            if (_incidentActive && !TrainStopped) HideIncident(); // 動き出したら、毎周期の処理を待たずに消す
             var snap = BuildSnapshot();
             var page = _pageIndex;
             if (page == _driverPage) _driverGrid.SetRows(DriverRows(snap), snap.Cars);
