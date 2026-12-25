@@ -851,13 +851,13 @@
   const hoPage = document.querySelector('[data-page="ho"]');
   hoPage.oninput = (ev) => {
     const el = ev.target;
-    if (!ho) return;
+    if (!ho || !(el.dataset.ho || el.dataset.k)) return;
     if (el.dataset.ho) ho[el.dataset.ho] = el.value;
     else if (el.dataset.k) ho[el.dataset.k][+el.dataset.i][el.dataset.c] = el.value;
     saveHo();
   };
   hoPage.onclick = async (ev) => {
-    const b = ev.target.closest("button"); if (!b || !ho) return;
+    const b = ev.target.closest("button"); if (!b || !ho || b.id.startsWith("kn")) return;
     if (b.dataset.hoAdd) ho[b.dataset.hoAdd].push(b.dataset.hoAdd === "in" ? { date: "", set: "", place: HO_PLACE, work: "" } : { date: "", set: "", place: HO_PLACE, trial: "なし", note: "" });
     else if (b.dataset.hoDel) { const [k, i] = b.dataset.hoDel.split(":"); ho[k].splice(+i, 1); }
     else if (b.id === "hoMake") { if (!confirm("書いた内容を消して、今の週予定から作り直しますか？")) return;
@@ -881,19 +881,26 @@
   const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   const knLoad = () => { try { return JSON.parse(localStorage.getItem(knKey()) || "{}"); } catch (e) { return {}; } };
   const knStore = (patch) => { try { localStorage.setItem(knKey(), JSON.stringify({ ...knLoad(), ...patch })); } catch (e) {} };
+  const knKeep = () => knStore({ draft: kn, made: ymd(new Date()) });
   const knNew = () => {
     const today = ymd(new Date());
     return { issued: today, no: (knLoad().last?.[today] || 0) + 1, reason: "車両運用", date: today, train: "", section: "", use: "入庫", sets: "", auto: true, other: "" };
   };
   // 列番と期日から、その列車に充てている編成を埋める（今日は当日運用と回送の充当、明日からは週予定）。手で書いたあとは変えない
+  const knNumber = () => kn.train.normalize("NFKC").trim().replace(/列車$/, "");
   function knSets() {
-    const number = kn.train.trim(), [, m, d] = kn.date.split("-").map(Number);
-    const unyo = number && boxes.unyos.find((u) => u.trains.some((t) => t.number === number || t.number === "回" + number))?.unyo;
+    const number = knNumber(), [, m, d] = kn.date.split("-").map(Number);
     const day = week.days.findIndex((x) => x.startsWith(`${m}月${d}日`));
-    if (!unyo || day < 0) return "";
-    let list = day === 0 ? cars.rows.find((r) => r.unyo === unyo)?.sets || [] : week.rows.filter((r) => r.cells[day].unyo === unyo).map((r) => r.set);
-    const ferry = day === 0 && (cars.ferryRuns || []).find((r) => r.unyo === unyo && r.set);
-    if (!list.length && ferry) list = [ferry.set];
+    if (!number || day < 0) return "";
+    // 連結している列車は、相手の運行にも同じ列番があるので、両方の編成を並べる（もとの運行が先）
+    const own = (t) => t.number === number || t.number === "回" + number;
+    const unyos = boxes.unyos.filter((u) => u.trains.some(own)).sort((a, b) => !!a.trains.find(own).coupledTo - !!b.trains.find(own).coupledTo).map((u) => u.unyo);
+    const list = [...new Set(unyos.flatMap((unyo) => {
+      if (day > 0) return week.rows.filter((r) => r.cells[day].unyo === unyo && !r.cells[day].short).map((r) => r.set);
+      const sets = (cars.rows.find((r) => r.unyo === unyo)?.sets || "").split("+").filter(Boolean);
+      const ferry = !sets.length && (cars.ferryRuns || []).find((r) => r.unyo === unyo && r.set);
+      return ferry ? [ferry.set] : sets;
+    }))];
     const total = list.reduce((n, s) => n + (cars.fleet.find((f) => f.set === s)?.cars || 0), 0);
     return list.length ? `${list.join("+")}（${total}両）` : "";
   }
@@ -910,10 +917,10 @@
     c.fillStyle = "#000"; c.textBaseline = "alphabetic"; c.textAlign = "left";
     const [, m, d] = kn.issued.split("-");
     const no = Number(kn.no), mark = no >= 1 && no <= 20 ? String.fromCharCode(0x2460 + no - 1) : "";
-    text(`司令第${m || ""}${d || ""}-${mark}号`, 173, 204, 32);
+    text(`司令第${m || ""}${d || ""}-${mark || kn.no}号`, 173, 204, 32);
     c.textAlign = "center"; text("不定期回送列車の運転について", 707, 428, 56); c.textAlign = "left";
     text("次の通り、不定期回送列車を運転するので通知する。", 173, 519);
-    const train = kn.train.trim(), section = kn.section.trim();
+    const train = knNumber(), section = kn.section.trim();
     const items = [["事由", kn.reason], ["期日", knDateText(kn.date)], ["運転", train && `${train}列車`], ["区間", section && (section.endsWith("間") ? section : `${section}間`)],
       ["運用", kn.use], ["編成", kn.sets.trim()], ["他", kn.other.trim()]];
     let y = 646;
@@ -932,8 +939,8 @@
   }
   function drawKn() {
     if (!week || !cars || !boxes) return;
-    if (!kn) kn = knLoad().draft || knNew();
-    if (kn.auto) kn.sets = knSets();
+    if (!kn) { const saved = knLoad(); kn = saved.made === ymd(new Date()) && saved.draft || knNew(); }
+    if (kn.auto && document.activeElement?.dataset.kn !== "sets") kn.sets = knSets();
     for (const el of document.querySelectorAll("[data-kn]")) if (el !== document.activeElement) el.value = kn[el.dataset.kn];
     knPaint();
   }
@@ -944,9 +951,10 @@
     if (key === "sets") kn.auto = !kn.sets; // 空にすると、また自動で入る
     else if (kn.auto) kn.sets = knSets();
     if (key === "issued") { kn.no = (knLoad().last?.[kn.issued] || 0) + 1; }
-    knStore({ draft: kn });
+    knKeep();
     drawKn();
   });
+  hoPage.addEventListener("focusout", (ev) => { if (ev.target.dataset.kn === "sets") setTimeout(drawKn); });
   $("knSave").onclick = () => {
     if (!kn) return;
     knPaint();
@@ -958,11 +966,11 @@
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
       const last = knLoad().last || {};
-      knStore({ draft: kn, last: { ...last, [kn.issued]: Math.max(last[kn.issued] || 0, Number(kn.no) || 0) } });
+      knStore({ draft: kn, made: ymd(new Date()), last: { ...last, [kn.issued]: Math.max(last[kn.issued] || 0, Number(kn.no) || 0) } });
       status(`${a.download} を保存しました`);
     }, "image/png");
   };
-  $("knNext").onclick = () => { kn = knNew(); knStore({ draft: kn }); drawKn(); };
+  $("knNext").onclick = () => { kn = knNew(); knKeep(); drawKn(); };
 
   // ---- 箱ダイヤ ----
   // 線を運行ごとの箱に並べる: 線の上に列番、線の左右の端の外に発車・到着の時刻（番線）。折返は終点の駅で縦につなぐ。
@@ -1045,6 +1053,7 @@
     hoName = me.name;
     loadDraft();
     ho = null;
+    kn = null; // ログインし直した人の書きかけを読み直す
     drawAll();
     $("count").textContent = `運行 ${cars.rows.length}・編成 ${cars.fleet.length}`;
     status(`更新 ${new Date().toLocaleTimeString()}`);
