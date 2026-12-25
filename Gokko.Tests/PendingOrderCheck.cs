@@ -28,7 +28,7 @@ public static class PendingOrderCheck
             catch (Exception e) { bad.Add(e.ToString()); }
         Console.WriteLine($"出現前の列車を入れた走行順: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
         foreach (var b in bad) Console.WriteLine($"  ✗ {b}");
-        return bad.Count == 0 ? 0 : 1;
+        return Math.Max(bad.Count == 0 ? 0 : 1, OrderForecastCheck.Run(root)); // 並べ替えたあとの見込みも続けて見る
     }
 
     /// <summary>対向: 1646（上り）は大道寺〜藤江を走行中、1511A（下り）はまだ出ていない。所定は、藤江〜水越・水越〜高見沢とも 1646 が先。</summary>
