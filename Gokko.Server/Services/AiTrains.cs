@@ -2769,14 +2769,24 @@ public sealed partial class AiTrains : BackgroundService
         if (info.TrackCircuits.Count == 0) return (false, "在線の位置が分かりません", false);
         // 入換の途中・留置（引上線・Y線・検車区・駒野の留置線など、本線・旅客ホーム側の回路を1つも踏んでいない）:
         // その駅が始発の列番（始発の入換でホームへ出る列車）なら引き継ぐ（11/28 本番: 新野崎5番線の 1975 は、引き継いだあと入換でホームへ出た）。
-        // それ以外（着いた列車のまま入換の線に残った）は引き継がない。引き継いでも、その列番の入換の道筋から外れた所からは先へ進めず、
-        // その線をふさぎ続ける（11/29 本番: 新野崎5番線 TH67_23RT に、着いた列番のまま引き上げて残った在線で、後ろの列車が引上げ待ちのまま止まった）
+        // 着いた列番のまま入換の線に残った在線は、この駅で折り返す次の列番が決まっていれば、その列番の列車にして引き継ぐ（12/25 本番: 大道寺Y線の
+        // 1880C を消したら、後続の引上げがY線へ開き、次の 1981C が3番線に別に出た）。着いた列番のままでは引き継がない。その列番の入換の道筋から
+        // 外れた所からは先へ進めず、その線をふさぎ続ける（11/29 本番: 新野崎5番線 TH67_23RT に、着いた列番のまま引き上げて残った在線で、後ろの列車が
+        // 引上げ待ちのまま止まった）。次の列番がない・決まらない・その線から番線へ出られないときも引き継がない
         if (!_rail.Line.HasPassengerCircuit(info.TrackCircuits))
         {
             var yard = info.TrackCircuits[0] is var c0 && c0.IndexOf('_') is var us and > 0 ? c0[..us] : "";
             var origin = dia.Stops.FirstOrDefault(s => s.StationId != null && _rail.Stations.TryGetValue(s.StationId, out var sd) && sd.RouteControl)?.StationId;
             if (origin != yard)
-                return (false, $"入換の途中・留置の線（{string.Join(" ", info.TrackCircuits)}）にいる在線は、{number} の始発の駅ではないので引き継げません", false);
+            {
+                var refused = (false, $"入換の途中・留置の線（{string.Join(" ", info.TrackCircuits)}）にいる在線は、{number} の始発の駅ではないので引き継げません", false);
+                // 入換で動かすために残した在線は、管理画面で消されても次の列番にしない（持ち主がゲームの中で動かしている）
+                if (info.ShuntMove == ShuntMoveState.Parked || TurnInYard(dia, number, yard) is not { } turn) return refused;
+                if (NextInUse(turn.Number!) is var (why, wait)) return (false, why, wait);
+                if (turn.How == "入換" && !_routes.TurnsInPlace(dia)) return TakeOverInSiding(info, dia, number, dir, _rail.Stations[yard], turn.Number!) ?? refused;
+                // 着いた番線のまま折り返す（駒野5・6番線など）: 下の「番線にいる」で、着いた列番の列車として出すと、その番線で次の列番に変わる
+                if (!TurnsOnTrack(info, dia, _rail.Stations[yard], turn)) return refused;
+            }
         }
         // 同じ列番の自動運転の列車がもう走っている（在線を残している間に、ダイヤの時刻で出した など）: 在線は残っても引き継げない
         lock (_lock)
@@ -2877,6 +2887,91 @@ public sealed partial class AiTrains : BackgroundService
             NoteSpawned(number);
             _log.Note($"にぎやかし: 継続乗務 {number} の在線を、自動運転の列車として {where} から走らせます");
             return (true, $"{number} を {where} から走らせます", false);
+        }
+    }
+
+    /// <summary>
+    /// 着いた列番のまま yard の入換の線・留置線にいる列車の「終点のあと」（後運用の差し替え・直接折返・途中折返しを反映）。
+    /// その駅で別の列番に折り返さない（打ち切り・特発臨に変わる・後運用がない・次の列番がこの駅から運休か打ち切り）なら null
+    /// </summary>
+    private DiaTurn? TurnInYard(DiaTrain dia, string number, string yard)
+    {
+        if (!_rail.Stations.TryGetValue(yard, out var st) || !st.RouteControl) return null;
+        var direct = _rail.Turns.DirectOf(dia.Number)?.Station;
+        if ((direct ?? dia.Stops.LastOrDefault(s => s.StationId != null)?.StationId) != yard) return null;
+        if (dia.Stops.Any(s => s.StationId is { } id && id != direct && _central.StopOverride(number, id) == "打ち切り") || Rinji?.PendingFor(number) != null) return null;
+        if (_rail.Turns.TurnOf(dia) is not { Kind: "折返", Number: { Length: > 0 } next } turn || _rail.DiaOf(next) is not { } nd) return null;
+        var i = nd.Stops.FindIndex(s => s.StationId == yard);
+        return i < 0 || i == nd.Stops.Count - 1 || _rail.IsCancelledAt(next, yard, departure: true) || _central.StopOverride(RailData.NormalizeTrain(next), yard) == "打ち切り" ? null : turn;
+    }
+
+    /// <summary>
+    /// 次の列番の列車がもういる（自動運転・ユーザー・継続乗務の在線）なら、その理由（同じ列番の列車を2本出さない）。いなければ null。
+    /// 列番を入れただけで運転画面にいない人・行路の予定は数えない（<see cref="UserTrains"/> と同じ。運転画面に入ったときに譲る）。
+    /// Wait は、運転画面に入った直後で位置がまだ分からないとき（分かるまで待つ）
+    /// </summary>
+    private (string Why, bool Wait)? NextInUse(string next)
+    {
+        next = RailData.NormalizeTrain(next);
+        lock (_lock)
+            if (_trains.Values.Any(t => Runs(t, next))) return ($"次の列番 {next} はもう自動運転の列車が走っています", false);
+        var others = _players.SnapshotWithoutVirtualTrains();
+        if (others.Any(p => p.ConnectionId.StartsWith(PlayerRegistry.GhostPrefix) && RailData.NormalizeTrain(p.TrainNumber) == next))
+            return ($"次の列番 {next} の継続乗務の在線があります", false);
+        var users = others.Where(p => IsDriving(p) && RailData.NormalizeTrain(p.CountedTrainNumber) == next).ToList();
+        return users.Count > 0 ? ($"次の列番 {next} はユーザーが運転しています", users.All(p => p.TrackCircuits.Count == 0)) : null;
+    }
+
+    /// <summary>着いた番線のまま次の列番になれるか: 次の列番の始発の入換がその番線から出る（<see cref="RouteEngine.TurnsInPlace"/>）か、その番線から出発できる。</summary>
+    private bool TurnsOnTrack(PlayerInfo info, DiaTrain dia, StationDef st, DiaTurn turn)
+    {
+        var track = st.TrackCircuit.Where(kv => info.TrackCircuits.Contains(kv.Value)).Select(kv => (int?)kv.Key).FirstOrDefault();
+        if (track is not { } k || _routes.DirOfTrain(turn.Number!) is not { } nextDir) return false;
+        return turn.How == "入換" ? dia.Stops.LastOrDefault()?.Track == k : st.Routes[nextDir].Depart.ContainsKey(k);
+    }
+
+    /// <summary>
+    /// 着いた列番のまま引上線・留置線に残った在線を、自動運転の列車が引き上げて止まったのと同じにして、次の列番に変える（<see cref="ShuntReverse"/>）。
+    /// 引上げの行き先の線にいない・2つの線にまたがっている・その線から次の列番の番線への入換がないなら null（出しても先へ進めない）。
+    /// 後ろが手前の分岐にかかっているだけなら、その線に入りきったことにする
+    /// </summary>
+    private (bool Ok, string Message, bool Retry)? TakeOverInSiding(PlayerInfo info, DiaTrain dia, string number, Dir dir, StationDef st, string next)
+    {
+        if (_routes.DirOfTrain(next) is not { } nextDir || _rail.DiaOf(next)?.Stops.FirstOrDefault(s => s.StationId == st.Id) is not { } start) return null;
+        static string? EndOf(ShuntOutDef o) => (o.ThenRoutes.Count > 0 ? o.ThenRoutes : o.Routes).LastOrDefault()?.Circuits.LastOrDefault();
+        var ends = st.Routes[dir].ShuntOuts.Where(o => EndOf(o) is { } c && info.TrackCircuits.Contains(c)).ToList();
+        if (ends.Select(EndOf).Distinct().ToList() is not [{ } circuit]) return null;
+        var to = _central.TrackOverride(RailData.NormalizeTrain(next), st.Id) ?? start.Track;
+        if (!st.Routes[nextDir].Shunts.Any(s => (s.FromCircuit ?? (s.From is { } f ? st.TrackCircuit.GetValueOrDefault(f) : null)) == circuit && (to == null || s.To == to))) return null;
+
+        lock (_lock)
+        {
+            if (_trains.Values.Any(t => Runs(t, number) || Runs(t, RailData.NormalizeTrain(next)))) return (false, $"{number}・{next} はもう自動運転の列車が走っています", false);
+            var cars = CarsOf(number);
+            var len = Math.Max(LengthOf(circuit), cars * CarLength + 10);
+            var here = PlanOf(dia, dia.Stops.First(s => s.StationId == st.Id));
+            var train = new Train
+            {
+                Id = $"{PlayerRegistry.AiPrefix}{++_seq}", Seq = _seq, Number = number, Dia = dia, Dir = dir, Cars = cars, Length = cars * CarLength,
+                StartStation = st.Name, Auto = true, Shunting = true, ShuntStation = here, Head = len, StartHead = len,
+                StableTurned = ends.Any(o => o.ThenRoutes.Count > 0 && o.Label == _rail.Turns.TurnOf(dia)?.Via) // 留置線に入り終わっている
+            };
+            train.Path.Add(new Seg(null, null, 0, len, [new SegCircuit(circuit, 0, len)]));
+            train.Plan.Add(here);
+            train.Info = new PlayerInfo
+            {
+                ConnectionId = train.Id, Mode = ShareMode.Shared, InGame = true, TrainCrewConnected = true, TrainNumber = number,
+                TrainNumberTyped = true, JoinedUtc = DateTime.UtcNow, LastReportUtc = DateTime.UtcNow, TakesOver = info.ConnectionId
+            };
+            ShuntReverse(train);
+            if (train.Number != next) return null;
+            // ユーザーが運転していた間の遅れは数えない（Add と同じ）
+            if (_clock.Now is { } now && train.Plan[0].Dep is { } due) train.ExcusedSeconds = Math.Max(0, DiaTime.Wrap(now - due).TotalSeconds);
+            UpdateInfo(train);
+            _trains[train.Id] = train;
+            _handPoints = HandPoints(); // 次の周期を待たずに、ユーザーを待たせられるように
+            _log.Note($"にぎやかし: 継続乗務 {number} の在線を、折り返しの {next} として {st.Name} の入換の線（{circuit}）から走らせます");
+            return (true, $"{next} を {st.Name} の入換の線から走らせます", false);
         }
     }
 
