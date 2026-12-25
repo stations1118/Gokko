@@ -40,7 +40,22 @@ public static class ThroughWithDepartCheck
                 w.Put("回2185", "TH65_12LT"); w.Ticks(6);
                 need(w.Has("回2185", "6L"), "前提: 回2185 が 6L を取る");
                 Arrive(w, "1869D", "TH65_11LT");
-                need(!w.Has("1869D", "5L"), "回2185 より先に 5L を取った");
+                need(!w.Has("1869D", "5L") && !w.Has("1869D", "5LD"), "回2185 より先に 5L・5LD を取った");
+            }),
+            ("大道寺を通過する列車の取り方は変えない", new(20, 51, 0), (w, need) =>
+            {
+                w.Pass("1907A", "TH65");
+                w.Put("回2185", "TH65_YT");
+                Arrive(w, "1907A", "TH65_12LT");
+                need(w.Has("1907A", "6L") && !w.Has("1907A", "5LE"), "通過する列車が、入換を待つ回送より先に 5LE を取った");
+            }),
+            ("大道寺の出発をあとから抑止にしても、出発と通過の片方だけが残らない", new(20, 51, 0), (w, need) =>
+            {
+                w.Put("回2185", "TH65_YT");
+                Leave(w, need, "1907A", "TH65_12LT", "6L");
+                w.HoldDepart("1907A", "TH65");
+                w.Ticks(4);
+                need(w.Has("1907A", "6L") == w.Has("1907A", "5LE"), "6L と 5LE の片方だけが残った");
             })
         };
         Parallel.ForEach(cases, c =>
@@ -99,6 +114,9 @@ public static class ThroughWithDepartCheck
             _at[train] = circuit;
             Ticks(1);
         }
+
+        public void Pass(string train, string station) => _central.SetStop(train, station, "通過", InstructionSource.Dispatcher);
+        public void HoldDepart(string train, string station) => _central.SetHold(train, station, true, InstructionSource.Dispatcher, HoldKind.Depart);
 
         public void Ticks(int n)
         {

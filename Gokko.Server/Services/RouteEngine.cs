@@ -4905,10 +4905,11 @@ public sealed partial class RouteEngine
     /// 手前の駅の出発と一緒に取る駅（RouteRules.json の withPrevDepart。江ノ原信号場の下り）で、run がもう手前の駅の出発を取り、
     /// 前にいる other がその駅の出発をまだ取っていないか。どちらが先に出るかは手前の駅で決まっているので、other は先行列車ではない
     /// （大道寺の Y線・E線で入換を待つ江ノ原信号場止まりの回送を待ち、列車が大道寺を出て回送を追い抜くまで、江ノ原信号場の通過を取らなかった）。
+    /// 手前の駅に止まる列車だけ。通過する列車が取る位置は変えない
     /// </summary>
     private bool LeavesPrevFirst(TrainRun run, StationRun st, TrainRun other) =>
         _data.WithPrevDepart.Contains((st.St.Id, run.Dir))
-        && run.Stations.TakeWhile(s => s != st).LastOrDefault() is { Depart: GroupState.Requested } prev
+        && run.Stations.TakeWhile(s => s != st).LastOrDefault() is { Depart: GroupState.Requested } prev && !IsPassingRoute(run, prev)
         && other.Stations.FirstOrDefault(s => s.St.Id == prev.St.Id) is { Done: false } op
         && op.Depart != GroupState.Requested && !DepartedFrom(other, op);
 
