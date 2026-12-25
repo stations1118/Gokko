@@ -43,6 +43,7 @@ public sealed partial class CarAssign
                 if (kind != Monthly && kind != s.MajorKind) return $"{id} の次の大きな検査は{s.MajorKind}です";
                 if (s.OutUntil > 0) return $"{id} は{StateText(s.OutReason)}です";
                 s.Early = kind;
+                if (kind != Monthly && ActiveFerryBooking(id) is { Outbound: true } booked) DropFerry(id, booked, "検査を早めたため");
                 foreach (var (u, sets) in _state!.Plan.Where(kv => kv.Value.Contains(id)).ToList()) _state.Plan.Remove(u);
                 Note($"{id} の{kind}を早める（次に車庫で夜を越すときに入場）");
             }
@@ -123,6 +124,7 @@ public sealed partial class CarAssign
                 if (s.OutUntil > 0 && (s.OutReason is Repair or Major or Overhaul or Approval || IsWait(s.OutReason) || IsFerryState(s.OutReason))) return $"{id} は{StateText(s.OutReason)}です。終わったあと、試運転と承認が済むまで運用に入れられません";
                 if (s.OutUntil > st.Day + 1) return $"{id} は{s.OutReason}中です（{DateText(s.OutUntil - 1)}まで）";
                 if (!string.IsNullOrEmpty(s.Early)) return $"{id} は{s.Early}を早めています（次の夜に入場します）";
+                if (SendBookDay(id) is > 0 and var booked && st.Day + 1 + _day.NightsAway(u) >= booked) return $"{id} は{DateText(booked)}の送り込みを予約しています";
                 // 今夜 車庫にいる編成だけ（今日走っていない・今日の運行が車庫で夜を越す）
                 foreach (var (o, parts) in eff.Where(kv => kv.Value.Any(p => p.Set == id)))
                     if (_day.Cycle.GetValueOrDefault(o) is { } oc && oc.Next.Length > 0 && !oc.Exchange && !oc.DepotNight)

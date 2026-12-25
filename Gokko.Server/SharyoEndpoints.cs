@@ -84,6 +84,13 @@ public static class SharyoEndpoints
             incidents.Note(string.IsNullOrWhiteSpace(req.Unyo) ? $"車両の割り当て（{Who(ctx, crew)}）: {req.Set} の試運転の予約を取り消す" : $"車両の割り当て（{Who(ctx, crew)}）: {req.Set} の試運転を予約（{req.Day}日目 運行{req.Unyo}）");
             return Results.Ok(new { ok = true });
         });
+        // 検査の回送の予約・変更（unyo が空なら取り消す）。day は何日目か
+        g.MapPost("/cars/ferry/book", (HttpContext ctx, BookRequest req, CarAssign cars, CrewRoster crew, IncidentManager incidents) =>
+        {
+            if (cars.BookFerry(req.Set, req.Day, req.Unyo) is { } err) return Results.BadRequest(new { message = err });
+            incidents.Note(string.IsNullOrWhiteSpace(req.Unyo) ? $"車両の割り当て（{Who(ctx, crew)}）: {req.Set} の回送の予約を取り消す" : $"車両の割り当て（{Who(ctx, crew)}）: {req.Set} の回送を予約（{req.Day}日目 運行{req.Unyo}）");
+            return Results.Ok(new { ok = true });
+        });
         // 重要部・全般検査の回送に編成を充てる（unyo が空なら取り消す）
         g.MapPost("/cars/ferry", (HttpContext ctx, TrialRequest req, CarAssign cars, CrewRoster crew, IncidentManager incidents) =>
         {

@@ -1,4 +1,4 @@
-using System.Text.Json.Nodes;
+﻿using System.Text.Json.Nodes;
 using Gokko.Server.Services;
 
 namespace Gokko.Tests;
@@ -20,7 +20,7 @@ public static class CarInspectCheck
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
         foreach (var (name, check) in new (string, Action<string, Action<bool, string>>)[]
-            { ("前の記録", OldRecord), ("周期", Periods), ("走行キロ", Km), ("週予定と実際", Forecast), ("休車", Resting), ("休車の切り上げ", RestCut), ("試運転の取りやめ", TrialOff), ("所属", Depots), ("検査明けの承認", Approve), ("修繕明けの試運転", RepairTrial), ("後運用の差し替え", TurnSwap), ("検査の回送", Ferry), ("途中で折り返す回送", FerryViaTurn), ("試運転の予約", Booking), ("通知の号", NoticeNo) })
+            { ("前の記録", OldRecord), ("周期", Periods), ("走行キロ", Km), ("週予定と実際", Forecast), ("休車", Resting), ("休車の切り上げ", RestCut), ("試運転の取りやめ", TrialOff), ("所属", Depots), ("検査明けの承認", Approve), ("修繕明けの試運転", RepairTrial), ("後運用の差し替え", TurnSwap), ("検査の回送", Ferry), ("途中で折り返す回送", FerryViaTurn), ("試運転の予約", Booking), ("送り込み・返却の予約", FerryBooking), ("通知の号", NoticeNo) })
         {
             try { check(Path.Combine(root, "Gokko.Server", "Data"), (ok, what) => Need(ok, $"{name}: {what}")); }
             catch (Exception e) { bad.Add($"{name}: {e}"); }
@@ -728,6 +728,116 @@ public static class CarInspectCheck
         w.Cars.NextDay();
         // 回送が1本もなければ次の日に江ノ原へ戻るので、予約どおり走る
         need(w.Set(b)!.State == "試運転実施済み承認待ち", $"回送がないときに予約が走らない（{w.Set(b)!.State} {Row(b)?.Dropped}）");
+    }
+
+    // 送り込み・返却の予約。送り込みは江ノ原 10:55 発（901）、返却は 16:00 発で 17:00 着（902）
+    private static void FerryBooking(string dir, Action<bool, string> need)
+    {
+        using var w = new World(dir, 1); // 選ぶ編成が泊まりの運用に就いていると予約は断られるので、種を決める
+        var temp = new TempTrains(w.Dir, w.Rail);
+        var shop = temp.StationIdByName("新大路")!;
+        var depot = temp.StationIdByName("江ノ原信号場")!;
+        string Approve(string number, string unyo, bool outbound, string dep, string arr, int track)
+        {
+            var spec = new TempTrains.TrainSpec
+            {
+                Number = number, Unyo = unyo, Type = "回送", Cars = 6,
+                Stops =
+                [
+                    new() { St = outbound ? depot : shop, Stop = "停", Dep = dep, Track = outbound ? track : 4 },
+                    new() { St = outbound ? shop : depot, Stop = "停", Arr = arr, Track = outbound ? 4 : track },
+                ],
+            };
+            var (id, error, _) = temp.Save(null, number, [spec], "u", "", purpose: TempTrains.FerryPurpose);
+            need(error == null && temp.Act(id!, "submit", "u", false, null) == null && temp.Act(id!, "approve", "k", true, null) == null, $"回送 {number} を承認できない（{error}）");
+            return id ?? "";
+        }
+        w.Cars.NextDay();
+        var outGroup = Approve("回9002", "901", true, "10:55:00", "11:55:00", 13);
+        Approve("回9001", "902", false, "16:00:00", "17:00:00", 10);
+        var two = w.Cars.Days().Sets.Where(x => x is { Out: false, Pool: "江原2連", MajorIn: > 30, MonthlyIn: > 10 }).Select(x => x.Set).Take(2).ToList();
+        var (a, b) = (two[0], two[1]);
+        int Today() => w.Cars.Days().Day;
+        void Near(string id, int inDays) => w.Edit(st =>
+        {
+            st["Sets"]![id]!["MajorDay"] = (int)st["Day"]! + inDays;
+            foreach (var day in st["WeekPlan"]!.AsObject()) day.Value!.AsObject().Remove(id);
+        });
+        CarAssign.FerryBookSet? Row(string id) => w.Cars.FerryBookingView().Sets.FirstOrDefault(x => x.Set == id);
+        Near(a, 6); Near(b, 6);
+        var day = Today();
+        need(Row(a) is { Outbound: true, Day: 0 } r && r.From <= day + 1 && r.Last == day + 5, $"予約できる日の幅が違う（{Row(a)}）");
+        need(w.Cars.BookFerry(a, day + 6, "901") != null, "検査の期限の日に送り込みを予約できる");
+        need(w.Cars.BookFerry(a, day + 3, "902") != null, "返却の回送に送り込みを予約できる");
+        need(w.Cars.BookFerry(a, day + 3, "901") == null && Row(a) is { Unyo: "901" }, "送り込みを予約できない");
+        need(w.Cars.BookFerry(b, day + 3, "901") != null, "同じ日の同じ回送を、2本が予約できる");
+        need(w.Cars.Week().Rows.First(x => x.Set == a).Cells[3].Text.Contains("送り込み"), $"予約が週予定に出ない（{string.Join(",", w.Cars.Week().Rows.First(x => x.Set == a).Cells.Select(c => c.Text))}）");
+        w.Reload();
+        need(Row(a) is { Unyo: "901" }, "起動し直すと予約がなくなる");
+        w.Cars.BookFerry(b, day + 4, "901");
+        for (var i = 1; i <= 2; i++)
+        {
+            w.Cars.NextDay();
+            need(w.Set(a)!.State.Length == 0 || w.Set(a)!.State == "月検査", $"予約の日より前に送り込む（{i}日後 {w.Set(a)!.State}）");
+        }
+        w.Cars.NextDay();
+        need(w.Set(a)!.State == "送り込み" && w.Cars.FerryView().Runs.First(x => x.Unyo == "901").Set == a && Row(a) is null or { Day: 0 }, $"予約の日に送り込まない（{w.Set(a)!.State} {Row(a)?.Dropped}）");
+        // 回送のグループを取り下げると、予約は外れて理由が残る
+        need(Row(b) is { Unyo: "901" }, $"次の予約がなくなった（{Row(b)?.Dropped}）");
+        need(temp.Act(outGroup, "withdraw", "u", false, null) != null, "編成を充てた回送は取り下げられる");
+        need(w.Cars.CancelFerry("901") == null && temp.Act(outGroup, "withdraw", "u", false, null) == null, "回送を取り下げられない");
+        need(w.Cars.FerryBookingView().Sets.FirstOrDefault(x => x.Set == b) is null or { Day: 0, Dropped.Length: > 0 }, $"回送がなくなっても予約が残る（{Row(b)}）");
+        need(Row(a) is null or { Dropped.Length: > 0 }, "運休の理由が残らない");
+        // 返却: 検査中の編成は、出場と検車区の試運転が済む見込みの次の日から
+        day = Today();
+        w.Edit(st =>
+        {
+            var s = st["Sets"]![b]!;
+            (s["OutUntil"], s["OutReason"], s["MajorKind"]) = ((int)st["Day"]! + 2, "重要部検査", "全般検査");
+            st["FerryBookings"] = new JsonObject();
+        });
+        need(Row(b) is { Outbound: false, Day: 0 } x && x.From == day + 3, $"返却を予約できる最初の日が違う（{Row(b)}）");
+        // 14日より先に出場する編成も、返却と、そのあとの試運転を予約できる
+        w.Edit(st => st["Sets"]![b]!["OutUntil"] = (int)st["Day"]! + 20);
+        need(Row(b) is { From: var f, Last: var l } && f == day + 21 && l == f + 13 && w.Cars.BookFerry(b, f, "902") == null && w.Cars.BookTrial(b, f + 1, "394") == null && w.Cars.BookFerry(b, f, "") == null, $"入場中の返却を予約できない（{Row(b)}）");
+        w.Edit(st => st["Sets"]![b]!["OutUntil"] = (int)st["Day"]! + 2);
+        need(w.Cars.BookFerry(b, day + 2, "902") != null && w.Cars.BookFerry(b, day + 3, "902") == null, "返却の予約の日の確かめが違う");
+        need(w.Cars.BookTrial(b, day + 2, "394") != null, "返却より前の日の試運転を予約できる");
+        need(w.Cars.BookTrial(b, day + 3, "394") != null, "回送が着く前の試運転を予約できる");
+        need(w.Cars.BookTrial(b, day + 4, "394") == null, "返却の次の日の試運転を予約できない");
+        w.Cars.NextDay(); w.Cars.NextDay(); w.Cars.NextDay(); // 検車区の試運転をしないまま、予約の日になる
+        need(w.Set(b)!.State == "重検明け試運転待ち" && Row(b) is { Day: 0, Dropped.Length: > 0 }, $"準備ができていない返却の予約が外れない（{w.Set(b)!.State} {Row(b)?.Dropped}）");
+        need(w.Cars.BookingView().Sets.FirstOrDefault(x => x.Set == b) is { Day: 0, Dropped.Length: > 0 }, "返却の予約を外したとき、試運転の予約の理由が出ない");
+        // 返却待ちの編成は、予約の日まで回送に充てず、日が来たら充てる
+        need(w.Cars.SetTrial(b, "試運転") == null, "検車区の試運転ができない");
+        day = Today();
+        need(w.Cars.BookFerry(b, day + 2, "902") == null, "返却を予約できない");
+        w.Cars.NextDay();
+        need(w.Set(b)!.State == "返却待ち", $"予約の日より前に返却する（{w.Set(b)!.State}）");
+        w.Cars.NextDay();
+        need(w.Set(b)!.State == "返却", $"予約の日に返却しない（{w.Set(b)!.State} {Row(b)?.Dropped}）");
+        // 当日の予約は、すぐに充てる。検査を早めると送り込みの予約は外れる
+        need(w.Cars.CancelFerry("902") == null && w.Cars.BookFerry(b, Today(), "902") == null && w.Set(b)!.State == "返却", "当日の予約で充当されない");
+        Approve("回9004", "903", true, "09:55:00", "10:55:00", 13);
+        var c = w.Cars.Days().Sets.First(x => x is { Out: false, Pool: "江原2連", MajorIn: > 30 } && x.Set != a && x.Set != b).Set;
+        Near(c, 8);
+        need(w.Cars.BookFerry(c, Today() + 3, "903") == null && w.Cars.SetEarly(c, w.Set(c)!.NextMajor) == null && Row(c) is { Day: 0, Dropped.Length: > 0 }, $"検査を早めても予約が残る（{Row(c)}）");
+        // 休車・修繕中の編成は送り込みを予約できない
+        var rest = w.Cars.Days().Sets.First(x => x is { Out: false, Pool: "江原2連", MajorIn: > 30 } && x.Set != a && x.Set != b && x.Set != c).Set;
+        Near(rest, 12);
+        w.Cars.SetRest(rest, 2);
+        need(w.Cars.BookFerry(rest, Today() + 8, "903") != null, "休車中の編成の送り込みを予約できる");
+        // 編成の表から消えた編成の予約があっても、動く
+        w.Edit(st => st["FerryBookings"]!["9999F"] = new JsonObject { ["Day"] = (int)st["Day"]! + 3, ["Unyo"] = "903", ["Outbound"] = true, ["Dropped"] = "" });
+        need(w.Cars.FerryBookingView().Sets.All(x => x.Set != "9999F"), "表にない編成の予約が残る");
+        // 予約の項目がない今の版の記録も、そのまま読める
+        var now = Today();
+        w.Edit(st => st.AsObject().Remove("FerryBookings"));
+        need(Today() == now && w.Cars.FerryBookingView().Sets.All(x => x.Day == 0), "予約の項目がない記録を読めない");
+        // 前の版に戻しても読める（知らない項目は読み飛ばす）
+        var before = Today();
+        w.Edit(st => st["知らない項目"] = new JsonObject { ["x"] = 1 });
+        need(Today() == before, "知らない項目があると読めない");
     }
 
     // 通知の号は発行日ごとの通し番号で、起動し直しても続く

@@ -53,7 +53,16 @@ public sealed partial class CarAssign
     // 空いている回送に自動で充てる
     private bool AutoFerry(string id, SetState s, bool outbound, int day)
     {
-        var f = _rail.Ferries.FirstOrDefault(f => f.Outbound == outbound && !_state!.Ferries.ContainsKey(f.Unyo) && Unusable(f) == null);
+        // 予約した日より前には充てない。予約した日は予約の運行に充てる（使えなければ、予約を外して空いている回送へ）
+        if (ActiveFerryBooking(id) is { } b && b.Outbound == outbound)
+        {
+            if (b.Day > day) return false;
+            var booked = _rail.Ferries.FirstOrDefault(f => f.Unyo == b.Unyo && f.Outbound == outbound);
+            var why = booked == null ? $"運行{b.Unyo} の回送がなくなったため" : _state!.Ferries.ContainsKey(b.Unyo) ? $"運行{b.Unyo} は使われているため" : Unusable(booked);
+            if (why == null) { StartFerry(id, s, booked!, day); _state!.FerryBookings.Remove(id); return true; }
+            DropFerry(id, b, why);
+        }
+        var f = _rail.Ferries.FirstOrDefault(f => f.Outbound == outbound && !_state!.Ferries.ContainsKey(f.Unyo) && !Reserved(f.Unyo, day, id) && Unusable(f) == null);
         if (f == null) return false;
         StartFerry(id, s, f, day);
         return true;
@@ -119,6 +128,7 @@ public sealed partial class CarAssign
             if (was != null) gone.AddRange(was.Numbers);
         }
         StartFerry(id, s, ferry, st.Day);
+        st.FerryBookings.Remove(id); // 今日充てたら、先の日の予約は要らない
         RepinSets([id]);
         return null;
     }

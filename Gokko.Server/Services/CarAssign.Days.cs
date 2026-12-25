@@ -68,6 +68,8 @@ public sealed partial class CarAssign
         public Dictionary<string, string> Ferries { get; set; } = new();
         /// <summary>江ノ原の試運転の予約（編成 → 日と運行。CarAssign.Booking.cs）。</summary>
         public Dictionary<string, TrialBooking> Bookings { get; set; } = new();
+        /// <summary>検査の回送の予約（編成 → 日と運行。CarAssign.FerryBooking.cs）。</summary>
+        public Dictionary<string, FerryBooking> FerryBookings { get; set; } = new();
         /// <summary>出庫の特発臨に充てた編成（CarAssign.Rinji.cs）。次の日になったら消す。</summary>
         public List<RinjiCars> Rinji { get; set; } = new();
         /// <summary>後運用の差し替えで運行番号が変わった列車 → その運行番号（CarAssign.Turns.cs）。次の日になったら消す。</summary>
@@ -245,7 +247,7 @@ public sealed partial class CarAssign
     private void Refresh()
     {
         var generation = _clock.Generation;
-        if (generation == _generation && _state != null) return;
+        if (generation == _generation && _state != null) { CheckFerryBookings(); return; }
         _generation = generation;
         _tables = Tables.Load(_dataDir);
         _day = DayTables.Load(_dataDir);
@@ -273,6 +275,7 @@ public sealed partial class CarAssign
         _problems = [.. _tables.Problems, .. _day.Problems, .. problems];
         _decidedUtc = DateTime.UtcNow;
         _decidedGameTime = _clock.NowText;
+        CheckFerryBookings();
         if (advanced) PinWeek();
     }
 
@@ -535,7 +538,9 @@ public sealed partial class CarAssign
     {
         var s = S(id);
         var mr = _day.Inspect.GetValueOrDefault(Monthly);
-        return s.MajorDay - MajorEarly <= day || mr != null && day - s.MonthlyDay >= mr.Period - Math.Max(mr.Early, _returnLap.GetValueOrDefault(id));
+        var monthlyDue = mr != null && day - s.MonthlyDay >= mr.Period - Math.Max(mr.Early, _returnLap.GetValueOrDefault(id));
+        if (SendBookDay(id) is > 0 and var booked) return day >= booked || monthlyDue; // 送り込みを予約した編成は、予約の日まで入れない
+        return s.MajorDay - MajorEarly <= day || monthlyDue;
     }
 
     /// <summary>重要部・全般検査を、車庫に余っているときに早く入れてよい日数。</summary>
@@ -546,7 +551,9 @@ public sealed partial class CarAssign
     {
         var s = S(id);
         var mr = _day.Inspect.GetValueOrDefault(Monthly);
-        return !string.IsNullOrEmpty(s.Early) || s.MajorDay <= day + Math.Min(1, FerryCount(true)) || mr != null && day - s.MonthlyDay >= mr.Period;
+        var monthlyMust = mr != null && day - s.MonthlyDay >= mr.Period;
+        if (SendBookDay(id) is > 0 and var booked) return day >= booked || monthlyMust;
+        return !string.IsNullOrEmpty(s.Early) || s.MajorDay <= day + Math.Min(1, FerryCount(true)) || monthlyMust;
     }
 
     /// <summary>1本を検査に入場させる（重要部・全般検査の日が来ていたか、早めたのが重要部・全般検査ならそれ、そうでなければ月検査。big は、週予定でどちらに入れると決めたか）。</summary>
@@ -561,6 +568,7 @@ public sealed partial class CarAssign
         var s = S(id);
         var majorRule = _day.Inspect.GetValueOrDefault(Major) ?? new(90, 14, 14);
         var major = big ?? (s.MajorDay - MajorEarly <= day && s.Early != Monthly || s.Early is Major or Overhaul);
+        if (SendBookDay(id) is > 0 and var booked) major = day >= booked;
         // 送り込みの回送があるときは、回送に充てた翌日に入場する。空きがなければ次の日（車庫の外で作業中だった編成は、待ちにする）
         if (major && !arrived && FerryCount(true) > 0)
         {
