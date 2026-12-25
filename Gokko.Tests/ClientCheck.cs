@@ -37,7 +37,10 @@ public static class ClientCheck
             var noSetTwoFour = Joined("5300 PC", "5300 TC", "5320 PC", "5320 T", "5320 T", "5320 PC");
             Expect(noSetTwoFour == "both,-,right,-,-,left", $"パンタグラフ: 編成番号がなくても、違う形式の連結を分ける（{noSetTwoFour}）");
             var noSetTwos = Joined("5300 PC", "5300 TC", "4300 PC", "4300 TC", "4600 PC", "4600 TC");
-            Expect(noSetTwos == "both,-,center,-,center,-", $"パンタグラフ: 2両3本を分け、一覧にない2両は中央（{noSetTwos}）");
+            Expect(noSetTwos == "both,-,both,-,both◇,-", $"パンタグラフ: 2両3本を分け、4600 だけ菱形（{noSetTwos}）");
+            var four43 = Joined("4300 TC", "4300 P", "4300 T", "4300 TC");
+            var four46 = Joined("4600 TC", "4600 P", "4600 T", "4600 TC");
+            Expect(four43 == "-,both,-,-" && four46 == "-,both◇,-,-", $"パンタグラフ: 4300・4600 の4両は2号車（{four43}／{four46}）");
             var sameModel = Joined("5300 PC", "5300 TC", "5300 PC", "5300 TC");
             Expect(sameModel == "both,-,both,-", $"パンタグラフ: 同じ形式の2両どうしを分ける（{sameModel}）");
             var sameFourTwo = Joined("5300 TC", "5300 P", "5300 T", "5300 TC", "5300 PC", "5300 TC");
