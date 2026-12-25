@@ -575,7 +575,7 @@
       return `<tr data-book-set="${esc(x.set)}"><td><b>${esc(x.set)}</b></td><td>${esc(x.model)}</td><td class="num">${x.cars}</td><td>${esc(x.state)}${x.dropped ? `<br><span class="muted">${esc(x.dropped)}</span>` : ""}</td>`
         + `<td><select data-book-day aria-label="日付">${days.map((d) => opt(d.day, d.text, d.day === day)).join("")}</select></td>`
         + `<td><select data-book-unyo aria-label="運行">${runs.map((r) => opt(r.unyo, `運行${r.unyo}（${r.dep}発）`, r.unyo === unyo)).join("")}</select></td>`
-        + `<td><button class="small" data-book-go ${runs.length ? "" : "disabled"}>${x.day ? "変更" : "予約"}</button>`
+        + `<td><button class="small" data-book-go ${days.length && runs.length ? "" : "disabled"}>${x.day ? "変更" : "予約"}</button>`
         + (x.day ? ` <button class="small" data-book-off>取り消す</button> <span class="muted">${esc(x.date)} 運行${esc(x.unyo)}</span>` : "") + "</td></tr>";
     }).join("");
   }

@@ -119,7 +119,7 @@ public sealed partial class CarAssign
     {
         var st = _state!;
         ApplyFerryBookings();
-        foreach (var id in st.Bookings.Keys.Where(id => !CanBook(id, S(id))).ToList()) st.Bookings.Remove(id);
+        foreach (var id in st.Bookings.Where(kv => !CanBook(kv.Key, S(kv.Key)) && (kv.Value.Dropped.Length == 0 || kv.Value.Day + DroppedKeep < st.Day)).Select(kv => kv.Key).ToList()) st.Bookings.Remove(id);
         foreach (var (id, b) in st.Bookings.Where(kv => kv.Value.Dropped.Length == 0).OrderBy(kv => kv.Key, StringComparer.Ordinal).ToList())
         {
             var s = S(id);
@@ -157,8 +157,14 @@ public sealed partial class CarAssign
             {
                 var id = p.Set!;
                 var s = S(id);
-                if (!CanBook(id, s)) continue;
                 var b = st.Bookings.GetValueOrDefault(id);
+                if (!CanBook(id, s))
+                {
+                    if (b is { Dropped.Length: > 0 }) // 予約できなくなった編成も、外した理由は出す
+                        sets.Add(new BookSet(id, p.Model, p.Cars, s.OutReason != null && s.OutUntil > 0 ? StateText(s.OutReason) : "運用", 0, "", "",
+                            $"{DateText(b.Day)} 運行{b.Unyo} の予約を外しました: {b.Dropped}", 1, [], 0));
+                    continue;
+                }
                 var from = FirstBookDay(id, s);
                 var first = runs.Where(r => TooEarly(id, s, from, r.Unyo) == null
                     && (from != st.Day || _clock.Now is not { } now || _rail.TrialDeparture(r.Unyo) is not { } dep || now < dep)).Select(r => r.Unyo).ToList();

@@ -397,7 +397,7 @@ public sealed partial class CarAssign
             if (d == 1)
                 foreach (var (u, ps) in st.Plan.OrderBy(kv => kv.Key, Gokko.Common.Unyo.Comparer))
                 {
-                    if (ps.Any(id => !sim.ContainsKey(id) || sim[id].OutUntil > abs || !string.IsNullOrEmpty(sim[id].Early) || sim[id].SendDay == abs))
+                    if (ps.Any(id => !sim.ContainsKey(id) || sim[id].OutUntil > abs || !string.IsNullOrEmpty(sim[id].Early) || sim[id].SendDay > 0 && abs + _day.NightsAway(u) >= sim[id].SendDay))
                     {
                         ex.BadPlan.Add((u, ps.ToList()));
                         continue;
@@ -425,7 +425,7 @@ public sealed partial class CarAssign
                 var prev = cells[w.Set][d - 1];
                 string? why = null;
                 if (ss.OutUntil > abs) why = "検査・修繕・休車で出せないので";
-                else if (ss.SendDay == abs && w.Unyo.Length > 0) why = "送り込みを予約しているので";
+                else if (ss.SendDay > 0 && w.Unyo.Length > 0 && abs + _day.NightsAway(w.Unyo) >= ss.SendDay) why = "送り込みを予約しているので";
                 else if (Blocks(prev)) why = "前の夜に車庫に戻らないので";
                 else if (d == 1 && st.Plan.Values.Any(v => v.Contains(w.Set))) why = "車両部の計画を先にしたので";
                 else if (w.Unyo.Length > 0)

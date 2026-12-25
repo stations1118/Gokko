@@ -35,7 +35,7 @@ public sealed partial class CarAssign
 
     /// <summary>その日の回送を、ほかの編成が予約しているか。</summary>
     private bool Reserved(string unyo, int day, string id) =>
-        _state!.FerryBookings.Any(kv => kv.Key != id && kv.Value.Dropped.Length == 0 && kv.Value.Day == day && kv.Value.Unyo == unyo);
+        _state!.FerryBookings.Any(kv => kv.Key != id && kv.Value.Dropped.Length == 0 && kv.Value.Day == day && (kv.Value.Unyo == unyo || _rail.DepotClash(unyo, kv.Value.Unyo)));
 
     // 返却を予約できる最初の日（出場して検車区の側の試運転が済む見込みの、次の日）。予約できない編成は null
     private int? FirstReturnDay(string id, SetState s)
@@ -60,7 +60,7 @@ public sealed partial class CarAssign
         if (FerryCount(true) == 0) return null;
         var limit = s.MajorDay - 1; // 翌日に入場するので、期限の前の日まで
         if (s.OutReason == SendWait && s.OutUntil > st.Day) return (st.Day, Math.Max(limit, st.Day + 1));
-        if (s.OutUntil > st.Day && s.OutReason is not (Monthly or Repair or Rest)) return null;
+        if (s.OutReason is Repair or Rest || s.OutUntil > st.Day && s.OutReason != Monthly) return null; // 休車・修繕は、終わったあとに試運転がある
         var early = s.Early is Major or Overhaul;
         var from = Math.Max(early ? st.Day : s.MajorDay - MajorEarly, s.OutUntil > st.Day ? s.OutUntil : st.Day);
         if (from == st.Day && !CanSend(id)) from++;
@@ -111,11 +111,9 @@ public sealed partial class CarAssign
             RecheckTrial(id, "返却の回送を変えたため");
             return null;
         }
-        if (Reserved(u, day, id)) return $"{DateText(day)}の運行{u} は、ほかの編成が予約しています";
+        if (Reserved(u, day, id)) return $"{DateText(day)}の運行{u} は、ほかの編成が予約しているか、予約した回送と{RailData.FerryDepotStop}で重なります";
         if (st.Bookings.Values.Any(b => b.Dropped.Length == 0 && b.Day == day && _rail.DepotClash(b.Unyo, u)))
             return $"{DateText(day)}の運行{u} は、予約した試運転と{RailData.FerryDepotStop}で重なります";
-        if (st.FerryBookings.Any(kv => kv.Key != id && kv.Value.Dropped.Length == 0 && kv.Value.Day == day && _rail.DepotClash(kv.Value.Unyo, u)))
-            return $"{DateText(day)}の運行{u} は、予約した回送と{RailData.FerryDepotStop}で重なります";
         var before = st.FerryBookings.GetValueOrDefault(id);
         st.FerryBookings[id] = new FerryBooking { Day = day, Unyo = u, Outbound = outbound };
         // 週予定の範囲の日は、その日に送り込めるかを週予定で確かめる（泊まりの運用などで車庫に戻らない日は断る）
@@ -142,8 +140,19 @@ public sealed partial class CarAssign
     private void DropFerry(string id, FerryBooking b, string why)
     {
         _state!.FerryBookings[id] = new FerryBooking { Day = b.Day, Unyo = b.Unyo, Outbound = b.Outbound, Dropped = why };
+        foreach (var pin in _state.WeekPlan.Values) pin.Remove(id); // 予約の「送り込み」などが週予定に残らないようにする（記録は呼び出し元）
         Note($"{id} の{FerryName(b.Outbound)}の予約（{DateText(b.Day)} 運行{b.Unyo}）を外す: {why}");
         RecheckTrial(id, $"{FerryName(b.Outbound)}の予約を外したため");
+    }
+
+    // 編成の表から消えた編成の予約（回送・試運転）は消す
+    private bool RemoveUnknownBookings()
+    {
+        var st = _state!;
+        var known = AllSets().Select(p => p.Set!).ToHashSet();
+        var gone = st.FerryBookings.Keys.Concat(st.Bookings.Keys).Where(id => !known.Contains(id)).Distinct().ToList();
+        foreach (var id in gone) { st.FerryBookings.Remove(id); st.Bookings.Remove(id); }
+        return gone.Count > 0;
     }
 
     /// <summary>成り立たなくなった先の日の予約を外す（_lock の中で。今日の分は、充てるとき（ApplyFerryBookings）に見る）。</summary>
@@ -151,7 +160,7 @@ public sealed partial class CarAssign
     {
         var st = _state!;
         if (st.FerryBookings.Count == 0) return;
-        var changed = false;
+        var changed = RemoveUnknownBookings();
         foreach (var (id, b) in st.FerryBookings.Where(kv => kv.Value.Dropped.Length == 0 && kv.Value.Day > st.Day).ToList())
         {
             var s = S(id);
@@ -160,7 +169,7 @@ public sealed partial class CarAssign
             else if (b.Outbound)
             {
                 if (s.OutReason == SendRun || s.OutReason is Major or Overhaul) { st.FerryBookings.Remove(id); changed = true; continue; }
-                if (IsWait(s.OutReason) || s.OutReason == Approval || s.OutReason != SendWait && s.OutUntil > b.Day) why = $"{StateText(s.OutReason!)}のため";
+                if (IsWait(s.OutReason) || s.OutReason is Approval or Repair or Rest || s.OutReason != SendWait && s.OutUntil > b.Day) why = $"{StateText(s.OutReason!)}のため";
                 else if (s.OutReason != SendWait && b.Day > s.MajorDay - 1) why = "検査の期限を過ぎるため";
             }
             else
@@ -180,6 +189,7 @@ public sealed partial class CarAssign
     private void ApplyFerryBookings()
     {
         var st = _state!;
+        RemoveUnknownBookings();
         foreach (var id in st.FerryBookings.Where(kv => kv.Value.Dropped.Length > 0 && kv.Value.Day + DroppedKeep < st.Day).Select(kv => kv.Key).ToList())
             st.FerryBookings.Remove(id);
         foreach (var (id, b) in st.FerryBookings.Where(kv => kv.Value.Dropped.Length == 0 && kv.Value.Day <= st.Day).OrderBy(kv => kv.Key, StringComparer.Ordinal).ToList())

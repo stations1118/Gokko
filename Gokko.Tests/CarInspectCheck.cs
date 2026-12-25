@@ -733,7 +733,7 @@ public static class CarInspectCheck
     // 送り込み・返却の予約。送り込みは江ノ原 10:55 発（901）、返却は 16:00 発で 17:00 着（902）
     private static void FerryBooking(string dir, Action<bool, string> need)
     {
-        using var w = new World(dir);
+        using var w = new World(dir, 1); // 選ぶ編成が泊まりの運用に就いていると予約は断られるので、種を決める
         var temp = new TempTrains(w.Dir, w.Rail);
         var shop = temp.StationIdByName("新大路")!;
         var depot = temp.StationIdByName("江ノ原信号場")!;
@@ -807,7 +807,7 @@ public static class CarInspectCheck
         need(w.Cars.BookTrial(b, day + 4, "394") == null, "返却の次の日の試運転を予約できない");
         w.Cars.NextDay(); w.Cars.NextDay(); w.Cars.NextDay(); // 検車区の試運転をしないまま、予約の日になる
         need(w.Set(b)!.State == "重検明け試運転待ち" && Row(b) is { Day: 0, Dropped.Length: > 0 }, $"準備ができていない返却の予約が外れない（{w.Set(b)!.State} {Row(b)?.Dropped}）");
-        need(w.Cars.BookingView().Sets.FirstOrDefault(x => x.Set == b) is null or { Day: 0 }, "返却の予約を外しても、試運転の予約が残る");
+        need(w.Cars.BookingView().Sets.FirstOrDefault(x => x.Set == b) is { Day: 0, Dropped.Length: > 0 }, "返却の予約を外したとき、試運転の予約の理由が出ない");
         // 返却待ちの編成は、予約の日まで回送に充てず、日が来たら充てる
         need(w.Cars.SetTrial(b, "試運転") == null, "検車区の試運転ができない");
         day = Today();
@@ -822,6 +822,18 @@ public static class CarInspectCheck
         var c = w.Cars.Days().Sets.First(x => x is { Out: false, Pool: "江原2連", MajorIn: > 30 } && x.Set != a && x.Set != b).Set;
         Near(c, 8);
         need(w.Cars.BookFerry(c, Today() + 3, "903") == null && w.Cars.SetEarly(c, w.Set(c)!.NextMajor) == null && Row(c) is { Day: 0, Dropped.Length: > 0 }, $"検査を早めても予約が残る（{Row(c)}）");
+        // 休車・修繕中の編成は送り込みを予約できない
+        var rest = w.Cars.Days().Sets.First(x => x is { Out: false, Pool: "江原2連", MajorIn: > 30 } && x.Set != a && x.Set != b && x.Set != c).Set;
+        Near(rest, 12);
+        w.Cars.SetRest(rest, 2);
+        need(w.Cars.BookFerry(rest, Today() + 8, "903") != null, "休車中の編成の送り込みを予約できる");
+        // 編成の表から消えた編成の予約があっても、動く
+        w.Edit(st => st["FerryBookings"]!["9999F"] = new JsonObject { ["Day"] = (int)st["Day"]! + 3, ["Unyo"] = "903", ["Outbound"] = true, ["Dropped"] = "" });
+        need(w.Cars.FerryBookingView().Sets.All(x => x.Set != "9999F"), "表にない編成の予約が残る");
+        // 予約の項目がない今の版の記録も、そのまま読める
+        var now = Today();
+        w.Edit(st => st.AsObject().Remove("FerryBookings"));
+        need(Today() == now && w.Cars.FerryBookingView().Sets.All(x => x.Day == 0), "予約の項目がない記録を読めない");
         // 前の版に戻しても読める（知らない項目は読み飛ばす）
         var before = Today();
         w.Edit(st => st["知らない項目"] = new JsonObject { ["x"] = 1 });
