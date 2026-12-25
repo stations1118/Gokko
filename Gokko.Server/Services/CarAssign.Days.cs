@@ -363,7 +363,7 @@ public sealed partial class CarAssign
         var newDay = st.Day + 1;
         _dayChanges++;
         _returnLap.Clear();
-        var random = Random.Shared;
+        var random = Rng;
         // 週予定（確定の予定）の明日の分を先に作る（状態を変える前）。次の日の輪の運行・検査の入場は、この予定のとおりにする
         WeekInternals? wk = null;
         try { var w1 = new WeekInternals(); BuildWeek(w1); wk = w1; }
@@ -635,7 +635,7 @@ public sealed partial class CarAssign
     private void Fixup(List<string> problems)
     {
         var st = _state!;
-        var random = Random.Shared;
+        var random = Rng;
         // 編成の表にある編成だけ（新しい編成は、走行キロ・検査の予定を散らして足す）
         var all = AllSets().Select(p => p.Set!).ToHashSet();
         foreach (var id in st.Sets.Keys.Where(id => !all.Contains(id)).ToList()) st.Sets.Remove(id);
@@ -749,7 +749,7 @@ public sealed partial class CarAssign
     {
         var st = _state!;
         var changed = false;
-        var random = Random.Shared;
+        var random = Rng;
         var trials = (_pendingTrials ?? _rail.TrialsOn).Where(u => !_manual.ContainsKey(u) && (!_byUnyo.TryGetValue(u, out var a) || a.Parts.Count == 0)).ToList();
         // 臨時列車（所定のダイヤにない列車）の運行番号
         var extra = _rail.Dia.Count == _rail.BaseDia.Count ? []
@@ -826,7 +826,7 @@ public sealed partial class CarAssign
 
     private SetState S(string id)
     {
-        if (!_state!.Sets.TryGetValue(id, out var s)) { AddSets([id], Random.Shared); s = _state.Sets[id]; }
+        if (!_state!.Sets.TryGetValue(id, out var s)) { AddSets([id], Rng); s = _state.Sets[id]; }
         return s;
     }
 

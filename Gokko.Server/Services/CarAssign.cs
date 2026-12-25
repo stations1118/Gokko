@@ -77,6 +77,9 @@ public sealed partial class CarAssign
     private DateTime _decidedUtc;
     private string? _decidedGameTime;
 
+    /// <summary>抽選に使う乱数。テストでは種を決めて、同じ日送りを再現する。</summary>
+    public Random Rng { get; init; } = Random.Shared;
+
     public CarAssign(GameClock clock, RailData rail, string dataDir, ILogger<CarAssign>? log = null, TimeProvider? time = null)
     {
         _time = time ?? TimeProvider.System;

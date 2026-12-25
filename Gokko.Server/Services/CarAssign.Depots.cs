@@ -15,8 +15,9 @@ public sealed partial class CarAssign
     private const string Approval = "試運転実施済み承認待ち";
     /// <summary>重要部検査・全般検査ができる所。</summary>
     private static readonly string[] Shops = ["新長野検車区", "南吉岡検車区"];
-    /// <summary>重要部・全般検査を出場してから、試運転と承認が済むまでに見込む日数（入場してよいかを決めるときに使う）。</summary>
-    private const int TrialMargin = 2;
+    /// <summary>重要部・全般検査を出場してから運用に戻るまでに見込む日数（入場してよいかを決めるときに使う）。
+    /// 出場元の試運転、返却の回送、江ノ原の試運転、承認の4日。少なく見込むと、重要部・全般検査が重なって月検査の予備がなくなる。</summary>
+    private const int TrialMargin = 4;
 
     private static bool IsWait(string? reason) => reason is WaitRepair or WaitMajor or WaitOverhaul or WaitHome;
     private static string WaitAfter(string? work) => work == Repair ? WaitRepair : work == Overhaul ? WaitOverhaul : WaitMajor;

@@ -567,7 +567,9 @@ public sealed partial class CarAssign
                     bool Usable(string id) => poolOf[id] == pool && !used.Contains(id) && sim[id].OutUntil == 0 && !held.Contains(id);
                     var pick = pin == null ? null : order.FirstOrDefault(id => pin.GetValueOrDefault(id) == u && Usable(id) && !MustS(sim[id], abs, away));
                     // 次に車庫へ戻る日までに検査の周期を過ぎる編成は、ほかに出せる編成がないときだけ使う
-                    pick ??= order.Where(Usable).OrderBy(id => MustS(sim[id], abs, away)).ThenBy(id => Peek(id).Km + (DueS(id, sim[id], abs) ? 1e9 : 0)).FirstOrDefault();
+                    pick ??= order.Where(Usable).OrderBy(id => MustS(sim[id], abs, away))
+                        // どれも戻るまでに周期を過ぎるなら、期限に余裕のある編成から（過ぎる日数を小さくする）
+                        .ThenByDescending(id => MustS(sim[id], abs, away) && monthly != null ? Math.Min(sim[id].MonthlyDay + monthly.Period, sim[id].MajorDay) : 0).ThenBy(id => Peek(id).Km + (DueS(id, sim[id], abs) ? 1e9 : 0)).FirstOrDefault();
                     if (pick == null) continue;
                     used.Add(pick);
                     if (MustS(sim[pick], abs, away) && SwapInDepot(pick, pool, away) is { } other) pick = other;
