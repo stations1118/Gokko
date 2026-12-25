@@ -11,6 +11,7 @@ public static class SharyoEndpoints
 {
     public sealed record EarlyRequest(string? Set, string? Kind);
     public sealed record TrialRequest(string? Set, string? Unyo);
+    public sealed record BookRequest(string? Set, int Day, string? Unyo); // 試運転の予約（Day は何日目か）
     public sealed record PlanRequest(string? Unyo, string? Text);
     public sealed record WeekRequest(int Day, string? Set, string? Unyo, bool Remove);
 
@@ -73,6 +74,13 @@ public static class SharyoEndpoints
         {
             if (cars.SetTrial(req.Set, req.Unyo) is { } err) return Results.BadRequest(new { message = err });
             incidents.Note(string.IsNullOrWhiteSpace(req.Unyo) ? $"車両の割り当て（{Who(ctx, crew)}）: {req.Set} の試運転の充当を取り消す" : req.Unyo.Trim() == "試運転" ? $"車両の割り当て（{Who(ctx, crew)}）: {req.Set} を検車区の試運転で返却待ちにする" : $"車両の割り当て（{Who(ctx, crew)}）: {req.Set} を試運転（運行{req.Unyo}）に充当");
+            return Results.Ok(new { ok = true });
+        });
+        // 江ノ原の試運転の予約・変更（unyo が空なら取り消す）。day は何日目か
+        g.MapPost("/cars/trial/book", (HttpContext ctx, BookRequest req, CarAssign cars, CrewRoster crew, IncidentManager incidents) =>
+        {
+            if (cars.BookTrial(req.Set, req.Day, req.Unyo) is { } err) return Results.BadRequest(new { message = err });
+            incidents.Note(string.IsNullOrWhiteSpace(req.Unyo) ? $"車両の割り当て（{Who(ctx, crew)}）: {req.Set} の試運転の予約を取り消す" : $"車両の割り当て（{Who(ctx, crew)}）: {req.Set} の試運転を予約（{req.Day}日目 運行{req.Unyo}）");
             return Results.Ok(new { ok = true });
         });
         // 重要部・全般検査の回送に編成を充てる（unyo が空なら取り消す）

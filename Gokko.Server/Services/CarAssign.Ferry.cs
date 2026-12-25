@@ -81,6 +81,7 @@ public sealed partial class CarAssign
             if (err == null) { SyncFerries(); Save(); }
         }
         if (gone.Count > 0) FerryCanceled?.Invoke(gone);
+        FlushTrials();
         return err;
     }
 
@@ -125,11 +126,24 @@ public sealed partial class CarAssign
     private void TakeOffFerry(string unyo, List<string> gone)
     {
         var st = _state!;
-        if (!st.Ferries.Remove(unyo, out var id)) return;
+        if (!st.Ferries.TryGetValue(unyo, out var id)) return;
         var s = S(id);
-        (s.OutReason, s.OutUntil) = (s.OutReason == ReturnRun ? ReturnWait : SendWait, st.Day + 1);
+        // 返却の回送の日に試運転も充当していれば、先に試運転を外す（予約の扱いにして、理由を残す）
+        if (s.OutReason == Approval && s.TrialDay == st.Day && s.TrialUnyo is { } trial && _manual.GetValueOrDefault(trial)?.Parts.Any(p => p.Set == id) == true
+            && !(_clock.Now is { } now && _rail.TrialDeparture(trial) is { } dep && now >= dep))
+        {
+            var rest = string.Join("+", Tokens(_manual[trial].Parts.Where(p => p.Set != id)));
+            if (SetManualCore(trial, rest, st.ManualBy.GetValueOrDefault(trial) ?? ByRollingStock) == null)
+            {
+                SyncTrials(); // 回送に充てたままなので、回送中に戻る
+                Drop(id, st.Day, trial, "返却の回送を取りやめたため");
+            }
+        }
+        st.Ferries.Remove(unyo);
         if (_rail.Ferries.FirstOrDefault(f => f.Unyo == unyo) is { } f) gone.AddRange(f.Numbers);
-        Note($"{id} の回送（運行{unyo}）を取りやめ（{s.OutReason}）");
+        // 承認して運用に戻したあとの編成は、状態を変えない
+        if (s.OutReason is SendRun or ReturnRun) (s.OutReason, s.OutUntil) = (s.OutReason == ReturnRun ? ReturnWait : SendWait, st.Day + 1);
+        Note($"{id} の回送（運行{unyo}）を取りやめ（{s.OutReason ?? "運用"}）");
     }
 
     /// <summary>司令の運休。編成は送り込み待ち・返却待ちに戻る。返すのは、だめなときの理由（よければ null）。</summary>
@@ -147,6 +161,7 @@ public sealed partial class CarAssign
             Save();
         }
         if (gone.Count > 0) FerryCanceled?.Invoke(gone);
+        FlushTrials();
         return null;
     }
 
