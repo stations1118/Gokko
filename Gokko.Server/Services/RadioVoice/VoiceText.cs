@@ -23,6 +23,7 @@ public static class VoiceText
         ["D_ACK_RESUME"] = "運転再開、了解しました。", ["D_ACK_HOLD"] = "で停車して待機、了解しました。",
         ["D_ACK_PROTECT_OFF"] = "防護無線の解除、了解しました。", ["D_ACK_PROTECT_ON"] = "防護無線の発報、了解しました。",
         ["D_AGAIN"] = "よく聞き取れませんでした、もう一度どうぞ", ["D_PHONE"] = "業務用携帯電話で連絡します。", ["D_OVER"] = "どうぞ",
+        ["D_TEXT_REPLY"] = "テキスト応答願います、どうぞ",
         ["D_TOKUHATSU"] = "で特発動作のため非常停車しました。", ["D_PROTECTING"] = "防護無線を発報しています。",
         ["D_TROUBLE"] = "運転に支障があります。", ["D_NO_TROUBLE"] = "運転に支障はありません。", ["D_KOURYOU4"] = "綱領4項を履行します。",
         ["D_RESTORED"] = "復帰扱いしました。", ["D_PROTECT_RECEIVED"] = "防護無線を受報し、停車しました。", ["D_WAITING"] = "指示により、その場で待機しています。",

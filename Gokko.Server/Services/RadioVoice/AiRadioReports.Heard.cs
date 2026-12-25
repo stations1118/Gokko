@@ -10,6 +10,7 @@ namespace Gokko.Server.Services.RadioVoice;
 /// 司令員（人）→ 自動運転列車
 /// ・待機・運転再開・抑止・防護無線の解除・防護無線の発報: 列車が復唱する（「［列番］列車運転士、その場で待機、了解しました。どうぞ」）。
 ///   司令員の「その通り」か、司令用管理画面のボタンで動く（復唱だけでは動かない）
+/// ・駅を示さない「抑止」は、その場で待機と同じ（<see cref="RadioDispatcherReading.OrdersIn"/>）
 /// ・抑止の駅は、聞き取った駅（PC の駅名だけに絞った聞き取り・文の駅名か聞き違いの言い方。RadioStations）があればその駅、なければ次に止まる駅
 /// ・もう一度: 列車が直前の文を言い直す。了解: 何も言わない。おわり: 通話を閉じる
 ///
@@ -112,10 +113,11 @@ public sealed partial class AiRadioReports
         var train = radio.TrainOf(voiceId);
         if (train.Length == 0) return;
         var button = h.Heard.Source == RadioHeard.SourceButton;
-        var awaiting = _awaitingConfirm.ContainsKey(train);
+        var awaiting = _awaitingConfirm.TryGetValue(train, out var waiting);
+        var holdAwaiting = awaiting && waiting!.Any(o => o.Reply == RadioReply.Hold);
         // 文（声の聞き取り・司令員の文字）から読む。報告ボタンは押した言い回しのまま
-        var reading = button && h.Phrase != null ? RadioDispatcherReading.Read([], awaiting, h.Phrase.Id) : RadioDispatcherReading.Read(h.Heard, awaiting);
-        if (reading.Kind == RadioDispatcherSays.None && h.Phrase != null) reading = RadioDispatcherReading.Read([], awaiting, h.Phrase.Id);
+        var reading = button && h.Phrase != null ? RadioDispatcherReading.Read([], awaiting, h.Phrase.Id) : RadioDispatcherReading.Read(h.Heard, awaiting, holdAwaiting);
+        if (reading.Kind == RadioDispatcherSays.None && h.Phrase != null && !RadioDispatcherReading.HoldJudged(h.Heard, h.Phrase.Id)) reading = RadioDispatcherReading.Read([], awaiting, h.Phrase.Id);
         if (reading.Kind != RadioDispatcherSays.None) _misses.TryRemove(voiceId, out _);
 
         switch (reading.Kind)
@@ -251,6 +253,13 @@ public sealed partial class AiRadioReports
         }
         if (!radio.IsAutoCall(id)) return;
 
+        if (h.Heard.Source == RadioHeard.SourceText && h.Heard.Text == RadioTextService.TextReplyPlease && _orders.ContainsKey(id))
+        {
+            // 復唱・発報事由を待っている間の「テキスト応答願います、どうぞ」: 答えとはみず、いまの指示を言い直す（文字でも出る）
+            await SayAgainAsync(id);
+            return;
+        }
+
         if (_orders.TryGetValue(id, out var asked) && asked.Kind == RadioOrderKind.ProtectReason)
         {
             // 「防護無線の発報事由をどうぞ」への答え: 踏切ならいまの流れ、それ以外なら「安全を確認してください」（ユーザーが決めた。2026-12-10）
@@ -286,7 +295,7 @@ public sealed partial class AiRadioReports
             return;
         }
 
-        if (h.Phrase == null && h.Heard.Source == RadioHeard.SourceText)
+        if (h.Phrase == null && h.Heard.Source == RadioHeard.SourceText && h.Heard.Text != RadioTextService.TextReplyPlease)
         {
             // 文字の文で、報告でも復唱でもないもの（「運転を再開します」など）: 了解して閉じる
             await Task.Delay(Between, _stopping);
@@ -297,7 +306,7 @@ public sealed partial class AiRadioReports
 
         if (h.Phrase == null && RadioNaming.Is(h.Heard))
         {
-            // 名乗りだけ: 内容を催促する。列番はサーバーが知っている値
+            // 名乗りだけ・文字の「テキスト応答願います、どうぞ」だけ: 内容を催促する。列番はサーバーが知っている値
             _misses.TryRemove(id, out _);
             await Task.Delay(Between, _stopping);
             if (inbox.IsMidSpeech(id)) return; // 続けて内容を話しはじめた: 催促しない

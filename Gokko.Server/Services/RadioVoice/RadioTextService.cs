@@ -27,6 +27,9 @@ public sealed class RadioTextService
     private readonly ILogger<RadioTextService> _logger;
     private readonly ConcurrentDictionary<string, DateTime> _last = new();
 
+    /// <summary>文字での返事を頼む文。これだけを自動の司令に送ると、名乗りと同じく内容を聞かれる。</summary>
+    public const string TextReplyPlease = "テキスト応答願います、どうぞ";
+
     /// <summary>ボタン1つの中身: 文に入る字・言い回し（自動の司令が読む）・声の部品。</summary>
     private sealed record Item(string Id, string Group, string Text, string? Phrase, string[] Keys, bool Reply = false);
 
@@ -79,6 +82,8 @@ public sealed class RadioTextService
         list.Add(new("ack", "返事", "了解しました。", RadioPhrases.Ack, ["D_ACK"], true));
         list.Add(new("wait", "返事", "その場で待機、了解しました。", null, ["D_ACK_WAIT"], true));
         list.Add(new("again", "返事", "よく聞き取れませんでした、もう一度どうぞ", RadioPhrases.Again, ["D_AGAIN"], true));
+        // 声ではなく文字で返事がほしいとき（ユーザーが決めた。2026-12-26）。呼びかけなので、文の頭は「運転士です。」のまま
+        list.Add(new("text-reply", "返事", TextReplyPlease, null, ["D_TEXT_REPLY"]));
         return list;
     }
 
@@ -228,7 +233,7 @@ public sealed class RadioTextService
         var lib = _voice.Library;
         var prefs = _radio.TextPrefsOf(id);
         var voice = lib.Drivers.FirstOrDefault(v => v.Name == prefs.Voice) ?? (train.Length > 0 ? lib.DriverFor(train) : lib.Drivers.FirstOrDefault());
-        if (voice == null) return;
+        if (voice == null || !items.Any(i => i.Keys.Any(k => lib.Has(voice, k)))) return; // 文の部品がなければ、名乗りだけを流さない
         var s = new VoiceSentence();
         if (VoiceSentence.TrainNumberKeys(train) != null)
         {

@@ -47,7 +47,7 @@ public static class Program
         if (args.Contains("--takeover")) return TakeoverCheck.Run(FindRoot()); // 自動運転の列車とユーザーの引き継ぎだけ
         if (args.Contains("--yard-takeover")) return YardTakeoverCheck.Run(FindRoot()); // 引上線に残った在線の引き継ぎだけ
         if (args.Contains("--handover")) return Math.Max(HandoverTalkCheck.Run(FindRoot()), HandoverDeskCheck.Run(FindRoot())); // 引き継ぎの会話と交代だけ
-        if (args.Contains("--data")) return new[] { ClientCheck.Run(), AutoConductorStopsCheck.Run(FindRoot()), JoukouPushCheck.Run(), RelayCheck.Run(FindRoot()), GhostCheck.Run(FindRoot()), RunOnCheck.Run(FindRoot()), TakeoverCheck.Run(FindRoot()), YardTakeoverCheck.Run(FindRoot()), RouteEntryCheck.Run(FindRoot()), ArrivalsCheck.Run(FindRoot()), TokuhatsuRecordCheck.Run(FindRoot()), RadioBandCheck.Run(FindRoot()), DutyEditCheck.Run(FindRoot()), MonitorDevicesCheck.Run(), MonitorControlCheck.Run(), OpenDoorSidesCheck.Run(), CrewSpeedCapCheck.Run(), CarMonitorsCheck.Run(FindRoot()), CarInspectCheck.Run(FindRoot()), AspectResizeCheck.Run(), FarTrainCheck.Run(FindRoot()), BoxDiagramCheck.Run(FindRoot()), ConductorAttendCheck.Run(FindRoot()), ResponseCacheCheck.Run(), HandoverTalkCheck.Run(FindRoot()), HandoverDeskCheck.Run(FindRoot()), JamAlertCheck.Run(FindRoot()), PanelOpposingCheck.Run(FindRoot()), PendingOrderCheck.Run(FindRoot()), WaitingTrainCheck.Run(FindRoot()), DataCheck.Run(FindRoot()) }.Max();
+        if (args.Contains("--data")) return new[] { ClientCheck.Run(), AutoConductorStopsCheck.Run(FindRoot()), JoukouPushCheck.Run(), RelayCheck.Run(FindRoot()), GhostCheck.Run(FindRoot()), RunOnCheck.Run(FindRoot()), TakeoverCheck.Run(FindRoot()), YardTakeoverCheck.Run(FindRoot()), RouteEntryCheck.Run(FindRoot()), ArrivalsCheck.Run(FindRoot()), TokuhatsuRecordCheck.Run(FindRoot()), RadioBandCheck.Run(FindRoot()), RadioOrderCheck.Run(), DutyEditCheck.Run(FindRoot()), MonitorDevicesCheck.Run(), MonitorControlCheck.Run(), OpenDoorSidesCheck.Run(), CrewSpeedCapCheck.Run(), CarMonitorsCheck.Run(FindRoot()), CarInspectCheck.Run(FindRoot()), AspectResizeCheck.Run(), FarTrainCheck.Run(FindRoot()), BoxDiagramCheck.Run(FindRoot()), ConductorAttendCheck.Run(FindRoot()), ResponseCacheCheck.Run(), HandoverTalkCheck.Run(FindRoot()), HandoverDeskCheck.Run(FindRoot()), JamAlertCheck.Run(FindRoot()), PanelOpposingCheck.Run(FindRoot()), PendingOrderCheck.Run(FindRoot()), WaitingTrainCheck.Run(FindRoot()), DataCheck.Run(FindRoot()) }.Max();
         if (args.Contains("--conductor-stops")) return AutoConductorStopsCheck.Run(FindRoot()); // 自動車掌の止まる駅と開く側だけ
         if (args.Contains("--joukou")) return JoukouPushCheck.Run(); // 乗降促進のボタンだけ
         if (args.Contains("--waiting")) return WaitingTrainCheck.Run(FindRoot()); // 出現待ち・折り返し・組の進路だけ
@@ -56,6 +56,7 @@ public static class Program
         if (args.Contains("--jam")) return JamAlertCheck.Run(FindRoot()); // 詰まりの警告だけ
         if (args.Contains("--opposing")) return PanelOpposingCheck.Run(FindRoot()); // 単線の片方だけを盤で扱うときの出発だけ
         if (args.Contains("--cache")) return ResponseCacheCheck.Run(); // API の応答のキャッシュだけ
+        if (args.Contains("--radio")) return Math.Max(RadioBandCheck.Run(FindRoot()), RadioOrderCheck.Run()); // 列車無線の帯域と「抑止」の読み方だけ
         // 今ある食い違いを、data-known.txt に書く形（タブ区切り）で出す（わざとと決めたものを写すため）
         if (args.Contains("--data-list"))
         {
