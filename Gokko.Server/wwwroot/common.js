@@ -1,5 +1,6 @@
 // 画面で共通の小物（各画面の <head> か、ほかのスクリプトより先に読む）。
 // ・Gokko.esc(s): HTML に差し込む文字を逃がす（& < > " '）
+// ・Gokko.climate(el, c): 気温と天候を出す（c は /api/clock の答え）
 // ・Gokko.request(url, { method, headers, body }): JSON で送り、JSON で受ける（キャッシュしない）。{ res, json } を返す。json は読めなければ null
 // ・Gokko.errorText(json, res): 断られたときの文（サーバーの message・detail。なければ「HTTP 番号」）
 // ・Gokko.api(url, { method, headers, body }): request して、断られたら Error を投げる（e.status・e.json を付ける）。受けた JSON を返す
@@ -56,5 +57,21 @@
     try { await fetch("/api/tid/logout", { method: "POST", headers: { "X-Crew-Token": token } }); } catch (e) {}
   }
 
-  window.Gokko = { esc, request, errorText, api, post, crewLogin, crewLogout };
+  // 気温と天候（/api/clock の答え c）を el に出す。都道府県の気温のときは、出典へのリンクにする（Open-Meteo の利用条件）
+  function climate(el, c) {
+    const temp = c && c.outside != null ? `気温 ${c.outside.toFixed(1)}℃` : "", place = (c && c.place) || "", weather = (c && c.weather) || "";
+    const key = [temp, place, weather].join("/");
+    if (el.dataset.climate === key) return;
+    el.dataset.climate = key;
+    el.replaceChildren();
+    if (temp && place) {
+      const a = document.createElement("a");
+      Object.assign(a, { href: "https://open-meteo.com/", target: "_blank", rel: "noopener", textContent: temp, title: `${place}の気温（Weather data by Open-Meteo.com）` });
+      a.style.color = "inherit";
+      el.append(a);
+    } else el.append(temp);
+    if (weather) el.append(` ${weather}`);
+  }
+
+  window.Gokko = { climate, esc, request, errorText, api, post, crewLogin, crewLogout };
 })();
