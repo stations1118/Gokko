@@ -144,6 +144,12 @@ public static class RadioPhrases
     {
         var t = Normalize(text);
         if (t.Length == 0) return null;
+        // 司令員の「抑止」は、駅を示したか・解除かで指示が変わるので、列車が受ける指示と同じ決まりで読む
+        if (to == RadioPhraseTo.Train && t.Contains("抑止", StringComparison.Ordinal))
+        {
+            var order = RadioDispatcherReading.OrdersIn(t).LastOrDefault();
+            return order == null ? null : For(to).First(p => p.Id == order);
+        }
         return For(to).SelectMany(p => p.Sayings.Select(s => (Phrase: p, Saying: Normalize(s))))
                    .Where(x => x.Saying.Length > 0 && t.Contains(x.Saying, StringComparison.Ordinal))
                    .OrderByDescending(x => Rank(x.Phrase.Id)).ThenByDescending(x => x.Saying.Length).Select(x => x.Phrase).FirstOrDefault()
