@@ -5,6 +5,9 @@
   "interlock": "三郷連動装置",
   "screen": "ctc",
   "approachTime": 60,
+  "directions": [
+    {"n": "10", "_": "赤山町〜三郷の単線。三郷には駅扱いてこも方向てこもないので area は倒れることがなく、向かい合う出発（赤山町の 6R・7R・8R）との取り合いだけに使う", "area": "99", "section": ["TH57", "TH58"], "outSide": "L", "circuits": ["AS1T", "AS2T"], "out": ["12L"], "in": ["12R"]}
+  ],
   "points": [
     {"n": "21", "circuit": "TH57_21T"}
   ],

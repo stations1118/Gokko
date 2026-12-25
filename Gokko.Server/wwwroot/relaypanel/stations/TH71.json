@@ -42,10 +42,10 @@
       "lockGroups": [["TH71_1RT", "TH71_21T"], ["TH71_1RBT"]], "groupTimes": [0, 30],
       "approach": ["上り62T", "上り68T", "上り74T"], "approachTime": 60},
     { "name": "4R", "departure": true, "lever": "4", "side": "R", "dest": "S", "points": { "23": "R" }, "circuits": ["TH71_23T", "TH71_SST"],
-      "lockGroups": [["TH71_23T"]], "approach": ["TH71_1RAT"], "approachTime": 30, "stops": ["1RA", "5R"]},
+      "lockGroups": [["TH71_23T"]], "approach": ["TH71_1RAT"], "approachTime": 30, "stops": ["1RA", "5R"], "groupTimes": [0]},
     { "name": "5R", "departure": true, "lever": "5", "side": "R", "dest": "S", "points": { "23": "N" }, "circuits": ["TH71_23T", "TH71_SST"],
       "lockGroups": [["TH71_23T"]], "approach": ["TH71_1RBT"], "approachTime": 60,
-     "approachIf": [{"circuits": ["上り68T", "上り74T"], "signals": ["1RB"]}, {"circuits": ["TH71_1RT", "TH71_21T"], "points": {"21": "N"}}], "stops": ["4R"]},
+     "approachIf": [{"circuits": ["上り68T", "上り74T"], "signals": ["1RB"]}, {"circuits": ["TH71_1RT", "TH71_21T"], "points": {"21": "N"}}], "stops": ["4R"], "groupTimes": [0]},
     { "name": "6LC", "lever": "6", "side": "L", "dest": "C", "points": { "24": "N" }, "circuits": ["TH71_6LT", "TH71_24T", "TH71_6LCT"],
       "lockGroups": [["TH71_6LT", "TH71_24T"]], "approach": ["TH70_2LT", "下り89T"], "approachTime": 60,
      "approachIf": [{"circuits": ["TH70_5LT", "TH70_21イT", "TH70_5LBT"], "other": ["浜園連動装置/2L"]}], "groupTimes": [0]},
@@ -55,9 +55,9 @@
      "approachIf": [{"circuits": ["TH70_5LT", "TH70_21イT", "TH70_5LBT"], "other": ["浜園連動装置/2L"]}]},
     { "name": "2L", "departure": true, "lever": "2", "side": "L", "dest": "T", "points": { "22": "N" }, "circuits": ["TH71_22T", "TH71_TST"],
       "lockGroups": [["TH71_22T"]], "clearTime": 20, "approach": ["TH71_6LCT"], "approachTime": 60,
-     "approachIf": [{"circuits": ["TH70_5LBT"], "other": ["浜園連動装置/2L"], "signals": ["6LC"]}, {"circuits": ["TH70_2LT", "下り89T"], "signals": ["6LC"]}, {"circuits": ["TH71_6LT", "TH71_24T"], "points": {"24": "N"}}], "stops": ["3L"]},
+     "approachIf": [{"circuits": ["TH70_5LBT"], "other": ["浜園連動装置/2L"], "signals": ["6LC"]}, {"circuits": ["TH70_2LT", "下り89T"], "signals": ["6LC"]}, {"circuits": ["TH71_6LT", "TH71_24T"], "points": {"24": "N"}}], "stops": ["3L"], "groupTimes": [0]},
     { "name": "3L", "departure": true, "lever": "3", "side": "L", "dest": "T", "points": { "22": "R" }, "circuits": ["TH71_22T", "TH71_TST"],
-      "lockGroups": [["TH71_22T"]], "clearTime": 20, "approach": ["TH71_6LDT"], "approachTime": 30, "stops": ["6LD", "2L"]}
+      "lockGroups": [["TH71_22T"]], "clearTime": 20, "approach": ["TH71_6LDT"], "approachTime": 30, "stops": ["6LD", "2L"], "groupTimes": [0]}
   ],
 
   "signalHeads": [
