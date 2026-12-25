@@ -28,6 +28,7 @@ public sealed class Rules
     private readonly Dictionary<(string A, string B, string Circuit), double> _overlap = new();       // 同じ回路の2本 → 始まった時刻
     private readonly Dictionary<(string Train, string Station, string Route), double> _leftover = new(); // 列車のいない進路 → 始まった時刻
     private double _now;      // ロープレ時刻（走り始めからの通しの秒。日またぎで戻らない）
+    private readonly List<double> _clockJumps = new(); // ロープレ時刻を飛ばした分（分。戻したときは負）
     private double _lastDay = -1, _dayOffset;
     private string _nowText = "";
 
@@ -57,6 +58,7 @@ public sealed class Rules
         if (_lastDay >= 0 && daySec < _lastDay - 12 * 3600) _dayOffset += 86400; // 0時をまたいだ
         // ロープレ時刻を飛ばした（設定し直した）: 待ち始めの時刻が合わなくなるので、数え直す
         var jumped = _lastDay >= 0 && Math.Abs(daySec + _dayOffset - _now) > 600;
+        if (jumped) _clockJumps.Add((daySec + _dayOffset - _now) / 60);
         if (jumped)
         {
             _waiting.Clear();
@@ -697,7 +699,10 @@ public sealed class Rules
                 late.Add($"{(train.Length > 0 ? train : "-")}（{minutes}分遅れ・{(status.Length > 0 ? status : "状態不明")}）");
                 // 決まり「詰まりで消した」: 消したときに、進路待ち・信号の手前で止まっていた（止まったまま遅れて消えた＝詰まりのほどきでもほどけなかった形）。
                 // 消すと決まり「詰まり」に出なくなるので、消して先へ進んでも破りにする
-                if (Regex.IsMatch(status, "進路待ち|の手前で停止"))
+                // ロープレ時刻を飛ばしたために消えた列車は、詰まりではない（飛ばした瞬間に信号の手前にいただけ）。飛ばした分を引いた遅れが、消す決まりの
+                // 10分以内なら、飛ばす前は遅れて消える列車ではなかった。飛ばしたあとに詰まって消えた列車は、遅れが10分台なので、ここには入らない（区別できるように、25分より大きく飛ばしたときだけ）
+                var byJump = double.TryParse(minutes, out var m) && _clockJumps.Any(j => j > 25 && Math.Abs(m - j) <= 10);
+                if (!byJump && Regex.IsMatch(status, "進路待ち|の手前で停止"))
                     Report("詰まりで消した", train.Length > 0 ? train : "-", removed.Length > 200 ? removed[..200] : removed, once: removed);
                 continue;
             }
