@@ -525,11 +525,10 @@
   tick();
   setInterval(tick, 1000);
 
-  // 今の気温（平地の外気温。ロープレ時刻で変わるので1分ごとに読む）
+  // 今の気温と天候（平地の外気温。ロープレ時刻で変わるので1分ごとに読む）
   const readTemp = async () => {
     try {
-      const { outside } = await (await fetch("/api/clock", { cache: "no-store" })).json();
-      $("temp").textContent = outside == null ? "" : `気温 ${outside.toFixed(1)}℃`;
+      Gokko.climate($("temp"), await (await fetch("/api/clock", { cache: "no-store" })).json());
     } catch (e) { /* 読めなければ前のまま */ }
   };
   readTemp();

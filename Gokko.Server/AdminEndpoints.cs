@@ -17,6 +17,8 @@ public static class AdminEndpoints
 
     /// <summary>Hour: 時だけの簡易設定（0〜23）。分・秒は今の日本時間のまま、時だけをずらした時刻にする。</summary>
     public sealed record ClockRequest(string? Time, bool? Running, bool? Clear, double? Speed, int? Hour = null);
+    public sealed record ClimateRequest(string? Mode, double? Temp, string? Prefecture); // 外気温の決め方（司令用管理画面の気候設定）
+    public sealed record WeatherRequest(string? Weather);
     public sealed record CarManualRequest(string? Unyo, string? Text); // 車両の割り当てを手で決める（司令用管理画面）
     public sealed record CarDayRequest(string? Action); // 車両の割り当ての日（next・reset）
     public sealed record CarRepairRequest(string? Set, int Days); // 編成の修繕（日数。0 で取り消し）
@@ -366,6 +368,31 @@ public static class AdminEndpoints
         MapDiagramControls(admin);
         MapDiagramControls(dia);
         dia.MapPost("/clock", SetClock);
+        // 気候設定（外気温の決め方と、画面に出す天候）
+        dia.MapGet("/climate", async (CarMonitors monitors) =>
+        {
+            await monitors.RefreshPrefecturesAsync();
+            var c = monitors.Climate();
+            return Results.Ok(new
+            {
+                mode = c.Mode, temp = c.Temp, prefecture = c.Prefecture, weather = c.Weather,
+                prefectures = PrefectureTemps.Places.Select(p => new { name = p.Name, city = p.City, temp = monitors.PrefectureTemp(p.Name) is { } t ? Math.Round(t, 1) : (double?)null })
+            });
+        });
+        dia.MapPost("/climate", async (ClimateRequest req, CarMonitors monitors, IncidentManager incidents) =>
+        {
+            if (monitors.SetOutside(req.Mode, req.Temp, req.Prefecture) is { Length: > 0 } err) return Results.BadRequest(new { message = err });
+            if (req.Mode == CarMonitors.ModePrefecture) await monitors.RefreshPrefecturesAsync();
+            var c = monitors.Climate();
+            incidents.Note($"気候設定: 気温を{c.Mode switch { CarMonitors.ModeManual => $" {c.Temp:0.0}℃", CarMonitors.ModePrefecture => c.Prefecture, _ => "自動" }}にする");
+            return Results.Ok(new { ok = true });
+        });
+        dia.MapPost("/climate/weather", (WeatherRequest req, CarMonitors monitors, IncidentManager incidents) =>
+        {
+            if (monitors.SetWeather(req.Weather) is { Length: > 0 } err) return Results.BadRequest(new { message = err });
+            incidents.Note($"気候設定: 天候を{(string.IsNullOrEmpty(req.Weather) ? "出さない" : $"{req.Weather}にする")}");
+            return Results.Ok(new { ok = true });
+        });
         // 運行番号ごとの車両の割り当て（司令用管理画面の一覧）。日をまたいで輪のとおりにつなぐ
         dia.MapGet("/cars", (CarAssign cars) => Results.Ok(CarsView(cars)));
         // 車両を手で決める（司令用管理画面）。text が空なら手で決めたのを取り消す。次の日は、手で決めた車両から輪のとおりにつなぐ
@@ -771,7 +798,9 @@ public static class AdminEndpoints
             daySec = clock.Now?.TotalSeconds,
             speed = clock.Speed, // 止めているときも、前後の時刻は進む速さで直す（今がロープレ時刻の今になるように、5秒ごとに読み直す）
             running = clock.IsRunning,
-            outside = Math.Round(monitors.OutsideNow(), 1) // 平地の外気温（標高の差は足さない）
+            outside = Math.Round(monitors.OutsideNow(), 1), // 平地の外気温（標高の差は足さない）
+            place = monitors.PrefectureNow()?.Name,         // 都道府県の気温を使っているとき（画面は出典のリンクを付ける）
+            weather = monitors.Climate().Weather
         }));
 
         // 在線位置の画面（tid.html）・信号制御盤・タブレットが、開いている画面ごとに1秒に1回読む（11/22 のデバッグ運転で1分に約650回、

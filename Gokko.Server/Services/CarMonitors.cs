@@ -22,7 +22,7 @@ public sealed class TrainDisp
     public string Dest { get; set; } = "";
 }
 
-/// <summary>CarMonitor.json の中身。空調の設定と、外気温の手の値が入る。</summary>
+/// <summary>CarMonitor.json の中身。空調の設定と、気候設定（外気温の決め方・天候）が入る。</summary>
 public sealed class MonitorData
 {
     public Dictionary<string, CarSetting> Sets { get; set; } = new();
@@ -30,6 +30,10 @@ public sealed class MonitorData
     public Dictionary<string, TrainDisp> Disp { get; set; } = new();
     /// <summary>外気温の手の値（null なら自動）。</summary>
     public double? Outside { get; set; }
+    /// <summary>気温を使う都道府県（null なら使わない。手の値があればそちらが先）。</summary>
+    public string? Prefecture { get; set; }
+    /// <summary>画面に出す天候（null なら出さない）。</summary>
+    public string? Weather { get; set; }
     /// <summary>最後に見た日（CarAssign の何日目か）。</summary>
     public int LastDay { get; set; }
     /// <summary>くじを決めた日。</summary>
@@ -72,6 +76,7 @@ public sealed class CarMonitors : BackgroundService
     /// <summary>温度補正ができる形式か（"5320形" "5320" → 5320。4000形と 4000R形は分ける）。</summary>
     public static bool CanTempStep(string? model) => TempStepModels.Contains((model ?? "").Trim().Replace("形", "").Replace("系", ""));
 
+    private readonly PrefectureTemps? _temps;
     private readonly PlayerRegistry _players;
     private readonly CarAssign _cars;
     private readonly GameClock _clock;
@@ -104,8 +109,9 @@ public sealed class CarMonitors : BackgroundService
     private const string NotCrew = "乗務中の運転士・車掌だけが操作できます";
     private readonly Dictionary<string, (double Left, long At)> _budgets = new(); // 接続ID → 残りの回数（これ自体をロックする）
 
-    public CarMonitors(PlayerRegistry players, CarAssign cars, GameClock clock, RailData rail, CrewRelay relay, string dataDir, ILogger<CarMonitors> log, TimeProvider? time = null)
+    public CarMonitors(PlayerRegistry players, CarAssign cars, GameClock clock, RailData rail, CrewRelay relay, string dataDir, ILogger<CarMonitors> log, TimeProvider? time = null, PrefectureTemps? temps = null)
     {
+        _temps = temps;
         _time = time ?? TimeProvider.System;
         _savedAt = _time.GetTimestamp();
         _players = players;
@@ -191,15 +197,80 @@ public sealed class CarMonitors : BackgroundService
 
     // ---- 外気温 ----
 
-    /// <summary>今の外気温。手の値があればそれ、なければ月ごとの平均に、ロープレ時刻の1日の揺れ（14時ごろ最高・±4）を足す。</summary>
+    /// <summary>今の外気温。手の値があればそれ、都道府県を選んでいればその代表地点の今日の気温（ロープレ時刻のもの）、
+    /// どちらもないか気温が取れていなければ、月ごとの平均に、ロープレ時刻の1日の揺れ（14時ごろ最高・±4）を足す。</summary>
     public double OutsideNow()
     {
         double? manual;
         lock (_lock) manual = _data.Outside;
         if (manual is { } m) return m;
+        if (PrefectureNow() is { } p) return p.Temp;
         var month = DateTime.UtcNow.AddHours(9).Month;
         var mean = MonthMean[month - 1];
         return _clock.Now is { } t ? mean + 4 * Math.Cos((t.TotalHours - 14) / 24 * 2 * Math.PI) : mean;
+    }
+
+    /// <summary>使っている都道府県と、その気温。都道府県を使っていない・気温が取れていなければ null。</summary>
+    public (string Name, double Temp)? PrefectureNow()
+    {
+        string? name;
+        lock (_lock) name = _data.Outside == null ? _data.Prefecture : null;
+        return name != null && PrefectureTemp(name) is { } t ? (name, t) : null;
+    }
+
+    /// <summary>その都道府県の、今のロープレ時刻（設定していなければ日本時間）の気温。</summary>
+    public double? PrefectureTemp(string name) => _temps?.At(name, _clock.Now ?? DateTime.UtcNow.AddHours(9).TimeOfDay);
+
+    /// <summary>都道府県の気温が古くなっていれば取り直す。待つのは3秒まで（遅ければ、続きは裏で取る）。</summary>
+    public Task RefreshPrefecturesAsync() => _temps == null ? Task.CompletedTask : Task.WhenAny(_temps.RefreshAsync(), Task.Delay(TimeSpan.FromSeconds(3)));
+
+    // ---- 気候設定（司令用管理画面） ----
+
+    public const string ModeAuto = "auto", ModeManual = "manual", ModePrefecture = "prefecture";
+    public const double OutsideMin = -30, OutsideMax = 45;
+    public static readonly IReadOnlyList<string> Weathers = ["晴れ", "曇り", "雨", "雪"];
+
+    /// <summary>今の気候設定（決め方、手の値、都道府県、天候）。</summary>
+    public (string Mode, double? Temp, string? Prefecture, string? Weather) Climate()
+    {
+        lock (_lock) return (_data.Outside != null ? ModeManual : _data.Prefecture != null ? ModePrefecture : ModeAuto, _data.Outside, _data.Prefecture, _data.Weather);
+    }
+
+    /// <summary>外気温の決め方を変える。戻り値は、空なら成功、ほかは断った訳。</summary>
+    public string SetOutside(string? mode, double? temp, string? prefecture)
+    {
+        switch (mode)
+        {
+            case ModeAuto: (temp, prefecture) = (null, null); break;
+            case ModeManual:
+                if (temp is not (>= OutsideMin and <= OutsideMax)) return $"気温は {OutsideMin}〜{OutsideMax}℃で入力してください";
+                (temp, prefecture) = (Math.Round(temp.Value, 1), null);
+                break;
+            case ModePrefecture:
+                if (PrefectureTemps.Places.All(p => p.Name != prefecture)) return "都道府県を選んでください";
+                temp = null;
+                break;
+            default: return "気温の決め方が分かりません";
+        }
+        lock (_lock)
+        {
+            (_data.Outside, _data.Prefecture) = (temp, prefecture);
+            Save();
+        }
+        return "";
+    }
+
+    /// <summary>画面に出す天候を変える（空なら出さない）。戻り値は、空なら成功、ほかは断った訳。</summary>
+    public string SetWeather(string? weather)
+    {
+        if (string.IsNullOrEmpty(weather)) weather = null;
+        else if (!Weathers.Contains(weather)) return "天候は 晴れ・曇り・雨・雪 から選んでください";
+        lock (_lock)
+        {
+            _data.Weather = weather;
+            Save();
+        }
+        return "";
     }
 
     // ---- 標高による外気温の差（平地を基準に、山を登るほど寒い） ----
@@ -395,6 +466,7 @@ public sealed class CarMonitors : BackgroundService
             if (BuildLayout(p) is { } layout) layouts[layout.Train] = layout;
         }
 
+        if (Climate().Mode == ModePrefecture) _ = _temps?.RefreshAsync(); // 1秒ごとの処理は待たせない
         var outside = OutsideNow();
         lock (_lock)
         {

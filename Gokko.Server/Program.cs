@@ -110,6 +110,7 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<StateBroadcaster>(
 builder.Services.AddHostedService(sp => sp.GetRequiredService<AiTrains>());
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ServerLoad>());
 builder.Services.AddHostedService<RandomTokuhatsuService>();
+builder.Services.AddSingleton(sp => new PrefectureTemps(sp.GetRequiredService<ILogger<PrefectureTemps>>())); // 都道府県の気温（Open-Meteo。使うときだけ取る）
 builder.Services.AddSingleton(sp => ActivatorUtilities.CreateInstance<CarMonitors>(sp, dataDir)); // 号車ごとの空調の設定と室温（Data/CarMonitor.json。1秒ごとに動いている列車の室温を動かす）
 builder.Services.AddHostedService(sp => sp.GetRequiredService<CarMonitors>());
 builder.Services.AddHostedService<PhoneRadioTicker>();

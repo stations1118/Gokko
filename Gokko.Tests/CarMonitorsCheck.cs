@@ -15,6 +15,7 @@ namespace Gokko.Tests;
 ///  ・ゲームの車両の並びから、1号車の向きを決める
 ///  ・壊れた JSON は .bad に残して初めから始める。前の版が書いた JSON はそのまま読む
 ///  ・日が変わったら、編成番号のない列車の設定だけを捨てる
+///  ・気候設定（気温の決め方・天候）は保存される。都道府県の気温が取れないときは自動の気温にする
 ///  ・操作の回数は接続ごとに上限がある。操作は間隔を置いてまとめて保存し、サーバーを止めるときは必ず保存する
 /// </summary>
 public static class CarMonitorsCheck
@@ -24,7 +25,7 @@ public static class CarMonitorsCheck
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
         var dir = Path.Combine(root, "Gokko.Server", "Data");
-        foreach (var check in new Action<string, Action<bool, string>>[] { Operators, Display, Direction, BrokenJson, NewDay, Limit, Saving, TempStep })
+        foreach (var check in new Action<string, Action<bool, string>>[] { Operators, Display, Direction, BrokenJson, NewDay, Limit, Saving, TempStep, Climate, PrefectureData })
         {
             try { check(dir, Need); }
             catch (Exception e) { bad.Add($"{check.Method.Name}: {e}"); }
@@ -32,6 +33,97 @@ public static class CarMonitorsCheck
         Console.WriteLine($"号車ごとの空調と行先表示: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
         foreach (var b in bad) Console.WriteLine($"  ✗ {b}");
         return bad.Count == 0 ? 0 : 1;
+    }
+
+    /// <summary>気候設定: 決め方の切り替え、範囲外を断る、読み直しても残る。</summary>
+    private static void Climate(string dir, Action<bool, string> need)
+    {
+        using var w = new World(dir);
+        w.Clock.Set(new TimeSpan(14, 0, 0), false);
+        var auto = w.Monitors.OutsideNow();
+        need(w.Monitors.Climate() is { Mode: CarMonitors.ModeAuto, Weather: null }, "初めの気候設定が自動でない");
+        need(w.Monitors.SetOutside("manual", -2.04, null) == "" && w.Monitors.OutsideNow() == -2, "手動の気温にならない");
+        foreach (var t in new double?[] { null, double.NaN, -30.1, 45.1 }) need(w.Monitors.SetOutside("manual", t, null) != "", $"手動の気温 {t} を受け付けた");
+        need(w.Monitors.SetOutside("prefecture", null, "東京") != "" && w.Monitors.SetOutside(null, 1, null) != "" && w.Monitors.OutsideNow() == -2, "おかしい設定を受け付けた");
+        need(w.Monitors.SetWeather("雪") == "" && w.Monitors.SetWeather("霧") != "", "天候の選択がおかしい");
+        need(w.Reload().Climate() is { Mode: CarMonitors.ModeManual, Temp: -2, Weather: "雪" }, "気候設定が保存されていない");
+
+        need(w.Monitors.SetOutside("prefecture", null, "東京都") == "" && w.Monitors.PrefectureNow() == null && w.Monitors.OutsideNow() == auto, "気温が取れていないとき、自動の気温にならない");
+        var web = new FakeWeb(OpenMeteo(12));
+        var temps = new PrefectureTemps(NullLogger<PrefectureTemps>.Instance, web, w.Time);
+        temps.RefreshAsync().Wait();
+        var m = w.Reload(temps);
+        need(m.PrefectureNow() == ("東京都", 26.0) && m.OutsideNow() == 26, $"東京都の14時の気温が 26 でない: {m.OutsideNow()}"); // 13番目の地点（12）＋14時
+        need(m.SetOutside("auto", 5, "東京都") == "" && m.OutsideNow() == auto && m.SetWeather("") == "" && m.Climate() == (CarMonitors.ModeAuto, null, null, null), "自動に戻らない");
+    }
+
+    /// <summary>都道府県の気温: 間をつなぐ、おかしい答えを使わない、取り直す間隔。</summary>
+    private static void PrefectureData(string dir, Action<bool, string> need)
+    {
+        need(PrefectureTemps.Places.Count == 47 && PrefectureTemps.Places.Select(p => (p.Lat, p.Lon)).Distinct().Count() == 47 && PrefectureTemps.Places.Select(p => p.Name).Distinct().Count() == 47, "都道府県が47でない");
+        // 並びは北から南（隣り合う地点は離れすぎない）。同じ名前の別の土地の座標が入るのを捕まえる
+        foreach (var (a, b) in PrefectureTemps.Places.Zip(PrefectureTemps.Places.Skip(1)))
+            need(b.Name == "沖縄県" || Math.Abs(a.Lat - b.Lat) < 3.5 && Math.Abs(a.Lon - b.Lon) < 3.5, $"{a.Name} と {b.Name} の座標が離れすぎている");
+
+        var time = new FakeTime();
+        var web = new FakeWeb(OpenMeteo(0));
+        var temps = new PrefectureTemps(NullLogger<PrefectureTemps>.Instance, web, time);
+        need(temps.At("北海道", default) == null, "取る前に気温がある");
+        temps.RefreshAsync().Wait();
+        temps.RefreshAsync().Wait();
+        need(web.Count == 1, $"1時間たつ前に取り直した（{web.Count}回）");
+        need(temps.At("北海道", new TimeSpan(9, 30, 0)) == 9.5 && temps.At("北海道", new TimeSpan(23, 30, 0)) == 11.5 && temps.At("北海道", new TimeSpan(25, 0, 0)) == 1, "時刻の間の気温がおかしい");
+
+        foreach (var broken in new[] { "", "{}", "[]", OpenMeteo(0).Replace("23", "null"), OpenMeteo(0).Replace("23", "999") })
+        {
+            time.Advance(PrefectureTemps.Interval);
+            web.Body = broken;
+            temps.RefreshAsync().Wait();
+            need(temps.At("北海道", new TimeSpan(9, 0, 0)) == 9, "おかしい答えで、前の気温が消えた");
+        }
+        var count = web.Count;
+        temps.RefreshAsync().Wait();
+        need(web.Count == count, "失敗のすぐあとに取り直した");
+        time.Advance(PrefectureTemps.Retry);
+        temps.RefreshAsync().Wait();
+        need(web.Count == count + 1, "失敗から1分たっても取り直さない");
+
+        // 1地点だけ欠けた答え: その地点は前の値、ほかは新しい値
+        time.Advance(PrefectureTemps.Interval);
+        web.Body = OpenMeteo(12);
+        web.Body = web.Body.Remove(web.Body.IndexOf("23", StringComparison.Ordinal), 2).Insert(web.Body.IndexOf("23", StringComparison.Ordinal), "null");
+        temps.RefreshAsync().Wait();
+        need(temps.At("北海道", new TimeSpan(23, 0, 0)) == 23 && temps.At("東京都", default) == 12, "1地点だけ欠けた答えの扱いがおかしい");
+
+        // つながらない間は前の値を使い、1日たったらやめる。つながれば戻る
+        web.Down = true;
+        time.Advance(PrefectureTemps.Keep - TimeSpan.FromMinutes(1));
+        temps.RefreshAsync().Wait();
+        need(temps.At("東京都", default) == 12, "つながらないとき、1日たつ前に気温が消えた");
+        time.Advance(TimeSpan.FromMinutes(2));
+        temps.RefreshAsync().Wait();
+        need(temps.At("東京都", default) == null, "1日より古い気温を使っている");
+        web.Down = false;
+        time.Advance(PrefectureTemps.Retry);
+        temps.RefreshAsync().Wait();
+        need(temps.At("東京都", default) == 12, "つながったあと、気温が戻らない");
+    }
+
+    /// <summary>47地点の答え。どの地点も、h時の気温が h（add 番目の地点だけ h＋add）。</summary>
+    private static string OpenMeteo(int add) => "[" + string.Join(",", Enumerable.Range(0, 47).Select(i =>
+        "{\"hourly\":{\"temperature_2m\":[" + string.Join(",", Enumerable.Range(0, 24).Select(h => i == add ? h + add : h)) + "]}}")) + "]";
+
+    private sealed class FakeWeb(string body) : HttpMessageHandler
+    {
+        public string Body = body;
+        public int Count;
+        public bool Down;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            Count++;
+            if (Down) throw new HttpRequestException("つながらない");
+            return Task.FromResult(new HttpResponseMessage { Content = new StringContent(Body) });
+        }
     }
 
     private static readonly AcCommand Off = new() { Action = AcAction.Mode, Mode = AcMode.Off };
@@ -325,7 +417,7 @@ public static class CarMonitorsCheck
         }
 
         /// <summary>保存したファイルから作り直す。</summary>
-        public CarMonitors Reload() => new(Players, Cars, Clock, _rail, Relay, _temp.FullName, NullLogger<CarMonitors>.Instance, Time);
+        public CarMonitors Reload(PrefectureTemps? temps = null) => new(Players, Cars, Clock, _rail, Relay, _temp.FullName, NullLogger<CarMonitors>.Instance, Time, temps);
 
         /// <summary>Train に、編成番号のある車両（2両＋4両）を割り当てる。</summary>
         public void Assign()
@@ -362,6 +454,7 @@ public static class CarMonitorsCheck
         private long _ticks = TimeSpan.TicksPerDay;
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
         public override long GetTimestamp() => _ticks;
+        public override DateTimeOffset GetUtcNow() => new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero).AddTicks(_ticks);
         public void Advance(TimeSpan by) => _ticks += by.Ticks;
     }
 

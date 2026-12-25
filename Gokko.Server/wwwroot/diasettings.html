@@ -146,6 +146,11 @@
   #rpClock { font-family: "BIZ UDGothic", "BIZ UDゴシック", "Yu Gothic UI", monospace; font-size: 20px; font-weight: bold; font-variant-numeric: tabular-nums; }
   #rpClockNote { font-size: 12px; }
   #rpTemp { white-space: nowrap; }
+  #climateSec fieldset { border: 0; margin: 0 0 18px; padding: 0; }
+  #climateSec legend { padding: 0; margin-bottom: 6px; font-weight: bold; }
+  #clTemp label { display: flex; align-items: center; gap: 6px; min-height: 34px; }
+  #clWeather button { min-width: 64px; }
+  #clWeather button[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent); }
   input, select { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
   button { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
@@ -366,6 +371,22 @@
     </div>
     <div id="mode" style="margin-top:12px; padding-top:10px; border-top:1px solid var(--line); min-height:32px"></div>
   </section>
+  <section id="climateSec" data-fit="620" data-group="サーバー設定" data-title="気候設定">
+    <h2>気候設定</h2>
+    <form id="clTemp"><fieldset>
+      <legend>気温</legend>
+      <label title="今の月の平均気温から、ロープレ時刻に合わせて上下します"><input type="radio" name="clMode" value="auto">自動</label>
+      <label title="今日の気温を、ロープレ時刻に合わせて使います"><input type="radio" name="clMode" value="prefecture">都道府県 <select id="clPref" aria-label="都道府県"></select></label>
+      <label><input type="radio" name="clMode" value="manual">手動 <input id="clManual" type="number" min="-30" max="45" step="0.1" style="width:80px" aria-label="気温">℃</label>
+      <div class="row" style="margin-top:6px"><button class="primary">反映</button><span id="clNote" class="muted"></span></div>
+      <a class="muted" href="https://open-meteo.com/" target="_blank" rel="noopener">Weather data by Open-Meteo.com</a> <a class="muted" href="https://creativecommons.org/licenses/by/4.0/deed.ja" target="_blank" rel="noopener">CC BY 4.0</a>
+    </fieldset></form>
+    <fieldset>
+      <legend>天候</legend>
+      <div class="row" id="clWeather"><button data-w="晴れ">晴れ</button><button data-w="曇り">曇り</button><button data-w="雨">雨</button><button data-w="雪">雪</button><button data-w="">表示しない</button></div>
+      <div class="row"><button id="clSpin">ルーレットを回す</button></div>
+    </fieldset>
+  </section>
   <section id="stationModeSec" data-fit="620" data-group="進路・信号" data-title="駅解放切替">
     <h2>駅解放切替</h2>
     <div id="stationModes"></div>
@@ -468,8 +489,7 @@
     const tick = () => {
       document.getElementById("rpClock").textContent = GokkoClock.fmt(GokkoClock.now(), true);
       document.getElementById("rpClockNote").textContent = GokkoClock.isSet() ? "ロープレ時刻" : "実時刻（ロープレ時刻 未設定）";
-      const outside = GokkoClock.raw()?.outside;
-      document.getElementById("rpTemp").textContent = outside == null ? "" : `気温 ${outside.toFixed(1)}℃`;
+      Gokko.climate(document.getElementById("rpTemp"), GokkoClock.raw());
     };
     GokkoClock.ready.then(tick); setInterval(tick, 250);
   })();
@@ -995,6 +1015,54 @@
   $("randomOn").onclick = () => randomAct(true);
   $("randomOff").onclick = () => randomAct(false);
 
+  // 気候設定（気温の決め方と、天候）。入力の途中は、読み直しで上書きしない
+  let climateEditing = false, spinning = false;
+  const showWeather = (w) => $("clWeather").querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.w === w));
+  async function refreshClimate() {
+    if (!key && !crewToken) return;
+    let c;
+    try { c = await api("GET", "/climate"); } catch (e) { return; /* 読めないときは、上の接続の表示に任せる */ }
+    if (!spinning) showWeather(c.weather || "");
+    $("clNote").textContent = c.mode === "prefecture" && c.prefectures.find((p) => p.name === c.prefecture)?.temp == null ? "気温を取得できないため、自動の気温を使っています" : "";
+    if (climateEditing) return;
+    setHtml($("clPref"), c.prefectures.map((p) => `<option value="${esc(p.name)}">${esc(p.name)}（${esc(p.city)}）${p.temp == null ? "" : ` ${p.temp.toFixed(1)}℃`}</option>`).join(""));
+    $("clPref").value = c.prefecture || "東京都";
+    if (c.temp != null) $("clManual").value = c.temp;
+    $("clTemp").elements.clMode.value = c.mode;
+  }
+  $("clTemp").addEventListener("input", (ev) => {
+    climateEditing = true;
+    if (ev.target === $("clPref")) $("clTemp").elements.clMode.value = "prefecture";
+    if (ev.target === $("clManual")) $("clTemp").elements.clMode.value = "manual";
+  });
+  $("clTemp").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const mode = $("clTemp").elements.clMode.value;
+    const r = await act("POST", "/climate", { mode, temp: mode === "manual" && $("clManual").value !== "" ? Number($("clManual").value) : null, prefecture: mode === "prefecture" ? $("clPref").value : null });
+    if (!r) return; // 断られたときは、入力を残す
+    climateEditing = false;
+    await Promise.all([refreshClimate(), GokkoClock.sync()]);
+  });
+  async function setWeather(weather) {
+    await act("POST", "/climate/weather", { weather });
+    await Promise.all([refreshClimate(), GokkoClock.sync()]);
+  }
+  $("clWeather").addEventListener("click", (ev) => { const b = ev.target.closest("button"); if (b && !spinning) setWeather(b.dataset.w); });
+  // ルーレット: 4つの天候を順に光らせ、だんだん遅くして止める。止まった天候を送る
+  $("clSpin").onclick = async () => {
+    if (spinning) return;
+    spinning = true;
+    const all = [...$("clWeather").querySelectorAll("button"), $("clSpin")], weathers = all.map((b) => b.dataset.w).filter(Boolean);
+    all.forEach((b) => { b.disabled = true; });
+    const hit = Math.floor(Math.random() * weathers.length), steps = 16 + hit;
+    if (!matchMedia("(prefers-reduced-motion: reduce)").matches)
+      for (let i = 0; i < steps; i++) { showWeather(weathers[i % weathers.length]); await new Promise((ok) => setTimeout(ok, 60 + 340 * (i / steps) ** 3)); }
+    showWeather(weathers[hit]);
+    try { await setWeather(weathers[hit]); }
+    finally { spinning = false; all.forEach((b) => { b.disabled = false; }); refreshClimate(); }
+  };
+  refreshClimate(); setInterval(refreshClimate, 30000);
+
   // サーバーの負荷（5秒ごと。見るだけ）
   function drawLoad(canvas, series, opts) {
     const dpr = window.devicePixelRatio || 1;
@@ -1047,7 +1115,7 @@
       drawLoad($("loadBc"), [{ values: h.map((x) => x.broadcastAvgMs), color: "--accent" }, { values: h.map((x) => x.broadcastMaxMs), color: "--danger", dash: true }], { count, min: 5 });
     } catch (e) { $("loadNote").textContent = e.message; }
   }
-  $("saveKey").addEventListener("click", () => { refreshRandom(); refreshLoad(); });
+  $("saveKey").addEventListener("click", () => { refreshRandom(); refreshLoad(); refreshClimate(); });
 
   refresh();
   refreshRandom(); setInterval(refreshRandom, 5000); // ほかの司令員・管理画面が切り替えたときも出す
