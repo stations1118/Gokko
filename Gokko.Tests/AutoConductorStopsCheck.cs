@@ -1,3 +1,4 @@
+using System.Net;
 using Gokko.Client;
 using Gokko.Common;
 using Gokko.Server;
@@ -69,6 +70,7 @@ public static class AutoConductorStopsCheck
         private long _now;
         private bool _closed = true;
 
+        public bool SignalClear { get; set; } = true;
         public List<string> Pressed { get; } = [];
         public List<string> Noticed { get; } = [];
         public StopDistanceResult Last { get; private set; } = StopDistanceResult.Nothing;
@@ -94,7 +96,7 @@ public static class AutoConductorStopsCheck
             var door = StopDistance.DoorFor(Table, Last, position != null);
             _conductor.Step(new AutoConductorInput(true, speed, _closed, TimeSpan.FromHours(10) + TimeSpan.FromMilliseconds(_now), Last.Key, Last.Station,
                 index < 0 ? "" : plan.Kind(Last.Station, scenario, number, terminal), null, terminal && !StopPlan.ShuntsNext(applied, index), door?.Side,
-                door == null ? null : position is { } p ? StopDistance.WithinDoor(p, null, door.Before, door.After) : StopDistance.WithinDoor(Last.Remaining, Last.Game, door.Before, door.After), true,
+                door == null ? null : position is { } p ? StopDistance.WithinDoor(p, null, door.Before, door.After) : StopDistance.WithinDoor(Last.Remaining, Last.Game, door.Before, door.After), SignalClear,
                 Last.Kind == StopDistanceKind.None ? null : position ?? Last.Remaining), _now);
             _now += 100;
             return this;
@@ -313,6 +315,13 @@ public static class AutoConductorStopsCheck
                 need(r.Pressed.SequenceEqual(once) && !r.Messages.Any(m => m.Contains("開いたまま")), $"{number}: 引上線では開けない（{string.Join("・", r.Pressed)}、{string.Join("・", r.Messages)}）");
             }
 
+        // 入換の信号機が停止の間は開けたまま待ち、開いたら閉める
+        var wait = new Ride([.. Line().Take(3), new("丙引上線", "丙駅5番上り", true, 2400, true)], Plan(dia), "101") { SignalClear = false }.RunTo(2000, "丙出発1", ["丙1T"]);
+        need(wait.Pressed.SequenceEqual(["DoorOpnLeft"]) && wait.Messages.Count == 0, $"入換の信号機が停止の間は、開けたまま待つ（{string.Join("・", wait.Pressed)}、{wait.Note}）");
+        wait.SignalClear = true;
+        for (var i = 0; i < 300; i++) wait.Step(2000, 0, ["丙1T"], new GameSignal("丙出発1", "G", 10));
+        need(wait.Pressed.SequenceEqual(once), $"入換の信号機が開いたら閉める（{string.Join("・", wait.Pressed)}、{wait.Note}）");
+
         foreach (var number in new[] { "101", "回101" })
         {
             var stay = new Ride([.. Line().Take(3)], Plan(dia), number).RunTo(2000, "丙出発1", ["丙1T"]);
@@ -336,7 +345,28 @@ public static class AutoConductorStopsCheck
         need(t?.Find("down", "戊", "3", 20) == 8020.5, "番線の行がなければ番線のない行");
         need(t?.Find("down", "戊", "1", 40) == null, "番線の行にない offset は、足し引きも番線のない行への読み替えもしない");
         need(t?.Find("up", "戊", "1", 0) == null && t?.Find("up", "己", "", 0) == null, "方向・駅の行がなければ null");
+
+        // 読み込み: 合い札を付けて読む。サーバーに表がないときだけ Missing
+        (StopPositionTable? Table, bool Missing) Load(HttpStatusCode status, string body, string token = "tok", bool fail = false)
+        {
+            using var http = new HttpClient(new Reply(req =>
+                fail ? throw new HttpRequestException() : new HttpResponseMessage(req.Headers.GetValues("X-Crew-Token").Single() == "tok" ? status : HttpStatusCode.Unauthorized) { Content = new StringContent(body) }));
+            return StopPositionTable.LoadAsync(http, "http://localhost/", token).GetAwaiter().GetResult();
+        }
+        need(Load(HttpStatusCode.OK, PositionCsv) is { Table.Count: 9, Missing: false }, "読めたら表を返す");
+        need(Load(HttpStatusCode.NotFound, "") is { Table: null, Missing: true }, "404 は表がない");
+        need(Load(HttpStatusCode.OK, PositionCsv, "old") is { Table: null, Missing: false } && Load(HttpStatusCode.OK, "", fail: true) is { Table: null, Missing: false }
+            && Load(HttpStatusCode.OK, PositionCsv, "合い\n札") is { Table: null, Missing: false }, "未ログイン・通信エラー・使えない合い札は、あとで取り直す");
         need(StopPositionTable.Parse("<html></html>") == null && StopPositionTable.Parse("") == null && StopPositionTable.Parse("up,乙,,x,1\nup,乙,,0,NaN\nup,,,0,1\nleft,乙,,0,1") == null, "読める行がなければ null");
+    }
+
+    private sealed class Reply(Func<HttpRequestMessage, HttpResponseMessage> answer) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await Task.Yield();
+            return answer(request);
+        }
     }
 
     /// <summary>残りの向き・両数・使わない条件。</summary>
@@ -365,6 +395,21 @@ public static class AutoConductorStopsCheck
         var frozen = new StopPositionMeter { Table = StopPositionTable.Parse(PositionCsv) };
         double? F(double traveled, double km) => frozen.Update(up with { Remaining = 2000 - traveled }, 0, 6, traveled, 60, new GamePosition(km, traveled, 0), 0);
         need(Is(F(1900, 51900), 100) && Is(F(1904, 51904), 96) && F(1912, 51904) == null && Is(F(1920, 51920), 80), "位置の更新が止まっている間は使わない");
+        need(Is(F(1924, 51920), 76), "止まったとみなすまでの間も、位置が最後に変わったところから走った距離で数える");
+
+        // ゲームが列車を動かしたとき、位置のデータが先に届いても、あとに届いても、残りは停目までの距離とずれない
+        var held = new StopPositionMeter { Table = StopPositionTable.Parse(PositionCsv) };
+        double? H(double traveled, double kilometer, double at, double speed = 0, string key = "k", double rough = double.NaN) =>
+            held.Update(up with { Key = key, Remaining = double.IsNaN(rough) ? 2000 - traveled : rough }, 0, 6, traveled, speed, new GamePosition(kilometer, at, 0), 0);
+        need(Is(H(2008, 52008, 2008), -8) && Is(H(2000, 52008, 2008), 0) && Is(H(2000, 52000, 2000), 0), "走った距離が先に動いても、残りは 0m");
+        held.Reset();
+        need(Is(H(2008, 52008, 2008), -8) && Is(H(2008, 52000, 2000), -8) && Is(H(2000, 52000, 2000), 0), "位置のデータが先に届いても、走った距離が動くまでは -8m のまま");
+
+        // 止まっている間に使い始めたら、位置が飛んでも・信号機の値が変わっても使い続ける。走り出す・駅が変わると、使い始める条件から見直す
+        held.Reset();
+        need(Is(H(2001, 52001, 2001), -1) && Is(H(2001, 60000, 2001), -1) && Is(H(2001, 52001, 2001, rough: 20), -1), "止まっている間は使い続ける");
+        need(H(2001, 52001, 2001, speed: 2, rough: 20) == null, "走り出したら見直す");
+        need(Is(H(2001, 52001, 2001), -1) && H(2001, 52001, 2001, key: "k2", rough: 20) == null, "駅が変わったら見直す");
     }
 
     /// <summary>位置から出した残りで開ける・開けない。信号機は停目から 2.5m ずれた所にあるものとして走らせる（開く幅は 1m）。</summary>

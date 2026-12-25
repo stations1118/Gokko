@@ -66,7 +66,7 @@ public sealed class StopPositionTable
 /// <summary>
 /// 自列車の位置と停止位置の表から出す、停目までの残り（m。手前がプラス）。自動車掌が使う。
 /// どの駅・番線の停目かは <see cref="StopDistance"/> の結果で決める。出せないときは null を返し、呼ぶ側は信号機から出した残りを使う。
-/// ・位置はデータが届いた時点のものなので、そのあと走った距離の分を進める（ゲームが列車を停目へ動かしたときも、走った距離が同じだけ動く）
+/// ・位置は、最後に変わったデータのものから、そのあと走った距離の分を進める（ゲームが列車を停目へ動かしたときも、走った距離が同じだけ動く）
 /// ・信号機から出した残りと大きく食い違えば使わない（位置の基準が違う線、駅・番線の取り違え）
 /// ・止まっている間に一度この残りを使ったら、走り出すまで使い続ける（位置が途切れても信号機の方式へ戻さず、ドアの判定が往復しないようにする）
 /// </summary>
@@ -86,7 +86,7 @@ public sealed class StopPositionMeter
 
     public StopPositionTable? Table { get; set; }
 
-    private GamePosition? _changed; // 位置が最後に変わったときのデータ
+    private GamePosition? _changed; // 位置が最後に変わったときのデータ（残りはここから数える）
     private (string Key, string Track, int Cars, double At)? _held; // 止まってから使っている停目（At は停目の位置を走った距離で）
 
     public void Reset()
@@ -103,7 +103,7 @@ public sealed class StopPositionMeter
         if (stop.Kind == StopDistanceKind.None) return null;
 
         double? remaining = null;
-        if (!frozen && position is { Kilometer: >= 0 } p && now - p.ReceivedMs <= MaxAgeMs && offset is { } o
+        if (!frozen && position is { Kilometer: >= 0 } latest && now - latest.ReceivedMs <= MaxAgeMs && _changed is { } p && offset is { } o
             && Table?.Find(stop.Dir, stop.Station, stop.Track, o) is { } target)
             remaining = (stop.Dir == "up" ? target - p.Kilometer : p.Kilometer - target) - (traveled - p.Traveled);
 
@@ -123,7 +123,7 @@ public sealed class StopPositionMeter
     private bool Frozen(GamePosition? p)
     {
         if (p == null) return false;
-        if (_changed == null || p.Kilometer != _changed.Kilometer || p.Traveled < _changed.Traveled - FrozenMeters)
+        if (_changed == null || p.Kilometer != _changed.Kilometer)
         {
             _changed = p;
             return false;
