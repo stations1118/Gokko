@@ -112,6 +112,10 @@
   /* 欄は枠いっぱいの大きさ。中身が増えたり文字が大きくなったりしても、欄の中だけで縦に送る */
   /* 縦のスクロールバーの分はいつも空けておく（件数が増えてバーが出ても、中身の幅が変わらないように） */
   main > section { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+  /* ダイヤグラムは、欄の高さに収めて図の中でスクロールする（時刻の行を上下に固定するため。diagrammarker.html） */
+  #diagramSec:not(.dl-off) { display: flex; flex-direction: column; overflow: hidden; }
+  #diagramSec > h2 { flex: none; }
+  #diagramFrame { flex: 0 1 auto; min-height: 0; }
   /* 1つの欄の中を左右に分ける（通告の発行待ち｜受領）。左右それぞれの中で送る */
   /* 横いっぱいの枠（dl-wide）では左右、ほかの枠では上下に並べる。枠の幅では変えない */
   main > section.dl-pair { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: minmax(0, 1fr); gap: 0; padding: 0; overflow: hidden; }

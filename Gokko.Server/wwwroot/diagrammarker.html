@@ -24,9 +24,14 @@
   * { box-sizing: border-box; }
   body { margin: 0; padding: 12px 16px; background: var(--panel); color: var(--text); font: 14px/1.5 "Yu Gothic UI", "Hiragino Sans", system-ui, sans-serif; }
   body.embed { padding: 0; }
-  /* 埋め込み: 上のボタンは3行に固定し、枠が細いときは、並びを変えずに縮める（下限75%。それより細ければ横に送る） */
-  body.embed #diagramFilter { display: block; overflow-x: auto; margin-bottom: 6px; }
-  body.embed .dg-line { display: flex; flex-wrap: nowrap; gap: 6px; margin-bottom: 4px; white-space: nowrap; }
+  /* 画面の高さに収め、図（#diagram）の中だけでスクロールする（時刻の行を上下に固定するため） */
+  body { height: 100vh; display: flex; flex-direction: column; }
+  #main:not([hidden]) { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  #main > * { flex: none; }
+  #main > #diagram { flex: 0 1 auto; min-height: 140px; }
+  /* 埋め込み: 枠が細いときは、上のボタンを縮める（下限75%）。それより細ければ、まとまりごとに折り返す */
+  body.embed #diagramFilter { display: block; margin-bottom: 6px; }
+  body.embed .dg-line { display: flex; flex-wrap: wrap; gap: 4px 6px; margin-bottom: 4px; white-space: nowrap; }
   body.embed .dg-group { flex: none; flex-wrap: nowrap; }
   input, button, select { font: inherit; color: inherit; }
   input, select { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
@@ -83,7 +88,8 @@
     const f = $("diagramFilter");
     f.className = "row";
     $("main").insertBefore(f, $("diagram"));
-    const fit = () => { f.style.zoom = Math.min(1, Math.max(0.75, document.documentElement.clientWidth / 780)); };
+    const BAR_W = 1060; // 上のボタンが1行に収まる幅 px（縮めたときの文字幅の丸めの余裕を含む）
+    const fit = () => { f.style.zoom = Math.min(1, Math.max(0.75, document.documentElement.clientWidth / BAR_W)); };
     window.addEventListener("resize", fit); fit();
     $("tools").remove();
     $("login").remove();
@@ -142,8 +148,10 @@
   let lastHeight = 0;
   function tellHeight() {
     if (!embed || window.parent === window) return;
-    // documentElement の高さは iframe の高さに引きずられて伸び続けることがあるので、本体（body）の高さで測る
-    const h = Math.ceil(document.body.getBoundingClientRect().height) + 2;
+    // 図をスクロールなしで全部出せる高さ。body は iframe の高さに合わせて縮むので、図の中身から求める（親の枠がそれより低ければ、図の中でスクロールする）
+    const box = $("diagram"), r = box.getBoundingClientRect();
+    const inner = [...box.children].reduce((sum, c) => sum + c.offsetHeight, 0) + box.offsetHeight - box.clientHeight;
+    const h = Math.ceil(r.top + scrollY + inner + $("diagramTip").offsetHeight) + 2;
     if (h === lastHeight) return;
     lastHeight = h;
     window.parent.postMessage({ gokkoDiagramHeight: h }, location.origin);
@@ -178,6 +186,7 @@
   }
 
   window.addEventListener("resize", tellHeight);
+  if (embed) new ResizeObserver(tellHeight).observe($("diagramFilter")); // ［設定］の開閉・折り返し
   let polling = false; const poll = async () => { if (polling) return; polling = true; try { await refresh(); } finally { polling = false; } }; // 前の読み込みが終わっていなければ重ねて投げない（サーバーが遅いとき、要求が積み重なって配信まで詰まるため）
   // この画面は、裏にあっても読み続ける（◆の窓は別の窓なので、この画面が後ろに隠れている間も中身を新しくする）
   GokkoClock.ready.then(() => { poll(); setInterval(poll, 1000); });

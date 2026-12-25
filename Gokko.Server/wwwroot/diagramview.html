@@ -23,6 +23,11 @@
   * { box-sizing: border-box; }
   body { margin: 0; padding: 12px 16px; background: var(--panel); color: var(--text); font: 14px/1.5 "Yu Gothic UI", "Hiragino Sans", system-ui, sans-serif; }
   body.embed { padding: 0; }
+  /* 画面の高さに収め、図（#diagram）の中だけでスクロールする（時刻の行を上下に固定するため） */
+  body { height: 100vh; display: flex; flex-direction: column; }
+  #main:not([hidden]) { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  #main > * { flex: none; }
+  #main > #diagram { flex: 0 1 auto; min-height: 140px; }
   input, button, select { font: inherit; color: inherit; }
   input, select { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
   button { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }

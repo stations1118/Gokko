@@ -15,6 +15,7 @@
 /* ダイヤグラムの絞り込み・大きさのボタン（diapanel.js が書く）を帯の中に並べる。枠の付いたまとまりは、区切り線にする */
 #tools #diagramFilter { display: contents; }
 #tools #diagramFilter .dg-group { border: none !important; border-radius: 0 !important; padding: 0 0 0 6px !important; border-left: 1px solid #4d5c57 !important; }
+#tools #diagramFilter .dg-line + .dg-line::before { content: ""; flex-basis: 100%; } /* ［設定］の行は、次の段から始める */
 #tools #diagramFilter .dg-line:first-child .dg-group:first-child { border-left: none !important; padding-left: 0 !important; }
 #tools #diagramFilter .dg-group > span:first-child { color: #9fb0a9 !important; }
 #tools .dg-set b { color: #fff; }
