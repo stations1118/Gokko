@@ -161,6 +161,38 @@ public static partial class RelayCheck
             a.Lever("12", "L"); a.Wait(15);
             a.Need(a.Set.Contains("12L"), "そろったら、高見沢から下りが出られる");
         });
+        foreach (var panel in new[] { true, false })
+        foreach (var name in new[] { "6R", "7R", "8R" })
+            yield return ($"三郷〜赤山町の単線: 赤山町 {name}（{(panel ? "信号制御盤" : "人間卒業モード")}）と三郷 12L は、先に取ったほうだけが開通する", () =>
+            {
+                foreach (var misatoFirst in new[] { false, true })
+                {
+                    var claims = new SectionClaims();
+                    var a = new Board(root, "TH58", !panel, "relaypanel", claims: claims); var m = new Board(root, "TH57", true, "ctc", claims: claims);
+                    void Both(int sec) { for (var i = 0; i < sec; i++) { a.Wait(1); m.Wait(1); } }
+                    void Akayama()
+                    {
+                        var r = a.Data.Routes.First(x => x.Name == name);
+                        if (panel) { a.Op("area", "99", "R"); a.Directions(r); a.Lever(r.Lever, r.Side); a.Dest(r.Dest!); } else a.Op("take", name);
+                    }
+                    if (misatoFirst) { m.Op("take", "12L"); Both(40); Akayama(); } else { Akayama(); Both(40); m.Op("take", "12L"); }
+                    Both(40);
+                    m.Need(m.Set.Contains("12L") == misatoFirst && a.Set.Contains(name) == !misatoFirst, $"{(misatoFirst ? "三郷" : "赤山町")}が先: 赤山町 {string.Join("・", a.Set)}、三郷 {string.Join("・", m.Set)}");
+                    if (misatoFirst) m.Op("cancel", "12L"); else if (panel) a.Lever(name[..^1], "N"); else a.Op("cancel", name);
+                    Both(40);
+                    m.Need(m.Set.Contains("12L") == !misatoFirst && a.Set.Contains(name) == misatoFirst, "先の進路を取り消したら、待っていた進路が開通する");
+                }
+            });
+        foreach (var name in new[] { "1RD5", "1RD6" })
+            yield return ($"駒野 {name}: 43号が反位のままでも、43ロT に列車がいれば進行にならない。列車が抜けたら進行になる", () =>
+            {
+                var b = Open("TH75"); var r = b.Data.Routes.First(x => x.Name == name);
+                b.Take(r); b.Until(name, 20); b.Lever("1", "N"); b.Wait(5);
+                b.Need(b.Point("43") == "R" && !b.Set.Contains(name), "取り消したあと、43号は反位のまま");
+                b.Occ("TH75_43ロT"); b.Lever("1", "R"); b.Dest(r.Dest!); b.Wait(20); b.Need(!b.Go(name), "43ロT に列車がいるのに進行になった");
+                b.Occ(""); b.Until(name, 10);
+                b.Occ("TH75_43ロT"); b.Wait(1); b.Need(!b.Go(name), "開通したあと 43ロT に列車が入っても進行のまま");
+            });
         yield return ("方向てこ: 人間卒業モードの駅（てこを倒せない）は、そろうかどうかに数えない", () =>
         {
             var b = Open("TH62");
@@ -326,12 +358,37 @@ public static partial class RelayCheck
             b.Run("TH76_27T", 2, "TH76_24T", 2, "TH76_21ロT", 2, "TH76_21イT", 2, "TH76_5LCT", 2);
             b.Dest("A"); b.Until("5LA", 5, never: "5LC");
         });
-        yield return ("館浜: 着点の区分は、てこを戻して30秒で解ける。その前は解けない", () =>
+        yield return ("新野崎 23R: 着点の区分は、てこを戻して30秒で解ける。その前は解けない", () =>
+        {
+            var b = Open("TH67");
+            b.Lever("23", "R"); b.Dest(b.Data.Routes.First(r => r.Name == "23R").Dest!); b.Until("23R", 10);
+            b.Run("TH67_33イT", 2, "TH67_36ロT", 2); b.Lever("23", "N"); b.Occ("TH67_23RT");
+            b.Wait(29); b.Need(b.Set.Contains("23R"), "29秒ではまだ解けない"); b.Wait(2); b.Need(b.Set.Count == 0, "30秒で解ける");
+        });
+        yield return ("館浜 5LC: 着点の区分がない進路は、手前の区分を抜けたら、30秒を待たずに解ける", () =>
         {
             var b = Open("TH76");
             b.Lever("5", "L"); b.Dest("C"); b.Until("5LC", 10);
-            b.Run("TH76_27T", 2, "TH76_24T", 2, "TH76_21ロT", 2, "TH76_21イT", 2); b.Lever("5", "N"); b.Occ("TH76_5LCT");
-            b.Wait(29); b.Need(b.Set.Contains("5LC"), "29秒ではまだ解けない"); b.Wait(2); b.Need(b.Set.Count == 0, "30秒で解ける");
+            b.Run("TH76_27T", 2, "TH76_24T", 2, "TH76_21ロT", 2); b.Lever("5", "N"); b.Run("TH76_21イT TH76_5LCT", 40);
+            b.Need(b.Set.Contains("5LC"), "21イT に列車がいる間は解けない"); b.Occ("TH76_5LCT"); b.Wait(1); b.Need(b.Set.Count == 0, "着点だけになったら解ける");
+        });
+        yield return ("津崎 3L: 最後の区分の 22T に列車がいる間は、30秒たっても解けず、6LD を取れない", () =>
+        {
+            var b = Open("TH71");
+            b.Directions(b.Data.Routes.First(r => r.Name == "3L")); b.Lever("3", "L"); b.Dest(b.Data.Routes.First(r => r.Name == "3L").Dest!); b.Until("3L", 40);
+            b.Occ("TH71_22T"); b.Wait(1); b.Lever("3", "N"); b.Lever("6", "L"); b.Dest(b.Data.Routes.First(r => r.Name == "6LD").Dest!); b.Wait(60);
+            b.Need(b.Set.Contains("3L") && !b.Set.Contains("6LD"), "22T に列車がいる間は 3L が残る"); b.Occ("TH71_TST"); b.Until("6LD", 10, never: "3L");
+        });
+        yield return ("館浜 5LA: 駒野の 3L で出る列車が接近区間にいれば、てこを戻しても60秒解けない。3L がなく駒野の5番線にいるだけなら、すぐ解ける", () =>
+        {
+            foreach (var open in new[] { true, false })
+            {
+                var b = Open("TH76"); b.Neighbor = open ? ["駒野連動装置/3L"] : []; b.NeighborPoints = new() { ["TH75_41"] = open ? "R" : "N", ["TH75_43"] = open ? "R" : "N" };
+                b.Lever("5", "L"); b.Dest("A"); b.Until("5LA", 10); b.Occ("TH75_5T"); b.Wait(1); b.Lever("5", "N"); b.Wait(2);
+                b.Need(b.Set.Contains("5LA") == open, open ? "3L が開通していれば、すぐには解けない" : "3L が開通していなければ、すぐ解ける");
+                if (!open) continue;
+                b.Occ("TH75_43イT"); b.Wait(55); b.Need(b.Set.Contains("5LA"), "57秒ではまだ解けない"); b.Wait(5); b.Need(!b.Set.Contains("5LA"), "60秒で解ける");
+            }
         });
         yield return ("新野崎 25LC: 着点 SC でも取れ、ゲームの 21L も送る。引上線に戻る列車に続けて 25LD が取れる", () =>
         {
@@ -422,6 +479,7 @@ public static partial class RelayCheck
             var r = b.Data.Routes.First(x => x.Name == "1RA"); var r2 = b.Data.Routes.First(x => x.Name == "1RB");
             b.Lever(r.Lever, r.Side); b.Dest(r.Dest!); b.Until("1RA", 10);
             foreach (var g in r.Groups) { b.Occ(string.Join(' ', g)); b.Wait(2); }
+            b.Occ(End(r)); b.Wait(1);
             b.Need(b.Sig(r.Lever) == "N", "てこは定位に戻っている");
             b.Lever(r.Lever, r.Side); b.Dest(r2.Dest!); b.Need(b.Request(r.Lever) == "1RB" || b.Set.Contains("1RB"), "1RB を選べる");
             b.Until("1RB", 40, never: "1RA");
@@ -431,12 +489,12 @@ public static partial class RelayCheck
             var b = Open("TH76", graduate: true);
             b.Op("take", "5LC"); b.Until("5LC", 10);
             b.Need(b.TryOp("take", "5LA")?.Contains("先に取り消して") == true, "取ってある間は断る");
-            b.Run("TH76_27T", 2, "TH76_24T", 2, "TH76_21ロT", 2, "TH76_21イT", 2, "TH76_5LCT", 2);
+            b.Run("TH76_27T", 2, "TH76_24T", 2, "TH76_21ロT", 2, "TH76_21イT", 2);
             b.Need(b.Sig(b.Data.Routes.First(x => x.Name == "5LC").Lever) == "N", "列車が進んだら、自動進路構成と同じく、てこは自分で定位へ戻る（取り消さなくても消える）");
             b.Wait(1);
             b.Need(b.TryOp("cancel", "5LC")?.Contains("列車が中にいる") == true, "取り消しても、列車がいる間は残る");
             b.Need(b.TryOp("take", "5LA")?.Contains("列車が中にいる") == true, "残っている間は断る（取り消せないので、取り消せとは言わない）");
-            b.Wait(30); b.Op("take", "5LA"); b.Until("5LA", 5);
+            b.Occ("TH76_5LCT"); b.Wait(1); b.Op("take", "5LA"); b.Until("5LA", 5);
             b.Op("cancel", "5LA"); b.Wait(1); b.Need(b.Set.Count == 0, "列車がいなければ、取り消すとすぐ解ける");
         });
 
@@ -465,8 +523,10 @@ public static partial class RelayCheck
                         b.Occ(string.Join(' ', r1.Groups.Skip(i).Take(2).SelectMany(g => g))); b.Wait(1);
                         b.SafeFollow(r1, r2, what);
                     }
+                    // 着点が鎖錠の区分に入っていない進路は、着点だけになるまで進める
+                    if (!r1.Groups[^1].Contains(End(r1))) b.Occ(End(r1));
                     // 着点の回路を使わず、過走余裕の転てつ器を動かさない進路なら、着点の30秒を待たずに取れる（転換の4秒＋踏切の現示時素）
-                    var waits = r2.Circuits.Any(r1.Groups[^1].Contains)
+                    var waits = r2.Circuits.Any(c => c == End(r1) || r1.Groups[^1].Contains(End(r1)) && r1.Groups[^1].Contains(c))
                         || r1.Points.Any(p => r2.Points.TryGetValue(p.Key, out var w) && w != p.Value
                             && (id == "TH75" && p.Key == "47" || b.Data.Points.First(x => x.N == p.Key).All.Any(r1.Overrun.Contains)));   // 駒野の 47 は、着点 5T・6T の先にある
                     for (var i = 0; i < 40; i++)
@@ -480,6 +540,9 @@ public static partial class RelayCheck
             });
         }
     }
+
+    /// <summary>進路の着点の回路。</summary>
+    private static string End(RelayRoute r) => r.Circuits.Last(c => !r.Overrun.Contains(c));
 
     /// <summary>1駅の盤と、自分で進める時計・在線。ゲームの進路の一覧には、盤が送った進路がそのまま載るとみなす。</summary>
     private sealed partial class Board
@@ -505,12 +568,12 @@ public static partial class RelayCheck
         private JsonElement _state => _read ??= JsonDocument.Parse(_s.Read(long.MaxValue).Json).RootElement.GetProperty("state");
         public RelayStationData Data => _s.Data;
 
-        public Board(string root, string station, bool graduate, string screen, bool key = true)
+        public Board(string root, string station, bool graduate, string screen, bool key = true, SectionClaims? claims = null)
         {
             var text = File.ReadAllText(Path.Combine(root, "Gokko.Server", "wwwroot", screen, "stations", station + ".json"));
             var data = JsonSerializer.Deserialize<RelayStationData>(text, new JsonSerializerOptions
                 { PropertyNameCaseInsensitive = true, ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true })!;
-            _s = new RelayStation(data, text, () => !graduate, sectionDir: _ => SecDir, graduateAllowed: () => graduate, clock: () => _now);
+            _s = new RelayStation(data, text, () => !graduate, sectionDir: _ => SecDir, claims: claims, graduateAllowed: () => graduate, clock: () => _now);
             ReadLamps(text);
             if (graduate) Op("graduate", "on");
             else if (key) { Op("key", "insert"); Op("key", "turn", "R"); }
