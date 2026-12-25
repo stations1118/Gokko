@@ -953,6 +953,8 @@
       c.fillText(line, 332, y);
       y += 85;
     });
+    // 「他」の2行下に、右の余白へ揃えて締める
+    c.textAlign = "right"; text("以上", 1241, y); c.textAlign = "left";
   }
   function drawKn() {
     if (!week || !cars || !boxes) return;
