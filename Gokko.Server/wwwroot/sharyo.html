@@ -567,7 +567,7 @@
     document.querySelector("[data-book-box]").hidden = !list.length;
     document.querySelector("[data-book]").innerHTML = list.map((x) => {
       const pick = bookPick[x.set] || {};
-      const days = (cars.bookDays || []).filter((d) => d.day >= x.from);
+      const days = (cars.bookDays || []).filter((d) => d.day >= x.from && d.day <= x.last);
       const day = days.some((d) => d.day === pick.day) ? pick.day : x.day || x.from;
       const runs = (cars.bookRuns || []).filter((r) => day !== x.from || x.firstRuns.includes(r.unyo));
       const unyo = pick.unyo || x.unyo;

@@ -1,4 +1,4 @@
-using System.Text.Json.Nodes;
+﻿using System.Text.Json.Nodes;
 using Gokko.Server.Services;
 
 namespace Gokko.Tests;
@@ -797,6 +797,10 @@ public static class CarInspectCheck
             st["FerryBookings"] = new JsonObject();
         });
         need(Row(b) is { Outbound: false, Day: 0 } x && x.From == day + 3, $"返却を予約できる最初の日が違う（{Row(b)}）");
+        // 14日より先に出場する編成も、返却と、そのあとの試運転を予約できる
+        w.Edit(st => st["Sets"]![b]!["OutUntil"] = (int)st["Day"]! + 20);
+        need(Row(b) is { From: var f, Last: var l } && f == day + 21 && l == f + 13 && w.Cars.BookFerry(b, f, "902") == null && w.Cars.BookTrial(b, f + 1, "394") == null && w.Cars.BookFerry(b, f, "") == null, $"入場中の返却を予約できない（{Row(b)}）");
+        w.Edit(st => st["Sets"]![b]!["OutUntil"] = (int)st["Day"]! + 2);
         need(w.Cars.BookFerry(b, day + 2, "902") != null && w.Cars.BookFerry(b, day + 3, "902") == null, "返却の予約の日の確かめが違う");
         need(w.Cars.BookTrial(b, day + 2, "394") != null, "返却より前の日の試運転を予約できる");
         need(w.Cars.BookTrial(b, day + 3, "394") != null, "回送が着く前の試運転を予約できる");

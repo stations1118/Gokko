@@ -18,6 +18,8 @@ public sealed partial class CarAssign
         public string Dropped { get; set; } = "";
     }
 
+    /// <summary>画面の日付の一覧の日数（返却は出場の見込みから BookDays 日分なので、全般検査の入場中でも足りる長さ）。</summary>
+    private const int ListDays = 60;
     /// <summary>外した予約の理由を残しておく日数。</summary>
     private const int DroppedKeep = 7;
 
@@ -98,9 +100,10 @@ public sealed partial class CarAssign
         var u = Gokko.Common.Unyo.Normalize(unyo) ?? unyo.Trim();
         if (_rail.Ferries.FirstOrDefault(f => f.Unyo == u) is not { } ferry) return $"運行{unyo} は検査の回送ではありません";
         var outbound = ferry.Outbound;
-        var range = outbound ? SendDays(id, s) : FirstReturnDay(id, s) is { } r ? (From: r, Last: st.Day + BookDays - 1) : null;
+        var range = outbound ? SendDays(id, s) is { } o ? (o.From, Last: Math.Min(o.Last, st.Day + BookDays - 1)) : ((int From, int Last)?)null
+            : FirstReturnDay(id, s) is { } r ? (r, r + BookDays - 1) : null;
         if (range is not { } days) return $"{id} は{FerryName(outbound)}を予約できません";
-        if (day < days.From || day > Math.Min(days.Last, st.Day + BookDays - 1)) return $"{id} はその日の{FerryName(outbound)}を予約できません";
+        if (day < days.From || day > days.Last) return $"{id} はその日の{FerryName(outbound)}を予約できません";
         if (day == st.Day)
         {
             var had = st.FerryBookings.GetValueOrDefault(id);
@@ -217,13 +220,12 @@ public sealed partial class CarAssign
                 var booked = b is { Dropped.Length: 0 };
                 // 返却は先に決めるので、送り込みより先に見る（検査中の編成は送り込みを予約できない）
                 var outbound = booked ? b!.Outbound : back == null && (send != null || b!.Outbound);
-                var (from, last) = outbound ? send ?? (1, 0) : back is { } r ? (r, st.Day + BookDays - 1) : (1, 0);
-                last = Math.Min(last, st.Day + BookDays - 1);
+                var (from, last) = outbound ? send is { } o ? (o.From, Math.Min(o.Last, st.Day + BookDays - 1)) : (1, 0) : back is { } r ? (r, r + BookDays - 1) : (1, 0);
                 var state = s.OutReason != null && s.OutUntil > 0 ? StateText(s.OutReason) : "運用";
                 sets.Add(new FerryBookSet(id, p.Model, p.Cars, state, outbound, booked ? b!.Day : 0, booked ? DateText(b!.Day) : "", booked ? b!.Unyo : "",
                     b is { Dropped.Length: > 0 } ? $"{DateText(b.Day)} 運行{b.Unyo} の予約を外しました: {b.Dropped}" : "", from, last));
             }
-            var days = Enumerable.Range(st.Day, BookDays).Select(d => new BookDay(d, DateText(d))).ToList();
+            var days = Enumerable.Range(st.Day, ListDays).Select(d => new BookDay(d, DateText(d))).ToList();
             return (days, runs, sets.OrderBy(x => !x.Outbound).ThenBy(x => x.Set, StringComparer.Ordinal).ToList());
         }
     }

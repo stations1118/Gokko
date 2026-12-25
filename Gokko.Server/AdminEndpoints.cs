@@ -47,7 +47,7 @@ public static class AdminEndpoints
             bookRuns = bookRuns.Select(r => new { unyo = r.Unyo, dep = r.Dep }),
             ferryBookRuns = ferryBookRuns.Select(r => new { unyo = r.Unyo, outbound = r.Outbound, dep = r.Dep }),
             ferryBookSets = ferryBookSets.Select(x => new { set = x.Set, model = x.Model, cars = x.Cars, state = x.State, outbound = x.Outbound, day = x.Day, date = x.Date, unyo = x.Unyo, dropped = x.Dropped, from = x.From, last = x.Last }),
-            bookSets = bookSets.Select(x => new { set = x.Set, model = x.Model, cars = x.Cars, state = x.State, day = x.Day, date = x.Date, unyo = x.Unyo, dropped = x.Dropped, from = x.From, firstRuns = x.FirstRuns }),
+            bookSets = bookSets.Select(x => new { set = x.Set, model = x.Model, cars = x.Cars, state = x.State, day = x.Day, date = x.Date, unyo = x.Unyo, dropped = x.Dropped, from = x.From, firstRuns = x.FirstRuns, last = x.Last }),
             fleet = setViews.Select(v => new { set = v.Set, pool = v.Pool, model = v.Model, cars = v.Cars, km = v.Km, where = v.Where, sinceMonthly = v.SinceMonthly, nextMajor = v.NextMajor, majorIn = v.MajorIn, @out = v.Out, repair = v.Repair, early = v.Early, plan = v.Plan, tonight = v.Tonight,
                 dailyIn = v.DailyIn, monthlyIn = v.MonthlyIn, majorKmLeft = v.MajorKmLeft, rest = v.Rest, trial = v.Trial, home = v.Home, shop = v.Shop, state = v.State, trialRun = v.TrialRun, trialAfter = v.TrialAfter, trialAt = v.TrialAt }),
             // 差し替えの候補: 編成（どの運行で走行中か）と、編成番号のない車両

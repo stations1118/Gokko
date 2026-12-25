@@ -30,6 +30,9 @@ public sealed partial class CarAssign
     // 予約できる最初の日。返却の回送が決まっていなければ、次の日から
     private int FirstBookDay(string id, SetState s) => ReturnBookDay(id) is > 0 and var back ? Math.Max(back, _state!.Day) : s.OutReason == ReturnWait ? _state!.Day + 1 : _state!.Day;
 
+    // 予約できる最後の日。返却が先の日なら、その日から数える
+    private int LastBookDay(string id, SetState s) => Math.Max(_state!.Day, ReturnBookDay(id)) + BookDays - 1;
+
     private RailData.Ferry? FerryOf(string id)
     {
         var u = _state!.Ferries.FirstOrDefault(kv => kv.Value == id).Key;
@@ -77,7 +80,7 @@ public sealed partial class CarAssign
             return null;
         }
         if (!CanBook(id, s)) return $"{id} は試運転を予約できません";
-        if (day < FirstBookDay(id, s) || day >= st.Day + BookDays) return $"{id} はその日の試運転を予約できません";
+        if (day < FirstBookDay(id, s) || day > LastBookDay(id, s)) return $"{id} はその日の試運転を予約できません";
         if (Gokko.Common.Unyo.Normalize(unyo) is not { } u || !_rail.TrialUnyos().Contains(u)) return $"運行{unyo} は試運転の運行ではありません";
         if (st.Bookings.FirstOrDefault(kv => kv.Key != id && kv.Value.Dropped.Length == 0 && kv.Value.Day == day && kv.Value.Unyo == u).Key is { } other)
             return $"{DateText(day)}の運行{u} は {other} が予約しています";
@@ -140,7 +143,7 @@ public sealed partial class CarAssign
     /// <summary>試運転の運行と、車庫を発車する時刻。</summary>
     public sealed record BookRun(string Unyo, string Dep);
     /// <summary>予約できる編成（か、予約を外した編成）1本。From は予約できる最初の日、FirstRuns はその日に選べる運行。Day は予約した日（なければ 0）。</summary>
-    public sealed record BookSet(string Set, string Model, int Cars, string State, int Day, string Date, string Unyo, string Dropped, int From, IReadOnlyList<string> FirstRuns);
+    public sealed record BookSet(string Set, string Model, int Cars, string State, int Day, string Date, string Unyo, string Dropped, int From, IReadOnlyList<string> FirstRuns, int Last);
 
     public (IReadOnlyList<BookDay> Days, IReadOnlyList<BookRun> Runs, IReadOnlyList<BookSet> Sets) BookingView()
     {
@@ -161,9 +164,9 @@ public sealed partial class CarAssign
                     && (from != st.Day || _clock.Now is not { } now || _rail.TrialDeparture(r.Unyo) is not { } dep || now < dep)).Select(r => r.Unyo).ToList();
                 var booked = b is { Dropped.Length: 0 };
                 sets.Add(new BookSet(id, p.Model, p.Cars, StateText(s.OutReason), booked ? b!.Day : 0, booked ? DateText(b!.Day) : "", booked ? b!.Unyo : "",
-                    b is { Dropped.Length: > 0 } ? $"{DateText(b.Day)} 運行{b.Unyo} の予約を外しました: {b.Dropped}" : "", from, first));
+                    b is { Dropped.Length: > 0 } ? $"{DateText(b.Day)} 運行{b.Unyo} の予約を外しました: {b.Dropped}" : "", from, first, LastBookDay(id, s)));
             }
-            var days = Enumerable.Range(st.Day, BookDays).Select(d => new BookDay(d, DateText(d))).ToList();
+            var days = Enumerable.Range(st.Day, ListDays).Select(d => new BookDay(d, DateText(d))).ToList();
             return (days, runs, sets.OrderBy(x => x.Set, StringComparer.Ordinal).ToList());
         }
     }
