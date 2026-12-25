@@ -2257,14 +2257,14 @@
           <div style="font-weight:bold; font-size:16px; margin-bottom:14px">${esc(message)}</div>
           <div class="row" style="justify-content:center; margin:0">
             <button data-ans="yes" class="primary" style="min-width:88px">はい</button><button data-ans="no" style="min-width:88px">いいえ</button></div></div>`;
-      const close = (ok) => { back.remove(); doc.removeEventListener("keydown", onKey); resolve(ok); };
-      const onKey = (ev) => { if (ev.key === "Escape") close(false); };
+      const close = (ok) => { back.remove(); doc.removeEventListener("keydown", onKey, true); resolve(ok); };
+      const onKey = (ev) => { if (ev.key === "Escape") { ev.stopPropagation(); close(false); } }; // ◆のウィンドウまで閉じないように、先に受ける
       back.addEventListener("click", (ev) => {
         const b = ev.target.closest("button[data-ans]");
         if (b) close(b.dataset.ans === "yes");
         else if (ev.target === back) close(false);
       });
-      doc.addEventListener("keydown", onKey);
+      doc.addEventListener("keydown", onKey, true);
       doc.body.appendChild(back);
       back.querySelector('[data-ans="no"]').focus(); // うっかり Enter で実行しないように、いいえを選んでおく
     });

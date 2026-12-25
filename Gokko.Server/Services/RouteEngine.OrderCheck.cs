@@ -49,7 +49,7 @@ public sealed partial class RouteEngine
             // 輪の待ちを、待つ列車 → 待たれる列車の順に並べる（To が From を待つので、逆にたどる）
             var texts = cycle.Where(x => x.Text.Length > 0).Reverse().Select(x => x.Text).ToList();
             var first = nodes[cycle[^1].To].Train;
-            return "この並びにすると、列車が互いに相手を待って動けなくなります。"
+            return "この並びにすると、列車が互いに相手を待って動けなくなります（まだ入れていません）。"
                    + string.Join(" → ", texts) + $"（→ {first} に戻る）。"
                    + "行き違い・追い越しの駅で前後が入れ替わるように、並びを見直してください";
         }
