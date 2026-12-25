@@ -536,7 +536,7 @@
       method, headers: { "X-Dia-Key": key, ...(crewToken ? { "X-Crew-Token": crewToken } : {}) }, body,
     });
     if (res.status === 401) throw loginError(json);
-    if (!res.ok) throw new Error(Gokko.errorText(json, res));
+    if (!res.ok) throw Object.assign(new Error(Gokko.errorText(json, res)), { json });
     return json;
   }
   // 401: 合言葉が違う・司令員のログインが切れた。どうすれば入れるかを出す（前は「接続できません」だけで、入り直し方が出なかった）
@@ -558,7 +558,10 @@
       r = await send();
       if (r && r.ok === false) { if (!r.needConfirm) msg.error(r.message || "うまくいきませんでした"); }
       else { const text = done(r); if (text) msg.ok(text); }
-    } catch (e) { msg.error(e.message); }
+    } catch (e) {
+      if (e.json && e.json.needConfirm) r = e.json; // 呼んだ側で確かめる
+      else msg.error(e.message);
+    }
     finally { sendingUntil = 0; actNo++; }
     await refresh();
     return r;
@@ -780,14 +783,22 @@
     applying = true; btn.disabled = true; // 送っている間は押せない（2回押すと、同じ整理を2回送る）
     try {
       if (!(await GokkoDia.ask("この運転整理を入れますか？", detail))) return;
-      // 整理は1つずつ送る。途中の1つが断られる（例: 入れると列車が互いに待つ輪になる並びは、サーバーが 400 で断る）と、
+      // 整理は1つずつ送る。途中の1つが断られる（例: 列車が互いに待つ並びで、確かめて入れないことにした）と、
       // 前の整理だけが入ったまま残るので、どこまで入ったか・何が断られたか・何を入れていないかを出す（入れた分は自動では戻さない）
+      // 列車が互いに待つ並びは、それでも入れるかを確かめてから送り直す
+      const enter = async (path, body) => {
+        try { await api("POST", path, body); }
+        catch (e) {
+          if (!(e.json && e.json.needConfirm && await GokkoDia.ask("それでもこの並びを入れますか？", e.message))) throw e;
+          await api("POST", path, { ...body, confirmed: true });
+        }
+      };
       const mark = (i) => "①②③④⑤"[i] || `${i + 1}.`;
       let done = 0;
       try {
         for (const c of s.changes) {
-          if (c.kind === "走行順") await api("POST", "/route/section-order", { a: c.station, b: c.station2, trains: c.order });
-          else if (c.kind === "出発順序") await api("POST", "/route/order", { station: c.station, direction: c.direction, trains: c.order });
+          if (c.kind === "走行順") await enter("/route/section-order", { a: c.station, b: c.station2, trains: c.order });
+          else if (c.kind === "出発順序") await enter("/route/order", { station: c.station, direction: c.direction, trains: c.order });
           else await api("POST", "/route/track", { train: c.train, station: c.station, track: c.track });
           done++;
         }

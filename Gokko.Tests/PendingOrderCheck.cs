@@ -28,7 +28,7 @@ public static class PendingOrderCheck
             catch (Exception e) { bad.Add(e.ToString()); }
         Console.WriteLine($"出現前の列車を入れた走行順: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
         foreach (var b in bad) Console.WriteLine($"  ✗ {b}");
-        return bad.Count == 0 ? 0 : 1;
+        return Math.Max(bad.Count == 0 ? 0 : 1, OrderForecastCheck.Run(root)); // 並べ替えたあとの見込みも続けて見る
     }
 
     /// <summary>対向: 1646（上り）は大道寺〜藤江を走行中、1511A（下り）はまだ出ていない。所定は、藤江〜水越・水越〜高見沢とも 1646 が先。</summary>
@@ -207,7 +207,7 @@ public static class PendingOrderCheck
         need(w.Wait("2095C", "TH64").Contains("5272B（出現前）"), $"抑止を外したら、また待つ（{w.Wait("2095C", "TH64")}）");
     }
 
-    private static void With(string root, Action<World> check, TimeSpan? at = null)
+    internal static void With(string root, Action<World> check, TimeSpan? at = null)
     {
         var temp = Directory.CreateTempSubdirectory("gokko-pending-");   // 乗務員の記録はリポジトリのものを使わない
         try { check(new World(Path.Combine(root, "Gokko.Server", "Data"), temp.FullName, at ?? new TimeSpan(16, 16, 30))); }
@@ -219,7 +219,7 @@ public static class PendingOrderCheck
     }
 
     /// <summary>在線と出現前の一覧を渡して周期を進める、進路の判断だけのサーバー。</summary>
-    private sealed class World
+    internal sealed class World
     {
         private readonly PlayerRegistry _players;
         private readonly CentralControl _central;
@@ -307,11 +307,11 @@ public static class PendingOrderCheck
             _routes.Tick();
         }
 
-        /// <summary>司令用管理画面の「この順で決定」（/route/section-order）と同じ処理。入れば null、断られれば訳。</summary>
-        public string? Enter(string a, string b, List<string> order)
+        /// <summary>司令用管理画面の「この順で決定」（/route/section-order）と同じ処理。入れば null、警告が出れば（入れずに）その文。confirmed は警告を確かめて入れる。</summary>
+        public string? Enter(string a, string b, List<string> order, bool confirmed = false)
         {
             var trains = _routes.OnlyInSectionOrder(order);
-            if (trains is { Count: > 0 } && _routes.OrderLoopIfEntered([], [(a, b, trains)]) is { } loop) return loop;
+            if (!confirmed && trains is { Count: > 0 } && _routes.OrderLoopIfEntered([], [(a, b, trains)]) is { } loop) return loop;
             _central.SetSectionOrder(a, b, trains, InstructionSource.Dispatcher);
             return null;
         }
@@ -335,6 +335,132 @@ public static class PendingOrderCheck
             var order = Order(a, b);
             return order.IndexOf(first) is >= 0 and var i && order.IndexOf(second) is >= 0 and var j && i < j;
         }
+
+        /// <summary>駅の出発順序を、確かめずに入れる。</summary>
+        public void StationOrder(string station, Dir dir, params string[] trains) => _central.SetOrder(station, dir, trains, InstructionSource.Dispatcher);
+
+        /// <summary>スジずらし（◆）の発車時刻。</summary>
+        public void OpenAt(string train, string station, TimeSpan t)
+        {
+            _openAt[(train, station)] = t;
+            _central.SetOpenAt(train, station, DateTime.UtcNow + (t - _clock.Now!.Value), InstructionSource.Dispatcher);
+        }
+
+        private readonly Dictionary<(string Train, string Station), TimeSpan> _openAt = new();
+
+        /// <summary>ダイヤグラムの見込みの線が、駅に着く・駅を出るロープレ時刻（線の、その駅の最初と最後の点）。</summary>
+        public (TimeSpan Arr, TimeSpan Dep) Forecast(string train, string station)
+        {
+            var now = DateTime.UtcNow;
+            var view = JsonSerializer.SerializeToElement(_routes.DiagramView()).EnumerateArray().First(t => t.GetProperty("train").GetString() == train);
+            var y = _rail.Line.ZoneOfStation(station);
+            var at = view.GetProperty("forecast").EnumerateArray().Where(p => Math.Abs(p.GetProperty("y").GetDouble() - y) < 0.01)
+                .Select(p => _clock.Now!.Value + (p.GetProperty("t").GetDateTime() - now)).ToList();
+            return (at.Min(), at.Max());
+        }
+
+        // ---- 取れた進路のとおりに列車を走らせる（進路の待ちで動けなくなる並びかを見る） ----
+        private sealed class Drive { public int Next; public bool Between; public TimeSpan Since; public Queue<string> Path = new(); }
+        private readonly Dictionary<string, Drive> _drive = new();
+
+        /// <summary>
+        /// 時計を until まで進め、取れた進路のとおりに列車を走らせる。出現前の列車は、時刻が来て番線が空いていれば出す。
+        /// 駅は、出発の進路が取れて発車時刻を過ぎたら出る。駅間は1分以上走り、場内の進路が取れたら番線に入る。only の駅から外に出た列車は消す。
+        /// 返すのは、列車・駅ごとの着いた・出た時刻
+        /// </summary>
+        public Dictionary<(string Train, string Station), (TimeSpan Arr, TimeSpan? Dep)> Run(TimeSpan until, IReadOnlyList<string> only)
+        {
+            var log = new Dictionary<(string Train, string Station), (TimeSpan Arr, TimeSpan? Dep)>();
+            List<DiaStop> Stops(string t) => _rail.Dia[t].Stops.Where(s => s.StationId is { } id && _rail.Stations.TryGetValue(id, out var d) && d.RouteControl).ToList();
+            TimeSpan? At(string? t) => TimeSpan.TryParse(t, out var v) ? v : null;
+            // only の外から来る列車は、only の最初の駅の時刻の90秒前に、その駅の手前に出す
+            var from = _clock.Now!.Value;
+            var entering = _rail.Dia.Values.Where(d => !_rail.IsIdleTrial(d) && !_at.ContainsKey(d.Number)).Select(d => (d.Number, Stops: Stops(d.Number)))
+                .Select(x => (x.Number, I: x.Stops.FindIndex(s => only.Contains(s.StationId!)), x.Stops)).Where(x => x.I > 0 && x.I < x.Stops.Count - 1)
+                .Select(x => (x.Number, x.I, Station: x.Stops[x.I].StationId!, At: (At(x.Stops[x.I].Arr ?? x.Stops[x.I].Dep) ?? TimeSpan.Zero) - TimeSpan.FromSeconds(90)))
+                .Where(x => x.At > from && x.At <= until).ToList();
+            for (var now = from; now <= until; now += TimeSpan.FromSeconds(10))
+            {
+                Clock(now);
+                foreach (var ((t, s), at) in _openAt.ToList()) if (_central.OpenAt(t, s) != null) OpenAt(t, s, at); // 入れ物は実時間なので、進めた時計に合わせ直す
+                foreach (var p in _pending.Where(p => p.Due <= now && only.Contains(p.Station) && p.After == null).ToList())
+                    if (p.Track is { } pt && _rail.Stations[p.Station].TrackCircuit.TryGetValue(pt, out var c) && !_at.ContainsValue(c)) Spawn(p.Number, c);
+                foreach (var e in entering.Where(e => e.At <= now && !_at.ContainsKey(e.Number)).ToList())
+                {
+                    var c = _rail.Stations[e.Station].Routes[_routes.DirOfTrain(e.Number)!.Value].Arrive.Values.Append(_rail.Stations[e.Station].Routes[_routes.DirOfTrain(e.Number)!.Value].Through).Where(p => p.Count > 0).SelectMany(p => p[0].Approach).First();
+                    if (_at.ContainsValue(c)) continue;
+                    Spawn(e.Number, c);
+                    _drive[e.Number] = new Drive { Next = e.I, Between = true, Since = now };
+                    entering.Remove(e);
+                }
+                foreach (var train in _at.Keys.ToList())
+                {
+                    var stops = Stops(train);
+                    var here = _at[train];
+                    if (!_drive.TryGetValue(train, out var d))
+                    {
+                        var at = stops.FindIndex(s => _rail.Stations[s.StationId!].TrackCircuit.ContainsValue(here));
+                        var step = _routes.DirOfTrain(train) == Dir.Down ? 1 : -1;
+                        d = _drive[train] = at >= 0 ? new Drive { Next = at, Since = now }
+                            : new Drive { Next = stops.FindIndex(s => (_rail.Line.ZoneOfStation(s.StationId!) - (_rail.Line.ZoneOfCircuit(here) ?? 0)) * step > 0), Between = true, Since = now };
+                    }
+                    if (d.Path.Count > 0) { _at[train] = d.Path.Dequeue(); d.Since = now; continue; } // 進路の回路を順に踏む（踏まないと、進路が解けない）
+                    if (d.Next < 0 || d.Next >= stops.Count || !only.Contains(stops[d.Next].StationId!)) { Leave(train); continue; }
+                    var stop = stops[d.Next];
+                    var st = _rail.Stations[stop.StationId!];
+                    var routes = st.Routes[_routes.DirOfTrain(train)!.Value];
+                    var open = (_routes.GetOutput(train)?.Routes ?? []).Select(r => (r.Interlocking, r.RouteName)).ToHashSet();
+                    bool Open(List<RouteDef> path) => path.Count > 0 && path.All(r => open.Contains((r.Interlock, r.Name)));
+                    if (d.Between)
+                    {
+                        if (now - d.Since < TimeSpan.FromSeconds(60)) continue;
+                        if (stop.Track == null && Open(routes.Through)) // 番線を使わない通過（江ノ原信号場）
+                        {
+                            log[(train, st.Id)] = (now, now);
+                            var last = d.Next + 1 >= stops.Count || !only.Contains(stops[d.Next + 1].StationId!);
+                            d.Path = new(routes.Through.SelectMany(r => r.Circuits).Distinct().Where(c => c != here));
+                            if (!last) d.Path.Enqueue(Approach(train, st.Id, stops[d.Next + 1].StationId!));
+                            (d.Next, d.Since) = (d.Next + 1, now);
+                            continue;
+                        }
+                        if (routes.Arrive.FirstOrDefault(a => Open(a.Value)) is not { Value: not null } home) continue;
+                        var platform = st.TrackCircuit[home.Key];
+                        d.Path = new(home.Value.SelectMany(r => r.Circuits).Distinct().TakeWhile(c => c != platform).Append(platform));
+                        (d.Between, d.Since) = (false, now);
+                        log[(train, st.Id)] = (now, null);
+                        continue;
+                    }
+                    if (d.Next == stops.Count - 1 || !only.Contains(stops[d.Next + 1].StationId!))
+                    {
+                        // この先は見ない。発車時刻と1分の停車を過ぎたら消す（番線をふさいだままにしない）
+                        if (now - d.Since >= TimeSpan.FromSeconds(60) && !(At(stop.Dep) is { } end && now < end)) Leave(train);
+                        continue;
+                    }
+                    if (now - d.Since < TimeSpan.FromSeconds(stop.Stop == "通" ? 0 : 20) || At(stop.Dep) is { } dep && now < dep) continue;
+                    if (routes.Depart.Values.FirstOrDefault(Open) is not { } exit) continue;
+                    var next = _rail.Stations[stops[d.Next + 1].StationId!];
+                    log[(train, st.Id)] = (log.TryGetValue((train, st.Id), out var l) ? l.Arr : now, now);
+                    var approach = Approach(train, st.Id, next.Id);
+                    d.Path = new(exit.SelectMany(r => r.Circuits).Distinct().Where(c => c != here && c != approach).Append(approach));
+                    (d.Next, d.Between, d.Since) = (d.Next + 1, true, now);
+                }
+                Tick();
+            }
+            return log;
+        }
+
+        /// <summary>駅 from を出た列車が、駅 to の場内（通過）の進路を待つ所の軌道回路。</summary>
+        private string Approach(string train, string from, string to)
+        {
+            var routes = _rail.Stations[to].Routes[_routes.DirOfTrain(train)!.Value];
+            var (x, y) = (_rail.Line.ZoneOfStation(from), _rail.Line.ZoneOfStation(to));
+            return routes.Arrive.Values.Append(routes.Through).Where(p => p.Count > 0).SelectMany(p => p[0].Approach).FirstOrDefault(c => _rail.Line.ZoneOfCircuit(c) is { } z && z > Math.Min(x, y) && z < Math.Max(x, y))
+                   ?? Between(train, from, to);
+        }
+
+        private void Leave(string train) { _at.Remove(train); _drive.Remove(train); _players.Remove(train, leaveGhost: false); }
+
+        public string Where(string train) => _at.GetValueOrDefault(train, "（いない）");
 
         public string Text(string a, string b) => string.Join(" → ", Order(a, b));
 

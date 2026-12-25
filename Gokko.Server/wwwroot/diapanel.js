@@ -240,6 +240,12 @@
     fixedOrder: d === "上り" ? o.fixedUp : o.fixedDown, orderBy: d === "上り" ? o.orderByUp : o.orderByDown,
     trains: o.trains.filter((t) => t.direction === d) };
 
+  // 出発順序・走行順を送る。列車が互いに待つ並びなら、警告を出し、司令員がそれでも入れるときだけ入れる
+  async function sendOrder(act, path, body, doc) {
+    const r = await act("POST", path, body);
+    if (r && r.needConfirm && await ask("それでもこの並びを入れますか？", r.message, doc)) await act("POST", path, { ...body, confirmed: true });
+  }
+
   // 順序の表のボタン・番線の選択。処理したら true
   async function handleOrderEvent(ev, ctx) {
     const btn = ev.target.closest("button");
@@ -258,12 +264,12 @@
       }
       if (btn.dataset.order) {
         ctx.done();
-        await ctx.act("POST", "/route/order", { station: ctx.ord.station, direction: ctx.ord.direction, trains: btn.dataset.order === "set" ? ctx.seq : null });
+        await sendOrder(ctx.act, "/route/order", { station: ctx.ord.station, direction: ctx.ord.direction, trains: btn.dataset.order === "set" ? ctx.seq : null }, ctx.doc);
         return true;
       }
       if (btn.dataset.sorder) {
         ctx.done();
-        await ctx.act("POST", "/route/section-order", { a: ctx.sec.a, b: ctx.sec.b, trains: btn.dataset.sorder === "set" ? ctx.sseq : null });
+        await sendOrder(ctx.act, "/route/section-order", { a: ctx.sec.a, b: ctx.sec.b, trains: btn.dataset.sorder === "set" ? ctx.sseq : null }, ctx.doc);
         return true;
       }
     }
@@ -423,11 +429,16 @@
   async function popupRun(method, path, body) {
     const p = popup;
     if (!p) return;
-    if (p.api) {
-      try { await p.api(method, path, body); p.error = ""; } catch (e) { p.error = e.message; }
-      await p.act("GET", "/diagram");
-      if (popup === p) updatePopup(p.diagram, true);
-    } else await p.act(method, path, body);
+    if (!p.api) return p.act(method, path, body);
+    let r;
+    try { r = await p.api(method, path, body); p.error = ""; }
+    catch (e) {
+      if (e.json && e.json.needConfirm) { r = e.json; p.error = ""; } // 呼んだ側で確かめる
+      else p.error = e.message;
+    }
+    await p.act("GET", "/diagram");
+    if (popup === p) updatePopup(p.diagram, true);
+    return r;
   }
 
   function popupCtx(p, d) {
@@ -513,7 +524,7 @@
     if (window.GokkoRinji && await GokkoRinji.popupEvent(ev, p, rinjiCtx(p))) return; // 特発臨（tokuhatsu-rinji.js）
     const c = p.ctx || {};
     // 出発順序・走行順の▲▼と決定（並べ替えは、決定するまでウィンドウの中だけ）
-    const ctx = { ord: c.ord, sec: c.sec, seq: p.seq, sseq: p.sseq, act: popupRun,
+    const ctx = { ord: c.ord, sec: c.sec, seq: p.seq, sseq: p.sseq, act: popupRun, doc: p.win.document,
       redraw: () => { p.dirty = true; updatePopup(p.diagram, true); }, done: () => { p.dirty = false; } };
     if (await handleOrderEvent(ev, ctx)) return;
     // 出発順序の表の発車時刻の「×」
@@ -675,7 +686,7 @@
       if (btn.dataset.sorder && c === "sec") {
         const s = section(pick.sec);
         dirty.sec = false;
-        if (s) await act("POST", "/route/section-order", { a: s.a, b: s.b, trains: btn.dataset.sorder === "set" ? seq.sec : null });
+        if (s) await sendOrder(act, "/route/section-order", { a: s.a, b: s.b, trains: btn.dataset.sorder === "set" ? seq.sec : null });
         return;
       }
       if (btn.dataset.order && c !== "sec") {
@@ -683,7 +694,7 @@
         dirty[c] = false;
         if (!o) return;
         // その向きだけを決める・自動に戻す（反対向きの順序はそのまま）
-        await act("POST", "/route/order", { station: o.station, direction: c, trains: btn.dataset.order === "set" ? [...seq[c]] : null });
+        await sendOrder(act, "/route/order", { station: o.station, direction: c, trains: btn.dataset.order === "set" ? [...seq[c]] : null });
       }
     });
 
@@ -2236,24 +2247,25 @@
   // ---- 確認の窓（「はい」「いいえ」）。はいなら true ----
   // 箱の下端を画面の決まった高さにそろえる。説明の長さが違っても、［はい］［いいえ］の位置は同じ（説明は上に伸び、長ければ中で送る）
   const ASK_BACK = "position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:50; display:flex; align-items:flex-end; justify-content:center; padding:16px 16px max(16px, calc(50vh - 90px))";
-  function ask(message, detail) {
+  // doc: 出すウィンドウの document（◆の別ウィンドウから呼ぶときは、そのウィンドウに出す）
+  function ask(message, detail, doc = document) {
     return new Promise((resolve) => {
-      const back = document.createElement("div");
+      const back = doc.createElement("div");
       back.style.cssText = ASK_BACK;
       back.innerHTML = `<div role="dialog" aria-modal="true" style="background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:16px 18px; max-width:460px; width:100%; box-shadow:0 4px 16px rgba(0,0,0,.3)">
           ${detail ? `<div class="muted" style="max-height:calc(50vh - 60px); overflow:auto; margin-bottom:8px">${esc(detail)}</div>` : ""}
           <div style="font-weight:bold; font-size:16px; margin-bottom:14px">${esc(message)}</div>
           <div class="row" style="justify-content:center; margin:0">
             <button data-ans="yes" class="primary" style="min-width:88px">はい</button><button data-ans="no" style="min-width:88px">いいえ</button></div></div>`;
-      const close = (ok) => { back.remove(); document.removeEventListener("keydown", onKey); resolve(ok); };
-      const onKey = (ev) => { if (ev.key === "Escape") close(false); };
+      const close = (ok) => { back.remove(); doc.removeEventListener("keydown", onKey, true); resolve(ok); };
+      const onKey = (ev) => { if (ev.key === "Escape") { ev.stopPropagation(); close(false); } }; // ◆のウィンドウまで閉じないように、先に受ける
       back.addEventListener("click", (ev) => {
         const b = ev.target.closest("button[data-ans]");
         if (b) close(b.dataset.ans === "yes");
         else if (ev.target === back) close(false);
       });
-      document.addEventListener("keydown", onKey);
-      document.body.appendChild(back);
+      doc.addEventListener("keydown", onKey, true);
+      doc.body.appendChild(back);
       back.querySelector('[data-ans="no"]').focus(); // うっかり Enter で実行しないように、いいえを選んでおく
     });
   }

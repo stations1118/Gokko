@@ -1,6 +1,6 @@
 namespace Gokko.Server.Services;
 
-// ダイヤ運転中の運転順序。順序の元はダイヤグラムだけ（ダイヤの時刻・◆を横にずらした発車時刻・司令員が手で決めた出発順序）。
+// ダイヤ運転中の運転順序。順序の元はダイヤグラムだけ（ダイヤの時刻・◆を横にずらした発車時刻・司令員が手で決めた出発順序と走行順）。
 // ・駅を進む順に、列車ごとの「調整したダイヤ」の着・発を出し、駅の出発順序はその発の順にする
 // ・ある駅で順序を入れ替えた・◆をずらした列車は、遅れた分をこの先の駅にも足すので、この先の駅の順序も同じように入れ替わる
 // ・駅間では追い越せない（先に出た列車より先に着かない）。同じ番線の先の列車が出るまでは、その番線に入れない
@@ -179,6 +179,7 @@ public sealed partial class RouteEngine
                 }
                 while (pendingShunt.Count > 0) sequence.Add((pendingShunt.Dequeue(), 2));
                 var manual = CentralOrder(station.Id, dir);
+                var section = ManualSectionDeparters(station.Id, dir); // この駅から出る単線区間の、手で決めた走行順
                 var floor = new Dictionary<TrainRun, double>(); // 手で決めた出発順序で、先の列車を待つ発
                 var times = new Dictionary<TrainRun, OrderTimes>();
                 List<string> order = new();
@@ -228,7 +229,7 @@ public sealed partial class RouteEngine
                                 if (ykind == 2 || y.S.IsStart || y.Ends || !times.TryGetValue(y.R, out var yt)) continue;
                                 if (isDia && y.R.Dia == null) continue; // ダイヤのない列車が前にいても、ダイヤの列車の発は遅らせない（物の上の待ちは運転で）
                                 if (!IsAheadOf(y.R, x.R)) continue;
-                                if (PlanMayOvertake(x.R, y.R, station.Id, manual)) continue;
+                                if (PlanMayOvertake(x.R, y.R, station.Id, manual, section)) continue;
                                 dep = Math.Max(dep, yt.Dep + OrderHeadwaySeconds);
                             }
                         times[x.R] = new OrderTimes(arr, dep, isComing ? (isDia ? leaderDia : leader) : null, trackLeader);
@@ -248,8 +249,10 @@ public sealed partial class RouteEngine
                     var byDep = here.OrderBy(x => times[x.R].Dep).ThenBy(x => x.D).ThenBy(x => x.R.Train, StringComparer.Ordinal)
                         .Select(x => x.R.Train).ToList();
                     // 手で決めた順は、決めた列車どうしの前後だけ。入っていない列車は調整したダイヤの発の順の位置のまま（EffectiveOrder と同じ）
-                    order = manual == null ? byDep : Reorder(byDep, manual.Where(byDep.Contains).ToList());
-                    if (manual == null) break;
+                    // 走行順の前後を先に効かせ、出発順序をその上に効かせる（出発順序は、あとから入れた走行順にもう合わせてある。MergedOrder）
+                    order = section == null ? byDep : Reorder(byDep, section.Where(byDep.Contains).ToList());
+                    if (manual != null) order = Reorder(order, manual.Where(byDep.Contains).ToList());
+                    if (manual == null && section == null) break;
                     // 手で決めた順で、先の列車が出てから出る。ただし同じ番線で後ろにいる列車は追い越させられないので待たない（OrderHold と同じ）
                     var changed = false;
                     var fixedDeps = new List<(TrainRun R, int? Track, double Dep)>();
@@ -261,8 +264,10 @@ public sealed partial class RouteEngine
                         foreach (var y in fixedDeps)
                         {
                             if (x.Track != null && y.Track == x.Track && arrival[y.R] > arrival[x.R]) continue;
+                            var bySection = section != null && section.Contains(x.R.Train) && section.Contains(y.R.Train);
+                            if (manual == null && !bySection) continue; // 走行順だけなら、並べた列車どうしの前後だけに効かせる
                             // ダイヤの列車は、ダイヤのない列車を待たない。司令員が2本とも手で並べたときだけ待つ
-                            if (x.R.Dia != null && y.R.Dia == null && !(manual.Contains(x.R.Train) && manual.Contains(y.R.Train))) continue;
+                            if (x.R.Dia != null && y.R.Dia == null && !bySection && !(manual!.Contains(x.R.Train) && manual.Contains(y.R.Train))) continue;
                             dep = Math.Max(dep, y.Dep + OrderHeadwaySeconds);
                         }
                         if (dep > times[x.R].Dep && (!floor.TryGetValue(x.R, out var f0) || f0 < dep)) { floor[x.R] = dep; changed = true; }
@@ -353,14 +358,22 @@ public sealed partial class RouteEngine
         foreach (var t in _bendNotes.Keys.Where(t => !seen.Contains(t)).ToList()) _bendNotes.Remove(t);
     }
 
-    /// <summary>運転順序の計画で、後ろを走る x が前の y を追い越してよいか（ダイヤの追い越し・司令員が決めた順序・y の◆をずらした）。</summary>
-    private bool PlanMayOvertake(TrainRun x, TrainRun y, string stationId, IReadOnlyList<string>? manual)
+    /// <summary>
+    /// 運転順序の計画で、後ろを走る x が前の y を追い越してよいか（ダイヤの追い越し・司令員が決めた出発順序か走行順・y の◆をずらした）。
+    /// 運転の MayOvertake と同じく、走行順も見る（見ないと、計画だけが追い越さない順のままになり、この先の駅の順・見込みの線が運転と食い違う）
+    /// </summary>
+    private bool PlanMayOvertake(TrainRun x, TrainRun y, string stationId, params IReadOnlyList<string>?[] entered)
     {
         if (DiaOvertakes(x, y, stationId) || _central.OpenAt(y.Train, stationId) != null) return true;
-        if (manual == null) return false;
-        var list = manual.ToList();
-        var (xi, yi) = (list.IndexOf(x.Train), list.IndexOf(y.Train));
-        return xi >= 0 && yi >= 0 && xi < yi;
+        return entered.Any(list => list != null && list.TakeWhile(t => t != y.Train).Contains(x.Train) && list.Contains(y.Train));
+    }
+
+    /// <summary>司令員が決めた走行順のうち、駅 stationId から dir へ単線区間に出る列車の並び。単線区間へ出ない駅・走行順を決めていない区間なら null。</summary>
+    private List<string>? ManualSectionDeparters(string stationId, Dir dir)
+    {
+        foreach (var other in SingleTrackNeighbors(stationId))
+            if (CentralSectionOrder(stationId, other) is { } order && SectionDeparters(order, stationId, other, dir) is { Count: >= 2 } list) return list;
+        return null;
     }
 
     /// <summary>

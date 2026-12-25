@@ -52,6 +52,7 @@ public static class Program
         if (args.Contains("--joukou")) return JoukouPushCheck.Run(); // 乗降促進のボタンだけ
         if (args.Contains("--waiting")) return WaitingTrainCheck.Run(FindRoot()); // 出現待ち・折り返し・組の進路だけ
         if (args.Contains("--pending-order")) return PendingOrderCheck.Run(FindRoot()); // 出現前の列車を入れた走行順だけ
+        if (args.Contains("--order-forecast")) return OrderForecastCheck.Run(FindRoot()); // 走行順を並べ替えたあとの見込みの線だけ
         if (args.Contains("--cars")) return CarInspectCheck.Run(FindRoot()); // 車両の検査と休車だけ
         if (args.Contains("--jam")) return JamAlertCheck.Run(FindRoot()); // 詰まりの警告だけ
         if (args.Contains("--opposing")) return PanelOpposingCheck.Run(FindRoot()); // 単線の片方だけを盤で扱うときの出発だけ
