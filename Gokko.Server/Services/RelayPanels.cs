@@ -305,8 +305,10 @@ public sealed class RelayStation
     private readonly SectionClaims _claims;
 
     public RelayStation(RelayStationData data, string dataJson, Func<bool> adminLocal, Action<bool>? keyChanged = null, Func<(string, string), Dir?>? sectionDir = null, Action<string>? note = null, SectionClaims? claims = null,
-        Func<string, string>? indicatorOf = null, Func<bool>? graduateAllowed = null, Action<bool>? graduateChanged = null, Func<long>? clock = null)
+        Func<string, string>? indicatorOf = null, Func<bool>? graduateAllowed = null, Action<bool>? graduateChanged = null, Func<long>? clock = null,
+        Func<string, IReadOnlySet<string>>? opposing = null)
     {
+        _opposing = opposing ?? (_ => new HashSet<string>());
         _clock = clock ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         _indicatorOf = indicatorOf ?? (_ => "");
         _graduateAllowed = graduateAllowed ?? (() => false);
@@ -508,7 +510,13 @@ public sealed class RelayStation
     private bool UsedByOther(string c, RelayRoute self) =>
         _set.Any(kv => kv.Key != self.Name && LiveCircuits(_routes[kv.Key], kv.Value).Contains(c));
 
-    private bool StoppedBy(RelayRoute r) => _set.Keys.Any(n => _routes[n].Stops.Contains(r.Name));
+    private bool StoppedBy(RelayRoute r) => _set.Keys.Any(n => _routes[n].Stops.Contains(r.Name)) || _opposing(r.Name).Any(_autoOwned.Contains);
+
+    /// <summary>同じ番線から反対向きに出る進路。盤で扱う前に自動・司令員が取った進路が残っている間も、反対向きは開通させない（RailData.OpposingRoutes）。</summary>
+    private readonly Func<string, IReadOnlySet<string>> _opposing;
+
+    /// <summary>この盤が鎖錠している進路。</summary>
+    public IReadOnlyList<string> SetRoutes { get { lock (_lock) return _set.Keys.ToList(); } }
 
     /// <summary>てこを戻していて、列車が着点の区分に入り、その手前の区分を全部通り終わった。</summary>
     private bool OnlyDestLeft(RelayRoute r, SetRoute s) => s.Entered && Back(r) && s.OccSince[^1] > 0 && s.Passed.SkipLast(1).All(x => x);
@@ -1584,7 +1592,7 @@ public sealed class RelayPanels : IDisposable
                     var interlock = data.Interlock;
                     _stations[id] = new RelayStation(data, text, () => central.IsLocal(id), turned => central.SetPanelKey(id, turned), central.SectionDir, incidents.Note, _sectionClaims,
                         route => rail.Routes.TryGetValue((interlock, route), out var def) ? def.Indicator : "",
-                        () => central.GraduateAllowed(id), on => central.SetGraduateApplied(id, on));
+                        () => central.GraduateAllowed(id), on => central.SetGraduateApplied(id, on), opposing: route => rail.OpposingRoutes(interlock, route));
                 }
                 catch (Exception e)
                 {
@@ -1595,6 +1603,7 @@ public sealed class RelayPanels : IDisposable
         logger.LogInformation("信号制御盤: {Count}駅（{Ids}）", _stations.Count, string.Join("・", _stations.Keys));
         central.RelayRoutes = () => _stations.Values.SelectMany(st => st.GameRoutes).ToList();
         central.PanelHeldRoutes = () => _stations.Values.SelectMany(st => st.HeldRoutes.Select(r => (st.Data.Interlock, r))).ToList();
+        central.PanelSetRoutes = () => _stations.Values.SelectMany(st => st.SetRoutes.Select(r => (st.Data.Interlock, r))).ToList();
         central.PanelSectionDirs = () => AgreedDirs(_stations.Values.SelectMany(st => st.PanelSectionDirs().ToList()).ToList(), central.SectionDir);
         _timer = new Timer(_ => Tick(), null, 200, 200);
     }

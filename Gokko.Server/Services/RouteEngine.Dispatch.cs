@@ -79,6 +79,8 @@ public sealed partial class RouteEngine
                 if (_data.Routes.TryGetValue((p.Interlocking, p.RouteName), out var pd) && pd.Circuits.Any(circuits.Contains))
                     return (false, $"{routeName} は取れません（取ってある進路 {pd.Name} と重なります）");
 
+            if (OpposingHold(null, added) is { } opposing) return (false, $"{routeName} は取れません（{opposing}）");
+
             if (DepartSection(def, Dir.Up) is { } ds)
             {
                 var secName = $"{_data.Line.StationName(ds.Section.Item1)}〜{_data.Line.StationName(ds.Section.Item2)}";

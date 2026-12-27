@@ -1252,6 +1252,7 @@ public sealed partial class RouteEngine
             // 列番の読み替え（途中駅で列番が変わる列車）は、運転画面を出た・ゲームの列番が変わったら忘れる
             foreach (var id in _renumber.Keys.Where(id => snapshot.All(p => p.ConnectionId != id || p.TrainNumber != _renumber[id].From)).ToList())
                 _renumber.Remove(id);
+            foreach (var id in _unusedDepartures.Keys.Where(id => snapshot.All(p => p.ConnectionId != id)).ToList()) _unusedDepartures.Remove(id);
             _appear.Clear();
             _shuntMoving.Clear();
             foreach (var id in _assigned.Keys.Where(id => snapshot.All(p => p.ConnectionId != id)).ToList()) _assigned.Remove(id);
@@ -1292,6 +1293,7 @@ public sealed partial class RouteEngine
                     RunLog(now, existing, $"扱いを外しました（列番が {number} になったので、その列番の列車として作り直す）");
                     NoteTurned(existing, number);
                     ForgetArrived(existing, now);
+                    KeepUnusedDepartures(existing);
                 }
                 _runs.Remove(p.ConnectionId);
                 if (p.AppearReason != null)
@@ -1322,6 +1324,7 @@ public sealed partial class RouteEngine
                     ConnId = p.ConnectionId, Train = number, GameTrain = requested, NumberKind = info.Type, Type = dia?.Type ?? info.Type, Dir = info.Dir, Player = p,
                     Dia = dia, Indicator = dia != null ? IndicatorOf(dia.TypeLabel) : ""
                 };
+                CancelUnusedDepartures(_runs[p.ConnectionId], now);
             }
 
             // 出現待ちの記録は、出現待ちでなくなったら忘れる（同じ接続・列番がまた出現待ちになったら、また記録する）
@@ -3236,6 +3239,8 @@ public sealed partial class RouteEngine
                 // 盤・人間卒業モードの画面が扱う駅には送らない（盤の知らない進路がゲームに入る）。取消は通す（残った要求を片づけられるように）
                 if (_central.PanelControlReason(def.StationId) is { } why)
                     return $"{train}: {routeName} は開通させません（{_data.Line.StationName(def.StationId)}は{why}）";
+                // 同じ番線から反対向きに出る進路は、ゲームの連動では断られないことがあるので、ここで確かめる
+                if (OpposingHold(run, [def]) is { } opposing) return $"{train}: {routeName} は開通させません（{opposing}）";
                 if (DepartSection(def, run.Dir) is { } ds)
                 {
                     var secName = $"{_data.Line.StationName(ds.Section.Item1)}〜{_data.Line.StationName(ds.Section.Item2)}";
@@ -4280,7 +4285,51 @@ public sealed partial class RouteEngine
         foreach (var other in _runs.Values.Where(o => o != run && o != ignore))
             if (other.Requests.Any(r => StillHeld(other, r) && LiveCircuits(other, r).Any(circuits.Contains)))
                 return $"進路が重なる（{other.Train}）";
+        return OpposingHold(run, path);
+    }
+
+    /// <summary>
+    /// 同じ番線から反対向きに出る進路（RailData.OpposingRoutes）が、ほかの列車・司令員・信号制御盤・自分の折り返す前の列番のものとして
+    /// 残っていれば、待つ理由。path の進路と回路が重ならなくても、互いに鎖錠する。run が null なら、どの列車の進路も「ほか」とみなす。
+    /// </summary>
+    private string? OpposingHold(TrainRun? run, List<RouteDef> path)
+    {
+        var opposing = path.SelectMany(r => _data.OpposingRoutes(r.Interlock, r.Name).Select(n => (r.Interlock, Name: n))).ToHashSet();
+        if (opposing.Count == 0) return null;
+        foreach (var other in _runs.Values)
+            if (other.Requests.FirstOrDefault(r => opposing.Contains((r.Def.Interlock, r.Def.Name)) && StillHeld(other, r)) is { } hit)
+            {
+                if (other != run) return $"進路が重なる（{other.Train}）";
+                if (!hit.Entered) return $"反対向きの進路 {hit.Def.Name} の取消待ち";
+            }
+        if (_dispatch.FirstOrDefault(d => opposing.Contains((d.Def.Interlock, d.Def.Name))) is { } dispatch) return $"司令員の進路（{dispatch.Def.Name}）";
+        foreach (var p in _central.PanelSetRoutes())
+            if (opposing.Contains(p)) return $"信号制御盤の進路（{p.Route}）";
         return null;
+    }
+
+    /// <summary>列番を変えて作り直す列車が、前の列番で取ったまま入らなかった出発の進路（接続 → 前の列番の向きと進路）。</summary>
+    private readonly Dictionary<string, (Dir Dir, List<RouteReq> Requests)> _unusedDepartures = new();
+
+    private void KeepUnusedDepartures(TrainRun before)
+    {
+        var left = before.Requests.Where(r => r.Departure && !r.Released && !r.Entered).ToList();
+        if (left.Count > 0) _unusedDepartures[before.ConnId] = (before.Dir, left);
+    }
+
+    /// <summary>
+    /// 折り返して向きが変わった列車: 前の列番の出発の進路を、取り消した進路として引き継ぐ。ゲームから消させ、消えるまでは
+    /// 反対向きの出発を取らず、ほかの列車もその進路と重なる進路を取らない（忘れると、前の進路が開通したまま反対向きの出発が開く）。
+    /// </summary>
+    private void CancelUnusedDepartures(TrainRun run, DateTime now)
+    {
+        if (!_unusedDepartures.Remove(run.ConnId, out var left) || left.Dir == run.Dir) return;
+        foreach (var r in left.Requests)
+        {
+            r.CancelledUtc ??= now;
+            run.Requests.Add(r);
+        }
+        RouteLogLine(now, $"折り返し前の出発の進路を取消: {run.Train} {string.Join("・", left.Requests.Select(r => $"{r.Def.Interlock} {r.Def.Name}"))}");
     }
 
     /// <summary>
@@ -4385,6 +4434,14 @@ public sealed partial class RouteEngine
         foreach (var c in circuits)
             if (occupied.TryGetValue(c, out var o) && o != run) return Tagged($"在線（{o.Train}）", WaitKind.Occupied, o.Train);
         if (DispatchConflict(path, circuits) is { } dispatch) return dispatch; // 司令員の進路が先（RouteEngine.Dispatch.cs）
+
+        if (OpposingHold(run, path) is { } opposing) return opposing;
+
+        // 出発を場内より先に要求する駅（浜園）: 出る番線にほかの列車がいる間は、出発を取らない。取ると、番線で折り返す列車の
+        // 反対向きの出発を鎖錠し、自分は番線がふさがって場内に入れないので、互いに待って止まる
+        if (departure && ReferenceEquals(path, st.DepartPath) && st.Track is { } from && st.St.TrackCircuit.TryGetValue(from, out var berth)
+            && !run.Player.TrackCircuits.Contains(berth) && occupied.TryGetValue(berth, out var onBerth) && onBerth != run)
+            return Tagged($"在線（{onBerth.Train}）", WaitKind.Occupied, onBerth.Train);
 
         if (AheadHold(run, st, departure, outerHome ? circuits : null) is { } ahead) return ahead;
 
