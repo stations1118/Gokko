@@ -236,7 +236,10 @@ public sealed partial class CarAssign
                     b is { Dropped.Length: > 0 } ? $"{DateText(b.Day)} 運行{b.Unyo} の予約を外しました: {b.Dropped}" : "", from, last));
             }
             var days = Enumerable.Range(st.Day, ListDays).Select(d => new BookDay(d, DateText(d))).ToList();
-            return (days, runs, sets.OrderBy(x => !x.Outbound).ThenBy(x => x.Set, StringComparer.Ordinal).ToList());
+            // 予約した編成を日付・発車時刻の順に並べ、予約のない編成はそのあとに送り込み・返却の順で並べる
+            string Dep(FerryBookSet x) => runs.FirstOrDefault(r => r.Unyo == x.Unyo)?.Dep ?? "";
+            return (days, runs, sets.OrderBy(x => x.Day == 0).ThenBy(x => x.Day).ThenBy(Dep, StringComparer.Ordinal)
+                .ThenBy(x => !x.Outbound).ThenBy(x => x.Set, StringComparer.Ordinal).ToList());
         }
     }
 }
