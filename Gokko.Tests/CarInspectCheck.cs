@@ -682,6 +682,10 @@ public static class CarInspectCheck
         need(w.Cars.SetTrial(a, "") == null && Row(a) == null && w.Cars.BookTrial(b, today + 1, "394") == null && w.Cars.BookTrial(b, today + 1, "") == null, "取り消した試運転の予約が残る");
         need(w.Cars.SetTrial(a, "試運転") == null && Row(a) is { Day: 0 } && w.Cars.BookTrial(a, today + 1, "394") == null, "予約し直せない");
         need(w.Cars.Week().Rows.First(x => x.Set == a).Cells[1].Text.Contains("試運転394"), $"予約が週予定に出ない（{w.Cars.Week().Rows.First(x => x.Set == a).Cells[1].Text}）");
+        // 一覧は予約の日付順（編成番号の順ではない）
+        need(w.Cars.BookTrial(b, today + 2, "394") == null && w.Cars.BookTrial(a, today + 3, "394") == null
+            && w.Cars.BookingView().Sets.Take(2).Select(x => x.Set).SequenceEqual([b, a]), "試運転の予約が日付順でない");
+        need(w.Cars.BookTrial(b, today + 2, "") == null && w.Cars.BookTrial(a, today + 1, "394") == null, "予約を戻せない");
         w.Reload();
         need(Row(a) is { Unyo: "394" }, "起動し直すと予約がなくなる");
         w.Cars.NextDay();
@@ -775,6 +779,9 @@ public static class CarInspectCheck
         w.Reload();
         need(Row(a) is { Unyo: "901" }, "起動し直すと予約がなくなる");
         w.Cars.BookFerry(b, day + 4, "901");
+        // 一覧は予約の日付順（編成番号の順ではない）
+        need(w.Cars.BookFerry(a, day + 5, "901") == null && w.Cars.FerryBookingView().Sets.Take(2).Select(x => x.Set).SequenceEqual([b, a]), "送り込みの予約が日付順でない");
+        need(w.Cars.BookFerry(a, day + 3, "901") == null && w.Cars.FerryBookingView().Sets.Take(2).Select(x => x.Set).SequenceEqual([a, b]), "予約の日を戻しても並びが変わらない");
         for (var i = 1; i <= 2; i++)
         {
             w.Cars.NextDay();
