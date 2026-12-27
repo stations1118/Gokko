@@ -348,6 +348,32 @@ public sealed class RailData
     public required LineMap Line { get; init; }
     public Dictionary<string, StationDef> Stations { get; } = new();
     public Dictionary<(string Interlock, string Route), RouteDef> Routes { get; } = new();
+
+    private Dictionary<(string Interlock, string Route), HashSet<string>> _opposing = new();
+
+    /// <summary>
+    /// 同じ番線（発点）から反対向きに出る進路（同じ連動装置の中の進路名）。互いに鎖錠する。
+    /// 進路の回路には出る番線の回路が入っていないので、回路の重なりだけでは競合と分からない組がある
+    /// （浜園2番線の上り出発 4R と下り出発 2L、藤江1番線の 14R と 12L など）
+    /// </summary>
+    public IReadOnlySet<string> OpposingRoutes(string interlock, string route) =>
+        _opposing.TryGetValue((interlock, route), out var set) ? set : EmptyRoutes;
+
+    private static readonly HashSet<string> EmptyRoutes = new();
+
+    /// <summary>進路の向き（進路名のてこの番号のあとの L・R）。分からなければ null。</summary>
+    private static char? SideOf(string route)
+    {
+        var c = route.SkipWhile(char.IsDigit).FirstOrDefault();
+        return c is 'L' or 'R' ? c : null;
+    }
+
+    private void BuildOpposing() =>
+        _opposing = Routes.Values.Where(r => r.From.Length > 0 && SideOf(r.Name) != null)
+            .GroupBy(r => (r.Interlock, r.From))
+            .SelectMany(g => g.Select(r => (Route: r, Others: g.Where(o => SideOf(o.Name) != SideOf(r.Name)).Select(o => o.Name).ToHashSet())))
+            .Where(x => x.Others.Count > 0)
+            .ToDictionary(x => (x.Route.Interlock, x.Route.Name), x => x.Others);
     public Dictionary<string, SignalDef> Signals { get; } = new();
 
     /// <summary>灯式 → 次の現示 → 自分の現示。</summary>
@@ -775,6 +801,7 @@ public sealed class RailData
                 }
             }
         }
+        data.BuildOpposing();
 
         // ---- 駅（Stations.json） ----
         using (var doc = Doc("Stations.json"))

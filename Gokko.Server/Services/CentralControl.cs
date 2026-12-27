@@ -415,6 +415,9 @@ public sealed class CentralControl(GameClock clock)
     /// <summary>信号制御盤の進路のうち、ゲームには送っているが現示時素（踏切の警報時分）の間なので信号を停止に押さえるもの（連動装置, 進路名）。</summary>
     public Func<IReadOnlyList<(string Interlock, string Route)>> PanelHeldRoutes { get; set; } = () => Array.Empty<(string, string)>();
 
+    /// <summary>信号制御盤が鎖錠している進路（信号が停止のもの・接近鎖錠の時素の間・列車が通り終わるまでを含む）。RelayPanels が入れる。</summary>
+    public Func<IReadOnlyList<(string Interlock, string Route)>> PanelSetRoutes { get; set; } = () => Array.Empty<(string, string)>();
+
     /// <summary>信号制御盤の方向てこで、駅扱いにしている単線区間の向き（区間 → 向き）。盤が入れ、RouteEngine が区間方向に使う。</summary>
     public Func<IReadOnlyDictionary<(string, string), Dir>> PanelSectionDirs { get; set; } = () => new Dictionary<(string, string), Dir>();
 
