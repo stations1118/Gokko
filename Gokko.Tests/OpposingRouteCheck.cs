@@ -16,7 +16,7 @@ public static class OpposingRouteCheck
     {
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
-        foreach (var check in new Action<string, Action<bool, string>>[] { FollowerWaits, TurnbackCancels, AllPairs, ManualRoute, LoopWaits, LoopReleases, LoopBlocked })
+        foreach (var check in new Action<string, Action<bool, string>>[] { FollowerWaits, BerthTaken, TurnbackCancels, Leftover, DispatchCancelled, AllPairs, ManualRoute, LoopWaits, LoopReleases, LoopBlocked })
             try { check(root, Need); }
             catch (Exception e) { bad.Add($"{check.Method.Name}: {e}"); }
         Console.WriteLine($"反対向きの進路の鎖錠・待避: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
@@ -81,6 +81,46 @@ public static class OpposingRouteCheck
         need(!Open(w, User).Contains("4R"), "前の列番の 2L がゲームに残っているのに、4R を取った");
         Put(w, User, "回9696", ["TH70_5LBT"]);
         need(Open(w, User).Contains("4R"), $"2L が消えても、4R を取れない（{w.Routes.GetOutput(User)?.Message}）");
+    }
+
+    /// <summary>1565 が場内を取れずに 2L だけを取ったあと、2番線に 回9696 が現れたら、2L を戻して 4R を開ける（互いに待って止まらない）。</summary>
+    private static void BerthTaken(string root, Action<bool, string> need)
+    {
+        using var w = Start(root, "15:58:30");
+        w.Central.SetHold("1565", "TH70", true, InstructionSource.Dispatcher, HoldKind.Arrive);
+        Put(w, Other, "1565", ["下り111T"], 60);
+        need(Open(w, Other).Contains("2L") && !Open(w, Other).Contains("5L"), $"前提: 1565 が 2L だけを取る（{string.Join(" ", Open(w, Other))}）");
+        Put(w, User, "回9696", ["TH70_5LBT"]);
+        w.Routes.RequestDeparture(User);
+        for (var i = 0; i < 3; i++) w.Routes.Tick();
+        need(!Open(w, Other).Contains("2L"), "2番線に列車がいるのに、1565 の 2L が残っている");
+        Put(w, User, "回9696", ["TH70_5LBT"]);
+        need(Open(w, User).Contains("4R"), $"1565 が 2L を戻しても、4R が開かない（{w.Routes.GetOutput(User)?.Message}）");
+    }
+
+    /// <summary>サーバーが覚えていない 2L（つなぎ直し・列番の変え直し）がゲームに残っていても、消えるまで 4R を取らない。</summary>
+    private static void Leftover(string root, Action<bool, string> need)
+    {
+        using var w = Start(root, "15:58:30");
+        Put(w, User, "回9696", ["TH70_5LBT"], 0, "2L");
+        w.Routes.RequestDeparture(User);
+        Put(w, User, "回9696", ["TH70_5LBT"], 0, "2L");
+        need(!Open(w, User).Contains("4R"), "ゲームに 2L が残っているのに、4R を取った");
+        need(w.Routes.GetOutput(User)!.Deletes.Any(d => d.RouteName == "2L"), "ゲームに残っている 2L を消さない");
+        Put(w, User, "回9696", ["TH70_5LBT"]);
+        need(Open(w, User).Contains("4R"), $"残っていた 2L が消えても、4R を取れない（{w.Routes.GetOutput(User)?.Message}）");
+    }
+
+    /// <summary>司令員が 4R を取り消しても、ゲームに残っている間は 2L を取れない。</summary>
+    private static void DispatchCancelled(string root, Action<bool, string> need)
+    {
+        using var w = Start(root, "02:30:00");
+        need(w.Routes.DispatchRoute(Hamazono, "4R", true).Ok, "前提: 司令員が 4R を取る");
+        Put(w, User, "回9696", ["TH70_1RAT"], 0, "4R");
+        w.Routes.DispatchRoute(Hamazono, "4R", false);
+        need(!w.Routes.DispatchRoute(Hamazono, "2L", true).Ok, "取り消した 4R がゲームに残っているのに、司令員が 2L を取れた");
+        Put(w, User, "回9696", ["TH70_1RAT"]);
+        need(w.Routes.DispatchRoute(Hamazono, "2L", true).Ok, "4R が消えても、司令員が 2L を取れない");
     }
 
     /// <summary>同じ番線から反対向きに出る組は、どの駅でも、回路が重ならなくても、両方は取れない。</summary>
