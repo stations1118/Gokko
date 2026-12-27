@@ -118,6 +118,49 @@ public sealed class StationDef
 
     /// <summary>ダイヤグラムの運行のつなぎ線で、折り返しの入換にかかる秒数（"2>Y" → 70。Stations.json の shuntSeconds）。</summary>
     public Dictionary<string, int> ShuntSeconds { get; } = new();
+
+    /// <summary>この駅の構内入換（TrackRoutes.json の shunt・shuntOut）。向きごとに、同じ元・同じ行き先の経由違いは1つにまとめる。</summary>
+    public IReadOnlyList<ShuntMove> ShuntMoves => LazyInitializer.EnsureInitialized(ref _shuntMoves, () =>
+    {
+        var list = new List<ShuntMove>();
+        foreach (var (dir, r) in Routes)
+        {
+            foreach (var s in r.Shunts)
+                if ((s.FromCircuit ?? (s.From is { } f ? TrackCircuit.GetValueOrDefault(f) : null)) is { } from && TrackCircuit.TryGetValue(s.To, out var to))
+                    list.Add(new ShuntMove(dir, s.FromLabel, from, $"{s.To}番線", to, s.To, false));
+            foreach (var o in r.ShuntOuts)
+                if (TrackCircuit.TryGetValue(o.From, out var from) && (o.ThenRoutes.Count > 0 ? o.ThenRoutes : o.Routes).LastOrDefault()?.Circuits.LastOrDefault() is { } end)
+                    list.Add(new ShuntMove(dir, $"{o.From}番線", from, o.Label, end, null, true));
+        }
+        return list.DistinctBy(m => (m.Dir, m.Key)).ToList();
+    })!;
+    private List<ShuntMove>? _shuntMoves;
+
+    /// <summary>引上げ線・留置線（軌道回路と名前）: 番線への入換の元で、着発の番線ではない線（新野崎5番線、大道寺の X線・Y線 など）。</summary>
+    public IReadOnlyList<(string Circuit, string Label)> Sidings => LazyInitializer.EnsureInitialized(ref _sidings, () =>
+    {
+        var platforms = Routes.Values.SelectMany(r => r.Arrive.Keys.Concat(r.Depart.Keys)).Select(t => TrackCircuit.GetValueOrDefault(t)).ToHashSet();
+        return ShuntMoves.Where(m => !m.Out && !platforms.Contains(m.FromCircuit)).Select(m => (m.FromCircuit, m.From)).DistinctBy(x => x.FromCircuit).ToList();
+    })!;
+    private List<(string Circuit, string Label)>? _sidings;
+
+    /// <summary>
+    /// 列車を出せる引上げ線（［手で出す］の場所）: 番線への入換の元のうち、その向きの着発の番線ではない線。
+    /// <see cref="Sidings"/> に、反対の向きでは着発の番線の線（江ノ原信号場13番線: 上りは出発、下りは 11・12番線への入換）も加える。
+    /// </summary>
+    public IReadOnlyList<(string Circuit, string Label)> ShuntStarts => LazyInitializer.EnsureInitialized(ref _shuntStarts, () =>
+        ShuntMoves.Where(m => !m.Out && !Routes[m.Dir].Arrive.Keys.Concat(Routes[m.Dir].Depart.Keys).Any(t => TrackCircuit.GetValueOrDefault(t) == m.FromCircuit))
+            .Select(m => (m.FromCircuit, m.From)).DistinctBy(x => x.FromCircuit).ToList())!;
+    private List<(string Circuit, string Label)>? _shuntStarts;
+}
+
+/// <summary>
+/// 構内入換1つ。Out は番線から引上げ線・留置線へ（shuntOut）、そうでなければ番線へ（shunt。ToTrack が入る番線）。
+/// Key は元と行き先の軌道回路（向きによらない）。
+/// </summary>
+public sealed record ShuntMove(Dir Dir, string From, string FromCircuit, string To, string ToCircuit, int? ToTrack, bool Out)
+{
+    public string Key => $"{FromCircuit}>{ToCircuit}";
 }
 
 public sealed class SignalDef
@@ -210,6 +253,12 @@ public sealed class DiaTrain
     /// <summary>駅ID → 停車するか・番線（書かれていなければ null）。</summary>
     public Dictionary<string, (string StopType, int? Track)> Stations { get; } = new();
 
+    /// <summary>構内入換だけの列車（特発臨）か。</summary>
+    public bool IsShuntOnly => Turn is { Kind: "入換" };
+
+    /// <summary>番線から引上げ線・留置線へ入る、構内入換だけの列車（特発臨）か。</summary>
+    public bool ShuntsOut => Turn is { Kind: "入換", Via: not null };
+
     /// <summary>この列車を写して、「終点のあと」だけ差し替えたもの（終夜運転で、留置になる所定の列車を臨時列車につなぐ）。</summary>
     public DiaTrain WithTurn(DiaTurn? turn) => Copy(Stops, turn);
 
@@ -264,6 +313,7 @@ public static class TrackAdjacency
 /// 留置線に置いてから出すとき（大道寺 3番線 → X線 → 5番線）は、Via が留置線（"5番線"）で、Out はそこから番線へ出るときに通る線
 /// （"X線"・"Y線"。TrackRoutes.json の shunt の via）、After は留置線から出る前に通り過ぎるのを待つ列車（2121A など）。
 /// Time は留置線から出る入換の時刻。
+/// Kind が 入換 のものは、その列車そのものが構内入換だけの列車（特発臨。駅は1つ）。Time は入換の時刻、Via は番線から入る線（番線へ入る入換なら null）。
 /// </summary>
 public sealed record DiaTurn(string Kind, string? Number, string? Time, string? How, string? Via = null, string? Out = null, string? After = null);
 
@@ -722,6 +772,7 @@ public sealed class RailData
     /// </summary>
     public bool StaysOnTrack(DiaTrain dia)
     {
+        if (dia.ShuntsOut) return false; // 引上げ線へ入ってから次の列番になる
         if (Turns.TurnOf(dia) is not { Kind: "折返", How: "入換", Number: { Length: > 0 } next } || DiaOf(next) is not { } nd) return false;
         var end = dia.Stops.LastOrDefault(s => s.StationId != null);
         return end is { StationId: { } sid, Track: { } track } && nd.Stops.FirstOrDefault() is { } first && first.StationId == sid && first.Track == track;

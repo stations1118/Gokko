@@ -67,7 +67,8 @@ public static class RelayFaxEndpoints
         });
     }
 
-    private static bool IsPanel(RelayPanels panels, string st) => panels.Get(st) is { Data.Screen: "" };
+    /// <summary>FAX のある駅（信号制御盤の駅と、電子連動装置の駅）。</summary>
+    public static bool IsPanel(RelayPanels panels, string st) => panels.Get(st) is { Data.Screen: "" or "denshirendo" };
 
     /// <summary>その駅の運転通告書の一覧。day は運転日、faxes は通告ごとの運転通告書（その駅あての1枚）。</summary>
     public static object Faxes(DiaChangeLog log, string st)
