@@ -39,6 +39,7 @@
   footer button.wait small { color: #d9a56a; }
   footer .gap { flex: 1; }
   footer .sub { min-width: 0; font-size: 16px; padding: 6px 12px; align-self: flex-end; color: var(--dim); border-color: #5a5a5a; }
+  footer #faxBtn.ringing { color: var(--text); }
   /* 小窓（在線位置・ダイヤグラムなど）と時計。信号制御盤と同じ形（denshirendo/tools.js） */
   .pop { position: fixed; z-index: 40; background: #101312; border: 1px solid #66756f; border-radius: 6px; box-shadow: 0 6px 24px rgba(0,0,0,.6);
          display: flex; flex-direction: column; overflow: hidden; font-family: system-ui, sans-serif; }
@@ -98,6 +99,7 @@
     <button class="sub" id="popUrl" title="ほかの画面を小さいウィンドウで開く">ほか…</button>
     <button class="sub" id="clockBtn" title="時計を出す・しまう">時計</button>
     <button class="sub" id="phoneBtn" title="内線電話機を出す・しまう">電話</button>
+    <button class="sub" id="faxBtn" title="FAX（この画面の駅あての運転通告書）を出す・しまう">FAX</button>
     <button class="sub" id="who">ログイン</button>
     <button class="sub" data-menu-link onclick="location.href='menu.html'">メニュー</button>
   </footer>
@@ -578,5 +580,7 @@
 <script src="denshirendo/tools.js"></script>
 <script src="extension/extphone.js"></script>
 <script src="extension/panelphone.js"></script>
+<script>window.GokkoFaxStations = (new URLSearchParams(location.search).get('screen') || 'TH61-TH59').split('-');   // FAX は画面の全部の駅あて</script>
+<script src="relaypanel/fax.js"></script>
 </body>
 </html>

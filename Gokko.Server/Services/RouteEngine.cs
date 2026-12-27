@@ -172,6 +172,7 @@ public sealed partial class RouteEngine
                     .Select(d => _data.Turns.TurnOf(d))
                     .Where(t => t is { Kind: "折返", How: "入換", Number: not null, Time: not null })
                     .Select(t => (t!.Number!, T: DiaTime.DaySec(t.Time))) // 4時前は翌日（DiaSec とじかに比べる）
+                    .Concat(_data.Dia.Values.Where(d => d.IsShuntOnly).Select(d => (d.Number, T: DiaTime.DaySec(d.Turn!.Time)))) // 構内入換だけの列車は、自分の入換時刻
                     .Where(x => x.T != null)
                     .GroupBy(x => x.Item1).ToDictionary(g => g.Key, g => g.First().T!.Value);
                 _diaShuntVersion = ver;
@@ -2736,7 +2737,8 @@ public sealed partial class RouteEngine
             st.WasOnDepartTrack = true;
         // ほかの駅から走ってくる列番が、その終着駅の引上線などで見つかったら、始発の入換はしない（列番の打ち替え忘れ。
         // 大道寺 Y線に 1182C のまま現れた列車を、Y線から 2番線へ戻さない。時刻表に、終着で引上線から番線へ戻る入換はない）
-        if (st.IsStart && !StaleAtTerminal(run, st))
+        // 引上げ線へ入る構内入換だけの列車は、入った線から番線へ戻さない
+        if (st.IsStart && !StaleAtTerminal(run, st) && run.Dia?.ShuntsOut != true)
             foreach (var sh in routes.Shunts)
             {
                 if (sh.FromCircuit != null && st.WasOnDepartTrack) continue;
@@ -3679,7 +3681,7 @@ public sealed partial class RouteEngine
                     : st.ForceShuntOut ? InterlockConflict(run, outPath, occupied)
                     : PanelControlled(run, st) ? PanelWait
                     : (_central.Hold(run.Train, st.St.Id) & HoldKind.Depart) != 0 ? "出発抑止（集中扱い）"
-                    : SplitOrderHold(run, st) ?? DepartFirstHold(run, st, outPath.Concat(outDef.ThenRoutes)) ?? Conflict(run, st, outPath, occupied, departure: true)
+                    : (run.Dia?.ShuntsOut == true ? DiaShuntHold(run, st) : null) ?? SplitOrderHold(run, st) ?? DepartFirstHold(run, st, outPath.Concat(outDef.ThenRoutes)) ?? Conflict(run, st, outPath, occupied, departure: true)
                       // 留置線へ入れる引上げ（X線で向きを変えて 5番線へ）は、留置線までの進路の範囲も空いてから引き上げる（X線で止まったままにしない）
                       ?? (outDef.ThenRoutes.Count > 0 ? InterlockConflict(run, outDef.ThenRoutes, occupied) : null);
                 if (outWait != null)
@@ -3701,7 +3703,7 @@ public sealed partial class RouteEngine
         }
 
         // 引上げの2つ目の進路（X線で向きを変えて 5番線へ）
-        if (!st.IsStart && st.ShuntOut == GroupState.Requested && st.ShuntThenPath is { Count: > 0 } outThen && st.ShuntThenAt is { } outAt
+        if ((!st.IsStart || run.Dia?.ShuntsOut == true) && st.ShuntOut == GroupState.Requested && st.ShuntThenPath is { Count: > 0 } outThen && st.ShuntThenAt is { } outAt
             && st.ShuntThen != GroupState.Requested)
             RequestThen(run, st, outThen, outAt, departure: true, occupied, now);
 
@@ -3785,6 +3787,7 @@ public sealed partial class RouteEngine
             var wait = st.ForceShunt ? InterlockConflict(run, path, occupied, st.CouplePartner)
                 : PanelControlled(run, st) ? PanelWait
                 : _central.IsHeld(run.Train, st.St.Id) ? "抑止（集中扱い）"
+                : WaitsRenumberAt(run, st) ? "列番が変わるのを待っています"
                 : TurnbackWorkHold(run) ?? DiaShuntHold(run, st) ?? ManualShuntHold(run, st) ?? AfterHold(run, st, path) ?? DiaShuntTrackHold(run, st, to)
                   ?? DepartFirstHold(run, st, path.Concat(choice.ThenRoutes))
                   ?? (st.CoupleWaiting is { } cw ? $"増結車（{cw}）が番線に入るまで" : null)

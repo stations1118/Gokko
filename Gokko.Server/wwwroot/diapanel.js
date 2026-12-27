@@ -2663,7 +2663,7 @@
       <div class="row">
         <input data-ai="train" placeholder="列番（例: 1651）" size="12" title="打つと、下の一覧をその列番で絞り込みます">
         <input data-ai="cars" type="number" min="1" max="10" placeholder="運行" title="空なら運行ごとの両数（表にない運行は6両）" style="width:4em"><span>両</span>
-        <input data-ai="station" placeholder="出す駅（空なら次の駅）" title="空なら、次に発車する駅から出します" size="20">
+        <select data-ai="station" title="出す場所"><option value="">次の駅</option></select>
         <button data-ai="add" class="primary">手で出す</button>
         <button data-ai="clear">全部消す</button>
       </div>
@@ -2675,6 +2675,14 @@
       <div data-ai="carsProblems" class="muted" style="margin-top:8px"></div>`;
     const q = (k) => el.querySelector(`[data-ai="${k}"]`);
     let cands = [];
+
+    // 出す場所: 駅（出す番線は時刻表のとおり）と、駅の引上げ線。引上げ線の値は「#軌道回路」
+    function showPlaces(places) {
+      const sel = q("station");
+      if (sel.options.length > 1) return;
+      sel.innerHTML = `<option value="">次の駅</option>` + places.map((p) => `<option>${esc(p.name)}</option>`
+        + p.sidings.map((s) => `<option value="#${esc(s.circuit)}">${esc(p.name)} ${esc(s.label)}</option>`).join("")).join("");
+    }
 
     // 結果の表示: 手入力の欄のすぐ下に、次の操作をするまで出したままにする（すぐ消える通知だと読めないため）
     function setMsg(text, ok) {
@@ -2726,6 +2734,7 @@
         const probs = d.carsProblems || [];
         patch(q("carsProblems"), probs.length ? `<b>両数の表（Data/UnyoCars.csv・TrainCars.csv）のおかしな所:</b> ${probs.map(esc).join("　")}` : "");
         showTrials(d.trials || [], d.trialsOn || []);
+        showPlaces(d.places || []);
         cands = d.candidates || [];
         showCands();
         const list = d.trains || [];
@@ -2765,11 +2774,12 @@
     });
     // 列番の欄は、出せたときだけ空にする（出せなかったら、そのまま直して押し直せる）
     let adding = false;
-    async function addTrain(train, station) {
+    async function addTrain(train, place) {
+      const siding = place && place[0] === "#" ? place.slice(1) : null;
       if (adding) return;
       adding = true;
       try {
-        if (await call("POST", "/ai-trains/add", { train, cars: Number(q("cars").value) || 0, station })) {
+        if (await call("POST", "/ai-trains/add", { train, cars: Number(q("cars").value) || 0, station: siding ? null : place, siding })) {
           if (q("train").value.trim() === train) q("train").value = "";
           showCands();
         }
@@ -2778,7 +2788,7 @@
     q("add").onclick = () => {
       const train = q("train").value.trim();
       if (!train) { setMsg("列番を入れてください", false); return; }
-      addTrain(train, q("station").value.trim() || null);
+      addTrain(train, q("station").value || null);
     };
     q("train").addEventListener("keydown", (ev) => { if (ev.key === "Enter") q("add").click(); });
     q("train").addEventListener("input", showCands);

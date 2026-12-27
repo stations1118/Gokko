@@ -1,4 +1,4 @@
-// 信号制御盤（relaypanel.html）の FAX。その駅あての運転通告書（運転整理の通告。司令用管理画面で入れた運転整理から、サーバーが発行する）が届くと、
+// 信号制御盤（relaypanel.html）と電子連動装置（denshirendo.html。画面の駅の全部を GokkoFaxStations で渡す）の FAX。その駅あての運転通告書（運転整理の通告。司令用管理画面で入れた運転整理から、サーバーが発行する）が届くと、
 // 盤の上に FAX が出てきて、呼び出し音のあと口から紙が押し出されて生えてくる（音は sounds/fax-receive.wav）。
 // ・FAX の機械の絵は、紙が出てくる間だけ。出終わると機械は消え、紙だけが同じ場所に残る（× で閉じる）
 // ・出てきた紙は「手元の運転通告書」（別の窓。右上の「FAX」で出し入れする）にたまる。押すと、その紙だけを出して読み返せる
@@ -9,7 +9,8 @@
 // ・紙は /api/relay/<駅>/fax/events（届くたびにその駅の今日の一覧が来る）。開いたときの一覧は手元に入れるだけで、印字はしない
 (() => {
   const params = new URLSearchParams(location.search);
-  const ST = (params.get('st') || '').replace(/[^A-Za-z0-9]/g, '');
+  const STATIONS = (window.GokkoFaxStations || [params.get('st') || '']).map(s => s.replace(/[^A-Za-z0-9]/g, '')).filter(Boolean);
+  const ST = STATIONS.join('・');
   const button = document.getElementById('faxBtn');
   if (!ST || !button) return;
 
@@ -271,7 +272,9 @@
   const stampHtml = (f, thunk) => `<div class="stamp${thunk ? ' thunk' : ''}" title="第${esc(f.cancelledBy)}号で取消">取消<small>${esc(f.cancelledBy || '')}</small></div>`;
 
   // ---- 手元 ----
-  const sheets = new Map();     // 番号 → 通告書（届いたもの。読み直すまで消さない）
+  // 同じ番号が画面の2駅あてに出ることがあるので、駅と番号で見分ける
+  const keyOf = f => f.station + '/' + f.number;
+  const sheets = new Map();     // 駅/番号 → 通告書（届いたもの。読み直すまで消さない）
   const unread = new Set();     // 手元の窓を閉じている間に届いたもの（「FAX」のボタンに数を出す）
   let current = null, printing = false;
   const queue = [];
@@ -288,8 +291,8 @@
     listEl.innerHTML = list.length ? '' : '<div class="none">まだ届いていません</div>';
     for (const f of list) {
       const b = document.createElement('button');
-      b.className = 'item ' + (f.number === current ? 'cur ' : '') + (f.cancelled ? 'cancelled ' : '') + (unread.has(f.number) ? 'unread' : '');
-      b.innerHTML = `<span class="no">第${esc(f.number)}号</span><span>${esc(String(f.gameTime || '').slice(0, 5))}</span><span class="what">${esc(what(f))}</span>${f.cancelled ? '<span class="cx">取消</span>' : ''}`;
+      b.className = 'item ' + (keyOf(f) === current ? 'cur ' : '') + (f.cancelled ? 'cancelled ' : '') + (unread.has(keyOf(f)) ? 'unread' : '');
+      b.innerHTML = `<span class="no">第${esc(f.number)}号</span><span>${esc(String(f.gameTime || '').slice(0, 5))}</span>${STATIONS.length > 1 ? `<span>${esc(f.stationName)}</span>` : ''}<span class="what">${esc(what(f))}</span>${f.cancelled ? '<span class="cx">取消</span>' : ''}`;
       b.onclick = () => { if (!printing) openSheet(f); };
       listEl.appendChild(b);
     }
@@ -297,7 +300,7 @@
   }
   // 手元の紙を、紙だけで出す
   function openSheet(f) {
-    current = f.number; unread.delete(f.number);
+    current = keyOf(f); unread.delete(current);
     fax.box.classList.remove('receiving');
     clip.classList.remove('printing');
     clip.style.height = 'auto';
@@ -316,7 +319,7 @@
   // 1枚を出す（FAX が出てきて、呼び出し → 紙が口から生えてくる → 機械が消えて紙だけ残る）
   async function print(f) {
     printing = true;
-    current = f.number;
+    current = keyOf(f);
     fax.box.classList.add('receiving');
     faxTitle.textContent = `FAX（${ST}） 受信中`;
     clip.classList.remove('printing');
@@ -331,7 +334,7 @@
     // 紙は口の奥から押し出されて生えてくる: 見える丈（clip の高さ）が伸びるのに合わせて、紙そのものも上から下へ送られる
     // （紙の下の端が先に出て、最後に頭の送り状の行が口から抜ける）。紙送りの音に合わせて、少しずつ送る
     await loadOut();
-    clip.innerHTML = sheetHtml(sheets.get(f.number) || f);
+    clip.innerHTML = sheetHtml(sheets.get(keyOf(f)) || f);
     const sheet = clip.firstElementChild, h = sheet.offsetHeight;
     sheet.style.transform = `translateY(${-h}px)`;
     void clip.offsetHeight;
@@ -361,20 +364,22 @@
   }
 
   // 一覧を受け取る。初めの一覧は手元に入れるだけ。あとから増えた番号は印字する。取消の印が付いたものは手元の紙に印を押す
-  let first = true;
-  function receive(data) {
-    for (const f of data.faxes || []) {
-      const old = sheets.get(f.number);
-      sheets.set(f.number, f);
+  const read = new Set();       // 初めの一覧を受け取った駅
+  function receive(st, data) {
+    const first = !read.has(st);
+    for (const item of data.faxes || []) {
+      const f = { ...item, station: st }, key = keyOf(f);
+      const old = sheets.get(key);
+      sheets.set(key, f);
       if (first) continue;
-      if (!old) { if (!tray.isOpen()) unread.add(f.number); queue.push(f); }
-      else if (f.cancelled && !old.cancelled && current === f.number && fax.isOpen()) {
+      if (!old) { if (!tray.isOpen()) unread.add(key); queue.push(f); }
+      else if (f.cancelled && !old.cancelled && current === key && fax.isOpen()) {
         const sheet = clip.querySelector('.fx-sheet');
         if (sheet && !sheet.querySelector('.stamp')) sheet.insertAdjacentHTML('beforeend', stampHtml(f, true));
       }
     }
     if (first) {
-      first = false;
+      read.add(st);
       const last = sorted()[0];
       lcd('待機中', last ? `最終 第${last.number}号` : '');
     }
@@ -383,11 +388,8 @@
   }
 
   renderTray(); badge();
-  let es = null;
-  function connect() {
-    try { es && es.close(); } catch (e) {}
-    es = new EventSource(`/api/relay/${encodeURIComponent(ST)}/fax/events`);
-    es.onmessage = ev => { try { receive(JSON.parse(ev.data)); } catch (e) {} };
+  for (const st of STATIONS) {
+    const es = new EventSource(`/api/relay/${encodeURIComponent(st)}/fax/events`);
+    es.onmessage = ev => { try { receive(st, JSON.parse(ev.data)); } catch (e) {} };
   }
-  connect();
 })();

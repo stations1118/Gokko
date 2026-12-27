@@ -99,7 +99,7 @@ public static class PanelOpposingCheck
         return bad.IsEmpty ? 0 : 1;
     }
 
-    private sealed class Env(string www) : IWebHostEnvironment
+    internal sealed class Env(string www) : IWebHostEnvironment
     {
         public string WebRootPath { get; set; } = www;
         public IFileProvider WebRootFileProvider { get; set; } = new NullFileProvider();

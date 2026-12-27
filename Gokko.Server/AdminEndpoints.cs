@@ -122,7 +122,7 @@ public static class AdminEndpoints
 
     public sealed record PassingRequest(int? MarginSeconds, int? ToleranceSeconds);
     public sealed record ConnectionCutRequest(string? Key, bool Cut);
-    public sealed record AiTrainRequest(string? Train, int? Cars, string? Station, string? Id);
+    public sealed record AiTrainRequest(string? Train, int? Cars, string? Station, string? Id, string? Siding = null);
     public sealed record AiTrainModeRequest(bool On);
     /// <summary>Unyos は運行番号（"24"・"24S"。前の形の数字も受ける）。</summary>
     public sealed record AiTrialRequest(List<System.Text.Json.JsonElement>? Unyos);
@@ -1343,6 +1343,7 @@ public static class AdminEndpoints
             enabled = ai.Enabled,
             trains = ai.List(),
             candidates = ai.Candidates(), // 手で出せる列車（走っていない、これから発車する列車）
+            places = rail.ControlStations.Select(s => new { name = s.Name, sidings = s.ShuntStarts.Select(x => new { circuit = x.Circuit, label = x.Label }) }), // 手で出せる駅と引上げ線
             trials = ai.Trials(),       // 試運転の運行番号ごとの列車（プルダウンの項目）
             trialsOn = rail.TrialsOn,   // 走らせる試運転の運行番号（空なら「なし」）
             carsProblems = ai.CarsProblems, // 両数の表（Data/UnyoCars.csv・TrainCars.csv）のおかしな所
@@ -1364,7 +1365,7 @@ public static class AdminEndpoints
         g.MapPost("/ai-trains/add", (AiTrainRequest req, AiTrains ai) =>
         {
             if (string.IsNullOrWhiteSpace(req.Train)) return Results.BadRequest(new { ok = false, message = "列車番号を入れてください" });
-            var (ok, message) = ai.Add(req.Train, req.Cars ?? 0, req.Station?.Trim());
+            var (ok, message) = ai.Add(req.Train, req.Cars ?? 0, req.Station?.Trim(), req.Siding);
             return ok ? Results.Ok(new { ok, message }) : Results.BadRequest(new { ok, message });
         });
         g.MapPost("/ai-trains/remove", (AiTrainRequest req, AiTrains ai) =>

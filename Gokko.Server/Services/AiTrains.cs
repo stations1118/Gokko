@@ -383,7 +383,7 @@ public sealed partial class AiTrains : BackgroundService
     private bool KeepFromLateRule(Train t, IReadOnlyDictionary<string, string> standIn)
     {
         if (t.FinishedUtc != null) return true;
-        if (t.Shunting || t.FromShunt && !t.Dwelling || t.MidTurned || t.StableTurned) return true;
+        if (t.Shunting || t.FromShunt && !t.Dwelling || t.MidTurned || t.StableTurned || t.Dia.IsShuntOnly) return true;
         if (t.Number.StartsWith("連")) return true;
         if (IsUserTrain(t.Number) || _standInExpected.Contains(t.Number) || standIn.ContainsKey(t.Number)) return true;
         var nextNo = t.Dia.Next?.Number ?? (_rail.Turns.TurnOf(t.Dia) is { Kind: "折返", Number: { Length: > 0 } tn } ? tn : null);
@@ -599,9 +599,10 @@ public sealed partial class AiTrains : BackgroundService
     }
 
     /// <summary>ダイヤの列車を、これから発車する最初の駅（時刻が来ていない、進路を扱う駅）に出す。</summary>
-    public (bool Ok, string Message) Add(string number, int cars, string? stationName) => Add(number, cars, stationName, false);
+    /// <param name="siding">引上げ線・留置線の軌道回路（<see cref="StationDef.ShuntStarts"/>）。番線の代わりにそこへ出し、入換で番線へ入れる。</param>
+    public (bool Ok, string Message) Add(string number, int cars, string? stationName, string? siding = null) => Add(number, cars, stationName, false, siding: siding);
 
-    private (bool Ok, string Message) Add(string number, int cars, string? stationName, bool auto, int? forceTrack = null, PlayerInfo? takesOver = null, bool standIn = false)
+    private (bool Ok, string Message) Add(string number, int cars, string? stationName, bool auto, int? forceTrack = null, PlayerInfo? takesOver = null, bool standIn = false, string? siding = null)
     {
         number = RailData.NormalizeTrain(number);
         if (!auto && UserTrains(_players.SnapshotWithoutVirtualTrains()).Contains(number)) return (false, $"{number} はプレイヤーが運転しています");
@@ -611,6 +612,13 @@ public sealed partial class AiTrains : BackgroundService
         if (dir == null) return (false, $"{number}: 列車番号の形が違います");
         cars = Math.Clamp(cars <= 0 ? CarsOf(number) : cars, 1, 10);
         var now = _clock.Now;
+        (StationDef St, string Label)? yard = null;
+        if (siding is { Length: > 0 })
+        {
+            foreach (var s in _rail.ControlStations)
+                if (s.ShuntStarts.FirstOrDefault(x => x.Circuit == siding) is { Label: not null } hit) yard = (s, hit.Label);
+            if (yard == null) return (false, "その引上げ線はありません");
+        }
         // 自動進路構成が要求している進路の回路（ゲームにはまだ開いていない進路も。RouteEngine のロックを取るので、自分のロックの外で集める）。
         // 引き継ぐ在線・切り離した車両は、元の列車の進路の上に出るので見ない
         var reserved = takesOver == null && !number.StartsWith("解") ? _routes.ReservedCircuits() : new HashSet<string>();
@@ -632,7 +640,14 @@ public sealed partial class AiTrains : BackgroundService
             DiaStop? start = null;
             foreach (var s in stops)
             {
-                if (stationName is { Length: > 0 } && s.Name != stationName) continue;
+                if (yard != null)
+                {
+                    if (s.StationId != yard.Value.St.Id) continue;
+                    if (s != stops[^1]) start = s;
+                    break;
+                }
+                // 駅の設定の名前でも選べる（ダイヤの駅名は 江原検 など）
+                if (stationName is { Length: > 0 } && s.Name != stationName && _rail.Stations[s.StationId!].Name != stationName) continue;
                 if (stationName is not { Length: > 0 } && now is { } n && DiaTime.TimeOfDay(s.Dep ?? s.Arr) is { } t && DiaTime.Wrap(t - n) < TimeSpan.Zero) continue;
                 if (s == stops.LastOrDefault() && stationName is not { Length: > 0 }) continue; // 終着には出さない
                 if (stationName is not { Length: > 0 } && PassesWithoutTrack(s, dir.Value)) continue;
@@ -640,6 +655,7 @@ public sealed partial class AiTrains : BackgroundService
                 break;
             }
 
+            if (start == null && yard is { } none) return (false, $"{number} は {none.St.Name} から発車しません");
             if (start == null) return (false, stationName is { Length: > 0 } ? $"{number} は {stationName} を通りません" : $"{number}: これから発車する駅がありません（ロープレ時刻を確かめてください）");
             var st = _rail.Stations[start.StationId!];
             // 番線: ダイヤの番線。ほかの列車がいる・ほかの列車の進路がかかっていれば、同じ向きに出られるほかの番線
@@ -655,6 +671,21 @@ public sealed partial class AiTrains : BackgroundService
             // 遅れて入ってくる列車の場内のように、要求したがまだゲームに開いていない進路の番線にも出さない
             // （出すと出現待ちになり、入ってくる列車が番線に入れない）
             occupied.UnionWith(reserved);
+            if (yard is { } y)
+            {
+                var to = _central.TrackOverride(number, st.Id) ?? start.Track;
+                var can = st.ShuntMoves.Where(m => m.Dir == dir && !m.Out && m.FromCircuit == siding && m.ToTrack is { } k && st.Routes[dir.Value].Depart.ContainsKey(k)).Select(m => m.ToTrack!.Value).Order().ToList();
+                if (can.Count == 0) return (false, $"{st.Name} {y.Label}からは{dir.Value.Label()}の列車が出られません");
+                if (to is { } want && !can.Contains(want)) return (false, $"{st.Name} {y.Label}から入換で入れるのは {string.Join("・", can)}番線です（{number} は {want}番線発）");
+                if (occupied.Contains(siding!)) return (false, $"{st.Name} {y.Label}には出せません（ほかの列車・進路があります）");
+                var placed = NewTrain(number, dia, dir.Value, cars, st, auto);
+                PlaceForShunt(placed, dia, siding!, dia.Stops.IndexOf(start), null);
+                placed.Info.Stops = StopInfos(placed.Plan);
+                placed.Status = $"{st.Name} {y.Label}で入換待ち";
+                Enter(placed);
+                _log.Note($"にぎやかし: {number}（{cars}両）を {st.Name} {y.Label}に出しました");
+                return (true, $"{number} を {st.Name} {y.Label}に出しました");
+            }
             var options = new List<int>();
             if (forceTrack is { } ft) options.Add(ft);
             else if (start.Track is { } dt) options.Add(dt);
@@ -712,6 +743,71 @@ public sealed partial class AiTrains : BackgroundService
             _log.Note($"にぎやかし: {number}（{cars}両）を {st.Name} {track}番線に出しました" + (takesOver != null ? "（継続乗務の在線を引き継ぎ）" : auto ? "（自動）" : ""));
             return (true, $"{number} を {st.Name} {track}番線に出しました");
         }
+    }
+
+    private Train NewTrain(string number, DiaTrain dia, Dir dir, int cars, StationDef st, bool auto)
+    {
+        var id = $"{PlayerRegistry.AiPrefix}{++_seq}";
+        return new Train
+        {
+            Id = id, Seq = _seq, Number = number, Dia = dia, Dir = dir, Cars = cars, Length = cars * CarLength, StartStation = st.Name, Auto = auto,
+            Info = new PlayerInfo
+            {
+                ConnectionId = id, Mode = ShareMode.Shared, InGame = true, TrainCrewConnected = true, TrainNumber = number,
+                TrainNumberTyped = true, JoinedUtc = DateTime.UtcNow, LastReportUtc = DateTime.UtcNow
+            }
+        };
+    }
+
+    /// <summary>作った列車を走らせ始める。ロックの中で呼ぶ。</summary>
+    private void Enter(Train t)
+    {
+        UpdateInfo(t);
+        _trains[t.Id] = t;
+        _handPoints = HandPoints(); // 次の周期を待たずに、ユーザーを待たせられるように
+        NoteSpawned(t.Number);
+    }
+
+    /// <summary>
+    /// 引上げ線など（circuit）に止まっていて、番線への入換を待つ列車にする（<see cref="ShuntReverse"/> で折り返したあとと同じ）。
+    /// 停車駅は nd の i 番目から。入換の進路は、自動進路構成が始発の入換として開ける。
+    /// </summary>
+    private void PlaceForShunt(Train t, DiaTrain nd, string circuit, int i, TimeSpan? depFallback)
+    {
+        t.Plan.Clear();
+        foreach (var s in nd.Stops.Skip(i))
+        {
+            if (s.StationId == null || !InArea(s.StationId)) continue;
+            t.Plan.Add(t.Plan.Count == 0 ? new PlanStop(s.Name, s.StationId, true, s.Track, null, DiaTime.TimeOfDay(s.Dep) ?? depFallback, nd, s) : PlanOf(nd, s));
+        }
+        var len = Math.Max(LengthOf(circuit), t.Length + 10);
+        t.Path.Clear();
+        t.Path.Add(new Seg(null, null, 0, len, [new SegCircuit(circuit, 0, len)]));
+        t.Head = t.StartHead = len;
+        t.Speed = 0;
+        t.StartTrack = -1;
+        (t.PlanIndex, t.DwellIndex, t.Dwelling, t.DepartureAsked) = (0, 0, false, false);
+        (t.FromShunt, t.ShuntMoved, t.MidTurned, t.ShuntOrigin, t.AskShunt) = (true, false, false, circuit, true);
+        (t.Shunting, t.StableTurned, t.Parked, t.PlatformShunt, t.PlatformShifted) = (false, false, false, false, false);
+        t.Blocked = true;
+        t.EndSignal = null;
+        t.Info.GameRoutes.Clear();
+        t.Info.LastCenter = null;
+        t.Info.TurnbackWorkUntil = null;
+        t.PlanVersion = null; // 時刻表にない駅の臨時停車を足し直す
+    }
+
+    /// <summary>止まっている所（引上げ線・番線）で列番を変え、そこから入換で出る列車（特発臨）になる。</summary>
+    private void BecomeForShunt(Train t, string number, DiaTrain nd, Dir dir, StationDef st, string circuit, int i)
+    {
+        NoteSpawned(number);
+        if (dir != t.Dir) (t.TurnHoldSeconds, t.ArrivedGame) = (0, null);
+        (t.Number, t.Dia, t.Dir, t.Shown, t.StartStation) = (number, nd, dir, null, st.Name);
+        (t.CutStation, t.CutRest, t.CutWasStop) = (null, null, false);
+        (t.FinishedUtc, t.ExitUtc, t.CoupleStage) = (null, null, 0);
+        PlaceForShunt(t, nd, circuit, i, null);
+        t.Info.TrainNumber = number;
+        t.Info.Stops = StopInfos(t.Plan);
     }
 
     public bool Remove(string id)
@@ -1220,11 +1316,15 @@ public sealed partial class AiTrains : BackgroundService
         }
 
         // 特発臨: 発駅の番線に止まっていれば、特発臨の列番に変わる
-        if (t.Speed == 0 && !t.Shunting && ToRinji(t, utcNow))
+        if (t.Speed == 0 && (!t.Shunting || t.Parked) && ToRinji(t, utcNow))
         {
             UpdateInfo(t);
             return;
         }
+
+        // 引上げ線に出した・引上げ線から出る特発臨: 番線への入換を要求する（ダイヤ運転中は自動で要求される）
+        if (t.AskShunt && !_central.DiaMode && t.Received && (nowGame is not { } askNow || !t.Dia.IsShuntOnly || t.Plan[0].Dep is not { } askDue || DiaTime.IsLater(askNow, askDue)))
+            (t.WantDeparture, t.AskShunt) = (true, false);
 
         // 番線への入換が出発と反対向きだった（大道寺の X線 → 1番線）: 番線に入って止まったら、向きを変える
         if (!t.Dwelling && t.FromShunt && t.ShuntMoved && t.Speed == 0 && t.PlanIndex == 0 && next != null && ReverseInPlatform(t, next, utcNow))
@@ -1310,6 +1410,20 @@ public sealed partial class AiTrains : BackgroundService
                     return;
                 }
 
+                // 引上げ線へ入る構内入換だけの特発臨: 入換時刻に進路が開いたら入る。入ったあとは ShuntReverse
+                if (t.Dia.ShuntsOut)
+                {
+                    if (ready && !t.DepartureAsked && !_central.DiaMode) { t.WantDeparture = true; t.DepartureAsked = true; }
+                    if (t.Received && t.PathEnd - (t.Blocked ? SignalMargin : 2) > t.Head + 5 && ShuntOutAhead(t, stopNow.StationId))
+                    {
+                        (t.Dwelling, t.Shunting, t.ShuntStartHead, t.ShuntStation) = (false, true, t.Head, stopNow);
+                        t.Status = $"{stopNow.Name} {t.Dia.Turn!.Via}への入換中";
+                    }
+                    else t.Status = $"{stopNow.Name} で{t.Dia.Turn!.Via}への入換待ち" + (t.PlanDetail is { } pd2 ? $"（{pd2}）" : "");
+                    UpdateInfo(t);
+                    return;
+                }
+
                 // 折返が「入換」: 自動進路構成が開ける入換（引上げ）の進路で引上線へ入り、そこで折り返しの列番になる
                 // 次の列番が着いた番線のまま始まる（大道寺3番線の 回832 → 連875C）なら引き上げない（下の TurnBack で、その番線で列番を変える）
                 if (t.CutStation != stopNow.StationId && _rail.Turns.TurnOf(t.Dia) is { Kind: "折返", How: "入換", Number: { Length: > 0 } sn } && _rail.DiaOf(sn) != null
@@ -1381,6 +1495,15 @@ public sealed partial class AiTrains : BackgroundService
                 // ダイヤの「折返」があれば、その列番に変えて、反対向きに同じ番線から出る
                 if (TurnBack(t, utcNow))
                 {
+                    UpdateInfo(t);
+                    return;
+                }
+
+                // 構内入換で番線に入った特発臨: 司令員が次の指示（特発臨・取消）を出すまで残す。司令員がいなければ、ほかの終着の列車と同じ
+                if (t.Dia.IsShuntOnly && !AutoInstructionRule.MayOverridePerson(_crew))
+                {
+                    t.FinishedUtc = null;
+                    t.Status = $"{stopNow.Name} {t.Dia.Dest}への入換を終えました";
                     UpdateInfo(t);
                     return;
                 }
@@ -1579,9 +1702,18 @@ public sealed partial class AiTrains : BackgroundService
             return;
         }
 
+        // 引上げ線へ入る構内入換だけの特発臨: 次の特発臨（折返）が立つか取り消すまで、入った線に残る
+        if (t.Dia.ShuntsOut && (turn?.Number is not { Length: > 0 } after || _rail.DiaOf(after) == null))
+        {
+            t.Parked = true;
+            t.Status = $"{here.Name} {t.Dia.Turn!.Via}に留置中";
+            return;
+        }
+
         var stabled = t.StableTurned;
         t.StableTurned = false;
         t.Shunting = false;
+        t.Parked = false;
         if (turn?.Number is not { Length: > 0 } number || _rail.DiaOf(number) is not { } nd || _routes.DirOfTrain(number) is not { } dir)
         {
             t.FinishedUtc ??= DateTime.UtcNow;
@@ -1602,6 +1734,7 @@ public sealed partial class AiTrains : BackgroundService
         t.StartTrack = -1;
         t.FromShunt = true;
         t.ShuntMoved = false;
+        t.AskShunt = arrived.IsShuntOnly;
         // 番線で列番を変えた（引き上げない）: 番線に入ってから止める（着いた時刻は、番線に入ったときに入れ直す）
         if (inPlace && dir != wasDir) (t.TurnHoldSeconds, t.ArrivedGame) = (TurnbackSeconds(arrived, here.StationId, null), null);
         else if (!inPlace) (t.TurnHoldSeconds, t.ArrivedGame) = (0, null); // 引上線で止めたら、番線では重ねて止めない
@@ -1808,7 +1941,17 @@ public sealed partial class AiTrains : BackgroundService
             _log.Note($"にぎやかし: {was} は {st.Name} {ct}番線で {number} になりました（連結を待ちます）");
             return true;
         }
-        if (i < 0 || i == nd.Stops.Count - 1) return false;
+        // 番線から入換で出る特発臨（駒野 1番線 → 5番線 など）に折り返す
+        if (i >= 0 && Rinji?.ShuntStartOf(number) is { } sc)
+        {
+            if (!t.Info.TrackCircuits.Contains(sc)) return false;
+            var from = t.Number;
+            BecomeForShunt(t, number, nd, dir, st, sc, i);
+            t.Status = $"{st.Name} で {number} になりました。入換待ち";
+            _log.Note($"にぎやかし: {from} は {st.Name} で {number} になりました（入換）");
+            return true;
+        }
+        if (i < 0 || i == nd.Stops.Count - 1 && !nd.ShuntsOut) return false;
         // 番線は、いまいる番線の回路から（直接折返などで、ダイヤと違う番線に着いていることがある。大道寺は 2番線の代わりに 3番線）。
         // 回路から分からなければダイヤの番線
         var dt = here.Track is { } ht && st.TrackCircuit.ContainsKey(ht) ? ht : (int?)null;
@@ -1836,13 +1979,27 @@ public sealed partial class AiTrains : BackgroundService
     {
         if (Rinji is not { } rinji || rinji.PendingFor(t.Number) is not { } r || _rail.DiaOf(r.Number) is not { } nd) return false;
         if (!_rail.Stations.TryGetValue(r.StationId, out var st)) return false;
+        // 引上げ線・番線から、入換で出る
+        if (rinji.ShuntStartOf(r.Number) is { } origin)
+        {
+            if (!t.Info.TrackCircuits.Contains(origin) || _routes.DirOfTrain(r.Number) is not { } sdir) return false;
+            var si = nd.Stops.FindIndex(s => s.StationId == r.StationId);
+            if (si < 0) return false;
+            var was = t.Number;
+            BecomeForShunt(t, r.Number, nd, sdir, st, origin, si);
+            rinji.MarkStarted(r.Number);
+            t.Status = $"{st.Name} で特発臨に変わりました（{was} → {r.Number}）。入換待ち";
+            _log.Note($"にぎやかし: {was} は {st.Name} で特発臨 {r.Number} になりました（入換）");
+            return true;
+        }
         // 発駅の番線（決めた番線にいなければ、止まった番線。決めた番線に入れなかったときも、着いた所で変わる）
         var track = r.Track is { } rt && st.TrackCircuit.TryGetValue(rt, out var rc) && t.Info.TrackCircuits.Contains(rc) ? rt
             : st.TrackCircuit.Where(kv => t.Info.TrackCircuits.Contains(kv.Value)).Select(kv => (int?)kv.Key).FirstOrDefault() ?? -1;
         if (!st.TrackCircuit.TryGetValue(track, out var platform) || !t.Info.TrackCircuits.Contains(platform)) return false; // まだ発駅の番線に着いていない
+        if (nd.ShuntsOut && track != r.Track) return false; // 決めた番線からしか入換できない
         if (_routes.DirOfTrain(r.Number) is not { } dir) return false;
         var i = nd.Stops.FindIndex(s => s.StationId == r.StationId);
-        if (i < 0 || i == nd.Stops.Count - 1) return false;
+        if (i < 0 || i == nd.Stops.Count - 1 && !nd.ShuntsOut) return false;
 
         var old = t.Number;
         t.Shunting = false;
@@ -1879,6 +2036,7 @@ public sealed partial class AiTrains : BackgroundService
         t.Shown = null;
         t.StartStation = st.Name;
         t.StartTrack = track;
+        t.AskShunt = false;
         t.Plan.Clear();
         var first = nd.Stops[i];
         t.Plan.Add(new PlanStop(first.Name, st.Id, true, track, null, DiaTime.TimeOfDay(first.Dep) ?? depFallback));
@@ -3810,6 +3968,8 @@ public sealed partial class AiTrains : BackgroundService
         public bool PlatformShifted { get; set; } // その入換を終え、出発する番線へ戻るのを待っている・戻っている
         public bool ShuntMoved { get; set; }      // 引上線から番線へ、道筋が延びた
         public bool FromShunt { get; set; }       // 引上線から折り返した（ホームへの入換を待つ。発車時刻まで止まらずに番線へ入る）
+        public bool Parked { get; set; }          // 構内入換で引上げ線に入り、次の指示を待って留置中（Shunting のまま）
+        public bool AskShunt { get; set; }        // 番線への入換をこれから要求する（ダイヤ運転中でないとき）
         public bool StableTurned { get; set; }    // 留置線へ入れる引上げで、引き上げた線（大道寺の X線）で向きを変えた（次に止まった所で列番を変える）
         public string? ShuntOrigin { get; set; }  // 列番を変えた（入換を始める）軌道回路（大道寺の 5番線 TH65_5T）
         public bool MidTurned { get; set; }       // 留置線から番線への入換で、途中の線（X線・Y線）で向きを変えた
