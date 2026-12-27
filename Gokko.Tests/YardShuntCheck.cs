@@ -18,8 +18,8 @@ public static class YardShuntCheck
     {
         var bad = new ConcurrentQueue<string>();
         void Need(bool ok, string what) { if (!ok) bad.Enqueue(what); }
-        Parallel.ForEach(new Action<string, Action<bool, string>>[] { Moves, AddToYard, AddRefused, AddToEnohara, OutAndBack, OutAndAway, Refused, Fax },
-            new ParallelOptions { MaxDegreeOfParallelism = 8 }, check =>
+        Parallel.ForEach(new Action<string, Action<bool, string>>[] { Moves, AddToYard, AddRefused, AddToEnohara, OutAndBack, OutAndBackFree, OutAndAway, Refused, Fax },
+            new ParallelOptions { MaxDegreeOfParallelism = 9 }, check =>
             {
                 try { check(root, Need); }
                 catch (Exception e) { bad.Enqueue($"{check.Method.Name}: {e}"); }
@@ -37,6 +37,7 @@ public static class YardShuntCheck
         // Program.cs と同じつなぎ方
         w.Ai.Rinji = rinji;
         w.Routes.RinjiPendingAt = (train, station) => rinji.PendingFor(train) is { } p && p.StationId == station;
+        w.Routes.RinjiShuntStart = train => rinji.PendingFor(train) is { } p ? rinji.ShuntStartOf(p.Number) : null;
         rinji.AiCars = w.Ai.CarsNow;
         rinji.Removed += numbers => w.Ai.RemoveNumbers(numbers);
         return (w, rinji);
@@ -128,9 +129,14 @@ public static class YardShuntCheck
     }
 
     /// <summary>番線 → 引上げ線 → 番線を、特発臨2本でつなぐ。引上げ線では、次の時刻まで残る。</summary>
-    private static void OutAndBack(string root, Action<bool, string> need)
+    private static void OutAndBack(string root, Action<bool, string> need) => OutAndBack(root, need, true);
+
+    /// <summary>フリー運転でも、列番を変えたあとの入換を要求して進む。</summary>
+    private static void OutAndBackFree(string root, Action<bool, string> need) => OutAndBack(root, (ok, what) => need(ok, $"フリー運転: {what}"), false);
+
+    private static void OutAndBack(string root, Action<bool, string> need, bool dia)
     {
-        var (w, rinji) = Start(root, "18:41:30");
+        var (w, rinji) = Start(root, "18:41:30", dia);
         using var _w = w;
         var st = w.Rail.Stations[Daidoji];
         var outs = st.ShuntMoves.First(m => m.Out && m.ToCircuit == Yard && m.FromCircuit == st.TrackCircuit[2]);
@@ -150,6 +156,10 @@ public static class YardShuntCheck
         need(Live(w, 130, () => At(w, second, Yard) || At(w, first, Yard)), $"Y線へ入る（{State(w)}）");
         need(Live(w, 100, () => At(w, second, back.ToCircuit)), $"{back.To}へ出る（{State(w)}）");
         need(w.Errors.Lines.IsEmpty, $"周期で例外が出た（{string.Join(" ", w.Errors.Lines.Take(1))}）");
+        // 番線に入ったあとは、次の指示まで引上げの進路を開けない
+        var opened = Live(w, 4, () => w.Trains(PlayerRegistry.AiPrefix).Where(p => p.TrainNumber == second).SelectMany(p => p.GameRoutes)
+            .Any(k => w.Rail.Routes.TryGetValue(k, out var d) && !d.Circuits.Contains(back.ToCircuit)));
+        need(!opened, $"番線に入ったあとに進路が開いた（{State(w)}）");
         // 前のものを取り消すと、つないだものも消え、走っている列車も消える
         need(rinji.Cancel(first) == null && rinji.View().Count == 0 && w.Ai.List().Count == 0, $"取り消すと残らない（{State(w)}）");
     }

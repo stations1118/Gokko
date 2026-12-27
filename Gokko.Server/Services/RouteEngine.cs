@@ -743,6 +743,13 @@ public sealed partial class RouteEngine
         || RinjiPendingAt?.Invoke(run.Train, st.St.Id) == true
         || run.GameTrain.Length > 0 && RinjiPendingAt?.Invoke(run.GameTrain, st.St.Id) == true;
 
+    /// <summary>いまいる引上げ線・番線から入換で出る特発臨に、これから列番が変わる列車か（元の列番のまま番線へ入れない）。</summary>
+    private bool WaitsRinjiHere(TrainRun run) =>
+        RinjiShuntStart is { } start && new[] { run.Train, run.GameTrain }.Any(n => n.Length > 0 && start(n) is { } c && run.Player.TrackCircuits.Contains(c));
+
+    /// <summary>元の列車の列番 → まだ走り出していない特発臨が入換で出る軌道回路（Program.cs で TokuhatsuRinji につなぐ）。</summary>
+    public Func<string, string?>? RinjiShuntStart { get; set; }
+
     private string? ApproachHold(TrainRun run, StationRun st) =>
         ApproachOf(run, st) is { } a && !PassedApproach(run, st, a) ? $"取り始め待ち（{string.Join("・", a.Triggers)} を過ぎたら）" : null;
 
@@ -1134,8 +1141,8 @@ public sealed partial class RouteEngine
     }
 
     /// <summary>入換（引上げ）を要求できる駅: 列車が番線に入りきっていて、まだ入換を要求していない。なければ null。</summary>
-    private static StationRun? ShuntOutStation(TrainRun run) =>
-        run.Stations.FirstOrDefault(s => !s.Done && s.ShuntOutChoice == null && ShuntOutOptions(run, s).Count > 0
+    private StationRun? ShuntOutStation(TrainRun run) =>
+        run.Dia != null && _data.Turns.TurnOf(run.Dia) is { Kind: "入換", Via: null } ? null : run.Stations.FirstOrDefault(s => !s.Done && s.ShuntOutChoice == null && ShuntOutOptions(run, s).Count > 0
                                          && FullyInTrack(run, s));
 
     /// <summary>
@@ -2509,11 +2516,12 @@ public sealed partial class RouteEngine
                 // 引上げは、スタフの折返が「入換」のときだけ（「発」なら、その番線から次の列番でそのまま出る）
                 // 始発でも、その番線の回路にいるときだけ（つなぎ直しなどで列車を作り直したとき、もう引上線にいるのに、引上げの進路を取り直さないように）
                 // 増結車（折返が「併結」）は、番線で連結を待つので引き上げない
+                // 番線へ入る構内入換だけの特発臨は、入った番線で次の指示を待つので引き上げない
                 // 折返が「入換」でも、次の列番が着いた番線のまま始まる（大道寺3番線の 回832 → 連875C）なら引き上げない
                 // 途中の駅で打ち切って、そこで次の列番（途中折返し・特発臨）に変わるのを待っている列車は引き上げない
                 // （終点の後運用が「入換」でも、この駅で入換の進路を開けると、列番の差し替えを待つ間に別の信号機が開いてしまう）
                 if (st.ShuntOutChoice == null && ShuntOutOptions(run, st).Count > 0 && FullyInTrack(run, st)
-                    && _data.Turns.TurnOf(run.Dia) is not ({ Kind: "折返", How: not "入換" } or { Kind: "併結" }) && !run.Train.StartsWith("連")
+                    && _data.Turns.TurnOf(run.Dia) is not ({ Kind: "折返", How: not "入換" } or { Kind: "併結" } or { Kind: "入換", Via: null }) && !run.Train.StartsWith("連")
                     && !WaitsRenumberAt(run, st) && !_data.StaysOnTrack(run.Dia))
                     st.ShuntOutChoice = DefaultShuntOut(run, st);
                 // 引上げを選んだあとで、この駅で次の列番に変わることになった（特発臨を立てた・途中折返しにした）: まだ要求していなければやめる
@@ -3787,7 +3795,7 @@ public sealed partial class RouteEngine
             var wait = st.ForceShunt ? InterlockConflict(run, path, occupied, st.CouplePartner)
                 : PanelControlled(run, st) ? PanelWait
                 : _central.IsHeld(run.Train, st.St.Id) ? "抑止（集中扱い）"
-                : WaitsRenumberAt(run, st) ? "列番が変わるのを待っています"
+                : WaitsRinjiHere(run) ? "列番が変わるのを待っています"
                 : TurnbackWorkHold(run) ?? DiaShuntHold(run, st) ?? ManualShuntHold(run, st) ?? AfterHold(run, st, path) ?? DiaShuntTrackHold(run, st, to)
                   ?? DepartFirstHold(run, st, path.Concat(choice.ThenRoutes))
                   ?? (st.CoupleWaiting is { } cw ? $"増結車（{cw}）が番線に入るまで" : null)

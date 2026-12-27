@@ -1323,8 +1323,10 @@ public sealed partial class AiTrains : BackgroundService
         }
 
         // 引上げ線に出した・引上げ線から出る特発臨: 番線への入換を要求する（ダイヤ運転中は自動で要求される）
-        if (t.AskShunt && !_central.DiaMode && t.Received && (nowGame is not { } askNow || !t.Dia.IsShuntOnly || t.Plan[0].Dep is not { } askDue || DiaTime.IsLater(askNow, askDue)))
-            (t.WantDeparture, t.AskShunt) = (true, false);
+        // 列番を変えた直後は、進路の側がまだ前の列番で見ていて要求が効かないことがあるので、動き出すまで2秒ごとに要求し直す
+        if (t.ShuntMoved || t.Speed > 0) t.AskShunt = false;
+        if (t.AskShunt && !_central.DiaMode && t.Received && utcNow - t.ShuntAskedUtc >= TimeSpan.FromSeconds(2) && (nowGame is not { } askNow || !t.Dia.IsShuntOnly || t.Plan[0].Dep is not { } askDue || DiaTime.IsLater(askNow, askDue)))
+            (t.WantDeparture, t.ShuntAskedUtc) = (true, utcNow);
 
         // 番線への入換が出発と反対向きだった（大道寺の X線 → 1番線）: 番線に入って止まったら、向きを変える
         if (!t.Dwelling && t.FromShunt && t.ShuntMoved && t.Speed == 0 && t.PlanIndex == 0 && next != null && ReverseInPlatform(t, next, utcNow))
@@ -1958,6 +1960,7 @@ public sealed partial class AiTrains : BackgroundService
         var track = dt is { } d0 && t.Info.TrackCircuits.Contains(st.TrackCircuit[d0]) ? d0
             : st.TrackCircuit.Where(kv => t.Info.TrackCircuits.Contains(kv.Value)).Select(kv => (int?)kv.Key).FirstOrDefault() ?? dt ?? -1;
         if (!st.TrackCircuit.TryGetValue(track, out var platform)) return false;
+        if (nd.ShuntsOut && nd.Stops[i].Track != track) return false; // 決めた番線からしか入換できない
         if (!TrackFitsDir(st, dir, track))
         {
             if (_placeRefused.Add((t.Id, number))) _log.Note($"にぎやかし: {t.Number} は {st.Name} {track}番線で {number} に折り返しません（{dir.Label()}の列車が使わない番線）");
@@ -3969,6 +3972,7 @@ public sealed partial class AiTrains : BackgroundService
         public bool ShuntMoved { get; set; }      // 引上線から番線へ、道筋が延びた
         public bool FromShunt { get; set; }       // 引上線から折り返した（ホームへの入換を待つ。発車時刻まで止まらずに番線へ入る）
         public bool Parked { get; set; }          // 構内入換で引上げ線に入り、次の指示を待って留置中（Shunting のまま）
+        public DateTime ShuntAskedUtc { get; set; }
         public bool AskShunt { get; set; }        // 番線への入換をこれから要求する（ダイヤ運転中でないとき）
         public bool StableTurned { get; set; }    // 留置線へ入れる引上げで、引き上げた線（大道寺の X線）で向きを変えた（次に止まった所で列番を変える）
         public string? ShuntOrigin { get; set; }  // 列番を変えた（入換を始める）軌道回路（大道寺の 5番線 TH65_5T）
