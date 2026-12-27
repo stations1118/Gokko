@@ -81,6 +81,19 @@ public static class PanelOpposingCheck
                 w.At("回1598S", "TH63_15LT");
                 w.Run(3);
                 need(!w.Auto("水越連動装置", "15R"), "高見沢 13L が出ているのに、自動で水越 15R を取った");
+            }),
+            ("自動が先に浜園 4R を取ったら、盤で反対向きの 2L は開通しない。列車が出たら開通する", (w, need) =>
+            {
+                w.At("回9696", "TH70_5LBT");
+                w.Run(2);
+                need(w.Auto("浜園連動装置", "4R"), "前提: 自動で浜園 4R を取る");
+                w.Take("TH70", "", "", "2", "L");
+                w.Run(6);
+                need(w.Auto("浜園連動装置", "4R"), "前提: 浜園 4R が残っている");
+                need(!w.Panel("浜園連動装置", "2L"), "4R が出ているのに、盤で 2L が開通した");
+                w.At("回9696", "TH70_21イT", "TH70_21ロT"); w.Run(1);
+                w.At("回9696", "上り108T"); w.Run(6);
+                need(w.Panel("浜園連動装置", "2L"), "列車が出たのに、盤で 2L が開通しない");
             })
         };
         Parallel.ForEach(cases, c =>
@@ -146,7 +159,8 @@ public static class PanelOpposingCheck
             void Op(string op, string id, string? to = null) { if (s.Operate(op, id, to, true, null) is { } e) throw new InvalidOperationException($"{station} {op} {id}: {e}"); }
             Op("key", "insert"); Op("key", "turn", "R");
             foreach (var a in s.Data.Areas) Op("area", a.Id, "R");
-            Op("direction", direction, dir); Op("signal", lever, side);
+            if (direction.Length > 0) Op("direction", direction, dir);
+            Op("signal", lever, side);
             if (s.Data.Routes.First(r => r.Lever == lever && r.Side == side).Dest is { } d) Op("dest", d);
         }
 

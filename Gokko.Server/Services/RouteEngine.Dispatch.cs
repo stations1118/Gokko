@@ -27,6 +27,8 @@ public sealed partial class RouteEngine
     private readonly List<DispatchRouteItem> _dispatch = new();
     // 列車が入って一覧から外した司令員の進路。ゲームでは列車が抜けるまで開通しているので、信号制御盤の灯（AutoOpenRoutes）のために持つ
     private readonly List<RouteDef> _dispatchEntered = new();
+    // 取り消した司令員の進路のうち、まだだれかのゲームに残っているもの。残っている間は、反対向きの進路を取らない（OpposingHold）
+    private readonly List<RouteDef> _dispatchCancelled = new();
     private volatile IReadOnlyList<RouteCommand> _dispatchCommands = Array.Empty<RouteCommand>();
     private static long _dispatchIdSeq = 8_000_000_000_000;
 
@@ -49,6 +51,7 @@ public sealed partial class RouteEngine
             if (!set)
             {
                 if (mine == null) return (false, $"{stName} {routeName} は司令員の進路として取っていません");
+                _dispatchCancelled.AddRange(_dispatch.Where(d => d.Seen && (d == mine || d.With == def)).Select(d => d.Def));
                 _dispatch.Remove(mine);
                 _dispatch.RemoveAll(d => d.With == def);
                 PublishDispatch();
@@ -78,6 +81,8 @@ public sealed partial class RouteEngine
             foreach (var p in _central.PanelRoutes())
                 if (_data.Routes.TryGetValue((p.Interlocking, p.RouteName), out var pd) && pd.Circuits.Any(circuits.Contains))
                     return (false, $"{routeName} は取れません（取ってある進路 {pd.Name} と重なります）");
+
+            if (OpposingHold(null, added) is { } opposing) return (false, $"{routeName} は取れません（{opposing}）");
 
             if (DepartSection(def, Dir.Up) is { } ds)
             {
@@ -129,6 +134,7 @@ public sealed partial class RouteEngine
     private void UpdateDispatch(Dictionary<string, TrainRun> occupied)
     {
         _dispatchEntered.RemoveAll(def => !def.Circuits.Any(occupied.ContainsKey) || !_runs.Values.Any(r => r.Player.GameRoutes.Contains((def.Interlock, def.Name))));
+        _dispatchCancelled.RemoveAll(def => !_runs.Values.Any(r => r.Player.GameRoutes.Contains((def.Interlock, def.Name))));
         if (_dispatch.Count == 0) return;
         var changed = false;
         foreach (var d in _dispatch.ToList())
