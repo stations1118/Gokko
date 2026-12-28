@@ -7,7 +7,7 @@ public sealed partial class StationStaffForm
 {
     private readonly StationEmergencyButton _emergencyButton = new();
     private readonly TransceiverPanel _radio = new();
-    private readonly FlowLayoutPanel _emergencyList = new() { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, MaximumSize = new Size(200, 220), AutoScroll = true, Margin = new Padding(0, 6, 0, 0) };
+    private readonly FlowLayoutPanel _emergencyList = new() { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, MaximumSize = new Size(233, 160), AutoScroll = true, Margin = new Padding(0, 6, 0, 0) };
     private readonly Button _keyButton = new() { Text = "キー設定", AutoSize = true, Height = 32, FlatStyle = FlatStyle.Flat, ForeColor = Muted };
     private readonly Button _emergencyOpenButton = new() { Text = "非常停止ボタン", Width = 140, Height = 32, FlatStyle = FlatStyle.Flat, ForeColor = OnAir };
     private readonly Button _radioOpenButton = new() { Text = "トランシーバー", Width = 140, Height = 32, FlatStyle = FlatStyle.Flat, ForeColor = Accent };
@@ -58,13 +58,19 @@ public sealed partial class StationStaffForm
         Shown += (_, _) =>
         {
             var area = Screen.FromControl(this).WorkingArea;
-            var x = Math.Min(Right, area.Right - 500); // 2つを横に並べる
+            var x = Math.Min(Right, area.Right - 540); // 2つを横に並べる
             ShowAtStart(_emergencyForm, _config.StationEmergencyOpen, _config.StationEmergencyLocation, new Point(x, Top));
-            ShowAtStart(_radioForm, _config.StationRadioOpen, _config.StationRadioLocation, new Point(x + 250, Top));
+            ShowAtStart(_radioForm, _config.StationRadioOpen, _config.StationRadioLocation, new Point(x + 270, Top));
         };
 
         _emergencyButton.Enabled = _radio.Enabled = false;
         _emergencyButton.Pressed += async () => await SendDeviceAsync(Protocol.PressStationEmergency);
+        _emergencyButton.ResetPressed += async () =>
+        {
+            // 下の端は、担当駅の発報の復帰
+            if (_server.State?.StationStaff is { } staff && staff.Emergencies.Any(x => x.Station == staff.Station))
+                await SendDeviceAsync(Protocol.ReleaseStationEmergency, staff.Station);
+        };
         _radio.Volume = _config.Radio.TransceiverVolume / 2;
         _radio.VolumeChanged += v => { _config.Radio.TransceiverVolume = v * 2; _config.Save(); };
         _radio.ChannelChanged += _ => { StopTalk(); _channelSentMs = 0; };
@@ -125,12 +131,12 @@ public sealed partial class StationStaffForm
             if (down) _ = StartTalkAsync();
             else StopTalkUnlessHeld();
         }
+        else if (action == "Emergency") _emergencyButton.Push(down);
         else if (down)
         {
             if (action == "Up") _radio.Step(1);
             else if (action == "Down") _radio.Step(-1);
             else if (action == "Channel") _radio.PressBook();
-            else if (action == "Emergency") _emergencyButton.Operate();
         }
 
         return true;
@@ -147,6 +153,7 @@ public sealed partial class StationStaffForm
     {
         if (_heldKeys.Count == 0) return;
         _heldKeys.Clear();
+        _emergencyButton.Push(false);
         StopTalk();
     }
 
@@ -266,7 +273,8 @@ public sealed partial class StationStaffForm
 
     private void UpdateEmergencyList(List<StationEmergencyView> emergencies)
     {
-        var key = string.Join("|", emergencies.Select(e => e.Label));
+        var mine = _server.State?.StationStaff?.Station;
+        var key = mine + "|" + string.Join("|", emergencies.Select(e => e.Label));
         if (key == _emergencyKey) return;
         _emergencyKey = key;
         _emergencyList.SuspendLayout();
@@ -274,7 +282,8 @@ public sealed partial class StationStaffForm
         _emergencyList.Controls.Clear();
         foreach (var emergency in emergencies)
         {
-            _emergencyList.Controls.Add(new Label { Text = emergency.Label.Replace(" 非常停止ボタン", ""), AutoSize = true, MaximumSize = new Size(160, 0), ForeColor = OnAir });
+            _emergencyList.Controls.Add(new Label { Text = emergency.Label.Replace(" 非常停止ボタン", ""), AutoSize = true, MaximumSize = new Size(215, 0), ForeColor = OnAir });
+            if (emergency.Station == mine) continue; // 担当駅は、ボタンの下の端で復帰する
             var release = new Button { Text = "復帰", Width = 160, Height = 32, FlatStyle = FlatStyle.Flat, ForeColor = OnAir, Margin = new Padding(0, 2, 0, 8) };
             release.FlatAppearance.BorderColor = OnAir;
             var station = emergency.Station;

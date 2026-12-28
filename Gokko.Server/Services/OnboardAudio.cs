@@ -20,7 +20,7 @@ namespace Gokko.Server.Services;
 /// ・引き継ぎの会話（<see cref="OnboardChannel.Handover"/>）: 駅で交代する運転士どうし・車掌どうし（<see cref="HandoverTalk"/>）と、乗客でない添乗の中だけに届ける（添乗も話せる）。
 ///   宛先に駅係員は入れない。ダイヤ運転中だけ（フリー運転は同じ列番の人が何人もいる）
 /// </summary>
-public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRoster crew, StationStaffs staffs, CentralControl central, IHubContext<GameHub> hub, ILogger<OnboardAudio> logger, StationTransceiver? transceiver = null)
+public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRoster crew, StationStaffs staffs, CentralControl central, IHubContext<GameHub> hub, ILogger<OnboardAudio> logger, StationTransceiver? transceiver = null, IHubContext<TransceiverHub>? web = null)
 {
     /// <summary>範囲を出た人に、範囲の外の印を付けて送り続ける時間（聞く側は約1秒で音量を下げる）。</summary>
     private static readonly TimeSpan Linger = TimeSpan.FromMilliseconds(1500);
@@ -251,7 +251,8 @@ public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRo
             }
             else if (packet.Channel == OnboardChannel.Station)
             {
-                if (transceiver?.IsTalking(id) == true) return OnboardRouting.None; // 放送とトランシーバーは同時に送らない
+                // 放送とトランシーバーは同時に送らない（同じ社員番号がブラウザのトランシーバーで送っている間も）
+                if (transceiver?.IsTalking(id) == true || transceiver?.IsCrewTalking(staffs.CrewOf(id)) == true) return OnboardRouting.None;
                 // 駅係員の放送: 放送範囲のホームの範囲にいる列車の運転士・添乗（先頭が範囲の中）と車掌（最後尾が範囲の中）、そのホームの駅係員
                 if (!staffs.IsBroadcasting(id)) return OnboardRouting.None;
                 if (!fromPhone && _phoneMics.ContainsKey(staffs.CrewOf(id))) return OnboardRouting.None; // スマホのマイクで話している間は、PC のマイクの声は捨てる
@@ -423,8 +424,17 @@ public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRo
         };
         try
         {
-            var sends = new List<Task>(4);
-            if (route.Crew.Count > 0) sends.Add(hub.Clients.Clients(route.Crew).SendAsync(Protocol.ReceiveOnboardAudio, Copy(false, true)));
+            var sends = new List<Task>(5);
+            var crewList = route.Crew;
+            // トランシーバーは、ブラウザで聞いている人がいる（接続口が別）
+            if (packet.Channel == OnboardChannel.Transceiver && web != null && transceiver != null)
+            {
+                var browsers = crewList.Where(transceiver.IsWeb).ToList();
+                if (browsers.Count > 0) sends.Add(web.Clients.Clients(browsers).SendAsync(Protocol.ReceiveOnboardAudio, Copy(false, true)));
+                crewList = crewList.Except(browsers).ToList();
+            }
+
+            if (crewList.Count > 0) sends.Add(hub.Clients.Clients(crewList).SendAsync(Protocol.ReceiveOnboardAudio, Copy(false, true)));
             if (route.Near.Count > 0) sends.Add(hub.Clients.Clients(route.Near).SendAsync(Protocol.ReceiveOnboardAudio, Copy(true, true)));
             if (route.Far.Count > 0) sends.Add(hub.Clients.Clients(route.Far).SendAsync(Protocol.ReceiveOnboardAudio, Copy(true, true, far: true)));
             if (route.Leaving.Count > 0) sends.Add(hub.Clients.Clients(route.Leaving).SendAsync(Protocol.ReceiveOnboardAudio, Copy(true, false)));

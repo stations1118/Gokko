@@ -118,6 +118,27 @@ public sealed class StationEmergency(GameData data, StationStaffs staffs, Incide
         return keys;
     }
 
+    /// <summary>
+    /// 非常停止の警報音を鳴らす参加者（音はホームで鳴るので、発報した駅のホームにかかっている列車だけ）。
+    /// 引数は <see cref="ReceiverKeys"/> の結果。ほかの受信範囲の列車は、通常の防護の警報になる。
+    /// </summary>
+    public Dictionary<string, List<string>> SoundKeys(Dictionary<string, List<string>> received)
+    {
+        var sound = new Dictionary<string, List<string>>();
+        if (received.Count == 0) return sound;
+        List<(string Station, string Key)> alarms;
+        lock (_gate) alarms = _active.Select(a => (a.Station, a.Key)).ToList();
+        foreach (var (station, key) in alarms)
+            foreach (var id in staffs.DriversOnPlatforms(station))
+            {
+                if (!received.TryGetValue(id, out var keys) || !keys.Contains(key)) continue;
+                if (!sound.TryGetValue(id, out var list)) sound[id] = list = new();
+                list.Add(key);
+            }
+
+        return sound;
+    }
+
     /// <summary>駅係員の画面に出す、発報中の非常停止ボタン（担当駅のものと、自分が押したもの）。</summary>
     public List<StationEmergencyView> ViewFor(string staffId)
     {

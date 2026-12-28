@@ -12,6 +12,7 @@ namespace Gokko.Server;
 public static class OnboardEndpoints
 {
     public sealed record OnboardPressRequest(string? Action);
+    public sealed record StationEmergencyRequest(string? Action, string? Station);
 
     private const string NotAboard = "PC のクライアントで、運転士か車掌として列車に乗るか、駅係員として立つと使えます";
 
@@ -21,10 +22,23 @@ public static class OnboardEndpoints
         app.MapGet("/api/station-platforms", (StationStaffs staffs, GameData data) =>
         {
             var list = staffs.StationList();
-            // 駅番号（「TH76」の 76）。トランシーバーのチャンネルになる
             foreach (var s in list)
-                s.Number = int.TryParse(new string((data.Line.StationIdByName(s.Name) ?? "").Where(char.IsDigit).ToArray()), out var n) ? n : 0;
+                s.Number = StationNumber(data, s.Name);
             return Results.Ok(list);
+        });
+
+        // 駅係員のスマホ（station.html）の非常停止ボタン。PC のクライアントで駅係員として立っている人の操作として扱う
+        app.MapGet("/api/tid/station-emergency", (HttpRequest http, CrewRoster crew, StationStaffs staffs, StationEmergency emergency, GameData data) =>
+            crew.CrewIdOf(http) is { } id ? Results.Ok(EmergencyView(id, staffs, emergency, data)) : CrewAuth.LoginRequired());
+        app.MapPost("/api/tid/station-emergency", (HttpRequest http, StationEmergencyRequest req, CrewRoster crew, StationStaffs staffs,
+            StationEmergency emergency, GameData data, StateBroadcaster broadcaster) =>
+        {
+            if (crew.CrewIdOf(http) is not { } id) return CrewAuth.LoginRequired();
+            if (staffs.ConnectionOfCrew(id) is not { } conn)
+                return Results.BadRequest(new { message = "PC のクライアントで、駅係員として立つと使えます" });
+            var result = req.Action == "release" ? emergency.Release(conn, req.Station ?? "", false) : emergency.Press(conn);
+            broadcaster.Trigger();
+            return Results.Ok(new { ok = result.Ok, message = result.Message, state = EmergencyView(id, staffs, emergency, data) });
         });
 
         var g = app.MapGroup("/api/tid/onboard");
@@ -47,6 +61,21 @@ public static class OnboardEndpoints
             var result = onboard.Press(conn, req.Action ?? "");
             return Results.Ok(new { ok = result.Ok, message = result.Message, state = View(id, onboard, staffs) });
         });
+    }
+
+    /// <summary>駅番号（「TH76」の 76）。トランシーバーのチャンネルになる。</summary>
+    private static int StationNumber(GameData data, string name) =>
+        int.TryParse(new string((data.Line.StationIdByName(name) ?? "").Where(char.IsDigit).ToArray()), out var n) ? n : 0;
+
+    private static object EmergencyView(string crewId, StationStaffs staffs, StationEmergency emergency, GameData data)
+    {
+        if (staffs.ConnectionOfCrew(crewId) is not { } conn) return new { staff = false };
+        var station = staffs.PlaceOf(conn).Station;
+        return new
+        {
+            staff = true, station, number = StationNumber(data, station),
+            emergencies = emergency.ViewFor(conn).Select(x => new { station = x.Station, label = x.Label }).ToList()
+        };
     }
 
     private static object View(string crewId, OnboardAudio onboard, StationStaffs staffs)

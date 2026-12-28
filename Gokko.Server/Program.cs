@@ -273,6 +273,7 @@ app.MapHub<PhoneHub>(Protocol.PhoneHubPath);
 app.MapHub<RadioMonitorHub>(RadioMonitorHub.Path);
 app.MapHub<ExtensionHub>(ExtensionProtocol.HubPath);
 app.MapHub<OnboardPhoneHub>(OnboardPhoneHub.Path); // 乗務タブレット（スマホ）のマイクで放送装置に話す
+app.MapHub<TransceiverHub>(TransceiverHub.Path); // ブラウザのトランシーバー（station.html）
 app.MapHub<ConductorPhoneHub>(ConductorPhoneProtocol.HubPath); // スマホの車掌盤（タッチでドア扱い）
 app.MapHub<MonitorHub>(MonitorProtocol.HubPath); // 車両モニターの端末（タブレット・スマホに表示）
 app.MapAdminEndpoints(options);

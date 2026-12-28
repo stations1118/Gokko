@@ -3,18 +3,24 @@ using System.Drawing.Drawing2D;
 namespace Gokko.Client;
 
 /// <summary>
-/// 駅係員の携帯無線機の絵と操作。［送信］は押している間だけ。△▽は音量、［📖］のあとの△▽はチャンネル
+/// 駅係員の携帯無線機の絵と操作。［送信］（絵の下の帯か、本体の左の側面）は押している間だけ。△▽は音量、［📖］のあとの△▽はチャンネル
 /// （もう一度📖か、数秒操作がなければ音量に戻る）。
 /// </summary>
 internal sealed class TransceiverPanel : Control
 {
-    private const int ChannelModeMs = 5000, VolumeSteps = 10;
+    private const int ChannelModeMs = 5000, VolumeShownMs = 1500, VolumeSteps = 10;
 
-    private static readonly Rectangle DownKey = new(22, 238, 42, 34), BookKey = new(69, 238, 42, 34), UpKey = new(116, 238, 42, 34);
-    private static readonly Rectangle TalkKey = new(22, 282, 136, 50);
+    // 絵（377×976）を縮めて出す。押せる所と画面の位置は、もとの絵の座標
+    private const float ImageWidth = 377, ImageHeight = 976;
+    private const int PictureWidth = 216, PictureHeight = 560, TalkHeight = 40;
+    private static readonly RectangleF UpKey = new(137, 597, 108, 60), BookKey = new(137, 694, 108, 60), DownKey = new(137, 790, 108, 60);
+    private static readonly RectangleF SideKey = new(0, 340, 55, 250), ChannelArea = new(108, 318, 164, 36), BusyArea = new(140, 297, 70, 22);
+    private static readonly Rectangle TalkKey = new(0, PictureHeight + 6, PictureWidth, TalkHeight);
 
+    private readonly Bitmap _wait = StationAssets.Image("transceiver_wait"), _speak = StationAssets.Image("transceiver_speak"),
+        _listen = StationAssets.Image("transceiver_listen");
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 250 };
-    private long _channelModeAt;
+    private long _channelModeAt, _volumeShownAt;
     private bool _talkByMouse;
     private int _channel = 1, _volume = 5;
     private bool _sending, _receiving, _busy;
@@ -47,15 +53,16 @@ internal sealed class TransceiverPanel : Control
 
     public TransceiverPanel()
     {
-        Size = new Size(180, 420);
+        Size = new Size(PictureWidth, TalkKey.Bottom);
         DoubleBuffered = true;
         TabStop = false;
         AccessibleName = "トランシーバー";
         _timer.Tick += (_, _) =>
         {
-            if (_channelModeAt == 0 || ChannelMode) return;
-            _channelModeAt = 0;
-            Invalidate();
+            var redraw = false;
+            if (_channelModeAt != 0 && !ChannelMode) { _channelModeAt = 0; redraw = true; }
+            if (_volumeShownAt != 0 && Environment.TickCount64 - _volumeShownAt >= VolumeShownMs) { _volumeShownAt = 0; redraw = true; }
+            if (redraw || ChannelMode) Invalidate(); // チャンネルを変えている間は点滅
         };
         _timer.Start();
     }
@@ -88,6 +95,7 @@ internal sealed class TransceiverPanel : Control
         else
         {
             _volume = Math.Clamp(_volume + delta, 0, VolumeSteps);
+            _volumeShownAt = Environment.TickCount64;
             VolumeChanged?.Invoke(Volume);
         }
 
@@ -98,10 +106,11 @@ internal sealed class TransceiverPanel : Control
     {
         base.OnMouseDown(e);
         if (!Enabled || e.Button != MouseButtons.Left) return;
-        if (TalkKey.Contains(e.Location)) { _talkByMouse = true; Talk?.Invoke(true); }
-        else if (UpKey.Contains(e.Location)) Step(1);
-        else if (DownKey.Contains(e.Location)) Step(-1);
-        else if (BookKey.Contains(e.Location)) PressBook();
+        var p = ToImage(e.Location);
+        if (IsTalkKey(e.Location)) { _talkByMouse = true; Talk?.Invoke(true); }
+        else if (UpKey.Contains(p)) Step(1);
+        else if (DownKey.Contains(p)) Step(-1);
+        else if (BookKey.Contains(p)) PressBook();
     }
 
     protected override void OnMouseUp(MouseEventArgs e)
@@ -126,100 +135,50 @@ internal sealed class TransceiverPanel : Control
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        Cursor = TalkKey.Contains(e.Location) || UpKey.Contains(e.Location) || DownKey.Contains(e.Location) || BookKey.Contains(e.Location)
-            ? Cursors.Hand : Cursors.Default;
+        var p = ToImage(e.Location);
+        Cursor = IsTalkKey(e.Location) || UpKey.Contains(p) || DownKey.Contains(p) || BookKey.Contains(p) ? Cursors.Hand : Cursors.Default;
     }
+
+    private static PointF ToImage(Point p) => new(p.X * ImageWidth / PictureWidth, p.Y * ImageHeight / PictureHeight);
+
+    private static bool IsTalkKey(Point p) => TalkKey.Contains(p) || SideKey.Contains(ToImage(p));
+
+    private static RectangleF ToScreen(RectangleF r) => new(r.X * PictureWidth / ImageWidth, r.Y * PictureHeight / ImageHeight,
+        r.Width * PictureWidth / ImageWidth, r.Height * PictureHeight / ImageHeight);
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _timer.Dispose();
-        base.Dispose(disposing);
-    }
+        if (disposing)
+        {
+            _timer.Dispose();
+            _wait.Dispose();
+            _speak.Dispose();
+            _listen.Dispose();
+        }
 
-    internal static GraphicsPath Rounded(Rectangle r, int radius)
-    {
-        var d = radius * 2;
-        var path = new GraphicsPath();
-        path.AddArc(r.X, r.Y, d, d, 180, 90);
-        path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-        path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-        path.CloseFigure();
-        return path;
+        base.Dispose(disposing);
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        using var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-        using var body = new SolidBrush(Color.FromArgb(34, 36, 40));
-        using var key = new SolidBrush(Color.FromArgb(62, 66, 73));
-        using var edge = new Pen(Color.FromArgb(90, 95, 104));
-        using var white = new SolidBrush(Color.White);
-        using var ink = new SolidBrush(Color.FromArgb(24, 40, 52));
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.DrawImage(_sending ? _speak : _receiving ? _listen : _wait, new Rectangle(0, 0, PictureWidth, PictureHeight));
+
+        using var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
+        using var ink = new SolidBrush(Color.FromArgb(29, 42, 32));
         using var font = new Font("Yu Gothic UI", 9f, FontStyle.Bold);
-        using var big = new Font("Yu Gothic UI", 15f, FontStyle.Bold);
-        using var small = new Font("Yu Gothic UI", 7.5f);
-        using var symbol = new Font("Segoe UI Symbol", 11f); // 📖（游ゴシックにはない）
+        using var small = new Font("Yu Gothic UI", 7f);
 
-        void Shape(Rectangle r, int radius, Brush fill)
-        {
-            using var path = Rounded(r, radius);
-            g.FillPath(fill, path);
-            g.DrawPath(edge, path);
-        }
+        var line = ToScreen(ChannelArea);
+        if (_volumeShownAt != 0) g.DrawString($"音量 {_volume}", font, ink, line, center);
+        // チャンネルを変えている間は点滅（押した直後は出す）
+        else if (!ChannelMode || (Environment.TickCount64 - _channelModeAt) % 500 < 250) g.DrawString($"デジタル {_channel:00}", font, ink, line, center);
+        if (_busy && !_sending) g.DrawString("使用中", small, ink, ToScreen(BusyArea), center);
 
-        // アンテナ・つまみ・本体・側面の張り出し
-        Shape(new Rectangle(34, 2, 18, 66), 8, body);
-        Shape(new Rectangle(118, 30, 26, 36), 5, key);
-        Shape(new Rectangle(4, 100, 12, 90), 4, key);
-        Shape(new Rectangle(10, 56, 160, 360), 20, body);
-
-        // 画面
-        var lcd = new Rectangle(24, 74, 132, 96);
-        using (var back = new SolidBrush(Color.FromArgb(188, 218, 232))) Shape(lcd, 4, back);
-        g.DrawString($"デジタル {_channel:00}", big, ink, new Rectangle(lcd.X, lcd.Y + 14, lcd.Width, 36), center);
-        if (ChannelMode)
-        {
-            g.DrawString("📖", symbol, ink, new Rectangle(lcd.X + 10, lcd.Y + 58, 26, 24), center);
-            g.DrawString("チャンネル", font, ink, new Rectangle(lcd.X + 20, lcd.Y + 58, lcd.Width - 20, 24), center);
-        }
-        else
-        {
-            g.DrawString("音量", small, ink, lcd.X + 8, lcd.Y + 64);
-            for (var i = 0; i < VolumeSteps; i++)
-            {
-                var bar = new Rectangle(lcd.X + 38 + i * 9, lcd.Y + 76 - (i + 4), 6, i + 4);
-                if (i < _volume) g.FillRectangle(ink, bar);
-                else g.DrawRectangle(Pens.SlateGray, bar);
-            }
-        }
-
-        // ランプ
-        void Lamp(int x, bool on, Color color, string text)
-        {
-            using var lamp = new SolidBrush(on ? color : Color.FromArgb(70, 74, 80));
-            g.FillEllipse(lamp, x + 17, 180, 12, 12);
-            g.DrawString(text, small, white, new Rectangle(x, 196, 46, 16), center);
-        }
-
-        Lamp(20, _sending, Color.FromArgb(240, 60, 50), "送信");
-        Lamp(67, _receiving, Color.LimeGreen, "受信");
-        Lamp(114, _busy, Color.Orange, "使用中");
-
-        foreach (var (r, text) in new[] { (DownKey, "▽"), (BookKey, "📖"), (UpKey, "△") })
-        {
-            Shape(r, 6, key);
-            g.DrawString(text, r == BookKey ? symbol : font, white, r, center);
-        }
-
-        using (var talk = new SolidBrush(_sending ? Color.FromArgb(214, 70, 50) : Color.FromArgb(232, 126, 40))) Shape(TalkKey, 10, talk);
+        using (var fill = new SolidBrush(_sending ? Color.FromArgb(214, 70, 50) : Color.FromArgb(232, 126, 40))) g.FillRectangle(fill, TalkKey);
+        using var white = new SolidBrush(Color.White);
         g.DrawString("送信（押している間）", font, white, TalkKey, center);
-
-        // スピーカー
-        using (var slot = new Pen(Color.FromArgb(14, 15, 17), 4) { StartCap = LineCap.Round, EndCap = LineCap.Round })
-            for (var y = 350; y <= 398; y += 12) g.DrawLine(slot, 46, y, 134, y);
 
         if (!Enabled)
             using (var veil = new SolidBrush(Color.FromArgb(120, 246, 247, 249))) g.FillRectangle(veil, ClientRectangle);

@@ -1,7 +1,9 @@
 namespace Gokko.Server.Services;
 
 /// <summary>
-/// 駅係員のトランシーバー。チャンネル（駅番号の 1〜76）が同じ駅係員に声が届く。
+/// 駅係員のトランシーバー。チャンネル（駅番号の 1〜76）が同じ人に声が届く。
+/// 使えるのは、PC のクライアントの駅係員と、ブラウザで電源を入れた乗務員（<see cref="JoinWeb"/>。信号扱いやスマホ）。
+/// 同じ社員番号の接続どうしには届けない。ブラウザで入れている間は、同じ社員番号の PC には鳴らさない（二重に聞こえないように）。
 /// 1つのチャンネルで同時に送信できるのは1人（押している間だけ）。声が <see cref="Stale"/> 届かなければ、ほかの人が送れる。
 /// </summary>
 public sealed class StationTransceiver(StationStaffs staffs, TimeProvider? time = null)
@@ -15,10 +17,31 @@ public sealed class StationTransceiver(StationStaffs staffs, TimeProvider? time 
     private readonly Dictionary<string, int> _channels = new();
     private readonly Dictionary<int, (string Id, DateTimeOffset At)> _talkers = new();
     private readonly HashSet<string> _keyed = new(); // 送信ボタンを押して、受け付けられた人（離すまで）
+    private readonly Dictionary<string, string> _web = new(); // ブラウザの接続 → 社員番号
+
+    /// <summary>ブラウザの接続が、電源を入れた。</summary>
+    public void JoinWeb(string id, string crewId)
+    {
+        lock (_gate) _web[id] = crewId;
+    }
+
+    public bool IsWeb(string id)
+    {
+        lock (_gate) return _web.ContainsKey(id);
+    }
+
+    /// <summary>その社員番号のどれかの接続が送信中。</summary>
+    public bool IsCrewTalking(string crewId)
+    {
+        if (crewId.Length == 0) return false;
+        lock (_gate) return _talkers.Keys.Select(Talker).Any(id => id != null && CrewOf(id) == crewId);
+    }
+
+    private string CrewOf(string id) => _web.TryGetValue(id, out var crew) ? crew : staffs.CrewOf(id);
 
     public Gokko.Common.TrainRadioResult SetChannel(string id, int channel)
     {
-        if (!staffs.IsStaff(id)) return new() { Message = "駅係員として参加していません" };
+        if (!IsWeb(id) && !staffs.IsStaff(id)) return new() { Message = "駅係員として参加していません" };
         if (channel is < 1 or > MaxChannel) return new() { Message = "そのチャンネルはありません" };
         lock (_gate)
         {
@@ -65,13 +88,18 @@ public sealed class StationTransceiver(StationStaffs staffs, TimeProvider? time 
         lock (_gate) return _channels.TryGetValue(id, out var channel) && Talker(channel) == id;
     }
 
-    /// <summary>この人の声を聞く駅係員（同じチャンネルの、ほかの人）。</summary>
+    /// <summary>この人の声を聞く接続（同じチャンネルの、ほかの社員番号の人）。</summary>
     public List<string> Listeners(string id)
     {
         lock (_gate)
-            return _channels.TryGetValue(id, out var channel)
-                ? _channels.Where(kv => kv.Value == channel && kv.Key != id).Select(kv => kv.Key).ToList()
-                : new List<string>();
+        {
+            if (!_channels.TryGetValue(id, out var channel)) return new List<string>();
+            var mine = CrewOf(id);
+            var onWeb = _web.Values.ToHashSet();
+            return _channels.Where(kv => kv.Value == channel && kv.Key != id).Select(kv => kv.Key)
+                .Where(to => CrewOf(to) is var crew && (crew.Length == 0 || crew != mine && (_web.ContainsKey(to) || !onWeb.Contains(crew))))
+                .ToList();
+        }
     }
 
     /// <summary>その人から見た状態（チャンネル（0 は未選択）・ほかの人が送信中・自分が送信中）。</summary>
@@ -91,6 +119,7 @@ public sealed class StationTransceiver(StationStaffs staffs, TimeProvider? time 
         {
             Release(id);
             _channels.Remove(id);
+            _web.Remove(id);
         }
     }
 
