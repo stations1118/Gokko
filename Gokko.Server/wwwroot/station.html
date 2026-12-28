@@ -48,6 +48,7 @@
 <script src="common.js"></script>
 <script src="crewsession.js"></script>
 <script src="voice.js"></script>
+<script src="voicefx.js"></script>
 <script src="onboard.js"></script>
 </head>
 <body>
@@ -129,7 +130,8 @@
     ctx = GokkoVoice.newContext(); GokkoVoice.unlock(ctx); await ctx.resume();
     gain = ctx.createGain(); gain.gain.value = $("vol").value / 50; gain.connect(ctx.destination);
     const opus = await GokkoVoice.loadOpus();
-    player = GokkoVoice.player({ ctx: () => ctx, opus: () => opus, input: () => gain });
+    const fx = GokkoVoiceFx.radio(ctx); fx.output.connect(gain); // 受けた声は、列車無線と同じ無線風にする
+    player = GokkoVoice.player({ ctx: () => ctx, opus: () => opus, input: () => fx.input });
     if (!window.signalR) await new Promise((ok, ng) => {
       const s = document.createElement("script"); s.src = "https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.7/signalr.min.js";
       s.onload = ok; s.onerror = () => ng(new Error("読み込めませんでした")); document.head.appendChild(s);
