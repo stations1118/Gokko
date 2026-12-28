@@ -570,6 +570,15 @@ public static class CarInspectCheck
         bool Refused() => w.Cars.SetManual("901", "5602F", CarAssign.ByRollingStock)?.Contains("検査の回送") == true;
         need(!Refused() && w.Cars.SetManual("901", "") == null, "走れない回送と運行番号が同じ臨時列車の車両を決められない");
         need(temp.Apply(shared, false) == null && Refused(), "回送の運行の車両を手で決められる");
+        // 4600形・4800形・5600形: 所定の運行では注意が出て、同じ運行番号で臨時列車を走らせている間は出ない
+        string? LimitOf(string unyo, string set) => w.Cars.Limit(new CarAssignment(unyo, "", "", [new CarPart(set, $"{set[..2]}00形", set[1] == '6' && set[0] == '4' ? 4 : 2)]));
+        string[] express = ["4601F", "4801F", "5601F"];
+        need(express.All(s => LimitOf("68", s) != null) && LimitOf("40", "4801F") != null, "所定の運行に急行系を入れても注意が出ない");
+        var onBase = new[] { ("回9968", "68"), ("回9940", "40") }.Select(x => Approve(x.Item1, x.Item2, true, "13:00:00", 13, "")).ToList();
+        foreach (var g in onBase) need(temp.Apply(g, true) is null, "所定と同じ運行番号の臨時列車を適用できない");
+        need(express.All(s => LimitOf("68", s) == null) && LimitOf("40", "4801F") == null, "臨時列車の運行に急行系を入れると注意が出る");
+        foreach (var g in onBase) temp.Apply(g, false);
+        need(express.All(s => LimitOf("68", s) != null), "臨時列車を取り消しても注意が戻らない");
         day = w.Cars.Days().Day;
         w.Edit(st => { foreach (var id in ids) st["Sets"]![id]!["MajorDay"] = day + 1; });
         temp = new TempTrains(w.Dir, w.Rail);

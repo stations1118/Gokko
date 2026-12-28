@@ -126,6 +126,7 @@ public sealed partial class CarAssign
     /// 運用制限に合わない所（手で決めたときに出ることがある。ルーレットは表のとおりに選ぶので出ない）。
     /// ・CarUnyo.csv の「使える形式」があれば、その形式だけ（運行40〜46 の大道寺〜新大路は 5600形 だけ、など）
     /// ・2+4 の6両のとき、2両は 4500形か 5500形
+    /// 入れる分類が決まっている編成（4600形・4800形・5600形）も、運転課の臨時列車と検査の回送には入れる。
     /// </summary>
     public string? Limit(CarAssignment a)
     {
@@ -140,6 +141,12 @@ public sealed partial class CarAssign
             var table = _tables.Unyo.FirstOrDefault(x => Matches(x.Pattern, a.Unyo)).Table;
             outside = a.Parts.Where(p => p.Set != null && _tables.SetTables.TryGetValue(p.Set, out var l) && table != null && !l.Contains(table))
                 .Select(p => ((CarPart, List<string>)?)(p, _tables.SetTables[p.Set!])).FirstOrDefault();
+            // 全列車を調べるので、分類の決まっている編成が入っているときだけ見る
+            if (a.Parts.Any(p => p.Set != null && _tables.SetTables.ContainsKey(p.Set)) && HasTempTrain(a.Unyo))
+            {
+                outside = null;
+                if (allowed != null) allowed = [.. allowed, .. a.Parts.Where(p => p.Set != null && _tables.SetTables.ContainsKey(p.Set)).Select(p => p.Model)];
+            }
         }
         if (OnTrial(a)) return null; // 休車明けの試運転は、どの形式も試運転の列車で走る
         if (a.Parts.FirstOrDefault(p => p.Set != null && OutText(p.Set) != null) is { } off)
@@ -150,6 +157,10 @@ public sealed partial class CarAssign
             return $"運行{a.Unyo} に使える形式は {string.Join("・", allowed)} だけです（{bad.Set ?? bad.Model} は {bad.Model}）";
         return FormationLimit(a.Parts);
     }
+
+    /// <summary>その運行番号に、今走る運転課の臨時列車か検査の回送（所定のダイヤにない列車）があるか。</summary>
+    private bool HasTempTrain(string unyo) =>
+        _rail.Dia.Values.Any(d => d.Unyo == unyo && !_rail.BaseDia.ContainsKey(d.Number) && !_rail.IsIdleTrial(d));
 
     /// <summary>組成の運用制限（運行番号によらない）。2+4 の6両のとき、2両は 4500形か 5500形。</summary>
     internal static string? FormationLimit(IReadOnlyList<CarPart> p)
