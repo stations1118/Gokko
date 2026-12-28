@@ -11,6 +11,7 @@ namespace Gokko.Tests;
 ///  ・日を進めても、どの検査も周期を過ぎず、車両が足りない運行がほとんど出ない（試運転の充当と承認は毎日する）。走行キロの上限に近づいた編成は、日数を待たずに入場する
 ///  ・週予定に出した明日の運行と入場・出場が、次の日にそのとおりになる（休車・修繕をはさんでも）
 ///  ・休車の日数だけ月検査・重要部検査・全般検査の期限が延び、列車検査は延びない。試運転が済むまで運用に入らない（特急の編成も）
+///  ・特急と一般の相互の充当は手でできて注意が出ず、次の日からの持ち回りでは自動で続かない（週予定で決めた日は別）
 ///  ・途中で切り上げると実際の日数だけ延びる。休車にした当日なら取り消せる。司令が試運転を取りやめたら待ち続ける。読み直しても続く
 /// </summary>
 public static class CarInspectCheck
@@ -20,7 +21,7 @@ public static class CarInspectCheck
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
         foreach (var (name, check) in new (string, Action<string, Action<bool, string>>)[]
-            { ("前の記録", OldRecord), ("周期", Periods), ("走行キロ", Km), ("週予定と実際", Forecast), ("休車", Resting), ("休車の切り上げ", RestCut), ("試運転の取りやめ", TrialOff), ("所属", Depots), ("検査明けの承認", Approve), ("修繕明けの試運転", RepairTrial), ("後運用の差し替え", TurnSwap), ("検査の回送", Ferry), ("途中で折り返す回送", FerryViaTurn), ("試運転の予約", Booking), ("送り込み・返却の予約", FerryBooking), ("通知の号", NoticeNo) })
+            { ("前の記録", OldRecord), ("周期", Periods), ("走行キロ", Km), ("週予定と実際", Forecast), ("休車", Resting), ("休車の切り上げ", RestCut), ("試運転の取りやめ", TrialOff), ("所属", Depots), ("検査明けの承認", Approve), ("修繕明けの試運転", RepairTrial), ("後運用の差し替え", TurnSwap), ("検査の回送", Ferry), ("途中で折り返す回送", FerryViaTurn), ("試運転の予約", Booking), ("送り込み・返却の予約", FerryBooking), ("通知の号", NoticeNo), ("分類の違う運行への手の充当", Cross) })
         {
             try { check(Path.Combine(root, "Gokko.Server", "Data"), (ok, what) => Need(ok, $"{name}: {what}")); }
             catch (Exception e) { bad.Add($"{name}: {e}"); }
@@ -576,7 +577,8 @@ public static class CarInspectCheck
         need(express.All(s => LimitOf("68", s) != null) && LimitOf("40", "4801F") != null, "所定の運行に急行系を入れても注意が出ない");
         var onBase = new[] { ("回9968", "68"), ("回9940", "40") }.Select(x => Approve(x.Item1, x.Item2, true, "13:00:00", 13, "")).ToList();
         foreach (var g in onBase) need(temp.Apply(g, true) is null, "所定と同じ運行番号の臨時列車を適用できない");
-        need(express.All(s => LimitOf("68", s) == null) && LimitOf("40", "4801F") == null, "臨時列車の運行に急行系を入れると注意が出る");
+        bool Quiet(string? t) => t == null || t.Contains("中です"); // 編成がたまたま検査中なら、その注意は出る
+        need(express.All(s => Quiet(LimitOf("68", s))) && Quiet(LimitOf("40", "4801F")), "臨時列車の運行に急行系を入れると注意が出る");
         foreach (var g in onBase) temp.Apply(g, false);
         need(express.All(s => LimitOf("68", s) != null), "臨時列車を取り消しても注意が戻らない");
         day = w.Cars.Days().Day;
@@ -868,6 +870,53 @@ public static class CarInspectCheck
             need(n.Next("12/25", true) == null && n.Next(null, true) == null, "日付でない字を受け付ける");
         }
         finally { temp.Delete(true); }
+    }
+
+    private static void Cross(string dir, Action<bool, string> need)
+    {
+        // 編成の表 → その分類の運行の表（江原4連は特急でなければよい）
+        static bool Fits(string pool, string table) => pool switch { "4600形4連" => table == "46-4", "50000形" => table == "特急", _ => table != "特急" };
+        string Idle(World w, string pool) => w.Cars.Days().Sets.First(s => s.Pool == pool && !s.Out && s.Where == "江ノ原検車区").Set;
+        using (var w = new World(dir, 1))
+        {
+            var moves = new[] { (Pool: "4600形4連", Unyo: "68"), (Pool: "50000形", Unyo: "70"), (Pool: "江原4連", Unyo: "2") }.Select(x => (x.Pool, x.Unyo, Set: Idle(w, x.Pool))).ToList();
+            foreach (var (_, u, id) in moves)
+            {
+                need(w.Cars.SetManual(u, id, CarAssign.ByRollingStock) is null, $"{id} を運行{u} に手で入れられない");
+                need(w.Cars.Of(u) is { } a && w.Cars.Limit(a) is null, $"運行{u} の {id} に注意が出る（{w.Cars.Limit(w.Cars.Of(u)!)}）");
+            }
+            for (var i = 1; i <= 6; i++)
+            {
+                w.Cars.NextDay();
+                w.Duty();
+                var (list, week) = (w.Cars.All().List, w.Cars.Week());
+                foreach (var (pool, _, id) in moves)
+                {
+                    foreach (var a in list.Where(a => a.Parts.Any(p => p.Set == id)))
+                        need(Fits(pool, a.Table), $"{i}日後に {id} が自動で運行{a.Unyo} に入る");
+                    foreach (var c in week.Rows.First(r => r.Set == id).Cells.Where(c => c.Unyo.Length > 0))
+                        need(Fits(pool, week.Unyos.First(x => x.Unyo == c.Unyo).Table), $"{i}日後の週予定で {id} が自動で運行{c.Unyo} に入る");
+                }
+                if (i == 1) need(new[] { "70", "72", "4" }.All(u => list.FirstOrDefault(a => a.Unyo == u) is { Parts.Count: > 0 } a && a.Cars == (u == "4" ? 6 : 4)), "抜けたあとの運行が、ふだんの組成で埋まらない");
+            }
+        }
+        // 週予定で決めた日は、そのとおりに入って注意が出ない
+        foreach (var pool in new[] { "4600形4連", "50000形", "江原4連" })
+        {
+            using var w = new World(dir, 1);
+            var id = Idle(w, pool);
+            var week = w.Cars.Week();
+            var row = week.Rows.First(r => r.Set == id);
+            // 両数の合う運行があればそれ（4両の一般車は特急の6両に足りないので、選べることだけ見る）
+            var u = row.Cross.FirstOrDefault(x => week.Unyos.First(y => y.Unyo == x).Need == row.Cars) ?? row.Cross.FirstOrDefault(x => row.Choices.Contains(x));
+            need(u != null && w.Cars.SetWeek(1, id, u, false, CarAssign.ByRollingStock) is null, $"{id} を週予定で分類の違う運行に充てられない");
+            if (u == null) continue;
+            if (pool == "江原4連") continue; // 4両だけでは特急の6両に足りないので、その日は充てない扱い
+            w.Cars.NextDay();
+            need(w.RunOf(id) == u && w.Cars.Of(u) is { } a && w.Cars.Limit(a) is null, $"週予定で充てた {id} が運行{u} に入らないか、注意が出る");
+            w.Cars.NextDay();
+            need(w.Cars.All().List.Where(a => a.Parts.Any(p => p.Set == id)).All(a => Fits(pool, a.Table)), $"週予定の日のあとも、{id} が自動で続く");
+        }
     }
 
     private sealed class World : IDisposable

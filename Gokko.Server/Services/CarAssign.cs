@@ -126,7 +126,8 @@ public sealed partial class CarAssign
     /// 運用制限に合わない所（手で決めたときに出ることがある。ルーレットは表のとおりに選ぶので出ない）。
     /// ・CarUnyo.csv の「使える形式」があれば、その形式だけ（運行40〜46 の大道寺〜新大路は 5600形 だけ、など）
     /// ・2+4 の6両のとき、2両は 4500形か 5500形
-    /// 入れる分類が決まっている編成（4600形・4800形・5600形）も、運転課の臨時列車と検査の回送には入れる。
+    /// 入れる分類が決まっている編成（4600形・4800形・5600形・50000形など）も、運転課の臨時列車と検査の回送には入れる。
+    /// 手で決めた運行（今日の差し替え・週予定・翌日計画）は、分類の違う運行に入れても注意を出さない。
     /// </summary>
     public string? Limit(CarAssignment a)
     {
@@ -147,6 +148,11 @@ public sealed partial class CarAssign
                 outside = null;
                 if (allowed != null) allowed = [.. allowed, .. a.Parts.Where(p => p.Set != null && _tables.SetTables.ContainsKey(p.Set)).Select(p => p.Model)];
             }
+            if (a.Manual || _state!.Today.GetValueOrDefault(a.Unyo)?.From is { } from && (from.StartsWith(FromWeek) || from.StartsWith(FromPlan)))
+            {
+                outside = null;
+                if (allowed != null) allowed = [.. allowed, .. a.Parts.Where(p => p.Set != null && _tables.SetTables.ContainsKey(p.Set)).Select(p => p.Model)];
+            }
         }
         if (OnTrial(a)) return null; // 休車明けの試運転は、どの形式も試運転の列車で走る
         if (a.Parts.FirstOrDefault(p => p.Set != null && OutText(p.Set) != null) is { } off)
@@ -156,6 +162,20 @@ public sealed partial class CarAssign
         if (allowed is { Count: > 0 } && a.Parts.FirstOrDefault(p => !allowed.Contains(p.Model)) is { } bad)
             return $"運行{a.Unyo} に使える形式は {string.Join("・", allowed)} だけです（{bad.Set ?? bad.Model} は {bad.Model}）";
         return FormationLimit(a.Parts);
+    }
+
+    private const string ExpressTable = "特急";
+    private const string ExpressModel = "50000形";
+
+    /// <summary>
+    /// その編成が、その運行の分類に合わないか（入れる分類にない・特急の運行に一般の車両）。手で決めたときだけ起きる。
+    /// 合わない編成は、次の運行へ自動ではつながない（_lock の中で）。
+    /// </summary>
+    private bool OffClass(string id, string unyo)
+    {
+        var table = TableOf(unyo);
+        if (_tables.SetTables.TryGetValue(id, out var only)) return !only.Contains(table);
+        return table == ExpressTable && !(_tables.Sets.GetValueOrDefault(ExpressModel)?.Any(p => p.Set == id) ?? false);
     }
 
     /// <summary>その運行番号に、今走る運転課の臨時列車か検査の回送（所定のダイヤにない列車）があるか。</summary>
@@ -280,7 +300,8 @@ public sealed partial class CarAssign
                 else if (S(p.Set!) is { OutUntil: > 0 } w && IsWait(w.OutReason) && TrialAt(p.Set!, w) is { Length: > 0 } away)
                     return $"{p.Set} は{away}で試運転をするので、試運転の運行には入れられません";
             var table = _byUnyo.TryGetValue(u, out var was) ? was.Table : "手で決めた";
-            if (parts.Any(p => p.Set == null) && NumberedOnly(_tables, table, 0))
+            // 特急と一般の相互の充当は断らない
+            if (table != ExpressTable && parts.Any(p => p.Set == null && p.Model != ExpressModel) && NumberedOnly(_tables, table, 0))
                 return $"{table} には編成番号のある車両しか入れられません（{string.Join("・", parts.Where(p => p.Set == null).Select(p => p.Model))}）";
             // ほかの運行に出している編成は使わない（先に、その運行を別の編成に変える）
             var live = LiveUnyos();
