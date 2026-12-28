@@ -136,6 +136,9 @@
           <button id="withdraw">取り下げ</button>
           <button id="remove">削除</button>
           <span class="sep"></span>
+          <button id="undo" title="直前の操作を戻す（Ctrl+Z）">戻す</button>
+          <button id="redo" title="戻した操作をもう一度行う（Ctrl+Y）">進む</button>
+          <span class="sep"></span>
           <span id="approveBox" hidden>
             <input id="comment" type="text" size="24" placeholder="ひとこと（差戻しの理由など）">
             <button id="approve">承認</button>
@@ -212,7 +215,7 @@
           発車: <input id="tDep" class="t-in" placeholder="10:00" title="10:05 か 10:05:30 の形で入れます">
           終点: <select id="tTo"></select>
           <button id="lay">駅を並べる</button>
-          <button id="fill" title="発駅の発車時刻から、標準運転時分で各駅の時刻を入れる（停車駅は、指定がなければ20秒停車）。時刻を手で直したあとは、自動では入れ直しません">標準運転時分で埋める</button>
+          <button id="fill" title="発駅の発車時刻から、標準運転時分で各駅の時刻を入れる（途中の停車駅は20秒停車）">標準運転時分で埋める</button>
           <span class="muted" id="tDir"></span>
         </div>
         <div class="row">
@@ -228,8 +231,11 @@
           <span id="tTurnShuntBox">入換の線・番線: <select id="tTurnVia"></select>
             入換の時刻: <input id="tTurnTime" class="t-in" placeholder="自動" title="空なら後運用の発車の2分前"></span>
         </div>
+        <div class="row">
+          <label title="引き直しても、変えた駅より前の時刻と、先の駅の停車時間は変わりません">発時刻を変えたとき: <select id="tRetime"><option value="on">先の駅を引き直す</option><option value="off">引き直さない</option></select></label>
+        </div>
         <div class="list" style="max-height:none">
-          <table><thead><tr><th>駅</th><th>番線</th><th>停車</th><th>着</th><th>発（通過）</th></tr></thead><tbody id="stops"></tbody></table>
+          <table><thead><tr><th>駅</th><th>番線</th><th>停車</th><th>着</th><th>発（通過）</th><th title="前の駅からの標準運転時分。選ぶと、この駅の時刻をその時分で入れます">標準運転時分</th></tr></thead><tbody id="stops"></tbody></table>
         </div>
       </fieldset>
     </div>
@@ -338,11 +344,13 @@
     openGroup(groups.find((g) => g.id === tr.dataset.g));
   };
 
+  const contentOf = (c) => JSON.stringify({ name: c.name || "", purpose: c.purpose || "", overnight: !!c.overnight, trains: c.trains, cancels: c.cancels || [] });
   function openGroup(g) {
     cur = g ? JSON.parse(JSON.stringify(g)) : { id: null, name: "", status: "下書き", owner: base.me.id, ownerName: base.me.name, trains: [], applied: false, comment: "" };
     splitCancels(cur);
     curTrain = cur.trains.length ? 0 : -1;
     dirty = false;
+    resetHistory(contentOf(cur));
     $("msgs").innerHTML = "";
     drawGroups();
     drawEditor();
@@ -384,6 +392,7 @@
     $("approveBox").hidden = !(base.me.approver && cur.status === "申請中");
     for (const id of ["addTrain", "addBase", "addCancel", "addSplit", "addYard", "dupTrain", "delTrain", "dgDraw"]) $(id).disabled = !ed;
     if (!ed && drawing) { drawing = null; $("dgDraw").classList.remove("on"); }
+    drawHistoryButtons();
     $("dupTrain").disabled = $("delTrain").disabled = !ed || curTrain < 0;
     drawTrains();
     drawTrain();
@@ -719,6 +728,7 @@
   $("dupTrain").onclick = () => {
     const t = JSON.parse(JSON.stringify(cur.trains[curTrain]));
     t.number = "";
+    if (runPick.has(cur.trains[curTrain])) runPick.set(t, { ...runPick.get(cur.trains[curTrain]) });
     cur.trains.push(t); curTrain = cur.trains.length - 1; dirty = true; drawEditor(); $("tNumber").focus();
   };
   $("delTrain").onclick = () => {
@@ -747,7 +757,7 @@
     $("tTo").innerHTML = stationOpts(t.stops[t.stops.length - 1]?.st || base.stations[base.stations.length - 1].id);
     $("tDep").value = short(t.stops[0]?.dep);
     drawPrev(t);
-    for (const id of ["tUnyo", "tNumber", "tCars", "tType", "tLabel", "tDest", "tFrom", "tTo", "tDep", "lay", "fill", "tTurnHow", "tTurnNext", "tTurnVia", "tTurnTime", "tPrev"]) $(id).disabled = !ed;
+    for (const id of ["tUnyo", "tNumber", "tCars", "tType", "tLabel", "tDest", "tFrom", "tTo", "tDep", "lay", "fill", "tRetime", "tTurnHow", "tTurnNext", "tTurnVia", "tTurnTime", "tPrev"]) $(id).disabled = !ed;
     // 所定の列車の変更: 列番・種別・運行番号・駅の並び・後運用は所定のまま（変えるのは時刻・番線・停車）
     if (t.base) for (const id of ["tUnyo", "tNumber", "tCars", "tType", "tLabel", "tDest", "tFrom", "tTo", "lay", "fill", "tTurnHow", "tTurnNext", "tTurnVia", "tTurnTime", "tPrev"]) $(id).disabled = true;
     if (t.base) $("tPrevBox").hidden = true;
@@ -1033,6 +1043,8 @@
   function drawStops(t) {
     const ed = editable();
     const dis = ed ? "" : "disabled";
+    const at = $("stops").contains(document.activeElement) ? document.activeElement.dataset : null; // 書き直しても、選んでいた欄のままにする
+    const segs = runSegs(t);
     $("stops").innerHTML = t.stops.map((s, i) => {
       const st = stById[s.st] || { name: s.st, tracks: [], control: false };
       const first = i === 0, last = i === t.stops.length - 1;
@@ -1046,8 +1058,15 @@
         <td>${trackSel}</td>
         <td><input type="checkbox" data-k="stop" data-i="${i}" ${s.stop === "停" ? "checked" : ""} ${first || last ? "disabled" : dis}></td>
         <td>${s.stop === "停" && !first ? `<input class="t-in" data-k="arr" data-i="${i}" value="${esc(short(s.arr))}" ${dis}>` : ""}</td>
-        <td>${!last ? `<input class="t-in" data-k="dep" data-i="${i}" value="${esc(short(s.dep))}" ${dis}>` : ""}</td></tr>`;
-    }).join("") || `<tr><td colspan="5" class="muted">発駅・終点を選んで［駅を並べる］を押します。</td></tr>`;
+        <td>${!last ? `<input class="t-in" data-k="dep" data-i="${i}" value="${esc(short(s.dep))}" ${dis}>` : ""}</td>
+        <td style="white-space:normal">${first ? "" : runCell(t, i, segs[i], dis)}</td></tr>`;
+    }).join("") || `<tr><td colspan="6" class="muted">発駅・終点を選んで［駅を並べる］を押します。</td></tr>`;
+    if (at) $("stops").querySelector(`[data-k="${at.k}"][data-i="${at.i}"]`)?.focus();
+  }
+  // 時刻の欄だけを書き直す（欄を作り直すと、Tab で次の欄へ移れなくなる）
+  function showTimes(t) {
+    for (const el of $("stops").querySelectorAll(".t-in")) el.value = short(t.stops[+el.dataset.i]?.[el.dataset.k]);
+    $("tDep").value = short(t.stops[0]?.dep);
   }
 
   function defTrack(st, dir, stop) {
@@ -1101,6 +1120,7 @@
       const stop = usualStop(s.st, t.type) ? "停" : "通";
       if (stop === s.stop) return;
       s.stop = stop;
+      dropRunPick(t, i);
       if (stop === "通") s.arr = null;
       const st = stById[s.st];
       if (st && (s.track == null || !st.control)) s.track = st.control || stop === "停" ? defTrack(s.st, dir, stop) : null;
@@ -1134,7 +1154,7 @@
   field("tDest", "dest", (v) => v.trim());
   $("tDep").onchange = () => {
     const t = cur.trains[curTrain];
-    if (t.stops[0]) { t.stops[0].dep = $("tDep").value = typed($("tDep").value); dirty = true; manual.delete(t); autoFill(t); autoNumber(t); drawHint(t); drawStops(t); drawTrains(); }
+    if (t.stops[0]) { t.stops[0].dep = $("tDep").value = typed($("tDep").value); dirty = true; depChanged(t, 0); showTimes(t); drawTrains(); }
   };
 
   // 発駅〜終点の駅を並べる（今の停車・時刻は、同じ駅なら残す）
@@ -1184,32 +1204,139 @@
     if (t.stops.length < 2) { alert("先に［駅を並べる］を押してください"); return; }
     if (sec(t.stops[0].dep) == null) { alert("発駅の発車時刻を入れてください"); return; }
     manual.delete(t);
-    const missing = fillTimes(t);
+    const missing = fillTimes(t, 0, true);
     if (missing.length) alert(`標準運転時分がない区間は2分で入れました。直してください:\n${missing.join("\n")}`);
   };
-  function fillTimes(t) {
-    let now = sec(t.stops[0].dep);
+  // ---- 駅間ごとの標準運転時分 ----
+  // 発駅側・着駅側の停車・通過は、ふだんは表の「停車」の設定のまま。駅間ごとに選び直したものだけを runPick に持つ（保存はしない。保存するのは時刻だけ）
+  const runPick = new WeakMap(); // 列車 → { "駅ID>駅ID": "停停"・"停通"・"通停"・"通通" }
+  const segKey = (t, i) => `${t.stops[i - 1].st}>${t.stops[i].st}`;
+  const ownPair = (t, i) => (t.stops[i - 1].stop === "停" ? "停" : "通") + (t.stops[i].stop === "停" ? "停" : "通");
+  const pickOf = (t, i) => runPick.get(t)?.[segKey(t, i)] || null;
+  const pairText = (p) => `${p[0]}→${p[1]}`;
+  const rowPair = (r) => (r.fromStop ? "停" : "通") + (r.toStop ? "停" : "通");
+  // 停車・通過を変えた駅の前後の駅間は、選び直しをやめて設定に合わせる
+  function dropRunPick(t, i) {
+    const p = runPick.get(t);
+    if (!p) return;
+    if (i > 0) delete p[segKey(t, i)];
+    if (i < t.stops.length - 1) delete p[segKey(t, i + 1)];
+  }
+  // 時分を探す種別の順: その種別（回送は普通）→ 普通 → 近い種別。回送の通過は、特急から先に探す
+  const TYPE_ORDER = ["特急", "快急", "急行", "区急", "準急", "普通"];
+  const ownRunType = (t) => (TYPE_ORDER.includes(t.type) ? t.type : "普通");
+  function runTypes(t) {
+    const own = ownRunType(t), k = t.type === "回送" ? 0 : TYPE_ORDER.indexOf(own);
+    const near = TYPE_ORDER.map((ty, i) => ({ ty, d: Math.abs(i - k), i })).sort((a, b) => a.d - b.d || b.i - a.i).map((x) => x.ty);
+    return [...new Set([own, "普通", ...near])];
+  }
+  const runRow = (type, dir, from, to, pair) => base.runTimes.find((r) => r.type === type && r.dir === dir && r.from === from && r.to === to && (!pair || rowPair(r) === pair));
+  // 隣の駅までの、停車・通過の組み合わせが合う時分
+  function pairRow(t, i, pair) {
     const dir = dirOf(t);
-    const types = [t.type === "回送" ? "普通" : t.type, "普通"];
-    const missing = [];
-    for (let i = 1; i < t.stops.length; i++) {
-      const a = t.stops[i - 1], b = t.stops[i];
-      const aStop = a.stop === "停", bStop = b.stop === "停";
-      let row = null;
+    for (const ty of runTypes(t)) { const r = runRow(ty, dir, t.stops[i - 1].st, t.stops[i].st, pair); if (r) return r; }
+    return null;
+  }
+  // 駅間ごとに使う時分。[i] は i-1 番目の駅から i 番目の駅まで: { sec, note: 表の時分をそのまま使えないときの説明, warn }
+  function runSegs(t) {
+    const st = t.stops, dir = dirOf(t), types = runTypes(t), own = t.type, out = [null];
+    const name = (i) => stById[st[i].st]?.name || st[i].st;
+    let i = 1;
+    while (i < st.length) {
+      const pick = pickOf(t, i), pair = pick || ownPair(t, i);
+      let hit = null;
       for (const ty of types) {
-        const cands = base.runTimes.filter((r) => r.type === ty && r.dir === dir && r.from === a.st && r.to === b.st);
-        row = cands.find((r) => r.fromStop === aStop && r.toStop === bStop) || cands[0];
-        if (row) break;
+        const r = runRow(ty, dir, st[i - 1].st, st[i].st, pair);
+        if (r) { hit = { r, to: i }; break; }
+        // 通過する駅を飛ばして、先の駅までの時分だけが表にある区間
+        for (let j = i + 1; !pick && !hit && j < st.length && st[j - 1].stop !== "停" && !pickOf(t, j); j++) {
+          const w = runRow(ty, dir, st[i - 1].st, st[j].st, (st[i - 1].stop === "停" ? "停" : "通") + (st[j].stop === "停" ? "停" : "通"));
+          if (w) hit = { r: w, to: j };
+        }
+        if (hit) break;
       }
-      if (!row) { missing.push(`${stById[a.st]?.name}→${stById[b.st]?.name}`); now += 120; }
-      else now += row.seconds;
-      const last = i === t.stops.length - 1;
-      if (bStop) { b.arr = fmt(now); if (!last) { now += DWELL; b.dep = fmt(now); } else b.dep = null; }
-      else { b.arr = null; b.dep = fmt(now); }
+      if (hit && hit.to > i) {
+        // 間の通過駅は、駅の位置で割り振る（5秒単位）
+        const z0 = zoneOf(st[i - 1].st), z1 = zoneOf(st[hit.to].st), from = name(i - 1), to = name(hit.to), sec = hit.r.seconds;
+        let used = 0;
+        for (let j = i; j <= hit.to; j++) {
+          const at = j === hit.to ? sec : Math.round(sec * (zoneOf(st[j].st) - z0) / (z1 - z0) / 5) * 5;
+          out[j] = { sec: at - used, note: `${from}→${to} ${sec}秒を割り振り${hit.r.type === own ? "" : `（${hit.r.type}）`}` };
+          used = at;
+        }
+        i = hit.to + 1;
+        continue;
+      }
+      if (hit) out[i] = { sec: hit.r.seconds, note: hit.r.type === own ? "" : `${hit.r.type}の時分` };
+      else {
+        // 組み合わせが表にない: 停車・通過の違う時分を使い、そのことを表に出す
+        // （発駅側か着駅側のどちらかが合うものを先に）
+        const rows = types.flatMap((ty) => base.runTimes.filter((x) => x.type === ty && x.dir === dir && x.from === st[i - 1].st && x.to === st[i].st));
+        const r = rows.find((x) => rowPair(x)[0] === pair[0] || rowPair(x)[1] === pair[1]) || rows[0];
+        out[i] = r ? { sec: r.seconds, warn: true, note: `表になし（${r.type === own ? "" : `${r.type}の`}${pairText(rowPair(r))}を使用）` }
+          : { sec: 120, warn: true, missing: true, note: "表になし（2分にしました）" };
+      }
+      i++;
+    }
+    return out;
+  }
+  function runCell(t, i, seg, dis) {
+    const now = pickOf(t, i) || ownPair(t, i);
+    const opts = ["停停", "停通", "通停", "通通"].map((p) => {
+      const r = p === now ? null : pairRow(t, i, p);
+      return `<option value="${p}" ${p === now ? "selected" : ""}>${pairText(p)} ${p === now ? `${seg.sec}秒` : r ? `${r.seconds}秒${r.type === t.type ? "" : `（${r.type}）`}` : "表になし"}</option>`;
+    }).join("");
+    return `<select data-k="run" data-i="${i}" style="width:140px" ${dis}>${opts}</select>${seg.note ? ` <span class="${seg.warn ? "warn" : "muted"}">${esc(seg.note)}</span>` : ""}`;
+  }
+
+  // from 番目の駅の発（通過）時刻から、先の駅の時刻を標準運転時分で入れる。from とその前の駅の時刻は変えない。
+  // 停車時間は今のものを残す（着・発がそろっていない駅と、resetDwell のときは DWELL 秒）
+  function fillTimes(t, from = 0, resetDwell = false) {
+    const old = runTimes(t.stops), segs = runSegs(t), missing = [];
+    let now = sec(t.stops[from].dep);
+    for (let i = from + 1; i < t.stops.length; i++) {
+      const b = t.stops[i], { arr, dep } = old[i];
+      if (segs[i].missing) missing.push(`${stById[t.stops[i - 1].st]?.name}→${stById[b.st]?.name}`);
+      now += segs[i].sec;
+      if (b.stop === "停") {
+        b.arr = fmt(now);
+        if (i === t.stops.length - 1) b.dep = null;
+        else { now += !resetDwell && arr != null && dep != null && dep >= arr ? dep - arr : DWELL; b.dep = fmt(now); }
+      } else { b.arr = null; b.dep = fmt(now); }
     }
     dirty = true;
-    drawStops(t); drawTrains();
+    showTimes(t); drawTrains();
     return missing;
+  }
+
+  // 発（通過）時刻を変えたとき、先の駅の時刻を引き直すか（ブラウザごとに残す）
+  const RETIME_KEY = "gokkoUntenkaRetime";
+  try { if (localStorage.getItem(RETIME_KEY) === "off") $("tRetime").value = "off"; } catch (e) {}
+  $("tRetime").onchange = () => { try { localStorage.setItem(RETIME_KEY, $("tRetime").value); } catch (e) {} };
+  const retimeOn = () => $("tRetime").value === "on";
+  function depChanged(t, i) {
+    // 先の駅にまだ時刻がなければ（駅を並べたばかりの列車）、残すものがないので「引き直さない」でも入れる
+    const empty = t.stops.slice(i + 1).every((s) => !s.arr && !s.dep);
+    const redraw = (retimeOn() || empty) && i < t.stops.length - 1 && sec(t.stops[i].dep) != null;
+    if (i === 0 && redraw) manual.delete(t); else manual.add(t);
+    if (redraw) fillTimes(t, i);
+    if (i === 0) { autoNumber(t); drawHint(t); }
+  }
+  // 駅間の時分を選び直したとき: この駅の着（通過）を入れ直す。引き直すなら、その先も
+  function runChanged(t, i, pair) {
+    const p = runPick.get(t) || {};
+    if (pair === ownPair(t, i)) delete p[segKey(t, i)]; else p[segKey(t, i)] = pair;
+    runPick.set(t, p);
+    if (sec(t.stops[i - 1].dep) == null) return;
+    if (retimeOn()) { fillTimes(t, i - 1); return; }
+    const s = t.stops[i], old = runTimes(t.stops), now = old[i - 1].dep + runSegs(t)[i].sec;
+    if (s.stop !== "停") s.dep = fmt(now);
+    else {
+      const { arr, dep } = old[i];
+      s.arr = fmt(now);
+      if (dep != null && dep < now) s.dep = fmt(now + (arr != null && dep >= arr ? dep - arr : DWELL)); // 発が着より前になるときだけ、停車時間を残して発も動かす
+    }
+    manual.add(t);
   }
 
   $("stops").onchange = (ev) => {
@@ -1220,15 +1347,19 @@
     const k = el.dataset.k;
     if (k === "stop") {
       s.stop = el.checked ? "停" : "通";
+      dropRunPick(t, +el.dataset.i);
       if (s.stop === "通") s.arr = null;
       const st = stById[s.st];
       if (s.track == null || !st.control) s.track = st.control || s.stop === "停" ? defTrack(s.st, dirOf(t), s.stop) : null;
       autoFill(t);
       drawStops(t);
+    } else if (k === "run") {
+      runChanged(t, +el.dataset.i, el.value);
+      drawStops(t);
     } else if (k === "track") s.track = el.value === "" ? null : +el.value;
     else {
       s[k] = (el.value = typed(el.value)) || null;
-      if (+el.dataset.i === 0 && k === "dep") { $("tDep").value = el.value; manual.delete(t); autoFill(t); autoNumber(t); drawHint(t); }
+      if (k === "dep") { depChanged(t, +el.dataset.i); showTimes(t); }
       else manual.add(t);
     }
     dirty = true;
@@ -1828,6 +1959,7 @@
   function toggleStop(t, si) {
     const st = t.stops, s = st[si];
     if (si === 0 || si === st.length - 1) return;
+    dropRunPick(t, si);
     const dir = dirOf(t);
     if (s.stop === "通") {
       s.stop = "停"; s.arr = s.dep;
@@ -1933,6 +2065,7 @@
     if (!drawing) return;
     if (ev.key === "Escape") stopDrawing("線を引くのをやめました");
     if (ev.key === "Enter") { ev.preventDefault(); finishDrawing(); }
+    record();
   });
   diaEl.addEventListener("wheel", (ev) => {
     if (!ev.ctrlKey) return;
@@ -2040,16 +2173,24 @@
   // 保存・申請などは、送っている間はもう一度押しても送らない（新しいグループを2回押すと、同じグループが2つできていた）
   let saving = null, acting = false;
   function save() {
-    if (!saving) saving = saveOnce().finally(() => { saving = null; });
+    if (!saving) saving = saveOnce().finally(() => { saving = null; drawHistoryButtons(); });
     return saving;
   }
   async function saveOnce() {
     try {
       fillAllPassTimes(); // 時刻を入れていない通過駅は、線が通る時刻を入れてから保存する
       const j = await api("POST", "/groups", { id: cur.id, name: cur.name, trains: allTrains(), overnight: !!cur.overnight, purpose: cur.purpose || "" });
+      record();
+      const kept = hist, marks = marksOf();
       dirty = false;
       syncDraft(); // サーバーに保存できたので、ブラウザの下書きは消す
       await loadGroups(j.id);
+      if (cur && cur.trains.length === marks.length) {
+        // 開き直した列車に、手で直した印・選んだ時分・戻す履歴を引き継ぐ
+        putMarks(marks);
+        hist = { ...kept, now: stateNow() };
+        drawTrain();
+      }
       showMsgs([], j.warnings, "保存しました");
       return true;
     } catch (e) {
@@ -2071,7 +2212,7 @@
       await loadGroups(cur.id);
       showMsgs([], [], { submit: "申請しました。運転課課長代理の承認を待ちます", withdraw: "取り下げて下書きに戻しました", approve: "承認しました", reject: "差し戻しました" }[action]);
     } catch (e) { showMsgs((e.message || "").split("\n")); }
-    finally { acting = false; }
+    finally { acting = false; drawHistoryButtons(); }
   }
   $("submit").onclick = () => act("submit", "このグループを申請しますか？（申請中は直せません）");
   $("withdraw").onclick = () => act("withdraw", "取り下げて下書きに戻しますか？（もう一度申請・承認が要ります）");
@@ -2081,6 +2222,89 @@
     if (!$("comment").value.trim()) { alert("差し戻す理由を、ひとことの欄に入れてください"); $("comment").focus(); return; }
     act("reject", `グループ「${cur.name}」を差し戻しますか？`);
   };
+
+  // =========================================================================================
+  // 戻す・進む
+  // =========================================================================================
+  // 操作のたびに編集の中身を丸ごと残す。操作ごとに書き込むのではなく、クリック・欄の変更・ドラッグの終わりに前と比べ、変わっていれば1段にする。
+  // グループを開き直すと空にする。保存では消さない（保存したあとも戻せる）
+  const HISTORY_MAX = 100;
+  let hist = { undo: [], redo: [], now: null }; // now・undo・redo の中身は { body, marks, sel }
+  let savedContent = null; // サーバーにある中身（戻した結果がこれと同じなら、保存していない変更はない）
+  let histSel = -1;        // 操作の前に選んでいた列車
+  // 列車のオブジェクトに付けている印（並びの番号で持つ）
+  const marksOf = () => cur.trains.map((t) => ({ manual: manual.has(t), auto: autoNums.get(t), run: runPick.get(t) }));
+  function putMarks(marks) {
+    cur.trains.forEach((t, i) => {
+      const m = marks[i] || {};
+      if (m.manual) manual.add(t); else manual.delete(t);
+      if (m.auto) autoNums.set(t, m.auto); else autoNums.delete(t);
+      if (m.run) runPick.set(t, { ...m.run }); else runPick.delete(t);
+    });
+  }
+  const stateNow = () => ({ body: contentOf(cur), marks: JSON.stringify(marksOf()), sel: curTrain });
+  const runsIn = (marks) => JSON.stringify(JSON.parse(marks).map((m) => (m.run && Object.keys(m.run).length ? m.run : null)));
+  const sameState = (a, b) => a.body === b.body && (a.marks === b.marks || runsIn(a.marks) === runsIn(b.marks));
+  function resetHistory(saved) {
+    hist = { undo: [], redo: [], now: stateNow() };
+    savedContent = saved;
+    histSel = curTrain;
+  }
+  function record() {
+    if (!cur || !hist.now) return;
+    const s = stateNow();
+    if (sameState(s, hist.now)) hist.now.marks = s.marks;
+    else {
+      hist.undo.push({ ...hist.now, sel: histSel });
+      if (hist.undo.length > HISTORY_MAX) hist.undo.shift();
+      hist.redo = [];
+      hist.now = s;
+    }
+    histSel = curTrain;
+    drawHistoryButtons();
+  }
+  const canStep = () => editable() && !drawing && !drag && !saving && !acting;
+  function drawHistoryButtons() {
+    $("undo").disabled = !canStep() || !hist.undo.length;
+    $("redo").disabled = !canStep() || !hist.redo.length;
+  }
+  function step(from, to) {
+    if (!canStep()) return;
+    record();
+    const s = hist[from].pop();
+    if (!s) return;
+    hist[to].push(hist.now);
+    hist.now = s;
+    const at = $("stops").contains(document.activeElement) ? { ...document.activeElement.dataset } : null;
+    const c = JSON.parse(s.body), cancels = JSON.stringify(cur.cancels || []) !== JSON.stringify(c.cancels);
+    if (!!cur.overnight !== c.overnight) scrolledFor = null;
+    Object.assign(cur, c);
+    putMarks(JSON.parse(s.marks));
+    curTrain = histSel = Math.min(Math.max(s.sel, cur.trains.length ? 0 : -1), cur.trains.length - 1);
+    dirty = s.body !== savedContent;
+    yard = null; // 前の列車を指したままになるので閉じる
+    $("yardBox").hidden = $("splitBox").hidden = true;
+    drawEditor();
+    if (cancels) refreshCancels();
+    if (at) $("stops").querySelector(`[data-k="${at.k}"][data-i="${at.i}"]`)?.focus();
+  }
+  $("undo").onclick = () => step("undo", "redo");
+  $("redo").onclick = () => step("redo", "undo");
+  // それぞれの欄の処理が済んだあと（document まで上がってきたとき）に比べる
+  for (const e of ["click", "change", "pointerup", "dblclick"]) document.addEventListener(e, record);
+  // 打っている途中の欄（欄に入ってから変えて、まだ確定していない）では、ブラウザの取り消しに任せる
+  let typing = null; // { el, from: 打つ前の値 }
+  document.addEventListener("focusin", (ev) => { typing = { el: ev.target, from: ev.target.value, on: false }; });
+  document.addEventListener("input", (ev) => { if (typing && typing.el === ev.target) typing.on = true; });
+  document.addEventListener("change", (ev) => { if (typing && typing.el === ev.target) typing = { el: ev.target, from: ev.target.value, on: false }; });
+  document.addEventListener("keydown", (ev) => {
+    if (!(ev.ctrlKey || ev.metaKey) || ev.altKey || ev.isComposing) return;
+    const key = ev.key.toLowerCase(), back = key === "z" && !ev.shiftKey, fwd = key === "y" || (key === "z" && ev.shiftKey);
+    if ((!back && !fwd) || !cur || !editable() || ev.target.closest?.("#login")) return;
+    if (typing && typing.on && typing.el === ev.target && ev.target.matches("input:not([type=checkbox])") && (fwd || ev.target.value !== typing.from)) return;
+    ev.preventDefault();
+    if (back) step("undo", "redo"); else step("redo", "undo");
+  });
 
   // =========================================================================================
   // 下書きの一時保存（保存していない変更をブラウザに置く。編集の途中でサーバーが再起動しても、開き直して戻せる）
@@ -2101,7 +2325,7 @@
   function syncDraft() {
     if (!draftReady || !draftKey()) return;
     if (!dirty || !cur) { if (draftLast !== "") { clearDraft(); draftLast = ""; } return; }
-    const body = JSON.stringify({ cur, curTrain, manual: cur.trains.map((t, i) => (manual.has(t) ? i : -1)).filter((i) => i >= 0) });
+    const body = JSON.stringify({ cur, curTrain, manual: cur.trains.map((t, i) => (manual.has(t) ? i : -1)).filter((i) => i >= 0), runs: cur.trains.map((t) => runPick.get(t) || null) });
     if (body === draftLast) return;
     try {
       localStorage.setItem(draftKey(), JSON.stringify({ savedAt: Date.now(), baseUpdated: cur.updatedUtc || null, body }));
@@ -2164,7 +2388,9 @@
     splitCancels(cur); // 運休の行（前の形の下書きにはないので空）
     curTrain = Math.min(Math.max(saved.curTrain ?? 0, cur.trains.length ? 0 : -1), cur.trains.length - 1);
     for (const i of saved.manual || []) if (cur.trains[i]) manual.add(cur.trains[i]);
+    (saved.runs || []).forEach((p, i) => { if (p && cur.trains[i]) runPick.set(cur.trains[i], p); });
     dirty = true;
+    resetHistory(null); // 下書きは、まだサーバーにない中身
     draftReady = true;
     drawGroups();
     drawEditor();
