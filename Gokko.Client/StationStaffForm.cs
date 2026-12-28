@@ -14,7 +14,7 @@ namespace Gokko.Client;
 /// ・ダイヤ運転中は、ゲームの時計をロープレ時刻に合わせる
 /// ・在線として数えない
 /// </summary>
-public sealed class StationStaffForm : Form
+public sealed partial class StationStaffForm : Form
 {
     private static readonly Color Back = Color.FromArgb(246, 247, 249);
     private static readonly Color Muted = Color.FromArgb(110, 117, 128);
@@ -146,6 +146,8 @@ public sealed class StationStaffForm : Form
 
         // 窓の大きさ: 幅は盤（＋左右の余白とスクロールバー）まで縮められる。高さは足りなければスクロールする
         var width = _switch.Width + page.Padding.Horizontal + SystemInformation.VerticalScrollBarWidth;
+        Controls.Add(BuildDevices()); // 非常停止ボタンとトランシーバーは右の列
+        width += DeviceColumnWidth;
         ClientSize = new Size(width, 760);
         MinimumSize = new Size(width + (Width - ClientSize.Width), 360);
         page.Controls.Add(talk);
@@ -306,6 +308,7 @@ public sealed class StationStaffForm : Form
             }
             else
             {
+                StopTalk();
                 _audio.Suspend();
                 if (!NoGame) await _crewPanel.StopAsync();
                 await _server.StopAsync();
@@ -333,6 +336,8 @@ public sealed class StationStaffForm : Form
         // 放送の音（駅係員の側のこもりは、サーバーが列車の扉を見て印を付ける）
         _audio.CarModel = _crewPanel.CarModels.FirstOrDefault() ?? "";
         _audio.Synchronize(online ? _server.Onboard : null, online);
+
+        UpdateDevices(staff);
 
         var now = Environment.TickCount64;
         if (online && _stations.Count == 0 && !_stationsLoading && now - _stationsTriedMs > 5000) _ = LoadStationsAsync();
@@ -652,6 +657,7 @@ public sealed class StationStaffForm : Form
             _closing = true;
             _timer.Stop();
             _clock.CloseWithOwner();
+            CloseDevices();
             _config.Save();
             _audio.Suspend();
             try

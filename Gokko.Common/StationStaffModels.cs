@@ -6,6 +6,9 @@ public sealed class StationInfo
     /// <summary>駅名（「館浜」など）。</summary>
     public string Name { get; set; } = "";
 
+    /// <summary>駅番号（トランシーバーのチャンネル。古いサーバーは 0）。</summary>
+    public int Number { get; set; }
+
     /// <summary>立てるホーム（担当ホーム）。並びが放送範囲のスイッチの F1〜F3 になる。</summary>
     public List<StationPlatformInfo> Platforms { get; set; } = new();
 
@@ -86,4 +89,22 @@ public sealed class StationStaffState
 
     /// <summary>同じ駅に立っている、ほかの駅係員の人数。</summary>
     public int OtherStaff { get; set; }
+
+    /// <summary>発報中の非常停止ボタン（担当駅のものと、自分が押したもの）。</summary>
+    public List<StationEmergencyView> Emergencies { get; set; } = new();
+
+    /// <summary>トランシーバーのチャンネル（サーバーがまだ知らなければ 0）。</summary>
+    public int TransceiverChannel { get; set; }
+
+    /// <summary>トランシーバー: 同じチャンネルのほかの人が送信中。</summary>
+    public bool TransceiverBusy { get; set; }
+}
+
+/// <summary>発報中の非常停止ボタン1つ。</summary>
+public sealed class StationEmergencyView
+{
+    public string Station { get; set; } = "";
+
+    /// <summary>「館浜駅 1/2番のりば 非常停止ボタン」。</summary>
+    public string Label { get; set; } = "";
 }

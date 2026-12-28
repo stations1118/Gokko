@@ -68,6 +68,7 @@
     <!-- 防護無線の警報音（EXE に埋め込む） -->
     <EmbeddedResource Include="Audio\bougo_radio_alarm.wav" />
     <EmbeddedResource Include="Audio\bougo_radio_sender.wav" />
+    <EmbeddedResource Include="Audio\station_emergency.wav" />
     <!-- 一斉通告の開始チャイム（ピン・ポン・パーン。約3.6秒。作者は共同制作者） -->
     <EmbeddedResource Include="Audio\broadcast_chime.wav" />
     <EmbeddedResource Include="Audio\dispatch_broadcast_chime.wav" />

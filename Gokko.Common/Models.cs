@@ -232,6 +232,9 @@ public sealed class ClientState
     /// <summary>受けている発報の識別子。受けていなければ null。</summary>
     public List<string>? ProtectionKeys { get; set; }
 
+    /// <summary>受けている駅の非常停止ボタンの識別子。あれば、警報音を非常停止ボタンのものにする。なければ null。</summary>
+    public List<string>? StationEmergencyKeys { get; set; }
+
     /// <summary>ロープレ上の時刻（"HH:mm:ss"）。管理画面で設定するまでは null。</summary>
     public string? GameTime { get; set; }
 

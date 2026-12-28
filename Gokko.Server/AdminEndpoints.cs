@@ -452,7 +452,7 @@ public static class AdminEndpoints
 
         // 司令用管理画面（ダイヤグラムの設定画面）の「特発動作監視」: 作動中の特発の解除と、作動を続ける時間の変更
         // 自動運転列車の踏切の報告（司令への報告・防護無線の発報）も一緒に返す（AiTrains.Crossing.cs）
-        dia.MapGet("/incidents", (IncidentManager incidents, AiTrains ai, ProtectionRadio radio, DispatcherProtection dispatcherProtection, Services.RadioVoice.AiRadioReports voiceReports) => Results.Ok(new
+        dia.MapGet("/incidents", (IncidentManager incidents, AiTrains ai, ProtectionRadio radio, DispatcherProtection dispatcherProtection, Services.RadioVoice.AiRadioReports voiceReports, StationEmergency stationEmergency) => Results.Ok(new
         {
             incidents = incidents.Snapshot().OrderBy(i => i.StartedUtc).Select(i => new { crossing = i.Crossing, reason = i.Reason, source = i.Source, started = i.StartedUtc,
                 releaseInSeconds = i.ReleaseAtUtc is { } ra ? Math.Max(0, (int)Math.Ceiling((ra - DateTime.UtcNow).TotalSeconds)) : (int?)null }),
@@ -461,6 +461,7 @@ public static class AdminEndpoints
             radioVoice = voiceReports.PendingView(), // 司令員の返事を待っている自動運転列車（列車無線の声）
             // 人（運転士）が発報している防護無線と、司令員の区間防護。強制解除は MapDiagramControls の /radio/clear（管理画面と同じ道）
             manualProtections = radio.ManualView(),
+            stationEmergencies = stationEmergency.AdminView(),
             areaProtections = dispatcherProtection.AdminView()
         }));
         MapCrossingProtection(dia, "司令用管理画面");
@@ -1145,7 +1146,7 @@ public static class AdminEndpoints
     private static void MapAdminRest(RouteGroupBuilder admin)
     {
 
-        admin.MapGet("/state", (GameData data, IncidentManager incidents, PlayerRegistry players, GameClock clock, RandomOptions random, ProtectionRadio radio, DispatcherProtection dispatcherProtection, TrainRadio trainRadio, CrewRoster crew) =>
+        admin.MapGet("/state", (GameData data, IncidentManager incidents, PlayerRegistry players, GameClock clock, RandomOptions random, ProtectionRadio radio, DispatcherProtection dispatcherProtection, TrainRadio trainRadio, CrewRoster crew, StationEmergency stationEmergency) =>
         {
             var now = DateTime.UtcNow;
             return Results.Ok(new
@@ -1153,6 +1154,7 @@ public static class AdminEndpoints
                 serverTime = DateTimeOffset.UtcNow,
                 clock = new { gameTime = clock.NowText, running = clock.IsRunning },
                 radio = radio.View(), // 防護無線の発報中の一覧
+                stationEmergencies = stationEmergency.AdminView(),
                 dispatcherProtection = dispatcherProtection.AdminView(), // 司令員からの区間防護
                 dispatchers = trainRadio.Dispatchers().Values.Select(TrainRadio.DispatcherLabel).ToList(), // 参加中の司令員
                 random,
@@ -1449,9 +1451,16 @@ public static class AdminEndpoints
 
         // つながっている参加者を強制的に切断する（次の報告のときに接続を切る）
         // 防護無線の発報を解除する（押したまま離れた参加者など）
-        g.MapPost("/radio/clear", (IdRequest req, ProtectionRadio radio, DispatcherProtection dispatcherProtection, StateBroadcaster broadcaster) =>
+        g.MapPost("/radio/clear", (IdRequest req, ProtectionRadio radio, DispatcherProtection dispatcherProtection, StateBroadcaster broadcaster, StationEmergency stationEmergency) =>
         {
             var id = req.Id ?? ""; // id が null でも 500 にしない
+            if (id.StartsWith("非常停止:"))
+            {
+                if (!stationEmergency.Clear(id["非常停止:".Length..])) return Results.NotFound(new { message = "その非常停止ボタンはもう復帰しています" });
+                broadcaster.Trigger();
+                return Results.Ok(new { ok = true });
+            }
+
             if (id.StartsWith("区間防護:"))
             {
                 if (!dispatcherProtection.Clear(id["区間防護:".Length..])) return Results.NotFound(new { message = "その区間防護はもうありません" });

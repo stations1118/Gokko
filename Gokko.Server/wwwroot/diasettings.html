@@ -832,12 +832,16 @@
   GokkoChime.mount($("chime"));
   // 自動運転列車からの報告（踏切の特発で停止・防護無線の発報・運転再開）と、自動運転列車の防護無線（司令員が解除する）も、この欄に出す
   // 人（運転士）が発報している防護無線と、司令員の区間防護。発報した人が抜けた・押したまま離れたときに、ここで強制解除する
-  function manualProtectionsHtml(manual, area) {
+  function manualProtectionsHtml(manual, area, emergencies) {
     const esc = GokkoDia.esc;
     const rows = manual.map((p) => ({ id: p.id, who: p.train ? `${p.train}列車` : "列番未設定", what: "防護無線発報中（運転士）", at: `${p.at}（受信範囲 ${p.range}）`, started: p.started }))
       .concat(area.map((a) => ({ id: "区間防護:" + a.range, who: a.by || "司令員", what: "区間防護（司令員）", at: a.range, started: a.started })));
-    if (rows.length === 0) return "";
-    return `<table class="ft act">${GokkoDia.cols(190, 130, 0, 120)}${rows.map((r) => `<tr data-k="${esc(r.id)}"><td><b class="ng">${esc(r.what)}</b></td>
+    // 駅の非常停止ボタン（復帰）
+    const stops = emergencies.map((e) => `<tr data-k="${esc(e.id)}"><td><b class="ng">非常停止ボタン</b></td>
+        <td><b>${esc(e.label.replace(" 非常停止ボタン", ""))}</b></td><td class="muted">${GokkoDia.hhmm(Date.parse(e.started), true)}から</td>
+        <td><button data-radio-clear="${esc("非常停止:" + e.id)}" data-label="${esc(e.label)}">復帰</button></td></tr>`).join("");
+    if (rows.length === 0 && stops === "") return "";
+    return `<table class="ft act">${GokkoDia.cols(190, 130, 0, 120)}${stops}${rows.map((r) => `<tr data-k="${esc(r.id)}"><td><b class="ng">${esc(r.what)}</b></td>
         <td><b>${esc(r.who)}</b></td><td class="muted">${esc(r.at)}・${GokkoDia.hhmm(Date.parse(r.started), true)}から</td>
         <td><button data-radio-clear="${esc(r.id)}" data-label="${esc(r.who)}の${esc(r.what)}" title="発報した人が抜けた・押したまま離れたときに、ここで止める">強制解除</button></td></tr>`).join("")}</table>`;
   }
@@ -863,7 +867,7 @@
           <button data-voice-reply="protect-off" data-train="${n}" title="この列車の防護無線を解除させる"${t.protecting ? "" : " disabled"}>防護無線の解除</button>
           <button data-voice-reply="protect-on" data-train="${n}" title="この列車に防護無線を発報させる"${t.protecting ? " disabled" : ""}>防護無線の発報</button></div></td></tr>`; }).join("")}</table>`;
   }
-  function renderIncidents(list, protections = [], reports = [], voice = [], manual = [], area = []) {
+  function renderIncidents(list, protections = [], reports = [], voice = [], manual = [], area = [], emergencies = []) {
     GokkoChime.watch(list.map((i) => i.crossing)); // 新しく作動したらチャイム
     const html = `<div class="in-list">${list.length === 0 ? `<div class="muted">作動中の特発はありません</div>`
       : `<table class="ft tall act">${GokkoDia.cols(122, 0, 84, 118, 232, 60)}${list.map((i) => { const c = GokkoDia.esc(i.crossing); const timed = i.releaseInSeconds != null; return `<tr data-k="${c}"><td><b>${c}</b></td><td class="muted"><div class="two">${GokkoDia.esc(i.reason)}</div></td>
@@ -872,7 +876,7 @@
           <td><div class="in-ext"><button data-extend="${c}" data-sec="10" title="自動復帰を10秒のばす（解除まで動作のときは、いまから10秒後に自動復帰）">＋10秒</button>
             <button data-extend="${c}" data-sec="-10" title="自動復帰を10秒早める"${timed ? "" : " disabled"}>－10秒</button>
             <button data-extend="${c}" data-until="1" title="自動では復帰させず、解除するまで作動を続ける"${timed ? "" : " disabled"}>解除まで動作</button></div></td>
-          <td><button data-release="${c}">解除</button></td></tr>`; }).join("")}</table>`}</div>` + manualProtectionsHtml(manual, area) + radioVoiceHtml(voice) + crossingReportsHtml(protections, reports);
+          <td><button data-release="${c}">解除</button></td></tr>`; }).join("")}</table>`}</div>` + manualProtectionsHtml(manual, area, emergencies) + radioVoiceHtml(voice) + crossingReportsHtml(protections, reports);
     // 残り秒数は数字だけ書き換える
     setHtml($("incidents"), html);
     for (const i of list) {
@@ -894,7 +898,8 @@
     }
     const rc = ev.target.closest("button[data-radio-clear]");
     if (rc) {
-      if (confirm(`${rc.dataset.label}を強制解除しますか？\n（発報した人が抜けた・押したまま離れたときに使います。受信している列車の警報音が止まります）`))
+      if (confirm(rc.dataset.radioClear.startsWith("非常停止:") ? `${rc.dataset.label}を復帰しますか？\n（受信している列車の警報音が止まります）`
+        : `${rc.dataset.label}を強制解除しますか？\n（発報した人が抜けた・押したまま離れたときに使います。受信している列車の警報音が止まります）`))
         await act("POST", "/radio/clear", { id: rc.dataset.radioClear });
       return;
     }
@@ -968,7 +973,7 @@
       manual.update(trains);
       const inc = await api("GET", "/incidents");
       if (stale()) return;
-      renderIncidents(inc.incidents, inc.protections || [], inc.reports || [], inc.radioVoice || [], inc.manualProtections || [], inc.areaProtections || []);
+      renderIncidents(inc.incidents, inc.protections || [], inc.reports || [], inc.radioVoice || [], inc.manualProtections || [], inc.areaProtections || [], inc.stationEmergencies || []);
       const crossings = await api("GET", "/crossings");
       if (stale()) return;
       renderCrossings(crossings);

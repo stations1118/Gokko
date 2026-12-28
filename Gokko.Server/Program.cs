@@ -92,6 +92,8 @@ builder.Services.AddSingleton<OnboardAudio>(); // 列車ごとの放送装置（
 // 駅係員が立てるホーム（Data/StationPlatforms.csv。番線の回路を停目の表の駅・番線に読み替える）と、駅係員
 builder.Services.AddSingleton(sp => StationPlatforms.Load(dataDir, StopTargets.Build(sp.GetRequiredService<AiTrains>(), stopMarkers, rail)));
 builder.Services.AddSingleton<StationStaffs>();
+builder.Services.AddSingleton<StationEmergency>(); // 駅の非常停止ボタン
+builder.Services.AddSingleton(sp => new StationTransceiver(sp.GetRequiredService<StationStaffs>())); // 駅係員のトランシーバー
 builder.Services.AddSingleton<BlockSignals>(); // 信号機の定期解除と、閉塞信号機の強制進行
 builder.Services.AddSingleton<OccupancyLog>(); // 在線の記録（logs/occupancy-*.log）
 builder.Services.AddSingleton(sp => new AiTrains(dataDir, rail, sp.GetRequiredService<PlayerRegistry>(), sp.GetRequiredService<GameClock>(),
@@ -133,6 +135,7 @@ builder.Services.AddSignalR(o =>
 });
 
 var app = builder.Build();
+app.Services.GetRequiredService<AiTrains>().StationEmergency = app.Services.GetRequiredService<StationEmergency>(); // 自動運転列車も、駅の非常停止ボタンで止まる
 app.Services.GetRequiredService<Gokko.Server.Services.RadioVoice.RadioTextService>(); // 列車無線の状態に文を組むボタンを載せるため、先に作る
 {
     // 車両の割り当て: 日をまたいだら、その日の試運転（検査明けの日だけ）を自動運転の列車に伝える。起動したときは記録のその日の試運転

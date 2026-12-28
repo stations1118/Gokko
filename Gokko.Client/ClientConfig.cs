@@ -90,6 +90,9 @@ public sealed class ClientConfig
     /// <summary>駅係員: 前に立ったホームの ID（次に参加したとき、同じホームに立つ）。</summary>
     public string StationPlatform { get; set; } = "";
 
+    /// <summary>駅係員のキー（"Talk"・"Up"・"Down"・"Channel"・"Emergency" → キーかコントローラーのボタン）。</summary>
+    public Dictionary<string, string> StationKeys { get; set; } = new();
+
     /// <summary>放送装置のポップの位置と大きさ（"x,y,幅,高さ"）。空なら画面の右下に出す。</summary>
     public string OnboardPopupBounds { get; set; } = "";
 
@@ -328,6 +331,9 @@ public sealed class RadioSettings
 
     /// <summary>駅係員: 自分の放送を、ホームの拡声器の音にして自分でも聞く（モニター）。はじめは入。</summary>
     public bool StationMonitor { get; set; } = true;
+
+    /// <summary>駅係員: トランシーバーの受話音量（0〜2）。</summary>
+    public float TransceiverVolume { get; set; } = 1f;
 
     /// <summary>マイクの感度（ブースト。倍率 0.25〜10）。</summary>
     public float MicGain { get; set; } = 1f;

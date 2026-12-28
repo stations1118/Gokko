@@ -9,6 +9,7 @@ public sealed class ProtectionRadioAudio : IDisposable
     private readonly Stream _receiveStream;
     private readonly Stream _sendStream;
     private readonly Stream _quietStream; // 「確認」したあとの受報の警報
+    private readonly Stream _stationStream, _stationQuietStream; // 駅の非常停止ボタンの受報
     private readonly SoundPlayer _player;
     private Stream? _playing;
 
@@ -16,10 +17,9 @@ public sealed class ProtectionRadioAudio : IDisposable
     {
         _receiveStream = OpenSound("bougo_radio_alarm.wav");
         _sendStream = OpenSound("bougo_radio_sender.wav");
-        using var original = new MemoryStream();
-        _receiveStream.CopyTo(original);
-        _receiveStream.Position = 0;
-        _quietStream = new MemoryStream(ProtectionAcknowledge.ScaleWav(original.ToArray(), ProtectionAcknowledge.QuietGain));
+        _quietStream = Quiet(_receiveStream);
+        _stationStream = OpenSound("station_emergency.wav");
+        _stationQuietStream = Quiet(_stationStream);
         _player = new SoundPlayer(_receiveStream);
         _player.Load();
     }
@@ -28,9 +28,18 @@ public sealed class ProtectionRadioAudio : IDisposable
         typeof(ProtectionRadioAudio).Assembly.GetManifestResourceStream("Gokko.Client.Audio." + file)
         ?? throw new InvalidOperationException($"防護無線の音声が見つかりません（{file}）");
 
-    public void Update(bool receiving, bool sending = false, bool quiet = false)
+    private static Stream Quiet(Stream sound)
     {
-        var next = sending ? _sendStream : receiving ? quiet ? _quietStream : _receiveStream : null;
+        using var original = new MemoryStream();
+        sound.CopyTo(original);
+        sound.Position = 0;
+        return new MemoryStream(ProtectionAcknowledge.ScaleWav(original.ToArray(), ProtectionAcknowledge.QuietGain));
+    }
+
+    public void Update(bool receiving, bool sending = false, bool quiet = false, bool station = false)
+    {
+        var next = sending ? _sendStream : !receiving ? null
+            : station ? quiet ? _stationQuietStream : _stationStream : quiet ? _quietStream : _receiveStream;
         if (_playing == next) return;
         if (_playing != null) _player.Stop();
         _playing = null;
@@ -52,5 +61,7 @@ public sealed class ProtectionRadioAudio : IDisposable
         _receiveStream.Dispose();
         _sendStream.Dispose();
         _quietStream.Dispose();
+        _stationStream.Dispose();
+        _stationQuietStream.Dispose();
     }
 }

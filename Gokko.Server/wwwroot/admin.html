@@ -279,7 +279,8 @@
           <td>${esc(p.position || "不明")}${p.direction ? (p.direction > 0 ? " ↑" : " ↓") : ""}</td>
           <td class="muted">${p.lastReportSecondsAgo < 3 ? "正常" : p.lastReportSecondsAgo + "秒前"}</td></tr>`).join(""));
 
-    const radio = (s.radio || []).concat((s.dispatcherProtection || []).map((x) => ({ id: "区間防護:" + x.range, train: x.by, at: "区間防護（司令員）", range: x.range, started: x.started })));
+    const radio = (s.radio || []).concat((s.dispatcherProtection || []).map((x) => ({ id: "区間防護:" + x.range, train: x.by, at: "区間防護（司令員）", range: x.range, started: x.started })))
+      .concat((s.stationEmergencies || []).map((x) => ({ id: "非常停止:" + x.id, train: "駅係員", at: x.label, range: "駅構内と両隣の駅間", started: x.started })));
     $("radioCount").textContent = radio.length ? `（発報中 ${radio.length}件）` : "";
     $("radioCount").className = radio.length ? "status ng" : "muted";
     setHtml($("radio"), radio.length === 0

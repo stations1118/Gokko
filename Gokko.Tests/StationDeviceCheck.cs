@@ -1,0 +1,153 @@
+using System.Text.RegularExpressions;
+using Gokko.Common;
+using Gokko.Server;
+using Gokko.Server.Services;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Gokko.Tests;
+
+/// <summary>駅の非常停止ボタン（範囲・復帰・権限）と、駅係員のトランシーバー（同時に送れるのは1人）。サーバーは起動しない。</summary>
+public static class StationDeviceCheck
+{
+    private sealed class Clock : TimeProvider
+    {
+        public DateTimeOffset Now = DateTimeOffset.UtcNow;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    public static int Run(string root)
+    {
+        var failed = new List<string>();
+        void Need(bool ok, string what) { if (!ok) failed.Add(what); }
+
+        var dir = Path.Combine(root, "Gokko.Server", "Data");
+        var temp = Directory.CreateTempSubdirectory("gokko-station-");
+        try
+        {
+            var data = GameData.Load(dir);
+            var clock = new GameClock();
+            var central = new CentralControl(clock);
+            var players = new PlayerRegistry(data, central);
+            // 停目の表（ホームの番線）は、サーバーの起動と同じ作り方で
+            var rail = RailData.Load(dir, data.Line);
+            var log = new IncidentManager(data, clock, new RandomOptions(), NullLogger<IncidentManager>.Instance);
+            var crew = new CrewRoster(temp.FullName);
+            var routes = new RouteEngine(rail, new RunTimeModel(rail), central, players, log, clock, new ConnectionTable(rail), crew, new EventStops());
+            var relay = new CrewRelay(null!, NullLogger<CrewRelay>.Instance);
+            var trainRadio = new TrainRadio(players, relay, crew, new RadioPhones(players, relay), TimeProvider.System);
+            var markers = StopMarkers.Load(dir, rail.BaseDia.Values.SelectMany(d => d.Stops).Select(s => s.Name));
+            var ai = new AiTrains(dir, rail, players, clock, routes, central, log, crew, new DutyRosters(dir, rail), relay,
+                new ProtectionRadio(data, players, log), new DispatcherProtection(data, trainRadio, log), markers);
+            var platforms = StationPlatforms.Load(dir, StopTargets.Build(ai, markers, rail));
+            var staffs = new StationStaffs(players, platforms, NullLogger<StationStaffs>.Instance);
+
+            foreach (var s in platforms.Stations)
+                Need(data.Line.ZoneOfStation(data.Line.StationIdByName(s.Name) ?? "") >= 0, $"{s.Name}の駅番号が分かる");
+
+            Emergency(dir, data, players, staffs, log, Need);
+            Transceiver(data, players, staffs, central, temp.FullName, Need);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            try { temp.Delete(true); } catch (IOException) { /* 使用中なら残す */ }
+        }
+
+        Console.WriteLine(failed.Count == 0 ? "非常停止ボタンとトランシーバー: 合格" : "非常停止ボタンとトランシーバー: 不合格 " + string.Join(" / ", failed));
+        return failed.Count == 0 ? 0 : 1;
+    }
+
+    private static void Emergency(string dir, GameData data, PlayerRegistry players, StationStaffs staffs, IncidentManager log, Action<bool, string> need)
+    {
+        var alarm = new StationEmergency(data, staffs, log);
+        var zone = data.Line.ZoneOfStation(data.Line.StationIdByName("駒野")!);
+        var circuits = Regex.Matches(File.ReadAllText(Path.Combine(dir, "TrackCircuits.json")), "\"name\"\\s*:\\s*\"([^\"]+)\"").Select(m => m.Groups[1].Value).ToList();
+        string At(int z) => circuits.First(c => data.Line.ZonesOf([c]) is [var one] && one == z);
+        foreach (var z in new[] { zone - 2, zone - 1, zone, zone + 1, zone + 2 })
+        {
+            var id = "train" + z;
+            players.Add(id, ShareMode.Shared, "c-" + id);
+            players.ApplyReport(id, new ClientReport { TrainNumber = "10" + z, TrainNumberTyped = true, TrainCrewConnected = true, InGame = true, TrackCircuits = [At(z)] });
+        }
+
+        staffs.Add("a", "1");
+        staffs.Add("b", "2");
+        staffs.Add("other", "3");
+        need(!alarm.Press("a").Ok, "担当ホームがなければ押せない");
+        staffs.SetPlatform("a", "駒野 1/2番線");
+        staffs.SetPlatform("b", "駒野 3番線");
+        staffs.SetPlatform("other", "館浜 5番のりば");
+        need(alarm.Press("a").Ok, "押せる");
+
+        var hit = alarm.ReceiverKeys(players.Snapshot()).Keys.ToHashSet();
+        need(hit.SetEquals([$"train{zone - 1}", $"train{zone}", $"train{zone + 1}"]), $"担当駅と両隣の駅間だけに届く（{string.Join(" ", hit)}）");
+        need(alarm.ViewFor("b").Count == 1 && alarm.ViewFor("other").Count == 0, "同じ駅の駅係員にだけ出る");
+        need(alarm.Sources() is [{ Station: "駒野" }], "司令機の一覧に出る");
+
+        staffs.SetPlatform("a", "館浜 5番のりば");
+        need(alarm.ViewFor("a").Count == 1 && alarm.ReceiverKeys(players.Snapshot()).Count == 3, "押した人がホームを変えても残る");
+        need(!alarm.Release("other", "駒野", false).Ok, "ほかの駅の駅係員は復帰できない");
+        need(!alarm.Release("stranger", "駒野", false).Ok, "駅係員でも司令員でもない人は復帰できない");
+        need(alarm.Release("a", "駒野", false).Ok, "押した本人は復帰できる");
+        alarm.Press("b");
+        staffs.SetPlatform("a", "駒野 1/2番線");
+        need(alarm.Release("a", "駒野", false).Ok, "同じ駅の駅係員は復帰できる");
+        alarm.Press("b");
+        need(alarm.Release("dispatcher", "駒野", true).Ok, "司令員は復帰できる");
+        alarm.Press("b");
+        alarm.Remove("a");
+        need(alarm.Sources().Count == 1, "押していない人が抜けても残る");
+        alarm.Press("other");
+        alarm.Remove("b");
+        need(alarm.Sources().Count == 1, "ほかの駅の発報は残る");
+        staffs.SetPlatform("a", "駒野 1/2番線");
+        alarm.Press("a");
+        alarm.Press("b");
+        alarm.Remove("b");
+        need(alarm.Sources().Any(s => s.Station == "駒野"), "2人が押した発報は、片方が抜けても残る");
+        alarm.Remove("a");
+        need(alarm.Sources().All(s => s.Station != "駒野"), "押した人が全員抜けたら解除");
+    }
+
+    private static void Transceiver(GameData data, PlayerRegistry players, StationStaffs staffs, CentralControl central, string temp, Action<bool, string> need)
+    {
+        var clock = new Clock();
+        var radio = new StationTransceiver(staffs, clock);
+        var onboard = new OnboardAudio(players, new CrewRelay(new CarMonitorsCheck.FakeHub(), NullLogger<CrewRelay>.Instance), new CrewRoster(temp), staffs, central,
+            null!, NullLogger<OnboardAudio>.Instance, radio);
+        foreach (var id in new[] { "x", "y", "z" }) staffs.Add(id, id);
+        List<string> Heard(string from, OnboardChannel channel = OnboardChannel.Transceiver) =>
+            onboard.Route(from, new OnboardPacket { Channel = channel, Opus = [1] }).Crew.ToList();
+
+        need(!radio.SetChannel("x", 0).Ok && !radio.SetChannel("x", 77).Ok && !radio.SetChannel("train", 76).Ok, "チャンネルは 1〜76、駅係員だけ");
+        radio.SetChannel("x", 76);
+        radio.SetChannel("y", 76);
+        radio.SetChannel("z", 75);
+        need(Heard("x").Count == 0, "送信ボタンを押していない声は流さない");
+        need(radio.Key("x", true).Ok, "空いていれば送れる");
+        need(!radio.Key("y", true).Ok && radio.StateOf("y").Busy, "同じチャンネルは1人だけ");
+        need(Heard("y").Count == 0, "取れなかった人の声は流さない");
+        need(Heard("x") is ["y"], "同じチャンネルの駅係員だけに届く");
+        need(radio.Key("z", true).Ok, "ほかのチャンネルは別に送れる");
+        radio.Key("x", false);
+        need(radio.Key("y", true).Ok, "離したら次の人が送れる");
+        clock.Now += TimeSpan.FromSeconds(3);
+        need(radio.Voice("y"), "声が途切れても、押したままなら続ける");
+        clock.Now += TimeSpan.FromSeconds(3);
+        need(radio.Key("x", true).Ok && !radio.Voice("y"), "声が届かない間に、ほかの人が送れる");
+        radio.SetChannel("x", 75);
+        need(radio.Key("y", true).Ok, "チャンネルを変えたら前のチャンネルは空く");
+        radio.Remove("y");
+        radio.SetChannel("x", 76);
+        need(radio.Key("x", true).Ok, "抜けた人のチャンネルは空く");
+
+        // 放送とトランシーバーは同時に送らない
+        staffs.SetPlatform("x", "駒野 1/2番線");
+        staffs.SetPlatform("y", "駒野 1/2番線");
+        staffs.SetBroadcast("x", true);
+        need(Heard("x", OnboardChannel.Station).Count == 0 && onboard.Route("x", new OnboardPacket { Channel = OnboardChannel.Station, Opus = [1] }).Near.Count == 0,
+            "送信中は放送の声を流さない");
+        radio.Key("x", false);
+        need(onboard.Route("x", new OnboardPacket { Channel = OnboardChannel.Station, Opus = [1] }).Near.Contains("y"), "離したら放送が流れる");
+    }
+}

@@ -201,6 +201,9 @@ public sealed class ProtectionSource
     /// <summary>発報した場所（「水越〜藤江」など。発報した時点のまま）。</summary>
     public string Position { get; set; } = "";
 
+    /// <summary>駅の非常停止ボタンならその駅名（列車の防護無線は ""）。司令機から復帰するのに使う。</summary>
+    public string Station { get; set; } = "";
+
     public override string ToString() => $"{Train} / {Position}";
 }
 
