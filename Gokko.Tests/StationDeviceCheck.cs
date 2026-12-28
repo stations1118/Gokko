@@ -44,7 +44,7 @@ public static class StationDeviceCheck
             foreach (var s in platforms.Stations)
                 Need(data.Line.ZoneOfStation(data.Line.StationIdByName(s.Name) ?? "") >= 0, $"{s.Name}の駅番号が分かる");
 
-            Emergency(dir, data, players, staffs, log, Need);
+            Emergency(dir, data, players, platforms, staffs, log, Need);
             Transceiver(data, players, staffs, central, temp.FullName, Need);
         }
         finally
@@ -57,7 +57,7 @@ public static class StationDeviceCheck
         return failed.Count == 0 ? 0 : 1;
     }
 
-    private static void Emergency(string dir, GameData data, PlayerRegistry players, StationStaffs staffs, IncidentManager log, Action<bool, string> need)
+    private static void Emergency(string dir, GameData data, PlayerRegistry players, StationPlatforms platforms, StationStaffs staffs, IncidentManager log, Action<bool, string> need)
     {
         var alarm = new StationEmergency(data, staffs, log);
         var zone = data.Line.ZoneOfStation(data.Line.StationIdByName("駒野")!);
@@ -83,6 +83,17 @@ public static class StationDeviceCheck
         need(hit.SetEquals([$"train{zone - 1}", $"train{zone}", $"train{zone + 1}"]), $"担当駅と両隣の駅間だけに届く（{string.Join(" ", hit)}）");
         need(alarm.ViewFor("b").Count == 1 && alarm.ViewFor("other").Count == 0, "同じ駅の駅係員にだけ出る");
         need(alarm.Sources() is [{ Station: "駒野" }], "司令機の一覧に出る");
+
+        // 警報音は、ホームにかかっている列車だけ
+        var (platformDir, platformStation, platformTrack) = platforms.All.First(p => p.Station == "駒野").Keys.First();
+        players.ApplyReport($"train{zone}", new ClientReport
+        {
+            TrainNumber = "10" + zone, TrainNumberTyped = true, TrainCrewConnected = true, InGame = true, TrackCircuits = [At(zone)],
+            PlatformStation = platformStation, PlatformDir = platformDir, PlatformTrack = platformTrack
+        });
+        Thread.Sleep(300); // ホームにいる列車の表は 0.25 秒ごとに作り直す
+        var sound = alarm.SoundKeys(alarm.ReceiverKeys(players.Snapshot()));
+        need(sound.Keys.SequenceEqual([$"train{zone}"]), $"警報音はホームにかかっている列車だけ（{string.Join(" ", sound.Keys)}）");
 
         staffs.SetPlatform("a", "館浜 5番のりば");
         need(alarm.ViewFor("a").Count == 1 && alarm.ReceiverKeys(players.Snapshot()).Count == 3, "押した人がホームを変えても残る");
@@ -149,5 +160,19 @@ public static class StationDeviceCheck
             "送信中は放送の声を流さない");
         radio.Key("x", false);
         need(onboard.Route("x", new OnboardPacket { Channel = OnboardChannel.Station, Opus = [1] }).Near.Contains("y"), "離したら放送が流れる");
+
+        // ブラウザのトランシーバー（信号扱い・スマホ）。社員番号 x は、PC の駅係員 x と同じ人
+        radio.JoinWeb("panel", "signal");
+        radio.JoinWeb("phone", "x");
+        radio.SetChannel("y", 76); // 上で抜けた y を戻す
+        need(radio.SetChannel("panel", 76).Ok && radio.SetChannel("phone", 76).Ok, "ブラウザで電源を入れた人もチャンネルを選べる");
+        need(Heard("panel").Count == 0 && radio.Key("panel", true).Ok, "ブラウザからも送信ボタンで取る");
+        need(Heard("panel").Order().SequenceEqual(["phone", "y"]), "ブラウザで入れている人は、PC には鳴らさない");
+        radio.Key("panel", false);
+        radio.Key("phone", true);
+        need(Heard("phone").Order().SequenceEqual(["panel", "y"]), "同じ社員番号の PC には届けない");
+        need(onboard.Route("x", new OnboardPacket { Channel = OnboardChannel.Station, Opus = [1] }).Count == 0, "スマホのトランシーバーで送信中は、放送の声を流さない");
+        radio.Remove("phone");
+        need(radio.Key("panel", true).Ok && Heard("panel").Order().SequenceEqual(["x", "y"]), "スマホを切ったら PC に戻る");
     }
 }

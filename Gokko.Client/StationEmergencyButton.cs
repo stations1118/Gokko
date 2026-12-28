@@ -3,21 +3,26 @@ using System.Drawing.Drawing2D;
 namespace Gokko.Client;
 
 /// <summary>
-/// 駅の非常停止ボタン（黄色い箱に赤い丸ボタン）。誤って押さないように、1回目で保護カバーを開け、2回目で押す
-/// （開けたままにすると閉じる）。発報中は点滅する。復帰は別のボタンで行う。
+/// 駅の非常停止ボタンの絵。丸いボタンを押すと発報し、箱の下の端を押すと復帰する。
+/// 発報中はランプの点灯と消灯の絵を交互に出し、ボタンを押している間は押し込んだ絵を下に重ねる。
 /// </summary>
 internal sealed class StationEmergencyButton : Control
 {
-    private static readonly Color Body = Color.FromArgb(248, 208, 52), Edge = Color.FromArgb(193, 154, 20), Red = Color.FromArgb(198, 26, 32);
-    private static readonly Color Navy = Color.FromArgb(62, 74, 90);
-    private const int CoverOpenMs = 5000;
+    // 押せる所（もとの絵の座標）
+    private const float ImageWidth = 483, ImageHeight = 1037;
+    private static readonly RectangleF RoundButton = new(132, 541, 222, 222);
+    private static readonly RectangleF BottomEdge = new(0, 940, 483, 97);
 
-    private bool _active;
-    private long _openedAt;
-    private readonly System.Windows.Forms.Timer _timer = new() { Interval = 250 };
+    private readonly Bitmap _off = StationAssets.Image("station_emergency_off"), _on = StationAssets.Image("station_emergency_on"),
+        _pushed = StationAssets.Image("station_emergency_button_pushed");
+    private readonly System.Windows.Forms.Timer _timer = new() { Interval = 100 };
+    private bool _active, _down, _lit;
 
-    /// <summary>押した（カバーを開けたあとの2回目）。</summary>
+    /// <summary>丸いボタンを押した。</summary>
     public event Action? Pressed;
+
+    /// <summary>下の端を押した（復帰）。</summary>
+    public event Action? ResetPressed;
 
     /// <summary>発報中（点滅する）。</summary>
     public bool Active
@@ -27,114 +32,103 @@ internal sealed class StationEmergencyButton : Control
         {
             if (_active == value) return;
             _active = value;
-            _openedAt = 0;
             Invalidate();
         }
     }
 
-    private bool CoverOpen => _openedAt != 0 && Environment.TickCount64 - _openedAt < CoverOpenMs;
-
     public StationEmergencyButton()
     {
-        Size = new Size(160, 290);
+        Size = new Size(233, 500);
         DoubleBuffered = true;
-        Cursor = Cursors.Hand;
         TabStop = false;
         AccessibleName = "非常停止ボタン";
         AccessibleRole = AccessibleRole.PushButton;
         _timer.Tick += (_, _) =>
         {
-            if (_openedAt != 0 && !CoverOpen) { _openedAt = 0; Invalidate(); }
-            if (_active) Invalidate();
+            var lit = _active && Environment.TickCount64 % 1000 < 500;
+            if (lit == _lit) return;
+            _lit = lit;
+            Invalidate();
         };
         _timer.Start();
     }
 
-    /// <summary>1回目はカバーを開け、2回目で押す（クリックとキーで同じ）。</summary>
-    public void Operate()
+    /// <summary>丸いボタンを押し込む・離す（マウスとキーで同じ）。押し込んだときに操作音を鳴らして発報する。</summary>
+    public void Push(bool down)
     {
-        if (!Enabled || _active) return;
-        if (!CoverOpen) _openedAt = Environment.TickCount64;
-        else
-        {
-            _openedAt = 0;
-            Pressed?.Invoke();
-        }
-
+        if (_down == down || down && !Enabled) return;
+        _down = down;
         Invalidate();
+        if (!down) return;
+        StationAssets.Play("station_emergency_button_on");
+        Pressed?.Invoke();
     }
 
-    protected override void OnMouseClick(MouseEventArgs e)
+    private PointF ToImage(Point p) => new(p.X * ImageWidth / Width, p.Y * ImageHeight / Height);
+
+    private static bool OnRoundButton(PointF p)
     {
-        base.OnMouseClick(e);
-        if (e.Button == MouseButtons.Right) { _openedAt = 0; Invalidate(); return; }
-        if (e.Button == MouseButtons.Left) Operate();
+        var (dx, dy) = (p.X - (RoundButton.X + RoundButton.Width / 2), p.Y - (RoundButton.Y + RoundButton.Height / 2));
+        return dx * dx + dy * dy <= RoundButton.Width * RoundButton.Width / 4;
     }
 
-    protected override void OnMouseDoubleClick(MouseEventArgs e) => OnMouseClick(e); // 続けて2回押しても、2回分にする
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (!Enabled || e.Button != MouseButtons.Left) return;
+        var p = ToImage(e.Location);
+        if (OnRoundButton(p)) Push(true);
+        else if (BottomEdge.Contains(p))
+        {
+            StationAssets.Play("station_emergency_button_off");
+            ResetPressed?.Invoke();
+        }
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        if (e.Button == MouseButtons.Left) Push(false);
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        Push(false);
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        var p = ToImage(e.Location);
+        Cursor = OnRoundButton(p) || BottomEdge.Contains(p) ? Cursors.Hand : Cursors.Default;
+    }
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _timer.Dispose();
+        if (disposing)
+        {
+            _timer.Dispose();
+            _off.Dispose();
+            _on.Dispose();
+            _pushed.Dispose();
+        }
+
         base.Dispose(disposing);
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        var blink = _active && Environment.TickCount64 % 500 < 250;
-        using var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-        using var white = new SolidBrush(Color.White);
-        using var dark = new SolidBrush(Color.FromArgb(30, 30, 30));
-        using var red = new SolidBrush(Red);
-        using var big = new Font("Yu Gothic UI", 10.5f, FontStyle.Bold);
-        using var mid = new Font("Yu Gothic UI", 8f, FontStyle.Bold);
-        using var small = new Font("Yu Gothic UI", 6.5f);
-
-        using (var box = TransceiverPanel.Rounded(new Rectangle(1, 1, Width - 3, Height - 3), 14))
-        using (var fill = new SolidBrush(Body))
-        using (var edge = new Pen(Edge, 2))
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.DrawImage(_lit ? _on : _off, ClientRectangle);
+        // 押し込んだ絵は同じ幅で、下をそろえて重ねる
+        if (_down)
         {
-            g.FillPath(fill, box);
-            g.DrawPath(edge, box);
+            var h = Height * _pushed.Height / ImageHeight;
+            g.DrawImage(_pushed, new RectangleF(0, Height - h, Width, h));
         }
 
-        // 銘板: 赤い STOP と「非常停止ボタン」
-        var plate = new Rectangle(12, 14, Width - 24, 62);
-        g.FillRectangle(white, plate);
-        using (var frame = new Pen(Red, 2)) g.DrawRectangle(frame, plate);
-        g.FillRectangle(red, plate.X + 4, plate.Y + 4, 48, plate.Height - 8);
-        g.DrawString("STOP", big, white, new Rectangle(plate.X + 4, plate.Y + 4, 48, plate.Height - 8), center);
-        g.DrawString("非常停止\nボタン", big, dark, new Rectangle(plate.X + 54, plate.Y, plate.Width - 54, plate.Height), center);
-
-        var guide = new Rectangle(12, 82, Width - 24, 44);
-        using (var navy = new SolidBrush(Navy)) g.FillRectangle(navy, guide);
-        g.DrawString("緊急に電車を止める場合は、\nこのボタンを押してください。", small, white, guide, center);
-
-        // 丸ボタン
-        var cx = Width / 2;
-        const int cy = 205;
-        using (var ring = new SolidBrush(Color.FromArgb(236, 193, 30))) g.FillEllipse(ring, cx - 62, cy - 62, 124, 124);
-        using (var edge = new Pen(Edge, 1.5f)) g.DrawEllipse(edge, cx - 62, cy - 62, 124, 124);
-        using (var shade = new SolidBrush(Color.FromArgb(150, 20, 22))) g.FillEllipse(shade, cx - 38, cy - 36, 76, 76);
-        using (var cap = new SolidBrush(blink ? Color.FromArgb(255, 120, 90) : Red)) g.FillEllipse(cap, cx - 36, cy - (_active ? 35 : 38), 72, 72);
-        if (blink)
-            using (var glow = new Pen(Color.FromArgb(255, 70, 40), 5)) g.DrawEllipse(glow, cx - 46, cy - 46, 92, 92);
-
-        if (!_active)
-        {
-            // 保護カバー（閉じている間はボタンにかぶさる。開くと上にはね上がる）
-            var cover = CoverOpen ? new Rectangle(cx - 52, 132, 104, 16) : new Rectangle(cx - 52, cy - 52, 104, 104);
-            using var path = TransceiverPanel.Rounded(cover, 8);
-            using var glass = new SolidBrush(Color.FromArgb(CoverOpen ? 130 : 70, 220, 240, 255));
-            using var edge = new Pen(Color.FromArgb(170, 120, 140, 160), 1.5f);
-            g.FillPath(glass, path);
-            g.DrawPath(edge, path);
-        }
-
-        var state = _active ? "発報中" : CoverOpen ? "もう一度押すと発報" : "";
-        if (state.Length > 0) g.DrawString(state, mid, red, new Rectangle(4, Height - 22, Width - 8, 18), center);
         if (!Enabled)
             using (var veil = new SolidBrush(Color.FromArgb(120, 246, 247, 249))) g.FillRectangle(veil, ClientRectangle);
     }

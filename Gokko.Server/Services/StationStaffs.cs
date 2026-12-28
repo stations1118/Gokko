@@ -397,6 +397,13 @@ public sealed class StationStaffs(PlayerRegistry players, StationPlatforms platf
     private static IEnumerable<TrainAt> TrainsOn(Dictionary<string, List<TrainAt>> zones, IEnumerable<StationPlatforms.Platform> pfs) =>
         pfs.SelectMany(pf => zones.GetValueOrDefault(pf.Id) ?? []).DistinctBy(t => t.Train);
 
+    /// <summary>その駅のどれかのホームにかかっている列車の、運転士の接続ID。</summary>
+    public HashSet<string> DriversOnPlatforms(string station)
+    {
+        var zones = Zones();
+        return TrainsOn(zones, platforms.All.Where(p => p.Station == station)).Select(t => t.DriverId).ToHashSet();
+    }
+
     /// <summary>担当ホームの範囲にいる列車。</summary>
     public IReadOnlyList<TrainAt> TrainsNear(string staffId)
     {

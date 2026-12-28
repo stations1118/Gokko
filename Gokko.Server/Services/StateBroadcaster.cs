@@ -214,7 +214,8 @@ public sealed class StateBroadcaster : BackgroundService
         var protectionKeys = new Dictionary<string, List<string>>(); // 受けている発報の識別子（クライアントの「確認」が、新しい発報を見分ける）
         _radio.AddReceiverKeys(players, protectionKeys);
         _dispatcherProtection.AddReceiverKeys(players, protectionKeys);
-        var emergencyKeys = _stationEmergency.ReceiverKeys(players); // 駅の非常停止ボタンも、防護の警報（音は別）
+        var emergencyKeys = _stationEmergency.ReceiverKeys(players); // 駅の非常停止ボタンも、防護の警報
+        var emergencySound = _stationEmergency.SoundKeys(emergencyKeys); // 非常停止の警報音は、その駅のホームにかかっている列車だけ
         foreach (var (id, keys) in emergencyKeys)
         {
             radioReceivers.Add(id);
@@ -253,7 +254,7 @@ public sealed class StateBroadcaster : BackgroundService
                 ProtectionRadioReceiving = radioReceivers.Contains(p.ConnectionId),
                 ProtectionRadioSending = radioSenders.Contains(p.ConnectionId),
                 ProtectionKeys = protectionKeys.GetValueOrDefault(p.ConnectionId),
-                StationEmergencyKeys = emergencyKeys.GetValueOrDefault(p.ConnectionId),
+                StationEmergencyKeys = emergencySound.GetValueOrDefault(p.ConnectionId),
                 TrainRadio = radioViews.GetValueOrDefault(p.ConnectionId),
                 Onboard = onboardViews.GetValueOrDefault(p.ConnectionId),
                 Handover = ai ? null : _handover.ViewOf(p.ConnectionId),

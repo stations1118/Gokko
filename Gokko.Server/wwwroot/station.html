@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>駅係員</title>
+<style>
+  html, body { margin: 0; background: #f6f7f9; color: #1f2937; font-family: "Yu Gothic UI", "Hiragino Sans", "Meiryo", sans-serif; }
+  body { display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 20px; padding: 12px; }
+  a { color: #0d9488; }
+  header { width: 100%; display: flex; justify-content: space-between; font-size: 14px; }
+  section { width: min(240px, 100%); display: flex; flex-direction: column; gap: 8px; }
+  [hidden] { display: none !important; }
+  button { font: inherit; font-size: 15px; padding: 8px; border: 1px solid #9ca3af; border-radius: 6px; background: #fff; color: inherit; cursor: pointer; touch-action: manipulation; }
+  button:disabled { color: #9ca3af; cursor: default; }
+  .msg { min-height: 1.4em; font-size: 13px; color: #b91c1c; margin: 0; }
+  /* 非常停止ボタン・トランシーバー: 絵の上に、押せる所を割合で置く */
+  .device { position: relative; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: manipulation; }
+  .device img { display: block; width: 100%; pointer-events: none; }
+  .device .over { position: absolute; left: 0; bottom: 0; }
+  .device button { position: absolute; background: none; border: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  .device button:active { background: rgba(255,255,255,.18); }
+  #push { left: 27%; top: 52.2%; width: 46%; height: 21.4%; border-radius: 50%; }
+  #push:active { background: none; }
+  #reset { left: 0; top: 90.6%; width: 100%; height: 9.4%; }
+  #up, #book, #down { left: 36.3%; width: 28.7%; height: 6.1%; border-radius: 8px; }
+  #up { top: 61.2%; } #book { top: 71.1%; } #down { top: 80.9%; }
+  #lcd { position: absolute; left: 30%; top: 32.4%; width: 40%; height: 3.8%; display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: bold; color: #1d2a20; white-space: nowrap; }
+  #busy { position: absolute; left: 39%; top: 30.2%; font-size: 10px; color: #1d2a20; }
+  #list div { font-size: 13px; color: #b91c1c; }
+  #list button { width: 100%; margin: 2px 0 6px; color: #b91c1c; border-color: #b91c1c; }
+  #talk { background: #e87e28; border-color: #c2661a; color: #fff; font-weight: bold; padding: 16px; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none; }
+  #talk.on { background: #d64632; }
+  #talk:disabled { opacity: .45; color: #fff; }
+  #vol { width: 100%; }
+  /* 放送（onboard.js の欄） */
+  #onboard { border: 1px solid #d1d5db; border-radius: 8px; padding: 8px; background: #fff; }
+  #onboard .ob-head { display: flex; gap: 8px; align-items: baseline; font-size: 12px; color: #6b7280; margin-bottom: 4px; }
+  #onboard .ob-head b { color: #1f2937; }
+  #onboard .ob-buttons { display: grid; gap: 6px; }
+  #onboard .ob-mic { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+  #onboard .ob-micbtn.on { background: #0d9488; border-color: #0d9488; color: #fff; }
+  #onboard .ob-meter { height: 6px; background: #e5e7eb; border-radius: 3px; overflow: hidden; }
+  #onboard .ob-meter i { display: block; height: 100%; width: 0; background: #16a34a; }
+  #onboard .ob-meter.tx i { background: #dc2626; }
+  #onboard .ob-msg { font-size: 12px; color: #6b7280; }
+</style>
+<script src="common.js"></script>
+<script src="crewsession.js"></script>
+<script src="voice.js"></script>
+<script src="onboard.js"></script>
+</head>
+<body>
+<!-- 駅係員のスマホの画面（非常停止ボタン・放送・トランシーバー）。?view=radio はトランシーバーだけ（信号制御盤の小窓。?st=駅ID でチャンネルを合わせる） -->
+<header id="head"><a href="menu.html">‹ メニュー</a></header>
+<p id="login" class="msg" hidden><a href="menu.html">乗務メニュー</a>でログインしてから開いてください</p>
+
+<section id="emergency" hidden>
+  <div class="device">
+    <img id="emergencyImg" src="station/station_emergency_off.png" alt="列車非常停止ボタン">
+    <img id="pushed" class="over" src="station/station_emergency_button_pushed.png" alt="" hidden>
+    <button id="push" aria-label="非常停止ボタン"></button>
+    <button id="reset" aria-label="復帰" title="復帰"></button>
+  </div>
+  <div id="list"></div>
+  <p class="msg" id="emergencyMsg"></p>
+</section>
+
+<section id="broadcast" hidden><div id="onboard"></div></section>
+
+<section id="radio" hidden>
+  <button id="power">トランシーバーの電源を入れる</button>
+  <button id="talk" disabled>送信（押している間）</button>
+  <div class="device">
+    <img id="radioImg" src="station/transceiver_wait.png" alt="トランシーバー">
+    <span id="lcd"></span><span id="busy"></span>
+    <button id="up" aria-label="△"></button>
+    <button id="book" aria-label="チャンネル"></button>
+    <button id="down" aria-label="▽"></button>
+  </div>
+  <input id="vol" type="range" min="0" max="100" value="60" aria-label="受話音量" title="受話音量">
+  <p class="msg" id="radioMsg"></p>
+</section>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const radioOnly = new URLSearchParams(location.search).get("view") === "radio";
+  const token = () => GokkoCrew.get()?.token || "";
+  const headers = () => ({ "X-Crew-Token": token() });
+  $("head").hidden = radioOnly;
+  if (!token()) { $("login").hidden = false; return; }
+  $("radio").hidden = false;
+
+  // ---- チャンネル。駅番号（1〜76） ----
+  const stationNumber = () => {
+    let st = new URLSearchParams(location.search).get("st");
+    try { st = st || new URLSearchParams(parent.location.search).get("st"); } catch (e) {}
+    return +String(st || "").replace(/\D/g, "") || 0;
+  };
+  let channel = stationNumber() || +localStorage.getItem("gokkoRadioChannel") || 1;
+  let chosen = !!stationNumber(); // 盤の駅か、手で選んだら、勤務駅には合わせない
+
+  // ---- トランシーバー ----
+  let ctx = null, gain = null, player = null, conn = null, mic = null;
+  let on = false, held = false, sending = false, busy = false, heardAt = 0, channelMode = 0, volumeShown = 0;
+  const say = (text) => { $("radioMsg").textContent = text || ""; };
+
+  function draw() {
+    const now = Date.now();
+    const image = sending ? "speak" : on && now - heardAt < 400 ? "listen" : "wait";
+    const src = `station/transceiver_${image}.png`;
+    if ($("radioImg").getAttribute("src") !== src) $("radioImg").src = src;
+    $("lcd").textContent = !on ? "" : now < volumeShown ? `音量 ${Math.round($("vol").value / 10)}` : "デジタル " + String(channel).padStart(2, "0");
+    // チャンネルを変えている間は点滅（押した直後は出す）
+    $("lcd").style.visibility = on && now >= volumeShown && now < channelMode && (5000 - (channelMode - now)) % 500 >= 250 ? "hidden" : "visible";
+    $("busy").textContent = on && busy && !sending ? "使用中" : "";
+    $("talk").disabled = !on;
+    $("talk").classList.toggle("on", sending);
+  }
+
+  async function join() {
+    const j = await conn.invoke("Join", token());
+    if (!j.ok) throw new Error(j.message);
+    await conn.invoke("SetChannel", channel);
+  }
+
+  async function powerOn() {
+    ctx = GokkoVoice.newContext(); GokkoVoice.unlock(ctx); await ctx.resume();
+    gain = ctx.createGain(); gain.gain.value = $("vol").value / 50; gain.connect(ctx.destination);
+    const opus = await GokkoVoice.loadOpus();
+    player = GokkoVoice.player({ ctx: () => ctx, opus: () => opus, input: () => gain });
+    if (!window.signalR) await new Promise((ok, ng) => {
+      const s = document.createElement("script"); s.src = "https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.7/signalr.min.js";
+      s.onload = ok; s.onerror = () => ng(new Error("読み込めませんでした")); document.head.appendChild(s);
+    });
+    conn = new signalR.HubConnectionBuilder().withUrl("/transceiver").withAutomaticReconnect().build();
+    conn.on("ReceiveOnboardAudio", (p) => { heardAt = Date.now(); player.push(p.senderId, GokkoVoice.fromBase64(p.opus)); });
+    conn.onreconnecting(() => stopTalk());
+    conn.onreconnected(() => join().catch((e) => say(e.message)));
+    conn.onclose(() => { powerOff(); say("サーバーとの接続が切れました"); });
+    await conn.start();
+    await join();
+    on = true;
+    // マイクを使えなくても、聞くだけはできる
+    try {
+      mic = await GokkoVoice.openMic(ctx, (pcm) => {
+        if (!sending || conn.state !== "Connected") return;
+        let packet;
+        try { packet = mic.encoder.encodeFloat(pcm, { maxPacketBytes: GokkoVoice.MAX_PACKET }); } catch (e) { return; }
+        if (packet && packet.length > 0) conn.send("SendAudio", { channel: 6, senderId: "", opus: GokkoVoice.toBase64(packet) }).catch(() => {});
+      });
+    } catch (e) { say(window.isSecureContext ? "マイクを使えないので、聞くだけになります" : "マイクは https:// で開くと使えます"); }
+  }
+
+  function powerOff() {
+    on = sending = held = false;
+    const c = conn; conn = null;
+    if (c) { c.onclose(() => {}); c.stop().catch(() => {}); }
+    if (mic) { mic.stream.getTracks().forEach((t) => t.stop()); try { mic.node.disconnect(); mic.encoder.free(); } catch (e) {} mic = null; }
+    if (player) { player.clear(); player = null; }
+    if (ctx) { ctx.close(); ctx = null; }
+    $("power").textContent = "トランシーバーの電源を入れる";
+    draw();
+  }
+
+  $("power").onclick = async () => {
+    $("power").disabled = true; say("");
+    try {
+      if (on) powerOff();
+      else { await powerOn(); $("power").textContent = "トランシーバーの電源を切る"; }
+    } catch (e) { powerOff(); say(e && e.message || "電源を入れられませんでした"); }
+    finally { $("power").disabled = false; draw(); }
+  };
+
+  async function startTalk() {
+    if (held || !on || !mic) return;
+    held = true;
+    try {
+      const r = await conn.invoke("Key", true);
+      if (!held) return; // 答える前に離した（離したことは別に送ってある）
+      if (!r.ok) say(r.message); else { sending = true; say(""); }
+    } catch (e) { held = false; }
+    draw();
+  }
+  function stopTalk() {
+    if (!held) return;
+    held = sending = false;
+    if (conn && conn.state === "Connected") conn.invoke("Key", false).catch(() => {});
+    draw();
+  }
+  $("talk").addEventListener("pointerdown", (e) => { $("talk").setPointerCapture(e.pointerId); startTalk(); });
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) $("talk").addEventListener(type, stopTalk);
+  $("talk").addEventListener("contextmenu", (e) => e.preventDefault());
+  window.addEventListener("blur", stopTalk);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) stopTalk(); });
+  window.addEventListener("pagehide", powerOff);
+
+  function step(delta) {
+    if (!on) return;
+    if (Date.now() < channelMode) {
+      stopTalk();
+      channel = (channel - 1 + delta + 76) % 76 + 1;
+      chosen = true; channelMode = Date.now() + 5000;
+      localStorage.setItem("gokkoRadioChannel", channel);
+      conn.invoke("SetChannel", channel).catch(() => {});
+    } else {
+      $("vol").value = +$("vol").value + delta * 10;
+      $("vol").dispatchEvent(new Event("input"));
+    }
+    draw();
+  }
+  $("up").onclick = () => step(1);
+  $("down").onclick = () => step(-1);
+  $("book").onclick = () => { if (on) channelMode = Date.now() < channelMode ? 0 : Date.now() + 5000; draw(); };
+  $("vol").addEventListener("input", () => { if (gain) gain.gain.value = $("vol").value / 50; volumeShown = Date.now() + 1500; draw(); });
+
+  setInterval(async () => {
+    if (on && conn && conn.state === "Connected") try { busy = await conn.invoke("Busy"); } catch (e) {}
+    if (player) player.sweep(10000);
+  }, 500);
+  setInterval(draw, 100);
+
+  if (radioOnly) return;
+
+  // ---- 放送（PC のクライアントで駅係員として立っているとき） ----
+  GokkoOnboard.mount($("onboard"), token, {});
+
+  // ---- 非常停止ボタン ----
+  const sound = (name, loop) => Object.assign(new Audio(`station/${name}.wav`), { loop, preload: "auto" });
+  const pushSound = sound("station_emergency_button_on"), resetSound = sound("station_emergency_button_off"), alarm = sound("station_emergency", true);
+  const play = (a) => { a.currentTime = 0; a.play().catch(() => {}); };
+  let station = "", emergencies = [], listKey = "";
+
+  function show(s) {
+    const staff = !!(s && s.staff);
+    $("emergency").hidden = $("broadcast").hidden = !staff;
+    station = staff ? s.station : "";
+    emergencies = staff ? s.emergencies : [];
+    if (staff && !chosen && s.number && s.number !== channel) {
+      stopTalk(); channel = s.number;
+      if (on) conn.invoke("SetChannel", channel).catch(() => {});
+    }
+    // ほかの駅の発報（自分が押したもの）は、下の一覧から復帰する。自分の駅は、ボタンの下の端
+    const key = emergencies.map((e) => e.label).join("|");
+    if (key !== listKey) {
+      listKey = key;
+      $("list").replaceChildren(...emergencies.flatMap((e) => {
+        const label = document.createElement("div"); label.textContent = e.label.replace(" 非常停止ボタン", "");
+        if (e.station === station) return [label];
+        const b = document.createElement("button"); b.textContent = "復帰"; b.onclick = () => send("release", e.station);
+        return [label, b];
+      }));
+    }
+    if (emergencies.length === 0) alarm.pause();
+    else if (alarm.paused) alarm.play().catch(() => {}); // 画面に一度も触れていなければ鳴らない（次の回にもう一度）
+  }
+
+  async function send(action, target) {
+    try {
+      const j = await Gokko.post("/api/tid/station-emergency", { action, station: target }, headers());
+      $("emergencyMsg").textContent = j.message || "";
+      show(j.state);
+    } catch (e) { $("emergencyMsg").textContent = e.message; }
+  }
+
+  const release = () => { $("pushed").hidden = true; };
+  $("push").addEventListener("pointerdown", () => { $("pushed").hidden = false; play(pushSound); send("press"); });
+  for (const type of ["pointerup", "pointercancel", "pointerleave"]) $("push").addEventListener(type, release);
+  $("push").addEventListener("keydown", (e) => { if ((e.key === "Enter" || e.key === " ") && !e.repeat) { $("pushed").hidden = false; play(pushSound); send("press"); } });
+  $("push").addEventListener("keyup", release);
+  $("push").addEventListener("contextmenu", (e) => e.preventDefault());
+  $("reset").onclick = () => { play(resetSound); if (emergencies.some((e) => e.station === station)) send("release", station); };
+
+  setInterval(() => {
+    const lit = emergencies.some((e) => e.station === station) && Date.now() % 1000 < 500;
+    const src = `station/station_emergency_${lit ? "on" : "off"}.png`;
+    if ($("emergencyImg").getAttribute("src") !== src) $("emergencyImg").src = src;
+  }, 100);
+  let reading = false;
+  async function refresh() {
+    if (reading || document.hidden) return;
+    reading = true;
+    try {
+      const res = await fetch("/api/tid/station-emergency", { cache: "no-store", headers: headers() });
+      show(res.ok ? await res.json() : null);
+    } catch (e) { /* つながらなければ、そのまま */ }
+    finally { reading = false; }
+  }
+  setInterval(refresh, 1000);
+  refresh();
+  for (const n of ["on"]) new Image().src = `station/station_emergency_${n}.png`;
+})();
+</script>
+</body>
+</html>
