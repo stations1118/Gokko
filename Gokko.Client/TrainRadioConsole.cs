@@ -38,6 +38,8 @@ public sealed class TrainRadioConsole : Form
     private readonly ConsoleButton _call = new() { Small = true, Accent = Color.FromArgb(225, 108, 49) };
     private readonly ConsoleButton _mode = new() { Small = true, Text = "共通" };
     private readonly ConsoleButton _hold = new() { Small = true, Text = "保留" };
+    private readonly ConsoleButton _quietAlarm = new() { Small = true, Text = "確認", Accent = Color.FromArgb(196, 62, 48) }; // 運転士・車掌: 防護の警報音を小さくする
+    private readonly ProtectionAcknowledge? _protection;
     private readonly ConsoleButton _cancel = new() { Small = true, Text = "取消" };
     private readonly VolumeKnob _volume = new();
     private readonly ConsoleButton _settingsButton = new() { Text = "音の設定", Small = true };
@@ -89,8 +91,10 @@ public sealed class TrainRadioConsole : Form
     private string _notice = "";
     private DateTime _noticeUntil;
 
-    public TrainRadioConsole(ServerLink server, RadioSettings settings, Action saveSettings, Func<bool> alarm, bool dispatcher)
+    public TrainRadioConsole(ServerLink server, RadioSettings settings, Action saveSettings, Func<bool> alarm, bool dispatcher,
+        ProtectionAcknowledge? protection = null)
     {
+        _protection = dispatcher ? null : protection;
         _server = server;
         _settings = settings;
         _saveSettings = saveSettings;
@@ -131,6 +135,13 @@ public sealed class TrainRadioConsole : Form
         Place(_textButton, 140, 650, 62, 26);
         Place(_pinButton, 206, 650, 114, 26);
         Controls.AddRange([_call, _mode, _cancel, _hold, _volume, _settingsButton, _textButton, _pinButton]);
+        if (_protection is { } ack)
+        {
+            Place(_quietAlarm, 89, 223, 48, 29);
+            Controls.Add(_quietAlarm);
+            _quietAlarm.Click += (_, _) => { ack.Confirm(); RefreshRadio(); };
+        }
+
 
         if (dispatcher)
         {
@@ -795,6 +806,7 @@ public sealed class TrainRadioConsole : Form
             _cancel.Enabled = _online && !_commandBusy && (incoming || my != null || _state?.OwnRequestPending == true);
         }
 
+        _quietAlarm.Enabled = _protection?.CanConfirm == true;
         _hold.Enabled = _online && my != null && _state?.PhoneLinked != true;
         _hold.Text = _audio.Hold ? "解除" : "保留";
         _hold.Accent = _audio.Hold ? Color.FromArgb(240, 150, 40) : Color.FromArgb(160, 172, 140);

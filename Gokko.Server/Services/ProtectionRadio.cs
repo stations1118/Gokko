@@ -13,7 +13,11 @@ public sealed class ProtectionRadio(GameData data, PlayerRegistry players, Incid
     /// <summary>自動運転列車の発報の ID の頭（あとに列番）。</summary>
     public const string AutoPrefix = "自動運転:";
 
-    private sealed record Transmission(string Id, int First, int Last, string Train, int Center, DateTime StartedUtc, string? Crossing = null);
+    private sealed record Transmission(string Id, int First, int Last, string Train, int Center, DateTime StartedUtc, string? Crossing = null)
+    {
+        /// <summary>配信で発報を見分ける値（列番や接続IDは使わない）。</summary>
+        public string Key { get; } = Guid.NewGuid().ToString("N");
+    }
 
     /// <summary>自動運転列車の発報1つ（列番・どの踏切の特発で出したか・受信範囲）。</summary>
     public sealed record AutoTransmission(string Train, string Crossing, int First, int Last, string At, string Range, DateTime StartedUtc);
@@ -148,6 +152,25 @@ public sealed class ProtectionRadio(GameData data, PlayerRegistry players, Incid
                                                 && CurrentZones(p, now).Any(z => _active.Values.Any(tx => z >= tx.First && z <= tx.Last)))
                 .Select(p => p.ConnectionId).ToHashSet();
             return (receivers, _active.Keys.ToHashSet());
+        }
+    }
+
+    /// <summary>参加者ごとに、受けている発報の識別子を足す（<see cref="Evaluate"/> のあとに呼ぶ）。</summary>
+    public void AddReceiverKeys(IReadOnlyList<PlayerInfo> snapshot, Dictionary<string, List<string>> keys, DateTime? utcNow = null)
+    {
+        var now = utcNow ?? DateTime.UtcNow;
+        lock (_lock)
+        {
+            if (_active.Count == 0) return;
+            foreach (var p in snapshot.Where(p => !PlayerRegistry.IsVirtual(p.ConnectionId)))
+            {
+                var zones = CurrentZones(p, now);
+                foreach (var tx in _active.Values.Where(t => zones.Any(z => z >= t.First && z <= t.Last)))
+                {
+                    if (!keys.TryGetValue(p.ConnectionId, out var list)) keys[p.ConnectionId] = list = new();
+                    list.Add(tx.Key);
+                }
+            }
         }
     }
 

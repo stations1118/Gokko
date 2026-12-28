@@ -207,6 +207,9 @@ public sealed class StateBroadcaster : BackgroundService
         var sweep = _blocks.SweepActive(DateTime.UtcNow); // 10秒ごとに、停止にしていない閉塞信号機へ None を送り直す（赤の固定を解く）
         var (radioReceivers, radioSenders) = _radio.Evaluate(players); // 防護無線（受信している・発報している参加者）
         radioReceivers.UnionWith(_dispatcherProtection.Receivers(players)); // 司令員からの区間防護も、同じ警報で知らせる
+        var protectionKeys = new Dictionary<string, List<string>>(); // 受けている発報の識別子（クライアントの「確認」が、新しい発報を見分ける）
+        _radio.AddReceiverKeys(players, protectionKeys);
+        _dispatcherProtection.AddReceiverKeys(players, protectionKeys);
 
         var loopStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         var prepMs = Ms(prepStarted, loopStarted);
@@ -238,6 +241,7 @@ public sealed class StateBroadcaster : BackgroundService
                 DiaMode = _central.DiaMode,
                 ProtectionRadioReceiving = radioReceivers.Contains(p.ConnectionId),
                 ProtectionRadioSending = radioSenders.Contains(p.ConnectionId),
+                ProtectionKeys = protectionKeys.GetValueOrDefault(p.ConnectionId),
                 TrainRadio = radioViews.GetValueOrDefault(p.ConnectionId),
                 Onboard = onboardViews.GetValueOrDefault(p.ConnectionId),
                 Handover = ai ? null : _handover.ViewOf(p.ConnectionId),
@@ -359,7 +363,7 @@ public sealed class StateBroadcaster : BackgroundService
             state.Handover = _handover.ViewOf(c.ConnectionId);
             if (state.Handover is { FollowTrain: "" }) state.RouteMessage = "交代しました。運転画面を出ると、次の乗務を始められます";
             state.CrewPeers = PeersOf(c.ConnectionId, c.TrainNumber); // 運転士の配信の複製なので、自分から見たものに置き換える
-            if (rider && c.Passenger) state.ProtectionRadioReceiving = false; // 乗客には、運転台の防護無線の警報は聞かせない
+            if (rider && c.Passenger) (state.ProtectionRadioReceiving, state.ProtectionKeys) = (false, null); // 乗客には、運転台の防護無線の警報は聞かせない
             Send(c.ConnectionId, state);
         }
 
