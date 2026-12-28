@@ -32,6 +32,8 @@ public sealed partial class CarAssign
     public const string FromPrevious = "前運用";
     private const string Depot = "江ノ原検車区";
     private const string TrialOff = "運休（走らない日）";
+    private const string FromPlan = "車両部の計画";
+    private const string FromWeek = "週予定";
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private readonly Timer _timer;
@@ -392,8 +394,8 @@ public sealed partial class CarAssign
                     var tokens = was != null && was.Where(p => p.Set != null).Select(p => p.Set!).SequenceEqual(sets) ? Tokens(was) : sets.ToList();
                     run = new DayRun { Parts = tokens, Outcome = swaps.TryGetValue(prev, out var sw) ? $"{RinjiPrefix}{sw.Number} で交換" : (_manual.GetValueOrDefault(SourceOf(prev, moves)) ?? _byUnyo.GetValueOrDefault(SourceOf(prev, moves)))?.Outcome ?? "", From = $"運行{prev} から" };
                 }
-                else if (kind == "plan") run = new DayRun { Parts = sets.ToList(), Outcome = "車両部の計画", From = "車両部の計画（車庫で交換）" };
-                else if (kind == "week") run = new DayRun { Parts = sets.ToList(), From = "週予定（車庫で交換）" };
+                else if (kind == "plan") run = new DayRun { Parts = sets.ToList(), Outcome = FromPlan, From = $"{FromPlan}（車庫で交換）" };
+                else if (kind == "week") run = new DayRun { Parts = sets.ToList(), From = $"{FromWeek}（車庫で交換）" };
                 else
                 {
                     var fromRow = _day.Cycle.Values.FirstOrDefault(c => c.Next == u);
@@ -417,6 +419,7 @@ public sealed partial class CarAssign
         {
             if (!_day.Cycle.TryGetValue(u, out var c) || c.Next.Length == 0 || parts.Count == 0 || parts.Any(p => p.Set != null) || next.ContainsKey(c.Next) || c.Exchange) continue;
             if (c.DepotNight && (swaps.ContainsKey(u) || IsFallback(SourceOf(u, moves)))) continue;
+            if (parts.Any(p => (p.Model == ExpressModel) != (TableOf(c.Next) == ExpressTable))) continue; // 手で入れた特急と一般の相互の充当は、つながない
             next[c.Next] = new DayRun { Parts = Tokens(parts), Outcome = swaps.TryGetValue(u, out var sw) ? $"{RinjiPrefix}{sw.Number} で交換" : (_manual.GetValueOrDefault(SourceOf(u, moves)) ?? _byUnyo.GetValueOrDefault(SourceOf(u, moves)))?.Outcome ?? "", From = $"運行{u} から" };
         }
         st.Week.RemoveAll(w => w.Day < newDay);
@@ -785,7 +788,11 @@ public sealed partial class CarAssign
                 continue;
             }
             var cars = first.Cars is > 0 and <= 10 ? first.Cars.Value : 6;
-            var parts = FromSpare(cars, busy, random, out var why);
+            // 特急の運行番号の臨時列車は、予備の一般の車両ではなく特急の表から
+            var why = "";
+            var parts = TableOf(g.Key) != ExpressTable ? FromSpare(cars, busy, random, out why)
+                : Decide(_tables, [g.Key], random, busy, id => S(id).Km).ByUnyo.GetValueOrDefault(g.Key) is { Parts.Count: > 0 } ex ? ex.Parts.ToList() : null;
+            if (parts == null && why.Length == 0) why = "車両が足りません";
             st.Today[g.Key] = parts != null
                 ? new DayRun { Parts = Tokens(parts), Outcome = "臨時（予備から）", From = $"{Depot}から" }
                 : new DayRun { Outcome = why };

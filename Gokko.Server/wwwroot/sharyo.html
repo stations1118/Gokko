@@ -831,7 +831,7 @@
     // 今の週予定の編成に足して、組成の表のどれかになるものだけ（3両+2両で6両にできない、などを避ける）
     const canGrow = (pools) => !u.comps.length || u.comps.some((c) => { const rest = c.split("+"); return pools.every((p) => { const i = rest.indexOf(p); if (i < 0) return false; rest.splice(i, 1); return true; }); });
     const cand = week.rows.filter((r) => r.choices.includes(unyo) && r.cells[d].editable && r.cells[d].unyo !== unyo && (left == null || r.cars <= left)
-      && canGrow(mine.map((m) => m.pool).concat(r.pool)));
+      && (mine.concat(r).some((x) => x.cross.includes(unyo)) || canGrow(mine.map((m) => m.pool).concat(r.pool))));
     const now = on.length ? on.map((r) => `<div>${esc(r.set)} <span class="muted">${r.cars}両</span>
         ${r.cells[d].editable ? ` <button class="small" data-wk-set="${esc(r.set)}" data-wk-spare>予備に回す</button>` : ""}${r.cells[d].changed ? ` <button class="small" data-wk-set="${esc(r.set)}" data-wk-remove>取り消し</button>` : ""}</div>`).join("")
       : '<span class="muted">充当車両なし</span>';
