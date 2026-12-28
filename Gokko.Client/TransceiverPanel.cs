@@ -10,12 +10,11 @@ internal sealed class TransceiverPanel : Control
 {
     private const int ChannelModeMs = 5000, VolumeShownMs = 1500, VolumeSteps = 10;
 
-    // 絵（377×976）を縮めて出す。押せる所と画面の位置は、もとの絵の座標
+    // 絵（377×976）を縮めて出す。押せる所と画面の位置は、もとの絵の座標。Base の定数は拡大率 100% の大きさで、実際はこの部品の大きさに合わせる
     private const float ImageWidth = 377, ImageHeight = 976;
-    private const int PictureWidth = 216, PictureHeight = 560, TalkHeight = 40;
+    private const int BaseWidth = 216, BasePictureHeight = 560, BaseTalkTop = 566, BaseHeight = 606;
     private static readonly RectangleF UpKey = new(137, 597, 108, 60), BookKey = new(137, 694, 108, 60), DownKey = new(137, 790, 108, 60);
     private static readonly RectangleF SideKey = new(0, 340, 55, 250), ChannelArea = new(108, 318, 164, 36), BusyArea = new(140, 297, 70, 22);
-    private static readonly Rectangle TalkKey = new(0, PictureHeight + 6, PictureWidth, TalkHeight);
 
     private readonly Bitmap _wait = StationAssets.Image("transceiver_wait"), _speak = StationAssets.Image("transceiver_speak"),
         _listen = StationAssets.Image("transceiver_listen");
@@ -49,12 +48,16 @@ internal sealed class TransceiverPanel : Control
         set { _volume = (int)Math.Round(Math.Clamp(value, 0, 1) * VolumeSteps); Invalidate(); }
     }
 
+    private float PictureHeight => Height * (float)BasePictureHeight / BaseHeight;
+
+    private Rectangle TalkKey => Rectangle.FromLTRB(0, (int)Math.Round(Height * (double)BaseTalkTop / BaseHeight), Width, Height);
+
     private bool ChannelMode => _channelModeAt != 0 && Environment.TickCount64 - _channelModeAt < ChannelModeMs;
 
     public TransceiverPanel()
     {
-        Size = new Size(PictureWidth, TalkKey.Bottom);
-        DoubleBuffered = true;
+        Size = new Size(BaseWidth, BaseHeight);
+        DoubleBuffered = ResizeRedraw = true;
         TabStop = false;
         AccessibleName = "トランシーバー";
         _timer.Tick += (_, _) =>
@@ -139,12 +142,12 @@ internal sealed class TransceiverPanel : Control
         Cursor = IsTalkKey(e.Location) || UpKey.Contains(p) || DownKey.Contains(p) || BookKey.Contains(p) ? Cursors.Hand : Cursors.Default;
     }
 
-    private static PointF ToImage(Point p) => new(p.X * ImageWidth / PictureWidth, p.Y * ImageHeight / PictureHeight);
+    private PointF ToImage(Point p) => new(p.X * ImageWidth / Width, p.Y * ImageHeight / PictureHeight);
 
-    private static bool IsTalkKey(Point p) => TalkKey.Contains(p) || SideKey.Contains(ToImage(p));
+    private bool IsTalkKey(Point p) => TalkKey.Contains(p) || SideKey.Contains(ToImage(p));
 
-    private static RectangleF ToScreen(RectangleF r) => new(r.X * PictureWidth / ImageWidth, r.Y * PictureHeight / ImageHeight,
-        r.Width * PictureWidth / ImageWidth, r.Height * PictureHeight / ImageHeight);
+    private RectangleF ToScreen(RectangleF r) => new(r.X * Width / ImageWidth, r.Y * PictureHeight / ImageHeight,
+        r.Width * Width / ImageWidth, r.Height * PictureHeight / ImageHeight);
 
     protected override void Dispose(bool disposing)
     {
@@ -163,12 +166,15 @@ internal sealed class TransceiverPanel : Control
     {
         var g = e.Graphics;
         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-        g.DrawImage(_sending ? _speak : _receiving ? _listen : _wait, new Rectangle(0, 0, PictureWidth, PictureHeight));
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality; // 縮めたときに、絵の端がずれたり薄くなったりしないように
+        g.DrawImage(_sending ? _speak : _receiving ? _listen : _wait, new RectangleF(0, 0, Width, PictureHeight));
 
         using var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
         using var ink = new SolidBrush(Color.FromArgb(29, 42, 32));
-        using var font = new Font("Yu Gothic UI", 9f, FontStyle.Bold);
-        using var small = new Font("Yu Gothic UI", 7f);
+        // 文字は絵に対する大きさで決める（Windows の表示スケールで、文字だけ大きくならないように）
+        var scale = Height / (float)BaseHeight;
+        using var font = new Font("Yu Gothic UI", 12f * scale, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var small = new Font("Yu Gothic UI", 9.33f * scale, GraphicsUnit.Pixel);
 
         var line = ToScreen(ChannelArea);
         if (_volumeShownAt != 0) g.DrawString($"音量 {_volume}", font, ink, line, center);

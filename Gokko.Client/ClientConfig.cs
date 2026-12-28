@@ -96,13 +96,15 @@ public sealed class ClientConfig
     /// <summary>駅係員の画面を、いつも最前面に出すか。</summary>
     public bool StationTopMost { get; set; }
 
-    /// <summary>駅係員: 非常停止ボタンとトランシーバーのウィンドウの、最前面・開いていたか・位置（"x,y"）。</summary>
+    /// <summary>駅係員: 非常停止ボタンとトランシーバーのウィンドウの、最前面・開いていたか・位置（"x,y"）・拡大率（1.0 = 100%。0.5〜2.0）。</summary>
     public bool StationEmergencyTopMost { get; set; }
     public bool StationEmergencyOpen { get; set; } = true;
     public string StationEmergencyLocation { get; set; } = "";
+    public double StationEmergencyZoom { get; set; } = 1.0;
     public bool StationRadioTopMost { get; set; }
     public bool StationRadioOpen { get; set; } = true;
     public string StationRadioLocation { get; set; } = "";
+    public double StationRadioZoom { get; set; } = 1.0;
 
     /// <summary>放送装置のポップの位置と大きさ（"x,y,幅,高さ"）。空なら画面の右下に出す。</summary>
     public string OnboardPopupBounds { get; set; } = "";
