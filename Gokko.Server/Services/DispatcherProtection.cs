@@ -21,6 +21,7 @@ public sealed class DispatcherProtection(GameData data, TrainRadio trainRadio, I
         public required string Owner; // 接続ID
         public required string By; // 「司令員 ID:…」
         public DateTime StartedUtc;
+        public readonly string Key = Guid.NewGuid().ToString("N");
         public string Label(LineMap line) => FirstStation == LastStation
             ? line.StationName(FirstStation)
             : $"{line.StationName(FirstStation)}～{line.StationName(LastStation)}";
@@ -118,6 +119,26 @@ public sealed class DispatcherProtection(GameData data, TrainRadio trainRadio, I
                                    && p.InGame && p.TrainCrewConnected && now - p.LastReportUtc <= Freshness
                                    && data.Line.ZonesOf(p.TrackCircuits).Any(z => ranges.Any(r => z >= r.First && z <= r.Last)))
             .Select(p => p.ConnectionId).ToHashSet();
+    }
+
+    /// <summary>参加者ごとに、受けている発報の識別子を足す。</summary>
+    public void AddReceiverKeys(IReadOnlyList<PlayerInfo> snapshot, Dictionary<string, List<string>> keys, DateTime? utcNow = null)
+    {
+        var now = utcNow ?? DateTime.UtcNow;
+        lock (_gate)
+        {
+            if (_ranges.Count == 0) return;
+            foreach (var p in snapshot.Where(p => !PlayerRegistry.IsVirtual(p.ConnectionId)
+                                                  && p.InGame && p.TrainCrewConnected && now - p.LastReportUtc <= Freshness))
+            {
+                var zones = data.Line.ZonesOf(p.TrackCircuits);
+                foreach (var r in _ranges.Where(r => zones.Any(z => z >= r.First && z <= r.Last)))
+                {
+                    if (!keys.TryGetValue(p.ConnectionId, out var list)) keys[p.ConnectionId] = list = new();
+                    list.Add(r.Key);
+                }
+            }
+        }
     }
 
     /// <summary>司令員へ配る状態。</summary>

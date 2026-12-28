@@ -1,4 +1,5 @@
 using System.Media;
+using Gokko.Common;
 
 namespace Gokko.Client;
 
@@ -7,6 +8,7 @@ public sealed class ProtectionRadioAudio : IDisposable
 {
     private readonly Stream _receiveStream;
     private readonly Stream _sendStream;
+    private readonly Stream _quietStream; // 「確認」したあとの受報の警報
     private readonly SoundPlayer _player;
     private Stream? _playing;
 
@@ -14,6 +16,10 @@ public sealed class ProtectionRadioAudio : IDisposable
     {
         _receiveStream = OpenSound("bougo_radio_alarm.wav");
         _sendStream = OpenSound("bougo_radio_sender.wav");
+        using var original = new MemoryStream();
+        _receiveStream.CopyTo(original);
+        _receiveStream.Position = 0;
+        _quietStream = new MemoryStream(ProtectionAcknowledge.ScaleWav(original.ToArray(), ProtectionAcknowledge.QuietGain));
         _player = new SoundPlayer(_receiveStream);
         _player.Load();
     }
@@ -22,9 +28,9 @@ public sealed class ProtectionRadioAudio : IDisposable
         typeof(ProtectionRadioAudio).Assembly.GetManifestResourceStream("Gokko.Client.Audio." + file)
         ?? throw new InvalidOperationException($"防護無線の音声が見つかりません（{file}）");
 
-    public void Update(bool receiving, bool sending = false)
+    public void Update(bool receiving, bool sending = false, bool quiet = false)
     {
-        var next = sending ? _sendStream : receiving ? _receiveStream : null;
+        var next = sending ? _sendStream : receiving ? quiet ? _quietStream : _receiveStream : null;
         if (_playing == next) return;
         if (_playing != null) _player.Stop();
         _playing = null;
@@ -45,5 +51,6 @@ public sealed class ProtectionRadioAudio : IDisposable
         _player.Dispose();
         _receiveStream.Dispose();
         _sendStream.Dispose();
+        _quietStream.Dispose();
     }
 }

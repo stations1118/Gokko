@@ -229,6 +229,9 @@ public sealed class ClientState
     /// <summary>自分が防護無線を発報中か。</summary>
     public bool ProtectionRadioSending { get; set; }
 
+    /// <summary>受けている発報の識別子。受けていなければ null。</summary>
+    public List<string>? ProtectionKeys { get; set; }
+
     /// <summary>ロープレ上の時刻（"HH:mm:ss"）。管理画面で設定するまでは null。</summary>
     public string? GameTime { get; set; }
 

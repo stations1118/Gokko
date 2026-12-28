@@ -1724,6 +1724,7 @@ public sealed partial class MainForm : Form
     // =====================================================================================
 
     private ProtectionRadioAudio? _radioAudio;
+    private readonly ProtectionAcknowledge _protectionAck = new(); // 列車無線の「確認」
     private readonly System.Windows.Forms.Timer _radioAudioTimer = new() { Interval = 100 };
     private bool _radioToggling;
     private bool _radioHotKeyRegistered;
@@ -1746,8 +1747,10 @@ public sealed partial class MainForm : Form
     {
         var state = !_closing && _server.IsJoined && _server.HasFreshState && _game.IsConnected
                     && _game.Latest?.InGame == true ? _server.State : null;
+        _protectionAck.Update(state?.ProtectionRadioReceiving == true, state?.ProtectionKeys);
         _radioAudio?.Update(receiving: state?.ProtectionRadioReceiving == true,
-                            sending: state?.ProtectionRadioSending == true);
+                            sending: state?.ProtectionRadioSending == true,
+                            quiet: _protectionAck.Quiet);
     }
 
     protected override void OnHandleCreated(EventArgs e)
@@ -1806,7 +1809,7 @@ public sealed partial class MainForm : Form
         {
             _voiceConsole = new TrainRadioConsole(_server, _config.Radio, _config.Save,
                 () => !_closing && _server.HasFreshState && _game.IsConnected && _game.Latest?.InGame == true && _server.State?.ProtectionRadioReceiving == true,
-                dispatcher: false);
+                dispatcher: false, protection: _protectionAck);
         }
         catch (Exception ex)
         {
