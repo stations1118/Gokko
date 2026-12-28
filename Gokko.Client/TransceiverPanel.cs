@@ -34,6 +34,9 @@ internal sealed class TransceiverPanel : Control
     }
 
     /// <summary>受話音量（0〜1）。</summary>
+    /// <summary>マウスで［送信］を押している。</summary>
+    public bool MouseTalking => _talkByMouse;
+
     public float Volume
     {
         get => _volume / (float)VolumeSteps;

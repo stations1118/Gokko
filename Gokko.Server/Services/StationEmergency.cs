@@ -5,14 +5,17 @@ namespace Gokko.Server.Services;
 /// <summary>
 /// 駅の非常停止ボタン。担当駅の構内と両隣の駅間（ゾーンは駅が偶数・駅間が奇数なので駅±1。隣の駅の構内は含めない）に、上下とも防護無線を発報する。
 /// ・発報は押した駅に固定する（押した人が担当ホームを変えても残る）。1つの駅で1つ
-/// ・復帰は、押した本人・同じ駅の駅係員・司令（司令機）・司令用管理画面から。押した本人が退出・切断したら解除する
+/// ・復帰は、押した本人・同じ駅の駅係員・司令（司令機）・司令用管理画面から。押した人が全員退出・切断したら解除する
 /// </summary>
 public sealed class StationEmergency(GameData data, StationStaffs staffs, IncidentManager log)
 {
     private static readonly TimeSpan Freshness = TimeSpan.FromSeconds(5);
 
-    private sealed record Alarm(string Owner, string Station, string Platform, int First, int Last, DateTime StartedUtc)
+    private sealed record Alarm(string Station, string Platform, int First, int Last, DateTime StartedUtc)
     {
+        /// <summary>押した人（発報中にほかの駅係員が押したら増える）。</summary>
+        public HashSet<string> Owners { get; } = new();
+
         /// <summary>配信で発報を見分ける値。</summary>
         public string Key { get; } = Guid.NewGuid().ToString("N");
 
@@ -31,8 +34,14 @@ public sealed class StationEmergency(GameData data, StationStaffs staffs, Incide
         if (zone < 0) return new() { Message = $"{station}駅では発報できません" };
         lock (_gate)
         {
-            if (_active.Any(a => a.Station == station)) return new() { Ok = true };
-            var alarm = new Alarm(staffId, station, platform, Math.Max(0, zone - 1), Math.Min((data.Line.StationIds.Count - 1) * 2, zone + 1), DateTime.UtcNow);
+            if (_active.FirstOrDefault(a => a.Station == station) is { } now)
+            {
+                now.Owners.Add(staffId);
+                return new() { Ok = true };
+            }
+
+            var alarm = new Alarm(station, platform, Math.Max(0, zone - 1), Math.Min((data.Line.StationIds.Count - 1) * 2, zone + 1), DateTime.UtcNow);
+            alarm.Owners.Add(staffId);
             _active.Add(alarm);
             log.Note($"非常停止ボタン: {alarm.Label} を駅係員 ID:{staffs.CrewOf(staffId)} が発報");
         }
@@ -48,7 +57,7 @@ public sealed class StationEmergency(GameData data, StationStaffs staffs, Incide
         {
             var alarm = _active.FirstOrDefault(a => a.Station == station);
             if (alarm == null) return new() { Message = "その非常停止ボタンは発報していません" };
-            if (!dispatcher && alarm.Owner != id && !(staffs.IsStaff(id) && mine == station)) return new() { Message = "復帰できるのは、同じ駅の駅係員と司令です" };
+            if (!dispatcher && !alarm.Owners.Contains(id) && !(staffs.IsStaff(id) && mine == station)) return new() { Message = "復帰できるのは、同じ駅の駅係員と司令です" };
             _active.Remove(alarm);
             log.Note($"非常停止ボタン: {alarm.Label} を{(dispatcher ? "司令" : $"駅係員 ID:{staffs.CrewOf(id)} ")}が復帰");
         }
@@ -73,8 +82,10 @@ public sealed class StationEmergency(GameData data, StationStaffs staffs, Incide
     public void Remove(string id)
     {
         lock (_gate)
-            foreach (var a in _active.Where(a => a.Owner == id).ToList())
+            foreach (var a in _active.Where(a => a.Owners.Contains(id)).ToList())
             {
+                a.Owners.Remove(id);
+                if (a.Owners.Count > 0) continue;
                 _active.Remove(a);
                 log.Note($"非常停止ボタン: {a.Label} を解除（押した駅係員の退出）");
             }
@@ -112,7 +123,7 @@ public sealed class StationEmergency(GameData data, StationStaffs staffs, Incide
     {
         var mine = staffs.PlaceOf(staffId).Station;
         lock (_gate)
-            return _active.Where(a => a.Station == mine || a.Owner == staffId)
+            return _active.Where(a => a.Station == mine || a.Owners.Contains(staffId))
                 .Select(a => new StationEmergencyView { Station = a.Station, Label = a.Label }).ToList();
     }
 

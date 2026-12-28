@@ -97,8 +97,16 @@ public static class StationDeviceCheck
         alarm.Press("b");
         alarm.Remove("a");
         need(alarm.Sources().Count == 1, "押していない人が抜けても残る");
+        alarm.Press("other");
         alarm.Remove("b");
-        need(alarm.Sources().Count == 0, "押した人が抜けたら解除");
+        need(alarm.Sources().Count == 1, "ほかの駅の発報は残る");
+        staffs.SetPlatform("a", "駒野 1/2番線");
+        alarm.Press("a");
+        alarm.Press("b");
+        alarm.Remove("b");
+        need(alarm.Sources().Any(s => s.Station == "駒野"), "2人が押した発報は、片方が抜けても残る");
+        alarm.Remove("a");
+        need(alarm.Sources().All(s => s.Station != "駒野"), "押した人が全員抜けたら解除");
     }
 
     private static void Transceiver(GameData data, PlayerRegistry players, StationStaffs staffs, CentralControl central, string temp, Action<bool, string> need)
@@ -124,7 +132,9 @@ public static class StationDeviceCheck
         radio.Key("x", false);
         need(radio.Key("y", true).Ok, "離したら次の人が送れる");
         clock.Now += TimeSpan.FromSeconds(3);
-        need(radio.Key("x", true).Ok && !radio.IsTalking("y"), "声が届かなくなったら外す");
+        need(radio.Voice("y"), "声が途切れても、押したままなら続ける");
+        clock.Now += TimeSpan.FromSeconds(3);
+        need(radio.Key("x", true).Ok && !radio.Voice("y"), "声が届かない間に、ほかの人が送れる");
         radio.SetChannel("x", 75);
         need(radio.Key("y", true).Ok, "チャンネルを変えたら前のチャンネルは空く");
         radio.Remove("y");

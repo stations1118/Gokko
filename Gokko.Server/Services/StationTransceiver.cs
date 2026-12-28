@@ -2,7 +2,7 @@ namespace Gokko.Server.Services;
 
 /// <summary>
 /// 駅係員のトランシーバー。チャンネル（駅番号の 1〜76）が同じ駅係員に声が届く。
-/// 1つのチャンネルで同時に送信できるのは1人（押している間だけ。声が <see cref="Stale"/> 届かなければ外す）。
+/// 1つのチャンネルで同時に送信できるのは1人（押している間だけ）。声が <see cref="Stale"/> 届かなければ、ほかの人が送れる。
 /// </summary>
 public sealed class StationTransceiver(StationStaffs staffs, TimeProvider? time = null)
 {
@@ -14,6 +14,7 @@ public sealed class StationTransceiver(StationStaffs staffs, TimeProvider? time 
     private readonly object _gate = new();
     private readonly Dictionary<string, int> _channels = new();
     private readonly Dictionary<int, (string Id, DateTimeOffset At)> _talkers = new();
+    private readonly HashSet<string> _keyed = new(); // 送信ボタンを押して、受け付けられた人（離すまで）
 
     public Gokko.Common.TrainRadioResult SetChannel(string id, int channel)
     {
@@ -42,6 +43,7 @@ public sealed class StationTransceiver(StationStaffs staffs, TimeProvider? time 
             if (!_channels.TryGetValue(id, out var channel)) return new() { Message = "チャンネルを選んでください" };
             if (Talker(channel) is { } other && other != id) return new() { Message = "使用中です" };
             _talkers[channel] = (id, _time.GetUtcNow());
+            _keyed.Add(id);
             return new() { Ok = true };
         }
     }
@@ -51,7 +53,8 @@ public sealed class StationTransceiver(StationStaffs staffs, TimeProvider? time 
     {
         lock (_gate)
         {
-            if (!_channels.TryGetValue(id, out var channel) || Talker(channel) != id) return false;
+            // 声が一時途切れても、押したままで、ほかの人が取っていなければ続ける
+            if (!_keyed.Contains(id) || !_channels.TryGetValue(id, out var channel) || Talker(channel) is { } other && other != id) return false;
             _talkers[channel] = (id, _time.GetUtcNow());
             return true;
         }
@@ -95,6 +98,7 @@ public sealed class StationTransceiver(StationStaffs staffs, TimeProvider? time 
 
     private void Release(string id)
     {
+        _keyed.Remove(id);
         foreach (var channel in _talkers.Where(kv => kv.Value.Id == id).Select(kv => kv.Key).ToList()) _talkers.Remove(channel);
     }
 }

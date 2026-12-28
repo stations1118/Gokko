@@ -44,23 +44,30 @@ public sealed partial class StationStaffForm
         _radio.Volume = _config.Radio.TransceiverVolume / 2;
         _radio.VolumeChanged += v => { _config.Radio.TransceiverVolume = v * 2; _config.Save(); };
         _radio.ChannelChanged += _ => { StopTalk(); _channelSentMs = 0; };
-        _radio.Talk += down => { if (down) _ = StartTalkAsync(); else StopTalk(); };
+        _radio.Talk += down => { if (down) _ = StartTalkAsync(); else StopTalkUnlessHeld(); };
 
-        // キー: ゲームが前面ならフック、この画面が前面ならウィンドウのキー入力
+        // キー: ゲームが前面ならフック、この画面が前面ならウィンドウのキー入力（押したほうは ProcessCmdKey）
         KeyPreview = true;
-        KeyDown += (_, e) =>
-        {
-            if (ActiveControl is TextBox || !OnStationBinding(e.KeyCode.ToString(), true)) return;
-            e.Handled = e.SuppressKeyPress = true;
-        };
         KeyUp += (_, e) => OnStationBinding(e.KeyCode.ToString(), false);
         Deactivate += (_, _) => ReleaseKeys();
         _keyHook = new GlobalKeyboardHook();
         _keyHook.KeyDown += k => OnStationBinding(k.ToString(), true);
         _keyHook.KeyUp += k => OnStationBinding(k.ToString(), false);
         _keyHook.Start();
+        _joystickTimer.Tick += (_, _) =>
+        {
+            if (!_config.StationKeys.Values.Any(v => v.Contains("Joy"))) return;
+            foreach (var (binding, down) in _joystick.Poll()) OnStationBinding(binding, down);
+        };
+        _joystickTimer.Start();
         return panel;
     }
+
+    private readonly System.Windows.Forms.Timer _joystickTimer = new() { Interval = 20 };
+
+    // 矢印キー・Enter・Tab も割り当てられるように、ダイアログのキーより先に拾う
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData) =>
+        ActiveControl is not TextBox && OnStationBinding((keyData & Keys.KeyCode).ToString(), true) || base.ProcessCmdKey(ref msg, keyData);
 
     private bool OnStationBinding(string binding, bool down)
     {
@@ -71,7 +78,7 @@ public sealed partial class StationStaffForm
         if (action == "Talk")
         {
             if (down) _ = StartTalkAsync();
-            else StopTalk();
+            else StopTalkUnlessHeld();
         }
         else if (down)
         {
@@ -82,6 +89,13 @@ public sealed partial class StationStaffForm
         }
 
         return true;
+    }
+
+    /// <summary>送信のキーかボタンをまだ押しているか、マウスで押している間は、送り続ける。</summary>
+    private void StopTalkUnlessHeld()
+    {
+        var talk = CrewController.SplitBindings(_config.StationKeys.GetValueOrDefault("Talk"));
+        if (!_radio.MouseTalking && !_heldKeys.Any(talk.Contains)) StopTalk();
     }
 
     private void ReleaseKeys()
@@ -128,7 +142,13 @@ public sealed partial class StationStaffForm
     private void SetTalking(bool on)
     {
         _audio.TransceiverTalk = on;
-        _audio.Synchronize(_server.IsJoined && _server.HasFreshState ? _server.Onboard : null, _server.IsJoined && _server.HasFreshState); // すぐマイクを合わせる
+        // すぐマイクを合わせる。キーボードのフックから呼ばれたときに入力を待たせないように、あとで
+        if (IsHandleCreated) BeginInvoke(() =>
+        {
+            if (_closing) return;
+            var online = _server.IsJoined && _server.HasFreshState;
+            _audio.Synchronize(online ? _server.Onboard : null, online);
+        });
         UpdateLamps(_server.State?.StationStaff);
     }
 
@@ -141,7 +161,7 @@ public sealed partial class StationStaffForm
         if (result.Message.Length > 0) _lastMessage = result.Message;
     }
 
-    /// <summary>毎周期: チャンネル・キーのコントローラー・警報・ランプ・発報中の一覧。</summary>
+    /// <summary>毎周期: チャンネル・警報・ランプ・発報中の一覧。</summary>
     private void UpdateDevices(StationStaffState? staff)
     {
         var usable = staff is { PlatformId.Length: > 0 } && DevicesSupported;
@@ -164,9 +184,6 @@ public sealed partial class StationStaffForm
             _ = SendDeviceAsync(Protocol.SetTransceiverChannel, _radio.Channel);
         }
 
-        if (_config.StationKeys.Values.Any(v => v.Contains("Joy")))
-            foreach (var (binding, down) in _joystick.Poll())
-                OnStationBinding(binding, down);
 
         var emergencies = staff?.Emergencies ?? new();
         _emergencyButton.Active = staff != null && emergencies.Any(x => x.Station == staff.Station);
@@ -212,6 +229,7 @@ public sealed partial class StationStaffForm
     {
         StopTalk();
         _keyHook?.Dispose();
+        _joystickTimer.Dispose();
         _alarm?.Dispose();
         _alarm = null;
     }
