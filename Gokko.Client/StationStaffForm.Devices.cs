@@ -34,10 +34,10 @@ public sealed partial class StationStaffForm
         var emergency = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Margin = new Padding(0) };
         emergency.Controls.Add(_emergencyButton);
         emergency.Controls.Add(_emergencyList);
-        _emergencyForm = DeviceForm("非常停止ボタン", emergency, _config.StationEmergencyTopMost, v => _config.StationEmergencyTopMost = v,
+        _emergencyForm = DeviceForm("非常停止ボタン", emergency, _emergencyButton, _config.StationEmergencyZoom, v => _config.StationEmergencyZoom = v, _config.StationEmergencyTopMost, v => _config.StationEmergencyTopMost = v,
             v => _config.StationEmergencyOpen = v, v => _config.StationEmergencyLocation = v);
         _radio.Margin = new Padding(0);
-        _radioForm = DeviceForm("トランシーバー", _radio, _config.StationRadioTopMost, v => _config.StationRadioTopMost = v,
+        _radioForm = DeviceForm("トランシーバー", _radio, _radio, _config.StationRadioZoom, v => _config.StationRadioZoom = v, _config.StationRadioTopMost, v => _config.StationRadioTopMost = v,
             v => _config.StationRadioOpen = v, v => _config.StationRadioLocation = v);
 
         _emergencyOpenButton.FlatAppearance.BorderColor = OnAir;
@@ -93,13 +93,15 @@ public sealed partial class StationStaffForm
         return row;
     }
 
-    private StationDeviceForm DeviceForm(string title, Control content, bool topMost, Action<bool> saveTopMost, Action<bool> saveOpen, Action<string> saveLocation)
+    private StationDeviceForm DeviceForm(string title, Control content, Control picture, double zoom, Action<double> saveZoom, bool topMost, Action<bool> saveTopMost, Action<bool> saveOpen, Action<string> saveLocation)
     {
-        var form = new StationDeviceForm(title, content, topMost, v => { saveTopMost(v); _config.Save(); });
+        var form = new StationDeviceForm(title, content, picture, zoom, topMost, v => { saveTopMost(v); _config.Save(); });
         form.HiddenByUser += () => { saveOpen(false); _config.Save(); };
         form.Moved += p => { saveLocation($"{p.X},{p.Y}"); _config.Save(); };
+        form.ZoomChanged += z => { saveZoom(z); _config.Save(); };
         form.KeyInput = (key, down) => OnStationBinding(key.ToString(), down);
         form.Deactivate += (_, _) => ReleaseKeys();
+        form.MenuOpening += ReleaseKeys;
         return form;
     }
 

@@ -9,7 +9,7 @@ namespace Gokko.Client;
 internal sealed class StationEmergencyButton : Control
 {
     // 押せる所（もとの絵の座標）
-    private const float ImageWidth = 483, ImageHeight = 1037;
+    private const float ImageWidth = 483, ImageHeight = 1037, PushedTop = 528;
     private static readonly RectangleF RoundButton = new(132, 541, 222, 222);
     private static readonly RectangleF BottomEdge = new(0, 940, 483, 97);
 
@@ -39,7 +39,7 @@ internal sealed class StationEmergencyButton : Control
     public StationEmergencyButton()
     {
         Size = new Size(233, 500);
-        DoubleBuffered = true;
+        DoubleBuffered = ResizeRedraw = true;
         TabStop = false;
         AccessibleName = "非常停止ボタン";
         AccessibleRole = AccessibleRole.PushButton;
@@ -121,12 +121,17 @@ internal sealed class StationEmergencyButton : Control
     {
         var g = e.Graphics;
         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality; // 縮めたときに、絵の端がずれたり薄くなったりしないように
         g.DrawImage(_lit ? _on : _off, ClientRectangle);
         // 押し込んだ絵は同じ幅で、下をそろえて重ねる
         if (_down)
         {
             var h = Height * _pushed.Height / ImageHeight;
+            // 絵のある所（522行目から下）の上端は、拡大縮小すると白くにじむ。その近くはもとの絵と同じなので、少し下から重ねる
+            var top = (int)Math.Ceiling(PushedTop * Height / ImageHeight);
+            g.SetClip(new Rectangle(0, top, Width, Height - top));
             g.DrawImage(_pushed, new RectangleF(0, Height - h, Width, h));
+            g.ResetClip();
         }
 
         if (!Enabled)
