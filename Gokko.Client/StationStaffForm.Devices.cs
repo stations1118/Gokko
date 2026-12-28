@@ -8,7 +8,12 @@ public sealed partial class StationStaffForm
     private readonly StationEmergencyButton _emergencyButton = new();
     private readonly TransceiverPanel _radio = new();
     private readonly FlowLayoutPanel _emergencyList = new() { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Width = 170, Margin = new Padding(0, 6, 0, 0) };
-    private readonly Button _keyButton = new() { Text = "キー設定", AutoSize = true, FlatStyle = FlatStyle.Flat, ForeColor = Muted, Margin = new Padding(0, 6, 0, 0) };
+    private readonly Button _keyButton = new() { Text = "キー設定", AutoSize = true, Height = 32, FlatStyle = FlatStyle.Flat, ForeColor = Muted };
+    private readonly Button _emergencyOpenButton = new() { Text = "非常停止ボタン", Width = 140, Height = 32, FlatStyle = FlatStyle.Flat, ForeColor = OnAir };
+    private readonly Button _radioOpenButton = new() { Text = "トランシーバー", Width = 140, Height = 32, FlatStyle = FlatStyle.Flat, ForeColor = Accent };
+    private readonly CheckBox _pinBox = new() { Text = "最前面に固定", AutoSize = true, Margin = new Padding(14, 5, 0, 0) };
+    private StationDeviceForm? _emergencyForm, _radioForm;
+    private HashSet<string> _emergencyLabels = new();
     private ProtectionRadioAudio? _alarm;
     private bool _alarmFailed;
     private string _emergencyKey = "";
@@ -23,21 +28,40 @@ public sealed partial class StationStaffForm
     /// <summary>駅番号を配るサーバーだけで使える（古いサーバーでは灰色）。</summary>
     private bool DevicesSupported => _stations.Any(s => s.Number > 0);
 
-    private const int DeviceColumnWidth = 170 + 200 + 20;
-
+    /// <summary>非常停止ボタンとトランシーバーのウィンドウを作り、それを開くボタンの行を返す。</summary>
     private Control BuildDevices()
     {
-        var emergency = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Margin = new Padding(0, 0, 10, 0) };
+        var emergency = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Margin = new Padding(0) };
         emergency.Controls.Add(_emergencyButton);
         emergency.Controls.Add(_emergencyList);
-        var radio = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Margin = new Padding(0) };
-        radio.Controls.Add(_radio);
+        _emergencyForm = DeviceForm("非常停止ボタン", emergency, _config.StationEmergencyTopMost, v => _config.StationEmergencyTopMost = v,
+            v => _config.StationEmergencyOpen = v, v => _config.StationEmergencyLocation = v);
+        _radio.Margin = new Padding(0);
+        _radioForm = DeviceForm("トランシーバー", _radio, _config.StationRadioTopMost, v => _config.StationRadioTopMost = v,
+            v => _config.StationRadioOpen = v, v => _config.StationRadioLocation = v);
+
+        _emergencyOpenButton.FlatAppearance.BorderColor = OnAir;
+        _emergencyOpenButton.Click += (_, _) => { _config.StationEmergencyOpen = true; _config.Save(); _emergencyForm.Open(activate: true); };
+        _radioOpenButton.FlatAppearance.BorderColor = Accent;
+        _radioOpenButton.Click += (_, _) => { _config.StationRadioOpen = true; _config.Save(); _radioForm.Open(activate: true); };
         _keyButton.FlatAppearance.BorderColor = Muted;
         _keyButton.Click += (_, _) => EditStationKeys();
-        radio.Controls.Add(_keyButton);
-        var panel = new FlowLayoutPanel { Dock = DockStyle.Right, Width = DeviceColumnWidth, WrapContents = false, AutoScroll = true, Padding = new Padding(0, 14, 0, 0) };
-        panel.Controls.Add(emergency);
-        panel.Controls.Add(radio);
+        var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 8, 0, 0) };
+        row.Controls.AddRange([_emergencyOpenButton, _radioOpenButton, _keyButton]);
+
+        _pinBox.Checked = TopMost = _config.StationTopMost;
+        _pinBox.CheckedChanged += (_, _) =>
+        {
+            TopMost = _config.StationTopMost = _pinBox.Checked;
+            _config.Save();
+        };
+        Shown += (_, _) =>
+        {
+            var area = Screen.FromControl(this).WorkingArea;
+            var x = Math.Min(Right, area.Right - 500); // 2つを横に並べる
+            ShowAtStart(_emergencyForm, _config.StationEmergencyOpen, _config.StationEmergencyLocation, new Point(x, Top));
+            ShowAtStart(_radioForm, _config.StationRadioOpen, _config.StationRadioLocation, new Point(x + 250, Top));
+        };
 
         _emergencyButton.Enabled = _radio.Enabled = false;
         _emergencyButton.Pressed += async () => await SendDeviceAsync(Protocol.PressStationEmergency);
@@ -60,7 +84,28 @@ public sealed partial class StationStaffForm
             foreach (var (binding, down) in _joystick.Poll()) OnStationBinding(binding, down);
         };
         _joystickTimer.Start();
-        return panel;
+        return row;
+    }
+
+    private StationDeviceForm DeviceForm(string title, Control content, bool topMost, Action<bool> saveTopMost, Action<bool> saveOpen, Action<string> saveLocation)
+    {
+        var form = new StationDeviceForm(title, content, topMost, v => { saveTopMost(v); _config.Save(); });
+        form.HiddenByUser += () => { saveOpen(false); _config.Save(); };
+        form.Moved += p => { saveLocation($"{p.X},{p.Y}"); _config.Save(); };
+        form.KeyInput = (key, down) => OnStationBinding(key.ToString(), down);
+        form.Deactivate += (_, _) => ReleaseKeys();
+        return form;
+    }
+
+    /// <summary>前の位置（なければ、または画面の外なら fallback）に置き、開いていたなら出す。</summary>
+    private static void ShowAtStart(StationDeviceForm form, bool open, string saved, Point fallback)
+    {
+        var xy = saved.Split(',');
+        var at = xy.Length == 2 && int.TryParse(xy[0], out var x) && int.TryParse(xy[1], out var y) ? new Point(x, y) : Point.Empty;
+        if (at == Point.Empty || !Screen.AllScreens.Any(s => s.WorkingArea.Contains(at.X + 40, at.Y + 10)))
+            at = fallback;
+        form.Location = at;
+        if (open) form.Open(activate: false);
     }
 
     private readonly System.Windows.Forms.Timer _joystickTimer = new() { Interval = 20 };
@@ -152,8 +197,18 @@ public sealed partial class StationStaffForm
         UpdateLamps(_server.State?.StationStaff);
     }
 
-    private void UpdateLamps(StationStaffState? staff) =>
-        _radio.SetLamps(_audio.TransceiverTalk, _audio.Speaking.Any(s => s.Channel == OnboardChannel.Transceiver), staff?.TransceiverBusy == true);
+    private void UpdateLamps(StationStaffState? staff)
+    {
+        var sending = _audio.TransceiverTalk;
+        _radio.SetLamps(sending, _audio.Speaking.Any(s => s.Channel == OnboardChannel.Transceiver), staff?.TransceiverBusy == true);
+
+        // トランシーバーのウィンドウを閉じていても、送信していることが分かるように
+        var text = sending ? "送信中" : "トランシーバー";
+        if (_radioOpenButton.Text == text) return;
+        _radioOpenButton.Text = text;
+        _radioOpenButton.BackColor = sending ? OnAir : Color.White;
+        _radioOpenButton.ForeColor = sending ? Color.White : Accent;
+    }
 
     private async Task SendDeviceAsync(string method, params object?[] args)
     {
@@ -200,6 +255,11 @@ public sealed partial class StationStaffForm
         }
 
         _alarm?.Update(receiving: sound, station: true);
+
+        // 新しい発報があれば、復帰できるように非常停止ボタンのウィンドウを出す（閉じた設定は変えない）
+        var labels = emergencies.Select(e => e.Label).ToHashSet();
+        if (labels.Except(_emergencyLabels).Any()) _emergencyForm?.Open(activate: false);
+        _emergencyLabels = labels;
         UpdateLamps(staff);
         UpdateEmergencyList(emergencies);
     }
@@ -232,5 +292,7 @@ public sealed partial class StationStaffForm
         _joystickTimer.Dispose();
         _alarm?.Dispose();
         _alarm = null;
+        _emergencyForm?.Dispose();
+        _radioForm?.Dispose();
     }
 }
