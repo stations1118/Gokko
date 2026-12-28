@@ -907,11 +907,12 @@ public static class CarInspectCheck
             var id = Idle(w, pool);
             var week = w.Cars.Week();
             var row = week.Rows.First(r => r.Set == id);
-            // 両数の合う運行があればそれ（4両の一般車は特急の6両に足りないので、選べることだけ見る）
+            // 両数の合う運行があればそれ
             var u = row.Cross.FirstOrDefault(x => week.Unyos.First(y => y.Unyo == x).Need == row.Cars) ?? row.Cross.FirstOrDefault(x => row.Choices.Contains(x));
             need(u != null && w.Cars.SetWeek(1, id, u, false, CarAssign.ByRollingStock) is null, $"{id} を週予定で分類の違う運行に充てられない");
             if (u == null) continue;
-            if (pool == "江原4連") continue; // 4両だけでは特急の6両に足りないので、その日は充てない扱い
+            // 4両の一般車は特急の6両に足りないので、2両を足す
+            if (pool == "江原4連") need(w.Cars.SetWeek(1, Idle(w, "江原2連"), u, false, CarAssign.ByRollingStock) is null, "週予定で一般車を特急の6両に足せない");
             w.Cars.NextDay();
             need(w.RunOf(id) == u && w.Cars.Of(u) is { } a && w.Cars.Limit(a) is null, $"週予定で充てた {id} が運行{u} に入らないか、注意が出る");
             w.Cars.NextDay();

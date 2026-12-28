@@ -300,8 +300,8 @@ public sealed partial class CarAssign
                 else if (S(p.Set!) is { OutUntil: > 0 } w && IsWait(w.OutReason) && TrialAt(p.Set!, w) is { Length: > 0 } away)
                     return $"{p.Set} は{away}で試運転をするので、試運転の運行には入れられません";
             var table = _byUnyo.TryGetValue(u, out var was) ? was.Table : "手で決めた";
-            // 特急と一般の相互の充当は断らない
-            if (table != ExpressTable && parts.Any(p => p.Set == null && p.Model != ExpressModel) && NumberedOnly(_tables, table, 0))
+            // 特急車は一般の運行にも入れられる
+            if (parts.Any(p => p.Set == null && p.Model != ExpressModel) && NumberedOnly(_tables, table, 0))
                 return $"{table} には編成番号のある車両しか入れられません（{string.Join("・", parts.Where(p => p.Set == null).Select(p => p.Model))}）";
             // ほかの運行に出している編成は使わない（先に、その運行を別の編成に変える）
             var live = LiveUnyos();
