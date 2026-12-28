@@ -4,18 +4,25 @@ namespace Gokko.Server.Services;
 /// ロープレ上の時刻。管理画面で「11:00」と設定すると、その時点から実時間と同じ速さで進む。
 /// 今後、発車時刻による進路の開通（ダイヤ）の基準に使う。
 /// </summary>
-public sealed class GameClock
+public sealed class GameClock(TimeProvider? time = null)
 {
+    private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly object _lock = new();
     private TimeSpan? _base;
-    private DateTime _setUtc = DateTime.UtcNow;
+    private DateTime _setUtc = (time ?? TimeProvider.System).GetUtcNow().UtcDateTime;
     private long _elapsed; // _setUtc までに進んだ量（ElapsedCore）
     private bool _running;
     private double _speed = 1;
     private int _generation;
+    private int _resumed = -1;
+
+    private DateTime UtcNow => _time.GetUtcNow().UtcDateTime;
 
     /// <summary>ロープレ時刻を設定・解除した回数（一時停止・再開・速さでは増えない）。自動車掌の性格の割り当てを決め直す合図に使う。</summary>
     public int Generation => Volatile.Read(ref _generation);
+
+    /// <summary>再起動の前の時刻に戻した（<see cref="Resume"/>）ときの <see cref="Generation"/>。時刻の設定と見分けるのに使う（戻していなければ -1）。</summary>
+    public int ResumedGeneration => Volatile.Read(ref _resumed);
 
     /// <summary>ロープレ時刻を設定・解除したとき（ロックの外で呼ぶ）。車両の割り当てが、日をまたいだかを見るのに使う。</summary>
     public event Action? Changed;
@@ -61,7 +68,7 @@ public sealed class GameClock
             _base = time;
             _running = running;
             _speed = Math.Clamp(speed, 0.1, 20);
-            _generation++;
+            _resumed = ++_generation;
         }
     }
 
@@ -110,7 +117,7 @@ public sealed class GameClock
         TimeSpan? now;
         lock (_lock) { now = NowCore(); speed = _speed; }
         if (now is not { } n) return utc.ToLocalTime().ToString("HH:mm:ss");
-        var ticks = (n + TimeSpan.FromTicks((long)((utc - DateTime.UtcNow).Ticks * speed))).Ticks % TimeSpan.TicksPerDay;
+        var ticks = (n + TimeSpan.FromTicks((long)((utc - UtcNow).Ticks * speed))).Ticks % TimeSpan.TicksPerDay;
         if (ticks < 0) ticks += TimeSpan.TicksPerDay;
         return TimeSpan.FromTicks(ticks).ToString(@"hh\:mm\:ss");
     }
@@ -123,7 +130,7 @@ public sealed class GameClock
     {
         lock (_lock)
         {
-            var now = DateTime.UtcNow;
+            var now = UtcNow;
             return ElapsedCore(now) + (long)((utc - now).Ticks * AheadSpeed);
         }
     }
@@ -133,7 +140,7 @@ public sealed class GameClock
     {
         lock (_lock)
         {
-            var now = DateTime.UtcNow;
+            var now = UtcNow;
             return now.AddTicks((long)((position - ElapsedCore(now)) / AheadSpeed));
         }
     }
@@ -147,13 +154,13 @@ public sealed class GameClock
     /// <summary>_lock の中で: 速さ・進む止めるを変える前に、ここまで進んだ分を確定する。</summary>
     private void Rebase()
     {
-        var utc = DateTime.UtcNow;
+        var utc = UtcNow;
         _elapsed = ElapsedCore(utc);
         _base = NowCore(utc);
         _setUtc = utc;
     }
 
-    private TimeSpan? NowCore() => NowCore(DateTime.UtcNow);
+    private TimeSpan? NowCore() => NowCore(UtcNow);
 
     private TimeSpan? NowCore(DateTime utc)
     {

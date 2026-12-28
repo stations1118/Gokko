@@ -12,6 +12,9 @@ namespace Gokko.Tests;
 ///  ・週予定に出した明日の運行と入場・出場が、次の日にそのとおりになる（休車・修繕をはさんでも）
 ///  ・休車の日数だけ月検査・重要部検査・全般検査の期限が延び、列車検査は延びない。試運転が済むまで運用に入らない（特急の編成も）
 ///  ・特急と一般の相互の充当は手でできて注意が出ず、次の日からの持ち回りでは自動で続かない（週予定で決めた日は別）
+///  ・前の版で司令が決めた運行も、車両部が変えられる・元に戻せる。出庫の特発臨の編成は、同じ両数のものに変えられる
+///  ・長野車は編成番号がなくても手でどの運行にも入り、注意が出ず、車庫に戻ったあとは自動で続かない
+///  ・時計が動いて0時を越えたら、3時に（3時をまたいで設定し直したときも）1日だけ進む。二重に進まない
 ///  ・途中で切り上げると実際の日数だけ延びる。休車にした当日なら取り消せる。司令が試運転を取りやめたら待ち続ける。読み直しても続く
 /// </summary>
 public static class CarInspectCheck
@@ -20,8 +23,11 @@ public static class CarInspectCheck
     {
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
+        // 一部だけ走らせるとき: GOKKO_CAR_ONLY に検査の名前を「,」で並べる（頭に「-」を付けると、それ以外）
+        var only = Environment.GetEnvironmentVariable("GOKKO_CAR_ONLY") ?? "";
+        var names = only.TrimStart('-').Split(',', StringSplitOptions.RemoveEmptyEntries);
         foreach (var (name, check) in new (string, Action<string, Action<bool, string>>)[]
-            { ("前の記録", OldRecord), ("周期", Periods), ("走行キロ", Km), ("週予定と実際", Forecast), ("休車", Resting), ("休車の切り上げ", RestCut), ("試運転の取りやめ", TrialOff), ("所属", Depots), ("検査明けの承認", Approve), ("修繕明けの試運転", RepairTrial), ("後運用の差し替え", TurnSwap), ("検査の回送", Ferry), ("途中で折り返す回送", FerryViaTurn), ("試運転の予約", Booking), ("送り込み・返却の予約", FerryBooking), ("通知の号", NoticeNo), ("分類の違う運行への手の充当", Cross) })
+            { ("前の記録", OldRecord), ("周期", Periods), ("走行キロ", Km), ("週予定と実際", Forecast), ("休車", Resting), ("休車の切り上げ", RestCut), ("試運転の取りやめ", TrialOff), ("所属", Depots), ("検査明けの承認", Approve), ("修繕明けの試運転", RepairTrial), ("後運用の差し替え", TurnSwap), ("検査の回送", Ferry), ("途中で折り返す回送", FerryViaTurn), ("試運転の予約", Booking), ("送り込み・返却の予約", FerryBooking), ("通知の号", NoticeNo), ("分類の違う運行への手の充当", Cross), ("車両部の権限", Authority), ("長野車", Nagano), ("0時を越えたあとの次の日", Midnight) }.Where(x => names.Length == 0 || names.Contains(x.Item1) != only.StartsWith('-')))
         {
             try { check(Path.Combine(root, "Gokko.Server", "Data"), (ok, what) => Need(ok, $"{name}: {what}")); }
             catch (Exception e) { bad.Add($"{name}: {e}"); }
@@ -169,7 +175,7 @@ public static class CarInspectCheck
         need(week.Days.SequenceEqual(["12月28日", "12月29日", "12月30日", "12月31日", "1月1日", "1月2日", "1月3日"]), $"週予定の日付が違う（{string.Join("・", week.Days)}）");
         need(before.Keys.All(id => week.Rows.First(r => r.Set == id).Cells.All(c => c.Text == "休車") && week.Moves.Any(m => m is { Enter: true, Day: 0, Work: "休車" } && m.Set == id)), "週予定に休車が出ない");
         var other = w.Cars.All().List.First(a => a.Parts.Count == 1 && a.Table == "江般-2" && a.Sets != Local).Unyo;
-        need(w.Cars.SetManual(other, Local, CarAssign.ByRollingStock) != null && w.Cars.SetManual(other, Local) != null, "休車中の編成を手で運用に入れられる");
+        need(w.Cars.SetManual(other, Local, CarAssign.ByRollingStock) != null, "休車中の編成を手で運用に入れられる");
         // 併結で走っている片方を休車にしても、相手だけ替えられる。次の日の計画には入れられない
         var pair = w.Cars.All().List.First(a => a.Parts.Count == 2 && a.Parts.All(p => p.Set != null) && !a.Parts.Any(p => before.ContainsKey(p.Set!)));
         w.Cars.SetRest(pair.Parts[0].Set, 5);
@@ -516,8 +522,8 @@ public static class CarInspectCheck
         w.Reload();
         need(w.Rail.TrialsOn.Contains("390") && w.Rail.TrialsOn.Contains("392") && w.Set(Express)!.State == Done, "起動し直すと、充当した試運転が消える");
         need(w.Cars.ApproveTrial(Express) == null && w.Cars.Limit(w.Cars.Of("392")!) == null, "承認した当日に運用制限の注意が出る");
-        need(w.Cars.SetManual("394", "4506F") == null && w.Set("4506F")!.State == Done, "司令が試運転に入れても、承認待ちにならない");
-        need(w.Cars.SetTrial("4506F", "") != null && w.Set("4506F")!.State == Done, "司令が決めた試運転を、車両部が取り消せる");
+        need(w.Cars.SetManual("394", "4506F", CarAssign.ByDispatcher) == null && w.Set("4506F")!.State == Done, "司令が決めた試運転（前の版の記録）が、承認待ちにならない");
+        need(w.Cars.SetTrial("4506F", "") == null && w.Set("4506F")!.State == Wait, "司令が決めた試運転を、車両部が取り消せない");
     }
 
     private sealed class Clock : TimeProvider
@@ -956,11 +962,197 @@ public static class CarInspectCheck
         return path;
     }
 
+    private static void Authority(string dir, Action<bool, string> need)
+    {
+        using var w = new World(dir, 1);
+        // 前の版で、司令が運行68 を 4601F に決めた記録
+        var auto = w.Cars.Of("68")!.Text;
+        w.Edit(st => { st["Manual"] = new JsonObject { ["68"] = new JsonArray("4601F") }; st["ManualBy"] = new JsonObject { ["68"] = "司令" }; });
+        need(w.Cars.Of("68")!.Sets == "4601F", "前提: 司令が決めた記録を読めない");
+        var idle = w.Cars.Days().Sets.First(s => s.Pool == "江原4連" && !s.Out && s.Where == "江ノ原検車区").Set;
+        need(w.Cars.SetManual("68", idle) == null && w.Cars.Of("68")!.Sets == idle, "司令が決めた運行を、車両部が変えられない");
+        w.Edit(st => { st["Manual"] = new JsonObject { ["68"] = new JsonArray("4601F") }; st["ManualBy"] = new JsonObject { ["68"] = "司令" }; });
+        need(w.Cars.SetManual("68", "") == null && w.Cars.Of("68")!.Text == auto, "司令が決めた運行を、車両部が元に戻せない");
+
+        // 出庫の特発臨の編成
+        var two = w.Cars.Days().Sets.Where(s => s.Pool == "江原2連" && !s.Out && s.Where == "江ノ原検車区").Select(s => s.Set).ToList();
+        if (two.Count < 2) { need(false, "前提: 車庫に江原2連が2本ない"); return; }
+        w.Cars.SyncRinji([new CarAssign.RinjiCars { Number = "回9999", Depot = "江原検", Parts = [two[0]], Trains = ["回9999"] }]);
+        var applied = "";
+        string? Rinji(string number, string text) => w.Cars.SetRinji(number, text, (n, p) => applied = $"{n}:{string.Join("+", p)}");
+        need(Rinji("回9999", idle)?.Contains("2両です") == true, "特発臨の両数を変えられる");
+        need(Rinji("回9999", w.Cars.Of("30")!.Sets) != null && Rinji("回9999", "") != null && Rinji("回9998", two[1]) != null && applied == "", "走行中の編成・空・ほかの列番で、特発臨の編成を変えられる");
+        need(Rinji("回9999", two[1]) == null && applied == $"回9999:{two[1]}" && w.Cars.RinjiView().Single().Parts.Single() == two[1], "特発臨の編成を変えられない");
+        need(w.Set(two[0])!.Where == "江ノ原検車区" && w.Cars.OfTrain("回9999", null)!.Sets == two[1], "変える前の編成が、特発臨に残る");
+        need(w.Cars.SetManual("30", two[1]) != null, "特発臨に充てた編成を、ほかの運行に入れられる");
+        w.Reload();
+        need(w.Cars.RinjiView().Single().Parts.Single() == two[1], "変えた編成が、起動し直すと元に戻る");
+    }
+
+    private static void Nagano(string dir, Action<bool, string> need)
+    {
+        static bool Loose(CarAssignment? a) => a?.Parts.Any(p => p.Set == null) == true;
+        // 編成番号のある長野車を1本空ける（長般-6 の運行で走っていれば、編成番号のない車両に差し替える）
+        static string Idle(World w)
+        {
+            var one = w.Cars.Catalog().Sets.Where(s => s.Pool == "長野6連").OrderBy(s => s.UsedBy != null).First();
+            if (one.UsedBy is { } run) w.Cars.SetManual(run, "4500形+4300形");
+            return one.Part.Set!;
+        }
+        using (var w = new World(dir, 1))
+        {
+            var idle = Idle(w);
+            foreach (var (u, text) in new[] { ("68", "4300形"), ("46", "4500形"), ("48", "5320形"), ("82", "5500形+5300形"), ("2", "4000R形"), ("88", idle) })
+                need(w.Cars.SetManual(u, text) is null && w.Cars.Of(u) is { Manual: true } a && a.Parts.Count == text.Split('+').Length && w.Cars.Limit(a) is null, $"運行{u} に {text} を手で入れられないか、注意が出る（{w.Cars.Limit(w.Cars.Of(u)!)}）");
+            need(w.Cars.SetManual("70", "地下鉄車両") != null && w.Cars.SetManual("70", "9999形 4両") != null, "地下鉄の車両や、表にない形式を入れられる");
+            need(w.Cars.SetManual("70", idle)?.Contains("走行中") == true, "ほかの運行で走行中の長野車を入れられる");
+            w.Cars.SetManual("88", "");
+            need(w.Cars.SetManual("44", idle) is null && w.Cars.Limit(w.Cars.Of("44")!) is null, "形式の決まっている運行44 に、長野車を注意なしで入れられない");
+            w.Cars.SetManual("44", "");
+            w.Cars.SetRepair(idle, 3);
+            need(w.Cars.SetManual("70", idle) != null || w.Cars.Limit(w.Cars.Of("70")!) != null, "修繕中の長野車に注意が出ない");
+        }
+        // 車庫で夜を越すまでは続きの運行に残り、車庫に戻ったあとは続かない。週予定もそのとおりに出る
+        foreach (var (text, table) in new[] { ("4300形", "江般-4"), ("長野", "江般-6"), ("長野", "江般-4"), ("車庫+4300形", "江般-6") })
+        {
+            using var w = new World(dir, 1);
+            var tables = w.Cars.Week().Unyos.ToDictionary(x => x.Unyo, x => x.Table);
+            var start = tables.Where(kv => kv.Value == table).Select(kv => kv.Key).OrderByDescending(u => Away(w, u).Count).First();
+            var path = Away(w, start);
+            need(path.Count > 0, $"前提: {table} に、車庫の外で夜を越す運行がない");
+            var cars = text.Replace("車庫", w.Cars.Days().Sets.First(s => s is { Out: false, Pool: "江原2連", MonthlyIn: > 8, MajorIn: > 20 } && s.Where == "江ノ原検車区").Set).Replace("長野", text == "長野" ? Idle(w) : "");
+            need(w.Cars.SetManual(start, cars) is null, $"運行{start} に {cars} を入れられない");
+            var want = w.Cars.Of(start)!.Text;
+            foreach (var next in path)
+            {
+                var plan = w.Cars.Week();
+                need(!plan.Warnings.Any(x => x.StartsWith(plan.Days[1]) && x.Contains($"運行{next} ")), $"{cars} が続く運行{next} に、週予定で注意が出る（{string.Join("、", plan.Warnings.Where(x => x.Contains($"運行{next} ")))}）");
+                if (text.EndsWith('形')) need(plan.Unyos.First(x => x.Unyo == next).Loose[1].Text == "4300形", $"週予定の運行{next} に、編成番号のない車両が出ない");
+                w.Cars.NextDay();
+                w.Duty();
+                need(w.Cars.Of(next)?.Text == want && w.Cars.Limit(w.Cars.Of(next)!) is null, $"{cars} が運行{next} に続かないか、注意が出る（{w.Cars.Of(next)?.Text}）");
+            }
+            for (var i = 0; i < 3; i++)
+            {
+                var plan = w.Cars.Week().Unyos.Where(x => x.Loose[1].Text.Length > 0).ToList();
+                need(plan.Count == 0, $"車庫に戻ったあとの週予定に、{cars} が続く（運行{string.Join("・", plan.Select(x => x.Unyo))}）");
+                w.Cars.NextDay();
+                w.Duty();
+                foreach (var a in w.Cars.All().List.Where(a => tables.TryGetValue(a.Unyo, out var t) && t != "長般-6"))
+                {
+                    need(!Loose(a), $"車庫に戻ったあとも、編成番号のない車両が自動で運行{a.Unyo} に続く（{a.Text}）");
+                    need(!a.Parts.Any(p => p.Set == cars), $"車庫に戻ったあとも、{cars} が自動で運行{a.Unyo} に続く");
+                    if (tables[a.Unyo] == table) need(a.Cars == (table == "江般-4" ? 4 : 6), $"抜けたあとの運行{a.Unyo} が、ふだんの両数で埋まらない（{a.Text}）");
+                }
+            }
+        }
+        // 翌日計画でも入れられる
+        using (var w = new World(dir, 1))
+        {
+            var u = w.Cars.Tomorrow().First(t => t.CanPlan && w.Cars.Week().Unyos.Any(x => x.Unyo == t.Unyo && x.Table == "江般-4")).Unyo;
+            need(w.Cars.SetPlan(u, "地下鉄車両") != null && w.Cars.SetPlan(u, "4300形") == null && w.Cars.Tomorrow().First(t => t.Unyo == u).Plan == "4300形", $"翌日計画で運行{u} に 4300形を入れられない");
+            w.Reload();
+            need(w.Cars.Week().Unyos.First(x => x.Unyo == u).Loose[1] is { Text: "4300形", Cars: 4 }, "翌日計画の 4300形が、週予定に出ない");
+            w.Cars.NextDay();
+            need(w.Cars.Of(u) is { } a && a.Text == "4300形" && w.Cars.Limit(a) is null, $"翌日計画の 4300形が、次の日に運行{u} に入らない（{w.Cars.Of(u)?.Text}）");
+        }
+        // 特急や 4両の運行にも、週予定で両数の合う所なら 4001F を充てられる
+        using (var w = new World(dir, 1))
+        {
+            var row = w.Cars.Week().Rows.First(r => r.Set == "4001F");
+            need(row.Cells[1].Editable && row.Choices.Contains("82") && !row.Choices.Contains("68"), $"4001F を週予定で充てられる運行が違う（{string.Join("・", row.Choices)}）");
+        }
+    }
+
+    private static void Midnight(string dir, Action<bool, string> need)
+    {
+        // 時刻の並び: 「22:00」は設定し直す、「>03:10」は時計を動かして進める、「次」は［次の日へ］、「再」は再起動（前の時刻から続ける）、「止」「動」は時計
+        void Case(string steps, int days, double speed = 1)
+        {
+            using var w = new World(dir, 1);
+            var first = w.Cars.Days().Day;
+            void Run(int minutes) { for (var i = 0; i < minutes; i++) { w.Time.Now += TimeSpan.FromMinutes(1 / speed); w.Cars.Tick(); } }
+            w.Game.SetSpeed(speed);
+            foreach (var x in steps.Split(' '))
+            {
+                if (x == "次") w.Cars.NextDay();
+                else if (x == "止") w.Game.SetRunning(false);
+                else if (x == "動") w.Game.SetRunning(true);
+                else if (x == "解除") w.Game.Clear();
+                else if (x == "再")
+                {
+                    var (now, running) = (w.Game.Now!.Value, w.Game.IsRunning);
+                    w.Time.Now += TimeSpan.FromMinutes(2 / speed);
+                    w.Reload();
+                    w.Game.Resume(running ? new TimeSpan((now + TimeSpan.FromMinutes(2)).Ticks % TimeSpan.TicksPerDay) : now, running, speed);
+                }
+                else if (x == "待") Run(600);
+                else if (x[0] == '>')
+                {
+                    var left = (TimeSpan.Parse(x[1..]) - w.Game.Now!.Value).TotalMinutes;
+                    Run((int)Math.Round(left <= 0 ? left + 1440 : left));
+                }
+                else w.Game.Set(TimeSpan.Parse(x), true);
+            }
+            var got = w.Cars.Days().Day - first;
+            need(got == days, $"「{steps}」（{speed}倍）で {days}日進むはずが {got}日");
+        }
+        Case("23:00 05:00", 1);
+        Case("23:00 22:30 21:00", 0);
+        Case("23:00 >00:30", 0);
+        Case("23:00 >00:30 05:30", 1);
+        Case("23:00 >00:30 05:30 >10:00", 1);
+        Case("23:00 >00:30 17:00", 1);
+        Case("23:00 >02:59", 0);
+        Case("23:00 >03:01", 1);
+        Case("23:00 >05:00 06:00", 1);
+        Case("23:00 >02:50 00:10", 0); // 0〜3時のあいだは進めない
+        Case("23:00 >02:50 00:10 >03:10", 1);
+        Case("22:00 02:00 >03:30", 1);
+        Case("23:00 >00:30 22:00", 0);
+        Case("23:00 >00:30 22:00 06:00", 1);
+        Case("23:00 >00:30 22:00 >03:30", 1);
+        Case("23:00 >00:30 次 >03:30", 1);
+        Case("23:00 >00:30 次 05:30", 1);
+        Case("23:30 次 >03:30", 1);
+        Case("23:30 次 >03:30 >03:20", 2);
+        Case("10:00 次 >03:30", 2);
+        Case("23:59 再 >02:00", 0);
+        Case("23:59 再 >03:30", 1);
+        Case("23:50 >00:30 再 05:30", 1);
+        Case("23:50 >02:59 再", 1);
+        Case("23:50 >00:30 再 22:00 再 06:00", 1);
+        Case("23:50 >00:30 解除 05:30", 1);
+        Case("12:00 >03:10 >03:10 >03:10", 3);
+        Case("12:00 >03:10 >03:10", 2, 20);
+        Case("23:50 止 待 動 >00:10 止 待", 0);
+        Case("23:50 止 待 動 >00:10 止 待 動 >03:10", 1);
+        Case("03:10 止 待", 0);
+
+        // 前の版の記録（0時を越えた印がない）を読んでも、日が進まない
+        using var old = new World(dir, 1);
+        old.Edit(st => { st.AsObject().Remove("PastMidnight"); st.AsObject().Remove("NightDone"); st["LastGameTime"] = "05:20:00"; });
+        var day = old.Cars.Days().Day;
+        old.Game.Resume(TimeSpan.Parse("05:21"), true, 1);
+        old.Cars.Tick();
+        old.Time.Now += TimeSpan.FromMinutes(1);
+        old.Cars.Tick();
+        need(old.Cars.Days().Day == day, "前の版の記録を読むと、日が進む");
+    }
+
+    private sealed class MovingTime : TimeProvider
+    {
+        public DateTimeOffset Now = new(2026, 12, 27, 16, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
     private sealed class World : IDisposable
     {
         private readonly DirectoryInfo _temp = Directory.CreateTempSubdirectory("gokko-car-inspect-");
         public readonly RailData Rail;
         public CarAssign Cars;
+        public readonly MovingTime Time = new();
+        public GameClock Game = null!;
         private readonly Random _random = Random.Shared;
         public string Dir => _temp.FullName;
         public string File => Path.Combine(Dir, CarAssign.DaysFile);
@@ -975,7 +1167,8 @@ public static class CarInspectCheck
 
         private CarAssign Open()
         {
-            var cars = new CarAssign(new GameClock(), Rail, Dir, null, new Clock()) { Rng = _random };
+            Game = new GameClock(Time);
+            var cars = new CarAssign(Game, Rail, Dir, null, new Clock()) { Rng = _random };
             cars.TrialsDecided += u => Rail.SetTrialsOn(u);
             Rail.SetTrialsOn(cars.Start());
             return cars;

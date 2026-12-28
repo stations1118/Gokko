@@ -6,7 +6,7 @@
 <title>車両部</title>
 <!--
   車両部: 編成ごとの検査の予定・運用の入り方を見て、車両の割り当てを扱う（/api/sharyo。乗務タブレットと同じログイン。役職「車両部」の人だけ）。
-  ・今日の割り当て: 運行番号ごとの車両を差し替える（司令用管理画面の「手で決める」と同じ）。司令が決めた運行と特発臨は、司令が優先（変えられない）
+  ・今日の割り当て: 運行番号ごとの車両と、出庫の特発臨に充てた編成を差し替える（車両を変えられるのは車両部だけ）
   ・試運転承認: 送り込み待ち・返却待ちの編成を検査の回送に充てる。修繕明けは当日の試運転の運行に充当して承認する。重検明け・全検明けは、検車区の［試運転］で返却待ちになり、江ノ原に戻ってからもう一度、試運転の運行に充当して承認する（押すとすぐサーバーへ送る）
   ・編成: 走行キロ・列車検査と月検査と次の大きな検査までの日数。検査を早める・修繕・休車
   ・次の日の計画: 車庫で夜を越す運行の次の日に、どの編成を出すか（車庫に余っている編成を、交換点でない日に輪へ入れられる）
@@ -63,7 +63,6 @@
   .warn { color: #8a5a00; }
   .ok { color: #006000; }
   .tag { display: inline-block; padding: 0 4px; border: 1px solid; font-size: 11px; }
-  .tag-司令 { color: #a00000; border-color: #a00000; background: #fbe6e6; }
   .tag-車両部 { color: #00468c; border-color: #00468c; background: #e3ecf8; }
   .tag-計画 { color: #006000; border-color: #006000; background: #e4f4e4; }
   .tag-検査 { color: #8a5a00; border-color: #8a5a00; background: #fff4d8; }
@@ -243,7 +242,7 @@
       <div class="list"><table><thead><tr><th>運行</th><th>運行計画</th><th>計画</th></tr></thead><tbody id="planRows"></tbody></table></div>
     </div>
     <div data-page="week" hidden>
-      <p class="note">修繕・休車や司令の変更があると、この表は決め直します。下線の番号は停泊で、次の日を変えられません。</p>
+      <p class="note">修繕・休車や今日の差し替えがあると、この表は決め直します。下線の番号は停泊で、次の日を変えられません。</p>
       <div class="row"><label><input type="radio" name="wkView" value="set" checked> 編成ごと</label> <label><input type="radio" name="wkView" value="unyo"> 運行番号ごと</label></div>
       <ul class="ng" id="weekWarn" style="margin:2px 0 6px"></ul>
       <div class="list"><table><thead id="weekHead"></thead><tbody id="weekRows"></tbody></table></div>
@@ -324,7 +323,7 @@
   let cars = null, tomorrow = null, boxes = null, week = null, tab = "fleet", boxSel = "";
 
   // ---- 反映していない変更（運転課と同じく、ブラウザに保存しておき、［反映］でまとめてサーバーへ送る） ----
-  // op: { key, kind: car|plan|early|repair|rest, unyo|set, text|kind|days, label }。同じ key は後のもので置き換える
+  // op: { key, kind: car|rinji|plan|early|repair|rest, unyo|number|set, text|kind|days, label }。同じ key は後のもので置き換える
   const draftKey = () => "gokkoSharyoDraft:" + (GokkoCrew.id() || "");
   let draft = [];
   const loadDraft = () => { try { draft = JSON.parse(localStorage.getItem(draftKey()) || "[]"); } catch (e) { draft = []; } };
@@ -345,12 +344,12 @@
   $("draftDiscard").onclick = () => { if (confirm("反映していない変更をすべて捨てますか？")) { draft = []; saveDraft(); drawAll(); } };
   $("draftApply").onclick = async () => {
     // 修繕・休車・検査を先に、当日運用、翌日計画の順に送る。だめだったものは残す
-    const order = { repair: 0, rest: 0, early: 1, car: 2, plan: 3 };
+    const order = { repair: 0, rest: 0, early: 1, car: 2, rinji: 2, plan: 3 };
     const ops = [...draft].sort((a, b) => order[a.kind] - order[b.kind]);
     const errors = [];
     for (const o of ops) {
-      const path = { car: "/cars", plan: "/cars/plan", early: "/cars/early", repair: "/cars/repair", rest: "/cars/rest" }[o.kind];
-      const body = o.kind === "car" || o.kind === "plan" ? { unyo: o.unyo, text: o.text } : o.kind === "early" ? { set: o.set, kind: o.early } : { set: o.set, days: o.days };
+      const path = { car: "/cars", rinji: "/cars/rinji", plan: "/cars/plan", early: "/cars/early", repair: "/cars/repair", rest: "/cars/rest" }[o.kind];
+      const body = o.kind === "car" || o.kind === "plan" ? { unyo: o.unyo, text: o.text } : o.kind === "rinji" ? { number: o.number, text: o.text } : o.kind === "early" ? { set: o.set, kind: o.early } : { set: o.set, days: o.days };
       try { await api("POST", path, body); draft = draft.filter((x) => x.key !== o.key); }
       catch (e) { errors.push(`${o.label}: ${e.message}`); }
     }
@@ -359,7 +358,6 @@
     if (errors.length) { status(`反映できなかった変更があります（${errors.length}件）`); alert("反映できなかった変更があります。\n" + errors.join("\n")); }
     else status("反映しました");
   };
-  const rinjiUnyos = () => new Set((boxes?.unyos || []).filter((u) => u.trains.some((t) => t.rinji)).map((u) => u.unyo));
 
   // ---- タブ ----
   function showTab(t) {
@@ -374,14 +372,14 @@
   { const name = q.get("tab") || "";
     const t = document.querySelector(`.tab[data-tab="${CSS.escape(["waitRepair", "waitMajor", "waitOverhaul", "waitHome", "approve"].includes(name) ? "trial" : name)}"]`); if (t) showTab(t); }
 
-  // ---- 車両を選ぶ窓（司令用管理画面と同じ選び方: 同じ両数の編成を先に。走行中・検査中の編成は選べない） ----
+  // ---- 車両を選ぶ窓（同じ両数の編成を先に。走行中・検査中の編成は選べない） ----
   const picker = document.createElement("div");
   picker.className = "picker";
   picker.hidden = true;
   document.body.appendChild(picker);
   const carsOf = (v) => (cars.catalog.sets.find((x) => x.set === v) || cars.catalog.literals.find((x) => x.value === v) || {}).cars || 0;
   function closePicker() { picker.hidden = true; picker.innerHTML = ""; }
-  // title: 見出し。parts: いまの枠。index: 差し替える枠（-1 なら足す）。why(set): 選べない理由（選べるなら ""）。literals: 編成番号のない車両も出すか
+  // title: 見出し。parts: いまの枠。index: 差し替える枠（-1 なら足す）。why(set): 選べない理由（選べるなら ""）。literals: 出す編成番号のない車両
   function openPicker(btn, { title, parts, index, why, literals, send }) {
     const cur = index >= 0 ? parts[index] : null;
     const total = parts.reduce((n, p) => n + carsOf(p), 0);
@@ -396,8 +394,8 @@
       <div class="pkkey"><span><i style="background:#f4f4f4"></i>選べる</span><span><i style="background:#ffe9c4"></i>選べる（6両を超える）</span><span><i style="background:#000080"></i>この運行の車両</span><span style="color:#6a6a6a"><i></i>使用中・検査中など（選べない）</span></div>`;
     for (const n of sizes)
       html += `<div class="pkgroup">${n}両の編成</div><div>` + cars.catalog.sets.filter((x) => x.cars === n).map((x) => item(x.set, x.set, x.model, x.set === cur ? "いま選んでいる編成です" : why(x))).join("") + `</div>`;
-    if (literals && cars.catalog.literals.length)
-      html += `<div class="pkgroup">編成番号のない車両</div><div>` + cars.catalog.literals.map((x) => item(x.value, x.value, "", x.value === cur ? "いま選んでいる車両です" : "")).join("") + `</div>`;
+    if (literals.length)
+      html += `<div class="pkgroup">編成番号のない車両</div><div>` + literals.map((x) => item(x.value, x.value, "", x.value === cur ? "いま選んでいる車両です" : "")).join("") + `</div>`;
     if (cur && parts.length > 1) html += `<div style="margin-top:8px"><button data-pick-remove>この枠を外す</button></div>`;
     picker.innerHTML = html;
     picker.hidden = false;
@@ -424,6 +422,9 @@
   // 当日運用の編成（変更を入れた形）
   const carOp = (unyo) => opOf("car:" + unyo);
   const partsOf = (r) => { const o = carOp(r.unyo); return o && o.text ? o.text.split("+") : r.parts || []; };
+  // その運行に入れられる、編成番号のない車両（長野車はどの運行にも。地下鉄の車両は、編成番号のある車両だけの運行には入れない）
+  const literalsFor = (numbered) => cars.catalog.literals.filter((x) => !numbered || x.nagano);
+  const rinjiParts = (r) => { const o = opOf("rinji:" + r.number); return o ? o.text.split("+") : r.parts; };
   // 編成 → 走っている運行（変更を入れた形）
   function usedMap() {
     const m = {};
@@ -436,19 +437,20 @@
   // ---- 当日運用 ----
   function drawToday() {
     $("problems").innerHTML = (cars.problems || []).map((p) => `<li>${esc(p)}</li>`).join("");
-    const rinji = rinjiUnyos();
     $("todayRows").innerHTML = cars.rows.map((r) => {
-      const locked = r.manualBy === "司令" || rinji.has(r.unyo);
       const o = carOp(r.unyo);
       const next = r.exchange ? "車庫で交換" : r.next ? "運行" + esc(r.next) : "";
       const prev = esc(String(r.from || "").replace(/ から$/, ""));
-      const cell = locked ? `<span class="mono">${esc(r.text || "－")}</span> <span class="muted">（${rinji.has(r.unyo) ? "特発臨は司令が決めます" : "司令が決めました"}）</span>`
-        : o && !o.text ? `<span class="muted">自動の割り当てに戻す</span>`
+      const cell = o && !o.text ? `<span class="muted">自動の割り当てに戻す</span>`
         : partButtons("t:" + r.unyo, partsOf(r), !!o) + ((r.manual || o) ? ` <button class="small" data-reset="${esc(r.unyo)}" title="手で決める前に戻す">戻す</button>` : "");
       const later = r.later ? `<div class="mono" title="特発臨で車両を交換します">→ ${esc(r.later)}</div>` : "";
       const turn = r.turn ? `<div class="mono" title="後運用の差し替えで行き先が変わります">→ ${esc(r.turn)}</div>` : "";
-      return `<tr class="${locked ? "off" : ""} ${o ? "dirty" : ""}"><td><b>${esc(r.unyo)}</b></td><td>${cell}${later}${turn}</td><td>${esc(r.table)}</td>
+      return `<tr class="${o ? "dirty" : ""}"><td><b>${esc(r.unyo)}</b></td><td>${cell}${later}${turn}</td><td>${esc(r.table)}</td>
         <td class="warn">${esc(r.limit || "")}</td><td class="muted">${prev}</td><td>${next}</td></tr>`;
+    }).join("") + cars.rinji.map((r) => {
+      const o = opOf("rinji:" + r.number);
+      return `<tr class="${o ? "dirty" : ""}"><td><b>${esc(r.number)}</b></td><td>${partButtons("r:" + r.number, rinjiParts(r), !!o)}</td><td>特発臨</td>
+        <td></td><td></td><td>${r.unyo ? `${esc(r.from)} から 運行${esc(r.unyo)}` : ""}</td></tr>`;
     }).join("");
   }
   $("todayRows").onclick = (ev) => {
@@ -459,10 +461,19 @@
       return stage({ key: "car:" + r.unyo, kind: "car", unyo: r.unyo, text: "", label: `運行${r.unyo} を自動の割り当てに戻す` }, !r.manual);
     }
     if (!b.dataset.pk) return;
-    const unyo = b.dataset.pk.slice(2), row = cars.rows.find((r) => r.unyo === unyo);
     const used = usedMap();
+    if (b.dataset.pk.startsWith("r:")) {
+      const r = cars.rinji.find((x) => "r:" + x.number === b.dataset.pk), parts = rinjiParts(r), nagano = cars.catalog.nagano;
+      return openPicker(b, {
+        title: "特発臨 " + r.number, parts, index: +b.dataset.i, literals: r.nagano ? nagano.literals : cars.catalog.literals,
+        why: (x) => parts.includes(x.set) ? "この特発臨で使っています" : r.nagano && !nagano.pools.includes(x.pool) ? "長野区の車両ではありません"
+          : r.parts.includes(x.set) ? "" : used[x.set] ? `運行${used[x.set]} で走行中です` : (x.usedBy || "").startsWith("特発臨") ? `${x.usedBy} に充てています` : fleetOf(x.set)?.out ? fleetOf(x.set).where : "",
+        send: (ps) => stage({ key: "rinji:" + r.number, kind: "rinji", number: r.number, text: ps.join("+"), label: `特発臨 ${r.number} を ${ps.join("+")} にする` }, ps.join("+") === r.parts.join("+")),
+      });
+    }
+    const unyo = b.dataset.pk.slice(2), row = cars.rows.find((r) => r.unyo === unyo);
     openPicker(b, {
-      title: "運行" + unyo, parts: partsOf(row), index: +b.dataset.i, literals: !row.numbered,
+      title: "運行" + unyo, parts: partsOf(row), index: +b.dataset.i, literals: literalsFor(row.numbered),
       why: (x) => used[x.set] === unyo ? "この運行で使っています" : used[x.set] ? `運行${used[x.set]} で走行中です` : (x.usedBy || "").startsWith("特発臨") ? `${x.usedBy} に充てています` : fleetOf(x.set)?.out && !(isTrialRun(row) && WAIT_STATES.includes(fleetOf(x.set).state) && !fleetOf(x.set).trialAt) ? fleetOf(x.set).where : "",
       send: (parts) => stage({ key: "car:" + unyo, kind: "car", unyo, text: parts.join("+"), label: `運行${unyo} を ${parts.join("+") || "（なし）"} にする` },
         parts.join("+") === (row.parts || []).join("+")),
@@ -638,6 +649,11 @@
     for (const [k, outbound] of [["out", true], ["in", false]]) {
       const list = (cars.ferrySets || []).filter((x) => x.outbound === outbound);
       const runs = (cars.ferryRuns || []).filter((r) => r.outbound === outbound);
+      // 返却の日に試運転も充当した編成は、待ちの一覧にはないが、回送を運休にできるように出す
+      for (const r of runs.filter((r) => r.set && !list.some((x) => x.unyo === r.unyo))) {
+        const f = fleetOf(r.set);
+        if (f) list.push({ set: f.set, model: f.model, cars: f.cars, shop: f.shop, unyo: r.unyo, done: true });
+      }
       const free = list.filter((x) => !x.unyo && !(cars.ferryBookSets || []).some((b) => b.set === x.set && b.day)).length;
       waiting += free;
       document.querySelector(`[data-ferry-box="${k}"]`).hidden = !list.length;
@@ -646,10 +662,10 @@
         const mine = runs.find((r) => r.unyo === x.unyo);
         const after = outbound ? "" : `<td>${esc(AFTER[cars.fleet.find((f) => f.set === x.set)?.trialAfter] || "")}</td>`;
         // 検車区の側の試運転を押し間違えたとき（返却の回送が発車する前まで）
-        const back = outbound ? "" : ` <button class="small" data-trial-back="${esc(x.set)}">試運転待ちに戻す</button>`;
+        const back = outbound || x.done ? "" : ` <button class="small" data-trial-back="${esc(x.set)}">試運転待ちに戻す</button>`;
         const choices = runs.filter((r) => !r.set);
         const cell = x.unyo
-          ? `運行${esc(x.unyo)} ${esc(mine?.dep || "")}発 <button class="small" data-ferry-set="${esc(x.set)}" data-unyo="">取り消す</button>`
+          ? `運行${esc(x.unyo)} ${esc(mine?.dep || "")}発 <button class="small" data-ferry-off="${esc(x.unyo)}">運休</button>`
           : !runs.length ? "次の日に江ノ原へ戻ります" : choices.map((r) => `<button class="small" data-ferry-set="${esc(x.set)}" data-unyo="${esc(r.unyo)}" ${r.blocked ? "disabled" : ""}>運行${esc(r.unyo)} ${esc(r.dep)}発</button>${r.blocked ? ` <span class="muted">${esc(r.blocked)}</span>` : ""}`).join(" ")
             || '<span class="muted">今日の回送は、すべて使っています</span>';
         return `<tr><td><b>${esc(x.set)}</b></td><td>${esc(x.model)}</td><td class="num">${x.cars}</td><td>${esc(x.shop)}</td>${after}<td>${cell}${back}</td></tr>`;
@@ -659,12 +675,13 @@
   }
   for (const body of document.querySelectorAll("[data-ferry]")) body.onclick = async (ev) => {
     const b = ev.target.closest("button"); if (!b) return;
-    const undo = b.dataset.trialBack;
+    const undo = b.dataset.trialBack, off = b.dataset.ferryOff;
+    if (off && !confirm(`回送の運行${off} を運休にしますか？`)) return;
     if (undo && !confirm(`${undo} を試運転待ちに戻しますか？`)) return;
     const set = undo || b.dataset.ferrySet, unyo = undo ? "" : b.dataset.unyo;
     for (const x of body.querySelectorAll("button")) x.disabled = true;
-    let msg = undo ? `${set} を試運転待ちに戻しました` : unyo ? `${set} を回送の運行${unyo} に充当しました` : `${set} の回送の充当を取り消しました`;
-    try { await api("POST", undo ? "/cars/trial" : "/cars/ferry", { set, unyo }); }
+    let msg = off ? `回送の運行${off} を運休にしました` : undo ? `${set} を試運転待ちに戻しました` : `${set} を回送の運行${unyo} に充当しました`;
+    try { await (off ? api("POST", "/cars/ferry/cancel", { unyo: off }) : api("POST", undo ? "/cars/trial" : "/cars/ferry", { set, unyo })); }
     catch (e) { msg = e.message; alert(msg); }
     try { await load(); } catch (e) { msg = e.message; drawWait(); }
     status(msg);
@@ -734,7 +751,7 @@
     const parts = planOf(row);
     const other = (set) => tomorrow.rows.find((t) => t.unyo !== unyo && planOf(t).includes(set));
     openPicker(b, {
-      title: "翌日の運行" + unyo, parts, index: +b.dataset.i, literals: false,
+      title: "翌日の運行" + unyo, parts, index: +b.dataset.i, literals: literalsFor(cars.rows.find((r) => r.unyo === unyo)?.numbered),
       why: (x) => { const o = other(x.set); if (o) return `運行${o.unyo} の計画に入れています`; if (parts.includes(x.set)) return "この計画に入れています";
         const f = fleetOf(x.set); return idleSets.has(x.set) ? "" : f?.out || f?.early ? (f.early ? f.early + "を早めています" : f.where) : `${f?.where || ""} で走っていて、今夜は車庫に戻りません`; },
       send: (ps) => stage({ key: "plan:" + unyo, kind: "plan", unyo, text: ps.join("+"), label: ps.length ? `運行${unyo} の翌日を ${ps.join("+")} にする` : `運行${unyo} の翌日計画を取り消す` },
@@ -774,13 +791,13 @@
     const rows = [];
     for (const u of week.unyos) {
       const tds = week.days.map((_, d) => {
-        const on = setsOn(u.unyo, d), cars = on.reduce((a, r) => a + r.cars, 0);
+        const on = setsOn(u.unyo, d), loose = u.loose[d], cars = on.reduce((a, r) => a + r.cars, loose.cars);
         const short = on.some((r) => r.cells[d].short) || (on.length > 0 && u.need != null && cars < u.need);
         const fixed = on.some((r) => r.cells[d].fixed && !r.cells[d].short), changed = on.some((r) => r.cells[d].changed);
         const edit = d >= 1 && u.choosable;
-        const cls = [short ? "short" : changed ? "chg" : "", on.length ? "sets" : "none", edit ? "edit" : ""].join(" ");
-        const body = on.length ? esc(on.map((r) => r.set).join("+")) : "なし";
-        const tip = on.length ? `${on.map((r) => `${r.set}（${r.cars}両）`).join("+")} ${cars}両${u.need != null && cars < u.need ? `・あと${u.need - cars}両` : ""}` : "充当車両なし";
+        const cls = [short ? "short" : changed ? "chg" : "", on.length || loose.text ? "sets" : "none", edit ? "edit" : ""].join(" ");
+        const body = esc([...on.map((r) => r.set), loose.text].filter(Boolean).join("+")) || "なし";
+        const tip = cars ? `${[...on.map((r) => `${r.set}（${r.cars}両）`), loose.text].filter(Boolean).join("+")} ${cars}両${u.need != null && cars < u.need ? `・あと${u.need - cars}両` : ""}` : "充当車両なし";
         return `<td class="wk ${cls}" data-d="${d}" data-unyo="${esc(u.unyo)}" title="${esc(tip)}${edit ? "（押すと差し替え）" : ""}">${fixed ? `<u>${body}</u>` : body}</td>`;
       }).join("");
       rows.push(`<tr><td><b>${esc(u.unyo)}</b> <span class="muted">${esc(u.table)}${u.need != null ? ` ${u.need}両` : ""}</span></td>${tds}</tr>`);
@@ -825,7 +842,7 @@
   // 運行番号ごとの表のマス: 入っている編成を予備に回す・取り消す、車庫などの編成を充てる（週予定で充てた編成は組成に足していく）
   function openUnyoMenu(td) {
     const unyo = td.dataset.unyo, d = +td.dataset.d, u = week.unyos.find((x) => x.unyo === unyo);
-    const on = setsOn(unyo, d), cars = on.reduce((a, r) => a + r.cars, 0);
+    const on = setsOn(unyo, d), loose = u.loose[d], cars = on.reduce((a, r) => a + r.cars, loose.cars);
     const mine = on.filter((r) => r.cells[d].changed), mineCars = mine.reduce((a, r) => a + r.cars, 0);
     const left = u.need != null ? u.need - mineCars : null;
     // 今の週予定の編成に足して、組成の表のどれかになるものだけ（3両+2両で6両にできない、などを避ける）
@@ -834,14 +851,14 @@
       && (mine.concat(r).some((x) => x.cross.includes(unyo)) || canGrow(mine.map((m) => m.pool).concat(r.pool))));
     const now = on.length ? on.map((r) => `<div>${esc(r.set)} <span class="muted">${r.cars}両</span>
         ${r.cells[d].editable ? ` <button class="small" data-wk-set="${esc(r.set)}" data-wk-spare>予備に回す</button>` : ""}${r.cells[d].changed ? ` <button class="small" data-wk-set="${esc(r.set)}" data-wk-remove>取り消し</button>` : ""}</div>`).join("")
-      : '<span class="muted">充当車両なし</span>';
+      : loose.text ? "" : '<span class="muted">充当車両なし</span>';
     let pool = "";
     const pick = cand.map((r) => {
       const head = r.pool !== pool ? `${pool ? "<br>" : ""}<span class="muted">${esc(pool = r.pool)}:</span> ` : "";
       return `${head}<button class="pk" data-wk-set="${esc(r.set)}" data-wk-unyo="${esc(unyo)}" title="${esc(r.model)} ${r.cars}両・今は ${esc(r.cells[d].text)}">${esc(r.set)}<span class="muted">（${esc(shortText(r.cells[d].text))}）</span></button>`;
     }).join("");
     wkMenu.innerHTML = `<div class="pkhead"><b>運行${esc(unyo)}</b> <span class="muted">${esc(week.days[d])}${u.need != null ? `・${u.need}両（今 ${cars}両）` : ""}</span><span style="flex:1"></span><button class="small" data-wk-close>×</button></div>
-      ${now}
+      ${now}${loose.text ? `<div>${esc(loose.text)} <span class="muted">${loose.cars}両</span></div>` : ""}
       <div class="pkgroup">編成を充てる${left != null ? `<span class="muted">（あと${left}両まで）</span>` : ""}</div>
       <div>${pick || '<span class="muted">充てられる編成がありません</span>'}</div>`;
     wkMenu.hidden = false;
@@ -1190,7 +1207,7 @@
   $("reload").onclick = () => start();
 
   // 当日運用を開いている間は、割り当てが変わったら表を描き直す（反映していない変更は残る。車両を選んでいる間は待つ）
-  const seenOf = (c) => JSON.stringify([c.rows, c.fleet, c.problems]);
+  const seenOf = (c) => JSON.stringify([c.rows, c.rinji, c.fleet, c.problems]);
   let pollDead = ""; // ログインが切れた合い札では、もう取りに行かない（ログインの画面を30秒ごとに出さない）
   setInterval(async () => {
     if (tab !== "today" || document.hidden || !picker.hidden || !cars || !login.token() || login.token() === pollDead) return;

@@ -6,7 +6,7 @@ namespace Gokko.Server.Services;
 /// ・交換点で空いた運行は、戻った編成と同じ表の車庫の編成（走行キロの少ないもの）を充てる。差し替えで空いた運行は埋めず、注意に出す
 /// ・車庫に残った編成のうち検査の日が来ているものも入場させる（表ごとに1日の上限まで）
 /// ・差し替え（WeekChange）は CarDays.json に保存する。「予備に回す」はその日その編成を車庫に残し、「運行番号を充てる」はその日その運行に入れる
-/// ・決めた表（DayState.WeekPlan。ピン）を記録し、次に表を作るときは、できるかぎりそのとおりにする（修繕・司令の変更などでできなくなった所だけ決め直し、注意に出す）
+/// ・決めた表（DayState.WeekPlan。ピン）を記録し、次に表を作るときは、できるかぎりそのとおりにする（修繕・今日の差し替えなどでできなくなった所だけ決め直し、注意に出す）
 /// ・日が進むとき（Advance）は、この表の明日の分をそのまま実際の割り当てにする（CarAssign.Days.cs）
 /// </summary>
 public sealed partial class CarAssign
@@ -28,7 +28,9 @@ public sealed partial class CarAssign
     public sealed record WeekRow(string Set, string Pool, string Model, int Cars, IReadOnlyList<WeekCell> Cells, IReadOnlyList<string> Choices, IReadOnlyList<string> Cross);
     /// <summary>運行番号ごとの表示の行。Need はその運行に要る両数（組成の表で両数が1つに決まらないときは null）、Choosable は週予定で編成を充てられるか。</summary>
     /// Comps はその運行の組成（編成の表の名前を「+」でつないだもの）。画面で、足してゆける編成を選ぶのに使う。
-    public sealed record WeekUnyo(string Unyo, string Table, int? Need, bool Choosable, IReadOnlyList<string> Comps);
+    /// Loose は、日ごとの、手で入れた編成番号のない車両（なければ Text が空）。
+    public sealed record WeekUnyo(string Unyo, string Table, int? Need, bool Choosable, IReadOnlyList<string> Comps, IReadOnlyList<WeekLoose> Loose);
+    public sealed record WeekLoose(string Text, int Cars);
 
     /// <summary>今の編成の表の並び（pools）に足していって、その組成（comp）にできるか。</summary>
     private static bool CanGrow(IEnumerable<string> pools, string comp)
@@ -281,10 +283,15 @@ public sealed partial class CarAssign
             if ((s.OutReason == Approval || s.OutUntil == 0) && st.Ferries.ContainsValue(id)) Move(0, false, id, ReturnRun, true);
             if (s.BackDay == st.Day && s.BackFrom != null) Move(0, false, id, s.BackFrom, trialUnyos.Any(u => st.Today.GetValueOrDefault(u)?.Parts.Contains(id) == true));
         }
-        Snapshot(0, runs0, u => NightOutside(u) || swaps.ContainsKey(u) || st.ManualBy.GetValueOrDefault(SourceOf(u, moved)) == ByDispatcher, special0);
+        Snapshot(0, runs0, u => NightOutside(u) || swaps.ContainsKey(u), special0);
 
         // ---- 次の日から ----
         var runs = runs0;
+        // 手で入れた編成番号のない車両（運行 → 車両。Prev は前の日の運行）。車庫で夜を越すまで続きの運行に残り、車庫に戻ったら、その運行の組成の表から充て直す
+        var loose = tonight.Where(kv => kv.Value.Any(p => p.Set == null && IsNagano(p)) && _day.Cycle.GetValueOrDefault(kv.Key) is { Next.Length: > 0 })
+            .ToDictionary(kv => kv.Key, kv => (Parts: kv.Value.Where(p => p.Set == null).ToList(), Prev: ""));
+        var looseOn = new Dictionary<string, (List<CarPart> Parts, string Prev)>[7];
+        looseOn[0] = loose;
         var vacantPrev = new HashSet<string>(); // 前の日に、充てる編成がなく空いたままの運行
         var shortPrev = new HashSet<string>(); // そのうち、編成が足りなくて空いたもの
         for (var d = 1; d <= 6; d++)
@@ -370,10 +377,22 @@ public sealed partial class CarAssign
             var pin = st.WeekPlan.GetValueOrDefault(abs); // 前に決めた表（編成 → マスの字）。なければ null
             if (pin == null) ex.PinsMissing = true;
             lap.Clear();
+            var looseNext = new Dictionary<string, (List<CarPart> Parts, string Prev)>();
+            foreach (var (u, l) in loose)
+            {
+                if (!_day.Cycle.TryGetValue(u, out var c) || c.Next.Length == 0) continue;
+                if (c.Exchange || c.DepotNight && (d > 1 || swaps.ContainsKey(u) || LooseOff(l.Parts, u, moved)))
+                {
+                    usual.Add(c.Next);
+                    srcPools[c.Next] = [];
+                }
+                else looseNext[c.Next] = (l.Parts, u);
+            }
             foreach (var (u, sets) in runs.OrderBy(kv => kv.Key, Gokko.Common.Unyo.Comparer))
             {
                 if (!_day.Cycle.TryGetValue(u, out var c) || c.Next.Length == 0 || sets.Count == 0) continue;
                 srcPools[c.Next] = sets.Select(id => poolOf[id]).ToList();
+                if (usual.Contains(c.Next)) continue; // 編成番号のない車両と併結していた編成も、車庫に戻す
                 // 手で分類の違う運行に入れた編成は、車庫で夜を越すところで予備に戻す（路線の外や駅で夜を越すうちは、そのまま次の運行へつなぐ）
                 // 今日の後運用の差し替えは、差し替える前の運行で分類が合っていれば（特発臨で車両も交換したなら、そのまま）、次の日だけ差し替えた先の輪へつなぐ
                 var from = d == 1 ? SourceOf(u, moved) : u;
@@ -391,11 +410,16 @@ public sealed partial class CarAssign
                 if (d == 1 && c.DepotNight && swaps.ContainsKey(u) && tonight.GetValueOrDefault(u)?.Any(p => p.Set == null) == true) continue;
                 if (c.DepotNight && sets.Any(id => MustS(sim[id], abs, _day.NightsAway(c.Next)))) continue;
                 if (c.DepotNight && pin != null && sets.Any(id => pin.GetValueOrDefault(id) is Monthly or Major or Overhaul or SendRun)) continue; // 前に決めた表で、車庫の編成と入れ替えて検査に入る
-                if (sets.Any(id => used.Contains(id) || sim[id].OutUntil > abs)) continue;
+                if (sets.Any(id => used.Contains(id) || sim[id].OutUntil > abs))
+                {
+                    if (looseNext.Remove(c.Next)) usual.Add(c.Next); // 併結の相手の編成番号のない車両だけでは走らせない
+                    continue;
+                }
                 next[c.Next] = sets.ToList();
                 src[c.Next] = ("chain", u);
                 used.UnionWith(sets);
             }
+            foreach (var (u, l) in looseNext.Where(kv => !next.ContainsKey(kv.Key))) (next[u], src[u]) = ([], ("chain", l.Prev));
             var weekVacant = new HashSet<string>();
             foreach (var u in vacantPrev) if (_day.Cycle.GetValueOrDefault(u) is { Next.Length: > 0 } pc && !next.ContainsKey(pc.Next))
             {
@@ -407,16 +431,20 @@ public sealed partial class CarAssign
             if (d == 1)
                 foreach (var (u, ps) in st.Plan.OrderBy(kv => kv.Key, Gokko.Common.Unyo.Comparer))
                 {
-                    if (ps.Any(id => !sim.ContainsKey(id) || sim[id].OutUntil > abs || !string.IsNullOrEmpty(sim[id].Early) || sim[id].SendDay > 0 && abs + _day.NightsAway(u) >= sim[id].SendDay))
+                    var parts = Parse(ps);
+                    var ids = (parts ?? []).Where(p => p.Set != null).Select(p => p.Set!).ToList();
+                    if (parts == null || ids.Any(id => sim[id].OutUntil > abs || !string.IsNullOrEmpty(sim[id].Early) || sim[id].SendDay > 0 && abs + _day.NightsAway(u) >= sim[id].SendDay))
                     {
                         ex.BadPlan.Add((u, ps.ToList()));
                         continue;
                     }
-                    foreach (var o in next.Where(kv => kv.Value.Intersect(ps).Any()).Select(kv => kv.Key).ToList()) next.Remove(o);
+                    foreach (var o in next.Where(kv => kv.Value.Intersect(ids).Any()).Select(kv => kv.Key).ToList()) next.Remove(o);
                     if (next.TryGetValue(u, out var was)) used.ExceptWith(was);
-                    next[u] = ps.ToList();
+                    next[u] = ids;
                     src[u] = ("plan", "");
-                    used.UnionWith(ps);
+                    used.UnionWith(ids);
+                    looseNext.Remove(u);
+                    if (parts.Any(p => p.Set == null)) looseNext[u] = (parts.Where(p => p.Set == null).ToList(), "");
                     weekVacant.Remove(u);
                 }
 
@@ -467,6 +495,7 @@ public sealed partial class CarAssign
                     weekRuns[w.Unyo] = wl = [];
                     if (next.TryGetValue(w.Unyo, out var was)) used.ExceptWith(was);
                     next[w.Unyo] = wl;
+                    looseNext.Remove(w.Unyo);
                     lostPart.Remove(w.Unyo);
                 }
                 wl.Add(w.Set);
@@ -722,13 +751,14 @@ public sealed partial class CarAssign
                 warnings.Add($"{dayName}: {g.Key} を2つの運行に入れています");
 
             runs = next;
+            looseOn[d] = loose = looseNext;
             ex.Runs[d] = next;
             vacantPrev = weekVacant.Where(u => !next.ContainsKey(u)).ToHashSet();
             shortPrev = shortage.Where(vacantPrev.Contains).ToHashSet();
             Snapshot(d, runs, NightOutside, partial: partial);
         }
 
-        // 前に決めた表（ピン）と変わったマスは、注意に出す（修繕・司令の変更などで、そのとおりにできなくなった所）
+        // 前に決めた表（ピン）と変わったマスは、注意に出す（修繕・今日の差し替えなどで、そのとおりにできなくなった所）
         for (var d = 1; d <= 6; d++)
         {
             if (!st.WeekPlan.TryGetValue(st.Day + d, out var pin)) continue;
@@ -762,7 +792,8 @@ public sealed partial class CarAssign
             rows.Add(new WeekRow(id, poolOf[id], info[id].Model, info[id].Cars, row, choices.Where(u => Fits(u) || cross.Contains(u)).ToList(), cross));
         }
         var unyos = ringUnyos.Concat(cells.Values.SelectMany(c => c).Select(c => c.Unyo).Where(u => u.Length > 0)).Distinct()
-            .OrderBy(u => u, Gokko.Common.Unyo.Comparer).Select(u => new WeekUnyo(u, TableOf(u), InfoOf(u).Need, choices.Contains(u), InfoOf(u).Comps)).ToList();
+            .OrderBy(u => u, Gokko.Common.Unyo.Comparer).Select(u => new WeekUnyo(u, TableOf(u), InfoOf(u).Need, choices.Contains(u), InfoOf(u).Comps,
+                looseOn.Select(l => l.TryGetValue(u, out var x) ? new WeekLoose(string.Join("+", x.Parts.Select(p => p.Model)), x.Parts.Sum(p => p.Cars)) : new WeekLoose("", 0)).ToList())).ToList();
         return new WeekView(Enumerable.Range(0, 7).Select(d => DateText(st.Day + d)).ToList(), rows, warnings, choices, unyos, moves);
     }
 

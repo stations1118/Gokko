@@ -8,7 +8,7 @@ public sealed record CarPart(string? Set, string Model, int Cars);
 /// <summary>1つの運行番号に割り当てた車両。Outcome はルーレットで出たもの（入れ子の表は「代走 → 4000R形 6両固定」のようにつなぐ）。</summary>
 public sealed record CarAssignment(string Unyo, string Table, string Outcome, IReadOnlyList<CarPart> Parts)
 {
-    /// <summary>司令用管理画面で手で決めたもの（ロープレ時刻を設定し直すと、ルーレットの結果に戻る）。</summary>
+    /// <summary>車両部が手で決めたもの（次の日になると、輪のとおりにつなぐ）。</summary>
     public bool Manual { get; init; }
 
     /// <summary>特発臨で途中から編成を入れ替えた運行の、入れ替えたあとの車両（「1561 から 4321F(4)」）。なければ空。</summary>
@@ -42,7 +42,7 @@ public sealed record CarAssignment(string Unyo, string Table, string Outcome, IR
 
 /// <summary>
 /// 運行番号ごとの車両の割り当て（形式・組成・編成番号）。日をまたいで輪のとおりにつなぐ（CarAssign.Days.cs）。
-/// ロープレ時刻を2時間より前へ戻すと次の日にする（同じ日なら、手で決めたものも含めてそのまま）。
+/// ロープレ時刻を2時間より前へ戻すか、0時を越えたあと3時になると次の日にする（同じ日なら、手で決めたものも含めてそのまま）。
 /// 車庫から出す編成の決め方はルーレット: 運行番号ごとに表を回し、出た組成の編成を、編成の表から1本ずつ選ぶ（走行キロの少ない編成から）。一度選んだ編成は、その日はほかの運行に出さない。
 ///
 /// ・Data/CarSets.csv: 編成の表。見出し「表」「編成番号」「形式」「両数」「入れる分類」。表の名前（江原2連 など）ごとに、持っている編成を並べる。
@@ -71,8 +71,9 @@ public sealed partial class CarAssign
     private readonly object _lock = new();
     private int _generation = int.MinValue;
     private Dictionary<string, CarAssignment> _byUnyo = new();
-    private Dictionary<string, CarAssignment> _manual = new(); // 司令用管理画面で手で決めたもの（運行番号 → 割り当て）
+    private Dictionary<string, CarAssignment> _manual = new(); // 車両部が手で決めたもの（運行番号 → 割り当て）
     private Tables _tables = new();
+    private HashSet<string> _naganoSets = new(); // 編成番号のある長野車（4001F など）
     private List<string> _problems = [];
     private DateTime _decidedUtc;
     private string? _decidedGameTime;
@@ -153,7 +154,7 @@ public sealed partial class CarAssign
                     || from.StartsWith("運行") && a.Parts.All(p => p.Set == null || today.Parts.Contains(p.Set))))
             {
                 outside = null;
-                if (allowed != null) allowed = [.. allowed, .. a.Parts.Where(p => p.Set != null && _tables.SetTables.ContainsKey(p.Set)).Select(p => p.Model)];
+                if (allowed != null) allowed = [.. allowed, .. a.Parts.Where(p => p.Set != null && _tables.SetTables.ContainsKey(p.Set) || IsNagano(p)).Select(p => p.Model)];
             }
         }
         if (OnTrial(a)) return null; // 休車明けの試運転は、どの形式も試運転の列車で走る
@@ -177,7 +178,25 @@ public sealed partial class CarAssign
     {
         var table = TableOf(unyo);
         if (_tables.SetTables.TryGetValue(id, out var only)) return !only.Contains(table);
+        if (_naganoSets.Contains(id)) return table != NaganoTable;
         return table == ExpressTable && !(_tables.Sets.GetValueOrDefault(ExpressModel)?.Any(p => p.Set == id) ?? false);
+    }
+
+    /// <summary>長野車か（編成番号のないものは、地下鉄の車両と特急車のほか）。手でなら、どの運行にも入れられる。</summary>
+    private bool IsNagano(CarPart p) => p.Set != null ? _naganoSets.Contains(p.Set) : p.Model is not (SubwayModel or ExpressModel);
+
+    internal const string SubwayModel = "地下鉄車両";
+
+    /// <summary>
+    /// 編成番号のない長野車が、編成番号のある車両だけの運行に入っているか（手で決めたときだけ起きる）。車庫に戻ったあとは自動でつながない。
+    /// unyo は編成が夜を越す運行（後運用の差し替えの行き先）。判定の仕方は、編成番号のある編成（BuildWeek の OffClass）と同じ（_lock の中で）。
+    /// </summary>
+    private bool LooseOff(IReadOnlyList<CarPart> parts, string unyo, Dictionary<string, string> moves)
+    {
+        if (!parts.Any(p => p.Set == null && IsNagano(p))) return false;
+        var from = SourceOf(unyo, moves);
+        return NumberedOnly(_tables, TableOf(from), 0)
+            || from == unyo && _day.Cycle.GetValueOrDefault(unyo) is { Next.Length: > 0 } c && NumberedOnly(_tables, TableOf(c.Next), 0);
     }
 
     /// <summary>その運行番号に、今走る運転課の臨時列車か検査の回送（所定のダイヤにない列車）があるか。</summary>
@@ -196,7 +215,7 @@ public sealed partial class CarAssign
     private static string Suffix(string unyo) => Gokko.Common.Unyo.NumberOf(unyo) is { } n ? unyo[n.ToString().Length..] : unyo;
 
     /// <summary>
-    /// 手で差し替えるときの候補（司令用管理画面の選ぶ窓）。編成の表の編成（どの運行で走行中か）と、ルーレットの表に書いた編成番号のない車両（[4000R形 6両] など）。
+    /// 手で差し替えるときの候補（車両部の画面の選ぶ窓）。編成の表の編成（どの運行で走行中か）と、ルーレットの表に書いた編成番号のない車両（[4000R形 6両] など）。
     /// </summary>
     public (IReadOnlyList<(string Pool, CarPart Part, string? UsedBy)> Sets, IReadOnlyList<CarPart> Literals) Catalog()
     {
@@ -212,7 +231,7 @@ public sealed partial class CarAssign
 
     /// <summary>
     /// その表（分類）が、編成番号のある車両だけを出すか（[形式 N両] にたどり着かない）。江般などは編成番号のある車両だけなので、
-    /// 手で決めるときも編成番号のない車両（長野区の 4300形 など）は入れない。
+    /// 手で決めるときも地下鉄の車両は入れない（長野車は入れられる）。
     /// </summary>
     public bool NumberedOnly(string table)
     {
@@ -240,11 +259,11 @@ public sealed partial class CarAssign
             .OfType<CarPart>().OrderBy(p => p.Cars).ThenBy(p => p.Model, StringComparer.Ordinal).ToList();
 
     /// <summary>
-    /// 司令用管理画面で、その運行の車両を手で決める。text は「4506F+4310F」のように編成番号を + でつなぐ（両数は編成の表から）。
+    /// 車両部が、その運行の車両を手で決める。text は「4506F+4310F」のように編成番号を + でつなぐ（両数は編成の表から）。
     /// 編成番号のない車両は形式だけ（「50000形」。両数はルーレットの表の [50000形 6両] から）か「4000形 6両」。空なら手で決めたのを取り消して、ルーレットの結果に戻す。
     /// 返すのは、だめなときの理由（よければ null）。
     /// </summary>
-    public string? SetManual(string? unyo, string? text, string by = ByDispatcher)
+    public string? SetManual(string? unyo, string? text, string by = ByRollingStock)
     {
         string? err;
         lock (_lock)
@@ -267,9 +286,6 @@ public sealed partial class CarAssign
                 return $"運行{u} は、回送の運行{ferry} と{RailData.FerryDepotStop}で重なります";
             Refresh();
             EnsureExtra();
-            // 司令が手で決めたもの（特発臨など）は、司令が優先。車両部の画面からは変えられない
-            if (by != ByDispatcher && _state!.ManualBy.GetValueOrDefault(u) == ByDispatcher)
-                return $"運行{u} は司令が決めた車両です。変えるときは司令に頼んでください";
             if (string.IsNullOrWhiteSpace(text)) { _manual.Remove(u); _state!.ManualBy.Remove(u); SaveManual(); return null; }
             if (!_byUnyo.ContainsKey(u) && !LiveUnyos().Contains(u)) return $"運行{u} は時刻表にない運行番号です";
             var sets = _tables.Sets.Values.SelectMany(l => l).ToDictionary(p => p.Set!, StringComparer.OrdinalIgnoreCase);
@@ -302,9 +318,9 @@ public sealed partial class CarAssign
                 else if (S(p.Set!) is { OutUntil: > 0 } w && IsWait(w.OutReason) && TrialAt(p.Set!, w) is { Length: > 0 } away)
                     return $"{p.Set} は{away}で試運転をするので、試運転の運行には入れられません";
             var table = _byUnyo.TryGetValue(u, out var was) ? was.Table : "手で決めた";
-            // 特急車は一般の運行にも入れられる
-            if (parts.Any(p => p.Set == null && p.Model != ExpressModel) && NumberedOnly(_tables, table, 0))
-                return $"{table} には編成番号のある車両しか入れられません（{string.Join("・", parts.Where(p => p.Set == null).Select(p => p.Model))}）";
+            // 長野車と特急車は、編成番号がなくても、どの運行にも入れられる
+            if (parts.FirstOrDefault(p => p.Set == null && p.Model != ExpressModel && !(IsNagano(p) && literals.Contains(p))) is { } other && NumberedOnly(_tables, table, 0))
+                return $"{table} の運行に {other.Model} は入れられません";
             // ほかの運行に出している編成は使わない（先に、その運行を別の編成に変える）
             var live = LiveUnyos();
             var busy = parts.Where(p => p.Set != null).Select(p => p.Set!).Distinct()

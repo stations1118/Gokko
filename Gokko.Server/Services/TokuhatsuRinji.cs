@@ -58,7 +58,7 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
         /// <summary>出庫させた車庫（江原検 など）。元の列車から立てたときは null。</summary>
         public string? Depot { get; init; }
         /// <summary>出庫に充てた編成（編成番号か「形式 N両」。決めていなければ空）。</summary>
-        public List<string> Sets { get; init; } = [];
+        public List<string> Sets { get; set; } = [];
         /// <summary>元の列車の発駅の番線を、特発臨の向きへ出られる番線に指定した（取消で外す）。</summary>
         public bool TrackSet { get; set; }
         public required string StationId { get; init; }
@@ -795,14 +795,21 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
         return n;
     }
 
+    /// <summary>出庫の特発臨に充てた編成を変える（車両部。両数は同じ。確かめるのは CarAssign.SetRinji）。</summary>
+    public void ChangeSets(string number, List<string> sets)
+    {
+        lock (_lock)
+            if (_entries.FirstOrDefault(e => e.Dia.Number == number && e.Sets.Count > 0) is { } e) e.Sets = sets;
+    }
+
     /// <summary>編成を充てた出庫の特発臨と、そこから後運用・列番の読み替え・次の特発臨をたどった列車（CarAssign に渡す）。</summary>
     public List<CarAssign.RinjiCars> DepotCars()
     {
-        List<(string Number, List<string> Sets)> depots;
+        List<(string Number, string Depot, List<string> Sets)> depots;
         Dictionary<string, string> into; // 元の列車 → その列車から立てた特発臨
         lock (_lock)
         {
-            depots = _entries.Where(e => e.Sets.Count > 0).Select(e => (e.Dia.Number, e.Sets)).ToList();
+            depots = _entries.Where(e => e.Sets.Count > 0).Select(e => (e.Dia.Number, e.Depot ?? "", e.Sets)).ToList();
             into = _entries.Where(e => e.From != null).GroupBy(e => e.From!).ToDictionary(g => g.Key, g => g.Last().Dia.Number);
         }
         return depots.Select(x =>
@@ -816,7 +823,7 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
                 if (first == null && d.Unyo != null && rail.BaseDia.ContainsKey(no)) first = d;
                 no = into.GetValueOrDefault(no) ?? d.Next?.Number ?? (rail.Turns.TurnOf(d) is { Kind: "折返", Number: { } t } ? t : null);
             }
-            return new CarAssign.RinjiCars { Number = x.Number, Parts = x.Sets.ToList(), Trains = trains, Unyo = first?.Unyo, From = first?.Number };
+            return new CarAssign.RinjiCars { Number = x.Number, Depot = x.Depot, Parts = x.Sets.ToList(), Trains = trains, Unyo = first?.Unyo, From = first?.Number };
         }).ToList();
     }
 

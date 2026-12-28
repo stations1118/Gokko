@@ -16,6 +16,8 @@ public sealed partial class CarAssign
     public sealed class RinjiCars
     {
         public string Number { get; set; } = "";
+        /// <summary>出庫した車庫（前の版の記録では空）。</summary>
+        public string Depot { get; set; } = "";
         public List<string> Parts { get; set; } = new();
         public List<string> Trains { get; set; } = new();
         public string? Unyo { get; set; }
@@ -78,20 +80,62 @@ public sealed partial class CarAssign
         lock (_lock)
         {
             Refresh();
-            var names = new HashSet<string>();
-            void Walk(string table)
-            {
-                if (!_tables.Rules.TryGetValue(table, out var list)) return;
-                foreach (var x in list.SelectMany(o => o.Body.Split('+')).Select(x => x.Trim()))
-                    if (names.Add(x)) Walk(x);
-            }
-            Walk(NaganoTable);
+            var names = NaganoNames();
             return (names.Where(_tables.Sets.ContainsKey).ToList(), Literals().Where(p => names.Contains($"[{p.Model} {p.Cars}両]")).ToList());
         }
     }
 
-    /// <summary>特発臨に充てる編成を確かめる（depot は出庫する車庫。「4321F」「4506F」「4310F」。編成番号のない車両は形式）。走行中・検査中・ほかの特発臨の編成は断る。</summary>
-    public (List<string>? Parts, int Cars, string? Error) CheckRinji(string depot, IReadOnlyList<string> items)
+    // 長野車の分類（表「長般-6」）からたどれる表と [形式 N両]
+    private HashSet<string> NaganoNames()
+    {
+        var names = new HashSet<string>();
+        void Walk(string table)
+        {
+            if (!_tables.Rules.TryGetValue(table, out var list)) return;
+            foreach (var x in list.SelectMany(o => o.Body.Split('+')).Select(x => x.Trim()))
+                if (names.Add(x)) Walk(x);
+        }
+        Walk(NaganoTable);
+        return names;
+    }
+
+    /// <summary>
+    /// 出庫の特発臨に充てた編成を、車両部が変える。両数は変えられない（ダイヤの両数・併結の相手が決まっているため）。text は「4506F+4310F」。
+    /// apply は、特発臨の側（TokuhatsuRinji）の編成を変える（サーバーの再起動で特発臨の一覧がなくなっていれば、ここの記録だけを変える）。
+    /// 返すのは、だめなときの理由（よければ null）。
+    /// </summary>
+    public string? SetRinji(string? number, string? text, Action<string, List<string>> apply)
+    {
+        var n = RailData.NormalizeTrain(number);
+        List<string> parts;
+        lock (_lock)
+        {
+            Refresh();
+            if (_state!.Rinji.FirstOrDefault(r => r.Number == n) is not { } r) return $"{n} は、編成を充てた特発臨ではありません";
+            var (checkedParts, cars, bad) = CheckRinji(r.Depot, (text ?? "").Split('+'), r);
+            if (checkedParts == null) return bad;
+            if (Parse(r.Parts)?.Sum(p => p.Cars) is { } was && was != cars) return $"特発臨 {n} は{was}両です（{string.Join("+", checkedParts)} は{cars}両）";
+            r.Parts = parts = checkedParts;
+            Note($"特発臨 {n} の編成を {string.Join("+", parts)} にする");
+            Save();
+        }
+        apply(n, parts);
+        return null;
+    }
+
+    /// <summary>編成を充てた出庫の特発臨（列番・つながった運行・充てた車両。画面の入力の枠に入れる値）。</summary>
+    public IReadOnlyList<(string Number, string? Unyo, string? From, bool Nagano, IReadOnlyList<string> Parts)> RinjiView()
+    {
+        lock (_lock)
+        {
+            Refresh();
+            return _state!.Rinji.Select(r => (r.Number, r.Unyo != null && r.From != null ? RinjiUnyo(r) : null, r.From, r.Depot == NaganoDepot,
+                (IReadOnlyList<string>)(Parse(r.Parts) ?? []).Select(p => p.Set ?? p.Model).ToList())).ToList();
+        }
+    }
+
+    /// <summary>特発臨に充てる編成を確かめる（depot は出庫する車庫。「4321F」「4506F」「4310F」。編成番号のない車両は形式）。走行中・検査中・ほかの特発臨の編成は断る。change は、充てた編成を変える特発臨（今の編成は残せる）。</summary>
+    public (List<string>? Parts, int Cars, string? Error) CheckRinji(string depot, IReadOnlyList<string> items, RinjiCars? change = null)
     {
         lock (_lock)
         {
@@ -116,7 +160,7 @@ public sealed partial class CarAssign
             var ids = parts.Where(p => p.Set != null).Select(p => p.Set!).ToList();
             if (ids.Distinct().Count() != ids.Count) return (null, 0, "同じ編成を2回入れています");
             var used = UsedBy();
-            foreach (var id in ids)
+            foreach (var id in ids.Where(id => change?.Parts.Contains(id) != true))
             {
                 if (OutText(id) is { } o) return (null, 0, $"{id} は{o}です");
                 if (used.TryGetValue(id, out var by)) return (null, 0, by.StartsWith(RinjiPrefix) ? $"{id} は{by} に充てています" : $"{id} は運行{by} で走行中です");

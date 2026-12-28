@@ -33,7 +33,7 @@ public sealed class CrewRoster
     public const string RelayKeyRole = "信号扱い";
     /// <summary>「運転課課長代理」は、運転課の画面で、催物用の臨時列車の申請を承認できる。</summary>
     public const string PlanningRole = "運転課課長代理";
-    /// <summary>「車両部」は、車両部の画面で、車両の割り当て（差し替え・検査を早める・次の日の計画）を扱える。司令が決めたものは変えられない（司令が優先）。</summary>
+    /// <summary>「車両部」は、車両部の画面で、車両の割り当て（差し替え・検査を早める・次の日の計画）を扱える。車両の変更は、司令ではなく車両部がする。</summary>
     public const string RollingStockRole = "車両部";
     /// <summary>
     /// 「管理者」は、管理キーなしで、ログインだけで勤怠管理の乗務員タブ（乗務員の登録・申請の受理・役職の付与など）を扱える。

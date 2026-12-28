@@ -4,7 +4,7 @@ using System.Text.Json;
 namespace Gokko.Server.Services;
 
 /// <summary>
-/// 日をまたぐ車両の運用。ロープレ時刻を2時間より前へ戻すと次の日（20時→6時など）。同じ日のうちは、決めた車両（手で決めたものも）をそのまま使う。
+/// 日をまたぐ車両の運用。ロープレ時刻を2時間より前へ戻すか（20時→6時など）、時計が動いて0時を越えたあと3時になると次の日。同じ日のうちは、決めた車両（手で決めたものも）をそのまま使う。
 ///
 /// ・Data/CarCycle.csv: 運用の輪。見出し「運行番号」「分類」「翌日の運行」「交換点」「1日の走行キロ（目安）」。
 ///   運行 N の編成は、次の日に「翌日の運行」へそのまま入る（駅で留置・路線の外・車庫で夜を越す、どれも同じ）。
@@ -53,12 +53,16 @@ public sealed partial class CarAssign
         public int InspectVersion { get; set; }
         /// <summary>最後に見たロープレ時刻（"HH:mm:ss"）。これより2時間以上前に設定し直したら次の日。</summary>
         public string? LastGameTime { get; set; }
+        /// <summary>時計が動いて0時を越え、まだ次の日にしていない（3時になったら次の日にする）。</summary>
+        public bool PastMidnight { get; set; }
+        /// <summary>夜のうちに［次の日へ］を押した。このあと0時を越えても、その夜の分はもう進めてある。</summary>
+        public bool NightDone { get; set; }
         public Dictionary<string, DayRun> Today { get; set; } = new();
-        /// <summary>司令が手で決めたもの（運行番号 → 編成番号・「形式 N両」）。次の日に、実際に走った車両として輪へつなぐ。</summary>
+        /// <summary>手で決めたもの（運行番号 → 編成番号・「形式 N両」）。次の日に、実際に走った車両として輪へつなぐ。</summary>
         public Dictionary<string, List<string>> Manual { get; set; } = new();
-        /// <summary>手で決めたのは誰か（運行番号 → 「司令」「車両部」）。司令が決めたものは、車両部の画面から変えられない。</summary>
+        /// <summary>手で決めたのは誰か（運行番号 → 「車両部」。前の版の記録には「司令」もある）。</summary>
         public Dictionary<string, string> ManualBy { get; set; } = new();
-        /// <summary>車両部の、次の日の計画（次の日の運行番号 → 編成番号）。車庫で夜を越す運行だけ。次の日になったら消す。</summary>
+        /// <summary>車両部の、次の日の計画（次の日の運行番号 → 編成番号・「形式 N両」）。車庫で夜を越す運行だけ。次の日になったら消す。</summary>
         public Dictionary<string, List<string>> Plan { get; set; } = new();
         /// <summary>車両部の週予定の差し替え（CarAssign.Week.cs）。その日になったら当て、過ぎた日のものは消す。</summary>
         public List<WeekChange> Week { get; set; } = new();
@@ -209,8 +213,8 @@ public sealed partial class CarAssign
         FlushTrials();
     }
 
-    /// <summary>1分ごとに、今のロープレ時刻を覚えておく（サーバーを起動し直したあとでも、次の日を見分けられるように）。</summary>
-    private void Tick()
+    /// <summary>1分ごとに、今のロープレ時刻を記録し、0時を越えて3時になったら次の日にする（記録は、サーバーを起動し直したあとでも次の日を見分けるため）。</summary>
+    public void Tick()
     {
         try
         {
@@ -218,12 +222,48 @@ public sealed partial class CarAssign
             {
                 Refresh();
                 if (_state == null || _clock.Now is not { } now) return;
+                if (_clock.Generation != _generation) return; // 読んでいる間に時刻を設定した: 次の Refresh で見る
+                var before = _state.PastMidnight;
+                var next = DayTurned(now, set: false);
                 _state.LastGameTime = now.ToString(@"hh\:mm\:ss");
+                if (next) Proceed();
+                else if (_state.PastMidnight != before) Save();
                 if (DateTime.UtcNow - _savedUtc > TimeSpan.FromMinutes(10)) Save();
             }
             FlushTrials();
         }
         catch (Exception ex) { _log?.LogWarning(ex, "車両の割り当て: 時刻を覚えられませんでした"); }
+    }
+
+    private static readonly TimeSpan DayStart = TimeSpan.FromHours(3); // 終電のあと。0時を越えた日は、ここで次の日にする
+    private static readonly TimeSpan Evening = TimeSpan.FromHours(20); // 0時を越えたあとにこれ以降へ戻したら、同じ日の夜に戻したものとする
+
+    /// <summary>
+    /// 前に見た時刻（LastGameTime）から now になって、次の日にするか（_lock の中で）。set は、時計が動いたのではなく時刻を設定し直したとき。
+    /// ・設定し直したとき: 2時間より前へ戻したら次の日。0時を越えたあとなら、3時以降にしたら次の日（夜の時刻に戻したら同じ日のまま）
+    /// ・時計が動いたとき: 0時を越えたことを記録し、3時になったら次の日
+    /// </summary>
+    private bool DayTurned(TimeSpan now, bool set)
+    {
+        var st = _state!;
+        if (!TimeSpan.TryParse(st.LastGameTime, out var last)) return false;
+        if (set)
+        {
+            if (now >= DayStart && now < Evening) st.NightDone = false;
+            if (!st.PastMidnight) return now < last - TimeSpan.FromHours(2);
+            if (now < DayStart) return false;
+            st.PastMidnight = false;
+            return now < Evening;
+        }
+        // 0時を越えると、時刻が大きく戻る（PC の時計合わせによる少しの戻りは数えない）
+        if (now < last - TimeSpan.FromHours(12))
+        {
+            if (st.NightDone) st.NightDone = false;
+            else st.PastMidnight = true;
+        }
+        if (!st.PastMidnight || now < DayStart) return false;
+        st.PastMidnight = false;
+        return true;
     }
 
     private void FlushTrials()
@@ -252,6 +292,7 @@ public sealed partial class CarAssign
         if (generation == _generation && _state != null) { CheckFerryBookings(); return; }
         _generation = generation;
         _tables = Tables.Load(_dataDir);
+        _naganoSets = NaganoNames().SelectMany(t => _tables.Sets.GetValueOrDefault(t) ?? []).Select(p => p.Set!).ToHashSet();
         _day = DayTables.Load(_dataDir);
         var problems = new List<string>();
         var advanced = false;
@@ -263,7 +304,7 @@ public sealed partial class CarAssign
             _state = new DayState { InspectVersion = CurrentInspect };
             _log?.LogInformation("車両の割り当て: {File} がないので、1日目から始めます", DaysFile);
         }
-        else if (now is { } n && TimeSpan.TryParse(_state.LastGameTime, out var last) && n < last - TimeSpan.FromHours(2))
+        else if (now is { } n && DayTurned(n, set: generation != _clock.ResumedGeneration))
         {
             Advance(problems);
             advanced = true;
@@ -294,17 +335,24 @@ public sealed partial class CarAssign
         lock (_lock)
         {
             Refresh();
-            var problems = new List<string>();
-            Advance(problems);
-            Fixup(problems);
-            InspectLeftover();
-            Build();
-            Save();
-            ApplyBookings();
-            _problems = [.. _tables.Problems, .. _day.Problems, .. problems];
-            PinWeek();
+            Proceed();
+            if (_clock.Now >= Evening) { _state!.NightDone = true; Save(); }
         }
         FlushTrials();
+    }
+
+    /// <summary>時刻の設定によらずに次の日にする（_lock の中で、Refresh のあと。このあと FlushTrials を呼ぶ）。</summary>
+    private void Proceed()
+    {
+        var problems = new List<string>();
+        Advance(problems);
+        Fixup(problems);
+        InspectLeftover();
+        Build();
+        Save();
+        ApplyBookings();
+        _problems = [.. _tables.Problems, .. _day.Problems, .. problems];
+        PinWeek();
     }
 
     /// <summary>司令用管理画面の［1日目からやり直す］。走行キロ・検査の予定も決め直す。</summary>
@@ -332,7 +380,7 @@ public sealed partial class CarAssign
 
     /// <summary>
     /// 修繕（車両故障など）: その編成を、今日から days 日のあいだ車庫から出さない（0 なら修繕を取り消す）。
-    /// 今日走っている運行はそのまま（司令が差し替える）。次の日には、その運行の輪に車庫から別の編成を出す。
+    /// 今日走っている運行はそのまま（当日運用で差し替える）。次の日には、その運行の輪に車庫から別の編成を出す。
     /// </summary>
     public string? SetRepair(string? set, int days)
     {
@@ -366,6 +414,7 @@ public sealed partial class CarAssign
     {
         var st = _state!;
         var newDay = st.Day + 1;
+        (st.PastMidnight, st.NightDone) = (false, false);
         _dayChanges++;
         _returnLap.Clear();
         var random = Rng;
@@ -387,6 +436,7 @@ public sealed partial class CarAssign
             foreach (var (u, sets) in wk.Runs[1].OrderBy(kv => kv.Key, Gokko.Common.Unyo.Comparer))
             {
                 var (kind, prev) = wk.Src[1].GetValueOrDefault(u, ("depot", ""));
+                if (kind == "chain" && sets.Count == 0) continue; // 編成番号のない車両だけの運行は、下でつなぐ
                 DayRun run;
                 if (kind == "chain")
                 {
@@ -394,7 +444,7 @@ public sealed partial class CarAssign
                     var tokens = was != null && was.Where(p => p.Set != null).Select(p => p.Set!).SequenceEqual(sets) ? Tokens(was) : sets.ToList();
                     run = new DayRun { Parts = tokens, Outcome = swaps.TryGetValue(prev, out var sw) ? $"{RinjiPrefix}{sw.Number} で交換" : (_manual.GetValueOrDefault(SourceOf(prev, moves)) ?? _byUnyo.GetValueOrDefault(SourceOf(prev, moves)))?.Outcome ?? "", From = $"運行{prev} から" };
                 }
-                else if (kind == "plan") run = new DayRun { Parts = sets.ToList(), Outcome = FromPlan, From = $"{FromPlan}（車庫で交換）" };
+                else if (kind == "plan") run = new DayRun { Parts = st.Plan[u].ToList(), Outcome = FromPlan, From = $"{FromPlan}（車庫で交換）" };
                 else if (kind == "week") run = new DayRun { Parts = sets.ToList(), From = $"{FromWeek}（車庫で交換）" };
                 else
                 {
@@ -420,6 +470,7 @@ public sealed partial class CarAssign
             if (!_day.Cycle.TryGetValue(u, out var c) || c.Next.Length == 0 || parts.Count == 0 || parts.Any(p => p.Set != null) || next.ContainsKey(c.Next) || c.Exchange) continue;
             if (c.DepotNight && (swaps.ContainsKey(u) || IsFallback(SourceOf(u, moves)))) continue;
             if (c.DepotNight && parts.Any(p => (p.Model == ExpressModel) != (TableOf(c.Next) == ExpressTable))) continue; // 手で入れた特急と一般の相互の充当は、車庫で夜を越すところでやめる
+            if (c.DepotNight && LooseOff(parts, u, moves)) continue; // 手で入れた長野車も同じ
             next[c.Next] = new DayRun { Parts = Tokens(parts), Outcome = swaps.TryGetValue(u, out var sw) ? $"{RinjiPrefix}{sw.Number} で交換" : (_manual.GetValueOrDefault(SourceOf(u, moves)) ?? _byUnyo.GetValueOrDefault(SourceOf(u, moves)))?.Outcome ?? "", From = $"運行{u} から" };
         }
         st.Week.RemoveAll(w => w.Day < newDay);
