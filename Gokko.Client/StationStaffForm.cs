@@ -116,7 +116,9 @@ public sealed partial class StationStaffForm : Form
         _clockButton.Click += (_, _) => _clock.Toggle();
         clockRow.Controls.Add(_clockLabel);
         clockRow.Controls.Add(_clockButton);
+        clockRow.Controls.Add(_pinBox);
         page.Controls.Add(clockRow);
+        page.Controls.Add(BuildDevices());
 
         page.Controls.Add(Field("勤務駅", _stationBox, 10));
         page.Controls.Add(Field("担当ホーム", _platformBox, 4));
@@ -146,9 +148,7 @@ public sealed partial class StationStaffForm : Form
 
         // 窓の大きさ: 幅は盤（＋左右の余白とスクロールバー）まで縮められる。高さは足りなければスクロールする
         var width = _switch.Width + page.Padding.Horizontal + SystemInformation.VerticalScrollBarWidth;
-        Controls.Add(BuildDevices()); // 非常停止ボタンとトランシーバーは右の列
-        width += DeviceColumnWidth;
-        ClientSize = new Size(width, 760);
+        ClientSize = new Size(width, 800);
         MinimumSize = new Size(width + (Width - ClientSize.Width), 360);
         page.Controls.Add(talk);
         page.Controls.Add(_micBar);
