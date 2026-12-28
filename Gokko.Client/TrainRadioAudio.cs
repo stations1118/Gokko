@@ -8,7 +8,7 @@ namespace Gokko.Client;
 /// <summary>
 /// 列車無線の音。自分が通話の当事者の間だけマイクを開いて送り、聞こえる通話の音声を、話している人ごとに流す。
 /// ・マイク: エコー除去（選んだとき）→ 感度 → ノイズゲート（小さい音は送らない）
-/// ・受話: 人ごとの音量 × 受話音量。無線風の音（選んだとき）。防護無線の受報中は小さくする
+/// ・受話: 人ごとの音量 × 受話音量。無線風の音（選んだとき）。防護無線の受報中も音量は変えない
 /// （共同制作者の「列車無線」のパーツをもとに、音の設定を足したもの）
 /// </summary>
 public sealed class TrainRadioAudio : VoiceAudioBase, ISoundSettingsAudio
@@ -30,7 +30,6 @@ public sealed class TrainRadioAudio : VoiceAudioBase, ISoundSettingsAudio
     private volatile bool _micTest;
 
     private volatile TrainRadioState? _state;
-    private volatile float _duck = 1f;
     private volatile float _micLevel;
     private volatile string _micKind = "";
 
@@ -71,12 +70,11 @@ public sealed class TrainRadioAudio : VoiceAudioBase, ISoundSettingsAudio
     protected override string OutputDeviceId => _settings.RadioOutputDeviceId ?? "";
 
     /// <summary>無線機の画面から 50ms ごとに呼ぶ。状態に合わせてマイク・呼出音・声をそろえる。</summary>
-    public void Synchronize(TrainRadioState? state, bool online, bool protectionAlarm)
+    public void Synchronize(TrainRadioState? state, bool online)
     {
         if (_disposed) return;
         _state = online ? state : null;
         _online = online;
-        _duck = protectionAlarm ? .18f : 1f;
         _micLevel *= .8f;
 
         EnsureOutput("受話の音を出せません: ", _ring, _chime, _answerChime);
@@ -133,7 +131,7 @@ public sealed class TrainRadioAudio : VoiceAudioBase, ISoundSettingsAudio
             _chime.Start(broadcast.DispatchNotice);
         }
 
-        _chime.Gain = volume * _duck; // 防護受報中は小さく（防護の警報を優先）
+        _chime.Gain = volume;
 
         // 呼出に応答して通話が始まった（どちらからの呼出でも）: 当事者の乗務員と司令員で1回鳴らす（スマホが受話器なら、スマホで鳴る）
         if (_state is { MyCall: { AnsweredId: > 0 } answered } s0
@@ -144,13 +142,13 @@ public sealed class TrainRadioAudio : VoiceAudioBase, ISoundSettingsAudio
             if (!s0.PhoneLinked) _answerChime.Start(false);
         }
 
-        _answerChime.Gain = volume * _duck;
+        _answerChime.Gain = volume;
         var myBroadcast = _state?.MyCall is { IsBroadcast: true };
 
         // 呼出音: 司令員に、応答待ちの呼出があるとき（通話中は小さく。一斉通告中は鳴らさない）
         // 運転士・車掌には、司令員からの個別呼出の着信音
         var ringing = online && ((_state is { IsDispatcher: true, Requests.Count: > 0 } && !myBroadcast) || _state?.Incoming != null);
-        _ring.Gain = ringing && !_answerChime.Playing ? (_state!.MyCall != null ? .18f : .65f) * volume * _duck : 0f;
+        _ring.Gain = ringing && !_answerChime.Playing ? (_state!.MyCall != null ? .18f : .65f) * volume : 0f;
 
         // マイク: 自分が通話の当事者のとき（一斉通告なら司令員だけ。チャイムを待たずにすぐ開く）。音の設定のテスト中も開く
         _micWanted = online && _state?.MyCall != null && !_state.PhoneLinked; // スマホを受話器にしているあいだは開かない
@@ -171,9 +169,9 @@ public sealed class TrainRadioAudio : VoiceAudioBase, ISoundSettingsAudio
 
     private volatile HashSet<string> _mine = new();
 
-    /// <summary>声の大きさ: 話者として入っている通話なら受話音量、聞いているだけなら ListenVolume。× 人ごとの音量。防護受報中は小さく。</summary>
+    /// <summary>声の大きさ: 話者として入っている通話なら受話音量、聞いているだけなら ListenVolume。× 人ごとの音量。</summary>
     private float VoiceGain(string senderId, string key) =>
-        Math.Clamp(_mine.Contains(senderId) ? _settings.Volume : _settings.ListenVolume, 0, 1) * _duck * SpeakerVolume(key);
+        Math.Clamp(_mine.Contains(senderId) ? _settings.Volume : _settings.ListenVolume, 0, 1) * SpeakerVolume(key);
 
     /// <summary>人ごとの音量（社員番号ごと。なければ 1）。</summary>
     public float SpeakerVolume(string key) =>
@@ -280,7 +278,7 @@ public sealed class TrainRadioAudio : VoiceAudioBase, ISoundSettingsAudio
     public void Suspend()
     {
         _held = false;
-        Synchronize(null, false, false);
+        Synchronize(null, false);
         RemoveVoices(_voices);
     }
 

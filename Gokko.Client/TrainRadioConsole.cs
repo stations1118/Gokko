@@ -740,7 +740,7 @@ public sealed class TrainRadioConsole : Form
         RefreshTextCalls();
         UpdateProtectionMonitor();
         // 無線機を閉じて（隠して）いても、聞こえる通話・一斉通告・呼出音は流す（×で閉じたときは自分の通話だけ終える）
-        _audio.Synchronize(_state, _online, _alarm() || _monitorUnconfirmed);
+        _audio.Synchronize(_state, _online);
         if (!_volume.Capture && Math.Abs(_volume.Value - _settings.Volume) > 0.001f) _volume.Value = _settings.Volume; // ほかの画面で変えた受話音量
         RefreshDispatcherKeys();
         var my = _state?.MyCall;

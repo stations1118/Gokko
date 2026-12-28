@@ -100,7 +100,7 @@ internal sealed class RadioVoice : ISampleProvider
 
     public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(Rate, 1);
 
-    /// <summary>人ごとの音量 × 受話音量 × 防護受報中の下げ。</summary>
+    /// <summary>人ごとの音量 × 受話音量。</summary>
     public volatile float Gain = 1f;
 
     public volatile bool Effect = true;
