@@ -335,6 +335,7 @@ public sealed partial class CarAssign
         lock (_lock)
         {
             Refresh();
+            if (_clock.Now is { } now) _state!.LastGameTime = now.ToString(@"hh\:mm\:ss"); // 0時を越えた直後（次の Tick の前）に押しても、その0時越えをあとで数えない
             Proceed();
             if (_clock.Now >= Evening) { _state!.NightDone = true; Save(); }
         }

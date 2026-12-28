@@ -987,6 +987,20 @@ public static class CarInspectCheck
         need(w.Cars.SetManual("30", two[1]) != null, "特発臨に充てた編成を、ほかの運行に入れられる");
         w.Reload();
         need(w.Cars.RinjiView().Single().Parts.Single() == two[1], "変えた編成が、起動し直すと元に戻る");
+
+        // 日が進むと前の日の特発臨は終わる。取り消して同じ列番で立て直したものは、新しい特発臨として受け取る
+        List<CarAssign.RinjiCars> live = [new() { Number = "回9999", Depot = "江原検", Parts = [two[1]], Trains = ["回9999"] }];
+        w.Cars.SyncRinji(live);
+        w.Cars.NextDay();
+        w.Cars.SyncRinji(live);
+        need(w.Cars.RinjiView().Count == 0, "前の日の特発臨が、次の日にも残る");
+        w.Cars.SyncRinji([]);
+        w.Cars.SyncRinji(live);
+        need(w.Cars.RinjiView().Count == 1, "次の日に同じ列番で立て直した特発臨を、受け取らない");
+        w.Cars.SyncRinji([]);
+        w.Cars.NextDay();
+        w.Cars.SyncRinji(live);
+        need(w.Cars.RinjiView().Count == 1, "前の日に取り消した列番の特発臨を、次の日に受け取らない");
     }
 
     private static void Nagano(string dir, Action<bool, string> need)
@@ -1087,6 +1101,7 @@ public static class CarInspectCheck
                     w.Game.Resume(running ? new TimeSpan((now + TimeSpan.FromMinutes(2)).Ticks % TimeSpan.TicksPerDay) : now, running, speed);
                 }
                 else if (x == "待") Run(600);
+                else if (x == "未") w.Time.Now += TimeSpan.FromMinutes(1 / speed); // 次の Tick の前
                 else if (x[0] == '>')
                 {
                     var left = (TimeSpan.Parse(x[1..]) - w.Game.Now!.Value).TotalMinutes;
@@ -1115,6 +1130,8 @@ public static class CarInspectCheck
         Case("23:00 >00:30 次 >03:30", 1);
         Case("23:00 >00:30 次 05:30", 1);
         Case("23:30 次 >03:30", 1);
+        Case("23:50 >23:59 未 次 >03:30", 1); // 0時を越えた直後、次の Tick の前に押す
+        Case("23:50 >23:59 未 次 05:30", 1);
         Case("23:30 次 >03:30 >03:20", 2);
         Case("10:00 次 >03:30", 2);
         Case("23:59 再 >02:00", 0);

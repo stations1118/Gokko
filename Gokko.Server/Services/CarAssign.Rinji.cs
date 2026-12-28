@@ -34,6 +34,7 @@ public sealed partial class CarAssign
         {
             Refresh();
             var st = _state!;
+            _rinjiEnded.IntersectWith(live.Select(r => r.Number)); // 取り消したあと、次の日に同じ列番で立て直したものは新しい特発臨
             live = live.Where(r => !_rinjiEnded.Contains(r.Number)).ToList();
             static string Key(IEnumerable<RinjiCars> l) => string.Join("/", l.Select(r => $"{r.Number}:{string.Join("+", r.Parts)}:{r.Unyo}:{r.From}:{string.Join(",", r.Trains)}"));
             var before = Key(st.Rinji);
@@ -65,7 +66,7 @@ public sealed partial class CarAssign
     // 次の日にした・1日目からやり直した: その日の特発臨は使い終わった（_lock の中で）
     private void EndRinji(DayState st)
     {
-        _rinjiEnded.UnionWith(_rinjiSeen);
+        _rinjiEnded.UnionWith(st.Rinji.Select(r => r.Number).Where(_rinjiSeen.Contains));
         st.Rinji.Clear();
         EndTurns(st);
     }
