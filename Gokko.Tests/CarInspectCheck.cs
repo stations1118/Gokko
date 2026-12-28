@@ -577,7 +577,7 @@ public static class CarInspectCheck
         need(express.All(s => LimitOf("68", s) != null) && LimitOf("40", "4801F") != null, "所定の運行に急行系を入れても注意が出ない");
         var onBase = new[] { ("回9968", "68"), ("回9940", "40") }.Select(x => Approve(x.Item1, x.Item2, true, "13:00:00", 13, "")).ToList();
         foreach (var g in onBase) need(temp.Apply(g, true) is null, "所定と同じ運行番号の臨時列車を適用できない");
-        bool Quiet(string? t) => t == null || t.Contains("中です"); // 編成がたまたま検査中なら、その注意は出る
+        bool Quiet(string? t) => t == null || !t.Contains("運行にしか") && !t.Contains("使える形式"); // 編成がたまたま検査中や試運転待ちなら、その注意は出る
         need(express.All(s => Quiet(LimitOf("68", s))) && Quiet(LimitOf("40", "4801F")), "臨時列車の運行に急行系を入れると注意が出る");
         foreach (var g in onBase) temp.Apply(g, false);
         need(express.All(s => LimitOf("68", s) != null), "臨時列車を取り消しても注意が戻らない");
@@ -885,6 +885,8 @@ public static class CarInspectCheck
                 need(w.Cars.SetManual(u, id, CarAssign.ByRollingStock) is null, $"{id} を運行{u} に手で入れられない");
                 need(w.Cars.Of(u) is { } a && w.Cars.Limit(a) is null, $"運行{u} の {id} に注意が出る（{w.Cars.Limit(w.Cars.Of(u)!)}）");
             }
+            // 路線の外や駅で夜を越すうちは、続きの運行に残る
+            var away = moves.ToDictionary(x => x.Set, x => Away(w, x.Unyo));
             for (var i = 1; i <= 6; i++)
             {
                 w.Cars.NextDay();
@@ -893,13 +895,36 @@ public static class CarInspectCheck
                 foreach (var (pool, _, id) in moves)
                 {
                     foreach (var a in list.Where(a => a.Parts.Any(p => p.Set == id)))
-                        need(Fits(pool, a.Table), $"{i}日後に {id} が自動で運行{a.Unyo} に入る");
+                        need(Fits(pool, a.Table) || away[id].Contains(a.Unyo), $"{i}日後に {id} が自動で運行{a.Unyo} に入る");
                     foreach (var c in week.Rows.First(r => r.Set == id).Cells.Where(c => c.Unyo.Length > 0))
-                        need(Fits(pool, week.Unyos.First(x => x.Unyo == c.Unyo).Table), $"{i}日後の週予定で {id} が自動で運行{c.Unyo} に入る");
+                        need(Fits(pool, week.Unyos.First(x => x.Unyo == c.Unyo).Table) || away[id].Contains(c.Unyo), $"{i}日後の週予定で {id} が自動で運行{c.Unyo} に入る");
                 }
-                if (i == 1) need(new[] { "70", "72", "4" }.All(u => list.FirstOrDefault(a => a.Unyo == u) is { Parts.Count: > 0 } a && a.Cars == (u == "4" ? 6 : 4)), "抜けたあとの運行が、ふだんの組成で埋まらない");
+                if (i == 1 && away.Values.All(x => x.Count == 0)) need(new[] { "70", "72", "4" }.All(u => list.FirstOrDefault(a => a.Unyo == u) is { Parts.Count: > 0 } a && a.Cars == (u == "4" ? 6 : 4)), "抜けたあとの運行が、ふだんの組成で埋まらない");
             }
         }
+        // 車庫の外で夜を越す運行に入れた分類の違う編成は、車庫に戻るまで続きの運行に残る（編成が駅から車庫へ移らない）
+        var stayed = 0;
+        foreach (var pool in new[] { "4600形4連", "50000形", "江原4連" })
+        {
+            using var w = new World(dir, 1);
+            var id = Idle(w, pool);
+            var table = w.Cars.Week().Unyos.ToDictionary(x => x.Unyo, x => x.Table);
+            var start = w.Cars.Days().Links.Keys.Order().FirstOrDefault(x => table.TryGetValue(x, out var t) && !Fits(pool, t)
+                && Away(w, x) is { Count: > 0 } r && r.All(table.ContainsKey) && w.Cars.SetManual(x, id, CarAssign.ByRollingStock) is null);
+            if (start == null) continue;
+            var path = Away(w, start);
+            stayed++;
+            foreach (var next in path)
+            {
+                w.Cars.NextDay();
+                w.Duty();
+                need(w.RunOf(id) == next && w.Cars.Of(next) is { } a && w.Cars.Limit(a) is null, $"車庫の外で夜を越した {id} が運行{next} に続かないか、注意が出る（{w.RunOf(id)}）");
+            }
+            w.Cars.NextDay();
+            need(w.Cars.All().List.Where(a => a.Parts.Any(p => p.Set == id)).All(a => Fits(pool, a.Table)), $"車庫に戻ったあとも、{id} が自動で続く");
+        }
+        need(stayed > 0, "車庫の外で夜を越す、分類の違う運行がない");
+
         // 週予定で決めた日は、そのとおりに入って注意が出ない
         foreach (var pool in new[] { "4600形4連", "50000形", "江原4連" })
         {
@@ -915,9 +940,20 @@ public static class CarInspectCheck
             if (pool == "江原4連") need(w.Cars.SetWeek(1, Idle(w, "江原2連"), u, false, CarAssign.ByRollingStock) is null, "週予定で一般車を特急の6両に足せない");
             w.Cars.NextDay();
             need(w.RunOf(id) == u && w.Cars.Of(u) is { } a && w.Cars.Limit(a) is null, $"週予定で充てた {id} が運行{u} に入らないか、注意が出る");
+            var stays = Away(w, u);
             w.Cars.NextDay();
-            need(w.Cars.All().List.Where(a => a.Parts.Any(p => p.Set == id)).All(a => Fits(pool, a.Table)), $"週予定の日のあとも、{id} が自動で続く");
+            need(w.Cars.All().List.Where(a => a.Parts.Any(p => p.Set == id)).All(a => Fits(pool, a.Table) || stays.Contains(a.Unyo)), $"週予定の日のあとも、{id} が自動で続く");
         }
+    }
+
+    /// <summary>その運行から、車庫で夜を越すまでに続く運行（車庫の外で夜を越さなければ空）。</summary>
+    private static List<string> Away(World w, string unyo)
+    {
+        var depot = File.ReadLines(Path.Combine(w.Dir, "CarCycle.csv")).Select(l => l.Split(',')).Where(x => x.Length > 4 && x[4].Contains("車庫")).Select(x => x[0]).ToHashSet();
+        var links = w.Cars.Days().Links;
+        var path = new List<string>();
+        for (var u = unyo; path.Count < 20 && links.TryGetValue(u, out var l) && !l.Exchange && !depot.Contains(u) && l.Next.Length > 0; u = l.Next) path.Add(l.Next);
+        return path;
     }
 
     private sealed class World : IDisposable
