@@ -38,6 +38,12 @@ public static class StationDeviceSizeCheck
             Need(StationDeviceSize.Limit(9, at100, frame, new Size(9999, 9999)) == StationDeviceSize.MaxZoom, "最大より大きくなる");
         }
 
+        Need(StationDeviceSize.Limit(2, new Size(233, 500), frame, new Size(400, 2000)) == 1.56, "幅で制限されない");
+        var screen = new Rectangle(0, 0, 1920, 1040);
+        Point Keep(int x, int y) => StationDeviceSize.KeepInside(new Rectangle(x, y, 300, 700), screen, 8);
+        Need(Keep(100, 700) == new Point(100, 348) && Keep(1900, 50) == new Point(1628, 50) && Keep(-200, -50) == new Point(-8, 0), "画面の外に残る");
+        Need(Keep(-8, 100) == new Point(-8, 100) && Keep(1628, 348) == new Point(1628, 348), "端に寄せた位置が動く");
+
         foreach (var b in bad) Console.WriteLine("  NG " + b);
         Console.WriteLine(bad.Count == 0 ? "駅係員のウィンドウの大きさ: 合格" : $"駅係員のウィンドウの大きさ: 不合格 {bad.Count}件");
         return bad.Count == 0 ? 0 : 1;

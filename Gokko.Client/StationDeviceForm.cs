@@ -15,13 +15,17 @@ internal sealed class StationDeviceForm : Form
     private double _zoom, _shownZoom = 1; // 選んだ拡大率と、画面に収めた実際の拡大率
     private bool _quiet, _loaded, _fitting, _sizing;
     private Point? _dragFrom;
-    private double _dragZoom;
+    private double _dragZoom, _zoomBeforeDrag;
+    private Size _sizeBeforeDrag;
 
     /// <summary>閉じるボタンで隠した。</summary>
     public event Action? HiddenByUser;
 
     /// <summary>移動した。</summary>
     public event Action<Point>? Moved;
+
+    /// <summary>右クリックのメニューを開く（開いている間は、キーを離したことが届かない）。</summary>
+    public event Action? MenuOpening;
 
     /// <summary>拡大率を変えた。</summary>
     public event Action<double>? ZoomChanged;
@@ -66,6 +70,7 @@ internal sealed class StationDeviceForm : Form
         _zoomItem.DropDownItems.AddRange([zoomOut, zoomReset, zoomIn]);
         ContextMenuStrip = new ContextMenuStrip();
         ContextMenuStrip.Items.Add(_zoomItem);
+        ContextMenuStrip.Opening += (_, _) => MenuOpening?.Invoke();
         KeyUp += (_, e) => KeyInput?.Invoke(e.KeyCode, false);
     }
 
@@ -111,8 +116,8 @@ internal sealed class StationDeviceForm : Form
             keepOnScreen |= size.Height > Height;
             Size = size;
             if (!keepOnScreen) return;
-            var area = Screen.FromControl(this).WorkingArea;
-            Location = new Point(Math.Max(area.Left, Math.Min(Left, area.Right - Width)), Math.Max(area.Top, Math.Min(Top, area.Bottom - Height)));
+            // 縁の見えない部分は、画面の外に出ていてよい（端にぴったり寄せた位置を動かさない）
+            Location = StationDeviceSize.KeepInside(Bounds, Screen.FromControl(this).WorkingArea, Frame.Width / 2);
         }
         finally
         {
@@ -123,10 +128,8 @@ internal sealed class StationDeviceForm : Form
     protected override void OnLoad(EventArgs e)
     {
         base.OnLoad(e);
-        _fitting = true;
-        Size = LayoutPicture(); // 前の位置のまま出す
-        _fitting = false;
         _loaded = true;
+        Fit(keepOnScreen: true); // 前より狭い画面でも、押せる所が外に出ないように
     }
 
     protected override void OnResize(EventArgs e)
@@ -163,6 +166,8 @@ internal sealed class StationDeviceForm : Form
         {
             _sizing = true;
             _dragZoom = _shownZoom;
+            _zoomBeforeDrag = _zoom;
+            _sizeBeforeDrag = Size;
             _dragFrom ??= Cursor.Position; // キーボードで大きさを変えるとき
         }
 
@@ -202,7 +207,8 @@ internal sealed class StationDeviceForm : Form
     protected override void OnResizeEnd(EventArgs e)
     {
         base.OnResizeEnd(e);
-        var sized = _sizing;
+        var sized = _sizing && Size != _sizeBeforeDrag;
+        if (_sizing && !sized) _zoom = _zoomBeforeDrag; // Esc で取り消すと、Windows が元の大きさに戻す
         _sizing = false;
         _dragFrom = null;
         Fit(keepOnScreen: sized); // 別のモニターへ移したときも、その画面に収める

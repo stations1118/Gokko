@@ -29,6 +29,11 @@ internal static class StationDeviceSize
         };
     }
 
+    /// <summary>作業領域の中に収まる位置。上端は必ず中に入れ、左右と下は edge まで外に出てよい。</summary>
+    public static Point KeepInside(Rectangle window, Rectangle area, int edge) => new(
+        Math.Max(area.Left - edge, Math.Min(window.Left, area.Right + edge - window.Width)),
+        Math.Max(area.Top, Math.Min(window.Top, area.Bottom + edge - window.Height)));
+
     /// <summary>大きさを変えたウィンドウの矩形。つかんだ側と反対の端・角は動かさない。</summary>
     public static Rectangle Anchor(Rectangle old, int edge, Size size) => new(
         edge is 1 or 4 or 7 ? old.Right - size.Width : old.Left,

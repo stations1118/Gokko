@@ -101,6 +101,7 @@ public sealed partial class StationStaffForm
         form.ZoomChanged += z => { saveZoom(z); _config.Save(); };
         form.KeyInput = (key, down) => OnStationBinding(key.ToString(), down);
         form.Deactivate += (_, _) => ReleaseKeys();
+        form.MenuOpening += ReleaseKeys;
         return form;
     }
 
