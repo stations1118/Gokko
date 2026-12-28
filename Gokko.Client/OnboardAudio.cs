@@ -416,7 +416,8 @@ public sealed class OnboardAudio : VoiceAudioBase, ISoundSettingsAudio
             if (!_voices.TryGetValue(key, out var voice))
             {
                 // 駅係員の放送は、聞く人の列車の形式ではなく、ホームの拡声器の音
-                voice = new OnboardVoice(key.Channel, key.Channel == OnboardChannel.Station ? SpeakerProfile.StationPa : SpeakerProfile.Of(_carModel), ranged)
+                voice = new OnboardVoice(key.Channel, key.Channel == OnboardChannel.Station ? SpeakerProfile.StationPa : SpeakerProfile.Of(_carModel), ranged,
+                    _settings.RadioEffect ? _settings.EffectStrength : null)
                 {
                     Gain = VoiceGain(key, ranged, Math.Clamp(_settings.BroadcastVolume, 0, 2), Math.Clamp(_settings.IntercomVolume, 0, 2)) * (far ? FarGain : 1f),
                     Absorb = Absorb,
@@ -543,7 +544,8 @@ internal sealed class OnboardVoice : ISampleProvider
 
     public long LastPacketTick { get; private set; } = Environment.TickCount64;
 
-    public OnboardVoice(OnboardChannel channel, SpeakerProfile profile, bool ranged = false)
+    /// <param name="radioStrength">トランシーバーの「無線風」の強さ（列車無線と同じ設定。切っていれば null）。</param>
+    public OnboardVoice(OnboardChannel channel, SpeakerProfile profile, bool ranged = false, float? radioStrength = null)
     {
         _channel = channel;
         Ranged = ranged;
@@ -559,6 +561,11 @@ internal sealed class OnboardVoice : ISampleProvider
             OnboardChannel.Inside => (new[] { Biquad.HighPass(p.InsideLow, Rate), Biquad.LowPass(ih, Rate) }, new Reverb(Reverb.Car), p.InsideDrive, p.Level),
             // 引き継ぎの会話: 目の前の人の声（スピーカーや電話の音にしない）
             OnboardChannel.Handover => (new[] { Biquad.HighPass(100, Rate) }, (Reverb?)null, 0f, 1f),
+            // トランシーバー: 列車無線（RadioVoice）と同じ処理。300〜3000Hz に絞り、軽く歪ませる
+            OnboardChannel.Transceiver when radioStrength is { } s =>
+                (new[] { Biquad.HighPass(300, Rate), Biquad.HighPass(300, Rate), Biquad.LowPass(3000, Rate), Biquad.LowPass(3000, Rate) },
+                (Reverb?)null, 1 + 5 * Math.Clamp(s, 0, 1), 0.9f / 0.85f), // 出力の大きさも RadioVoice（0.9）にそろえる
+            OnboardChannel.Transceiver => (Array.Empty<Biquad>(), (Reverb?)null, 0f, 1f),
             _ => (new[] { Biquad.HighPass(300, Rate), Biquad.HighPass(300, Rate), Biquad.LowPass(3400, Rate), Biquad.LowPass(3400, Rate) }, (Reverb?)null, 1.6f, 1f)
         };
     }
