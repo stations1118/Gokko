@@ -985,6 +985,16 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 var later = await Later();
                 if (!later.StartsWith("1785C から ") || !later.Contains(free)) throw new InvalidOperationException($"運行84 が 1785C から {free} になっていません（{later}）");
                 d.Log($"運行84: {later}");
+                // 車両部が、特発臨に充てた編成を同じ両数の編成に変える
+                var catalog = (await Cars()).GetProperty("catalog").GetProperty("sets").EnumerateArray().ToList();
+                var cars = catalog.First(x => x.GetProperty("set").GetString() == free).GetProperty("cars").GetInt32();
+                var other = sets.FirstOrDefault(x => !x.Used && x.Set != free && !out_.Contains(x.Set) && catalog.First(y => y.GetProperty("set").GetString() == x.Set).GetProperty("cars").GetInt32() == cars).Set;
+                if (other != null)
+                {
+                    await d.CrewOnlyCallAsync(token, HttpMethod.Post, "/api/sharyo/cars/rinji", new { number = "9688", text = other });
+                    var changed = await Later();
+                    if (!changed.Contains(other) || changed.Contains(free)) throw new InvalidOperationException($"特発臨 9688 の編成を {other} に変えられません（{changed}）");
+                }
                 await Cancel(d, "9688");
                 if (await Later() is { Length: > 0 } left) throw new InvalidOperationException($"特発臨 9688 を取り消しても、運行84 の編成の交換が残っています（{left}）");
             }),
@@ -1018,7 +1028,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 d.Log($"特発臨 9684C: {await d.TokuhatsuAsync(new() { ["train"] = "1684C", ["station"] = "TH67", ["number"] = "9684C", ["type"] = "準急", ["dest"] = "TH65", ["linkTurn"] = true })}");
                 await Expect(d, "9684C", "1785C");
             }),
-            new(14.7, "特発臨 9684C の運行は、車両部の画面で灰色になり、車両部からは編成を変えられない（司令が優先）", async d =>
+            new(14.7, "特発臨 9684C の運行の編成も、車両部から変えられる", async d =>
             {
                 var token = await d.CrewTokenAsync("試験の車両部", "車両部");
                 var boxes = await d.CrewOnlyCallAsync(token, HttpMethod.Get, "/api/sharyo/boxes", null);
@@ -1027,18 +1037,12 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 if (unyo.ValueKind != JsonValueKind.Object) throw new InvalidOperationException("箱ダイヤに 9684C の入った運行がありません");
                 var u = unyo.GetProperty("unyo").GetString()!;
                 if (!unyo.GetProperty("trains").EnumerateArray().Any(t => t.GetProperty("number").GetString() == "9684C" && t.GetProperty("rinji").GetBoolean()))
-                    throw new InvalidOperationException($"箱ダイヤの運行{u} の 9684C に、特発臨の印（rinji）が付いていません（画面で灰色になりません）");
+                    throw new InvalidOperationException($"箱ダイヤの運行{u} の 9684C に、特発臨の印（rinji）が付いていません");
                 var sets = unyo.GetProperty("sets").GetString();
                 var text = string.IsNullOrEmpty(sets) ? "4601F" : sets;
-                try
-                {
-                    await d.CrewOnlyCallAsync(token, HttpMethod.Post, "/api/sharyo/cars", new { unyo = u, text });
-                    throw new InvalidOperationException($"特発臨の運行{u} の編成を、車両部から変えられてしまいました");
-                }
-                catch (InvalidOperationException e) when (e.Message.Contains("特発臨です"))
-                {
-                    d.Log($"運行{u}（9684C）: 車両部からの変更は断られた: {e.Message}");
-                }
+                await d.CrewOnlyCallAsync(token, HttpMethod.Post, "/api/sharyo/cars", new { unyo = u, text });
+                d.Log($"運行{u}（9684C）を {text} に決めた");
+                await d.CrewOnlyCallAsync(token, HttpMethod.Post, "/api/sharyo/cars", new { unyo = u, text = "" });
             }),
             new(15, "9684C の後運用を 1787C にする", d => Turn(d, "9684C", "1787C")),
             new(15.5, "特発臨 9684C を取り消す", d => Cancel(d, "9684C")),

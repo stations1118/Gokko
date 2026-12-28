@@ -156,7 +156,7 @@ public sealed partial class CarAssign
         Note($"{id} の回送（運行{unyo}）を取りやめ（{s.OutReason ?? "運用"}）");
     }
 
-    /// <summary>司令の運休。編成は送り込み待ち・返却待ちに戻る。返すのは、だめなときの理由（よければ null）。</summary>
+    /// <summary>回送の運休（発車したあとでもよい）。編成は送り込み待ち・返却待ちに戻る。返すのは、だめなときの理由（よければ null）。</summary>
     public string? CancelFerry(string? unyo)
     {
         List<string> gone = [];

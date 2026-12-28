@@ -4,8 +4,7 @@ namespace Gokko.Server;
 
 /// <summary>
 /// 車両部の画面（sharyo.html）の窓口（/api/sharyo）。ヘッダー X-Crew-Token にログインの合い札（乗務タブレットと同じログイン）で、役職「車両部」の人だけ。
-/// 司令用管理画面の車両の割り当てと同じこと（手で決める・修繕）に加えて、検査を早める・次の日の計画・箱ダイヤ。
-/// 司令が手で決めた運行（特発臨など）と、特発臨の運行は、司令が優先（車両部からは変えられない）。
+/// 車両の変更（手で決める・修繕・休車・検査・回送・次の日の計画）は、すべてここから。司令用管理画面は見るだけ。
 /// </summary>
 public static class SharyoEndpoints
 {
@@ -13,6 +12,7 @@ public static class SharyoEndpoints
     public sealed record TrialRequest(string? Set, string? Unyo);
     public sealed record BookRequest(string? Set, int Day, string? Unyo); // 試運転の予約（Day は何日目か）
     public sealed record NoticeRequest(string? Date); // 通知の発行日（yyyy-MM-dd）
+    public sealed record RinjiRequest(string? Number, string? Text); // 出庫の特発臨に充てる編成
     public sealed record PlanRequest(string? Unyo, string? Text);
     public sealed record WeekRequest(int Day, string? Set, string? Unyo, bool Remove);
 
@@ -40,16 +40,29 @@ public static class SharyoEndpoints
         {
             rows = cars.Tomorrow().Select(r => new { unyo = r.Unyo, from = r.From, carry = r.Carry, canPlan = r.CanPlan, plan = r.Plan, why = r.Why, week = r.Week })
         }));
-        // 今日の差し替え（司令用管理画面の「手で決める」と同じ）。特発臨の運行と、司令が決めた運行は変えられない
-        g.MapPost("/cars", (HttpContext ctx, AdminEndpoints.CarManualRequest req, CarAssign cars, RailData rail, TokuhatsuRinji rinji, CrewRoster crew, IncidentManager incidents) =>
+        // 今日の差し替え（text が空なら元に戻す）。次の日は、手で決めた車両から輪のとおりにつなぐ
+        g.MapPost("/cars", (HttpContext ctx, AdminEndpoints.CarManualRequest req, CarAssign cars, CrewRoster crew, IncidentManager incidents) =>
         {
-            var u = Gokko.Common.Unyo.Normalize(req.Unyo);
-            if (u != null && rail.Dia.Values.Any(d => d.Unyo == u && rinji.IsRinji(d.Number)))
-                return Results.BadRequest(new { message = $"運行{u} は特発臨です。特発臨の車両は司令が決めます" });
-            if (cars.SetManual(req.Unyo, req.Text, CarAssign.ByRollingStock) is { } err) return Results.BadRequest(new { message = err });
+            if (cars.SetManual(req.Unyo, req.Text) is { } err) return Results.BadRequest(new { message = err });
             incidents.Note(string.IsNullOrWhiteSpace(req.Text) ? $"車両の割り当て（{Who(ctx, crew)}）: 運行{req.Unyo} を元に戻す" : $"車両の割り当て（{Who(ctx, crew)}）: 運行{req.Unyo} を {req.Text.Trim()} にする");
             return Results.Ok(new { ok = true });
         });
+        // 出庫の特発臨に充てた編成を変える（両数は同じ）
+        g.MapPost("/cars/rinji", (HttpContext ctx, RinjiRequest req, CarAssign cars, TokuhatsuRinji rinji, CrewRoster crew, IncidentManager incidents) =>
+        {
+            void Apply(string number, List<string> sets) { rinji.ChangeSets(number, sets); cars.SyncRinji(rinji.DepotCars()); }
+            if (cars.SetRinji(req.Number, req.Text, Apply) is { } err) return Results.BadRequest(new { message = err });
+            incidents.Note($"車両の割り当て（{Who(ctx, crew)}）: 特発臨 {req.Number} を {req.Text!.Trim()} にする");
+            return Results.Ok(new { ok = true });
+        });
+        // 検査の回送の運休（発車したあとでもよい）。編成は送り込み待ち・返却待ちに戻る
+        g.MapPost("/cars/ferry/cancel", (HttpContext ctx, AdminEndpoints.CarManualRequest req, CarAssign cars, CrewRoster crew, IncidentManager incidents) =>
+        {
+            if (cars.CancelFerry(req.Unyo) is { } err) return Results.BadRequest(new { message = err });
+            incidents.Note($"車両の割り当て（{Who(ctx, crew)}）: 回送の運行{req.Unyo} を運休");
+            return Results.Ok(new { ok = true });
+        });
+        // 修繕（車両故障など）: その編成を days 日のあいだ車庫から出さない（0 で取り消し）
         g.MapPost("/cars/repair", (HttpContext ctx, AdminEndpoints.CarRepairRequest req, CarAssign cars, CrewRoster crew, IncidentManager incidents) =>
         {
             if (cars.SetRepair(req.Set, req.Days) is { } err) return Results.BadRequest(new { message = err });

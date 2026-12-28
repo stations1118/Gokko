@@ -202,11 +202,7 @@
   .in-ext, .in-voice { display: grid; gap: 5px; } .in-ext { grid-template-columns: 58px 58px 100px; } .in-voice { grid-template-columns: 48px 74px 48px 116px 116px; }
   .in-ext button, .in-voice button, .ft.act td:last-child > button { padding: 4px 0; } .ft.act td:last-child > button { width: 100%; }
   .in-list { min-height: 128px; } /* 3件分。1〜3件目が出ても、下の表は動かない */
-  /* 車両の割り当て: 編成3本・＋・戻す の列 */
   .ft.ca { min-width: 860px; }
-  .ca-btns { display: grid; grid-template-columns: 224px 32px 50px; gap: 4px; align-items: start; }
-  .ca-parts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
-  .ca-btns button { padding: 4px 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   #carWarn { height: 42px; overflow: auto; font-size: 12px; line-height: 20px; color: #c62828; margin-bottom: 6px; }
   .tt-head { display: grid; grid-template-columns: minmax(0, 1fr) 60px 64px; gap: 8px; align-items: center; height: 36px; margin-bottom: 4px; min-width: 620px; }
   .tt-head button { padding: 4px 0; }
@@ -322,7 +318,7 @@
   </section>
   <section id="carAssignSec" data-fit="860" data-group="運行" data-title="車両の割り当て">
     <h2>車両の割り当て</h2>
-    <div id="carWarn"><div id="carAssignError" style="font-weight:bold" hidden></div><div id="carProblems"></div></div>
+    <div id="carWarn"><div id="carProblems"></div></div>
     <div id="carFerry"></div>
     <div id="carAssign" class="muted">読み込み中…</div>
     <details id="carFleetBox" style="margin-top:8px"><summary>編成の様子（走行キロ・検査・修繕）</summary><div id="carFleet" class="muted">読み込み中…</div></details>
@@ -1360,37 +1356,23 @@
 </script>
 <script>
 // 車両の割り当て: 運行番号ごとの形式・組成・編成番号（/api/dia/cars）。日をまたいで輪のとおりにサーバーがつなぐ。
-// 決め方の表は Data/CarSets.csv（編成）・CarRules.csv（組成のルーレット）・CarUnyo.csv（運行番号ごとに回す表）
+// 車両を変えられるのは車両部だけ（sharyo.html）。決め方の表は Data/CarSets.csv（編成）・CarRules.csv（組成のルーレット）・CarUnyo.csv（運行番号ごとに回す表）
 (() => {
   const $ = (id) => document.getElementById(id);
   const esc = Gokko.esc;
-  async function api(method, body, path = "/api/dia/cars") {
+  async function get() {
     let key = "";
     try { key = localStorage.getItem("gokkoDiaKey") || ""; } catch (e) {}
     const token = GokkoCrew.token();
-    const { res, json } = await Gokko.request(path, { method, headers: { "X-Dia-Key": key, ...(token ? { "X-Crew-Token": token } : {}) }, body });
+    const { res, json } = await Gokko.request("/api/dia/cars", { headers: { "X-Dia-Key": key, ...(token ? { "X-Crew-Token": token } : {}) } });
     const j = json || {};
     if (res.status === 401 && window.gokkoDiaLoginError) throw window.gokkoDiaLoginError(j);
     if (!res.ok) throw new Error(Gokko.errorText(j, res));
     return j;
   }
-  let data = null; // 最後に読んだ一覧（rows・catalog）
-  const picker = document.createElement("div");
-  picker.id = "carPicker";
-  picker.hidden = true;
-  picker.style.cssText = "position:fixed;z-index:50;max-width:min(520px,94vw);max-height:70vh;overflow:auto;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 24px rgba(0,0,0,.25);padding:10px 12px;font-size:12px";
-  document.body.appendChild(picker);
-  const carsOf = (v) => {
-    const s = data && data.catalog.sets.find((x) => x.set === v);
-    if (s) return s.cars;
-    const l = data && data.catalog.literals.find((x) => x.value === v); // 編成番号のない車両（形式だけ）
-    return l ? l.cars : 0;
-  };
   async function load() {
-    if (!picker.hidden) return; // 選ぶ窓を開いている間は、書き換えない
     try {
-      const j = await api("GET");
-      data = j;
+      const j = await get();
       const probs = j.problems || [];
       // 6両を超える運行（手で足したときなど）。一覧の上にまとめて警告する
       const over = j.rows.filter((r) => r.cars > 6);
@@ -1401,17 +1383,13 @@
       GokkoDia.patch($("carProblems"), warn);
       // 今日走る検査の回送
       const ferries = (j.ferryRuns || []).filter((r) => r.set);
-      GokkoDia.patch($("carFerry"), ferries.map((r) => `<div>検査の回送 運行${esc(r.unyo)}（${r.outbound ? "送り込み" : "返却"}・${esc(r.dep)}発）${esc(r.set)}
-          <button data-ferry-cancel="${esc(r.unyo)}">運休</button></div>`).join(""));
+      GokkoDia.patch($("carFerry"), ferries.map((r) => `<div>検査の回送 運行${esc(r.unyo)}（${r.outbound ? "送り込み" : "返却"}・${esc(r.dep)}発）${esc(r.set)}</div>`).join(""));
       const html = (j.rows.length === 0 ? `<div class="muted">割り当てた運行はありません</div>`
-          : `<table class="ft ca" style="font-size:12px">${GokkoDia.cols(64, 0, 62, 326, 64, 100, 88)}<tr class="muted"><td>運行</td><td>形式・組成</td><td>両数</td><td>編成番号</td><td>分類</td><td>前の日から</td><td>今夜</td></tr>${j.rows.map((r) => `<tr data-k="${esc(r.unyo)}">
+          : `<table class="ft ca" style="font-size:12px">${GokkoDia.cols(64, 0, 62, 260, 64, 100, 88)}<tr class="muted"><td>運行</td><td>形式・組成</td><td>両数</td><td>編成番号</td><td>分類</td><td>前の日から</td><td>今夜</td></tr>${j.rows.map((r) => `<tr data-k="${esc(r.unyo)}">
               <td style="white-space:nowrap"><b>運行${esc(r.unyo)}</b></td>
               <td${r.limit ? ` style="color:#c62828" title="${esc(r.limit)}"` : ""}>${r.limit ? "⚠ " : ""}${r.formation ? esc(r.formation) : `<span style="color:#c62828">${esc(r.outcome)}</span>`}</td>
               <td style="white-space:nowrap;text-align:right">${!r.cars ? "" : r.cars > 6 ? `<b style="color:#c62828" title="6両を超えています">⚠ ${r.cars}両</b>` : `${r.cars}両`}</td>
-              <td><div class="ca-btns"><div class="ca-parts">${(r.parts || []).map((p, i) =>
-                  `<button data-car-unyo="${esc(r.unyo)}" data-car-part="${i}" title="${esc(p)}（押すと差し替える車両を選べます）">${esc(p)}</button>`).join("")}</div>
-                <button data-car-unyo="${esc(r.unyo)}" data-car-part="-1" title="枠を足す（併結する車両を選ぶ）">＋</button>
-                ${r.manual ? `<button data-car-reset="${esc(r.unyo)}" title="手で決める前に戻す">戻す</button>` : ""}</div>
+              <td>${esc((r.parts || []).join("+"))}
                 ${r.later ? `<div title="特発臨で車両を交換します">→ <b>${esc(r.later)}</b></div>` : ""}</td>
               <td class="muted" style="white-space:nowrap${r.manual ? ";color:#1565c0;font-weight:bold" : ""}"${r.manual ? ` title="手で決めた"` : ""}>${esc(r.table)}</td>
               <td class="muted" style="white-space:nowrap">${esc(r.from || "")}</td>
@@ -1419,118 +1397,18 @@
       GokkoDia.patch($("carAssign"), html);
       // 編成の様子
       const fleet = j.fleet || [];
-      const fh = `<table class="ft ca act" style="font-size:12px">${GokkoDia.cols(76, 90, 46, 150, 90, 72, 0, 104)}<tr class="muted"><td>編成</td><td>形式</td><td>両数</td><td>いま</td><td>走行キロ</td><td>月検査から</td><td>次の大きな検査</td><td></td></tr>${fleet.map((f) => `<tr data-k="${esc(f.set)}"${f.out ? ` style="color:#888"` : ""}>
+      const fh = `<table class="ft ca" style="font-size:12px">${GokkoDia.cols(76, 90, 46, 180, 90, 72, 0)}<tr class="muted"><td>編成</td><td>形式</td><td>両数</td><td>いま</td><td>走行キロ</td><td>月検査から</td><td>次の大きな検査</td></tr>${fleet.map((f) => `<tr data-k="${esc(f.set)}"${f.out ? ` style="color:#888"` : ""}>
           <td style="white-space:nowrap"><b>${esc(f.set)}</b></td><td style="white-space:nowrap">${esc(f.model)}</td><td style="text-align:right">${f.cars}両</td>
           <td style="white-space:nowrap">${f.out ? `<b style="color:${f.repair ? "#c62828" : "#1565c0"}">${esc(f.where)}</b>` : esc(f.where)}</td>
           <td style="text-align:right;white-space:nowrap">${Math.round(f.km).toLocaleString()} km</td>
           <td style="text-align:right;white-space:nowrap">${f.sinceMonthly}日</td>
-          <td style="white-space:nowrap">${esc(f.nextMajor)}（${f.majorIn <= 0 ? "次に車庫へ戻ったら" : `あと${f.majorIn}日`}）</td>
-          <td style="white-space:nowrap">${f.repair ? `<button data-car-repair="${esc(f.set)}" data-days="0">修繕を取り消す</button>` : f.out ? "" : `<button data-car-repair="${esc(f.set)}" data-days="ask" title="車両故障など。今日から決めた日数のあいだ車庫から出しません（走っている運行は、手で差し替えてください）">修繕へ</button>`}</td></tr>`).join("")}</table>`;
+          <td style="white-space:nowrap">${esc(f.nextMajor)}（${f.majorIn <= 0 ? "次に車庫へ戻ったら" : `あと${f.majorIn}日`}）</td></tr>`).join("")}</table>`;
       GokkoDia.patch($("carFleet"), fh); $("carFleet").className = "";
       const lh = (j.log || []).map((x) => `<div>${esc(x)}</div>`).join("") || `<span class="muted">まだありません</span>`;
       GokkoDia.patch($("carLog"), lh); $("carLog").className = "";
       $("carAssign").className = "";
     } catch (e) { GokkoDia.patch($("carAssign"), esc(e.message)); $("carAssign").className = "muted"; }
   }
-  // 手で決めた車両を送る（parts を + でつなぐ。空なら元に戻す）
-  async function send(unyo, parts) {
-    const errBox = $("carAssignError");
-    gokkoDiaMsg.clear();
-    try {
-      await api("POST", { unyo, text: parts.filter((v) => v).join("+") });
-      gokkoDiaMsg.ok(parts.length ? `運行${unyo} の車両を変えました` : `運行${unyo} の車両を手で決める前に戻しました`);
-      errBox.hidden = true;
-      closePicker();
-      load();
-    } catch (e) {
-      // ほかの運行で走っている編成などは受け付けない。一覧の上に理由を出す
-      errBox.textContent = `運行${unyo}: ${e.message}`;
-      errBox.hidden = false;
-      closePicker();
-    }
-  }
-  function closePicker() { picker.hidden = true; picker.innerHTML = ""; }
-  // 枠を押したとき: 同じ両数の編成を先に、ほかの両数、編成番号のない車両の順に出す。走行中の編成は灰色で選べない
-  function openPicker(btn, unyo, index) {
-    const row = data.rows.find((r) => r.unyo === unyo);
-    if (!row) return;
-    const parts = row.parts || [];
-    const cur = index >= 0 ? parts[index] : null;
-    const want = cur ? carsOf(cur) : 2;
-    // 選んだあとの両数（6両を超えるものは、枠を橙にして知らせる。選ぶことはできる）
-    const base = (row.cars || 0) - (cur ? carsOf(cur) : 0);
-    const after = (v) => base + carsOf(v);
-    const sizes = [...new Set(data.catalog.sets.map((x) => x.cars))].sort((a, b) => (a === want ? -1 : b === want ? 1 : a - b));
-    const item = (value, label, sub, busy) => `<button data-pick="${esc(value)}" ${busy ? `disabled title="${esc(busy)}" style="opacity:.4;margin:2px"`
-      : after(value) > 6 ? `title="選ぶと ${after(value)}両になります（6両を超えます）" style="margin:2px;border-color:#e08a00;color:#b36b00"` : `style="margin:2px"`}>${esc(label)}${sub ? `<span class="muted" style="font-size:10px"> ${esc(sub)}</span>` : ""}</button>`;
-    let html = `<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><b>運行${esc(unyo)}</b>
-      <span class="muted">${cur ? `「${esc(cur)}」を差し替える車両を選ぶ` : "足す車両を選ぶ"}（いま ${row.cars || 0}両。橙は選ぶと6両を超えます）</span><span style="flex:1"></span><button data-pick-close>×</button></div>`;
-    for (const n of sizes) {
-      html += `<div style="margin-top:6px"><b>${n}両の編成</b></div><div>` + data.catalog.sets.filter((x) => x.cars === n).map((x) =>
-        item(x.set, x.set, x.model, x.usedBy === unyo ? (x.set === cur ? "いま選んでいる編成です" : "この運行で使っています") : x.usedBy ? (x.usedBy.startsWith("特発臨") ? `${x.usedBy} に充てています` : `運行${x.usedBy} で走行中です`) : "")).join("") + `</div>`;
-    }
-    // 編成番号のある車両だけの分類（江般など）には、編成番号のない車両を出さない
-    if (data.catalog.literals.length && !row.numbered)
-      html += `<div style="margin-top:6px"><b>編成番号のない車両</b></div><div>` + data.catalog.literals.map((x) => item(x.value, x.value, "", x.value === cur ? "いま選んでいる車両です" : "")).join("") + `</div>`;
-    if (cur && parts.length > 1) html += `<div style="margin-top:8px"><button data-pick-remove>この枠を外す</button></div>`;
-    picker.innerHTML = html;
-    picker.hidden = false;
-    picker.onclick = (ev) => {
-      const b = ev.target.closest("button");
-      if (!b || b.disabled) return;
-      if (b.hasAttribute("data-pick-close")) return closePicker();
-      if (b.hasAttribute("data-pick-remove")) return send(unyo, parts.filter((_, i) => i !== index));
-      const v = b.dataset.pick;
-      if (v == null) return;
-      send(unyo, index >= 0 ? parts.map((p, i) => (i === index ? v : p)) : [...parts, v]);
-    };
-    // 押した枠の下に出す（画面からはみ出すなら上に）
-    const r = btn.getBoundingClientRect();
-    picker.style.left = Math.max(4, Math.min(r.left, innerWidth - picker.offsetWidth - 8)) + "px";
-    const below = r.bottom + 4;
-    picker.style.top = (below + picker.offsetHeight > innerHeight - 8 ? Math.max(4, r.top - picker.offsetHeight - 4) : below) + "px";
-  }
-  // 修繕・検査の回送の運休
-  document.getElementById("carAssignSec").addEventListener("click", async (ev) => {
-    const b = ev.target.closest("button");
-    if (b?.dataset.ferryCancel) {
-      const unyo = b.dataset.ferryCancel;
-      if (!confirm(`回送の運行${unyo} を運休にしますか？`)) return;
-      gokkoDiaMsg.clear();
-      try {
-        await api("POST", { unyo }, "/api/dia/cars/ferry/cancel");
-        gokkoDiaMsg.ok(`回送の運行${unyo} を運休にしました`);
-        load();
-      } catch (e) { $("carAssignError").textContent = e.message; $("carAssignError").hidden = false; }
-      return;
-    }
-    if (!b || !b.dataset.carRepair) return;
-    const errBox = $("carAssignError");
-    gokkoDiaMsg.clear();
-    try {
-      let days = Number(b.dataset.days);
-      if (b.dataset.days === "ask") {
-        const v = prompt(`${b.dataset.carRepair} を何日のあいだ修繕しますか？（車庫から出しません）`, "2");
-        if (v == null) return;
-        days = Number(v);
-        if (!(days >= 1)) throw new Error("日数は1以上の数字で入れてください");
-      }
-      await api("POST", { set: b.dataset.carRepair, days }, "/api/dia/cars/repair");
-      gokkoDiaMsg.ok(days ? `${b.dataset.carRepair} を${days}日のあいだ修繕にしました` : `${b.dataset.carRepair} の修繕を取り消しました`);
-      errBox.hidden = true;
-      load();
-    } catch (e) { errBox.textContent = e.message; errBox.hidden = false; }
-  });
-  $("carAssign").addEventListener("click", (ev) => {
-    const b = ev.target.closest("button");
-    if (!b || !data) return;
-    if (b.dataset.carReset) return send(b.dataset.carReset, []);
-    if (b.dataset.carUnyo) openPicker(b, b.dataset.carUnyo, Number(b.dataset.carPart));
-  });
-  document.addEventListener("mousedown", (ev) => {
-    if (!picker.hidden && !picker.contains(ev.target) && !(ev.target.closest && ev.target.closest("[data-car-unyo]"))) closePicker();
-  });
-  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !picker.hidden) closePicker(); });
   load();
   setInterval(load, 10000);
 })();

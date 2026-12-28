@@ -5,18 +5,12 @@ namespace Gokko.Server.Services;
 /// ・検査を手で早める: 次にその編成が車庫で夜を越すときに入場させる（輪の途中なら、車庫に戻る夜まで待つ）
 /// ・次の日の計画: 車庫で夜を越す運行（交換点の運行と、夜に車庫へ戻る運行）の次の日に、どの編成を出すかを決める。
 ///   車庫に余っている編成を、交換点でない日に輪へ入れられる。輪から来るはずだった編成は車庫に残る
-/// ・手で決める（今日の差し替え）は SetManual（by に「車両部」）。司令が決めたものは変えられない
+/// ・手で決める（今日の差し替え）は SetManual。特発臨に充てた編成は SetRinji（CarAssign.Rinji.cs）
 /// </summary>
 public sealed partial class CarAssign
 {
     public const string ByDispatcher = "司令";
     public const string ByRollingStock = "車両部";
-
-    /// <summary>手で決めたのは誰か（運行番号 → 「司令」「車両部」）。</summary>
-    public IReadOnlyDictionary<string, string> ManualByAll()
-    {
-        lock (_lock) { Refresh(); return _state!.ManualBy.ToDictionary(kv => kv.Key, kv => kv.Value); }
-    }
 
     /// <summary>早められる検査。</summary>
     public static readonly string[] EarlyKinds = [Monthly, Major, Overhaul];
@@ -75,7 +69,7 @@ public sealed partial class CarAssign
                 var carry = c.Exchange ? "車庫から（交換点）" : sets.Length == 0 ? "－" : sets;
                 var can = c.Exchange || c.DepotNight;
                 rows.Add(new TomorrowRow(c.Next, "運行" + c.Unyo, carry, can,
-                    st.Plan.TryGetValue(c.Next, out var pl) ? string.Join("+", pl) : "",
+                    st.Plan.TryGetValue(c.Next, out var pl) ? string.Join("+", (Parse(pl) ?? []).Select(p => p.Set ?? p.Model)) : "",
                     can ? "" : "前の日の運行が車庫で夜を越さないので、車庫で入れ替えられません",
                     string.Join("+", st.Week.Where(w => w.Day == st.Day + 1 && w.Unyo == c.Next).Select(w => w.Set))));
             }
@@ -84,7 +78,7 @@ public sealed partial class CarAssign
     }
 
     /// <summary>
-    /// 次の日の計画を決める（text が空なら取り消す）。text は「4321F」「4506F+4310F」のように編成番号を + でつなぐ。
+    /// 次の日の計画を決める（text が空なら取り消す）。text は「4321F」「4506F+4310F」のように編成番号を + でつなぐ（編成番号のない長野車は「4300形」のように形式で書く）。
     /// 返すのは、だめなときの理由（よければ null）。
     /// </summary>
     public string? SetPlan(string? unyo, string? text)
@@ -107,14 +101,18 @@ public sealed partial class CarAssign
             if (!prev.Exchange && !prev.DepotNight) return $"運行{u} の前の日の運行{prev.Unyo} は車庫で夜を越さないので、車庫で入れ替えられません";
             var byId = AllSets().Where(p => p.Set != null).ToDictionary(p => p.Set!, StringComparer.OrdinalIgnoreCase);
             var ids = new List<string>();
+            var parts = new List<CarPart>();
             foreach (var raw in text.Normalize(System.Text.NormalizationForm.FormKC).Split('+'))
             {
                 var item = System.Text.RegularExpressions.Regex.Replace(raw.Trim(), @"\(\d+\)$", "").Trim();
                 if (item.Length == 0) continue;
-                if (!byId.TryGetValue(item, out var p)) return $"「{item}」は編成の表にない編成番号です（計画は編成番号で決めます）";
-                ids.Add(p.Set!);
+                if (byId.TryGetValue(item, out var p)) ids.Add(p.Set!);
+                else if (Literals().FirstOrDefault(l => l.Model == item) is not { } lit) return $"「{item}」は編成の表にない編成番号です";
+                else if (IsNagano(lit)) p = lit;
+                else return $"{TableOf(u)} の運行に {item} は入れられません";
+                parts.Add(p);
             }
-            if (ids.Count == 0) return "編成番号を入れてください";
+            if (parts.Count == 0) return "編成番号を入れてください";
             if (ids.Distinct().Count() != ids.Count) return "同じ編成を2回入れています";
             var eff = Night();
             foreach (var id in ids)
@@ -126,14 +124,14 @@ public sealed partial class CarAssign
                 if (!string.IsNullOrEmpty(s.Early)) return $"{id} は{s.Early}を早めています（次の夜に入場します）";
                 if (SendBookDay(id) is > 0 and var booked && st.Day + 1 + _day.NightsAway(u) >= booked) return $"{id} は{DateText(booked)}の送り込みを予約しています";
                 // 今夜 車庫にいる編成だけ（今日走っていない・今日の運行が車庫で夜を越す）
-                foreach (var (o, parts) in eff.Where(kv => kv.Value.Any(p => p.Set == id)))
+                foreach (var o in eff.Where(kv => kv.Value.Any(p => p.Set == id)).Select(kv => kv.Key))
                     if (_day.Cycle.GetValueOrDefault(o) is { } oc && oc.Next.Length > 0 && !oc.Exchange && !oc.DepotNight)
                         return $"{id} は運行{o} で走っていて、今夜は車庫に戻りません";
                 if (st.Plan.FirstOrDefault(kv => kv.Key != u && kv.Value.Contains(id)).Key is { } other)
                     return $"{id} は運行{other} の計画に入れています";
             }
-            st.Plan[u] = ids;
-            Note($"運行{u} の次の日の計画: {string.Join("+", ids)}");
+            st.Plan[u] = Tokens(parts);
+            Note($"運行{u} の次の日の計画: {string.Join("+", parts.Select(p => p.Set ?? p.Model))}");
             Save();
             return null;
         }

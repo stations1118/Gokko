@@ -19,7 +19,7 @@ public static class AdminEndpoints
     public sealed record ClockRequest(string? Time, bool? Running, bool? Clear, double? Speed, int? Hour = null);
     public sealed record ClimateRequest(string? Mode, double? Temp, string? Prefecture); // 外気温の決め方（司令用管理画面の気候設定）
     public sealed record WeatherRequest(string? Weather);
-    public sealed record CarManualRequest(string? Unyo, string? Text); // 車両の割り当てを手で決める（司令用管理画面）
+    public sealed record CarManualRequest(string? Unyo, string? Text); // 車両の割り当てを手で決める（車両部）
     public sealed record CarDayRequest(string? Action); // 車両の割り当ての日（next・reset）
     public sealed record CarRepairRequest(string? Set, int Days); // 編成の修繕（日数。0 で取り消し）
 
@@ -30,7 +30,6 @@ public static class AdminEndpoints
         var (sets, literals) = cars.Catalog();
         var nagano = cars.NaganoCars();
         var (day, trials, setViews, log, links) = cars.Days();
-        var by = cars.ManualByAll();
         var (ferryRuns, ferrySets) = cars.FerryView();
         var (bookDays, bookRuns, bookSets) = cars.BookingView();
         var (_, ferryBookRuns, ferryBookSets) = cars.FerryBookingView();
@@ -54,14 +53,14 @@ public static class AdminEndpoints
             catalog = new
             {
                 sets = sets.Select(s => new { pool = s.Pool, set = s.Part.Set, model = s.Part.Model, cars = s.Part.Cars, usedBy = s.UsedBy }),
-                literals = literals.Select(p => new { value = p.Model, model = p.Model, cars = p.Cars }),
+                literals = literals.Select(p => new { value = p.Model, model = p.Model, cars = p.Cars, nagano = p.Model != CarAssign.SubwayModel }), // 長野車は、編成番号のある車両だけの運行（numbered）にも入れられる
                 nagano = new { pools = nagano.Pools, literals = nagano.Literals.Select(p => new { value = p.Model, model = p.Model, cars = p.Cars }) } // 長野区から出庫する特発臨に充てる車両
             },
+            rinji = cars.RinjiView().Select(r => new { number = r.Number, unyo = r.Unyo ?? "", from = r.From ?? "", nagano = r.Nagano, parts = r.Parts }), // 編成を充てた出庫の特発臨
             rows = list.Select(a => new { unyo = a.Unyo, table = a.Table, outcome = a.Outcome, formation = a.Parts.Count > 0 ? a.Formation : "", sets = a.Sets, cars = a.Cars, text = a.Parts.Count > 0 ? a.Text : "", manual = a.Manual, limit = cars.Limit(a), numbered = cars.NumberedOnly(a.Table),
                 later = a.Later, // 特発臨で途中から入れ替えた編成
                 turn = a.Turn, // 後運用の差し替えで変わる行き先
                 parts = a.Parts.Select(p => p.Set ?? p.Model), // 編成ごとの入力の枠に入れる値（編成番号のない車両は「4000形 6両」）
-                manualBy = a.Manual ? by.GetValueOrDefault(a.Unyo, CarAssign.ByDispatcher) : "", // 手で決めたのは誰か（司令・車両部）
                 from = links.TryGetValue(a.Unyo, out var l) ? l.From : "", exchange = l.Exchange, next = l.Next }) // 前の日からのつながり・今夜 車庫で交換するか・翌日の運行
         };
     }
@@ -400,21 +399,10 @@ public static class AdminEndpoints
         });
         // 運行番号ごとの車両の割り当て（司令用管理画面の一覧）。日をまたいで輪のとおりにつなぐ
         dia.MapGet("/cars", (CarAssign cars) => Results.Ok(CarsView(cars)));
-        // 車両を手で決める（司令用管理画面）。text が空なら手で決めたのを取り消す。次の日は、手で決めた車両から輪のとおりにつなぐ
-        dia.MapPost("/cars", (CarManualRequest req, CarAssign cars, IncidentManager incidents) =>
-        {
-            if (cars.SetManual(req.Unyo, req.Text) is { } err) return Results.BadRequest(new { message = err });
-            incidents.Note(string.IsNullOrWhiteSpace(req.Text) ? $"車両の割り当て: 運行{req.Unyo} を元に戻す" : $"車両の割り当て: 運行{req.Unyo} を {req.Text.Trim()} にする");
-            return Results.Ok(new { ok = true });
-        });
-        // 検査の回送の運休。編成は送り込み待ち・返却待ちに戻る
-        dia.MapPost("/cars/ferry/cancel", (CarManualRequest req, CarAssign cars, IncidentManager incidents) =>
-        {
-            if (cars.CancelFerry(req.Unyo) is { } err) return Results.BadRequest(new { message = err });
-            incidents.Note($"車両の割り当て: 回送の運行{req.Unyo} を運休");
-            return Results.Ok(new { ok = true });
-        });
-        // 日をまたぐ運用: ［次の日へ］［1日目からやり直す］（ふだんは、ロープレ時刻を2時間より前へ戻すと次の日）
+        // 手で決める・検査の回送の運休・修繕は、車両部だけ（SharyoEndpoints）
+        foreach (var path in new[] { "/cars", "/cars/ferry/cancel", "/cars/repair" })
+            dia.MapPost(path, () => Results.Json(new { message = "車両の変更は車両部が行います" }, statusCode: 403));
+        // 日をまたぐ運用: ［次の日へ］［1日目からやり直す］（ふだんは、ロープレ時刻から CarAssign が決める）
         dia.MapPost("/cars/day", (CarDayRequest req, CarAssign cars, IncidentManager incidents) =>
         {
             switch (req.Action)
@@ -423,13 +411,6 @@ public static class AdminEndpoints
                 case "reset": cars.ResetDays(); incidents.Note("車両の割り当て: 1日目からやり直す"); break;
                 default: return Results.BadRequest(new { message = "action は next か reset です" });
             }
-            return Results.Ok(new { ok = true });
-        });
-        // 修繕（車両故障など）: その編成を days 日のあいだ車庫から出さない（0 で取り消し）
-        dia.MapPost("/cars/repair", (CarRepairRequest req, CarAssign cars, IncidentManager incidents) =>
-        {
-            if (cars.SetRepair(req.Set, req.Days) is { } err) return Results.BadRequest(new { message = err });
-            incidents.Note(req.Days > 0 ? $"車両の割り当て: {req.Set} を修繕（{req.Days}日）" : $"車両の割り当て: {req.Set} の修繕を取り消す");
             return Results.Ok(new { ok = true });
         });
         app.MapSharyoEndpoints(); // 車両部（車両の割り当て・検査・次の日の計画・箱ダイヤ）
