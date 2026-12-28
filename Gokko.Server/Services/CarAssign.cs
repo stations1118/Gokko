@@ -127,7 +127,7 @@ public sealed partial class CarAssign
     /// ・CarUnyo.csv の「使える形式」があれば、その形式だけ（運行40〜46 の大道寺〜新大路は 5600形 だけ、など）
     /// ・2+4 の6両のとき、2両は 4500形か 5500形
     /// 入れる分類が決まっている編成（4600形・4800形・5600形・50000形など）も、運転課の臨時列車と検査の回送には入れる。
-    /// 手で決めた運行（今日の差し替え・週予定・翌日計画）は、分類の違う運行に入れても注意を出さない。
+    /// 手で決めた運行（今日の差し替え・週予定・翌日計画）と、前の日の運行から続く運行は、分類の違う運行に入れても注意を出さない。
     /// </summary>
     public string? Limit(CarAssignment a)
     {
@@ -148,7 +148,9 @@ public sealed partial class CarAssign
                 outside = null;
                 if (allowed != null) allowed = [.. allowed, .. a.Parts.Where(p => p.Set != null && _tables.SetTables.ContainsKey(p.Set)).Select(p => p.Model)];
             }
-            if (a.Manual || _state!.Today.GetValueOrDefault(a.Unyo)?.From is { } from && (from.StartsWith(FromWeek) || from.StartsWith(FromPlan)))
+            var today = _state!.Today.GetValueOrDefault(a.Unyo);
+            if (a.Manual || today?.From is { } from && (from.StartsWith(FromWeek) || from.StartsWith(FromPlan)
+                    || from.StartsWith("運行") && a.Parts.All(p => p.Set == null || today.Parts.Contains(p.Set))))
             {
                 outside = null;
                 if (allowed != null) allowed = [.. allowed, .. a.Parts.Where(p => p.Set != null && _tables.SetTables.ContainsKey(p.Set)).Select(p => p.Model)];
@@ -169,7 +171,7 @@ public sealed partial class CarAssign
 
     /// <summary>
     /// その編成が、その運行の分類に合わないか（入れる分類にない・特急の運行に一般の車両）。手で決めたときだけ起きる。
-    /// 合わない編成は、次の運行へ自動ではつながない（_lock の中で）。
+    /// 合わない編成は、車庫に戻ったあとは自動でつながない（_lock の中で）。
     /// </summary>
     private bool OffClass(string id, string unyo)
     {

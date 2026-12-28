@@ -419,7 +419,7 @@ public sealed partial class CarAssign
         {
             if (!_day.Cycle.TryGetValue(u, out var c) || c.Next.Length == 0 || parts.Count == 0 || parts.Any(p => p.Set != null) || next.ContainsKey(c.Next) || c.Exchange) continue;
             if (c.DepotNight && (swaps.ContainsKey(u) || IsFallback(SourceOf(u, moves)))) continue;
-            if (parts.Any(p => (p.Model == ExpressModel) != (TableOf(c.Next) == ExpressTable))) continue; // 手で入れた特急と一般の相互の充当は、つながない
+            if (c.DepotNight && parts.Any(p => (p.Model == ExpressModel) != (TableOf(c.Next) == ExpressTable))) continue; // 手で入れた特急と一般の相互の充当は、車庫で夜を越すところでやめる
             next[c.Next] = new DayRun { Parts = Tokens(parts), Outcome = swaps.TryGetValue(u, out var sw) ? $"{RinjiPrefix}{sw.Number} で交換" : (_manual.GetValueOrDefault(SourceOf(u, moves)) ?? _byUnyo.GetValueOrDefault(SourceOf(u, moves)))?.Outcome ?? "", From = $"運行{u} から" };
         }
         st.Week.RemoveAll(w => w.Day < newDay);

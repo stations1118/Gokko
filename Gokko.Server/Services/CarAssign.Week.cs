@@ -374,10 +374,10 @@ public sealed partial class CarAssign
             {
                 if (!_day.Cycle.TryGetValue(u, out var c) || c.Next.Length == 0 || sets.Count == 0) continue;
                 srcPools[c.Next] = sets.Select(id => poolOf[id]).ToList();
-                // 手で分類の違う運行に入れた編成は、次の運行へつながず車庫の予備に戻す
+                // 手で分類の違う運行に入れた編成は、車庫で夜を越すところで予備に戻す（路線の外や駅で夜を越すうちは、そのまま次の運行へつなぐ）
                 // 今日の後運用の差し替えは、差し替える前の運行で分類が合っていれば（特発臨で車両も交換したなら、そのまま）、次の日だけ差し替えた先の輪へつなぐ
                 var from = d == 1 ? SourceOf(u, moved) : u;
-                if (!(from != u && swaps.ContainsKey(u)) && sets.Any(id => OffClass(id, from) || from == u && OffClass(id, c.Next)))
+                if ((c.Exchange || c.DepotNight) && !(from != u && swaps.ContainsKey(u)) && sets.Any(id => OffClass(id, from) || from == u && OffClass(id, c.Next)))
                 {
                     usual.Add(c.Next);
                     continue;
