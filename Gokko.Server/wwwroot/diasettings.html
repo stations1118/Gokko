@@ -341,6 +341,7 @@
   </section>
   <section id="incidentSec" data-fit="740" data-group="運行" data-title="特発動作監視">
     <h2>特発動作監視</h2>
+    <div class="row"><label for="stopStation">非常停止ボタン</label><select id="stopStation"></select><button id="stopOn">動作</button></div>
     <div id="incidents"></div>
   </section>
   <section id="randomSec" data-fit="620" data-group="サーバー設定" data-title="特発動作設定">
@@ -606,7 +607,8 @@
       case "/trigger": return `${b.crossing} 特発を作動させました`;
       case "/release": return !r.released ? "作動中の特発はありませんでした" : b.crossing ? `${b.crossing} 特発を解除しました` : `特発を${r.released}件復帰しました`;
       case "/extend": return `${b.crossing} ${b.untilRelease ? "解除まで動作にしました" : `自動復帰の時刻を変えました（${b.seconds > 0 ? "＋" : "－"}${Math.abs(b.seconds)}秒）`}`;
-      case "/radio/clear": return "防護無線を強制解除しました";
+      case "/radio/clear": return b.id.startsWith("非常停止:") ? "非常停止ボタンを復帰しました" : "防護無線を強制解除しました";
+      case "/station-emergency": return `${b.station}駅の非常停止ボタンを動作させました`;
       case "/crossing-protection/clear": return `${b.train}列車の防護無線を解除しました`;
       case "/random": return `ランダム特発を${b.enabled ? "開始" : "停止"}しました`;
       case "/rinji/cancel": return `特発臨 ${b.number} を取り消しました`;
@@ -884,6 +886,13 @@
       if (el) el.textContent = i.releaseInSeconds;
     }
   }
+  // 駅の非常停止ボタンを動作させる（復帰は、下の一覧の行）
+  fetch("/api/station-platforms").then((r) => r.json()).then((list) => $("stopStation").replaceChildren(...list.map((x) => new Option(x.name + "駅", x.name)))).catch(() => {});
+  $("stopOn").addEventListener("click", async () => {
+    const station = $("stopStation").value;
+    if (station && confirm(`${station}駅の非常停止ボタンを動作させますか？\n（駅の構内と両隣の駅間の列車に発報し、自動運転列車は止まります）`))
+      await act("POST", "/station-emergency", { station });
+  });
   $("incidents").addEventListener("click", async (ev) => {
     const e = ev.target.closest("button[data-extend]");
     if (e) {

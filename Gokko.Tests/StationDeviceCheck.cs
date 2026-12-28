@@ -74,6 +74,15 @@ public static class StationDeviceCheck
         staffs.Add("b", "2");
         staffs.Add("other", "3");
         need(!alarm.Press("a").Ok, "担当ホームがなければ押せない");
+
+        // 司令が動作させた発報は、押した駅係員が抜けても残る
+        need(!alarm.Activate("どこでもない").Ok && alarm.Activate("駒野").Ok && !alarm.Activate("駒野").Ok, "司令は駅を指定して1つだけ動作させられる");
+        staffs.SetPlatform("a", "駒野 1/2番線");
+        alarm.Press("a");
+        alarm.Remove("a");
+        need(alarm.Sources() is [{ Station: "駒野", Position: "非常停止ボタン" }], "司令が動作させた発報は、駅係員が抜けても残る");
+        need(alarm.Release("dispatcher", "駒野", true).Ok, "司令が復帰できる");
+        staffs.SetPlatform("a", "");
         staffs.SetPlatform("a", "駒野 1/2番線");
         staffs.SetPlatform("b", "駒野 3番線");
         staffs.SetPlatform("other", "館浜 5番のりば");

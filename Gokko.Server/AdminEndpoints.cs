@@ -137,6 +137,7 @@ public static class AdminEndpoints
     public sealed record ManualRequest(string Train, string Station, string Action, string? Label);
 
     public sealed record IdRequest(string Id);
+    public sealed record StationRequest(string? Station);
     public sealed record ForceSignalRequest(string Name, bool On);
     public sealed record SweepRequest(bool On);
 
@@ -1446,6 +1447,15 @@ public static class AdminEndpoints
         g.MapPost("/mode", (ModeRequest req, CentralControl central) =>
         {
             central.SetDiaMode(req.Dia);
+            return Results.Ok(new { ok = true });
+        });
+
+        // 駅の非常停止ボタンを動作させる（復帰は /radio/clear）
+        g.MapPost("/station-emergency", (StationRequest req, StationEmergency stationEmergency, StateBroadcaster broadcaster) =>
+        {
+            var result = stationEmergency.Activate(req.Station ?? "");
+            if (!result.Ok) return Results.BadRequest(new { message = result.Message });
+            broadcaster.Trigger();
             return Results.Ok(new { ok = true });
         });
 
