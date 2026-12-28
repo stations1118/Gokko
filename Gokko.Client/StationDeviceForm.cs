@@ -49,9 +49,19 @@ internal sealed class StationDeviceForm : Form
     {
         _quiet = !activate;
         if (!Visible) Show();
-        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        if (WindowState == FormWindowState.Minimized)
+        {
+            if (activate) WindowState = FormWindowState.Normal;
+            else ShowWindow(Handle, ShowNoActivate); // WindowState で戻すと、ゲームからフォーカスを奪う
+        }
+
         if (activate) Activate();
     }
+
+    private const int ShowNoActivate = 4; // SW_SHOWNOACTIVATE
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr window, int command);
 
     protected override bool ShowWithoutActivation => _quiet;
 

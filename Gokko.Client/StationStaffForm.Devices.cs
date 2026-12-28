@@ -7,7 +7,7 @@ public sealed partial class StationStaffForm
 {
     private readonly StationEmergencyButton _emergencyButton = new();
     private readonly TransceiverPanel _radio = new();
-    private readonly FlowLayoutPanel _emergencyList = new() { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Width = 170, Margin = new Padding(0, 6, 0, 0) };
+    private readonly FlowLayoutPanel _emergencyList = new() { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, MaximumSize = new Size(200, 220), AutoScroll = true, Margin = new Padding(0, 6, 0, 0) };
     private readonly Button _keyButton = new() { Text = "キー設定", AutoSize = true, Height = 32, FlatStyle = FlatStyle.Flat, ForeColor = Muted };
     private readonly Button _emergencyOpenButton = new() { Text = "非常停止ボタン", Width = 140, Height = 32, FlatStyle = FlatStyle.Flat, ForeColor = OnAir };
     private readonly Button _radioOpenButton = new() { Text = "トランシーバー", Width = 140, Height = 32, FlatStyle = FlatStyle.Flat, ForeColor = Accent };
@@ -259,7 +259,7 @@ public sealed partial class StationStaffForm
         // 新しい発報があれば、復帰できるように非常停止ボタンのウィンドウを出す（閉じた設定は変えない）
         var labels = emergencies.Select(e => e.Label).ToHashSet();
         if (labels.Except(_emergencyLabels).Any()) _emergencyForm?.Open(activate: false);
-        _emergencyLabels = labels;
+        if (staff != null) _emergencyLabels = labels; // 接続が一瞬切れても、同じ発報を新しいものとして扱わない
         UpdateLamps(staff);
         UpdateEmergencyList(emergencies);
     }
