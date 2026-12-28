@@ -339,7 +339,13 @@ public sealed class StationStaffForm : Form
 
         // 選んだホーム・スイッチの位置をサーバーに知らせる（つなぎ直したときは、サーバーが忘れているので送り直す）
         // 乗務タブレットでホームを変えたときは、こちらの欄をそれに合わせる
-        if (online && staff != null && _platformBox.SelectedItem is PlatformItem cur && staff.PlatformId.Length > 0
+        // 一覧を開いている間は SelectedItem がカーソルの下の項目になる（変更イベントは出ない）ので、閉じるまで何もしない
+        var choosing = _stationBox.DroppedDown || _platformBox.DroppedDown;
+        if (choosing)
+        {
+            // 閉じてから合わせる
+        }
+        else if (online && staff != null && _platformBox.SelectedItem is PlatformItem cur && staff.PlatformId.Length > 0
             && staff.PlatformId != cur.Id && !_platformDirty && AdoptPlatform(staff.PlatformId, staff.Target))
         {
             // 合わせた（スイッチの位置もサーバーのものにした）
