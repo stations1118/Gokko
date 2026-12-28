@@ -40,6 +40,8 @@ public sealed class StateBroadcaster : BackgroundService
     private readonly OccupancyLog _occupancy;
     private readonly OnboardAudio _onboard;
     private readonly StationStaffs _staffs;
+    private readonly StationEmergency _stationEmergency;
+    private readonly StationTransceiver _transceiver;
     private readonly AiTrains _ai;
     private readonly ServerLoad _load;
     private readonly ConductorPersonas _personas;
@@ -49,12 +51,14 @@ public sealed class StateBroadcaster : BackgroundService
     public StateBroadcaster(IHubContext<GameHub> hub, PlayerRegistry players, IncidentManager incidents, GameClock clock,
         GameData data, RouteEngine routes, SignalCalculator signals, ServerOptions options, CentralControl central, ProtectionRadio radio,
         CrewRelay crew, TrainRadio trainRadio, DispatcherProtection dispatcherProtection, BlockSignals blocks, OccupancyLog occupancy, OnboardAudio onboard,
-        AiTrains ai, ServerLoad load, StationStaffs staffs, ConductorPersonas personas, CarMonitors monitors, HandoverDesk handover, ILogger<StateBroadcaster> logger)
+        AiTrains ai, ServerLoad load, StationStaffs staffs, ConductorPersonas personas, CarMonitors monitors, HandoverDesk handover, StationEmergency stationEmergency, StationTransceiver transceiver, ILogger<StateBroadcaster> logger)
     {
         _personas = personas;
         _monitors = monitors;
         _handover = handover;
         _staffs = staffs;
+        _stationEmergency = stationEmergency;
+        _transceiver = transceiver;
         _ai = ai;
         _load = load;
         _onboard = onboard;
@@ -210,6 +214,13 @@ public sealed class StateBroadcaster : BackgroundService
         var protectionKeys = new Dictionary<string, List<string>>(); // 受けている発報の識別子（クライアントの「確認」が、新しい発報を見分ける）
         _radio.AddReceiverKeys(players, protectionKeys);
         _dispatcherProtection.AddReceiverKeys(players, protectionKeys);
+        var emergencyKeys = _stationEmergency.ReceiverKeys(players); // 駅の非常停止ボタンも、防護の警報（音は別）
+        foreach (var (id, keys) in emergencyKeys)
+        {
+            radioReceivers.Add(id);
+            if (!protectionKeys.TryGetValue(id, out var list)) protectionKeys[id] = list = new();
+            list.AddRange(keys);
+        }
 
         var loopStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         var prepMs = Ms(prepStarted, loopStarted);
@@ -242,6 +253,7 @@ public sealed class StateBroadcaster : BackgroundService
                 ProtectionRadioReceiving = radioReceivers.Contains(p.ConnectionId),
                 ProtectionRadioSending = radioSenders.Contains(p.ConnectionId),
                 ProtectionKeys = protectionKeys.GetValueOrDefault(p.ConnectionId),
+                StationEmergencyKeys = emergencyKeys.GetValueOrDefault(p.ConnectionId),
                 TrainRadio = radioViews.GetValueOrDefault(p.ConnectionId),
                 Onboard = onboardViews.GetValueOrDefault(p.ConnectionId),
                 Handover = ai ? null : _handover.ViewOf(p.ConnectionId),
@@ -363,7 +375,8 @@ public sealed class StateBroadcaster : BackgroundService
             state.Handover = _handover.ViewOf(c.ConnectionId);
             if (state.Handover is { FollowTrain: "" }) state.RouteMessage = "交代しました。運転画面を出ると、次の乗務を始められます";
             state.CrewPeers = PeersOf(c.ConnectionId, c.TrainNumber); // 運転士の配信の複製なので、自分から見たものに置き換える
-            if (rider && c.Passenger) (state.ProtectionRadioReceiving, state.ProtectionKeys) = (false, null); // 乗客には、運転台の防護無線の警報は聞かせない
+            // 乗客には、運転台の防護無線の警報は聞かせない（駅の非常停止ボタンの警報は聞こえる）
+            if (rider && c.Passenger) (state.ProtectionRadioReceiving, state.ProtectionKeys) = (state.StationEmergencyKeys != null, state.StationEmergencyKeys);
             Send(c.ConnectionId, state);
         }
 
@@ -372,6 +385,7 @@ public sealed class StateBroadcaster : BackgroundService
         {
             var protection = _dispatcherProtection.View();
             var sources = _radio.Sources(); // 運転士の F5 の発報（司令機の防護監視）
+            sources.AddRange(_stationEmergency.Sources()); // 駅の非常停止ボタン
             foreach (var id in dispatchers.Keys)
                 Send(id, new ClientState
                 {
@@ -395,10 +409,17 @@ public sealed class StateBroadcaster : BackgroundService
 
             _blocks.Apply(signals, forced, sweep);
             signalMs += Ms(signalStarted);
+            var staffView = _staffs.ViewOf(id);
+            if (staffView != null)
+            {
+                staffView.Emergencies = _stationEmergency.ViewFor(id);
+                (staffView.TransceiverChannel, staffView.TransceiverBusy, _) = _transceiver.StateOf(id);
+            }
+
             Send(id, new ClientState
             {
                 DiaMode = _central.DiaMode, GameTime = gameTime, ActiveCrossings = activeNames, PlayerCount = playerCount,
-                Onboard = onboardViews.GetValueOrDefault(id), StationStaff = _staffs.ViewOf(id), OtherRoutes = routes, Signals = signals
+                Onboard = onboardViews.GetValueOrDefault(id), StationStaff = staffView, OtherRoutes = routes, Signals = signals
             });
         }
 

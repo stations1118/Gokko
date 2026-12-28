@@ -18,7 +18,14 @@ public static class OnboardEndpoints
     public static void MapOnboardEndpoints(this WebApplication app)
     {
         // 駅係員が立てるホームの一覧（PC のクライアントの駅係員の画面が、参加したときに読む）
-        app.MapGet("/api/station-platforms", (StationStaffs staffs) => Results.Ok(staffs.StationList()));
+        app.MapGet("/api/station-platforms", (StationStaffs staffs, GameData data) =>
+        {
+            var list = staffs.StationList();
+            // 駅番号（「TH76」の 76）。トランシーバーのチャンネルになる
+            foreach (var s in list)
+                s.Number = int.TryParse(new string((data.Line.StationIdByName(s.Name) ?? "").Where(char.IsDigit).ToArray()), out var n) ? n : 0;
+            return Results.Ok(list);
+        });
 
         var g = app.MapGroup("/api/tid/onboard");
 

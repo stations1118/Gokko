@@ -122,6 +122,9 @@ public sealed partial class AiTrains : BackgroundService
     private readonly DutyRosters _duties;
     private readonly ProtectionRadio _protectionRadio;
     private readonly DispatcherProtection _dispatcherProtection;
+
+    /// <summary>駅の非常停止ボタン。ホームの表がこのクラスから作る停目の表を使うので、起動のあとで入れる。</summary>
+    public StationEmergency? StationEmergency { get; set; }
     private readonly ILogger<AiTrains>? _logger;
 
     private readonly Dictionary<string, HashSet<string>> _adj;
@@ -984,6 +987,7 @@ public sealed partial class AiTrains : BackgroundService
                 activeProtection.Clear();
                 _protectionRadio.CopyActiveRangesTo(activeProtection);
                 _dispatcherProtection.CopyActiveRangesTo(activeProtection);
+                StationEmergency?.CopyActiveRangesTo(activeProtection);
                 // 自動運転列車が踏切の特発で出した発報（列番 → 範囲。出した列車は、踏切の手前で止まるまで自分の発報では止まらない）
                 var ownProtection = _protectionRadio.AutoTransmissions().ToDictionary(a => a.Train, a => (a.First, a.Last));
                 // 作動中の踏切の特発（自分のロックの外で集める。AiTrains.Crossing.cs）

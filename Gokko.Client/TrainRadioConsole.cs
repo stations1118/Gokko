@@ -66,6 +66,8 @@ public sealed class TrainRadioConsole : Form
     private readonly ListBox _protectionSources = DarkList(Color.FromArgb(40, 31, 27), Color.Salmon);
     private readonly ConsoleButton _confirmAlarm = new() { Text = "確認（警報音停止）", Small = true, Accent = Color.FromArgb(196, 62, 48) };
 
+    private readonly ConsoleButton _releaseStation = new() { Text = "非常停止ボタンの復帰", Small = true }; // 一覧で選んだ駅の非常停止ボタン
+
     // 司令機の防護受報: 警報音（運転士の F5 の発報があれば鳴らす）。「確認」した発報は音を止め、ランプを点けたままにする
     private ProtectionRadioAudio? _monitorAudio;
     private bool _monitorAudioFailed;
@@ -152,8 +154,14 @@ public sealed class TrainRadioConsole : Form
             Place(_lastStation, 390, 465, 290, 30);
             Place(_protectionSwitch, 548, 535, 132, 88);
             Place(_keySettings, 390, 663, 290, 28);
-            Place(_protectionSources, 744, 100, 272, 112);
-            Place(_confirmAlarm, 744, 218, 272, 34);
+            Place(_protectionSources, 744, 100, 272, 76);
+            Place(_confirmAlarm, 744, 182, 272, 32);
+            Place(_releaseStation, 744, 220, 272, 32);
+            Controls.Add(_releaseStation);
+            _releaseStation.Click += async (_, _) =>
+            {
+                if (_protectionSources.SelectedItem is ProtectionSource { Station.Length: > 0 } s) await CommandAsync(Protocol.ReleaseStationEmergency, s.Station);
+            };
             Place(_trainSelect, 744, 345, 272, 30);
             Place(_directCall, 744, 385, 272, 40);
             Place(_ranges, 744, 528, 272, 84);
@@ -862,6 +870,8 @@ public sealed class TrainRadioConsole : Form
             _protectionSources.EndUpdate();
             _sourceKey = key;
         }
+
+        _releaseStation.Enabled = _online && !_commandBusy && _protectionSources.SelectedItem is ProtectionSource { Station.Length: > 0 };
 
         var targets = _state?.Targets ?? new();
         key = string.Join("|", targets.Select(t => t.Id + ":" + t.Label));

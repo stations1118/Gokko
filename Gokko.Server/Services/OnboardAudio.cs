@@ -20,7 +20,7 @@ namespace Gokko.Server.Services;
 /// ・引き継ぎの会話（<see cref="OnboardChannel.Handover"/>）: 駅で交代する運転士どうし・車掌どうし（<see cref="HandoverTalk"/>）と、乗客でない添乗の中だけに届ける（添乗も話せる）。
 ///   宛先に駅係員は入れない。ダイヤ運転中だけ（フリー運転は同じ列番の人が何人もいる）
 /// </summary>
-public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRoster crew, StationStaffs staffs, CentralControl central, IHubContext<GameHub> hub, ILogger<OnboardAudio> logger)
+public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRoster crew, StationStaffs staffs, CentralControl central, IHubContext<GameHub> hub, ILogger<OnboardAudio> logger, StationTransceiver? transceiver = null)
 {
     /// <summary>範囲を出た人に、範囲の外の印を付けて送り続ける時間（聞く側は約1秒で音量を下げる）。</summary>
     private static readonly TimeSpan Linger = TimeSpan.FromMilliseconds(1500);
@@ -242,8 +242,16 @@ public sealed class OnboardAudio(PlayerRegistry players, CrewRelay relay, CrewRo
             var people = People();
             List<string> crewList, near, far = new();
             var muffled = false;
-            if (packet.Channel == OnboardChannel.Station)
+            if (packet.Channel == OnboardChannel.Transceiver)
             {
+                // トランシーバー: 送信ボタンを押してチャンネルを取っている駅係員の声を、同じチャンネルの駅係員へ
+                if (transceiver?.Voice(id) != true || !Spend(id)) return OnboardRouting.None;
+                packet.SenderId = id;
+                return new OnboardRouting(transceiver.Listeners(id), [], [], []);
+            }
+            else if (packet.Channel == OnboardChannel.Station)
+            {
+                if (transceiver?.IsTalking(id) == true) return OnboardRouting.None; // 放送とトランシーバーは同時に送らない
                 // 駅係員の放送: 放送範囲のホームの範囲にいる列車の運転士・添乗（先頭が範囲の中）と車掌（最後尾が範囲の中）、そのホームの駅係員
                 if (!staffs.IsBroadcasting(id)) return OnboardRouting.None;
                 if (!fromPhone && _phoneMics.ContainsKey(staffs.CrewOf(id))) return OnboardRouting.None; // スマホのマイクで話している間は、PC のマイクの声は捨てる

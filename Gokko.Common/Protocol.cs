@@ -128,6 +128,12 @@ public static class Protocol
     /// <summary>放送装置の音声 40ms 分を送る（応答を待たない）。引数 <see cref="OnboardPacket"/>。</summary>
     public const string SendOnboardAudio = "SendOnboardAudio";
 
+    // 駅係員の非常停止ボタンとトランシーバー
+    public const string PressStationEmergency = "PressStationEmergency";
+    public const string ReleaseStationEmergency = "ReleaseStationEmergency";
+    public const string SetTransceiverChannel = "SetTransceiverChannel";
+    public const string KeyTransceiver = "KeyTransceiver";
+
     /// <summary>駅係員: 担当ホーム（立つホーム）を選ぶ。引数はホームの ID（<see cref="StationPlatformInfo.Id"/>。"" で選ばない）、戻り値 <see cref="TrainRadioResult"/>。</summary>
     public const string SetStationPlatform = "SetStationPlatform";
 

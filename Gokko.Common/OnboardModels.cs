@@ -24,7 +24,10 @@ public enum OnboardChannel
     Station = 4,
 
     /// <summary>引き継ぎの会話（駅で交代する運転士どうし・車掌どうし。乗客でない添乗も話せる）。範囲にいる間、自動で入になる。</summary>
-    Handover = 5
+    Handover = 5,
+
+    /// <summary>駅係員のトランシーバー（同じチャンネルの駅係員だけに聞こえる）。</summary>
+    Transceiver = 6
 }
 
 /// <summary>放送装置の音声 40ms 分。</summary>

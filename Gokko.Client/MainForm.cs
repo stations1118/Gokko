@@ -1750,7 +1750,8 @@ public sealed partial class MainForm : Form
         _protectionAck.Update(state?.ProtectionRadioReceiving == true, state?.ProtectionKeys);
         _radioAudio?.Update(receiving: state?.ProtectionRadioReceiving == true,
                             sending: state?.ProtectionRadioSending == true,
-                            quiet: _protectionAck.Quiet);
+                            quiet: _protectionAck.Quiet,
+                            station: state?.StationEmergencyKeys != null); // 駅の非常停止ボタンは、音が違う
     }
 
     protected override void OnHandleCreated(EventArgs e)

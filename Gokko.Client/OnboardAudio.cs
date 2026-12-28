@@ -39,6 +39,15 @@ public sealed class OnboardAudio : VoiceAudioBase, ISoundSettingsAudio
 
     private volatile bool _doorsClosed;
 
+    /// <summary>トランシーバーの送信ボタンを押している（放送より優先して、声をトランシーバーへ送る）。</summary>
+    public bool TransceiverTalk
+    {
+        get => _transceiverTalk;
+        set => _transceiverTalk = value;
+    }
+
+    private volatile bool _transceiverTalk;
+
     /// <summary>引き継ぎの会話のマイクを止めておくか（列車無線・内線電話で話している間。その声が引き継ぎの相手に流れないように）。</summary>
     public bool HandoverHold { get; set; }
 
@@ -132,11 +141,15 @@ public sealed class OnboardAudio : VoiceAudioBase, ISoundSettingsAudio
 
         // マイク: 自分が放送を流しているか、インターホンを入にしているとき（話せるのは運転士・車掌だけ。引き継ぎの会話は添乗も話せる）
         var s = _state;
-        _sendChannel = s == null || !s.CanTalk && !s.CanHandover || s.PhoneMic ? OnboardChannel.None // スマホのマイクで話している間は、PC のマイクは閉じる
+        var before = _sendChannel;
+        _sendChannel = s != null && _transceiverTalk ? OnboardChannel.Transceiver // 送信ボタンを押している間は、ほかの送信をしない
+            : s == null || !s.CanTalk && !s.CanHandover || s.PhoneMic ? OnboardChannel.None // スマホのマイクで話している間は、PC のマイクは閉じる
             : s.BroadcasterId == s.SelfId && s.Broadcast != OnboardChannel.None ? s.Broadcast
             : s.Intercom ? OnboardChannel.Intercom
             : s.CanHandover && !_settings.HandoverMute && !HandoverHold ? OnboardChannel.Handover // 引き継ぎの会話は、範囲にいる間は自動で入（放送・連絡を扱っていれば、そちらを優先）
             : OnboardChannel.None;
+        // 放送とトランシーバーを切り替えるときは、ためた声を捨てて開き直す（相手を取り違えて流れないように）
+        if ((before == OnboardChannel.Transceiver) != (_sendChannel == OnboardChannel.Transceiver) && _mic != null) StopMicrophone();
         var open = online && _sendChannel != OnboardChannel.None || _micTest;
         if (open && _mic == null && Environment.TickCount64 >= _micRetryTick) StartMicrophone("（Windows の設定で、マイクの使用を許可してください）");
         if (!open && _mic != null) StopMicrophone();
@@ -264,7 +277,8 @@ public sealed class OnboardAudio : VoiceAudioBase, ISoundSettingsAudio
 
     /// <summary>種類ごとの音量 × 人ごとの音量（駅係員が聞く車内放送は小さめ）。</summary>
     private float VoiceGain((string Sender, OnboardChannel Channel) key, bool ranged, float broadcastGain, float intercomGain) =>
-        (key.Channel is OnboardChannel.Intercom or OnboardChannel.Handover ? intercomGain : broadcastGain) * SenderVolume(key.Sender)
+        (key.Channel == OnboardChannel.Transceiver ? Math.Clamp(_settings.TransceiverVolume, 0, 2)
+            : key.Channel is OnboardChannel.Intercom or OnboardChannel.Handover ? intercomGain : broadcastGain) * SenderVolume(key.Sender)
         * (ranged && key.Channel == OnboardChannel.Inside ? StaffInsideGain : 1f);
 
     /// <summary>人ごとの音量（社員番号ごと。なければ 1）。音の設定の画面が使う。</summary>
@@ -343,14 +357,16 @@ public sealed class OnboardAudio : VoiceAudioBase, ISoundSettingsAudio
         _micLevel = Math.Max(_micLevel, Math.Min(sentPeak, 1f));
         var now = Environment.TickCount64;
         if (peak >= _settings.Gate) _gateOpenUntil = now + (long)GateHold.TotalMilliseconds;
-        _transmitting = now < _gateOpenUntil && _sendChannel != OnboardChannel.None;
+        // トランシーバーは、ボタンを押している間ずっと送る（ノイズゲートを使わない）
+        _transmitting = _sendChannel == OnboardChannel.Transceiver || now < _gateOpenUntil && _sendChannel != OnboardChannel.None;
         if (!_transmitting) return;
         var packet = encoder.Encode(samples);
         if (packet == null) return;
         frames.Writer.TryWrite(packet);
         // モニター: 送ったものと同じ（圧縮した）音を、聞く人と同じスピーカー越しの音にして自分でも流す
         // 駅係員の放送は、駅係員のモニターの設定（はじめは入）で
-        if (_sendChannel == OnboardChannel.Station ? _settings.StationMonitor : _settings.OnboardMonitor) AddVoice((MonitorId, _sendChannel), packet);
+        if (_sendChannel != OnboardChannel.Transceiver && (_sendChannel == OnboardChannel.Station ? _settings.StationMonitor : _settings.OnboardMonitor))
+            AddVoice((MonitorId, _sendChannel), packet);
     }
 
     private float _agc = 1f;
@@ -372,6 +388,12 @@ public sealed class OnboardAudio : VoiceAudioBase, ISoundSettingsAudio
         if (_disposed || !_online) return;
         var state = _state;
         if (state == null || packet.Opus is not { Length: > 0 and <= TrainRadioFormat.MaxPacketBytes } || packet.SenderId == state.SelfId) return;
+        if (packet.Channel == OnboardChannel.Transceiver)
+        {
+            if (state.Role == CrewRole.StationStaff) AddVoice((packet.SenderId, packet.Channel), packet.Opus);
+            return;
+        }
+
         if (packet.Channel is not (OnboardChannel.Inside or OnboardChannel.Outside or OnboardChannel.Intercom or OnboardChannel.Station or OnboardChannel.Handover)) return;
         if (packet.Channel == OnboardChannel.Handover)
         {

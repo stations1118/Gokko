@@ -329,6 +329,13 @@ public sealed class StationStaffs(PlayerRegistry players, StationPlatforms platf
         lock (_gate) return _staff.Values.FirstOrDefault(s => s.CrewId == crewId)?.Id;
     }
 
+    /// <summary>担当している駅とホームの名前（選んでいなければ ""）。</summary>
+    public (string Station, string Platform) PlaceOf(string id)
+    {
+        lock (_gate)
+            return _staff.TryGetValue(id, out var s) && platforms.Find(s.PlatformId) is { } pf ? (pf.Station, pf.Name) : ("", "");
+    }
+
     /// <summary>担当ホームと、放送範囲のスイッチ（乗務タブレットに出す。銘板 F1〜F4 と、いまの位置）。ホームを選んでいなければ銘板は空。</summary>
     public (string Platform, List<StationTargetInfo> Targets, int Target) Describe(string id)
     {

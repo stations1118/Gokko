@@ -20,6 +20,8 @@ public sealed partial class GameHub(
     CrewRelay relay,
     OnboardAudio onboard,
     StationStaffs staffs,
+    StationEmergency stationEmergency,
+    StationTransceiver transceiver,
     ServerOptions options,
     CrewRoster crew,
     HandoverDesk handover,
@@ -317,6 +319,8 @@ public sealed partial class GameHub(
         onboard.Remove(Context.ConnectionId);
         relay.RemoveConductor(Context.ConnectionId);
         relay.RemoveRider(Context.ConnectionId);
+        stationEmergency.Remove(Context.ConnectionId);
+        transceiver.Remove(Context.ConnectionId);
         staffs.Remove(Context.ConnectionId);
         if (players.IsJoined(Context.ConnectionId))
         {
@@ -445,6 +449,30 @@ public sealed partial class GameHub(
         _ = onboard.PublishAsync();
         return result;
     }
+
+    /// <summary>駅係員: 非常停止ボタンを押す（担当駅に防護を発報する）。</summary>
+    [HubMethodName(Protocol.PressStationEmergency)]
+    public TrainRadioResult PressStationEmergency()
+    {
+        var result = stationEmergency.Press(Context.ConnectionId);
+        broadcaster.Trigger();
+        return result;
+    }
+
+    /// <summary>非常停止ボタンの復帰（駅係員か司令員）。</summary>
+    [HubMethodName(Protocol.ReleaseStationEmergency)]
+    public TrainRadioResult ReleaseStationEmergency(string station)
+    {
+        var result = stationEmergency.Release(Context.ConnectionId, station ?? "", trainRadio.IsDispatcher(Context.ConnectionId));
+        broadcaster.Trigger();
+        return result;
+    }
+
+    [HubMethodName(Protocol.SetTransceiverChannel)]
+    public TrainRadioResult SetTransceiverChannel(int channel) => transceiver.SetChannel(Context.ConnectionId, channel);
+
+    [HubMethodName(Protocol.KeyTransceiver)]
+    public TrainRadioResult KeyTransceiver(bool down) => transceiver.Key(Context.ConnectionId, down);
 
     [HubMethodName(Protocol.SendOnboardAudio)]
     public async Task SendOnboardAudio(OnboardPacket packet)
