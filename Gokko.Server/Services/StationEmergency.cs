@@ -19,7 +19,10 @@ public sealed class StationEmergency(GameData data, StationStaffs staffs, Incide
         /// <summary>配信で発報を見分ける値。</summary>
         public string Key { get; } = Guid.NewGuid().ToString("N");
 
-        public string Label => $"{Station}駅 {Platform} 非常停止ボタン";
+        /// <summary>司令が動作させた（駅係員が抜けても解除しない）。</summary>
+        public bool ByDispatcher { get; init; }
+
+        public string Label => Platform.Length > 0 ? $"{Station}駅 {Platform} 非常停止ボタン" : $"{Station}駅 非常停止ボタン";
     }
 
     private readonly object _gate = new();
@@ -30,7 +33,7 @@ public sealed class StationEmergency(GameData data, StationStaffs staffs, Incide
     {
         var (station, platform) = staffs.PlaceOf(staffId);
         if (station.Length == 0) return new() { Message = "担当ホームを選んでください" };
-        var zone = data.Line.ZoneOfStation(data.Line.StationIdByName(station) ?? "");
+        var zone = ZoneOf(station);
         if (zone < 0) return new() { Message = $"{station}駅では発報できません" };
         lock (_gate)
         {
@@ -40,10 +43,31 @@ public sealed class StationEmergency(GameData data, StationStaffs staffs, Incide
                 return new() { Ok = true };
             }
 
-            var alarm = new Alarm(station, platform, Math.Max(0, zone - 1), Math.Min((data.Line.StationIds.Count - 1) * 2, zone + 1), DateTime.UtcNow);
+            var alarm = Create(station, platform, zone);
             alarm.Owners.Add(staffId);
             _active.Add(alarm);
             log.Note($"非常停止ボタン: {alarm.Label} を駅係員 ID:{staffs.CrewOf(staffId)} が発報");
+        }
+
+        return new() { Ok = true };
+    }
+
+    private int ZoneOf(string station) => data.Line.ZoneOfStation(data.Line.StationIdByName(station) ?? "");
+
+    private Alarm Create(string station, string platform, int zone, bool byDispatcher = false) =>
+        new(station, platform, Math.Max(0, zone - 1), Math.Min((data.Line.StationIds.Count - 1) * 2, zone + 1), DateTime.UtcNow) { ByDispatcher = byDispatcher };
+
+    /// <summary>司令用管理画面から、駅の非常停止ボタンを動作させる。</summary>
+    public TrainRadioResult Activate(string station)
+    {
+        var zone = ZoneOf(station);
+        if (zone < 0) return new() { Message = $"{station}駅では発報できません" };
+        lock (_gate)
+        {
+            if (_active.Any(a => a.Station == station)) return new() { Message = $"{station}駅の非常停止ボタンは、すでに動作しています" };
+            var alarm = Create(station, "", zone, byDispatcher: true);
+            _active.Add(alarm);
+            log.Note($"非常停止ボタン: {alarm.Label} を司令が発報");
         }
 
         return new() { Ok = true };
@@ -85,7 +109,7 @@ public sealed class StationEmergency(GameData data, StationStaffs staffs, Incide
             foreach (var a in _active.Where(a => a.Owners.Contains(id)).ToList())
             {
                 a.Owners.Remove(id);
-                if (a.Owners.Count > 0) continue;
+                if (a.Owners.Count > 0 || a.ByDispatcher) continue;
                 _active.Remove(a);
                 log.Note($"非常停止ボタン: {a.Label} を解除（押した駅係員の退出）");
             }
@@ -152,7 +176,7 @@ public sealed class StationEmergency(GameData data, StationStaffs staffs, Incide
     public List<ProtectionSource> Sources()
     {
         lock (_gate)
-            return _active.Select(a => new ProtectionSource { Train = a.Station + "駅", Position = a.Platform + " 非常停止ボタン", Station = a.Station }).ToList();
+            return _active.Select(a => new ProtectionSource { Train = a.Station + "駅", Position = (a.Platform + " 非常停止ボタン").TrimStart(), Station = a.Station }).ToList();
     }
 
     /// <summary>発報中の一覧（管理画面・司令用管理画面）。</summary>
