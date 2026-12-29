@@ -1,4 +1,6 @@
-﻿using System.Text.Json.Nodes;
+﻿using System.Text.Json;
+using System.Text.Json.Nodes;
+using Gokko.Common;
 using Gokko.Server.Services;
 
 namespace Gokko.Tests;
@@ -13,6 +15,7 @@ namespace Gokko.Tests;
 ///  ・休車の日数だけ月検査・重要部検査・全般検査の期限が延び、列車検査は延びない。試運転が済むまで運用に入らない（特急の編成も）
 ///  ・特急と一般の相互の充当は手でできて注意が出ず、次の日からの持ち回りでは自動で続かない（週予定で決めた日は別）
 ///  ・前の版で司令が決めた運行も、車両部が変えられる・元に戻せる。出庫の特発臨の編成は、同じ両数のものに変えられる
+///  ・司令は、特発臨を走る車両（出庫は充てた編成、元の列車から立てたものは元の運行）だけを変えられる。あとから変えたほうになる
 ///  ・長野車は編成番号がなくても手でどの運行にも入り、注意が出ず、車庫に戻ったあとは自動で続かない
 ///  ・時計が動いて0時を越えたら、3時に（3時をまたいで設定し直したときも）1日だけ進む。二重に進まない
 ///  ・途中で切り上げると実際の日数だけ延びる。休車にした当日なら取り消せる。司令が試運転を取りやめたら待ち続ける。読み直しても続く
@@ -27,7 +30,7 @@ public static class CarInspectCheck
         var only = Environment.GetEnvironmentVariable("GOKKO_CAR_ONLY") ?? "";
         var names = only.TrimStart('-').Split(',', StringSplitOptions.RemoveEmptyEntries);
         foreach (var (name, check) in new (string, Action<string, Action<bool, string>>)[]
-            { ("前の記録", OldRecord), ("周期", Periods), ("走行キロ", Km), ("週予定と実際", Forecast), ("休車", Resting), ("休車の切り上げ", RestCut), ("試運転の取りやめ", TrialOff), ("所属", Depots), ("検査明けの承認", Approve), ("修繕明けの試運転", RepairTrial), ("後運用の差し替え", TurnSwap), ("検査の回送", Ferry), ("途中で折り返す回送", FerryViaTurn), ("試運転の予約", Booking), ("送り込み・返却の予約", FerryBooking), ("通知の号", NoticeNo), ("分類の違う運行への手の充当", Cross), ("車両部の権限", Authority), ("長野車", Nagano), ("0時を越えたあとの次の日", Midnight) }.Where(x => names.Length == 0 || names.Contains(x.Item1) != only.StartsWith('-')))
+            { ("前の記録", OldRecord), ("周期", Periods), ("走行キロ", Km), ("週予定と実際", Forecast), ("休車", Resting), ("休車の切り上げ", RestCut), ("試運転の取りやめ", TrialOff), ("所属", Depots), ("検査明けの承認", Approve), ("修繕明けの試運転", RepairTrial), ("後運用の差し替え", TurnSwap), ("検査の回送", Ferry), ("途中で折り返す回送", FerryViaTurn), ("試運転の予約", Booking), ("送り込み・返却の予約", FerryBooking), ("通知の号", NoticeNo), ("分類の違う運行への手の充当", Cross), ("車両部の権限", Authority), ("司令の特発臨の編成", RinjiCarsByDispatcher), ("長野車", Nagano), ("0時を越えたあとの次の日", Midnight) }.Where(x => names.Length == 0 || names.Contains(x.Item1) != only.StartsWith('-')))
         {
             try { check(Path.Combine(root, "Gokko.Server", "Data"), (ok, what) => Need(ok, $"{name}: {what}")); }
             catch (Exception e) { bad.Add($"{name}: {e}"); }
@@ -1076,6 +1079,63 @@ public static class CarInspectCheck
             var row = w.Cars.Week().Rows.First(r => r.Set == "4001F");
             need(row.Cells[1].Editable && row.Choices.Contains("82") && !row.Choices.Contains("68"), $"4001F を週予定で充てられる運行が違う（{string.Join("・", row.Choices)}）");
         }
+    }
+
+    /// <summary>司令は、特発臨を走る車両だけを変えられる（出庫は充てた編成、元の列車から立てたものは元の運行）。車両部も同じものを変えられ、あとから変えたほうになる。</summary>
+    private static void RinjiCarsByDispatcher(string dir, Action<bool, string> need)
+    {
+        using var w = new World(dir, 1);
+        var central = new CentralControl(w.Game);
+        var players = new PlayerRegistry(GameData.Load(dir), central);
+        var rinji = new TokuhatsuRinji(w.Rail, central, players, w.Game) { CheckSets = (depot, items) => w.Cars.CheckRinji(depot, items), CarDay = () => w.Cars.DayChanges };
+        rinji.Changed += _ => w.Cars.SyncRinji(rinji.DepotCars());
+        void Apply(string number, List<string> sets) { rinji.ChangeSets(number, sets); w.Cars.SyncRinji(rinji.DepotCars()); }
+        (string? Changed, string? Error) Set(string number, string text) => w.Cars.SetRinjiCars(number, text, rinji.SourceUnyo(number), Apply);
+        string By(string unyo) => JsonNode.Parse(File.ReadAllText(w.File))!["ManualBy"]![unyo]?.ToString() ?? "";
+        List<string> Free(string pool) => w.Cars.Catalog().Sets.Where(s => s.Pool == pool && s.UsedBy == null && w.Set(s.Part.Set!) is { Out: false, Where: "江ノ原検車区" }).Select(s => s.Part.Set!).ToList();
+        w.Game.Set(new TimeSpan(16, 30, 0), false);
+        central.SetDiaMode(true);
+
+        // 元の列車から立てた特発臨: 1684C を新野崎で 9684C にする
+        var source = w.Rail.DiaOf("1684C")!;
+        players.Add("user", ShareMode.Shared);
+        players.ApplyReport("user", new ClientReport { TrainNumber = "1684C", TrainCrewConnected = true, InGame = true, TrackCircuits = [w.Rail.Stations["TH67"].TrackCircuit[source.Stations["TH67"].Track!.Value]] });
+        TokuhatsuRinji.Request New(string number, string? train, string? depot, List<string>? sets)
+        {
+            var r = JsonSerializer.Deserialize<TokuhatsuRinji.Request>(JsonSerializer.Serialize(new { train, station = train == null ? null : "TH67", number, type = depot == null ? "準急" : "普通", dest = "TH65", dep = "16:50", depot, sets, linkTurn = false }), new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+            var (plan, error) = rinji.Draft(r);
+            need(error == null, $"前提: 特発臨 {number} の案を引けない（{error}）");
+            if (error != null) return r;
+            var stops = JsonSerializer.SerializeToNode(plan, new JsonSerializerOptions(JsonSerializerDefaults.Web))!["stops"]!.AsArray();
+            return r with { Stops = stops.Select(s => new TokuhatsuRinji.StopSpec(s!["st"]!.ToString(), s["stop"]?.ToString(), s["arr"]?.ToString(), s["dep"]?.ToString(), (int?)s["track"])).ToList() };
+        }
+        need(rinji.Create(New("9684C", "1684C", null, null)) is var e1 && e1 == null, $"前提: 特発臨 9684C を立てられない（{e1}）");
+        var unyo = source.Unyo!;
+        need(rinji.SourceUnyo("9684C") == unyo, $"9684C の元の運行が {unyo} でない（{rinji.SourceUnyo("9684C")}）");
+        var four = Free("江原4連");
+        if (four.Count < 1) { need(false, "前提: 車庫に江原4連がない"); return; }
+        var others = w.Cars.All().List.Where(a => a.Unyo != unyo).ToDictionary(a => a.Unyo, a => a.Text);
+        need(Set("9684C", four[0]) is { Error: null } c1 && c1.Changed == "運行" + unyo && w.Cars.Of(unyo)!.Sets == four[0] && By(unyo) == "司令", "司令が、特発臨の元の運行の編成を変えられない");
+        need(w.Cars.All().List.Where(a => a.Unyo != unyo).All(a => others.GetValueOrDefault(a.Unyo) == a.Text), "特発臨の元の運行のほかの運行まで変わる");
+        need(w.Cars.SetManual(unyo, "4300形") == null && w.Cars.Of(unyo)!.Text == "4300形" && By(unyo) == "車両部", "司令が変えた元の運行を、車両部が変えられない");
+        need(Set("9684C", four[0]).Error == null && By(unyo) == "司令", "車両部が変えた元の運行を、司令が変えられない");
+        need(Set("1684C", "4300形").Error != null && Set("1561", "4300形").Error != null && Set("9999", "4300形").Error != null && Set("9684C", "").Error != null && w.Cars.Of(unyo)!.Sets == four[0], "特発臨でない列車や、空の編成で変えられる");
+
+        // 出庫の特発臨
+        var two = Free("江原2連");
+        if (two.Count < 2) { need(false, "前提: 車庫に江原2連が2本ない"); return; }
+        need(rinji.Create(New("9688", null, "江原検", [two[0]])) is var e2 && e2 == null, $"前提: 特発臨 9688 を立てられない（{e2}）");
+        need(rinji.SourceUnyo("9688") == null, "出庫の特発臨に、元の運行がある");
+        need(Set("9688", two[1]) is { Error: null, Changed: "特発臨 9688" } && rinji.DepotCars().Single().Parts.Single() == two[1] && w.Cars.RinjiView().Single().Parts.Single() == two[1], "司令が、出庫の特発臨の編成を変えられない");
+        need(w.Cars.SetRinji("9688", two[0], Apply) == null && w.Cars.RinjiView().Single().Parts.Single() == two[0], "司令が変えた特発臨を、車両部が変えられない");
+        need(Set("9688", "4300形").Error?.Contains("2両です") == true && Set("9688", w.Cars.Of("30")!.Sets).Error != null && Set("9688", "9999F").Error != null, "司令は、両数違い・走行中・表にない編成を特発臨に充てられる");
+        need(Set("9684C", two[0]).Error?.Contains("特発臨 9688") == true, "特発臨に充てた編成を、元の運行に入れられる");
+
+        // 日が変わったら、前の日に立てた特発臨からは変えられない（今日の運行は別の車両）
+        w.Cars.NextDay();
+        need(rinji.SourceUnyo("9684C") == null && Set("9684C", "4300形").Error != null && Set("9688", two[1]).Error != null, "前の日の特発臨から、今日の運行の編成を変えられる");
+        rinji.Cancel("9684C");
+        need(Set("9684C", "4300形").Error != null, "取り消した特発臨から、元の運行の編成を変えられる");
     }
 
     private static void Midnight(string dir, Action<bool, string> need)

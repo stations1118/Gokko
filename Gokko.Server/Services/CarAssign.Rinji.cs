@@ -101,11 +101,11 @@ public sealed partial class CarAssign
     }
 
     /// <summary>
-    /// 出庫の特発臨に充てた編成を、車両部が変える。両数は変えられない（ダイヤの両数・併結の相手が決まっているため）。text は「4506F+4310F」。
+    /// 出庫の特発臨に充てた編成を、車両部か司令（by）が変える。両数は変えられない（ダイヤの両数・併結の相手が決まっているため）。text は「4506F+4310F」。
     /// apply は、特発臨の側（TokuhatsuRinji）の編成を変える（サーバーの再起動で特発臨の一覧がなくなっていれば、ここの記録だけを変える）。
     /// 返すのは、だめなときの理由（よければ null）。
     /// </summary>
-    public string? SetRinji(string? number, string? text, Action<string, List<string>> apply)
+    public string? SetRinji(string? number, string? text, Action<string, List<string>> apply, string by = ByRollingStock)
     {
         var n = RailData.NormalizeTrain(number);
         List<string> parts;
@@ -117,11 +117,36 @@ public sealed partial class CarAssign
             if (checkedParts == null) return bad;
             if (Parse(r.Parts)?.Sum(p => p.Cars) is { } was && was != cars) return $"特発臨 {n} は{was}両です（{string.Join("+", checkedParts)} は{cars}両）";
             r.Parts = parts = checkedParts;
-            Note($"特発臨 {n} の編成を {string.Join("+", parts)} にする");
+            Note($"特発臨 {n} の編成を {string.Join("+", parts)} にする（{by}）");
             Save();
         }
         apply(n, parts);
         return null;
+    }
+
+    /// <summary>
+    /// 特発臨 number を走る車両の決め方: 編成を充てた出庫の特発臨（そこからつながった列車も）なら Rinji にその列番、元の列車から立てた特発臨なら Unyo に元の運行。
+    /// source は元の運行（TokuhatsuRinji.SourceUnyo）。両数だけで立てた出庫・解放は、充てた編成がないので null。
+    /// </summary>
+    public (string? Rinji, string? Unyo, bool Nagano, IReadOnlyList<string> Parts)? RinjiSource(string number, string? source)
+    {
+        lock (_lock)
+        {
+            Refresh();
+            if (_state!.Rinji.FirstOrDefault(r => r.Trains.Contains(number)) is { } r) return (r.Number, null, r.Depot == NaganoDepot, Names(Parse(r.Parts) ?? []));
+            return Gokko.Common.Unyo.Normalize(source) is { } u ? (null, u, false, Names(Of(u)?.Parts ?? [])) : null;
+        }
+        static IReadOnlyList<string> Names(IReadOnlyList<CarPart> parts) => parts.Select(p => p.Set ?? p.Model).ToList();
+    }
+
+    /// <summary>司令が、特発臨を走る車両を変える（変えるものは RinjiSource）。返すのは、変えたもの（「特発臨 9688」「運行60」）か、だめなときの理由。</summary>
+    public (string? Changed, string? Error) SetRinjiCars(string? number, string? text, string? source, Action<string, List<string>> apply)
+    {
+        var n = RailData.NormalizeTrain(number);
+        if (string.IsNullOrWhiteSpace(text)) return (null, "充当する編成を選んでください");
+        if (RinjiSource(n, source) is not { } s) return (null, $"{n} は、編成を変えられる特発臨ではありません");
+        var error = s.Rinji != null ? SetRinji(s.Rinji, text, apply, ByDispatcher) : SetManual(s.Unyo, text, ByDispatcher);
+        return error != null ? (null, error) : (s.Rinji != null ? RinjiPrefix + s.Rinji : "運行" + s.Unyo, null);
     }
 
     /// <summary>編成を充てた出庫の特発臨（列番・つながった運行・充てた車両。画面の入力の枠に入れる値）。</summary>
