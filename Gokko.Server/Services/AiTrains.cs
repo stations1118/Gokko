@@ -171,8 +171,23 @@ public sealed partial class AiTrains : BackgroundService
     /// </summary>
     private readonly Dictionary<string, TimeSpan> _userRan = new();
 
+    // 遅れで消した列番 → 消したロープレ時刻（続きの列車は時刻どおり出すので、打ち切りの続きに数えない）
+    private readonly Dictionary<string, TimeSpan> _lateRemoved = new();
+    // 打ち切りの指定があって、もう走った列番（_spawned は12時間で忘れるので、別に持つ。打ち切りを外したら消す）
+    private readonly HashSet<string> _cutRan = new();
+    // 出さない続きの列車を、出来事の記録に書いたもの（同じことを何度も書かない。出さない理由がなくなったら消す）
+    private readonly HashSet<string> _skipNoted = new();
+
     /// <summary>この速さ（km/h）より速く動いたら、ユーザーがその列番を走らせたと見る。</summary>
     private const float UserRanKmh = 3f;
+
+    /// <summary>出した列番と、それに付く記録を全部忘れる（_lock の中で）。</summary>
+    private void ForgetSpawned()
+    {
+        _spawned.Clear();
+        _lateRemoved.Clear();
+        _cutRan.Clear();
+    }
 
     /// <summary>出した・続けて走った列番を覚える（_lock の中で）。</summary>
     private void NoteSpawned(string number) => _spawned[RailData.NormalizeTrain(number)] = _clock.Now ?? TimeSpan.Zero;
@@ -334,6 +349,7 @@ public sealed partial class AiTrains : BackgroundService
             return false;
         }
         _trains.Remove(t.Id);
+        _lateRemoved[t.Number] = _clock.Now ?? TimeSpan.Zero;
         _cancelNoted.Remove(t.Number);
         var text = $"にぎやかし: {t.Number} は {minutes}分遅れたので消しました（司令員不在。遅れが{WaitLimits.GiveUp.TotalMinutes:0}分を超えた自動運転列車は消す。消したときの状態: 「{t.Status}」）";
         _log.Note(text);
@@ -453,7 +469,7 @@ public sealed partial class AiTrains : BackgroundService
         {
             if (_enabled == on) return;
             _enabled = on;
-            _spawned.Clear();
+            ForgetSpawned();
             _catchUpNext = on;
             if (!on) ClearTrains();
         }
@@ -831,7 +847,7 @@ public sealed partial class AiTrains : BackgroundService
         {
             gone = _trains.Where(x => set.Contains(x.Value.Number)).Select(x => x.Key).ToList();
             foreach (var id in gone) _trains.Remove(id);
-            foreach (var n in set) { _spawned.Remove(n); _userRan.Remove(n); }
+            foreach (var n in set) { _spawned.Remove(n); _userRan.Remove(n); _lateRemoved.Remove(n); _cutRan.Remove(n); }
         }
         if (gone.Count > 0) _log.Note($"にぎやかし: 臨時列車の取消で {gone.Count}本を消しました");
     }
@@ -3172,6 +3188,61 @@ public sealed partial class AiTrains : BackgroundService
         return false;
     }
 
+    /// <summary>
+    /// 受け持つ車両がないので出さない列番（_lock の中）。出発順序・走行順・ダイヤグラムの出現前の一覧にも入れない。
+    /// ・後運用の差し替えで飛ばした列車の輪（<see cref="TurnChanges.SkippedLoops"/>）。もう走っている列車は消さず、輪の最後の列車の終点まで走る
+    /// ・打ち切った列車が走り終えたあとの、続きの列車のうち、打ち切った駅より先から出るもの。手前から出る列車に戻ったら、そこからは今までどおり出す。
+    ///   打ち切った駅で折り返す指定（途中折返し）があれば、そのつながりに従う。遅れで消した列車の続きは、時刻どおり出す
+    /// 出さないことは、出来事の記録に1回だけ書く。
+    /// </summary>
+    private HashSet<string> SkippedTrains(HashSet<string> users, HashSet<string> running)
+    {
+        var skipped = new HashSet<string>();
+        var reasons = new HashSet<string>();
+        foreach (var loop in _rail.Turns.SkippedLoops())
+        {
+            var numbers = loop.Select(RailData.NormalizeTrain).ToList();
+            skipped.UnionWith(numbers);
+            var key = "輪 " + string.Join(" ", numbers);
+            reasons.Add(key);
+            if (!_skipNoted.Add(key)) continue;
+            var now = numbers.FirstOrDefault(running.Contains);
+            _log.Note($"にぎやかし: {string.Join("・", numbers)} は、後運用の差し替えで前の列車がなくなったので出しません"
+                + (now != null ? $"（走っている {now} は、{numbers[^1]} の終点まで走って終わります）" : ""));
+        }
+
+        var cuts = _central.Cuts();
+        _cutRan.RemoveWhere(x => _lateRemoved.ContainsKey(x) || !cuts.Any(c => c.Train == x));
+        foreach (var (train, station) in cuts)
+        {
+            if ((_spawned.ContainsKey(train) || _userRan.ContainsKey(train)) && !_lateRemoved.ContainsKey(train)) _cutRan.Add(train);
+            // 走っている間の続きは CoverChain が受け持つ
+            if (!_cutRan.Contains(train) || running.Contains(train) || _rail.DiaOf(train) is not { } d) continue;
+            if (_rail.Turns.DirectOf(train)?.Station == station) continue;
+            if (RouteEngine.TrainInfo(train)?.Dir is not { } dir || _rail.Line.ZoneOfStation(station) is not (>= 0 and var cutZone)) continue;
+            var rest = new List<string>();
+            for (var k = 0; k < 20 && NextNumber(d) is { } nextNo; k++)
+            {
+                var next = RailData.NormalizeTrain(nextNo);
+                // もう走った・ユーザーが運転する列車からは、その列車の車両が続きを受け持つ
+                if (next == train || rest.Contains(next) || _spawned.ContainsKey(next) || _userRan.ContainsKey(next) || running.Contains(next) || users.Contains(next)) break;
+                if (_rail.DiaOf(next) is not { } nd) break;
+                var zone = nd.Stops.Select(s => s.StationId is { } id ? _rail.Line.ZoneOfStation(id) : -1).FirstOrDefault(z => z >= 0, -1);
+                if (zone >= 0 && (dir == Dir.Down ? zone <= cutZone : zone >= cutZone)) break;
+                rest.Add(next);
+                d = nd;
+            }
+            if (rest.Count == 0) continue;
+            skipped.UnionWith(rest);
+            var key = $"打ち切り {train} {station}";
+            reasons.Add(key);
+            if (_skipNoted.Add(key))
+                _log.Note($"にぎやかし: {train} を {_rail.Stations.GetValueOrDefault(station)?.Name ?? station} で打ち切ったので、続きの {string.Join("・", rest)} は出しません");
+        }
+        _skipNoted.IntersectWith(reasons);
+        return skipped;
+    }
+
     /// <summary>自動運転列車の後運用を、走行順に入れる一覧（FollowPending）に足す（_lock の中）。駅・時刻は AddUserPending と同じ。</summary>
     private void AddFollowPending(List<PendingTrain> list, string number, DiaStop start, TimeSpan n, string after)
     {
@@ -3208,7 +3279,7 @@ public sealed partial class AiTrains : BackgroundService
             if (!_enabled || now is null) { _pending = []; _userPending = []; _followPending = []; }
             if (!_enabled || now is not { } n || !_clock.IsRunning) return;
             // ロープレ時刻を戻したら、出した記録を消す（もう一度出せるように）
-            if (_lastGame is { } lg && DiaTime.Wrap(n - lg) < -TimeSpan.FromMinutes(2)) { _spawned.Clear(); _heldSeen.Clear(); _userRan.Clear(); }
+            if (_lastGame is { } lg && DiaTime.Wrap(n - lg) < -TimeSpan.FromMinutes(2)) { ForgetSpawned(); _heldSeen.Clear(); _userRan.Clear(); }
             // アリにした直後と、ロープレ時刻を飛ばした（2分より大きく進めた・戻した）ときだけ、途中を走っているはずの列車を途中の駅から出す
             // 日付をまたいだだけ（23:59 → 0:00）は、飛ばしたことにしない
             var jumped = _lastGame is { } lg2 && Math.Abs(DiaTime.Wrap(n - lg2).TotalMinutes) > 2;
@@ -3219,7 +3290,7 @@ public sealed partial class AiTrains : BackgroundService
                 // （17:35 から 19:00 へ飛ばしたら、17時台の 13本が残り、大道寺・江ノ原信号場のまわりで 11本が動けなくなった）
                 if (_trains.Count > 0) jumpRemoved = _trains.Count;
                 ClearTrains();
-                _spawned.Clear();
+                ForgetSpawned();
                 _heldSeen.Clear();
                 _userRan.Clear();
             }
@@ -3233,6 +3304,7 @@ public sealed partial class AiTrains : BackgroundService
             ForgetOld(_spawned, n);
             ForgetOld(_heldSeen, n);
             ForgetOld(_userRan, n);
+            ForgetOld(_lateRemoved, n);
 
             // 走っている列車が、このあと続けて・折り返して走る列番
             // 切り離す列車（解874 など）と、その先の列番（回933）も、元の列車（874）が走っていれば出さない（切り離したときに出る）
@@ -3260,6 +3332,7 @@ public sealed partial class AiTrains : BackgroundService
             var activeNow = new HashSet<string>(runningNumbers);
             foreach (var p in snapshot.Where(p => !PlayerRegistry.IsVirtual(p.ConnectionId) && p.InGame && p.TrackCircuits.Count > 0 && p.CountedTrainNumber.Length > 0))
                 activeNow.Add(RailData.NormalizeTrain(p.CountedTrainNumber));
+            var skipped = SkippedTrains(users, runningNumbers);
             foreach (var (dia, number, startDir, cands, firstDep) in SpawnPlans())
             {
                 // ユーザーが運転している列車は出さない。ただし三郷から来る下り（ユーザーは赤山町からしか始められない）は、ユーザーが赤山町で待っていれば
@@ -3280,6 +3353,7 @@ public sealed partial class AiTrains : BackgroundService
                 if (_rail.IsIdleTrial(dia)) continue; // 選ばれていない運行番号の試運転は走らない
                 // ユーザーの列車は出さない。走行順にだけ、ダイヤの時刻で入れておく（AddUserPending）
                 if (userTrain) { AddUserPending(userPending, number, cands[0], n); continue; }
+                if (skipped.Contains(number)) continue; // 受け持つ車両がない（差し替えで飛ばした・前の列車を手前で打ち切った）
                 // 出す駅は始発駅（線区の外から来る列車は、線区に入る最初の駅）だけ。終着と、番線を使わずに通過する駅には出さない。
                 // 始発駅で出せなければ、出せるまでそこで待つ（遅れた列車として出す）。先の駅に飛ばして出すと、単線区間を越えて急に現れ、
                 // ほかの列車との順番が崩れて詰まる。

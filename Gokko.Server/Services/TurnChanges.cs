@@ -71,10 +71,57 @@ public sealed class TurnChanges(RailData rail)
         Changed?.Invoke($"{source.Label}: {message}");
     }
 
-    /// <summary>その列車の「終点のあと」。差し替えていればそれ、なければ時刻表のもの。</summary>
+    /// <summary>その列車の「終点のあと」。差し替えていればそれ、なければ時刻表のもの。飛ばした列車の輪（<see cref="SkippedLoops"/>）の最後の列車は「なし」。</summary>
     public DiaTurn? TurnOf(DiaTrain d)
     {
-        lock (_lock) return _over.TryGetValue(d.Number, out var t) ? t : d.Turn;
+        lock (_lock) return ClosesLoop(d.Number) ? null : RawTurn(d);
+    }
+
+    private DiaTurn? RawTurn(DiaTrain d) => _over.TryGetValue(d.Number, out var t) ? t : d.Turn;
+
+    /// <summary>
+    /// 後運用の差し替えで飛ばした列車の輪。1709A → 回1908A → 回1909A → 1908A の 1709A を 1908A につなぐと、回1909A が 1709A のもとの後運用
+    /// 回1908A を受け持ち、「回1908A → 回1909A → 回1908A」がどの列車からもつながらずに残る。受け持つ車両がないので、自動運転では出さない。
+    /// Trains は走る順、最後の列車は着いたあと「なし」になる。差し替えを取り消せば消える。
+    /// </summary>
+    public IReadOnlyList<IReadOnlyList<string>> SkippedLoops()
+    {
+        lock (_lock) return _over.Count == 0 ? [] : _loops ??= FindLoops();
+    }
+
+    // 飛ばした列車の輪（差し替え・ダイヤが変わったら作り直す）
+    private List<IReadOnlyList<string>>? _loops;
+
+    private bool ClosesLoop(string number) => _over.Count > 0 && (_loops ??= FindLoops()).Any(l => l[^1] == number);
+
+    /// <summary>
+    /// 差し替えた折返のうち、着くより前に出た列車へ戻るもの（回1909A → 回1908A）をたどり、もとの列車に戻れば輪。
+    /// 終夜運転で1日1周する輪は、どの折返も着いたあとに出る列車へつながるので入らない。途中折返しの折返は司令員が選んだつなぎなので見ない
+    /// </summary>
+    private List<IReadOnlyList<string>> FindLoops()
+    {
+        var result = new List<IReadOnlyList<string>>();
+        foreach (var (last, turn) in _over)
+        {
+            if (turn is not { Kind: "折返", Number: { } first } || _direct.ContainsKey(last)) continue;
+            if (rail.Dia.GetValueOrDefault(last) is not { Stops.Count: > 0 } ld || rail.Dia.GetValueOrDefault(first) is not { Stops.Count: > 0 } fd) continue;
+            if (DiaTime.TimeOfDay(ld.Stops[^1].Arr ?? ld.Stops[^1].Dep) is not { } arr || DiaTime.TimeOfDay(fd.Stops[0].Dep ?? fd.Stops[0].Arr) is not { } dep) continue;
+            if (DiaTime.Wrap(dep - arr) >= TimeSpan.Zero) continue;
+            var ring = new List<string>();
+            for (var d = fd; d != null && ring.Count < 60 && !ring.Contains(d.Number);)
+            {
+                ring.Add(d.Number);
+                if (d.Number == last) break;
+                d = NextOf(d) is { } n ? rail.Dia.GetValueOrDefault(n) : null;
+            }
+            if (ring.Count == 0 || ring[^1] != last) continue;
+            // 輪の外の列車からもつながっていれば、その列車の車両が走る
+            if (rail.Dia.Values.Any(d => !ring.Contains(d.Number) && NextOf(d) is { } n && ring.Contains(n))) continue;
+            result.Add(ring);
+        }
+        return result;
+
+        string? NextOf(DiaTrain d) => (d.Next?.Number ?? (RawTurn(d) is { Kind: "折返", Number: { Length: > 0 } n } ? n : null)) is { } no ? RailData.NormalizeTrain(no) : null;
     }
 
     public bool IsChanged(string train)
@@ -178,7 +225,7 @@ public sealed class TurnChanges(RailData rail)
     private object BuildView(DiaTrain d)
     {
         {
-            var t = _over.TryGetValue(d.Number, out var o) ? o : d.Turn;
+            var t = ClosesLoop(d.Number) ? null : RawTurn(d);
             var changed = _over.ContainsKey(d.Number);
             var term = Terminal(d);
             var candidates = new List<object>();
@@ -225,6 +272,7 @@ public sealed class TurnChanges(RailData rail)
         lock (_lock)
         {
             _origPred = _pred = _nextPred = null;
+            _loops = null;
             _byStation = null;
             Version++;
         }
@@ -261,7 +309,7 @@ public sealed class TurnChanges(RailData rail)
             _changes.Add(new Change(a.Number, x?.Number, curA, curX, newA, newX, Source: source));
             Version++;
             message = $"後運用の差し替え: {a.Number} の後運用 {curA?.Number ?? "なし"} → {c.Number}"
-                + (x != null ? $"（{x.Number} の後運用は {newX?.Number ?? "なし"}）" : "");
+                + (x != null ? $"（{x.Number} の後運用は {(ClosesLoop(x.Number) ? null : newX?.Number) ?? "なし"}）" : "");
             station = term; // 折り返す駅（通告をこの駅に出す）
         }
 
@@ -407,6 +455,7 @@ public sealed class TurnChanges(RailData rail)
             _over.Clear();
             _direct.Clear();
             _pred = null;
+            _loops = null;
             Version++;
             return n;
         }
@@ -626,7 +675,7 @@ public sealed class TurnChanges(RailData rail)
             message = same
                 ? $"列番の差し替え: {a.Number} は {stName} で打ち切り、そこから {c.Number} として運転（{a.Number} のその先は運休）"
                 : $"途中折返し: {a.Number} は {stName} で打ち切り、{track}番線で {c.Number} に折り返す"
-                + (x != null ? $"（{x.Number} の後運用は {newX?.Number ?? "なし"}）" : "");
+                + (x != null ? $"（{x.Number} の後運用は {(ClosesLoop(x.Number) ? null : newX?.Number) ?? "なし"}）" : "");
         }
 
         Notify(InstructionSource.Dispatcher, result.Train, station, message);
@@ -638,5 +687,6 @@ public sealed class TurnChanges(RailData rail)
         if (t == d.Turn) _over.Remove(d.Number);
         else _over[d.Number] = t;
         _pred = null;
+        _loops = null;
     }
 }

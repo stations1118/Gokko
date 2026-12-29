@@ -54,6 +54,7 @@ public static class RunOnCheck
         public readonly AiTrains Ai;
         public readonly RailData Rail;
         public readonly ErrorLog Errors = new();
+        private readonly IncidentManager _log;
         private readonly HashSet<(string, string)> _game = new(); // ユーザーのゲームに開通している進路
 
         public World(string root, bool dia = true)
@@ -63,7 +64,7 @@ public static class RunOnCheck
             var rail = Rail = RailData.Load(dir, data.Line);
             Central = new CentralControl(Clock);
             Players = new PlayerRegistry(data, Central) { DiaUnyo = rail.UnyoOfNumber };
-            var log = new IncidentManager(data, Clock, new RandomOptions(), NullLogger<IncidentManager>.Instance);
+            var log = _log = new IncidentManager(data, Clock, new RandomOptions(), NullLogger<IncidentManager>.Instance);
             var crew = new CrewRoster(_temp.FullName);
             Routes = new RouteEngine(rail, new RunTimeModel(rail), Central, Players, log, Clock, new ConnectionTable(rail), crew, new EventStops());
             var relay = new CrewRelay(null!, NullLogger<CrewRelay>.Instance);
@@ -113,6 +114,9 @@ public static class RunOnCheck
 
         /// <summary>その回路にいる列車の数（本人・残した在線・自動運転）。</summary>
         public int On(string circuit) => Players.Snapshot().Count(p => p.InGame && p.TrackCircuits.Contains(circuit));
+
+        /// <summary>出来事の記録の文（新しい順）。</summary>
+        public List<string> Notes() => _log.RecentLog().Select(l => l.Message).ToList();
 
         public void Dispose()
         {
