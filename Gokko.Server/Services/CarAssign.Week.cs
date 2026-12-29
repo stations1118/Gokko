@@ -4,6 +4,7 @@ namespace Gokko.Server.Services;
 /// 車両部の週予定: 編成ごとに、今日から6日後までの運行番号の予定（乱数を使わない）と、日ごとの差し替え。明日から6日後までは確定の予定で、実際の日もこのとおりに回る。
 /// ・今日は今の実際の割り当て。次の日からは、輪のとおりにつなぎ、交換点では車庫に戻し、検査の周期を過ぎた編成は車庫で検査に入れる
 /// ・交換点で空いた運行は、戻った編成と同じ表の車庫の編成（走行キロの少ないもの）を充てる。差し替えで空いた運行は埋めず、注意に出す
+/// ・同じ表の編成が揃わなければ、その運行の組成の表から、車庫の編成で組めるものを充てる。どれも組めなければ空けて注意に出す（両数の足りない編成では走らせない）
 /// ・車庫に残った編成のうち検査の日が来ているものも入場させる（表ごとに1日の上限まで）
 /// ・差し替え（WeekChange）は CarDays.json に保存する。「予備に回す」はその日その編成を車庫に残し、「運行番号を充てる」はその日その運行に入れる
 /// ・決めた表（DayState.WeekPlan。ピン）を記録し、次に表を作るときは、できるかぎりそのとおりにする（修繕・今日の差し替えなどでできなくなった所だけ決め直し、注意に出す）
@@ -113,19 +114,20 @@ public sealed partial class CarAssign
     /// <summary>
     /// その表（分類）で出せる組成（編成の表の名前・[形式 N両] の並び）。CarRules.csv をたどる。余り(...) は読まない。
     /// 江限-6 なら [3020形] [江原2連,江原4連] [江原2連,江原2連,江原2連] [江原3連,江原3連]。
+    /// usualFirst なら、代わりの組成（割合 0）を後ろに並べる。
     /// </summary>
-    private static List<List<string>> Comps(Tables t, string name, int depth = 0)
+    private static List<List<string>> Comps(Tables t, string name, int depth = 0, bool usualFirst = false)
     {
         if (t.Sets.ContainsKey(name) || name.StartsWith('[')) return [[name]];
         if (depth > 10 || !t.Rules.TryGetValue(name, out var outs)) return [];
         var res = new List<List<string>>();
-        foreach (var o in outs)
+        foreach (var o in usualFirst ? outs.OrderBy(o => o.Weight == 0).ToList() : outs)
         {
             if (o.Body.Trim().StartsWith("余り(")) continue;
             var acc = new List<List<string>> { new() };
             foreach (var part in o.Body.Split('+').Select(x => x.Trim()))
             {
-                var sub = Comps(t, part, depth + 1);
+                var sub = Comps(t, part, depth + 1, usualFirst);
                 acc = acc.SelectMany(a => sub.Select(s => a.Concat(s).ToList())).Take(200).ToList();
             }
             res.AddRange(acc);
@@ -292,6 +294,9 @@ public sealed partial class CarAssign
             .ToDictionary(kv => kv.Key, kv => (Parts: kv.Value.Where(p => p.Set == null).ToList(), Prev: ""));
         var looseOn = new Dictionary<string, (List<CarPart> Parts, string Prev)>[7];
         looseOn[0] = loose;
+        // 手で決めた車両・車両部の計画・差し替えで、両数の足りない編成が入っている運行（車庫で夜を越しても、そのままつなぐ）
+        var shortByHand = tonight.Where(kv => swaps.ContainsKey(kv.Key) || kv.Value.Any(p => p.Set == null) || ByHand(SourceOf(kv.Key, moved))).Select(kv => kv.Key).ToHashSet();
+        bool ShortRun(string u, IEnumerable<string> ids) => InfoOf(u).Need is { } n && CarsOf(ids) < n;
         var vacantPrev = new HashSet<string>(); // 前の日に、充てる編成がなく空いたままの運行
         var shortPrev = new HashSet<string>(); // そのうち、編成が足りなくて空いたもの
         for (var d = 1; d <= 6; d++)
@@ -374,6 +379,7 @@ public sealed partial class CarAssign
             var used = new HashSet<string>();
             var srcPools = new Dictionary<string, List<string>>(); // 空いたときに充てる編成の表（戻った編成の表）
             var usual = new HashSet<string>(); // 分類の違う編成が抜けるので、その運行の組成の表から充て直す運行
+            var byHandNext = new HashSet<string>(); // shortByHand の、その日の分
             var pin = st.WeekPlan.GetValueOrDefault(abs); // 前に決めた表（編成 → マスの字）。なければ null
             if (pin == null) ex.PinsMissing = true;
             lap.Clear();
@@ -410,6 +416,7 @@ public sealed partial class CarAssign
                 if (d == 1 && c.DepotNight && swaps.ContainsKey(u) && tonight.GetValueOrDefault(u)?.Any(p => p.Set == null) == true) continue;
                 if (c.DepotNight && sets.Any(id => MustS(sim[id], abs, _day.NightsAway(c.Next)))) continue;
                 if (c.DepotNight && pin != null && sets.Any(id => pin.GetValueOrDefault(id) is Monthly or Major or Overhaul or SendRun)) continue; // 前に決めた表で、車庫の編成と入れ替えて検査に入る
+                if (c.DepotNight && ShortRun(u, sets) && !loose.ContainsKey(u) && !shortByHand.Contains(u) && from == u) continue; // 両数の足りない編成は、車庫で組み直す（今日の後運用の差し替えは、次の日だけつなぐ）
                 if (sets.Any(id => used.Contains(id) || sim[id].OutUntil > abs))
                 {
                     if (looseNext.Remove(c.Next)) usual.Add(c.Next); // 併結の相手の編成番号のない車両だけでは走らせない
@@ -417,12 +424,19 @@ public sealed partial class CarAssign
                 }
                 next[c.Next] = sets.ToList();
                 src[c.Next] = ("chain", u);
+                if (shortByHand.Contains(u)) byHandNext.Add(c.Next);
                 used.UnionWith(sets);
             }
             foreach (var (u, l) in looseNext.Where(kv => !next.ContainsKey(kv.Key))) (next[u], src[u]) = ([], ("chain", l.Prev));
             var weekVacant = new HashSet<string>();
             foreach (var u in vacantPrev) if (_day.Cycle.GetValueOrDefault(u) is { Next.Length: > 0 } pc && !next.ContainsKey(pc.Next))
             {
+                // 編成が足りなくて空いた運行は、車庫で夜を越すところで組み直す
+                if (shortPrev.Contains(u) && (pc.Exchange || pc.DepotNight) && InfoOf(pc.Next).Need != null)
+                {
+                    srcPools.TryAdd(pc.Next, []);
+                    continue;
+                }
                 weekVacant.Add(pc.Next);
                 if (shortPrev.Contains(u)) shortage.Add(pc.Next);
             }
@@ -442,6 +456,7 @@ public sealed partial class CarAssign
                     if (next.TryGetValue(u, out var was)) used.ExceptWith(was);
                     next[u] = ids;
                     src[u] = ("plan", "");
+                    byHandNext.Add(u);
                     used.UnionWith(ids);
                     looseNext.Remove(u);
                     if (parts.Any(p => p.Set == null)) looseNext[u] = (parts.Where(p => p.Set == null).ToList(), "");
@@ -612,25 +627,19 @@ public sealed partial class CarAssign
 
             // 空いた輪の運行を、戻った編成と同じ表の車庫の編成（前に決めた表でその運行に入っていたもの、なければ走行キロの少ないもの）で埋める
             // 出せる編成が限られるので、車庫へ戻るまでの日数が長い運行から先に決める
-            foreach (var u in ringUnyos.Where(u => !next.ContainsKey(u) && !weekVacant.Contains(u)).OrderByDescending(u => _day.NightsAway(u)).ToList())
+            // 送り込みを予約した編成は、予約の日までに車庫へ戻らない運行には出さない（ほかに編成がなくても出さない）
+            bool Usable(string id, int away) => !used.Contains(id) && sim[id].OutUntil == 0 && !held.Contains(id) && !(sim[id].SendDay > 0 && abs + away >= sim[id].SendDay);
+            bool CanFill(IEnumerable<string> pools, int away, bool inTime = false) => pools.GroupBy(p => p)
+                .All(g => order.Count(id => poolOf[id] == g.Key && Usable(id, away) && !(inTime && MustS(sim[id], abs, away))) >= g.Count());
+            void FillRun(string u, List<string> pools)
             {
-                if (!srcPools.TryGetValue(u, out var need)) { weekVacant.Add(u); shortage.Add(u); continue; }
-                if (usual.Contains(u))
-                {
-                    // 組成の表の上から順に、車庫の編成で組めるもの
-                    var comps = Comps(_tables, TableOf(u)).Where(x => x.All(_tables.Sets.ContainsKey)).ToList();
-                    need = comps.FirstOrDefault(x => x.GroupBy(p => p).All(g => order.Count(id => poolOf[id] == g.Key && !used.Contains(id) && sim[id].OutUntil == 0 && !held.Contains(id)) >= g.Count()))
-                        ?? comps.FirstOrDefault() ?? need;
-                }
                 var got = new List<string>();
                 var away = _day.NightsAway(u);
-                foreach (var pool in need)
+                foreach (var pool in pools)
                 {
-                    // 送り込みを予約した編成は、予約の日までに車庫へ戻らない運行には出さない（ほかに編成がなくても出さない）
-                    bool Usable(string id) => poolOf[id] == pool && !used.Contains(id) && sim[id].OutUntil == 0 && !held.Contains(id) && !(sim[id].SendDay > 0 && abs + away >= sim[id].SendDay);
-                    var pick = pin == null ? null : order.FirstOrDefault(id => pin.GetValueOrDefault(id) == u && Usable(id) && !MustS(sim[id], abs, away));
+                    var pick = pin == null ? null : order.FirstOrDefault(id => pin.GetValueOrDefault(id) == u && poolOf[id] == pool && Usable(id, away) && !MustS(sim[id], abs, away));
                     // 次に車庫へ戻る日までに検査の周期を過ぎる編成は、ほかに出せる編成がないときだけ使う
-                    pick ??= order.Where(Usable).OrderBy(id => MustS(sim[id], abs, away))
+                    pick ??= order.Where(id => poolOf[id] == pool && Usable(id, away)).OrderBy(id => MustS(sim[id], abs, away))
                         // どれも戻るまでに周期を過ぎるなら、期限に余裕のある編成から（過ぎる日数を小さくする）
                         .ThenByDescending(id => MustS(sim[id], abs, away) && monthly != null ? Math.Min(sim[id].MonthlyDay + monthly.Period, sim[id].MajorDay) : 0).ThenBy(id => Peek(id).Km + (DueS(id, sim[id], abs) ? 1e9 : 0)).FirstOrDefault();
                     if (pick == null) continue;
@@ -639,7 +648,32 @@ public sealed partial class CarAssign
                     got.Add(pick);
                 }
                 if (got.Count > 0) { next[u] = got; src[u] = ("depot", ""); }
-                if (got.Count < need.Count) { weekVacant.Add(u); shortage.Add(u); }
+                if (got.Count < pools.Count) { weekVacant.Add(u); shortage.Add(u); }
+            }
+            var rebuild = new List<string>(); // 同じ表の編成では埋まらない運行。ほかの運行を埋めたあと、組成の表から組み直す
+            foreach (var u in ringUnyos.Where(u => !next.ContainsKey(u) && !weekVacant.Contains(u)).OrderByDescending(u => _day.NightsAway(u)).ToList())
+            {
+                if (!srcPools.TryGetValue(u, out var need)) { weekVacant.Add(u); shortage.Add(u); continue; }
+                var cars = InfoOf(u).Need;
+                if (usual.Contains(u))
+                {
+                    // 組成の表の上から順に、車庫の編成で組めるもの
+                    var comps = Comps(_tables, TableOf(u)).Where(x => x.All(_tables.Sets.ContainsKey)).ToList();
+                    need = comps.FirstOrDefault(x => CanFill(x, _day.NightsAway(u))) ?? comps.FirstOrDefault() ?? need;
+                }
+                // 前に決めた表の編成で両数が揃うなら、その組成にする
+                else if (pin != null && cars != null && order.Where(id => pin.GetValueOrDefault(id) == u && Usable(id, _day.NightsAway(u))).ToList() is var pinned && CarsOf(pinned) == cars
+                    && InfoOf(u).Comps.Contains(string.Join("+", pinned.Select(id => poolOf[id]).OrderBy(p => p, StringComparer.Ordinal))))
+                    need = pinned.Select(id => poolOf[id]).ToList();
+                if (cars != null && (need.Sum(p => PartCars(_tables, p)) < cars || !CanFill(need, _day.NightsAway(u)))) rebuild.Add(u);
+                else FillRun(u, need);
+            }
+            foreach (var u in rebuild)
+            {
+                var away = _day.NightsAway(u);
+                var comps = Comps(_tables, TableOf(u), usualFirst: true).Where(x => x.All(_tables.Sets.ContainsKey)).ToList();
+                if (comps.FirstOrDefault(x => CanFill(x, away, inTime: true)) is { } comp) FillRun(u, comp);
+                else { weekVacant.Add(u); shortage.Add(u); } // 一部の編成だけでは走らせない
             }
 
             // 重要部・全般検査は長く抜けるので、期限まで待つと、同じ表の編成の検査が重なって運行を埋められなくなることがある。
@@ -751,6 +785,7 @@ public sealed partial class CarAssign
                 warnings.Add($"{dayName}: {g.Key} を2つの運行に入れています");
 
             runs = next;
+            shortByHand = byHandNext;
             looseOn[d] = loose = looseNext;
             ex.Runs[d] = next;
             vacantPrev = weekVacant.Where(u => !next.ContainsKey(u)).ToHashSet();
