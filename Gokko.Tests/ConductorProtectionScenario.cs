@@ -1,3 +1,4 @@
+using System.Net.Http.Json;
 using Gokko.Common;
 using Microsoft.AspNetCore.SignalR.Client;
 
@@ -25,6 +26,20 @@ public static class ConductorProtectionScenario
         // 運転士のいない車掌
         Need(await guard.ToggleAsync(), "運転士のいない車掌の発報が断られた");
         await guard.UntilAsync(s => s is { ProtectionRadioSending: true, ProtectionRadioReceiving: true, ProtectionKeys.Count: 1 }, "発報した車掌に、発報中と受報が届く");
+
+        // 駅の非常停止ボタン: ホームの位置を送る車掌には専用の音、送らない（古いクライアントの）車掌には通常の警報
+        using (var http = new HttpClient())
+        {
+            var table = await http.GetFromJsonAsync<StopTargetTable>(d.Url + "/api/stop-targets") ?? throw new InvalidOperationException("停目の表が読めません");
+            var target = table.Targets.First(t => t.Station == "大道寺" && t.Track == "1");
+            await d.PostAsync("station-emergency", new { station = "大道寺" });
+            await guard.UntilAsync(s => s is { ProtectionKeys.Count: 2, StationEmergencyKeys: null }, "ホームの位置を送らない車掌は、通常の警報になる");
+            guard.Platform = target;
+            await guard.UntilAsync(s => s is { ProtectionKeys.Count: 2, StationEmergencyKeys.Count: 1 }, "ホームにかかっている車掌に、非常停止の警報音が鳴る");
+            await d.PostAsync("radio/clear", new { id = "非常停止:" + guard.State!.StationEmergencyKeys![0] });
+            await guard.UntilAsync(s => s is { ProtectionKeys.Count: 1, StationEmergencyKeys: null }, "復帰すると、非常停止の警報音が止まる");
+            guard.Platform = null;
+        }
 
         // 自動運転を始めて、やめる
         guard.AutoDriving = true;
@@ -79,6 +94,7 @@ public static class ConductorProtectionScenario
         private Task _reports = Task.CompletedTask;
         public volatile ClientState? State;
         public volatile bool AutoDriving;
+        public volatile StopTarget? Platform; // かかっているホーム（6両停目に止まっている）
 
         public string? Id => _hub.ConnectionId;
 
@@ -101,7 +117,8 @@ public static class ConductorProtectionScenario
 
         private ClientReport Report() => new()
         {
-            TrainNumber = Train, TrainNumberTyped = true, TrainCrewConnected = true, InGame = true, TrackCircuits = [Circuit], AutoDriving = AutoDriving
+            TrainNumber = Train, TrainNumberTyped = true, TrainCrewConnected = true, InGame = true, TrackCircuits = [Circuit], AutoDriving = AutoDriving,
+            PlatformStation = Platform?.Station ?? "", PlatformDir = Platform?.Dir ?? "", PlatformTrack = Platform?.Track ?? ""
         };
 
         private async Task ReportAsync()

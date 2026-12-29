@@ -81,7 +81,7 @@ public sealed class ClientReport
     /// <summary>自列車が踏んでいる軌道回路（他の列車の分は含めない）。</summary>
     public List<string> TrackCircuits { get; set; } = new();
 
-    /// <summary>自列車の車両ごとの形式（ゲームの CarModel。並びのまま）。在線共有モードの運転士だけが送る。列車走行位置の編成に出す。</summary>
+    /// <summary>自列車の車両ごとの形式（ゲームの CarModel。並びのまま）。在線共有モードの運転士と車掌が送る（車掌の分は両数だけを使う）。列車走行位置の編成に出す。</summary>
     public string[] CarModels { get; set; } = [];
 
     /// <summary>自列車の車両ごとの乗車率（%。<see cref="CarModels"/> と同じ並び）。在線共有モードの運転士だけが送る。</summary>
@@ -130,7 +130,7 @@ public sealed class ClientReport
     /// <summary>
     /// 駅係員の放送が聞こえる範囲を決めるための位置: いま近づいている（止まっている・過ぎたばかりの）駅の、停目の表の駅名（ダイヤの駅名）・
     /// 方向（"up"・"down"）・番線（番線のない駅は ""）と、先頭から6両停目までの残り（m。過ぎていれば負）。
-    /// 止まる駅も通過する駅も入る。分からなければ駅名が空。
+    /// 止まる駅も通過する駅も入る。分からなければ駅名が空。運転士と車掌が送る（自動運転でない車掌の分は、駅の非常停止ボタンの警報音だけに使う）。
     /// </summary>
     public string PlatformStation { get; set; } = "";
 

@@ -578,6 +578,7 @@ public sealed partial class CrewController
     private long _lastPhoneStateMs;
     private string _lastPhoneSig = "";
     private StopDistanceResult _lastAutoStop = StopDistanceResult.Nothing;
+    private StopDistanceResult _lastConductorStop = StopDistanceResult.Nothing; // 自動運転でない車掌
     private bool _driverLeftOpen, _driverRightOpen; // 運転士: 最後に開けた側（スマホの画面のドアの表示用。全閉で戻す）
 
     private bool _driverPhoneBuzzer; // 運転士: スマホのブザーを押している（車掌のゲームへは運転士のブザーとして届く）
@@ -627,7 +628,11 @@ public sealed partial class CrewController
             Message?.Invoke(linked ? "スマホの車掌盤がつながりました" : "スマホの車掌盤が外れました");
         }
 
-        if (!driver) _tci.WantStations = linked || _auto != null; // 停目までの残りに、停車駅の一覧が要る（運転士はいつも読む）
+        if (!driver)
+        {
+            _tci.WantStations = true; // 停目までの残りに、停車駅の一覧が要る（運転士もいつも読む）
+            if (_auto == null) UpdateConductorStop(s, now);
+        }
         if (!linked) return;
 
         var stop = StopDistanceResult.Nothing;
@@ -637,7 +642,7 @@ public sealed partial class CrewController
         {
             cars = raw.CarStates?.Count ?? 0;
             carOpen = raw.CarStates?.Select(c => !c.DoorClose).ToArray() ?? [];
-            if (s.IsDriver) stop = driver ? _lastDriverStop : _auto != null ? _lastAutoStop : UpdateStop(s, raw, _tci.Signals());
+            if (s.IsDriver) stop = driver ? _lastDriverStop : _auto != null ? _lastAutoStop : _lastConductorStop;
         }
 
         if (s is { InGame: true, AllClose: true }) _driverLeftOpen = _driverRightOpen = false;
@@ -1444,11 +1449,11 @@ public sealed partial class CrewController
     private StopDistance _platformDistance = new(null, true, PlatformPassedBeyond);
 
     /// <summary>
-    /// 近づいている（止まっている・過ぎたばかりの）駅と、先頭から6両停目までの残り（m。StopRemaining はこの列車の両数の停目まで）。運転士と、自動運転の車掌が出す（サーバーへの報告に載せる）。
+    /// 近づいている（止まっている・過ぎたばかりの）駅と、先頭から6両停目までの残り（m。StopRemaining はこの列車の両数の停目まで）。運転士と車掌が出す（サーバーへの報告に載せる）。
     /// 分からなければ null。
     /// </summary>
     public (string Station, string Dir, string Track, double Remaining, double StopRemaining)? Platform { get; private set; }
-    private StopTargetTable? _stopTable; // 停目の表（乗務を始めたときにサーバーから読む。読めなければ null。運転士は読めるまで読み直す）
+    private StopTargetTable? _stopTable; // 停目の表（乗務を始めたときにサーバーから読む。読めなければ null。読めるまで読み直す）
     private bool _stopTableLoading;
     private long _stopTableTriedMs;
 
@@ -1557,6 +1562,19 @@ public sealed partial class CrewController
         {
             _positionsLoading = false;
         }
+    }
+
+    /// <summary>自動運転でない車掌: 停目までの残りとホームの位置（スマホの車掌盤と、サーバーへの報告に使う）。</summary>
+    private void UpdateConductorStop(TciState? s, long now)
+    {
+        if (_stopTable == null && !_stopTableLoading && now - _stopTableTriedMs > StopTableRetryMs) _ = LoadStopTableAsync();
+        if (s is { InGame: true, IsDriver: true } && _tci.LastRaw is { } raw)
+        {
+            _lastConductorStop = UpdateStop(s, raw, _tci.Signals());
+            return;
+        }
+        _lastConductorStop = StopDistanceResult.Nothing;
+        Platform = null;
     }
 
     /// <summary>停目までの残り（走った距離・両数・停車駅・信号機・軌道回路から）。</summary>

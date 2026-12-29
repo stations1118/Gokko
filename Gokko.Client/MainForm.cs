@@ -1692,20 +1692,23 @@ public sealed partial class MainForm : Form
                 report.CarLoads = _crewPanel?.CarLoadsPercent() ?? []; // 号車ごとの乗車率（車掌のモニター・室温）
                 report.AverageOccupancy = _crewPanel?.AverageOccupancyPercent(); // 列車走行位置の乗車率
             }
-            else if (game.InGame && _role == CrewRole.Conductor && _crewPanel?.AutoDriving == true)
+            else if (game.InGame && _role == CrewRole.Conductor)
             {
-                report.CarModels = _crewPanel.CarModels.ToArray(); // 自動運転の車掌: 両数（駅係員の放送の範囲で、最後尾の位置を出す）
+                report.CarModels = _crewPanel?.CarModels.ToArray() ?? []; // 車掌: 両数（駅係員の放送の範囲と非常停止の警報音で、最後尾の位置を出す）
             }
 
-            // 駅係員の放送の範囲: 近づいている駅と、先頭から6両停目までの残り（運転士と、自動運転の車掌）
-            if (game.InGame && _crewPanel?.Platform is { } platform && (_role == CrewRole.Driver || _crewPanel.AutoDriving))
+            // 駅係員の放送の範囲と、非常停止の警報音: 近づいている駅と、先頭から6両停目までの残り
+            if (game.InGame && _crewPanel?.Platform is { } platform && _role is CrewRole.Driver or CrewRole.Conductor)
             {
                 report.PlatformStation = platform.Station;
                 report.PlatformDir = platform.Dir;
                 report.PlatformTrack = platform.Track;
                 report.PlatformRemaining = (float)platform.Remaining;
-                report.StopRemaining = (float)platform.StopRemaining;
-                report.DoorsOpen = _crewPanel.DoorsClosed == false;
+                if (_role == CrewRole.Driver || _crewPanel.AutoDriving)
+                {
+                    report.StopRemaining = (float)platform.StopRemaining;
+                    report.DoorsOpen = _crewPanel.DoorsClosed == false;
+                }
             }
             report.Stops = game.Stops;
             report.TraveledDistance = game.TraveledDistance;

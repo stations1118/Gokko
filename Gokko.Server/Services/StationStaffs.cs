@@ -367,13 +367,7 @@ public sealed class StationStaffs(PlayerRegistry players, StationPlatforms platf
             if (platforms.All.Count > 0)
                 foreach (var p in players.Snapshot())
                 {
-                    if (PlayerRegistry.IsVirtual(p.ConnectionId) || p.TrainNumber.Length == 0 || !p.InGame || p.PlatformStation.Length == 0) continue;
-                    var key = (p.PlatformDir, p.PlatformStation, p.PlatformTrack);
-                    var cars = p.CarModels.Length > 0 ? p.CarModels.Length : DefaultCars;
-                    var head = p.PlatformRemaining;
-                    var tail = (float)(head + cars * CarLength);
-                    bool headIn = Inside(head), tailIn = Inside(tail);
-                    if (!headIn && !tailIn) continue;
+                    if (PlayerRegistry.IsVirtual(p.ConnectionId) || PlaceAt(p) is not var (key, head, tail, headIn, tailIn)) continue;
                     var stopped = Math.Abs(p.ReportedSpeed) < StoppedKmh;
                     var track = StationPlatforms.TrackLabel(p.PlatformDir, p.PlatformTrack);
                     foreach (var pf in platforms.All)
@@ -393,6 +387,23 @@ public sealed class StationStaffs(PlayerRegistry players, StationPlatforms platf
             return zones;
         }
     }
+
+    /// <summary>報告から、列車がかかっているホームの番線と、先頭・最後尾の位置。先頭も最後尾も範囲になければ null。</summary>
+    private static ((string Dir, string Station, string Track) Key, float Head, float Tail, bool HeadIn, bool TailIn)? PlaceAt(PlayerInfo p)
+    {
+        if (p.TrainNumber.Length == 0 || !p.InGame || p.PlatformStation.Length == 0) return null;
+        var cars = p.CarModels.Length > 0 ? p.CarModels.Length : DefaultCars;
+        var head = p.PlatformRemaining;
+        var tail = (float)(head + cars * CarLength);
+        bool headIn = Inside(head), tailIn = Inside(tail);
+        return headIn || tailIn ? ((p.PlatformDir, p.PlatformStation, p.PlatformTrack), head, tail, headIn, tailIn) : null;
+    }
+
+    /// <summary>
+    /// その駅のどれかのホームにかかっているか（在線に数えない車掌を、<see cref="DriversOnPlatforms"/> と同じ範囲で見る。放送の範囲や駅係員の画面の在線には入れない）。
+    /// </summary>
+    public bool IsOnPlatform(PlayerInfo p, string station) =>
+        PlaceAt(p) is var (key, _, _, _, _) && platforms.All.Any(pf => pf.Station == station && pf.Keys.Contains(key));
 
     private static IEnumerable<TrainAt> TrainsOn(Dictionary<string, List<TrainAt>> zones, IEnumerable<StationPlatforms.Platform> pfs) =>
         pfs.SelectMany(pf => zones.GetValueOrDefault(pf.Id) ?? []).DistinctBy(t => t.Train);
