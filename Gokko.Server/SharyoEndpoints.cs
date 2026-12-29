@@ -50,8 +50,7 @@ public static class SharyoEndpoints
         // 出庫の特発臨に充てた編成を変える（両数は同じ）
         g.MapPost("/cars/rinji", (HttpContext ctx, RinjiRequest req, CarAssign cars, TokuhatsuRinji rinji, CrewRoster crew, IncidentManager incidents) =>
         {
-            void Apply(string number, List<string> sets) { rinji.ChangeSets(number, sets); cars.SyncRinji(rinji.DepotCars()); }
-            if (cars.SetRinji(req.Number, req.Text, Apply) is { } err) return Results.BadRequest(new { message = err });
+            if (cars.SetRinji(req.Number, req.Text, rinji, CarAssign.ByRollingStock) is { } err) return Results.BadRequest(new { message = err });
             incidents.Note($"車両の割り当て（{Who(ctx, crew)}）: 特発臨 {req.Number} を {req.Text!.Trim()} にする");
             return Results.Ok(new { ok = true });
         });

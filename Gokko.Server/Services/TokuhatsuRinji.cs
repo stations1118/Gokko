@@ -814,19 +814,19 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
     {
         var key = RailData.NormalizeTrain(number);
         var day = CarDay?.Invoke() ?? 0;
-        DiaTrain dia;
+        string? source = null; // 特発臨を立てた所定の列車
         lock (_lock)
         {
             if (_entries.FirstOrDefault(x => x.Dia.Number == key) is not { } e) return null;
-            dia = e.Dia;
             for (var n = 0; n < 200; n++)
             {
                 if (e.CarDay != day || (e.From ?? e.After) is not { } before) return null;
-                if (_entries.FirstOrDefault(x => x.Dia.Number == before) is not { } pe) break; // 所定の列車まで戻った
+                if (_entries.FirstOrDefault(x => x.Dia.Number == before) is not { } pe) { source = before; break; }
                 e = pe;
             }
         }
-        return rail.Turns.UnyoOf(dia);
+        // 特発臨自身の運行番号は使わない（別の運行の列車の後運用にすると、その運行になる）
+        return rail.DiaOf(source) is { } d ? rail.Turns.UnyoOf(d) : null;
     }
 
     /// <summary>出庫の特発臨に充てた編成を変える（車両部・司令。両数は同じ。確かめるのは CarAssign.SetRinji）。</summary>

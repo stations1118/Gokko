@@ -264,7 +264,7 @@ window.GokkoRinji = (() => {
       function draw() {
         pop.innerHTML = `<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><b>${esc(target.title)}</b><span style="flex:1"></span><button data-pop-close>×</button></div>
           <div>${target.sets.map((s, i) => `<button data-edit="${i}" style="min-width:5.5em">${esc(s.set)}</button>`).join(" ")} <button data-edit="-1" title="併結する編成を足す">＋</button> <b>${target.sets.reduce((n, s) => n + s.cars, 0)}両</b></div>
-          ${src.unyo ? `<div style="margin-top:8px">運行${esc(src.unyo)} のほかの列車も変わります</div>` : ""}
+          ${src.rinji === number ? "" : `<div style="margin-top:8px">${src.unyo ? `運行${esc(src.unyo)}` : `特発臨 ${esc(src.rinji)}`} のほかの列車も変わります</div>`}
           <div style="margin-top:8px"><button data-edit-save class="primary" ${!target.sets.length || text() === before ? "disabled" : ""}>変更する</button></div>`;
         pop.hidden = false;
         pop.onclick = async (ev) => {
@@ -336,7 +336,7 @@ window.GokkoRinji = (() => {
     // 編成のボタン（変えられる特発臨だけ）。元の列車から立てた特発臨は、元の運行番号を添える
     function carsButton(number) {
       const s = (data.formations || []).find((x) => x.number === number);
-      return s ? `${s.unyo ? `運行${esc(s.unyo)} ` : ""}<button data-edit-cars="${esc(number)}" title="編成を変える">${esc(s.parts.join("+") || "編成を選ぶ")}</button>` : "";
+      return s ? `${s.unyo ? `運行${esc(s.unyo)} ` : s.rinji !== number ? `特発臨 ${esc(s.rinji)} ` : ""}<button data-edit-cars="${esc(number)}" title="編成を変える">${esc(s.parts.join("+") || "編成を選ぶ")}</button>` : "";
     }
 
     function drawList() {

@@ -38,10 +38,9 @@ public static class TokuhatsuRinjiEndpoints
         // 編成を変える: 出庫の特発臨は充てた編成、元の列車から立てた特発臨は元の運行の編成（ほかの運行は、車両部だけが変えられる）
         g.MapPost("/rinji/cars", (CarsRequest req, TokuhatsuRinji rinji, CarAssign cars, IncidentManager incidents) =>
         {
-            void Apply(string number, List<string> sets) { rinji.ChangeSets(number, sets); cars.SyncRinji(rinji.DepotCars()); }
-            var (changed, error) = cars.SetRinjiCars(req.Number, req.Text, rinji.SourceUnyo(req.Number), Apply);
+            var (changed, error) = cars.SetRinjiCars(req.Number, req.Text, rinji);
             if (error != null) return Results.BadRequest(new { message = error });
-            incidents.Note($"車両の割り当て（司令）: {changed} を {req.Text!.Trim()} にする（特発臨 {RailData.NormalizeTrain(req.Number)}）");
+            incidents.Note($"車両の割り当て（司令）: {changed} を {req.Text!.Trim()} にする{(changed!.StartsWith("運行") ? $"（特発臨 {RailData.NormalizeTrain(req.Number)}）" : "")}");
             return Results.Ok(new { ok = true });
         });
 

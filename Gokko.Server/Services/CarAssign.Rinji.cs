@@ -124,6 +124,10 @@ public sealed partial class CarAssign
         return null;
     }
 
+    /// <summary>特発臨の側の編成も合わせて変える。</summary>
+    public string? SetRinji(string? number, string? text, TokuhatsuRinji rinji, string by) =>
+        SetRinji(number, text, (n, sets) => { rinji.ChangeSets(n, sets); SyncRinji(rinji.DepotCars()); }, by);
+
     /// <summary>
     /// 特発臨 number を走る車両の決め方: 編成を充てた出庫の特発臨（そこからつながった列車も）なら Rinji にその列番、元の列車から立てた特発臨なら Unyo に元の運行。
     /// source は元の運行（TokuhatsuRinji.SourceUnyo）。両数だけで立てた出庫・解放は、充てた編成がないので null。
@@ -140,12 +144,12 @@ public sealed partial class CarAssign
     }
 
     /// <summary>司令が、特発臨を走る車両を変える（変えるものは RinjiSource）。返すのは、変えたもの（「特発臨 9688」「運行60」）か、だめなときの理由。</summary>
-    public (string? Changed, string? Error) SetRinjiCars(string? number, string? text, string? source, Action<string, List<string>> apply)
+    public (string? Changed, string? Error) SetRinjiCars(string? number, string? text, TokuhatsuRinji rinji)
     {
         var n = RailData.NormalizeTrain(number);
         if (string.IsNullOrWhiteSpace(text)) return (null, "充当する編成を選んでください");
-        if (RinjiSource(n, source) is not { } s) return (null, $"{n} は、編成を変えられる特発臨ではありません");
-        var error = s.Rinji != null ? SetRinji(s.Rinji, text, apply, ByDispatcher) : SetManual(s.Unyo, text, ByDispatcher);
+        if (!rinji.Numbers().Contains(n) || RinjiSource(n, rinji.SourceUnyo(n)) is not { } s) return (null, $"{n} は、編成を変えられる特発臨ではありません");
+        var error = s.Rinji != null ? SetRinji(s.Rinji, text, rinji, ByDispatcher) : SetManual(s.Unyo, text, ByDispatcher);
         return error != null ? (null, error) : (s.Rinji != null ? RinjiPrefix + s.Rinji : "運行" + s.Unyo, null);
     }
 

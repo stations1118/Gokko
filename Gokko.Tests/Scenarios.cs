@@ -1043,6 +1043,12 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 await d.CrewOnlyCallAsync(token, HttpMethod.Post, "/api/sharyo/cars", new { unyo = u, text });
                 d.Log($"運行{u}（9684C）を {text} に決めた");
                 await d.CrewOnlyCallAsync(token, HttpMethod.Post, "/api/sharyo/cars", new { unyo = u, text = "" });
+                async Task<bool> Refused(string path, object body)
+                {
+                    try { await d.PostAsync(path, body); return false; }
+                    catch (Exception e) when (e is InvalidOperationException or HttpRequestException) { return true; }
+                }
+                if (!await Refused("rinji/cars", new { number = "1561", text })) throw new InvalidOperationException("司令が、特発臨でない 1561 の編成を変えられます");
                 await d.PostAsync("rinji/cars", new { number = "9684C", text });
                 d.Log($"司令が、特発臨 9684C の元の運行{u} を {text} に決めた");
                 await d.CrewOnlyCallAsync(token, HttpMethod.Post, "/api/sharyo/cars", new { unyo = u, text = "" });
