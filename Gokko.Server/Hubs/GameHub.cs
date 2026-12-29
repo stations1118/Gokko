@@ -144,7 +144,7 @@ public sealed partial class GameHub(
 
         if (relay.IsConductor(Context.ConnectionId))
         {
-            relay.UpdateConductor(Context.ConnectionId, report);
+            ApplyConductorReport(report);
             // 自動運転の車掌（同じ列番に運転士がいないとき）: その間だけ運転士と同じに在線に数える（進路・信号・自動運転列車の引き継ぎ）
             var conn = Context.ConnectionId;
             var train = (report.TrainNumber ?? "").Trim();
@@ -166,8 +166,7 @@ public sealed partial class GameHub(
             }
             else if (players.IsJoined(conn))
             {
-                players.Remove(conn, leaveGhost: false); // 運転士が入った・自動運転を切った: 在線は残さない（同じ列番が2本にならないように）
-                radio.Remove(conn);
+                players.Remove(conn, leaveGhost: false); // 運転士が入った・自動運転を切った: 在線は残さない（同じ列番が2本にならないように）。防護無線の発報は車掌として続く
                 logger.LogInformation("自動運転おわり {ConnectionId}（車掌に戻る）", conn);
                 broadcaster.Trigger();
             }
@@ -183,7 +182,7 @@ public sealed partial class GameHub(
                 if (origin == CrewRole.Conductor) relay.AddConductor(Context.ConnectionId, crewId);
                 else players.Add(Context.ConnectionId, ShareMode.Shared, crewId);
                 relay.RemoveRider(Context.ConnectionId);
-                if (origin == CrewRole.Conductor) relay.UpdateConductor(Context.ConnectionId, report);
+                if (origin == CrewRole.Conductor) ApplyConductorReport(report);
                 else players.ApplyReport(Context.ConnectionId, report);
                 broadcaster.Trigger();
             }
@@ -194,12 +193,17 @@ public sealed partial class GameHub(
         return players.ApplyReport(Context.ConnectionId, report) || relay.IsRider(Context.ConnectionId);
     }
 
+    private void ApplyConductorReport(ClientReport report) =>
+        relay.UpdateConductor(Context.ConnectionId, report, data.Line.ZonesOf(report.TrackCircuits?.Where(c => c is { Length: > 0 }) ?? []));
+
     /// <summary>防護無線の発報・解除（トグル）。押した時点の位置を一緒に受け取り、その位置で発報する。受け付けたら true。</summary>
     [HubMethodName(Protocol.ToggleProtectionRadio)]
     public bool ToggleProtectionRadio(ClientReport report)
     {
-        if (!players.IsJoined(Context.ConnectionId)) return false;
-        if (report != null) players.ApplyReport(Context.ConnectionId, report);
+        var conductor = relay.IsConductor(Context.ConnectionId);
+        if (!conductor && !players.IsJoined(Context.ConnectionId)) return false; // 添乗・駅係員は扱わない
+        if (report != null && conductor) ApplyConductorReport(report);
+        if (report != null && players.IsJoined(Context.ConnectionId)) players.ApplyReport(Context.ConnectionId, report);
         var accepted = radio.Toggle(Context.ConnectionId);
         broadcaster.Trigger();
         return accepted;
@@ -319,13 +323,13 @@ public sealed partial class GameHub(
         onboard.Remove(Context.ConnectionId);
         relay.RemoveConductor(Context.ConnectionId);
         relay.RemoveRider(Context.ConnectionId);
+        radio.Remove(Context.ConnectionId);
         stationEmergency.Remove(Context.ConnectionId);
         transceiver.Remove(Context.ConnectionId);
         staffs.Remove(Context.ConnectionId);
         if (players.IsJoined(Context.ConnectionId))
         {
             players.Remove(Context.ConnectionId);
-            radio.Remove(Context.ConnectionId);
             broadcaster.Trigger();
             logger.LogInformation("退出 {ConnectionId}（{Count}人）", Context.ConnectionId, players.Count);
         }

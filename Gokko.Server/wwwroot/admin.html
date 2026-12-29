@@ -286,7 +286,7 @@
     setHtml($("radio"), radio.length === 0
       ? `<tr><td colspan="5" class="muted">発報はありません</td></tr>`
       : radio.map((x) => `<tr>
-          <td>${esc(x.train || "（未設定）")}</td><td>${esc(x.at)}</td><td>${esc(x.range)}</td>
+          <td>${esc(x.train || "（未設定）")}${x.conductor ? "（車掌）" : ""}</td><td>${esc(x.at)}</td><td>${esc(x.range)}</td>
           <td class="muted">${GokkoClock.fmt(Date.parse(x.started), true)}</td>
           <td><button data-radio="${esc(x.id)}">解除</button></td></tr>`).join(""));
 

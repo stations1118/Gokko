@@ -76,7 +76,7 @@ public sealed class HandoverDesk(PlayerRegistry players, CrewRelay relay, Centra
                 var old = byId[h.Train]; // 乗ってきた列車の運転士
                 var blocked = Math.Abs(old.ReportedSpeed) >= StoppedKmh ? "列車が停車すると交代できます"
                     : !old.BrakeOn ? "ブレーキを入れると交代できます"
-                    : h.Role == CrewRole.Driver && radio.IsSending(h.Old) ? "防護無線の発報を解除すると交代できます"
+                    : radio.IsSending(h.Old) ? "防護無線の発報を解除すると交代できます"
                     : "";
                 if (h.InRange && blocked.Length == 0 && _pressed.Contains(h.Old) && _pressed.Contains(h.New)
                     && (h.Role == CrewRole.Driver ? SwapDriver(old, byId[h.New]) : SwapConductor(old, conductorById[h.Old], conductorById[h.New])))
@@ -134,6 +134,7 @@ public sealed class HandoverDesk(PlayerRegistry players, CrewRelay relay, Centra
         relay.ApproveSuccessor(old.TrainNumber, next.TrainNumber, driver.CrewId, old.CrewId, next.CrewId);
         relay.AddFollower(old.ConnectionId, old.CrewId, CrewRole.Conductor, FollowTrain(old.TrainNumber, next.TrainNumber));
         relay.RemoveConductor(old.ConnectionId);
+        radio.Remove(old.ConnectionId);
         trainRadio.Remove(old.ConnectionId);
         logger.LogInformation("車掌の交代 {Old} ID:{OldCrew} → {New} ID:{NewCrew}", old.TrainNumber, old.CrewId, next.TrainNumber, next.CrewId);
         return true;

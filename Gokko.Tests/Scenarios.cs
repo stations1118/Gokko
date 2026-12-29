@@ -46,6 +46,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
         list.Add(CrossingProtect(true));
         list.Add(KintaiRoles());
         list.Add(HandoverScenario.Create());
+        list.Add(ConductorProtectionScenario.Create());
         return list;
     }
 

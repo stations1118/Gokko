@@ -209,12 +209,13 @@ public sealed class StateBroadcaster : BackgroundService
         var leverStops = _routes.LeverStopSignals().Concat(_routes.ClearTimeStopSignals()).ToList(); // 方向てこの向きと、現示時素（踏切）で停止にする信号機
         var forced = _blocks.Forced(); // 強制進行にした閉塞信号機
         var sweep = _blocks.SweepActive(DateTime.UtcNow); // 10秒ごとに、停止にしていない閉塞信号機へ None を送り直す（赤の固定を解く）
-        var (radioReceivers, radioSenders) = _radio.Evaluate(players); // 防護無線（受信している・発報している参加者）
-        radioReceivers.UnionWith(_dispatcherProtection.Receivers(players)); // 司令員からの区間防護も、同じ警報で知らせる
+        var receiving = players.Concat(conductors.Select(ProtectionRadio.AsParticipant)).ToList(); // 防護の警報を受ける人: 在線に数えない車掌も、自分の位置で受ける
+        var (radioReceivers, radioSenders) = _radio.Evaluate(receiving); // 防護無線（受信している・発報している参加者）
+        radioReceivers.UnionWith(_dispatcherProtection.Receivers(receiving)); // 司令員からの区間防護も、同じ警報で知らせる
         var protectionKeys = new Dictionary<string, List<string>>(); // 受けている発報の識別子（クライアントの「確認」が、新しい発報を見分ける）
-        _radio.AddReceiverKeys(players, protectionKeys);
-        _dispatcherProtection.AddReceiverKeys(players, protectionKeys);
-        var emergencyKeys = _stationEmergency.ReceiverKeys(players); // 駅の非常停止ボタンも、防護の警報
+        _radio.AddReceiverKeys(receiving, protectionKeys);
+        _dispatcherProtection.AddReceiverKeys(receiving, protectionKeys);
+        var emergencyKeys = _stationEmergency.ReceiverKeys(receiving); // 駅の非常停止ボタンも、防護の警報
         var emergencySound = _stationEmergency.SoundKeys(emergencyKeys); // 非常停止の警報音は、その駅のホームにかかっている列車だけ
         foreach (var (id, keys) in emergencyKeys)
         {
@@ -371,6 +372,14 @@ public sealed class StateBroadcaster : BackgroundService
                 };
             }
 
+            if (!rider)
+            {
+                // 車掌の防護無線: 発報は自分の分だけ。受報は、運転士が受けているものに、自分の位置で受けているものを足す（運転士がいなくても届く）
+                state.ProtectionRadioSending = radioSenders.Contains(c.ConnectionId);
+                state.ProtectionRadioReceiving |= radioReceivers.Contains(c.ConnectionId);
+                if (protectionKeys.TryGetValue(c.ConnectionId, out var own)) state.ProtectionKeys = (state.ProtectionKeys ?? []).Union(own).ToList();
+            }
+
             state.TrainRadio = radioViews.GetValueOrDefault(c.ConnectionId); // 列車無線は、車掌自身から見たもの（乗客として乗る添乗には届かない）
             state.Onboard = onboardViews.GetValueOrDefault(c.ConnectionId);
             state.Handover = _handover.ViewOf(c.ConnectionId);
@@ -385,7 +394,7 @@ public sealed class StateBroadcaster : BackgroundService
         if (dispatchers.Count > 0)
         {
             var protection = _dispatcherProtection.View();
-            var sources = _radio.Sources(); // 運転士の F5 の発報（司令機の防護監視）
+            var sources = _radio.Sources(); // 運転士・車掌の F5 の発報（司令機の防護監視）
             sources.AddRange(_stationEmergency.Sources()); // 駅の非常停止ボタン
             foreach (var id in dispatchers.Keys)
                 Send(id, new ClientState

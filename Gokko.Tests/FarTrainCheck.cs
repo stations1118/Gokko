@@ -41,7 +41,7 @@ public static class FarTrainCheck
             var crew = new CrewRoster(temp.FullName);
             var routes = new RouteEngine(rail, new RunTimeModel(rail), central, players, log, clock, new ConnectionTable(rail), crew, new EventStops());
             var ai = new AiTrains(dir, rail, players, clock, routes, central, log, crew, new DutyRosters(dir, rail), null!,
-                new ProtectionRadio(data, players, log), null!, StopMarkers.Load(dir, rail.BaseDia.Values.SelectMany(d => d.Stops).Select(s => s.Name)));
+                new ProtectionRadio(data, players, null!, log), null!, StopMarkers.Load(dir, rail.BaseDia.Values.SelectMany(d => d.Stops).Select(s => s.Name)));
             central.SetDiaMode(true);
             clock.Set(new TimeSpan(8, 0, 0), true);
             ai.SetEnabled(true);
