@@ -195,6 +195,7 @@ public sealed class ProtectionRadio(GameData data, PlayerRegistry players, CrewR
             {
                 id = t.Id,
                 train = t.Train,
+                conductor = t.Conductor,
                 at = data.Line.ZoneLabel(t.Center),
                 range = RangeLabel(t),
                 started = t.StartedUtc

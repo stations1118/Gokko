@@ -182,5 +182,11 @@ public static class ProtectionCheck
         // 運転士の発報は、車掌にも届く
         Guard("guard", "1007", 7);
         need(radio.Toggle("near") && Now().Receivers.Contains("guard"), "運転士のいない車掌に受報が届かない");
+
+        // 運転士と離れているときは、それぞれの位置で受ける（車掌だけが範囲にいる）
+        Drive("apart", "1007", 12);
+        var keys = new Dictionary<string, List<string>>();
+        radio.AddReceiverKeys(All(), keys);
+        need(Now().Receivers.SetEquals(["near", "far", "guard"]) && keys.ContainsKey("guard") && !keys.ContainsKey("apart"), "車掌の受報が、車掌自身の位置で決まっていない");
     }
 }

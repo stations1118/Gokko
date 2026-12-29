@@ -30,6 +30,10 @@ public static class ConductorProtectionScenario
         guard.AutoDriving = true;
         await guard.UntilAsync(s => s.Position != null, "自動運転の車掌が在線に入る");
         Need(guard.State is { ProtectionRadioSending: true }, "自動運転を始めると発報が消えた");
+        Need(await guard.ToggleAsync(), "自動運転の車掌の解除が断られた");
+        await guard.UntilAsync(s => !s.ProtectionRadioSending, "自動運転の車掌が解除できる");
+        Need(await guard.ToggleAsync(), "自動運転の車掌の発報が断られた");
+        await guard.UntilAsync(s => s.ProtectionRadioSending, "自動運転の車掌が発報できる");
         guard.AutoDriving = false;
         await guard.UntilAsync(s => s.Position == null, "自動運転をやめた車掌が在線から外れる");
         Need(guard.State is { ProtectionRadioSending: true }, "自動運転をやめると発報が消えた");
