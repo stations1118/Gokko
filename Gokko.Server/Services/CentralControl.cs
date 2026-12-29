@@ -299,6 +299,12 @@ public sealed class CentralControl(GameClock clock)
         lock (_lock) return _cuts.GetValueOrDefault(train);
     }
 
+    /// <summary>打ち切りにした列車と駅（列車がもう走り終えていても）。</summary>
+    public List<(string Train, string Station)> Cuts()
+    {
+        lock (_lock) return _cuts.Select(c => (c.Key, c.Value)).ToList();
+    }
+
     /// <summary>臨時停車・臨時通過・打ち切りの指示を変えるたびに増える（自動運転列車の停車駅を作り直す合図）。増やすのは _lock の中で。</summary>
     public int StopVersion { get { lock (_lock) return _stopVersion; } }
     private int _stopVersion;

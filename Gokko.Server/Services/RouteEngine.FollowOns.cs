@@ -8,6 +8,9 @@ public sealed partial class RouteEngine
     /// <summary>自動運転列車の後運用。AiTrains が作る。走行順にだけ入れる（OrderPendingTrains）。</summary>
     public Func<IReadOnlyList<AiTrains.PendingTrain>> FollowPendingTrains { get; set; } = () => [];
 
+    /// <summary>受け持つ車両がないので出さない列番（AiTrains.SkippedTrains）。出発順序の予定に入れない。</summary>
+    public Func<IReadOnlySet<string>> SkippedTrains { get; set; } = () => new HashSet<string>();
+
     /// <summary>
     /// 後運用 number を、駅 st から単線区間へ出る run が待っても、来られないか（待たない例外。運転・見込みの線・並びの確かめで同じ）。
     /// ・前の列車が run の後ろを同じ向きに走っていて、駅 st で run を追い越さない（run が出ないと着けない）
