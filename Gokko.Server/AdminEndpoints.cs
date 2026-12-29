@@ -441,7 +441,7 @@ public static class AdminEndpoints
             reports = CrossingReportsView(ai),
             protections = CrossingProtectionsView(radio),
             radioVoice = voiceReports.PendingView(), // 司令員の返事を待っている自動運転列車（列車無線の声）
-            // 人（運転士）が発報している防護無線と、司令員の区間防護。強制解除は MapDiagramControls の /radio/clear（管理画面と同じ道）
+            // 人（運転士・車掌）が発報している防護無線と、司令員の区間防護。強制解除は MapDiagramControls の /radio/clear（管理画面と同じ道）
             manualProtections = radio.ManualView(),
             stationEmergencies = stationEmergency.AdminView(),
             areaProtections = dispatcherProtection.AdminView()

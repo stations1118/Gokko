@@ -37,7 +37,7 @@ public static class StationDeviceCheck
             var trainRadio = new TrainRadio(players, relay, crew, new RadioPhones(players, relay), TimeProvider.System);
             var markers = StopMarkers.Load(dir, rail.BaseDia.Values.SelectMany(d => d.Stops).Select(s => s.Name));
             var ai = new AiTrains(dir, rail, players, clock, routes, central, log, crew, new DutyRosters(dir, rail), relay,
-                new ProtectionRadio(data, players, log), new DispatcherProtection(data, trainRadio, log), markers);
+                new ProtectionRadio(data, players, relay, log), new DispatcherProtection(data, trainRadio, log), markers);
             var platforms = StationPlatforms.Load(dir, StopTargets.Build(ai, markers, rail));
             var staffs = new StationStaffs(players, platforms, NullLogger<StationStaffs>.Instance);
 

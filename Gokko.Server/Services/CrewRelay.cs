@@ -32,8 +32,13 @@ public sealed class ConductorInfo
     /// <summary>交代を終えた人: 運転画面を出てからの時刻（運転画面にいる間は null）。</summary>
     public DateTime? OutSinceUtc { get; set; }
 
-    /// <summary>踏んでいる軌道回路（車掌だけ。引き継ぎの会話の相手を探す）。</summary>
+    /// <summary>踏んでいる軌道回路（車掌だけ。引き継ぎの会話の相手を探す・防護無線の発報と受報の位置）。</summary>
     public List<string> TrackCircuits { get; set; } = new();
+
+    /// <summary>進行方向（車掌だけ。防護無線の発報位置に使う）: 1=ゾーンの番号が大きくなる向き、-1=小さくなる向き、0=不明。</summary>
+    public int Direction { get; set; }
+
+    public double? LastCenter { get; set; }
 
     /// <summary>引き継ぎの会話に対応したクライアントか（車掌だけ）。</summary>
     public bool HandoverTalk { get; set; }
@@ -61,7 +66,8 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
     /// <summary>車掌の社員番号（車掌でなければ null）。</summary>
     public string? ConductorCrew(string connectionId) => _conductors.TryGetValue(connectionId, out var c) ? c.CrewId : null;
 
-    public void UpdateConductor(string connectionId, ClientReport report)
+    /// <summary>車掌の報告。zones は報告の軌道回路のゾーン（進行方向を求める。渡さなければ向きは変えない）。</summary>
+    public void UpdateConductor(string connectionId, ClientReport report, IReadOnlyList<int>? zones = null)
     {
         if (!_conductors.TryGetValue(connectionId, out var c)) return;
         lock (c)
@@ -71,6 +77,13 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
             c.InGame = report.InGame;
             c.TraveledDistance = report.TraveledDistance;
             c.TrackCircuits = report.InGame ? (report.TrackCircuits ?? new()).Where(x => x is { Length: > 0 and <= 64 }).Take(200).ToList() : new List<string>();
+            if (report.InGame && zones is { Count: > 0 })
+            {
+                // 向きの決め方は運転士（PlayerRegistry.ApplyReport）と同じ
+                var center = zones.Average();
+                if (c.LastCenter is { } last && Math.Abs(center - last) > 1e-9) c.Direction = center > last ? 1 : -1;
+                c.LastCenter = center;
+            }
             c.HandoverTalk = report.HandoverTalk;
             c.TrainCrewConnected = report.TrainCrewConnected;
             c.Link = report.Link;
@@ -82,19 +95,21 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
 
     public List<ConductorInfo> Conductors() => Copy(_conductors);
 
-    private static List<ConductorInfo> Copy(ConcurrentDictionary<string, ConductorInfo> from)
+    /// <summary>車掌1人の複製（車掌でなければ null）。</summary>
+    public ConductorInfo? ConductorOf(string connectionId) => _conductors.TryGetValue(connectionId, out var c) ? Copy(c) : null;
+
+    private static List<ConductorInfo> Copy(ConcurrentDictionary<string, ConductorInfo> from) => from.Values.Select(Copy).ToList();
+
+    private static ConductorInfo Copy(ConductorInfo c)
     {
-        var list = new List<ConductorInfo>();
-        foreach (var c in from.Values)
-            lock (c)
-                list.Add(new ConductorInfo
-                {
-                    ConnectionId = c.ConnectionId, CrewId = c.CrewId, JoinedUtc = c.JoinedUtc, TrainNumber = c.TrainNumber, InGame = c.InGame,
-                    TraveledDistance = c.TraveledDistance, LastReportUtc = c.LastReportUtc, Passenger = c.Passenger,
-                    HandoverTalk = c.HandoverTalk, TrackCircuits = c.TrackCircuits, // 報告ごとに新しいリストに置き換えるので、複製で共有してよい
-                    TrainCrewConnected = c.TrainCrewConnected, Link = c.Link, FollowTrain = c.FollowTrain
-                });
-        return list;
+        lock (c)
+            return new ConductorInfo
+            {
+                ConnectionId = c.ConnectionId, CrewId = c.CrewId, JoinedUtc = c.JoinedUtc, TrainNumber = c.TrainNumber, InGame = c.InGame,
+                TraveledDistance = c.TraveledDistance, LastReportUtc = c.LastReportUtc, Passenger = c.Passenger,
+                HandoverTalk = c.HandoverTalk, TrackCircuits = c.TrackCircuits, // 報告ごとに新しいリストに置き換えるので、複製で共有してよい
+                TrainCrewConnected = c.TrainCrewConnected, Link = c.Link, FollowTrain = c.FollowTrain, Direction = c.Direction
+            };
     }
 
     // ---- 配信（/hub）の添乗 ----

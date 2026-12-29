@@ -829,10 +829,10 @@
   // 作動中の特発（作動を続ける時間の変更と、解除。作動は「特発手動動作」の欄）
   GokkoChime.mount($("chime"));
   // 自動運転列車からの報告（踏切の特発で停止・防護無線の発報・運転再開）と、自動運転列車の防護無線（司令員が解除する）も、この欄に出す
-  // 人（運転士）が発報している防護無線と、司令員の区間防護。発報した人が抜けた・押したまま離れたときに、ここで強制解除する
+  // 人（運転士・車掌）が発報している防護無線と、司令員の区間防護。発報した人が抜けた・押したまま離れたときに、ここで強制解除する
   function manualProtectionsHtml(manual, area, emergencies) {
     const esc = GokkoDia.esc;
-    const rows = manual.map((p) => ({ id: p.id, who: p.train ? `${p.train}列車` : "列番未設定", what: "防護無線発報中（運転士）", at: `${p.at}（受信範囲 ${p.range}）`, started: p.started }))
+    const rows = manual.map((p) => ({ id: p.id, who: p.train ? `${p.train}列車` : "列番未設定", what: `防護無線発報中（${p.role}）`, at: `${p.at}（受信範囲 ${p.range}）`, started: p.started }))
       .concat(area.map((a) => ({ id: "区間防護:" + a.range, who: a.by || "司令員", what: "区間防護（司令員）", at: a.range, started: a.started })));
     // 駅の非常停止ボタン（復帰）
     const stops = emergencies.map((e) => `<tr data-k="${esc(e.id)}"><td><b class="ng">非常停止ボタン</b></td>

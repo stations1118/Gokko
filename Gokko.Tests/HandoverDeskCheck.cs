@@ -49,7 +49,7 @@ public static class HandoverDeskCheck
             var log = new IncidentManager(data, clock, new RandomOptions(), NullLogger<IncidentManager>.Instance);
             var crew = new CrewRoster(_temp.FullName);
             Routes = new RouteEngine(rail, new RunTimeModel(rail), Central, Players, log, clock, new ConnectionTable(rail), crew, new EventStops());
-            Protection = new ProtectionRadio(data, Players, log);
+            Protection = new ProtectionRadio(data, Players, Relay, log);
             Desk = new HandoverDesk(Players, Relay, Central, Protection, new TrainRadio(Players, Relay, crew, new RadioPhones(Players, Relay), TimeProvider.System), crew,
                 NullLogger<HandoverDesk>.Instance);
             Central.SetDiaMode(true);
@@ -190,6 +190,10 @@ public static class HandoverDeskCheck
         w.Turn();
         need(w.Relay.IsConductor("guard"), "走っている間に車掌の交代が成立した");
         w.Drive("old", train);
+        need(w.Protection.Toggle("guard"), "前提: 車掌が発報できる");
+        w.Turn();
+        need(w.Relay.IsConductor("guard") && w.Desk.ViewOf("guard") is { Blocked.Length: > 0 }, "車掌が防護無線を発報したまま交代が成立した");
+        w.Protection.Toggle("guard");
         w.Turn();
         need(!w.Relay.IsConductor("guard") && w.Relay.IsRider("guard") && w.Desk.ViewOf("guard") is { FollowTrain: train }, "前の車掌が追従しない");
         need(w.Players.IsJoined("old") && w.Relay.IsConductor("guard2"), "車掌の交代で、運転士か交代した車掌が外れた");

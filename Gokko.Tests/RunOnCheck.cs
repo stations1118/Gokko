@@ -69,7 +69,7 @@ public static class RunOnCheck
             var relay = new CrewRelay(null!, NullLogger<CrewRelay>.Instance);
             var radio = new TrainRadio(Players, relay, crew, new RadioPhones(Players, relay), TimeProvider.System);
             Ai = new AiTrains(dir, rail, Players, Clock, Routes, Central, log, crew, new DutyRosters(dir, rail), relay,
-                new ProtectionRadio(data, Players, log), new DispatcherProtection(data, radio, log), StopMarkers.Load(dir, rail.BaseDia.Values.SelectMany(d => d.Stops).Select(s => s.Name)), Errors);
+                new ProtectionRadio(data, Players, relay, log), new DispatcherProtection(data, radio, log), StopMarkers.Load(dir, rail.BaseDia.Values.SelectMany(d => d.Stops).Select(s => s.Name)), Errors);
             Central.SetDiaMode(dia);
             Clock.Set(new TimeSpan(17, 21, 0), false);
             Players.Add(Conn, ShareMode.Shared);
