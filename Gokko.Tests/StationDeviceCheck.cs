@@ -101,8 +101,34 @@ public static class StationDeviceCheck
             PlatformStation = platformStation, PlatformDir = platformDir, PlatformTrack = platformTrack
         });
         Thread.Sleep(300); // ホームにいる列車の表は 0.25 秒ごとに作り直す
-        var sound = alarm.SoundKeys(alarm.ReceiverKeys(players.Snapshot()));
+        var sound = alarm.SoundKeys(alarm.ReceiverKeys(players.Snapshot()), []);
         need(sound.Keys.SequenceEqual([$"train{zone}"]), $"警報音はホームにかかっている列車だけ（{string.Join(" ", sound.Keys)}）");
+
+        // 在線に数えない車掌: 自分の報告の位置で、運転士と同じ範囲
+        var relay = new CrewRelay(null!, NullLogger<CrewRelay>.Instance);
+        bool Sounds(Action<ClientReport> set)
+        {
+            var report = new ClientReport
+            {
+                TrainNumber = "9999", TrainCrewConnected = true, InGame = true, TrackCircuits = [At(zone)],
+                PlatformStation = platformStation, PlatformDir = platformDir, PlatformTrack = platformTrack, CarModels = ["", "", "", ""]
+            };
+            set(report);
+            relay.AddConductor("guard", "c-guard");
+            relay.UpdateConductor("guard", report);
+            var guards = relay.Conductors().Select(ProtectionRadio.AsParticipant).ToList();
+            var received = alarm.ReceiverKeys(players.Snapshot().Concat(guards).ToList());
+            need(received.ContainsKey("guard"), "車掌が非常停止の警報を受ける");
+            var keys = alarm.SoundKeys(received, guards);
+            need(keys.ContainsKey($"train{zone}"), "車掌がいても、運転士の警報音は変わらない");
+            return keys.ContainsKey("guard");
+        }
+        need(Sounds(_ => { }), "ホームにかかっている車掌に、非常停止の警報音が鳴る");
+        need(Sounds(r => r.PlatformRemaining = 130) && !Sounds(r => r.PlatformRemaining = 131), "車掌の手前の範囲は運転士と同じ");
+        need(Sounds(r => r.PlatformRemaining = -100) && !Sounds(r => r.PlatformRemaining = -101), "車掌の先の範囲は、4両の最後尾が抜けるまで");
+        need(!Sounds(r => r.PlatformStation = "館浜"), "ほかの駅のホームにいる車掌には鳴らない");
+        need(!Sounds(r => (r.PlatformStation, r.CarModels) = ("", [])), "ホームの位置を送らない古いクライアントは、通常の警報のまま");
+        need(staffs.TrainsNear("a").All(t => t.Train != "9999") && !staffs.DriversOnPlatforms("駒野").Contains("guard"), "車掌が、駅係員の在線と放送の範囲に入った");
 
         staffs.SetPlatform("a", "館浜 5番のりば");
         need(alarm.ViewFor("a").Count == 1 && alarm.ReceiverKeys(players.Snapshot()).Count == 3, "押した人がホームを変えても残る");

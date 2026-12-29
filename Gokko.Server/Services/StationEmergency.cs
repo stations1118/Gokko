@@ -145,15 +145,16 @@ public sealed class StationEmergency(GameData data, StationStaffs staffs, Incide
     /// <summary>
     /// 非常停止の警報音を鳴らす参加者（音はホームで鳴るので、発報した駅のホームにかかっている列車だけ）。
     /// 引数は <see cref="ReceiverKeys"/> の結果。ほかの受信範囲の列車は、通常の防護の警報になる。
+    /// conductors は在線に数えない車掌（車掌自身の報告の位置で、運転士と同じ範囲で見る）。
     /// </summary>
-    public Dictionary<string, List<string>> SoundKeys(Dictionary<string, List<string>> received)
+    public Dictionary<string, List<string>> SoundKeys(Dictionary<string, List<string>> received, IReadOnlyList<PlayerInfo> conductors)
     {
         var sound = new Dictionary<string, List<string>>();
         if (received.Count == 0) return sound;
         List<(string Station, string Key)> alarms;
         lock (_gate) alarms = _active.Select(a => (a.Station, a.Key)).ToList();
         foreach (var (station, key) in alarms)
-            foreach (var id in staffs.DriversOnPlatforms(station))
+            foreach (var id in staffs.DriversOnPlatforms(station).Concat(conductors.Where(c => staffs.IsOnPlatform(c, station)).Select(c => c.ConnectionId)))
             {
                 if (!received.TryGetValue(id, out var keys) || !keys.Contains(key)) continue;
                 if (!sound.TryGetValue(id, out var list)) sound[id] = list = new();

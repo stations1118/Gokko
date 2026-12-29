@@ -209,14 +209,15 @@ public sealed class StateBroadcaster : BackgroundService
         var leverStops = _routes.LeverStopSignals().Concat(_routes.ClearTimeStopSignals()).ToList(); // 方向てこの向きと、現示時素（踏切）で停止にする信号機
         var forced = _blocks.Forced(); // 強制進行にした閉塞信号機
         var sweep = _blocks.SweepActive(DateTime.UtcNow); // 10秒ごとに、停止にしていない閉塞信号機へ None を送り直す（赤の固定を解く）
-        var receiving = players.Concat(conductors.Select(ProtectionRadio.AsParticipant)).ToList(); // 防護の警報を受ける人: 在線に数えない車掌も、自分の位置で受ける
+        var conductorPlaces = conductors.Select(ProtectionRadio.AsParticipant).ToList();
+        var receiving = players.Concat(conductorPlaces).ToList(); // 防護の警報を受ける人: 在線に数えない車掌も、自分の位置で受ける
         var (radioReceivers, radioSenders) = _radio.Evaluate(receiving); // 防護無線（受信している・発報している参加者）
         radioReceivers.UnionWith(_dispatcherProtection.Receivers(receiving)); // 司令員からの区間防護も、同じ警報で知らせる
         var protectionKeys = new Dictionary<string, List<string>>(); // 受けている発報の識別子（クライアントの「確認」が、新しい発報を見分ける）
         _radio.AddReceiverKeys(receiving, protectionKeys);
         _dispatcherProtection.AddReceiverKeys(receiving, protectionKeys);
         var emergencyKeys = _stationEmergency.ReceiverKeys(receiving); // 駅の非常停止ボタンも、防護の警報
-        var emergencySound = _stationEmergency.SoundKeys(emergencyKeys); // 非常停止の警報音は、その駅のホームにかかっている列車だけ
+        var emergencySound = _stationEmergency.SoundKeys(emergencyKeys, conductorPlaces); // 非常停止の警報音は、その駅のホームにかかっている列車だけ
         foreach (var (id, keys) in emergencyKeys)
         {
             radioReceivers.Add(id);
@@ -368,7 +369,8 @@ public sealed class StateBroadcaster : BackgroundService
                 state = new ClientState
                 {
                     DiaMode = _central.DiaMode, GameTime = gameTime, ActiveCrossings = activeNames, PlayerCount = playerCount,
-                    RouteMessage = c.TrainNumber.Length == 0 ? "列車番号を入れてください" : $"列番 {c.TrainNumber} の運転士がいません"
+                    RouteMessage = c.TrainNumber.Length == 0 ? "列車番号を入れてください" : $"列番 {c.TrainNumber} の運転士がいません",
+                    StationEmergencyKeys = emergencySound.GetValueOrDefault(c.ConnectionId) // 運転士がいれば運転士と同じ音、いなければ車掌自身の位置で決める
                 };
             }
 

@@ -1,3 +1,4 @@
+using System.Net.Http.Json;
 using Gokko.Common;
 using Microsoft.AspNetCore.SignalR.Client;
 
@@ -26,6 +27,20 @@ public static class ConductorProtectionScenario
         Need(await guard.ToggleAsync(), "運転士のいない車掌の発報が断られた");
         await guard.UntilAsync(s => s is { ProtectionRadioSending: true, ProtectionRadioReceiving: true, ProtectionKeys.Count: 1 }, "発報した車掌に、発報中と受報が届く");
 
+        // 駅の非常停止ボタン: ホームの位置を送る車掌には専用の音、送らない（古いクライアントの）車掌には通常の警報
+        StopTarget target;
+        using (var http = new HttpClient())
+        {
+            var table = await http.GetFromJsonAsync<StopTargetTable>(d.Url + "/api/stop-targets") ?? throw new InvalidOperationException("停目の表が読めません");
+            target = table.Targets.First(t => t.Station == "大道寺" && t.Track == "1");
+            await d.PostAsync("station-emergency", new { station = "大道寺" });
+            await guard.UntilAsync(s => s is { ProtectionKeys.Count: 2, StationEmergencyKeys: null }, "ホームの位置を送らない車掌は、通常の警報になる");
+            guard.Platform = target;
+            await guard.UntilAsync(s => s is { ProtectionKeys.Count: 2, StationEmergencyKeys.Count: 1 }, "ホームにかかっている車掌に、非常停止の警報音が鳴る");
+            await d.PostAsync("radio/clear", new { id = "非常停止:" + guard.State!.StationEmergencyKeys![0] });
+            await guard.UntilAsync(s => s is { ProtectionKeys.Count: 1, StationEmergencyKeys: null }, "復帰すると、非常停止の警報音が止まる");
+        }
+
         // 自動運転を始めて、やめる
         guard.AutoDriving = true;
         await guard.UntilAsync(s => s.Position != null, "自動運転の車掌が在線に入る");
@@ -34,6 +49,10 @@ public static class ConductorProtectionScenario
         await guard.UntilAsync(s => !s.ProtectionRadioSending, "自動運転の車掌が解除できる");
         Need(await guard.ToggleAsync(), "自動運転の車掌の発報が断られた");
         await guard.UntilAsync(s => s.ProtectionRadioSending, "自動運転の車掌が発報できる");
+        await d.PostAsync("station-emergency", new { station = "大道寺" });
+        await guard.UntilAsync(s => s is { ProtectionKeys.Count: 2, StationEmergencyKeys.Count: 1 }, "自動運転の車掌に、非常停止の警報音が1つだけ届く");
+        await d.PostAsync("radio/clear", new { id = "非常停止:" + guard.State!.StationEmergencyKeys![0] });
+        await guard.UntilAsync(s => s is { ProtectionKeys.Count: 1, StationEmergencyKeys: null }, "自動運転の車掌の、非常停止の警報音が止まる");
         guard.AutoDriving = false;
         await guard.UntilAsync(s => s.Position == null, "自動運転をやめた車掌が在線から外れる");
         Need(guard.State is { ProtectionRadioSending: true }, "自動運転をやめると発報が消えた");
@@ -52,6 +71,16 @@ public static class ConductorProtectionScenario
         Need(!await rider.ToggleAsync(), "添乗の発報が受け付けられた");
         Need(await driver.ToggleAsync(), "運転士の解除が断られた");
         await guard.UntilAsync(s => !s.ProtectionRadioReceiving, "発報がなくなると受報が止まる");
+
+        // 運転士がいれば、車掌と添乗の非常停止の警報音は運転士の位置で決まる（車掌だけがホームにかかっていても、通常の警報）
+        await d.PostAsync("station-emergency", new { station = "大道寺" });
+        foreach (var (user, who) in new[] { (guard, "車掌"), (driver, "運転士"), (rider, "添乗") })
+            await user.UntilAsync(s => s is { ProtectionRadioReceiving: true, StationEmergencyKeys: null }, $"運転士がホームにかかっていなければ、{who}は通常の警報になる");
+        (guard.Platform, driver.Platform) = (null, target);
+        foreach (var (user, who) in new[] { (guard, "車掌"), (driver, "運転士"), (rider, "添乗") })
+            await user.UntilAsync(s => s is { ProtectionKeys.Count: 1, StationEmergencyKeys.Count: 1 }, $"運転士がホームにかかっていれば、{who}に非常停止の警報音が鳴る");
+        await d.PostAsync("radio/clear", new { id = "非常停止:" + driver.State!.StationEmergencyKeys![0] });
+        await guard.UntilAsync(s => !s.ProtectionRadioReceiving, "非常停止ボタンを復帰すると受報が止まる");
 
         // 司令・管理画面からの強制解除
         Need(await guard.ToggleAsync(), "強制解除を見るための発報が断られた");
@@ -79,6 +108,7 @@ public static class ConductorProtectionScenario
         private Task _reports = Task.CompletedTask;
         public volatile ClientState? State;
         public volatile bool AutoDriving;
+        public volatile StopTarget? Platform; // かかっているホーム（6両停目に止まっている）
 
         public string? Id => _hub.ConnectionId;
 
@@ -101,7 +131,8 @@ public static class ConductorProtectionScenario
 
         private ClientReport Report() => new()
         {
-            TrainNumber = Train, TrainNumberTyped = true, TrainCrewConnected = true, InGame = true, TrackCircuits = [Circuit], AutoDriving = AutoDriving
+            TrainNumber = Train, TrainNumberTyped = true, TrainCrewConnected = true, InGame = true, TrackCircuits = [Circuit], AutoDriving = AutoDriving,
+            PlatformStation = Platform?.Station ?? "", PlatformDir = Platform?.Dir ?? "", PlatformTrack = Platform?.Track ?? ""
         };
 
         private async Task ReportAsync()

@@ -40,6 +40,13 @@ public sealed class ConductorInfo
 
     public double? LastCenter { get; set; }
 
+    // ホームの位置（車掌だけ。駅の非常停止ボタンの警報音に使う。意味は PlayerInfo の同じ名前のものと同じ。古いクライアントは送ってこない）
+    public string PlatformStation { get; set; } = "";
+    public string PlatformDir { get; set; } = "";
+    public string PlatformTrack { get; set; } = "";
+    public float PlatformRemaining { get; set; }
+    public string[] CarModels { get; set; } = [];
+
     /// <summary>引き継ぎの会話に対応したクライアントか（車掌だけ）。</summary>
     public bool HandoverTalk { get; set; }
 
@@ -84,6 +91,11 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
                 if (c.LastCenter is { } last && Math.Abs(center - last) > 1e-9) c.Direction = center > last ? 1 : -1;
                 c.LastCenter = center;
             }
+            c.PlatformStation = report.InGame && report.PlatformStation is { Length: > 0 and <= 32 } ps ? ps : "";
+            c.PlatformDir = report.PlatformDir is "up" or "down" ? report.PlatformDir : "";
+            c.PlatformTrack = report.PlatformTrack is { Length: <= 4 } pt ? pt : "";
+            c.PlatformRemaining = float.IsFinite(report.PlatformRemaining) ? report.PlatformRemaining : 0;
+            c.CarModels = report.InGame && report.CarModels is { Length: <= 64 } cars ? cars : [];
             c.HandoverTalk = report.HandoverTalk;
             c.TrainCrewConnected = report.TrainCrewConnected;
             c.Link = report.Link;
@@ -108,7 +120,8 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
                 ConnectionId = c.ConnectionId, CrewId = c.CrewId, JoinedUtc = c.JoinedUtc, TrainNumber = c.TrainNumber, InGame = c.InGame,
                 TraveledDistance = c.TraveledDistance, LastReportUtc = c.LastReportUtc, Passenger = c.Passenger,
                 HandoverTalk = c.HandoverTalk, TrackCircuits = c.TrackCircuits, // 報告ごとに新しいリストに置き換えるので、複製で共有してよい
-                TrainCrewConnected = c.TrainCrewConnected, Link = c.Link, FollowTrain = c.FollowTrain, Direction = c.Direction
+                TrainCrewConnected = c.TrainCrewConnected, Link = c.Link, FollowTrain = c.FollowTrain, Direction = c.Direction,
+                PlatformStation = c.PlatformStation, PlatformDir = c.PlatformDir, PlatformTrack = c.PlatformTrack, PlatformRemaining = c.PlatformRemaining, CarModels = c.CarModels
             };
     }
 

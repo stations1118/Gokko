@@ -72,11 +72,12 @@ public sealed class ProtectionRadio(GameData data, PlayerRegistry players, CrewR
     private readonly object _lock = new();
     private static readonly TimeSpan Freshness = TimeSpan.FromSeconds(5);
 
-    /// <summary>車掌を、防護無線の発報・受報の判定に使う参加者の形にする（在線には入れない）。</summary>
+    /// <summary>車掌を、防護無線の発報・受報と、非常停止の警報音の判定に使う参加者の形にする（在線には入れない）。</summary>
     public static PlayerInfo AsParticipant(ConductorInfo c) => new()
     {
         ConnectionId = c.ConnectionId, CrewId = c.CrewId, JoinedUtc = c.JoinedUtc, TrainNumber = c.TrainNumber, InGame = c.InGame,
-        TrainCrewConnected = c.TrainCrewConnected, TrackCircuits = c.TrackCircuits, Direction = c.Direction, LastReportUtc = c.LastReportUtc
+        TrainCrewConnected = c.TrainCrewConnected, TrackCircuits = c.TrackCircuits, Direction = c.Direction, LastReportUtc = c.LastReportUtc,
+        PlatformStation = c.PlatformStation, PlatformDir = c.PlatformDir, PlatformTrack = c.PlatformTrack, PlatformRemaining = c.PlatformRemaining, CarModels = c.CarModels
     };
 
     /// <summary>位置（ゾーン）。報告が新しく、運転画面にいるときだけ。古い Zones は使わず、最新の軌道回路から求める。</summary>
