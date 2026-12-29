@@ -303,6 +303,7 @@ rinji.Changed += message => incidentLog.Note(message);
 rinji.Removed += numbers => rinjiAi.RemoveNumbers(numbers);
 // 出庫の特発臨に充てた編成: 立てた・取り消した・後運用を差し替えたら、車両の割り当てに伝える（つながった運行は、そこから特発臨の編成で走る）
 var rinjiCars = app.Services.GetRequiredService<CarAssign>();
+rinji.CarDay = () => rinjiCars.DayChanges;
 rinji.CheckSets = (depot, items) => rinjiCars.CheckRinji(depot, items);
 app.Services.GetRequiredService<PlayerRegistry>().DifferentCars = rinjiCars.DifferentCars;
 app.Services.GetRequiredService<PlayerRegistry>().DiaUnyo = rail.UnyoOfNumber;

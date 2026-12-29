@@ -62,6 +62,8 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
         /// <summary>元の列車の発駅の番線を、特発臨の向きへ出られる番線に指定した（取消で外す）。</summary>
         public bool TrackSet { get; set; }
         public required string StationId { get; init; }
+        /// <summary>立てた日（CarDay）。日が変わったら、元の運行は別の日の割り当てになる。</summary>
+        public int CarDay { get; init; }
         /// <summary>発駅の番線。走っている列車から立てたときは、着いた番線（着くまでは null）。</summary>
         public int? Track { get; set; }
         /// <summary>入換で出るとき（引上げ線から・番線から別の番線へ）の、元の軌道回路。番線からそのまま出るなら null。</summary>
@@ -642,6 +644,7 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
         var endTrack = afterPlan?.End ?? startTrack; // 折返: 前の特発臨が着く番線
         // 入換で出る（引上げ線から・番線から別の番線へ）なら、元の軌道回路
         var shuntStart = f.SidingCircuit ?? (move is { Out: false } ? move.FromCircuit : null);
+        var carDay = CarDay?.Invoke() ?? 0;
         lock (_lock)
         {
             if (_entries.Any(e => e.Dia.Number == number)) return $"{number} はもう特発臨で立てています";
@@ -658,7 +661,7 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
             {
                 Dia = dia, From = f.Depot == null && f.SplitFrom == null && f.After == null ? f.Train : null, Depot = f.Depot, StationId = f.Station.Id,
                 Track = startTrack, TrackSet = setTrack && f.After == null, Sets = sets, SplitDia = splitDia, SplitFrom = f.SplitFrom, Couple = couple, CoupleDia = coupleDia,
-                After = f.After, AfterTrackSet = setTrack && f.After != null, Move = move, ShuntStart = shuntStart
+                After = f.After, AfterTrackSet = setTrack && f.After != null, Move = move, ShuntStart = shuntStart, CarDay = carDay
             });
             var skipped = ApplyLayer();
             if (skipped.Contains(number) || splitNumber != null && skipped.Contains(splitNumber) || coupleNumber != null && skipped.Contains(coupleNumber))
@@ -795,7 +798,38 @@ public sealed class TokuhatsuRinji(RailData rail, CentralControl central, Player
         return n;
     }
 
-    /// <summary>出庫の特発臨に充てた編成を変える（車両部。両数は同じ。確かめるのは CarAssign.SetRinji）。</summary>
+    /// <summary>立ててある特発臨の列番。</summary>
+    public List<string> Numbers()
+    {
+        lock (_lock) return _entries.Select(e => e.Dia.Number).ToList();
+    }
+
+    /// <summary>車両の割り当ての日が変わった回数（CarAssign.DayChanges）。</summary>
+    public Func<int>? CarDay { get; set; }
+
+    /// <summary>
+    /// 元の列車から立てた特発臨（その折返・そこからさらに立てたものも）の、元の運行。今ある特発臨でない・出庫や解放・前の日に立てたものなら null。
+    /// </summary>
+    public string? SourceUnyo(string? number)
+    {
+        var key = RailData.NormalizeTrain(number);
+        var day = CarDay?.Invoke() ?? 0;
+        string? source = null; // 特発臨を立てた所定の列車
+        lock (_lock)
+        {
+            if (_entries.FirstOrDefault(x => x.Dia.Number == key) is not { } e) return null;
+            for (var n = 0; n < 200; n++)
+            {
+                if (e.CarDay != day || (e.From ?? e.After) is not { } before) return null;
+                if (_entries.FirstOrDefault(x => x.Dia.Number == before) is not { } pe) { source = before; break; }
+                e = pe;
+            }
+        }
+        // 特発臨自身の運行番号は使わない（別の運行の列車の後運用にすると、その運行になる）
+        return rail.DiaOf(source) is { } d ? rail.Turns.UnyoOf(d) : null;
+    }
+
+    /// <summary>出庫の特発臨に充てた編成を変える（車両部・司令。両数は同じ。確かめるのは CarAssign.SetRinji）。</summary>
     public void ChangeSets(string number, List<string> sets)
     {
         lock (_lock)

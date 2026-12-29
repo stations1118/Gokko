@@ -1028,7 +1028,7 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 d.Log($"特発臨 9684C: {await d.TokuhatsuAsync(new() { ["train"] = "1684C", ["station"] = "TH67", ["number"] = "9684C", ["type"] = "準急", ["dest"] = "TH65", ["linkTurn"] = true })}");
                 await Expect(d, "9684C", "1785C");
             }),
-            new(14.7, "特発臨 9684C の運行の編成も、車両部から変えられる", async d =>
+            new(14.7, "特発臨 9684C の運行の編成を、車両部からも司令からも変えられる", async d =>
             {
                 var token = await d.CrewTokenAsync("試験の車両部", "車両部");
                 var boxes = await d.CrewOnlyCallAsync(token, HttpMethod.Get, "/api/sharyo/boxes", null);
@@ -1042,6 +1042,15 @@ public sealed record Scenario(string Name, string Slice, int Minutes, string Abo
                 var text = string.IsNullOrEmpty(sets) ? "4601F" : sets;
                 await d.CrewOnlyCallAsync(token, HttpMethod.Post, "/api/sharyo/cars", new { unyo = u, text });
                 d.Log($"運行{u}（9684C）を {text} に決めた");
+                await d.CrewOnlyCallAsync(token, HttpMethod.Post, "/api/sharyo/cars", new { unyo = u, text = "" });
+                async Task<bool> Refused(string path, object body)
+                {
+                    try { await d.PostAsync(path, body); return false; }
+                    catch (Exception e) when (e is InvalidOperationException or HttpRequestException) { return true; }
+                }
+                if (!await Refused("rinji/cars", new { number = "1561", text })) throw new InvalidOperationException("司令が、特発臨でない 1561 の編成を変えられます");
+                await d.PostAsync("rinji/cars", new { number = "9684C", text });
+                d.Log($"司令が、特発臨 9684C の元の運行{u} を {text} に決めた");
                 await d.CrewOnlyCallAsync(token, HttpMethod.Post, "/api/sharyo/cars", new { unyo = u, text = "" });
             }),
             new(15, "9684C の後運用を 1787C にする", d => Turn(d, "9684C", "1787C")),
