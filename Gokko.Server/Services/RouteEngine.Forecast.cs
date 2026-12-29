@@ -59,13 +59,14 @@ public sealed partial class RouteEngine
         // 三郷・赤山町の下り: まだ走っていない列車を、端の駅の発車（通過）時刻の順に EdgeScheduled 本まで。
         // もう走った列車・発車時刻を EdgeLateSeconds 過ぎた列車は出さない
         var now = NowSec();
+        var skipped = SkippedTrains();
         var taken = 0;
         // 一覧は作り置きなので、夜と朝のつなぎ目では、今に近い日の時刻に直して並べ直す（4時前に、4時過ぎの列車を前の朝の列車と見ないように）
         foreach (var (p, t) in EdgeTrains().Select(x => (x.P, T: NearNow(x.T))).OrderBy(x => x.T))
         {
             if (taken >= EdgeScheduled) break;
             if (t < now - EdgeLateSeconds) continue;
-            if (running.Contains(p.Train) || list.Any(x => x.Train == p.Train)) continue;
+            if (running.Contains(p.Train) || skipped.Contains(p.Train) || list.Any(x => x.Train == p.Train)) continue;
             if (_seenAt.TryGetValue(p.Train, out var seenAt) && NearNow(seenAt) is var seen && seen <= now + 1 && now - seen < 6 * 3600) continue;
             list.Add(p);
             taken++;

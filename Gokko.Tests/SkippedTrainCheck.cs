@@ -17,7 +17,7 @@ public static class SkippedTrainCheck
     {
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
-        foreach (var check in new Action<string, Action<bool, string>>[] { Loop, LoopOther, LoopRunning, LoopUndo, OtherUnit, Overnight, LoopArrive, LoopEnd, Cut, CutLate, CutMidway, CutUndo, CutArrive })
+        foreach (var check in new Action<string, Action<bool, string>>[] { Loop, LoopOther, LoopRunning, LoopUndo, OtherUnit, Overnight, LoopArrive, LoopEnd, Cut, CutSplit, CutToggle, CutLate, CutAgain, CutMidway, CutUndo, CutArrive })
             try { check(root, Need); }
             catch (Exception e) { bad.Add($"{check.Method.Name}: {e}"); }
         Console.WriteLine($"受け持つ車両がない続きの列車: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
@@ -213,6 +213,58 @@ public static class SkippedTrainCheck
         var cut = y.W.Rail.Line.ZoneOfStation(y.W.Rail.Line.StationIdByName("浜園")!);
         need(skipped.Count > 0 && skipped.All(n => y.W.Rail.Line.ZoneOfStation(y.W.Rail.DiaOf(n)!.Stops.First(s => s.StationId is { } id && y.W.Rail.Line.ZoneOfStation(id) >= 0).StationId!) > cut),
             $"浜園より手前から出る列車まで出さない（{string.Join(" ", skipped)}）");
+    });
+
+    /// <summary>切り離す列車を手前で打ち切ったら、切り離す車両の先の列車（874 → 解874 → 回933）も出ない。</summary>
+    private static void CutSplit(string root, Action<bool, string> need)
+    {
+        string from, to, after, station;
+        using (var w = new RunOnCheck.World(root))
+        {
+            var d = w.Rail.DiaOf("874")!;
+            var split = w.Rail.DiaOf("解874")!;
+            after = split.Turn!.Number!;
+            var i = d.Stops.FindIndex(s => s.StationId == split.Stops[0].StationId);
+            var at = d.Stops.Take(i).Last(s => s.Track != null && s.StationId is { } id && w.Rail.Stations[id].RouteControl);
+            station = at.StationId!;
+            from = Plus(at.Dep ?? at.Arr, -6);
+            to = Plus(w.Rail.DiaOf(after)!.Stops[0].Dep, 5);
+        }
+        foreach (var cut in new[] { true, false })
+        {
+            using var y = new Yard(root, from, "874");
+            if (cut) y.W.Central.SetStop("874", station, "打ち切り", InstructionSource.Dispatcher);
+            y.Remove("874");
+            y.Forget();
+            y.Until(to);
+            need(y.Seen.Contains(after) != cut, cut ? $"874 を手前で打ち切ったのに、切り離した車両の {after} が出た" : $"前提: 打ち切らなければ {after} が出る");
+        }
+    }
+
+    /// <summary>打ち切った列車が走り終えたあと、自動運転列車をナシ → アリにしても、続きは出ない。</summary>
+    private static void CutToggle(string root, Action<bool, string> need) => WithCut(root, need, (y, train, next, to) =>
+    {
+        y.Remove(train);
+        y.Spawn();
+        y.Until(Plus(to, -10));
+        y.W.Ai.SetEnabled(false);
+        y.W.Ai.SetEnabled(true);
+        y.Forget();
+        y.Until(to);
+        need(!y.Seen.Contains(train), $"ナシ → アリにしたら、打ち切って走り終えた {train} がまた出た");
+        need(!y.Seen.Contains(next), $"ナシ → アリにしたら、打ち切った {train} の続きの {next} が出た");
+    });
+
+    /// <summary>遅れで消したあと、手で出し直して打ち切ったら、続きは出ない。</summary>
+    private static void CutAgain(string root, Action<bool, string> need) => WithCut(root, need, (y, train, next, to) =>
+    {
+        ((Dictionary<string, TimeSpan>)typeof(AiTrains).GetField("_lateRemoved", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(y.W.Ai)!)[train] = y.W.Clock.Now!.Value;
+        y.Remove(train);
+        var (ok, message) = y.W.Ai.Add(train, 0, null);
+        need(ok, $"前提: {train} を出し直す（{message}）");
+        y.Remove(train);
+        y.Until(to);
+        need(!y.Seen.Contains(next), $"出し直して打ち切った {train} の続きの {next} が出た");
     });
 
     /// <summary>遅れで消した列車の続きは、打ち切りの指定があっても、時刻どおり出す。</summary>

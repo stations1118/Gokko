@@ -175,6 +175,8 @@ public sealed partial class AiTrains : BackgroundService
     private readonly Dictionary<string, TimeSpan> _lateRemoved = new();
     // 打ち切りの指定があって、もう走った列番（_spawned は12時間で忘れるので、別に持つ。打ち切りを外したら消す）
     private readonly HashSet<string> _cutRan = new();
+    // 受け持つ車両がないので出さない列番（SkippedTrains の答え。出発順序の予定からも外す）
+    private volatile IReadOnlySet<string> _skipped = new HashSet<string>();
     // 出さない続きの列車を、出来事の記録に書いたもの（同じことを何度も書かない。出さない理由がなくなったら消す）
     private readonly HashSet<string> _skipNoted = new();
 
@@ -190,7 +192,12 @@ public sealed partial class AiTrains : BackgroundService
     }
 
     /// <summary>出した・続けて走った列番を覚える（_lock の中で）。</summary>
-    private void NoteSpawned(string number) => _spawned[RailData.NormalizeTrain(number)] = _clock.Now ?? TimeSpan.Zero;
+    private void NoteSpawned(string number)
+    {
+        number = RailData.NormalizeTrain(number);
+        _spawned[number] = _clock.Now ?? TimeSpan.Zero;
+        _lateRemoved.Remove(number); // 遅れで消したあと、手で出し直した
+    }
 
     /// <summary>
     /// 覚えてから12時間たった列番を忘れる（_lock の中で。周期ごとに呼ぶので、12時間を過ぎた所で「これから先の時刻」に見える）。
@@ -299,6 +306,7 @@ public sealed partial class AiTrains : BackgroundService
         routes.PendingTrains = () => _pending;
         routes.UserPendingTrains = () => _userPending;
         routes.FollowPendingTrains = () => _followPending;
+        routes.SkippedTrains = () => _skipped;
         routes.CarsOfTrain = CarsOf; // 運転整理の案で、入りきらない番線を候補から外す
         routes.StopMarkerTable = markers;
         players.GhostDeleted += OnGhostDeleted;
@@ -469,7 +477,7 @@ public sealed partial class AiTrains : BackgroundService
         {
             if (_enabled == on) return;
             _enabled = on;
-            ForgetSpawned();
+            _spawned.Clear(); // 打ち切って走り終えた列車（_cutRan）は、アリにし直しても続きを出さない
             _catchUpNext = on;
             if (!on) ClearTrains();
         }
@@ -3220,18 +3228,21 @@ public sealed partial class AiTrains : BackgroundService
             if (!_cutRan.Contains(train) || running.Contains(train) || _rail.DiaOf(train) is not { } d) continue;
             if (_rail.Turns.DirectOf(train)?.Station == station) continue;
             if (RouteEngine.TrainInfo(train)?.Dir is not { } dir || _rail.Line.ZoneOfStation(station) is not (>= 0 and var cutZone)) continue;
+            // 続き（切り離す車両とその先も）を、打ち切った駅より先から出る間だけたどる
             var rest = new List<string>();
-            for (var k = 0; k < 20 && NextNumber(d) is { } nextNo; k++)
-            {
-                var next = RailData.NormalizeTrain(nextNo);
-                // もう走った・ユーザーが運転する列車からは、その列車の車両が続きを受け持つ
-                if (next == train || rest.Contains(next) || _spawned.ContainsKey(next) || _userRan.ContainsKey(next) || running.Contains(next) || users.Contains(next)) break;
-                if (_rail.DiaOf(next) is not { } nd) break;
-                var zone = nd.Stops.Select(s => s.StationId is { } id ? _rail.Line.ZoneOfStation(id) : -1).FirstOrDefault(z => z >= 0, -1);
-                if (zone >= 0 && (dir == Dir.Down ? zone <= cutZone : zone >= cutZone)) break;
-                rest.Add(next);
-                d = nd;
-            }
+            var queue = new Queue<DiaTrain>([d]);
+            while (queue.TryDequeue(out var from) && rest.Count < 20)
+                foreach (var nextNo in new[] { "解" + from.Number, NextNumber(from) })
+                {
+                    if (nextNo == null || _rail.DiaOf(nextNo) is not { } nd) continue;
+                    var next = RailData.NormalizeTrain(nextNo);
+                    // もう走った・ユーザーが運転する列車からは、その列車の車両が続きを受け持つ
+                    if (next == train || rest.Contains(next) || _spawned.ContainsKey(next) || _userRan.ContainsKey(next) || running.Contains(next) || users.Contains(next)) continue;
+                    var zone = nd.Stops.Select(s => s.StationId is { } id ? _rail.Line.ZoneOfStation(id) : -1).FirstOrDefault(z => z >= 0, -1);
+                    if (zone >= 0 && (dir == Dir.Down ? zone <= cutZone : zone >= cutZone)) continue;
+                    rest.Add(next);
+                    queue.Enqueue(nd);
+                }
             if (rest.Count == 0) continue;
             skipped.UnionWith(rest);
             var key = $"打ち切り {train} {station}";
@@ -3276,7 +3287,7 @@ public sealed partial class AiTrains : BackgroundService
         }
         lock (_lock)
         {
-            if (!_enabled || now is null) { _pending = []; _userPending = []; _followPending = []; }
+            if (!_enabled || now is null) { _pending = []; _userPending = []; _followPending = []; _skipped = new HashSet<string>(); }
             if (!_enabled || now is not { } n || !_clock.IsRunning) return;
             // ロープレ時刻を戻したら、出した記録を消す（もう一度出せるように）
             if (_lastGame is { } lg && DiaTime.Wrap(n - lg) < -TimeSpan.FromMinutes(2)) { ForgetSpawned(); _heldSeen.Clear(); _userRan.Clear(); }
@@ -3333,6 +3344,7 @@ public sealed partial class AiTrains : BackgroundService
             foreach (var p in snapshot.Where(p => !PlayerRegistry.IsVirtual(p.ConnectionId) && p.InGame && p.TrackCircuits.Count > 0 && p.CountedTrainNumber.Length > 0))
                 activeNow.Add(RailData.NormalizeTrain(p.CountedTrainNumber));
             var skipped = SkippedTrains(users, runningNumbers);
+            _skipped = skipped.Where(x => !users.Contains(x)).ToHashSet();
             foreach (var (dia, number, startDir, cands, firstDep) in SpawnPlans())
             {
                 // ユーザーが運転している列車は出さない。ただし三郷から来る下り（ユーザーは赤山町からしか始められない）は、ユーザーが赤山町で待っていれば
@@ -3365,6 +3377,7 @@ public sealed partial class AiTrains : BackgroundService
                     ? cands.FirstOrDefault(s => DiaTime.TimeOfDay(s.Dep ?? s.Arr) is { } t && DiaTime.Wrap(t - cu) >= -TimeSpan.FromSeconds(30))
                     : cands[0];
                 if (start?.StationId is not { } startId || DiaTime.TimeOfDay(start.Dep ?? start.Arr) is not { } dep) continue;
+                if (start != cands[0] && _cutRan.Contains(number)) continue; // 打ち切って走り終えた列車を、打ち切った駅の先から出し直さない
                 if (!standInDia && dia.Unyo is { } du && userUnyo.TryGetValue(du, out var userFirst) && DiaTime.IsLater(dep, userFirst))
                 {
                     AddUserPending(userPending, number, cands[0], n); // ユーザーの運行番号のこの先の列車（赤山町で待っている列車そのものは除く）。走行順にだけ入れる
