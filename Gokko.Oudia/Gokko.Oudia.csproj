@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- 運転課ダイヤ変換（GokkoOudia.exe）。所定ダイヤを OuDiaSecond の .oud2 に書き出し、編集した .oud2 との差分を、運転課の画面で読み込む JSON に変換する。
+       サーバーには接続しない。Core は UI に依存しないので、Gokko.Tests がソースファイルを取り込んでテストする -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Gokko.Oudia</RootNamespace>
+    <AssemblyName>GokkoOudia</AssemblyName>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <PublishDir>publish\</PublishDir>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+
+  <!-- 所定ダイヤと番線の表は、サーバーと同じファイルを exe に埋め込む。ベースを選んでいないときに使う（所定ダイヤが変わっても、ベースのファイルを選べば作り直さなくてよい） -->
+  <ItemGroup>
+    <EmbeddedResource Include="..\Gokko.Server\Data\Timetable.json" LogicalName="Timetable.json" />
+    <EmbeddedResource Include="..\Gokko.Server\Data\LineData.json" LogicalName="LineData.json" />
+    <EmbeddedResource Include="..\Gokko.Server\Data\TrackRoutes.json" LogicalName="TrackRoutes.json" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Gokko.Common\Gokko.Common.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -138,7 +138,7 @@ public sealed class TempTrains
         public bool IsCancel => Cancel.Length > 0;
     }
 
-    /// <summary>1駅。Stop は「停」か「通」。時刻は "HH:mm:ss"（"HH:mm" でもよい）。Track は番線。</summary>
+    /// <summary>1駅。Stop は「停」か「通」。所定の列車の変更では、所定で運転停車の駅だけ「運停」もある。時刻は "HH:mm:ss"（"HH:mm" でもよい）。Track は番線。</summary>
     public sealed class StopSpec
     {
         public string St { get; set; } = "";
@@ -266,6 +266,21 @@ public sealed class TempTrains
 
     private static Group Clone(Group g) => JsonSerializer.Deserialize<Group>(JsonSerializer.Serialize(g, Json), Json)!;
 
+    /// <summary>1つのグループの列車の上限。</summary>
+    public const int MaxTrains = 200;
+
+    /// <summary>送られてきた列車が多すぎる・文字が長すぎるなら、その理由（チェックの前に拒否する。ファイルから読み込んだグループもあるため）。</summary>
+    public static string? TooBig(List<TrainSpec>? trains)
+    {
+        if (trains == null) return null;
+        if (trains.Count > MaxTrains) return $"1つのグループの列車は{MaxTrains}本までにしてください";
+        foreach (var t in trains)
+            if (new[] { t.Unyo, t.Number, t.Type, t.Label, t.Dest, t.TurnHow, t.TurnNext, t.TurnTime, t.TurnVia, t.From, t.Cancel, t.CancelAt, t.SwapFrom }
+                .Concat(t.Stops.SelectMany(s => new[] { s.St, s.Stop, s.Arr, s.Dep })).Any(x => x?.Length > 40))
+                return "列番・行先などの文字が長すぎます（40文字まで）";
+        return null;
+    }
+
     private static bool Editable(Group g) => g.Status is Draft or Rejected;
 
     /// <summary>グループを作る・直す（下書き・差戻しのものだけ、作った人が）。うまくいけば (id, 注意) を返す。</summary>
@@ -274,7 +289,7 @@ public sealed class TempTrains
         name = (name ?? "").Trim();
         if (name.Length == 0) return (null, "グループの名前を入れてください", new());
         if (name.Length > 30) return (null, "グループの名前は30文字までにしてください", new());
-        if ((trains?.Count ?? 0) > 200) return (null, "1つのグループの列車は200本までにしてください", new());
+        if (TooBig(trains) is { } big) return (null, big, new());
         trains = Normalize(trains ?? new());
         var (errors, warnings) = Check(trains, id, overnight);
         purpose = purpose == FerryPurpose ? FerryPurpose : "";
@@ -767,8 +782,9 @@ public sealed class TempTrains
             foreach (var s in t.Stops)
             {
                 s.St = (s.St ?? "").Trim();
-                s.Stop = s.Stop == "停" ? "停" : "通";
-                s.Arr = s.Stop == "停" ? NormTime(s.Arr) ?? (string.IsNullOrWhiteSpace(s.Arr) ? null : s.Arr) : null;
+                // 運転停車（運停）は、所定の列車の変更で、所定でも運転停車の駅だけ。それ以外の駅の「運停」は停車にする
+                s.Stop = s.Stop == "運停" ? t.Base && HeldInBase(t.Number, s.St) ? "運停" : "停" : s.Stop == "停" ? "停" : "通";
+                s.Arr = s.Stop != "通" ? NormTime(s.Arr) ?? (string.IsNullOrWhiteSpace(s.Arr) ? null : s.Arr) : null;
                 s.Dep = NormTime(s.Dep) ?? (string.IsNullOrWhiteSpace(s.Dep) ? null : s.Dep);
             }
         }
@@ -1005,9 +1021,13 @@ public sealed class TempTrains
         return new TrainSpec
         {
             Number = d.Number, Type = d.Type, Unyo = d.Unyo ?? "", Cars = d.Cars ?? 0,
-            Stops = d.Stops.Where(s => s.StationId != null).Select(s => new StopSpec { St = s.StationId!, Stop = s.Stop == "停" ? "停" : "通", Arr = s.Arr, Dep = s.Dep, Track = s.Track }).ToList()
+            Stops = d.Stops.Where(s => s.StationId != null).Select(s => new StopSpec { St = s.StationId!, Stop = s.Stop is "停" or "運停" ? s.Stop : "通", Arr = s.Arr, Dep = s.Dep, Track = s.Track }).ToList()
         };
     }
+
+    /// <summary>所定の時刻表で、その列車がその駅に運転停車するか。</summary>
+    private bool HeldInBase(string number, string st) =>
+        _rail.BaseDia.TryGetValue(number, out var d) && d.Stops.Any(s => s.StationId == st && s.Stop == "運停");
 
     /// <summary>所定の列車の前の列車（所定の時刻表で、折り返し・途中で列番が変わってその列車になる列車）。なければ null。</summary>
     private string? BasePred(string number) =>
@@ -1035,7 +1055,7 @@ public sealed class TempTrains
         b.Stops = b.Stops.Where(s => ZoneOf(s.St) != null && (s.Arr != null || s.Dep != null)).ToList();
         if (!t.Stops.Select(s => s.St).SequenceEqual(b.Stops.Select(s => s.St))) { errors.Add($"{n}: 所定の列車の変更では、駅の並びは所定のままにしてください"); return; }
         var dir = RouteEngine.TrainInfo(n)?.Dir;
-        if (t.Stops[0].Stop != "停" || t.Stops[^1].Stop != "停") errors.Add($"{n}: 発駅と終点は停車にしてください");
+        if (t.Stops[0].Stop == "通" || t.Stops[^1].Stop == "通") errors.Add($"{n}: 発駅と終点は停車にしてください");
         double? prev = null;
         for (var i = 0; i < t.Stops.Count; i++)
         {
@@ -1045,7 +1065,7 @@ public sealed class TempTrains
             var first = i == 0;
             var last = i == t.Stops.Count - 1;
             if (s.Arr != null && DaySec(s.Arr) == null || s.Dep != null && DaySec(s.Dep) == null) { errors.Add($"{n} {name}: 時刻の形が違います（例 10:05 か 10:05:30）"); continue; }
-            if (last ? s.Arr == null && s.Dep == null : s.Dep == null && bs.Dep != null) { errors.Add($"{n} {name}: {(last ? "着" : s.Stop == "停" ? "発" : "通過")}の時刻を入れてください"); continue; }
+            if (last ? s.Arr == null && s.Dep == null : s.Dep == null && bs.Dep != null) { errors.Add($"{n} {name}: {(last ? "着" : s.Stop != "通" ? "発" : "通過")}の時刻を入れてください"); continue; }
             foreach (var v in new[] { DaySec(s.Arr), DaySec(s.Dep) })
             {
                 if (v is not { } v1) continue;
@@ -1056,7 +1076,7 @@ public sealed class TempTrains
             if (_rail.Stations.TryGetValue(s.St, out var st) && st.RouteControl)
             {
                 // 所定で番線が書かれていない駅（番線を使わずに通る・止まる駅）は、空のままでよい
-                if (s.Track == null && bs.Track != null && (s.Stop == "停" || first)) errors.Add($"{n} {name}: 停車する駅の番線を入れてください");
+                if (s.Track == null && bs.Track != null && (s.Stop != "通" || first)) errors.Add($"{n} {name}: 停車する駅の番線を入れてください");
                 if (s.Track is { } tk && tk != bs.Track && dir is { } d && !TrackAllowed(st.Routes[d], tk, first, last))
                     errors.Add($"{n} {name}: {(d == Dir.Down ? "下り" : "上り")}は{tk}番線に入れません");
             }
@@ -1088,10 +1108,10 @@ public sealed class TempTrains
                 for (var i = 0; i < pts.Count; i++)
                 {
                     if (DaySec(pts[i].Dep ?? pts[i].Arr) is not { } ta) continue;
-                    var aStop = pts[i].Stop == "停" || i == 0;
+                    var aStop = pts[i].Stop is "停" or "運停" || i == 0;
                     for (var j = i + 1; j < pts.Count; j++)
                         if (DaySec(pts[j].Arr ?? pts[j].Dep) is { } tb && tb > ta)
-                            Put(pts[i].StationId!, pts[j].StationId!, aStop && (pts[j].Stop == "停" || j == pts.Count - 1), tb - ta);
+                            Put(pts[i].StationId!, pts[j].StationId!, aStop && (pts[j].Stop is "停" or "運停" || j == pts.Count - 1), tb - ta);
                 }
             }
             foreach (var r in _rail.RunTimes)
@@ -1106,7 +1126,7 @@ public sealed class TempTrains
     /// </summary>
     private void TooFast(TrainSpec t, List<string> warnings)
     {
-        var idx = Enumerable.Range(0, t.Stops.Count).Where(i => i == 0 || i == t.Stops.Count - 1 || t.Stops[i].Stop == "停").ToList();
+        var idx = Enumerable.Range(0, t.Stops.Count).Where(i => i == 0 || i == t.Stops.Count - 1 || t.Stops[i].Stop != "通").ToList();
         for (var k = 1; k < idx.Count; k++)
         {
             var a = t.Stops[idx[k - 1]]; var b = t.Stops[idx[k]];
@@ -1127,9 +1147,9 @@ public sealed class TempTrains
         {
             // 変えていない駅は所定のまま（停車の書き方・注記も）
             if (s.StationId is not { } id || !bySt.TryGetValue(id, out var x)
-                || (x.Stop == "停") == (s.Stop == "停") && NormTime(x.Arr) == NormTime(s.Arr) && NormTime(x.Dep) == NormTime(s.Dep) && x.Track == s.Track) { c.Stops.Add(s); continue; }
-            c.Stops.Add(s with { Stop = x.Stop, Arr = x.Stop == "停" ? NormTime(x.Arr) : null, Dep = NormTime(x.Dep), Track = x.Track });
-            c.Stations[id] = (x.Stop == "停" ? "停車" : "通過", x.Track);
+                || x.Stop == (s.Stop is "停" or "運停" ? s.Stop : "通") && NormTime(x.Arr) == NormTime(s.Arr) && NormTime(x.Dep) == NormTime(s.Dep) && x.Track == s.Track) { c.Stops.Add(s); continue; }
+            c.Stops.Add(s with { Stop = x.Stop, Arr = x.Stop != "通" ? NormTime(x.Arr) : null, Dep = NormTime(x.Dep), Track = x.Track });
+            c.Stations[id] = (x.Stop switch { "停" => "停車", "運停" => "運転停車", _ => "通過" }, x.Track);
         }
         return c;
     }

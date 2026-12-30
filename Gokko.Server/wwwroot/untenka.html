@@ -120,7 +120,9 @@
       </div>
       <fieldset><legend>グループ</legend>
         <div class="list" id="groups">－</div>
-        <div class="row"><button id="newGroup">新しいグループ</button></div>
+        <div class="row"><button id="newGroup">新しいグループ</button>
+          <button id="importGroup" title="OuDiaSecond で編集したダイヤを、運転課ダイヤ変換（GokkoOudia.exe）で変換したファイルから、新しいグループを作ります">ファイルから作る</button>
+          <input id="importFile" type="file" accept=".json,application/json" hidden></div>
       </fieldset>
     </div>
     <div id="editor" hidden>
@@ -206,7 +208,7 @@
           両数: <input id="tCars" type="text" size="2" inputmode="numeric" placeholder="6" title="空なら運行番号ごとの既定（ふつう6両）">
           種別: <select id="tType"></select>
           種別表記: <select id="tLabel"></select>
-          行先: <input id="tDest" type="text" size="8" placeholder="終点">
+          行先: <input id="tDest" type="text" size="8" maxlength="40" placeholder="終点">
           <span class="muted" id="tHint"></span>
         </div>
         <div class="row">
@@ -363,6 +365,50 @@
     openGroup(null);
     $("gName").focus();
   };
+
+  // ---- ファイルから作る: 変換ツール（Gokko.Oudia）の JSON を、保存していない新しいグループとして開く。内容はサーバーが［確認］と保存のときにチェックする ----
+  $("importGroup").onclick = () => {
+    if (!base) { login.show(""); return; }
+    if (draftPending()) return;
+    if (dirty && !confirm("保存していない変更があります。捨てて新しく作りますか？")) return;
+    $("importFile").value = "";
+    $("importFile").click();
+  };
+  $("importFile").onchange = async () => {
+    const file = $("importFile").files[0];
+    if (!file) return;
+    try {
+      if (file.size > 4 * 1024 * 1024) throw new Error("ファイルが大きすぎます");
+      const g = importedGroup(await file.text());
+      if (g.base !== base.baseHash && !confirm("このファイルの元になった所定ダイヤは、現在の所定ダイヤとバージョンが違います。ダイヤ改正による差分も変更に含まれている可能性があります。読み込みますか？")) return;
+      delete g.base;
+      openGroup(g);
+      for (const t of cur.trains) manual.add(t);
+      dirty = true;
+      resetHistory(null); // サーバーに未保存の内容
+      syncDraft();
+      $("check").onclick();
+    } catch (e) { alert(`${file.name}: ${e.message}`); }
+  };
+  // 決まった項目だけを、決まった型で取り出す（そのほかの項目は捨てる）
+  function importedGroup(text) {
+    let j;
+    try { j = JSON.parse(text.replace(/^\uFEFF/, "")); } catch (e) { throw new Error("運転課ダイヤ変換のファイルではありません"); }
+    if (!j || j.format !== "gokko-untenka" || !Array.isArray(j.trains)) throw new Error("運転課ダイヤ変換のファイルではありません");
+    if (j.version !== 1) throw new Error("このファイルの形式には対応していません。最新の運転課ダイヤ変換で変換し直してください");
+    if (j.trains.length > 200) throw new Error("1つのグループの列車は200本までです");
+    const str = (v) => (typeof v === "string" ? v.slice(0, 40) : ""), orNull = (v) => str(v) || null;
+    const obj = (v) => v && typeof v === "object";
+    const trains = j.trains.filter(obj).map((t) => ({
+      number: str(t.number), unyo: str(t.unyo), type: str(t.type), label: str(t.label), dest: str(t.dest), cars: Number.isInteger(t.cars) ? t.cars : 0,
+      base: t.base === true, from: str(t.from), turnHow: str(t.turnHow), turnNext: str(t.turnNext), turnTime: orNull(t.turnTime), turnVia: str(t.turnVia),
+      cancel: str(t.cancel), cancelAt: str(t.cancelAt), swapFrom: str(t.swapFrom),
+      stops: (Array.isArray(t.stops) ? t.stops : []).filter((s) => obj(s) && stById[s.st]).slice(0, 80)
+        .map((s) => ({ st: s.st, stop: s.stop === "停" || s.stop === "運停" && t.base === true ? s.stop : "通", arr: orNull(s.arr), dep: orNull(s.dep), track: Number.isInteger(s.track) ? s.track : null }))
+    }));
+    return { id: null, name: str(j.name).slice(0, 30), status: "下書き", owner: base.me.id, ownerName: base.me.name, applied: false, comment: "", purpose: "",
+      overnight: j.overnight === true, trains, base: str(j.base) };
+  }
 
   // =========================================================================================
   // グループの内容
@@ -576,7 +622,7 @@
     if (!p) { alert(`${n}: 所定の時刻表にない列番です（運転課の図に出ている列車だけ変えられます）`); return; }
     if (cur.trains.some((x) => x.number === n)) { alert(`${n} はもうこのグループにあります`); return; }
     cur.trains.push({ base: true, unyo: p.unyo || "", number: n, type: p.type, label: "", dest: "", cars: 0, turnHow: "", turnNext: "", turnVia: "", turnTime: null, from: "",
-      stops: p.stops.map((x) => ({ st: x.st, stop: x.stop === "停" ? "停" : "通", arr: x.arr ?? null, dep: x.dep ?? null, track: x.track ?? null })) });
+      stops: p.stops.map((x) => ({ st: x.st, stop: halts(x) ? x.stop : "通", arr: x.arr ?? null, dep: x.dep ?? null, track: x.track ?? null })) });
     curTrain = cur.trains.length - 1;
     manual.add(cur.trains[curTrain]); // 所定の時刻をそのまま使う（通過駅の時刻を自動で入れ直さない）
     dirty = true;
@@ -904,7 +950,7 @@
   // 所定の列車を、連結・切り離しの相手として（列番・種別・駅の停車と時刻・番線）。試運転は出さない
   function basePartners() {
     return (plan || []).filter((p) => !p.trial && p.stops).map((p) => ({
-      number: p.name, type: p.type, base: true, stops: p.stops.filter((s) => s.st).map((s) => ({ st: s.st, stop: s.stop === "停" ? "停" : "通", arr: s.arr, dep: s.dep, track: s.track }))
+      number: p.name, type: p.type, base: true, stops: p.stops.filter((s) => s.st).map((s) => ({ st: s.st, stop: halts(s) ? s.stop : "通", arr: s.arr, dep: s.dep, track: s.track }))
     }));
   }
   // 列番の列車（このグループ、なければ所定）
@@ -1052,12 +1098,12 @@
       const okTracks = allowedTracks(s.st, dirOf(t), first, last);
       const tracks = [...new Set([...okTracks, ...(s.track != null ? [s.track] : [])])].sort((a, b) => a - b);
       const trackSel = st.control || s.track != null
-        ? `<select data-k="track" data-i="${i}" ${dis}><option value="">${s.stop === "停" ? "－" : st.rules && st.rules[dirOf(t)] && st.rules[dirOf(t)].through ? "本線通過" : "所定"}</option>${tracks.map((n) => `<option value="${n}" ${n === s.track ? "selected" : ""}>${n}番線${okTracks.includes(n) ? "" : "（入れない）"}</option>`).join("")}</select>` : "";
-      return `<tr class="${s.stop === "停" ? "" : "pass"}">
+        ? `<select data-k="track" data-i="${i}" ${dis}><option value="">${halts(s) ? "－" : st.rules && st.rules[dirOf(t)] && st.rules[dirOf(t)].through ? "本線通過" : "所定"}</option>${tracks.map((n) => `<option value="${n}" ${n === s.track ? "selected" : ""}>${n}番線${okTracks.includes(n) ? "" : "（入れない）"}</option>`).join("")}</select>` : "";
+      return `<tr class="${halts(s) ? "" : "pass"}">
         <td>${esc(st.name)}</td>
         <td>${trackSel}</td>
-        <td><input type="checkbox" data-k="stop" data-i="${i}" ${s.stop === "停" ? "checked" : ""} ${first || last ? "disabled" : dis}></td>
-        <td>${s.stop === "停" && !first ? `<input class="t-in" data-k="arr" data-i="${i}" value="${esc(short(s.arr))}" ${dis}>` : ""}</td>
+        <td><input type="checkbox" data-k="stop" data-i="${i}" ${halts(s) ? "checked" : ""} ${first || last ? "disabled" : dis}>${s.stop === "運停" ? " 運停" : ""}</td>
+        <td>${halts(s) && (!first || t.base && s.arr) ? `<input class="t-in" data-k="arr" data-i="${i}" value="${esc(short(s.arr))}" ${dis}>` : ""}</td>
         <td>${!last ? `<input class="t-in" data-k="dep" data-i="${i}" value="${esc(short(s.dep))}" ${dis}>` : ""}</td>
         <td style="white-space:normal">${first ? "" : runCell(t, i, segs[i], dis)}</td></tr>`;
     }).join("") || `<tr><td colspan="6" class="muted">発駅・終点を選んで［駅を並べる］を押します。</td></tr>`;
@@ -1072,7 +1118,7 @@
   function defTrack(st, dir, stop) {
     const s = stById[st];
     if (!s || !s.def) return null;
-    const k = (dir === "下り" ? "下" : "上") + (stop === "停" ? "停" : "通");
+    const k = (dir === "下り" ? "下" : "上") + (stop === "通" ? "通" : "停");
     return s.def[k] ?? null;
   }
 
@@ -1096,7 +1142,7 @@
     const dir = dirOf(t);
     t.stops.forEach((s, i) => {
       // 進路を扱う駅で、停車する（発駅を含む）のに番線が空なら、入れる番線を入れる
-      const needs = s.track == null && stById[s.st]?.control && (s.stop === "停" || i === 0);
+      const needs = s.track == null && stById[s.st]?.control && (halts(s) || i === 0);
       if (!needs && trackOk(t, i)) return;
       const ok = allowedTracks(s.st, dir, i === 0, i === t.stops.length - 1);
       const st = stById[s.st], def = defTrack(s.st, dir, s.stop);
@@ -1108,6 +1154,11 @@
   // その種別が、その駅にふだん止まるか（所定の時刻表で半分以上が止まる）
   // 停車時間の初期値（秒）。標準運転時分で埋めるとき・線を引いたとき・通過を停車に変えたときに使う
   const DWELL = 20;
+
+  // その駅に止まるか（停車・運転停車）
+  const halts = (s) => s.stop === "停" || s.stop === "運停";
+  // 通過から止まる駅に戻すときの扱い: 所定の列車の変更で、所定が運転停車の駅なら運転停車
+  const haltKind = (t, s) => (t.base && plan?.find((p) => p.name === t.number)?.stops.some((x) => x.st === s.st && x.stop === "運停") ? "運停" : "停");
 
   const usualStop = (st, type) => !!(stById[st] && (stById[st].stopTypes || []).includes(type));
 
@@ -1211,7 +1262,7 @@
   // 発駅側・着駅側の停車・通過は、ふだんは表の「停車」の設定のまま。駅間ごとに選び直したものだけを runPick に持つ（保存はしない。保存するのは時刻だけ）
   const runPick = new WeakMap(); // 列車 → { "駅ID>駅ID": "停停"・"停通"・"通停"・"通通" }
   const segKey = (t, i) => `${t.stops[i - 1].st}>${t.stops[i].st}`;
-  const ownPair = (t, i) => (t.stops[i - 1].stop === "停" ? "停" : "通") + (t.stops[i].stop === "停" ? "停" : "通");
+  const ownPair = (t, i) => (halts(t.stops[i - 1]) ? "停" : "通") + (halts(t.stops[i]) ? "停" : "通");
   const pickOf = (t, i) => runPick.get(t)?.[segKey(t, i)] || null;
   const pairText = (p) => `${p[0]}→${p[1]}`;
   const rowPair = (r) => (r.fromStop ? "停" : "通") + (r.toStop ? "停" : "通");
@@ -1249,8 +1300,8 @@
         const r = runRow(ty, dir, st[i - 1].st, st[i].st, pair);
         if (r) { hit = { r, to: i }; break; }
         // 通過する駅を飛ばして、先の駅までの時分だけが表にある区間
-        for (let j = i + 1; !pick && !hit && j < st.length && st[j - 1].stop !== "停" && !pickOf(t, j); j++) {
-          const w = runRow(ty, dir, st[i - 1].st, st[j].st, (st[i - 1].stop === "停" ? "停" : "通") + (st[j].stop === "停" ? "停" : "通"));
+        for (let j = i + 1; !pick && !hit && j < st.length && !halts(st[j - 1]) && !pickOf(t, j); j++) {
+          const w = runRow(ty, dir, st[i - 1].st, st[j].st, (halts(st[i - 1]) ? "停" : "通") + (halts(st[j]) ? "停" : "通"));
           if (w) hit = { r: w, to: j };
         }
         if (hit) break;
@@ -1298,7 +1349,7 @@
       const b = t.stops[i], { arr, dep } = old[i];
       if (segs[i].missing) missing.push(`${stById[t.stops[i - 1].st]?.name}→${stById[b.st]?.name}`);
       now += segs[i].sec;
-      if (b.stop === "停") {
+      if (halts(b)) {
         b.arr = fmt(now);
         if (i === t.stops.length - 1) b.dep = null;
         else { now += !resetDwell && arr != null && dep != null && dep >= arr ? dep - arr : DWELL; b.dep = fmt(now); }
@@ -1330,7 +1381,7 @@
     if (sec(t.stops[i - 1].dep) == null) return;
     if (retimeOn()) { fillTimes(t, i - 1); return; }
     const s = t.stops[i], old = runTimes(t.stops), now = old[i - 1].dep + runSegs(t)[i].sec;
-    if (s.stop !== "停") s.dep = fmt(now);
+    if (!halts(s)) s.dep = fmt(now);
     else {
       const { arr, dep } = old[i];
       s.arr = fmt(now);
@@ -1346,11 +1397,11 @@
     if (!s) return;
     const k = el.dataset.k;
     if (k === "stop") {
-      s.stop = el.checked ? "停" : "通";
+      s.stop = el.checked ? haltKind(t, s) : "通";
       dropRunPick(t, +el.dataset.i);
       if (s.stop === "通") s.arr = null;
       const st = stById[s.st];
-      if (s.track == null || !st.control) s.track = st.control || s.stop === "停" ? defTrack(s.st, dirOf(t), s.stop) : null;
+      if (s.track == null || !st.control) s.track = st.control || halts(s) ? defTrack(s.st, dirOf(t), s.stop) : null;
       autoFill(t);
       drawStops(t);
     } else if (k === "run") {
@@ -1386,7 +1437,7 @@
       const track = s.track ?? null;
       if (a != null) pts.push({ z: s.y, t: a, track });
       if (d != null && d !== a) pts.push({ z: s.y, t: d, track });
-      st.set(s.y, { arr: a ?? d, dep: d ?? a, stop: s.stop === "停", track: s.track ?? null });
+      st.set(s.y, { arr: a ?? d, dep: d ?? a, stop: halts(s), track: s.track ?? null });
     }
     return { pts, st };
   }
@@ -1750,13 +1801,13 @@
         const z = zoneOf(s.st), first = si === 0, last = si === m.t.stops.length - 1;
         if (z == null) return;
         const marks = last && !first ? [{ k: "a", tm: ta ?? td, shape: "full" }]
-          : s.stop === "停" && !first ? [{ k: "a", tm: ta ?? td, shape: "left" }, { k: "d", tm: td, shape: "right" }]
+          : halts(s) && !first ? [{ k: "a", tm: ta ?? td, shape: "left" }, { k: "d", tm: td, shape: "right" }]
           : [{ k: "d", tm: td ?? ta, shape: "full" }];
-        const y = L.y(z, s.track), stopFill = s.stop === "停";
+        const y = L.y(z, s.track), stopFill = halts(s);
         for (const mk of marks) for (const off of mk.tm == null ? [] : copies(mk.tm, mk.tm)) {
           const x = L.x(mk.tm + off); // 3時台の◆は、左端と右端の両方に出す（どちらでも動かせる）
-          const what = mk.k === "a" ? "着" : s.stop === "停" ? "発" : "通過";
-          const tip = `${m.name} ${stById[s.st]?.name}: ${s.stop === "停" ? "停車" : "通過"}${s.track != null ? ` ${s.track}番線` : ""} ${fmt(mk.tm)}${what}`
+          const what = mk.k === "a" ? "着" : halts(s) ? "発" : "通過";
+          const tip = `${m.name} ${stById[s.st]?.name}: ${s.stop === "運停" ? "運転停車" : s.stop === "停" ? "停車" : "通過"}${s.track != null ? ` ${s.track}番線` : ""} ${fmt(mk.tm)}${what}`
             + (ed ? (mk.k === "a" && !last ? "　横にずらすと着の時刻（停車時間が変わる）" : "　横にずらすと時刻（この先もまとめて。Shift でこの駅だけ）")
               + (first || last ? "" : "・ダブルクリックで停車／通過") + (dv.split ? "・縦にずらすと番線" : "") : "");
           const hit = mk.shape === "left" ? `M${x},${y - 7} L${x},${y + 7} L${x - 7},${y} Z` : mk.shape === "right" ? `M${x},${y - 7} L${x + 7},${y} L${x},${y + 7} Z`
@@ -1942,7 +1993,7 @@
     const p = st[si - 1], n = st[si + 1];
     // 駅と駅の間は、所定の最速タイム（なければ SNAP 秒）より短くしない（走る時間が0の縦の線や、ありえない速さにならないように）。
     // 隣り合う駅の最速は、止まる列車（各駅停車）のものしかないことが多いので、どちらかを通過するなら SNAP 秒だけにする（どの種別でも。速すぎは確かめで止まる駅どうしの区間で知らせる）
-    const runMin = (a, b) => Math.max(SNAP, (a && b && a.stop === "停" && b.stop === "停" && minRuns.get(`${a.st}>${b.st}`)) || 0);
+    const runMin = (a, b) => Math.max(SNAP, (a && b && halts(a) && halts(b) && minRuns.get(`${a.st}>${b.st}`)) || 0);
     const times = runTimes(st), pt = times[si - 1], nt = times[si + 1]; // 3時をまたぐ列車も続けた時刻で比べる
     const prevT = p ? Math.max(pt.arr ?? -Infinity, pt.dep ?? -Infinity) + runMin(p, s) : null;
     // 次の駅に時刻がまだないときは、次の駅で止めない（前は null から引いて、ずらせる幅が負の数になっていた）
@@ -1962,7 +2013,7 @@
     dropRunPick(t, si);
     const dir = dirOf(t);
     if (s.stop === "通") {
-      s.stop = "停"; s.arr = s.dep;
+      s.stop = haltKind(t, s); s.arr = s.dep;
       shiftTimes(t, si, DWELL, false, "d");
       if (s.track == null) s.track = defTrack(s.st, dir, "停");
       fixTracks(t);
@@ -2016,7 +2067,7 @@
       d.delta = delta; d.only = only;
       d.g.setAttribute("transform", `translate(${delta / 60 * dv.minPx},0)`);
       const base0 = sec(d.k === "a" ? s.arr || s.dep : s.dep);
-      const what = d.k === "a" ? "着" : s.stop === "停" ? "発" : "通過";
+      const what = d.k === "a" ? "着" : halts(s) ? "発" : "通過";
       $("diaTip").textContent = `${name} → ${fmt(base0 + delta)}${what}（${delta >= 0 ? "+" : ""}${delta}秒${d.k === "a" ? "・着だけ" : only ? "・この駅だけ" : "・この先もまとめて"}`
         + `${raw !== delta ? "・これより先には動かせません" : ""}。離すと決定）`;
     } else {
@@ -2390,7 +2441,7 @@
     for (const i of saved.manual || []) if (cur.trains[i]) manual.add(cur.trains[i]);
     (saved.runs || []).forEach((p, i) => { if (p && cur.trains[i]) runPick.set(cur.trains[i], p); });
     dirty = true;
-    resetHistory(null); // 下書きは、まだサーバーにない中身
+    resetHistory(null); // 下書きは、サーバーに未保存の内容
     draftReady = true;
     drawGroups();
     drawEditor();
