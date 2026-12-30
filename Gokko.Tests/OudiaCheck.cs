@@ -50,7 +50,7 @@ public static class OudiaCheck
     private static readonly (string, Check)[] Cases =
     [
         ("編集なし", NoEdit), ("列番の解析", Numbers), ("所定のつながり", BaseLinks), ("並び順の違うファイル", Rewritten),
-        ("時刻・番線の変更", Changes), ("運休", Cancels), ("途中までの運休", Cuts), ("差し替え", Swaps),
+        ("時刻・番線の変更", Changes), ("運転停車のある列車の変更", Held), ("運休", Cancels), ("途中までの運休", Cuts), ("差し替え", Swaps),
         ("臨時列車", Adds), ("種別変更", Through), ("入換", Shunts), ("増結・切り離し", Coupling), ("前運用", FromBase), ("終夜運転", Overnight),
         ("備考の指定", Notes), ("古いベース", Stale), ("ベースの指定", Bases), ("反映されない変更の注意", Dropped), ("壊れたファイル", Broken), ("反映できない変更", Unsupported)
     ];
@@ -224,6 +224,70 @@ public static class OudiaCheck
         need(trains.Count == 1, "列車が1本にならない");
         w.Edit("1007A", b => b.Replace("1;105150/105305$2", "1;105150/105305$0"));
         need(Of(w.Ok(need), "1007A")!.Stops.First(s => s.St == "TH58").Track == 1, "赤山町の番線が変わらない");
+    }
+
+    private static void Held(World w, Action<bool, string> need)
+    {
+        // 運転停車のある所定の列車は、1駅の時刻だけを変えても、ほかの運転停車が運転停車のまま残る
+        static bool Is(DiaStop s) => s.Stop == "運停";
+        static TempTrains.StopSpec Spec(DiaStop s) => new() { St = s.StationId!, Stop = s.Stop, Arr = s.Arr, Dep = s.Dep, Track = s.Track };
+        var rail = RailData.Load(w.Data, GameData.Load(w.Data).Line); // 適用でダイヤが変わるので、この確認だけのもの
+        var tt = new TempTrains(Directory.CreateDirectory(Path.Combine(w.Temp, "held")).FullName, rail);
+        List<DiaStop> Listed(DiaTrain d) => d.Stops.Where(s => s.StationId != null && tt.ZoneOf(s.StationId) != null && (s.Arr != null || s.Dep != null)).ToList();
+        TempTrains.TrainSpec Base(DiaTrain d) => new() { Base = true, Number = d.Number, Unyo = d.Unyo ?? "", Type = d.Type, Stops = Listed(d).Select(Spec).ToList() };
+        static string Later(string t) => DayTime.Text(DayTime.Sec(t)!.Value + 5);
+        DiaTrain? Applied(TempTrains.TrainSpec t, string what)
+        {
+            var (id, error, _) = tt.Save(null, "運転停車", [t], "a", "a");
+            error ??= tt.Act(id, "submit", "a", false, null) ?? tt.Act(id, "approve", "b", true, null) ?? tt.Apply(id, true);
+            need(error == null, $"{t.Number}: {what}: {error}");
+            var d = error == null ? rail.DiaOf(t.Number) : null;
+            if (id != null) { tt.Apply(id, false); tt.Act(id, "withdraw", "a", false, null); tt.Act(id, "delete", "a", false, null); }
+            return d;
+        }
+        var trains = rail.BaseDia.Values.Where(d => Listed(d).Any(Is)).ToList();
+        need(trains.Count > 0 && trains.Any(d => Is(Listed(d)[0])), "運転停車のある列車・始発が運転停車の列車がない");
+        foreach (var d in trains)
+        {
+            // 終点の着を5秒遅らせる
+            var t = Base(d);
+            var end = t.Stops[^1];
+            if (end.Arr != null) end.Arr = Later(end.Arr);
+            if (end.Dep != null) end.Dep = Later(end.Dep);
+            if (Applied(t, "終点の時刻だけの変更") is not { } now) continue;
+            need(now.Stops.SkipLast(1).SequenceEqual(d.Stops.SkipLast(1)), $"{d.Number}: 変えていない駅が変わった");
+            foreach (var s in Listed(d).Where(Is)) need(now.Stations[s.StationId!].Item1 == "運転停車", $"{d.Number} {s.Name}: 運転停車でなくなった");
+        }
+        // 始発の運転停車の発時刻を変えても、運転停車のまま
+        var first = trains.First(d => Is(Listed(d)[0]));
+        var u = Base(first);
+        u.Stops[0].Dep = Later(u.Stops[0].Dep!);
+        need(Applied(u, "始発の時刻の変更")?.Stops.First(s => s.StationId == u.Stops[0].St) is { Stop: "運停" } f && f.Arr == Listed(first)[0].Arr && f.Dep == u.Stops[0].Dep, "始発の運転停車の時刻が変わらない");
+        // 通過への変更はできる
+        var mid = trains.First(d => Listed(d).Skip(1).SkipLast(1).Any(Is));
+        var p = Base(mid);
+        var ps = p.Stops.Skip(1).First(s => s.Stop == "運停");
+        ps.Stop = "通";
+        need(Applied(p, "通過への変更") is { } pass && pass.Stops.First(s => s.StationId == ps.St) is { Stop: "通", Arr: null } && pass.Stations[ps.St].Item1 == "通過", "運転停車を通過に変えられない");
+        // 所定で運転停車でない駅は、運転停車にならない
+        var q = Base(mid);
+        var qs = q.Stops.First(s => s.Stop == "停");
+        qs.Stop = "運停";
+        need(Applied(q, "所定にない運転停車")?.Stops.First(s => s.StationId == qs.St).Stop == "停", "所定で停車の駅が運転停車になる");
+
+        // OuDiaSecond からの変換でも残る
+        foreach (var d in new[] { first, mid }.Distinct())
+        {
+            w.Text = Oud2Export.Write(w.Dia);
+            var end = w.Dia.ByNumber[d.Number].Stops[^1].St;
+            var at = w.Pos(d.Stops.Count > 0 && TrainNo.IsDown(d.Number), w.Dia.Station(end).Name);
+            var time = Listed(d)[^1].Arr ?? Listed(d)[^1].Dep!;
+            w.Set(d.Number, "EkiJikoku", Cells(w, d.Number, (i, c) => i == at ? c.Replace(DayTime.ToOudia(DayTime.Sec(time)!.Value), DayTime.ToOudia(DayTime.Sec(time)!.Value + 5)) : c));
+            var r = w.Ok(need);
+            var got = Of(r, d.Number);
+            need(got != null && Listed(d).Where(Is).All(s => got.Stops.First(x => x.St == s.StationId).Kind == "運停"), $"{d.Number}: 変換で運転停車が残らない");
+            need(r.Items.All(i => i.Guess.Length == 0), $"{d.Number}: 変換の一覧に注意が残る");
+        }
     }
 
     private static void Cancels(World w, Action<bool, string> need)

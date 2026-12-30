@@ -386,7 +386,7 @@ public sealed class Converter
         {
             if (sim.Map.ContainsKey(t.Number)) { Warn($"{t.Number}: 運休・差し替えになる列車の時刻・番線は変更できません（変更「{detail}」は反映されません）"); continue; }
             result.Insert(0, t);
-            _r.Items.Add(new DiffItem(Change, t.Number, detail, _dia.ByNumber[t.Number].Stops.Any(s => s.Stop == "運停") ? "運転停車の駅は、停車になります" : ""));
+            _r.Items.Add(new DiffItem(Change, t.Number, detail));
         }
         foreach (var t in _temps.Values.Where(t => t.From.Length > 0))
             if (sim.Map.TryGetValue(t.From, out var c) && c.Kind != "先") { Warn($"{t.Number}: 前運用の {t.From} は運休になる列車です"); t.From = ""; }
@@ -463,7 +463,7 @@ public sealed class Converter
             var i = _dia.Order[s.St];
             var was = b.Cells[i];
             var now = r.Cells.GetValueOrDefault(i);
-            var stop = new UntenkaFile.Stop { St = s.St, Kind = s.Stop == "通" ? "通" : "停", Arr = Norm(s.Arr), Dep = Norm(s.Dep), Track = s.Track };
+            var stop = new UntenkaFile.Stop { St = s.St, Kind = s.Stop is "停" or "運停" ? s.Stop : "通", Arr = Norm(s.Arr), Dep = Norm(s.Dep), Track = s.Track };
             if (now == null)
             {
                 if (Between(i, r)) Warn($"{r.Number}: {St(i)}を「経由なし」には変更できません");
@@ -472,7 +472,8 @@ public sealed class Converter
             {
                 var parts = new List<string>();
                 if (now.Kind != was.Kind) parts.Add(now.Kind == 1 ? "停車" : "通過");
-                stop.Kind = now.Kind == 1 ? "停" : "通";
+                // 運転停車は OuDiaSecond では停車なので、止まるままなら運転停車に戻す
+                stop.Kind = now.Kind != 1 ? "通" : s.Stop == "運停" ? "運停" : "停";
                 var arr = now.Kind == 1 ? now.Arr : null;
                 var dep = now.Kind == 1 ? now.Dep : now.Dep ?? now.Arr;
                 // 途中までの運休にした駅は、走らない側の時刻を比べない
