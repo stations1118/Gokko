@@ -349,7 +349,7 @@ public static class AiTrainMotionCheck
         }
     }
 
-    /// <summary>自動で映しているとき、扉が開いた列車は、あとから隣の番線に列車が入っても、扉が閉まるまで映し続ける。</summary>
+    /// <summary>自動で映しているとき、止まろうとしている列車は、あとから隣の番線に列車が入っても、扉が閉まるまで映し続ける。</summary>
     private static void MirrorHold(Action<bool, string> need)
     {
         var t0 = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
@@ -358,6 +358,7 @@ public static class AiTrainMotionCheck
             var who = ai ? "自動運転列車" : "ユーザーの列車";
             StationStaffs.TrainAt At(string train, int since, bool open) => new(train, ai ? "" : train, "1", 0, 120, true, true, open, open, t0.AddSeconds(since), ai);
             var hold = default(StationStaffs.MirrorHold);
+            StationStaffs.TrainAt Braking(string train, int since) => At(train, since, false) with { Stopped = false, Stopping = true };
             string? Mirror(double sec, string choice, params StationStaffs.TrainAt[] trains)
             {
                 (var m, hold) = StationStaffs.MirrorOf(trains, choice, hold, t0.AddSeconds(sec));
@@ -375,6 +376,22 @@ public static class AiTrainMotionCheck
             need(Mirror(61, "", At("A", 0, false), At("C", 35, false)) == "C", $"{who}: 扉が閉まったあとは、あとから来た列車に戻る");
             Mirror(62, "", At("A", 0, true));
             need(Mirror(63, "", At("C", 35, false)) == "C" && Mirror(64, "") == null, $"{who}: 映していた列車がいなくなったら、ほかの列車に替わる");
+
+            // 停車のブレーキから扉が開くまで
+            hold = default;
+            var pass = At("C", 105, false) with { Stopped = false };
+            need(Mirror(100, "", Braking("A", 100)) == "A" && Mirror(106, "", Braking("A", 100), pass) == "A", $"{who}: 停車のブレーキ中は、通過列車が来ても映し続ける");
+            need(Mirror(112, "", At("A", 100, false), pass) == "A" && Mirror(114, "", At("A", 100, true), pass) == "A" && Mirror(200, "", At("A", 100, true), pass) == "A",
+                $"{who}: 止まって扉が開くまでも、映し続ける");
+            hold = default;
+            Mirror(100, "", Braking("A", 100));
+            need(Mirror(109, "", At("A", 100, false), pass) == "A" && Mirror(111, "", At("A", 100, false), pass) == "C", $"{who}: 止まっても扉が開かない列車は、しばらくで戻る");
+            hold = default;
+            need(Mirror(106, "", At("A", 100, false) with { Stopped = false }, pass) == "C", $"{who}: 止まろうとしていない列車は、今までどおり替わる");
+            hold = default;
+            Mirror(100, "", Braking("A", 100));
+            var turned = At("B", 101, false) with { Previous = "A" };
+            need(Mirror(106, "", turned, pass) == "B" && Mirror(108, "", turned, pass) == "B" && Mirror(112, "", turned, pass) == "C", $"{who}: 折り返しで列番が変わっても、期限まで続ける");
         }
     }
 
@@ -392,6 +409,35 @@ public static class AiTrainMotionCheck
         need(staffs.BroadcastTargets("a").Trains.Count == 0 && staffs.BroadcastTargets("a").Staff.SequenceEqual(["b"]), "放送の宛先に自動運転列車は入らない");
         need(staffs.StaffHearing(item.Train) is ([], []) && staffs.DriversOnPlatforms("河原崎").Count == 0 && !staffs.DoorsOpen(item.Train),
             "非常停止・放送の宛先に自動運転列車は入らない");
+
+        // 自動運転列車が止まろうとしている間に、ユーザーの列車が通過する
+        players.Add("pass", ShareMode.Shared, "c-pass");
+        void Report(string train, bool brake, float remaining) => players.ApplyReport("pass", new ClientReport
+        {
+            TrainNumber = train, TrainNumberTyped = true, TrainCrewConnected = true, InGame = true, Speed = 60, BrakeOn = brake,
+            PlatformStation = "河原崎", PlatformDir = item.Dir, PlatformTrack = item.Track, PlatformRemaining = remaining, StopRemaining = remaining
+        });
+        AiMotionTrain Moving(string next) => item with
+        {
+            DoorsOpen = false, Motion = new AiTrainMotion { TrainNumber = item.Train, Speed = 40, TargetIsStop = true, Station = next }
+        };
+        staffs.SetPlatform("a", "");
+        staffs.SetPlatform("a", platform);
+        list[0] = Moving("河原崎");
+        Thread.Sleep(300);
+        need(staffs.ViewOf("a")!.MirrorTrain == item.Train, "止まろうとしている自動運転列車を映す");
+        Report("9001", false, 100);
+        Thread.Sleep(300);
+        need(staffs.TrainsNear("a").Any(t => t is { Train: "9001", Stopping: false }) && staffs.ViewOf("a")!.MirrorTrain == item.Train, "停車のブレーキ中に通過列車が来ても替わらない");
+        list[0] = Moving("ほかの駅");
+        Report("9001", true, 100);
+        Thread.Sleep(300);
+        need(staffs.TrainsNear("a").Single(t => t.Ai).Stopping == false && staffs.TrainsNear("a").Single(t => !t.Ai).Stopping, "発車した自動運転列車と、ブレーキをかけたユーザーの列車");
+        Report("9001", true, -30);
+        Thread.Sleep(300);
+        need(!staffs.TrainsNear("a").Single(t => !t.Ai).Stopping, "停止位置を過ぎたあとのブレーキ");
+        players.Remove("pass");
+        list[0] = item;
 
         players.Add("user", ShareMode.Shared, "c-user");
         players.ApplyReport("user", new ClientReport

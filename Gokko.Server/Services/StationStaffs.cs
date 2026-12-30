@@ -203,6 +203,9 @@ public sealed class StationStaffs(PlayerRegistry players, StationPlatforms platf
     /// <summary>この速さ（km/h）より遅ければ止まっているとみなす。</summary>
     private const float StoppedKmh = 1f;
 
+    /// <summary>停止位置をこれ（m）より過ぎてブレーキをかけている列車は、止まろうとしているとみなさない（発車したあとのブレーキ）。</summary>
+    private const float StopOverrun = 10f;
+
     private sealed class Staff
     {
         public required string Id { get; init; }
@@ -214,8 +217,9 @@ public sealed class StationStaffs(PlayerRegistry players, StationPlatforms platf
         public MirrorHold Hold { get; set; }
     }
 
-    /// <summary>ホームの範囲にいる列車1本。DriverId は在線の報告をしている接続（運転士か、自動運転の車掌）。Ai は自動運転列車（DriverId は ""）。</summary>
-    public sealed record TrainAt(string Train, string DriverId, string Track, float Head, float Tail, bool HeadIn, bool TailIn, bool Stopped, bool DoorsOpen, DateTime Since, bool Ai = false);
+    /// <summary>ホームの範囲にいる列車1本。DriverId は在線の報告をしている接続（運転士か、自動運転の車掌）。Ai は自動運転列車（DriverId は ""）。Stopping はこのホームに止まろうとして走っている。Previous は折り返しで列番が変わる前の列番（なければ ""）。</summary>
+    public sealed record TrainAt(string Train, string DriverId, string Track, float Head, float Tail, bool HeadIn, bool TailIn, bool Stopped, bool DoorsOpen, DateTime Since, bool Ai = false,
+        bool Stopping = false, string Previous = "");
 
     /// <summary>
     /// 自動運転列車の一覧（Program で後から入れる）。在線の一覧と映す列車にだけ使い、放送・非常停止の宛先には入れない。
@@ -396,8 +400,9 @@ public sealed class StationStaffs(PlayerRegistry players, StationPlatforms platf
                 {
                     if (PlayerRegistry.IsVirtual(p.ConnectionId) || PlaceAt(p) is not var (key, head, tail, headIn, tailIn)) continue;
                     var stopped = Math.Abs(p.ReportedSpeed) < StoppedKmh;
+                    var stopping = !stopped && p.BrakeOn && (p.StopRemaining ?? head) > -StopOverrun;
                     var track = StationPlatforms.TrackLabel(p.PlatformDir, p.PlatformTrack);
-                    Put(key, p.TrainNumber, since => new TrainAt(p.TrainNumber, p.ConnectionId, track, head, tail, headIn, tailIn, stopped, p.DoorsOpen, since));
+                    Put(key, p.TrainNumber, since => new TrainAt(p.TrainNumber, p.ConnectionId, track, head, tail, headIn, tailIn, stopped, p.DoorsOpen, since, Stopping: stopping));
                 }
 
                 if (AiTrains?.Invoke() is { Count: > 0 } ai)
@@ -414,7 +419,8 @@ public sealed class StationStaffs(PlayerRegistry players, StationPlatforms platf
                         if (!headIn && !tailIn) continue;
                         var track = StationPlatforms.TrackLabel(a.Dir, a.Track);
                         var stopped = Math.Abs(a.Motion.Speed) < StoppedKmh;
-                        Put((a.Dir, a.Station, a.Track), a.Train, since => new TrainAt(a.Train, "", track, head, tail, headIn, tailIn, stopped, a.DoorsOpen, since, true));
+                        var stopping = a.Motion is { TargetIsStop: true, Dwelling: false } && a.Motion.Station == a.Station; // 発車したあとは次の駅になる
+                        Put((a.Dir, a.Station, a.Track), a.Train, since => new TrainAt(a.Train, "", track, head, tail, headIn, tailIn, stopped, a.DoorsOpen, since, true, stopping, a.Motion.Previous));
                     }
                 }
             }
@@ -522,22 +528,28 @@ public sealed class StationStaffs(PlayerRegistry players, StationPlatforms platf
     public static TrainAt? MirrorOf(IReadOnlyList<TrainAt> trains) =>
         trains.OrderBy(t => t.Train.Contains('解') ? 1 : 0).ThenByDescending(t => t.Since).ThenBy(t => t.Train, StringComparer.Ordinal).FirstOrDefault();
 
-    /// <summary>扉が開いたので映し続ける列車と、扉が閉まったあとも映しておく期限。</summary>
+    /// <summary>止まろうとしているか扉が開いたので映し続ける列車と、そうでなくなったあとも映しておく期限。</summary>
     public readonly record struct MirrorHold(string? Train, DateTime Until);
 
     /// <summary>自動運転列車の扉が閉まる見込みから、駅係員のゲームで扉が閉まりきり、発車でブレーキが緩むまで（ゲームでは、遅れて出る列車の扉が閉まりきるまで約 6 秒）。</summary>
     private static readonly TimeSpan AiDoorClosing = TimeSpan.FromSeconds(10);
 
+    /// <summary>止まってから扉が開くまで（扉を扱わない列車は、この時間で自動の選び方に戻る）。途中でブレーキを緩めたときも、この間は続ける。</summary>
+    private static readonly TimeSpan DoorOpening = TimeSpan.FromSeconds(10);
+
     /// <summary>
-    /// 映す列車。選んだ列車（choice）がなければ自動: 映している列車の扉が開いたら、閉まるまでその列車を続け、それ以外は <see cref="MirrorOf"/>。
+    /// 映す列車。選んだ列車（choice）がなければ自動: 映している列車が止まろうとしたら、扉が閉まるまでその列車を続け、それ以外は <see cref="MirrorOf"/>。
     /// </summary>
     public static (TrainAt? Mirror, MirrorHold Hold) MirrorOf(IReadOnlyList<TrainAt> trains, string choice, MirrorHold hold, DateTime now)
     {
+        var held = trains.FirstOrDefault(t => t.Train == hold.Train) ?? trains.FirstOrDefault(t => t.Previous.Length > 0 && t.Previous == hold.Train);
         var mirror = (choice.Length > 0 ? trains.FirstOrDefault(t => t.Train == choice) : null)
-                     ?? trains.FirstOrDefault(t => t.Train == hold.Train && (t.DoorsOpen || now < hold.Until))
+                     ?? (held is { DoorsOpen: true } || now < hold.Until ? held : null)
                      ?? MirrorOf(trains);
-        if (mirror is { DoorsOpen: true }) return (mirror, new MirrorHold(mirror.Train, mirror.Ai ? now + AiDoorClosing : now));
-        return (mirror, mirror?.Train == hold.Train ? hold : default);
+        if (mirror == null) return (null, default);
+        if (mirror.DoorsOpen) return (mirror, new MirrorHold(mirror.Train, mirror.Ai ? now + AiDoorClosing : now));
+        if (mirror.Stopping) return (mirror, new MirrorHold(mirror.Train, now + DoorOpening));
+        return (mirror, mirror == held ? hold with { Train = mirror.Train } : default);
     }
 
     /// <summary>駅係員から見た状態（駅係員でなければ null）。</summary>
