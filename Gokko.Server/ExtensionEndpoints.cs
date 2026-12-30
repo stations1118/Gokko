@@ -2,30 +2,50 @@ using Gokko.Server.Services;
 
 namespace Gokko.Server;
 
-/// <summary>内線番号の管理（管理画面 admin.html の「内線番号」）。ヘッダー X-Admin-Key に AdminKey を付けて呼ぶ。</summary>
+/// <summary>
+/// 内線の番号帳。/api/admin/extension は管理画面 admin.html の「内線番号」（ヘッダー X-Admin-Key に AdminKey を付けて呼ぶ）、
+/// /api/extension/phones は電話機のページ phone.html の選択肢（ログインした人だけ）。
+/// </summary>
 public static class ExtensionEndpoints
 {
-    public sealed record ExtensionNumbersRequest(string? Dispatcher, Dictionary<string, string>? Stations);
+    private const int MaxCsvBytes = 256 * 1024;
 
     public static void MapExtensionEndpoints(this WebApplication app, ServerOptions options)
     {
         var g = app.MapGroup("/api/admin/extension").AddEndpointFilter((ctx, next) => AdminEndpoints.RequireAdminKey(options, ctx, next));
 
-        g.MapGet("", (ExtensionBook book, ExtensionExchange exchange) => Results.Ok(View(book, exchange)));
+        g.MapGet("", (ExtensionBook book) => Results.Ok(View(book)));
 
-        g.MapPost("", async (ExtensionNumbersRequest req, ExtensionBook book, ExtensionExchange exchange, ExtensionPublisher publisher, IncidentManager incidents) =>
+        g.MapGet("/csv", (ExtensionBook book) => Results.File(book.Export(), "text/csv; charset=utf-8", ExtensionBook.FileName));
+
+        // 本文は CSV のファイルそのもの
+        g.MapPost("/csv", async (HttpRequest request, ExtensionBook book, ExtensionPublisher publisher, IncidentManager incidents) =>
         {
-            var error = book.Set(req.Dispatcher, req.Stations, exchange.NumberedStations().Select(s => s.Id).ToList());
-            if (error != null) return Results.BadRequest(new { message = error });
-            incidents.Note("内線番号を決め直しました（司令 " + book.Dispatcher + "）");
+            using var body = new MemoryStream();
+            var buffer = new byte[16 * 1024];
+            for (int n; (n = await request.Body.ReadAsync(buffer)) > 0;)
+            {
+                body.Write(buffer, 0, n);
+                if (body.Length > MaxCsvBytes) return Results.BadRequest(new { message = "ファイルが大きすぎます（256KB まで）" });
+            }
+
+            var errors = book.Import(body.ToArray());
+            if (errors.Count > 0) return Results.BadRequest(new { message = string.Join("\n", errors) });
+            incidents.Note($"内線の番号帳を読み込みました（{book.Current.Entries.Count}件）");
             await publisher.PublishAsync();
-            return Results.Ok(View(book, exchange));
+            return Results.Ok(View(book));
         });
+
+        app.MapGet("/api/extension/phones", (HttpRequest request, CrewRoster crew, ExtensionBook book) =>
+            crew.CrewIdOf(request) is null
+                ? CrewAuth.LoginExpired(request.CrewToken())
+                : Results.Ok(book.Current.Entries.Where(e => !e.IsDispatcher).Select(e => new { number = e.Number, place = e.Place, phone = e.Phone })));
     }
 
-    private static object View(ExtensionBook book, ExtensionExchange exchange) => new
+    private static object View(ExtensionBook book) => new
     {
-        dispatcher = book.Dispatcher,
-        stations = exchange.NumberedStations().Select(s => new { id = s.Id, name = s.Name, number = book.Station(s.Id) }).ToList()
+        count = book.Current.Entries.Count,
+        notices = book.Current.Notices,
+        errors = book.LoadErrors
     };
 }

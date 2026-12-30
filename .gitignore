@@ -31,3 +31,4 @@ Gokko.Server/Data/CarDays.before-inspect-reset.json
 Gokko.Server/Data/CarMonitor.json
 Gokko.Server/Data/CarMonitor.json.bad
 Gokko.Server/Data/RestartState.json
+Gokko.Server/Data/PhoneBook.csv*

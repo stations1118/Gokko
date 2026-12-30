@@ -1,9 +1,9 @@
-// 内線電話（ブラウザの電話機）。信号制御盤（relaypanel.html）の卓上電話機と、スマホ（radio.html）の携帯電話で共通。
-// ・接続は /extension（SignalR）。station: その駅の電話機（ログインした人なら誰でも）、handset: PC で参加している本人の受話器
+// 内線電話（ブラウザの電話機）。信号制御盤（relaypanel.html）の卓上電話機、電話機のページ（phone.html）、スマホ（radio.html）の携帯電話で共通。
+// ・接続は /extension（SignalR）。station: その駅の信号扱所の電話機、phone: 番号帳から選んだ番号の電話機（どちらもログインした人なら誰でも）、handset: PC で参加している本人の受話器
 // ・音声は列車無線と同じ形式（Opus 16kHz・モノラル・40ms・24kbps）。libopus-wasm で圧縮・展開する
 // ・呼出音・呼出中の音（リングバック）・保留音・キャッチホンの音・ボタンの音（DTMF）は、ここで作る（音のファイルは使わない）
 // ・受けた声と、回線の向こうから聞こえる音（呼出中の音・保留音など）は、電話の帯域に絞って鳴らす（voicefx.js）。電話機のベルはそのまま
-// 使い方: const phone = GokkoExtPhone.create({ el, skin: "desk" | "keitai", kind: "station" | "handset", station, token: () => "…",
+// 使い方: const phone = GokkoExtPhone.create({ el, skin: "desk" | "keitai", kind: "station" | "phone" | "handset", station（駅ID。phone なら 番号・場所・電話機 を改行で区切ったもの）, token: () => "…",
 //          host: 列車無線の音を共有するとき { ctx, out, opus, tap(fn) }（省くと自分でマイクを開く）, onNeedLogin })
 //        await phone.start()（ボタンを押したときに呼ぶ。音とマイクを開く）、phone.stop()
 (() => {
@@ -120,8 +120,9 @@
   .xp-desk .grille { border-radius: 4px; background: repeating-linear-gradient(#6f6b64 0 2px, transparent 2px 6px); opacity: .55; }
   .xp-desk .ots { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px 5px; background: #fdfdf9; border: 1px solid #b7b3ab; border-radius: 3px; padding: 3px 4px 5px; }
   .xp-desk .ot { min-width: 0; }
-  .xp-desk .ot .nm { display: flex; align-items: center; gap: 2px; height: 14px; font-size: 10px; color: #23324a; }
+  .xp-desk .ot .nm { display: flex; align-items: center; gap: 2px; height: 18px; font-size: 10px; color: #23324a; }
   .xp-desk .ot .nm span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .xp-desk .ot .nm .two { font-size: 8px; line-height: 9px; letter-spacing: -.5px; } /* 「大道寺駅 改札」のように電話機の名前が付くもの。場所と電話機の2段 */
   .xp-desk .ot .led { width: 6px; height: 6px; }
   .xp-desk .ot .flat { width: 100%; display: block; }
   .xp-desk .fnl, .xp-desk .fn { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0 6px; }
@@ -519,7 +520,7 @@
 
     function renderDesk() {
       const s = statusLines(), act = active(), inc = incoming(), hs = held();
-      const me = state && state.kind ? `${state.label}　内線 ${state.number}` : "内線電話";
+      const me = state && state.kind ? state.label + (state.number ? `　内線 ${state.number}` : "") : "内線電話";
       // ［乗務員］の一覧を開いているとき: 液晶に選んでいる人を出す（▲▼で選び、［応答］でかける・［終話］で閉じる）
       if (showDir && dirIndex >= book().length) dirIndex = book().length - 1;
       const pick = showDir ? book()[dirIndex] : null;
@@ -544,7 +545,7 @@
         const d = list[onePage * 16 + i];
         if (!d) { cells.push(`<div class="ot"><div class="nm"><i class="led"></i><span></span></div><button class="flat" disabled></button></div>`); continue; }
         const led = ringingNumbers.has(d.number) ? "led r blink" : talkingNumbers.has(d.number) ? "led r" : d.present ? "led g" : "led";
-        cells.push(`<div class="ot" title="${esc(d.label)}（${esc(d.number)}）${d.present ? "" : " — 出られる人がいません"}"><div class="nm"><i class="${led}"></i><span>${esc(d.label)}</span></div>`
+        cells.push(`<div class="ot" title="${esc(d.label)}（${esc(d.number)}）${d.present ? "" : " — 出られる人がいません"}"><div class="nm"><i class="${led}"></i><span${d.label.includes(" ") ? ' class="two"' : ""}>${esc(d.label).replace(" ", "<br>")}</span></div>`
           + `<button class="flat" data-one="${esc(d.number)}" ${d.present ? "" : "disabled"}></button></div>`);
       }
       const isDispatcher = state && state.kind === "dispatcher";
@@ -712,7 +713,7 @@
     async function rejoin() { if (!closed && conn && conn.state === signalR.HubConnectionState.Connected) await join(); }
 
     render();
-    return { start, stop, rejoin, get running() { return !closed; }, get ringing() { return !!incoming(); }, resume: () => audio && audio.ctx.resume() };
+    return { start, stop, rejoin, get running() { return !closed; }, get ringing() { return !!incoming(); }, get inCall() { return !!active() || held().length > 0; }, resume: () => audio && audio.ctx.resume() };
   }
 
   window.GokkoExtPhone = { create };

@@ -3,15 +3,77 @@ using System.Text.Json;
 
 namespace Gokko.Server.Services;
 
+/// <summary>番号帳の1行（電話機1つ）。Listed: 電話帳・ワンタッチに出す。</summary>
+public sealed record PhoneEntry(string Number, string Place, string Phone, bool Listed, string Note)
+{
+    public const string DispatcherPhone = "司令", SignalPhone = "信号扱所";
+
+    public bool IsDispatcher => Phone == DispatcherPhone;
+    public bool IsSignal => Phone == SignalPhone;
+
+    /// <summary>電話帳・液晶に出す名前。ワンタッチの欄は狭いので、司令と信号扱所は場所だけにする（「司令所」「津崎駅」「津崎駅 改札」）。</summary>
+    public string Label => IsDispatcher || IsSignal ? Place : $"{Place} {Phone}";
+
+    /// <summary>場所と電話機の名前が同じか（番号が変わっても同じ電話機とみなす）。</summary>
+    public bool SamePhone(PhoneEntry other) => Place == other.Place && Phone == other.Phone;
+}
+
+/// <summary>内線番号を持てる駅（連動装置のある駅）。Label は「津崎駅」「江ノ原信号場」、Names は番号帳の「場所」と対応させる名前。</summary>
+public sealed record PhoneStation(string Id, string Label, bool InLine, IReadOnlyList<string> Names);
+
+/// <summary>読み込んだ番号帳。読み込んだあとは変わらない（差し替えるときは、丸ごと入れ替える）。</summary>
+public sealed class PhoneBook
+{
+    /// <summary>電話機のワンタッチの数（16個を上下の2段）。</summary>
+    public const int OneTouchSlots = 32;
+
+    public IReadOnlyList<PhoneEntry> Entries { get; }
+
+    /// <summary>誤りではないが、読み込んだ人に知らせること。</summary>
+    public IReadOnlyList<string> Notices { get; }
+
+    public string Dispatcher { get; }
+
+    private readonly Dictionary<string, PhoneEntry> _byNumber = new();
+    private readonly Dictionary<string, PhoneEntry> _panels = new(StringComparer.OrdinalIgnoreCase);
+
+    public PhoneBook(IReadOnlyList<PhoneEntry> entries, IReadOnlyList<PhoneStation> stations, IReadOnlyList<string>? notices = null)
+    {
+        Entries = entries;
+        Notices = notices ?? [];
+        Dispatcher = entries.First(e => e.IsDispatcher).Number;
+        foreach (var e in entries) _byNumber.TryAdd(e.Number, e);
+        foreach (var s in stations)
+            if (entries.FirstOrDefault(e => e.IsSignal && s.Names.Contains(e.Place)) is { } e) _panels[s.Id] = e;
+    }
+
+    public PhoneEntry? ByNumber(string number) => _byNumber.GetValueOrDefault(number);
+
+    /// <summary>その駅の信号制御盤・電子連動装置の電話（信号扱所の行がなければ null）。</summary>
+    public PhoneEntry? Panel(string stationId) => _panels.GetValueOrDefault(stationId);
+
+    /// <summary>前の番号帳で選んだ電話機を、この番号帳で探す。番号だけ変わっていれば新しい番号の行、なくなっていれば（同じ名前の行がいくつもあって決められないときも）null。</summary>
+    public PhoneEntry? Find(PhoneEntry old)
+    {
+        if (ByNumber(old.Number) is { } same && same.SamePhone(old)) return same;
+        var named = Entries.Where(e => e.SamePhone(old)).Take(2).ToList();
+        return named.Count == 1 ? named[0] : null;
+    }
+}
+
 /// <summary>
-/// 内線番号の帳面（Data/Extensions.json）。司令と、盤のある駅ごとの番号を、管理画面で決める。
-/// 運転士・車掌は社員番号（8けた）がそのまま番号になる（帳面には入れない）。司令・駅の番号は数字だけ（1〜7けた。8けたは社員番号と重なるので使わない）。
-/// 初めは 司令 = 100、駅 = 駅ID の数字（TH65 → 65）。
+/// 内線の番号帳（Data/PhoneBook.csv。列は 番号,場所,電話機,電話帳,備考）。管理画面で読み込む・書き出す。再起動しなくても反映する。
+/// ・電話機が「司令」の行は司令の電話、「信号扱所」の行はその駅の信号制御盤・電子連動装置の電話になる
+/// ・運転士・車掌は社員番号（8けた）がそのまま番号になる（番号帳には入れない）。番号は数字1〜7けた
+/// ・CSV がない・起動したときに読めないときは、前の形式（Data/Extensions.json。司令と駅ごとの番号）で動く。それもなければ 司令 = 100、駅 = 駅ID の数字
 /// </summary>
 public sealed class ExtensionBook
 {
-    public const string FileName = "Extensions.json";
+    public const string FileName = "PhoneBook.csv";
+    public const string OldFileName = "Extensions.json";
     public const string DefaultDispatcher = "100";
+    private const string Header = "番号,場所,電話機,電話帳,備考";
+    private const int MaxErrors = 20;
 
     private sealed class Saved
     {
@@ -19,76 +81,193 @@ public sealed class ExtensionBook
         public Dictionary<string, string> Stations { get; set; } = new();
     }
 
+    private static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
+
     private readonly object _lock = new();
     private readonly string _path;
+    private readonly IReadOnlyList<PhoneStation> _stations;
     private readonly ILogger<ExtensionBook>? _logger;
-    private Saved _saved = new();
+    private volatile PhoneBook _current;
 
-    public ExtensionBook(string dataDir, ILogger<ExtensionBook>? logger = null)
+    /// <param name="stations">連動装置のある駅（路線の順。赤山町 → 館浜）。</param>
+    public ExtensionBook(string dataDir, IReadOnlyList<PhoneStation> stations, ILogger<ExtensionBook>? logger = null)
     {
         _path = Path.Combine(dataDir, FileName);
+        _stations = stations;
         _logger = logger;
         try
         {
-            if (File.Exists(_path)) _saved = JsonSerializer.Deserialize<Saved>(File.ReadAllText(_path), Json) ?? new Saved();
+            if (File.Exists(_path))
+            {
+                var (book, errors) = Parse(File.ReadAllBytes(_path), stations);
+                if (book != null)
+                {
+                    _current = book;
+                    FromCsv = true;
+                    foreach (var n in book.Notices) logger?.LogInformation("番号帳: {Notice}", n);
+                    return;
+                }
+
+                LoadErrors = errors;
+            }
         }
         catch (Exception e)
         {
-            _logger?.LogWarning("内線番号の帳面を読めません（初めの番号を使います）: {Message}", e.Message);
+            LoadErrors = [e.Message];
         }
+
+        foreach (var e in LoadErrors) logger?.LogWarning("番号帳 {File} を読めません（前の形式の番号を使います）: {Message}", FileName, e);
+        _current = Old(Path.Combine(dataDir, OldFileName));
     }
 
-    private static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true, WriteIndented = true };
+    /// <summary>いまの番号帳。</summary>
+    public PhoneBook Current => _current;
 
-    public string Dispatcher
+    /// <summary>CSV の番号帳で動いているか（false なら前の形式の番号）。</summary>
+    public bool FromCsv { get; private set; }
+
+    /// <summary>起動したときに CSV を読めなかったわけ（読めていれば空）。</summary>
+    public IReadOnlyList<string> LoadErrors { get; private set; } = [];
+
+    public static bool IsValidNumber(string? n) => n is { Length: >= 1 and <= 7 } && n.All(char.IsAsciiDigit);
+
+    /// <summary>前の形式の番号（Data/Extensions.json）を、番号帳の行に直す。電話帳の並びは、司令所・館浜 → 赤山町。</summary>
+    private PhoneBook Old(string path)
     {
-        get { lock (_lock) return _saved.Dispatcher; }
+        var saved = new Saved();
+        try
+        {
+            if (File.Exists(path)) saved = JsonSerializer.Deserialize<Saved>(File.ReadAllText(path), Json) ?? saved;
+        }
+        catch (Exception e)
+        {
+            _logger?.LogWarning("内線番号 {File} を読めません（初めの番号を使います）: {Message}", OldFileName, e.Message);
+        }
+
+        var entries = new List<PhoneEntry> { new(saved.Dispatcher, "司令所", PhoneEntry.DispatcherPhone, true, "") };
+        foreach (var s in _stations.Reverse())
+        {
+            var number = saved.Stations.TryGetValue(s.Id, out var n) && n.Length > 0 ? n : DefaultStation(s.Id);
+            entries.Add(new PhoneEntry(number, s.Label, PhoneEntry.SignalPhone, s.InLine, ""));
+        }
+
+        return new PhoneBook(entries, _stations);
     }
 
-    /// <summary>駅の番号（帳面になければ駅ID の数字）。</summary>
-    public string Station(string stationId)
-    {
-        lock (_lock)
-            return _saved.Stations.TryGetValue(stationId, out var n) && n.Length > 0 ? n : DefaultStation(stationId);
-    }
-
-    public static string DefaultStation(string stationId)
+    private static string DefaultStation(string stationId)
     {
         var digits = new string(stationId.Where(char.IsAsciiDigit).ToArray());
         return digits.Length > 0 ? digits : stationId;
     }
 
-    public static bool IsValidNumber(string? n) => n is { Length: >= 1 and <= 7 } && n.All(char.IsAsciiDigit);
-
-    /// <summary>番号を決め直す。誤りがあればそのわけを返し、何も変えない。</summary>
-    public string? Set(string? dispatcher, Dictionary<string, string>? stations, IReadOnlyCollection<string> stationIds)
+    /// <summary>番号帳を CSV で差し替える。誤りがあれば、そのわけ（行番号つき）を返し、何も変えない。</summary>
+    public IReadOnlyList<string> Import(byte[] csv)
     {
-        dispatcher = (dispatcher ?? "").Trim();
-        var map = new Dictionary<string, string>();
-        foreach (var id in stationIds)
-            map[id] = (stations != null && stations.TryGetValue(id, out var n) ? n : DefaultStation(id))?.Trim() ?? "";
-
-        if (!IsValidNumber(dispatcher)) return "司令の番号は、数字 1〜7けたで決めてください";
-        foreach (var (id, n) in map)
-            if (!IsValidNumber(n)) return $"{id} の番号は、数字 1〜7けたで決めてください";
-        var all = map.Values.Append(dispatcher).ToList();
-        var dup = all.GroupBy(x => x).FirstOrDefault(g => g.Count() > 1);
-        if (dup != null) return $"番号 {dup.Key} が重なっています";
-
+        var (book, errors) = Parse(csv, _stations);
+        if (book == null) return errors;
         lock (_lock)
         {
-            _saved = new Saved { Dispatcher = dispatcher, Stations = map };
             try
             {
-                File.WriteAllText(_path, JsonSerializer.Serialize(_saved, Json), new UTF8Encoding(false));
+                var temp = _path + ".tmp";
+                File.WriteAllBytes(temp, ToCsv(book));
+                File.Move(temp, _path, overwrite: true);
             }
             catch (Exception e)
             {
-                _logger?.LogWarning("内線番号の帳面を保存できません: {Message}", e.Message);
-                return "保存できませんでした（この起動のあいだは新しい番号を使います）: " + e.Message;
+                _logger?.LogWarning("番号帳を保存できません: {Message}", e.Message);
+                return ["保存できませんでした: " + e.Message];
             }
+
+            _current = book;
+            FromCsv = true;
+            LoadErrors = [];
         }
 
-        return null;
+        return [];
+    }
+
+    /// <summary>いまの番号帳の CSV（UTF-8、BOM あり。Excel でそのまま開ける）。</summary>
+    public byte[] Export() => ToCsv(_current);
+
+    private static byte[] ToCsv(PhoneBook book)
+    {
+        static string Cell(string s) => s.IndexOfAny([',', '"', '\n', '\r']) < 0 ? s : "\"" + s.Replace("\"", "\"\"") + "\"";
+        var sb = new StringBuilder(Header).Append("\r\n");
+        foreach (var e in book.Entries)
+            sb.AppendJoin(',', new[] { e.Number, e.Place, e.Phone, e.Listed ? "○" : "", e.Note }.Select(Cell)).Append("\r\n");
+        return [.. Encoding.UTF8.Preamble, .. Encoding.UTF8.GetBytes(sb.ToString())];
+    }
+
+    /// <summary>UTF-8（BOM あり・なし）で読み、UTF-8 として正しくなければ Shift_JIS で読む。</summary>
+    private static string Decode(byte[] bytes)
+    {
+        try
+        {
+            return new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(bytes).TrimStart('\uFEFF');
+        }
+        catch (DecoderFallbackException)
+        {
+            return CodePagesEncodingProvider.Instance.GetEncoding(932)!.GetString(bytes);
+        }
+    }
+
+    /// <summary>CSV を読む。誤りがあれば Book は null で、Errors にわけ（行番号つき）。</summary>
+    public static (PhoneBook? Book, IReadOnlyList<string> Errors) Parse(byte[] csv, IReadOnlyList<PhoneStation> stations)
+    {
+        var errors = new List<string>();
+        var entries = new List<(int Line, PhoneEntry Entry)>();
+        int[]? columns = null;
+        var next = 1;
+        var text = Decode(csv);
+        var rows = UnyoCars.ParseCsv(text);
+        if (text.Count(c => c == '"') % 2 != 0) // 閉じていない引用符があると、後ろの行がみな1つの欄になって消える
+            return (null, [$"{1 + rows.SkipLast(1).Sum(r => 1 + r.Sum(c => c.Count(ch => ch == '\n')))}行目: 「\"」が閉じていません"]);
+        foreach (var row in rows)
+        {
+            var line = next;
+            next += 1 + row.Sum(c => c.Count(ch => ch == '\n')); // 引用符の中の改行の分
+            if (row.All(string.IsNullOrWhiteSpace)) continue;
+            if (columns == null)
+            {
+                var names = row.Select(c => c.Trim()).ToList();
+                columns = Header.Split(',').Select(h => names.IndexOf(h)).ToArray();
+                var missing = Header.Split(',').Take(4).Where(h => !names.Contains(h)).ToList(); // 備考の列はなくてもよい
+                if (missing.Count > 0) return (null, [$"{line}行目: 列の名前「{string.Join("」「", missing)}」がありません（1行目は {Header}）"]);
+                continue;
+            }
+
+            string Cell(int i) => columns[i] >= 0 && columns[i] < row.Count ? string.Join(' ', row[columns[i]].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)) : "";
+            var (number, place, phone, listed, note) = (Cell(0), Cell(1), Cell(2), Cell(3), Cell(4));
+            var before = errors.Count;
+            if (number.Length == 0) errors.Add($"{line}行目: 番号が空です");
+            else if (!IsValidNumber(number)) errors.Add($"{line}行目: 番号「{number}」は数字1〜7桁にしてください");
+            if (place.Length == 0) errors.Add($"{line}行目: 場所が空です");
+            if (phone.Length == 0) errors.Add($"{line}行目: 電話機が空です");
+            if (listed is not ("" or "○" or "〇" or "◯")) errors.Add($"{line}行目: 電話帳「{listed}」は ○ か空欄にしてください");
+            if (errors.Count > before) continue;
+
+            var entry = new PhoneEntry(number, place, phone, listed.Length > 0, note);
+            if (entries.FirstOrDefault(e => e.Entry.Number == number) is { Entry: not null } dup) errors.Add($"{line}行目: 番号 {number} が {dup.Line}行目と重複しています");
+            if (entry.IsDispatcher && entries.FirstOrDefault(e => e.Entry.IsDispatcher) is { Entry: not null } d) errors.Add($"{line}行目: 電話機「司令」が {d.Line}行目にもあります（1行だけにしてください）");
+            if (entry.IsSignal && entries.FirstOrDefault(e => e.Entry.IsSignal && SamePlace(e.Entry.Place, place)) is { Entry: not null } s) errors.Add($"{line}行目: {place} の「信号扱所」が {s.Line}行目にもあります（1行だけにしてください）");
+            entries.Add((line, entry));
+        }
+
+        bool SamePlace(string a, string b) => a == b || stations.Any(s => s.Names.Contains(a) && s.Names.Contains(b));
+
+        if (columns == null) errors.Add("番号帳が空です");
+        else if (errors.Count == 0 && !entries.Any(e => e.Entry.IsDispatcher)) errors.Add("電話機「司令」の行がありません");
+        if (errors.Count > MaxErrors) errors = [.. errors.Take(MaxErrors), $"ほか {errors.Count - MaxErrors}件"];
+        if (errors.Count > 0) return (null, errors);
+
+        var notices = new List<string>();
+        foreach (var (line, e) in entries.Where(e => e.Entry.IsSignal && !stations.Any(s => s.Names.Contains(e.Entry.Place))))
+            notices.Add($"{line}行目: {e.Place} は信号制御盤のある駅ではないので、電話機のページだけで使えます");
+        var noPanel = stations.Where(s => !entries.Any(e => e.Entry.IsSignal && s.Names.Contains(e.Entry.Place))).Select(s => s.Label).ToList();
+        if (noPanel.Count > 0) notices.Add($"「信号扱所」の行がない駅の信号制御盤では、電話を使えません: {string.Join("、", noPanel)}");
+        var over = entries.Where(e => e.Entry.Listed).Skip(PhoneBook.OneTouchSlots).ToList();
+        if (over.Count > 0) notices.Add($"電話帳が {PhoneBook.OneTouchSlots}件を超えたので、{over[0].Line}行目から後の {over.Count}件はワンタッチに出ません（携帯電話の電話帳には出ます）");
+        return (new PhoneBook(entries.Select(e => e.Entry).ToList(), stations, notices), []);
     }
 }

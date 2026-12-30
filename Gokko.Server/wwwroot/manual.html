@@ -104,7 +104,7 @@
   <table>
     <tr><th>タイル</th><th>出る人</th></tr>
     <tr><td>乗務タブレット・列車無線・車掌盤・出勤簿 など</td><td>だれでも（ログインが要る画面はログインを求めます）</td></tr>
-    <tr><td>運転課・スマホでログイン・プロフィールの変更</td><td>ログインしている人</td></tr>
+    <tr><td>運転課・電話機・スマホでログイン・プロフィールの変更</td><td>ログインしている人</td></tr>
     <tr><td>信号制御盤</td><td>役職「信号扱い」の人</td></tr>
     <tr><td>司令用管理画面</td><td>役職「司令員」の人</td></tr>
     <tr><td>勤怠管理</td><td>役職「司令員」か「管理者」の人</td></tr>
@@ -483,7 +483,7 @@
     <li>駅の非常停止ボタンが押されると、その駅のホームにかかっている列車には非常停止の警報音が、担当駅の構内と両隣の駅間にいるほかの列車には通常の防護の警報音が鳴ります。どちらも<span class="btn">［確認］</span>で小さくできます。</li>
     <li>無線機のつまみ：上下にドラッグすると、自分が話している通話と呼出音の音量を7段階（いちばん下は消音）で変えます。</li>
     <li><span class="btn">［音の設定］</span>：受話音量、無線風の音、入力デバイス、<span class="btn">［マイクのテスト］</span>、エコー除去、感度、ノイズゲート、人ごとの音量。</li>
-    <li><span class="btn">［業務用携帯を開く］</span>：内線電話（<span class="btn">［📞 通話］［終話］［保留］［転送］［電話帳］［再呼］［乗務員］</span>）。</li>
+    <li><span class="btn">［業務用携帯を開く］</span>：内線電話（<span class="btn">［📞 通話］［終話］［保留］［転送］［電話帳］［再呼］［乗務員］</span>）。駅名だけの相手は、その駅の信号扱所です。</li>
   </ul>
   <div class="shots">
   <figure class="shot narrow"><a href="manual/client-radio.jpg" target="_blank"><img src="manual/client-radio.jpg" alt="クライアントの［通信］→［列車無線］の画面" loading="lazy"></a><figcaption>クライアントの［通信］→［列車無線］の画面</figcaption></figure>
@@ -498,6 +498,16 @@
   </ol>
   <figure class="shot narrow"><a href="manual/radio.jpg" target="_blank"><img src="manual/radio.jpg" alt="スマホの列車無線（受話器を開く前）" loading="lazy"></a><figcaption>スマホの列車無線（受話器を開く前）</figcaption></figure>
   <div class="warn">スマホの画面を消したり、ほかのアプリに切り替えたりすると止まります。自動の相手と話すときは声を音声認識で文字にします。端末によっては声が Google に送られます（画面にも書いてあります）。</div>
+
+  <h3 id="phone">駅や詰所の電話機</h3>
+  <ol class="steps">
+    <li>乗務メニューの「電話機」を開き、場所と電話機を選んで<span class="btn">［電話機を開く］</span>を押します。その番号で、発信も着信もできます。</li>
+    <li>別の電話機にするときは<span class="btn">［電話機を変える］</span>を押します。通話中なら切れます。</li>
+  </ol>
+  <ul>
+    <li>同じ電話機を何人で開いてもかまいません。着信すると全員の電話機が鳴り、先に出た人につながります。</li>
+    <li>運転士・車掌として乗務している間に開いても、自分の業務用携帯はそのまま使えます。</li>
+  </ul>
 
   <h3>スマホで文字だけ使う（列車無線（文字））</h3>
   <p>乗務メニューの「列車無線（文字）」から開きます。マイクと音は開かず、PC のマイクと音はそのままです。受話器と同時に開いてもかまいません。</p>
@@ -702,7 +712,7 @@
     <li>てこは左クリックで左へ、右クリックで右へ倒します。着点ボタン・接近ボタンはクリックで押します。指でも扱えます。</li>
     <li>解放の鍵はクリックで刺します（ログインが要ります）。刺さっていれば右クリックで R、左クリックで N。</li>
     <li>進路が取れるのは、司令用管理画面でその駅が「駅扱い」になっていて、鍵が R のときだけです。</li>
-    <li>右上の道具：<span class="btn">［電話］</span>（内線電話）、FAX（その駅あての運転通告書が紙で出てくる）、<span class="btn">［時計］［無線］［ダイヤ］［全体］［＋］［－］［音］</span>、「ほか…」（ほかの画面を小さなウィンドウで開く）。</li>
+    <li>右上の道具：<span class="btn">［電話］</span>（その駅の信号扱所の内線電話）、FAX（その駅あての運転通告書が紙で出てくる）、<span class="btn">［時計］［無線］［ダイヤ］［全体］［＋］［－］［音］</span>、「ほか…」（ほかの画面を小さなウィンドウで開く）。</li>
   </ul>
   <figure class="shot"><a href="manual/relaypanel.jpg" target="_blank"><img src="manual/relaypanel.jpg" alt="信号制御盤（大道寺）" loading="lazy"></a><figcaption>信号制御盤（大道寺）</figcaption></figure>
 
