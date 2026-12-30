@@ -67,6 +67,9 @@ public static class CrewProtocol
     /// <summary>運転士の操作が届いた（車掌へ）。引数 <see cref="DriverInput"/>。</summary>
     public const string ReceiveDriverInput = "ReceiveDriverInput";
 
+    /// <summary>映している自動運転列車の動き（駅係員へ）。引数 <see cref="AiTrainMotion"/>。</summary>
+    public const string ReceiveAiTrainMotion = "ReceiveAiTrainMotion";
+
     /// <summary>車掌の操作が届いた（運転士へ）。引数 <see cref="ConductorInput"/>。</summary>
     public const string ReceiveConductorInput = "ReceiveConductorInput";
 
@@ -229,6 +232,46 @@ public sealed class DriverInput
 
     /// <summary>運転士がドアを開けた（添乗に知らせる）。</summary>
     public const string DoorOpen = "DoorOpen";
+}
+
+/// <summary>
+/// 自動運転列車の動き。駅係員のクライアントが、これをもとに走行を計算して、ブレーキと扉を自分のゲームに映す。
+/// </summary>
+public sealed class AiTrainMotion
+{
+    public string TrainNumber { get; set; } = "";
+
+    /// <summary>送った順の番号（古いものが後から届いたら捨てる）。</summary>
+    public long Seq { get; set; }
+
+    /// <summary>速度（km/h）。</summary>
+    public double Speed { get; set; }
+
+    /// <summary>今めがけている止まる位置までの残り（m）。なければ null。</summary>
+    public double? TargetRemaining { get; set; }
+
+    /// <summary>めがけている位置が停車駅の停止位置か。</summary>
+    public bool TargetIsStop { get; set; }
+
+    /// <summary>次に止まる（止まっている）駅。</summary>
+    public string Station { get; set; } = "";
+
+    /// <summary>その駅で扉を扱う（客扱いをする）。</summary>
+    public bool Passenger { get; set; }
+
+    /// <summary>その駅がこの列番の終わりで、扉を開けたままにする。</summary>
+    public bool Terminal { get; set; }
+
+    public bool Dwelling { get; set; }
+
+    /// <summary>停車中: 発車できるようになるまでの実時間の秒。分からなければ null。</summary>
+    public double? DepartInSec { get; set; }
+
+    /// <summary>出発の進路が開いて、道筋が延びている。</summary>
+    public bool SignalClear { get; set; }
+
+    /// <summary>防護無線・司令の「その場で待機」の強いブレーキ。</summary>
+    public bool Emergency { get; set; }
 }
 
 /// <summary>

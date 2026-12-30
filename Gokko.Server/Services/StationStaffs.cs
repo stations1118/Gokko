@@ -213,13 +213,18 @@ public sealed class StationStaffs(PlayerRegistry players, StationPlatforms platf
         public string MirrorChoice { get; set; } = "";
     }
 
-    /// <summary>ホームの範囲にいる列車1本。DriverId は在線の報告をしている接続（運転士か、自動運転の車掌）。</summary>
-    public sealed record TrainAt(string Train, string DriverId, string Track, float Head, float Tail, bool HeadIn, bool TailIn, bool Stopped, bool DoorsOpen, DateTime Since);
+    /// <summary>ホームの範囲にいる列車1本。DriverId は在線の報告をしている接続（運転士か、自動運転の車掌）。Ai は自動運転列車（DriverId は ""）。</summary>
+    public sealed record TrainAt(string Train, string DriverId, string Track, float Head, float Tail, bool HeadIn, bool TailIn, bool Stopped, bool DoorsOpen, DateTime Since, bool Ai = false);
+
+    /// <summary>
+    /// 自動運転列車の一覧（Program で後から入れる）。在線の一覧と映す列車にだけ使い、放送・非常停止の宛先には入れない。
+    /// </summary>
+    public Func<IReadOnlyList<AiMotionTrain>>? AiTrains { get; set; }
 
     private readonly object _gate = new();
     private readonly Dictionary<string, Staff> _staff = new();
     private readonly Dictionary<(string Platform, string Train), DateTime> _since = new();
-    private Dictionary<string, List<TrainAt>> _zones = new();
+    private Dictionary<string, List<TrainAt>> _zones = new(), _userZones = new();
     private DateTime _zonesAt = DateTime.MinValue;
 
     public static bool Inside(double remaining) => remaining >= -Ahead && remaining <= Behind;
@@ -355,6 +360,11 @@ public sealed class StationStaffs(PlayerRegistry players, StationPlatforms platf
                 : Array.Empty<string>();
     }
 
+    public bool AnyStaff
+    {
+        get { lock (_gate) return _staff.Count > 0; }
+    }
+
     /// <summary>ホームごとの、範囲にいる列車（0.25 秒ごとに作り直す）。</summary>
     private Dictionary<string, List<TrainAt>> Zones()
     {
@@ -364,25 +374,52 @@ public sealed class StationStaffs(PlayerRegistry players, StationPlatforms platf
             if (now - _zonesAt < TimeSpan.FromMilliseconds(250)) return _zones;
             var zones = new Dictionary<string, List<TrainAt>>();
             var seen = new HashSet<(string, string)>();
+            void Put((string Dir, string Station, string Track) key, string train, Func<DateTime, TrainAt> at)
+            {
+                foreach (var pf in platforms.All)
+                {
+                    if (!pf.Keys.Contains(key)) continue;
+                    var k = (pf.Id, train);
+                    seen.Add(k);
+                    if (!_since.TryGetValue(k, out var since)) _since[k] = since = now;
+                    if (!zones.TryGetValue(pf.Id, out var list)) zones[pf.Id] = list = new List<TrainAt>();
+                    list.Add(at(since));
+                }
+            }
+
             if (platforms.All.Count > 0)
-                foreach (var p in players.Snapshot())
+            {
+                var snapshot = players.Snapshot();
+                foreach (var p in snapshot)
                 {
                     if (PlayerRegistry.IsVirtual(p.ConnectionId) || PlaceAt(p) is not var (key, head, tail, headIn, tailIn)) continue;
                     var stopped = Math.Abs(p.ReportedSpeed) < StoppedKmh;
                     var track = StationPlatforms.TrackLabel(p.PlatformDir, p.PlatformTrack);
-                    foreach (var pf in platforms.All)
+                    Put(key, p.TrainNumber, since => new TrainAt(p.TrainNumber, p.ConnectionId, track, head, tail, headIn, tailIn, stopped, p.DoorsOpen, since));
+                }
+
+                if (AiTrains?.Invoke() is { Count: > 0 } ai)
+                {
+                    // 同じ列番をユーザーが運転していれば、ユーザーの列車だけ
+                    var users = snapshot.Where(p => !PlayerRegistry.IsVirtual(p.ConnectionId) && p.InGame && p.TrainNumber.Length > 0)
+                        .Select(p => RailData.NormalizeTrain(p.TrainNumber)).ToHashSet();
+                    foreach (var a in ai)
                     {
-                        if (!pf.Keys.Contains(key)) continue;
-                        var k = (pf.Id, p.TrainNumber);
-                        seen.Add(k);
-                        if (!_since.TryGetValue(k, out var since)) _since[k] = since = now;
-                        if (!zones.TryGetValue(pf.Id, out var list)) zones[pf.Id] = list = new List<TrainAt>();
-                        list.Add(new TrainAt(p.TrainNumber, p.ConnectionId, track, head, tail, headIn, tailIn, stopped, p.DoorsOpen, since));
+                        if (users.Contains(a.Train)) continue;
+                        var head = (float)a.Remaining;
+                        var tail = (float)(head + (a.Cars > 0 ? a.Cars : DefaultCars) * CarLength);
+                        bool headIn = Inside(head), tailIn = Inside(tail);
+                        if (!headIn && !tailIn) continue;
+                        var track = StationPlatforms.TrackLabel(a.Dir, a.Track);
+                        var stopped = Math.Abs(a.Motion.Speed) < StoppedKmh;
+                        Put((a.Dir, a.Station, a.Track), a.Train, since => new TrainAt(a.Train, "", track, head, tail, headIn, tailIn, stopped, a.DoorsOpen, since, true));
                     }
                 }
+            }
 
             foreach (var k in _since.Keys.Where(k => !seen.Contains(k)).ToList()) _since.Remove(k);
             _zones = zones;
+            _userZones = zones.ToDictionary(z => z.Key, z => z.Value.Where(t => !t.Ai).ToList());
             _zonesAt = now;
             return zones;
         }
@@ -405,13 +442,23 @@ public sealed class StationStaffs(PlayerRegistry players, StationPlatforms platf
     public bool IsOnPlatform(PlayerInfo p, string station) =>
         PlaceAt(p) is var (key, _, _, _, _) && platforms.All.Any(pf => pf.Station == station && pf.Keys.Contains(key));
 
+    /// <summary>放送・非常停止の宛先に使う、ユーザーの列車だけの一覧（<see cref="Zones"/> と一緒に作り直す。放送の声が届くたびに呼ばれる）。</summary>
+    private Dictionary<string, List<TrainAt>> UserZones()
+    {
+        lock (_gate)
+        {
+            Zones();
+            return _userZones;
+        }
+    }
+
     private static IEnumerable<TrainAt> TrainsOn(Dictionary<string, List<TrainAt>> zones, IEnumerable<StationPlatforms.Platform> pfs) =>
         pfs.SelectMany(pf => zones.GetValueOrDefault(pf.Id) ?? []).DistinctBy(t => t.Train);
 
     /// <summary>その駅のどれかのホームにかかっている列車の、運転士の接続ID。</summary>
     public HashSet<string> DriversOnPlatforms(string station)
     {
-        var zones = Zones();
+        var zones = UserZones();
         return TrainsOn(zones, platforms.All.Where(p => p.Station == station)).Select(t => t.DriverId).ToHashSet();
     }
 
@@ -431,7 +478,7 @@ public sealed class StationStaffs(PlayerRegistry players, StationPlatforms platf
         var near = new List<string>();
         var far = new List<string>();
         if (train.Length == 0) return (near, far);
-        var zones = Zones();
+        var zones = UserZones();
         lock (_gate)
             foreach (var s in _staff.Values)
             {
@@ -447,7 +494,7 @@ public sealed class StationStaffs(PlayerRegistry players, StationPlatforms platf
     /// <summary>その列車の扉が開いているか（駅係員が聞く車内放送のこもり方）。分からなければ false（閉まっている）。</summary>
     public bool DoorsOpen(string train)
     {
-        var zones = Zones();
+        var zones = UserZones();
         lock (_gate) return zones.Values.SelectMany(l => l).FirstOrDefault(t => t.Train == train)?.DoorsOpen == true;
     }
 
@@ -457,7 +504,7 @@ public sealed class StationStaffs(PlayerRegistry players, StationPlatforms platf
     /// </summary>
     public (IReadOnlyList<TrainAt> Trains, List<string> Staff) BroadcastTargets(string staffId)
     {
-        var zones = Zones();
+        var zones = UserZones();
         lock (_gate)
         {
             if (!_staff.TryGetValue(staffId, out var me) || platforms.StationOf(platforms.Find(me.PlatformId)) is not { } st) return ([], new List<string>());

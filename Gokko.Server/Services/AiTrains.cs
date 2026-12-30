@@ -283,6 +283,7 @@ public sealed partial class AiTrains : BackgroundService
     {
         _crew = crew;
         _duties = duties;
+        _relay = relay;
         _protectionRadio = protectionRadio;
         _dispatcherProtection = dispatcherProtection;
         _markers = markers;
@@ -1186,6 +1187,9 @@ public sealed partial class AiTrains : BackgroundService
                     _log.Note(ok ? $"にぎやかし: {parent} から {child}（{cars}両）を切り離しました（{station} {track}番線）" : $"にぎやかし: {child} を出せませんでした（{msg}）");
                 }
 
+                // 駅係員の画面に映す列車の一覧と送信（AiTrains.Motion.cs）
+                PublishMotion(now);
+
                 // 出発要求（RouteEngine のロックの中から呼ばないように、外で）
                 foreach (var id in departures) _routes.RequestDeparture(id);
 
@@ -1286,6 +1290,8 @@ public sealed partial class AiTrains : BackgroundService
         // 進路の判断（RouteEngine）は毎周期読み直しているので、こちらだけ古い「終点のあと」で折り返さないようにする
         if (_rail.Dia.TryGetValue(t.Dia.Number, out var curDia) && !ReferenceEquals(curDia, t.Dia)) t.Dia = curDia;
         t.TurnHolding = false;
+        // 駅係員の画面に映すための控え（AiTrains.Motion.cs）。走りには使わない
+        (t.MotionTarget, t.MotionTargetIsStop, t.MotionEmergency) = (null, false, protectedStop || t.VoiceHold);
         Extend(t);
         if (!t.Shunting) RefreshEventStops(t);
         if (!t.Shunting) ApplyCut(t);
@@ -1313,6 +1319,7 @@ public sealed partial class AiTrains : BackgroundService
 
         // 踏切の特発: 道筋の先の踏切に特発が出ていれば、踏切の手前で止まる所を決める。復帰したら確かめてから動く（AiTrains.Crossing.cs）
         UpdateCrossingHold(t, dt, stopX);
+        NoteMotionTarget(t, stopX, target);
 
         if (protectedStop)
         {
@@ -2433,23 +2440,8 @@ public sealed partial class AiTrains : BackgroundService
     private double? StopX(Train t, PlanStop p)
     {
         var st = _rail.Stations.TryGetValue(p.StationId, out var sd) ? sd : null;
-        // 番線: 道筋に入っているその駅の番線の回路から（自動進路構成が番線を変えていれば、そちら）。なければダイヤの番線
-        int? track = p.Track;
-        SegCircuit? platform = null;
-        if (st != null)
-            foreach (var c in t.Path.SelectMany(s => s.Circuits))
-            {
-                // 先頭がもう終わりまで来ている回路は除く（引上線で折り返した直後は、今いる引上線の回路も「番線の回路」なので）
-                if (c.End <= t.Head + 1) continue;
-                var k = st.TrackCircuit.FirstOrDefault(kv => kv.Value == c.Name);
-                if (k.Value == null) continue;
-                (track, platform) = (k.Key, c);
-                break;
-            }
-
-        var spec = st != null && st.RouteControl
-            ? StopOf(p.Name, t.Dir, track ?? -1)
-            : FindStop(p.Name, t.Dir, 0);
+        var (track, platform) = TrackOf(t, p);
+        var spec = SpecOf(t, p, track);
         const double Margin = 5;
         if (spec != null && BoundaryOf(t, spec.Signal) is { } b)
         {
@@ -2489,6 +2481,27 @@ public sealed partial class AiTrains : BackgroundService
         if (t.Blocked && t.EndSignal is { } e && e.StartsWith(p.Name) && e.Contains("出発")) return t.PathEnd - 20;
         return null;
     }
+
+    /// <summary>番線: 道筋に入っているその駅の番線の回路から（自動進路構成が番線を変えていれば、そちら）。なければダイヤの番線。</summary>
+    private (int? Track, SegCircuit? Platform) TrackOf(Train t, PlanStop p)
+    {
+        if (_rail.Stations.TryGetValue(p.StationId, out var st))
+            foreach (var c in t.Path.SelectMany(s => s.Circuits))
+            {
+                // 先頭がもう終わりまで来ている回路は除く（引上線で折り返した直後は、今いる引上線の回路も「番線の回路」なので）
+                if (c.End <= t.Head + 1) continue;
+                var k = st.TrackCircuit.FirstOrDefault(kv => kv.Value == c.Name);
+                if (k.Value != null) return (k.Key, c);
+            }
+
+        return (p.Track, null);
+    }
+
+    /// <summary>停止位置の表の、その駅の行（進路を扱う駅は番線ごと）。表になければ null。</summary>
+    private StopSpec? SpecOf(Train t, PlanStop p, int? track) =>
+        _rail.Stations.TryGetValue(p.StationId, out var st) && st.RouteControl
+            ? StopOf(p.Name, t.Dir, track ?? -1)
+            : FindStop(p.Name, t.Dir, 0);
 
     /// <summary>連結: その駅の番線で止まって待っている増結車の列番（RouteEngine が見つけたもの）。いなければ null。</summary>
     private string? CouplePartnerAt(Train t, PlanStop p) =>
@@ -4073,5 +4086,10 @@ public sealed partial class AiTrains : BackgroundService
         public string? CutStation { get; set; }   // 打ち切り（列車別設定・途中折返し）の駅。そこを終着にしている
         public List<PlanStop>? CutRest { get; set; } // 打ち切りで外した、その先の駅（打ち切りを外したら戻す）
         public bool CutWasStop { get; set; }      // 打ち切りの駅は、もとは止まる駅だったか
+        // ここから下は駅係員の画面に映すための控え（AiTrains.Motion.cs）。走りには使わない
+        public double? MotionTarget { get; set; }     // 今めがけている止まる位置（道筋の上）
+        public bool MotionTargetIsStop { get; set; }  // それが停車駅の停止位置
+        public bool MotionEmergency { get; set; }     // 防護無線・「その場で待機」の強いブレーキ
+        public MotionSpot? Spot { get; set; }         // 近づいている（止まっている・過ぎたばかりの）駅
     }
 }

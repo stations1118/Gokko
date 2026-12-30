@@ -49,7 +49,7 @@ public sealed class AutoDriver
     /// 段ごとの減速度の目安（km/h/s。平坦・VVVF 車で、この段でブレーキをかけ続けて止まれる値。ブレーキの遅れ込み）。
     /// 「残り何両でこの速度ならこの段で止まれる」の目安（1両 20m）から出した値で、運転の記録の値とも合う。添字が段（0・1 は使わない）
     /// </summary>
-    private static readonly double[] BrakeDecel = [0, 0, 1.0, 1.65, 2.27, 2.8, 3.4, 3.8];
+    internal static readonly double[] BrakeDecel = [0, 0, 1.0, 1.65, 2.27, 2.8, 3.4, 3.8];
 
     private int _lastStopIndex = -2;           // 最後に止まった（発車を待っている）停車駅の番号。-2 はまだ決めていない
     private bool _departOk;                    // 発車してよい（ブザーが鳴った・運転停車の発車時刻）

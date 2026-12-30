@@ -136,6 +136,13 @@ builder.Services.AddSignalR(o =>
 
 var app = builder.Build();
 app.Services.GetRequiredService<AiTrains>().StationEmergency = app.Services.GetRequiredService<StationEmergency>(); // 自動運転列車も、駅の非常停止ボタンで止まる
+{
+    // 駅係員のゲームに、自動運転列車のブレーキと扉を映す（循環する依存になるので、後から入れる）
+    var staffs = app.Services.GetRequiredService<StationStaffs>();
+    var motionAi = app.Services.GetRequiredService<AiTrains>();
+    motionAi.StationStaffPresent = () => staffs.AnyStaff;
+    staffs.AiTrains = () => motionAi.MotionTrains;
+}
 app.Services.GetRequiredService<Gokko.Server.Services.RadioVoice.RadioTextService>(); // 列車無線の状態に文を組むボタンを載せるため、先に作る
 {
     // 車両の割り当て: 日をまたいだら、その日の試運転（検査明けの日だけ）を自動運転の列車に伝える。起動したときは記録のその日の試運転

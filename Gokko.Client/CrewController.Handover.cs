@@ -57,6 +57,7 @@ public sealed partial class CrewController
     private void SwitchRole(CrewRole role)
     {
         ReleaseAllHeld();
+        StopAiTrain();
         if (_auto != null) StopAuto("乗務員の交代のため、自動運転を切りました");
         ClosePanel(); // 操作盤で入れた非常・再開閉・乗降促進も戻す（乗務していない間は扱わせない）
         if (_role == CrewRole.Driver)
