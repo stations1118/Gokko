@@ -1287,9 +1287,14 @@ internal sealed class ConsoleButton : Control
     }
 }
 
-/// <summary>受話音量のつまみ（上下にドラッグ・ホイール・矢印キー）。大きさに合わせて描く。</summary>
+/// <summary>受話音量のつまみ（上下にドラッグ）。目盛の線に合わせて 7段階で止まる。大きさに合わせて描く。</summary>
 internal sealed class VolumeKnob : Control
 {
+    /// <summary>いちばん大きい段（0〜6 の 7段階。0 は消音）。</summary>
+    private const int MaxStep = 6;
+    /// <summary>1段回すのにドラッグする長さ（px）。</summary>
+    private const int DragPerStep = 14;
+
     private float _value = .8f;
     private int _dragY;
     public event Action<float>? ValueChanged;
@@ -1299,7 +1304,7 @@ internal sealed class VolumeKnob : Control
         DoubleBuffered = true;
         Cursor = Cursors.Hand;
         BackColor = Color.FromArgb(33, 38, 35);
-        TabStop = true;
+        TabStop = false; // キーでは操作しない
         AccessibleName = "受話音量";
     }
 
@@ -1313,9 +1318,14 @@ internal sealed class VolumeKnob : Control
         }
     }
 
-    private void SetValue(float v)
+    /// <summary>今の段。ほかの画面で段の間の音量にしたときは、いちばん近い段。</summary>
+    private int Step => (int)MathF.Round(_value * MaxStep);
+
+    private void Turn(int steps)
     {
-        _value = Math.Clamp(v, 0, 1);
+        var step = Math.Clamp(Step + steps, 0, MaxStep);
+        if (step == Step) return;
+        _value = step / (float)MaxStep;
         ValueChanged?.Invoke(_value);
         Invalidate();
     }
@@ -1323,7 +1333,6 @@ internal sealed class VolumeKnob : Control
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
-        Focus();
         Capture = true;
         _dragY = e.Y;
     }
@@ -1332,8 +1341,10 @@ internal sealed class VolumeKnob : Control
     {
         base.OnMouseMove(e);
         if (!Capture) return;
-        SetValue(_value + (_dragY - e.Y) / 100f);
-        _dragY = e.Y;
+        var steps = (_dragY - e.Y) / DragPerStep;
+        if (steps == 0) return;
+        Turn(steps);
+        _dragY -= steps * DragPerStep;
     }
 
     protected override void OnMouseUp(MouseEventArgs e)
@@ -1342,28 +1353,15 @@ internal sealed class VolumeKnob : Control
         base.OnMouseUp(e);
     }
 
-    protected override void OnMouseWheel(MouseEventArgs e)
-    {
-        SetValue(_value + Math.Sign(e.Delta) * .05f);
-        base.OnMouseWheel(e);
-    }
-
-    protected override void OnKeyDown(KeyEventArgs e)
-    {
-        if (e.KeyCode is Keys.Up or Keys.Right) SetValue(_value + .05f);
-        if (e.KeyCode is Keys.Down or Keys.Left) SetValue(_value - .05f);
-        base.OnKeyDown(e);
-    }
-
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.ScaleTransform(Width / 109f, Height / 104f);
         var center = new PointF(54, 49);
-        for (var i = 0; i <= 10; i++)
+        for (var i = 0; i <= MaxStep; i++)
         {
-            var a = (135 + i * 27) * Math.PI / 180;
+            var a = (135 + i * 270.0 / MaxStep) * Math.PI / 180;
             using var p = new Pen(Color.FromArgb(155, 168, 141), 2);
             g.DrawLine(p, center.X + (float)Math.Cos(a) * 40, center.Y + (float)Math.Sin(a) * 40,
                 center.X + (float)Math.Cos(a) * 45, center.Y + (float)Math.Sin(a) * 45);
@@ -1375,7 +1373,7 @@ internal sealed class VolumeKnob : Control
         g.FillEllipse(body, 18, 13, 72, 72);
         using var edge = new Pen(Color.FromArgb(126, 143, 112));
         g.DrawEllipse(edge, 18, 13, 72, 72);
-        var angle = (135 + _value * 270) * Math.PI / 180;
+        var angle = (135 + Step * 270.0 / MaxStep) * Math.PI / 180;
         using var needle = new Pen(Color.FromArgb(224, 225, 184), 4);
         g.DrawLine(needle, center.X + (float)Math.Cos(angle) * 22, center.Y + (float)Math.Sin(angle) * 22,
             center.X + (float)Math.Cos(angle) * 32, center.Y + (float)Math.Sin(angle) * 32);
