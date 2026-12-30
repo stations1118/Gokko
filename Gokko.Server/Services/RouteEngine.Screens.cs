@@ -851,10 +851,10 @@ public sealed partial class RouteEngine
     }
 
     /// <summary>
-    /// 列車走行位置（passenger.html）で列車を押したとき: 行き先・編成（車両ごとの形式）と、お客様が乗り降りする駅の定刻着・到着見込み。
+    /// 列車走行位置（passenger.html）で列車を押したとき: 行き先・編成（車両運用の割り当て。PassengerCars）と、お客様が乗り降りする駅の定刻着・到着見込み。
     /// 信号場は出さない。打ち切りの駅で終える。在線していない列車は null。
     /// </summary>
-    public object? PassengerTrain(string train)
+    public object? PassengerTrain(string train, PassengerCars cars)
     {
         lock (_lock)
         {
@@ -911,7 +911,7 @@ public sealed partial class RouteEngine
                 // 行き先は時刻表の行き先。司令が途中で打ち切りにしたときだけ、打ち切りの駅
                 if (!dia.Stops.Any(s => s.StationId is { } sid && _central.StopOverride(train, sid) == "打ち切り") && dia.Dest.Length > 0) dest = dia.Dest;
             }
-            return new { train, dest, nonPassenger, cars = run.Player.CarModels, averageOccupancy = run.Player.AverageOccupancy, stops = rows };
+            return new { train, dest, nonPassenger, cars = cars.Cars, formation = cars.Formation, averageOccupancy = run.Player.AverageOccupancy, stops = rows };
         }
     }
 

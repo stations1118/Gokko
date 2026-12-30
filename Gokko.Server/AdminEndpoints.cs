@@ -495,8 +495,12 @@ public static class AdminEndpoints
         dia.MapGet("/load", (ServerLoad load, ResponseCache cache) => cache.GetVersioned("load", load.Version, load.View)); // サーバーの負荷（見るだけ）
 
         // 列車走行位置（passenger.html。お客様向け）。見るだけで、合言葉なしで誰でも見られる。信号場の発車案内は出さない
-        app.MapGet("/api/passenger/train", (string train, RouteEngine engine) =>
-            engine.PassengerTrain(train) is { } info ? Results.Ok(info) : Results.NotFound());
+        app.MapGet("/api/passenger/train", (string train, RouteEngine engine, RailData rail, CarAssign assign) =>
+        {
+            // CarAssign は RouteEngine のロックの外で読む
+            var cars = PassengerCars.Of(assign.OfTrain(train, rail.DiaOf(train)?.Unyo ?? Gokko.Common.Unyo.FromTrain(train)));
+            return engine.PassengerTrain(train, cars) is { } info ? Results.Ok(info) : Results.NotFound();
+        });
         app.MapGet("/api/passenger/positions", (RouteEngine engine, ResponseCache cache) =>
             cache.Get("passenger-positions", TimeSpan.FromSeconds(4), engine.PassengerPositions));
         app.MapGet("/api/passenger/departures/{id}", (string id, RailData rail, RouteEngine engine, ResponseCache cache) =>
