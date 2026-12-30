@@ -122,7 +122,7 @@ public static class PanelOpposingCheck
         public string EnvironmentName { get; set; } = "Test";
     }
 
-    private sealed class World : IDisposable
+    internal sealed class World : IDisposable
     {
         private readonly PlayerRegistry _players;
         private readonly CentralControl _central;
@@ -130,11 +130,14 @@ public static class PanelOpposingCheck
         private readonly RelayPanels _panels;
         private readonly Dictionary<string, string[]> _at = new();
 
-        public World(string root, string temp)
+        public RouteEngine Routes => _routes;
+        public RailData Rail { get; }
+
+        public World(string root, string temp, TimeSpan? time = null)
         {
             var dir = Path.Combine(root, "Gokko.Server", "Data");
             var data = GameData.Load(dir);
-            var rail = RailData.Load(dir, data.Line);
+            var rail = Rail = RailData.Load(dir, data.Line);
             var clock = new GameClock();
             _central = new CentralControl(clock);
             _players = new PlayerRegistry(data, _central);
@@ -142,7 +145,7 @@ public static class PanelOpposingCheck
             _routes = new RouteEngine(rail, new RunTimeModel(rail), _central, _players, log, clock, new ConnectionTable(rail), new CrewRoster(temp), new EventStops());
             _panels = new RelayPanels(new Env(Path.Combine(root, "Gokko.Server", "wwwroot")), _players, _central, log, NullLogger<RelayPanels>.Instance, rail);
             _central.SetDiaMode(true);
-            clock.Set(new TimeSpan(16, 16, 30), false);
+            clock.Set(time ?? new TimeSpan(16, 16, 30), false);
         }
 
         public void At(string train, params string[] circuits)
@@ -163,6 +166,24 @@ public static class PanelOpposingCheck
             Op("signal", lever, side);
             if (s.Data.Routes.First(r => r.Lever == lever && r.Side == side).Dest is { } d) Op("dest", d);
         }
+
+        /// <summary>駅を盤で扱う（鍵を差して、取り扱う範囲を全部受け取る）。</summary>
+        public RelayStation Local(string station)
+        {
+            _central.SetMode(station, "local");
+            var s = _panels.Get(station)!;
+            Op(station, "key", "insert"); Op(station, "key", "turn", "R");
+            foreach (var a in s.Data.Areas) Op(station, "area", a.Id, "R");
+            return s;
+        }
+
+        public void Op(string station, string op, string id, string? to = null)
+        {
+            if (_panels.Get(station)!.Operate(op, id, to, true, null) is { } e) throw new InvalidOperationException($"{station} {op} {id}: {e}");
+        }
+
+        public void Leave(string train) { _at.Remove(train); _players.Remove(train); }
+        public bool Joined(string train) => _players.Snapshot().Any(p => p.ConnectionId == train && p.TrackCircuits.Count > 0);
 
         /// <summary>駅を人間卒業モードで扱い、進路を取る。</summary>
         public void Graduate(string station, string route)
@@ -189,7 +210,7 @@ public static class PanelOpposingCheck
                 foreach (var (train, circuits) in _at)
                     _players.ApplyReport(train, new ClientReport
                     {
-                        TrainNumber = train, TrainNumberTyped = true, TrainCrewConnected = true, InGame = true, Speed = circuits[0].StartsWith("TH6") ? 0 : 40, TrackCircuits = [.. circuits],
+                        TrainNumber = train.Replace(PlayerRegistry.AiPrefix, ""), TrainNumberTyped = true, TrainCrewConnected = true, InGame = true, Speed = circuits[0].StartsWith("TH6") ? 0 : 40, TrackCircuits = [.. circuits],
                         GameRoutes = (_routes.GetOutput(train)?.Routes ?? []).Select(r => new RouteKey { Interlocking = r.Interlocking, RouteName = r.RouteName }).ToList()
                     });
                 _routes.Tick();

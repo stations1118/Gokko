@@ -1,5 +1,5 @@
 {
-  "_": "新野崎（TH67）の信号制御盤のデータ（下書き。盤面の元データと連動データから自動で組んだもの）。発点てこと着点ボタンで進路を構成する。座標は盤の画素。回路・進路・接近区間は Data/Interlockings.json に合わせる",
+  "_": "新野崎（TH67）の信号制御盤のデータ（下書き。盤面の元データと連動データから自動で組んだもの）。発点てこと着点ボタンで進路を構成する。誘導のてこ 4LZ・5LZ（ピンク）は、入換信号機 21L・22L を誘導信号機に見立てて、番線に列車がいても開ける。座標は盤の画素。回路・進路・接近区間は Data/Interlockings.json に合わせる",
   "id": "TH67",
   "name": "新野崎",
   "interlock": "新野崎連動装置",
@@ -30,11 +30,13 @@
     {"n": "6", "side": "R", "kind": "main", "at": [1280, 660]},
     {"n": "7", "side": "R", "kind": "main", "at": [1280, 800]},
     {"n": "25", "side": "L", "kind": "shunt", "at": [2410, 380]},
-    {"n": "21", "side": "L", "kind": "shunt", "at": [1655, 660]},
-    {"n": "22", "side": "L", "kind": "shunt", "at": [1655, 800]},
-    {"n": "4", "side": "L", "kind": "main", "at": [1540, 660]},
-    {"n": "5", "side": "L", "kind": "main", "at": [1540, 800]},
-    {"n": "10", "side": "L", "kind": "main", "at": [2540, 660]}
+    {"n": "21", "side": "L", "kind": "shunt", "at": [1606, 660]},
+    {"n": "22", "side": "L", "kind": "shunt", "at": [1606, 800]},
+    {"n": "4", "side": "L", "kind": "main", "at": [1502, 660]},
+    {"n": "5", "side": "L", "kind": "main", "at": [1502, 800]},
+    {"n": "10", "side": "L", "kind": "main", "at": [2540, 660]},
+    {"n": "4LZ", "label": "4", "side": "L", "kind": "callOn", "at": [1710, 660]},
+    {"n": "5LZ", "label": "5", "side": "L", "kind": "callOn", "at": [1710, 800]}
   ],
   "destButtons": [
     {"id": "T", "at": [390, 660]},
@@ -42,8 +44,8 @@
     {"id": "B", "at": [1050, 520]},
     {"id": "C", "at": [1050, 660]},
     {"id": "D", "at": [1050, 800]},
-    {"id": "SC", "at": [1775, 660]},
-    {"id": "SD", "at": [1775, 800]},
+    {"id": "SC", "at": [1800, 660]},
+    {"id": "SD", "at": [1800, 800]},
     {"id": "E", "at": [2670, 380]},
     {"id": "S", "at": [2340, 520]}
   ],
@@ -65,7 +67,9 @@
     {"name": "4L", "lever": "4", "side": "L", "dest": "C", "points": {"34": "N"}, "circuits": ["TH67_4LT"], "approach": ["下り143T", "下り137T", "TH67_10LT", "TH67_35イT", "TH67_34T"], "approachTime": 60, "stops": ["25LC", "21L", "6R"], "approachIf": [{"circuits": ["下り143T", "下り137T"], "signals": ["10LC"]}, {"circuits": ["TH67_10LT", "TH67_35イT"], "points": {"35": "N", "34": "N"}}, {"circuits": ["TH67_34T"], "points": {"34": "N"}}]},
     {"name": "5L", "lever": "5", "side": "L", "dest": "D", "points": {"34": "R"}, "circuits": ["TH67_5LT"], "approach": ["下り143T", "下り137T", "TH67_10LT", "TH67_35イT", "TH67_34T"], "approachTime": 60, "stops": ["25LD", "22L", "3L", "7R"], "approachIf": [{"circuits": ["TH67_10LT", "TH67_35イT"], "points": {"35": "N", "34": "R"}}, {"circuits": ["TH67_34T"], "points": {"34": "R"}}, {"circuits": ["下り143T", "下り137T"], "signals": ["10LD"]}]},
     {"name": "21L", "lever": "21", "side": "L", "dest": "C", "points": {"34": "N"}, "circuits": ["TH67_4LT"], "approach": ["TH67_23RT", "TH67_36ロT", "TH67_36イT", "TH67_35ロT", "TH67_35イT", "TH67_34T"], "approachTime": 30, "stops": ["4L", "25LC", "2L", "6R"], "approachIf": [{"circuits": ["TH67_23RT", "TH67_36ロT", "TH67_36イT", "TH67_35ロT", "TH67_35イT", "TH67_34T"], "signals": ["25LC"]}]},
-    {"name": "22L", "lever": "22", "side": "L", "dest": "D", "points": {"34": "R"}, "circuits": ["TH67_5LT"], "approach": ["TH67_23RT", "TH67_36ロT", "TH67_36イT", "TH67_35ロT", "TH67_35イT", "TH67_34T"], "approachTime": 30, "stops": ["5L", "25LD", "3L", "7R"], "approachIf": [{"circuits": ["TH67_23RT", "TH67_36ロT", "TH67_36イT", "TH67_35ロT", "TH67_35イT", "TH67_34T"], "signals": ["25LD"]}]}
+    {"name": "4LZ", "lever": "4LZ", "side": "L", "gameName": "21L", "callOn": true, "points": {"34": "N"}, "circuits": ["TH67_4LT"], "groupTimes": [30], "approach": ["TH67_10LT", "TH67_35イT", "TH67_34T"], "approachTime": 30, "stops": ["4L", "25LC", "2L", "6R", "21L"], "approachIf": [{"circuits": ["TH67_10LT", "TH67_35イT"], "points": {"35": "N", "34": "N"}}, {"circuits": ["TH67_34T"], "points": {"34": "N"}}]},
+    {"name": "22L", "lever": "22", "side": "L", "dest": "D", "points": {"34": "R"}, "circuits": ["TH67_5LT"], "approach": ["TH67_23RT", "TH67_36ロT", "TH67_36イT", "TH67_35ロT", "TH67_35イT", "TH67_34T"], "approachTime": 30, "stops": ["5L", "25LD", "3L", "7R"], "approachIf": [{"circuits": ["TH67_23RT", "TH67_36ロT", "TH67_36イT", "TH67_35ロT", "TH67_35イT", "TH67_34T"], "signals": ["25LD"]}]},
+    {"name": "5LZ", "lever": "5LZ", "side": "L", "gameName": "22L", "callOn": true, "points": {"34": "R"}, "circuits": ["TH67_5LT"], "groupTimes": [30], "approach": ["TH67_10LT", "TH67_35イT", "TH67_34T"], "approachTime": 30, "stops": ["5L", "25LD", "3L", "7R", "22L"], "approachIf": [{"circuits": ["TH67_10LT", "TH67_35イT"], "points": {"35": "N", "34": "R"}}, {"circuits": ["TH67_34T"], "points": {"34": "R"}}]}
   ],
   "signalHeads": [
     {"routes": ["1RA"], "type": "2", "at": [290, 452], "dir": 1},
@@ -82,8 +86,10 @@
     {"routes": ["25LC", "25LD"], "type": "route2l", "at": [2310, 346], "dir": -1},
     {"routes": ["21L"], "type": "shunt", "at": [1400, 694], "dir": -1},
     {"routes": ["4L"], "type": "5-top", "at": [1400, 694], "dir": -1},
+    {"routes": ["4LZ"], "type": "callon", "at": [1400, 694], "dir": -1},
     {"routes": ["22L"], "type": "shunt", "at": [1400, 834], "dir": -1},
     {"routes": ["5L"], "type": "4yy-top", "at": [1400, 834], "dir": -1},
+    {"routes": ["5LZ"], "type": "callon", "at": [1400, 834], "dir": -1},
     {"routes": ["10LC"], "type": "4yg", "at": [2420, 694], "dir": -1},
     {"routes": ["10LD"], "type": "2", "at": [2430, 728], "dir": -1}
   ],
@@ -134,13 +140,11 @@
     {"c": "TH67_36イT", "at": [2209, 520], "when": {"36": "N"}},
     {"c": "TH67_36イT", "at": [2182, 486], "rot": -57.24, "when": {"36": "R"}},
     {"c": "TH67_SST", "at": [2286, 520]},
-    {"c": "TH67_34T", "at": [1471, 660], "when": {"34": "N"}},
-    {"c": "TH67_34T", "at": [1722, 660], "when": {"34": "N"}},
-    {"c": "TH67_34T", "at": [1829, 660], "when": {"34": "N"}},
+    {"c": "TH67_34T", "at": [1432, 660], "when": {"34": "N"}},
+    {"c": "TH67_34T", "at": [1862, 660], "when": {"34": "N"}},
     {"c": "TH67_34T", "at": [1934, 660]},
-    {"c": "TH67_34T", "at": [1475, 800], "when": {"34": "R"}},
-    {"c": "TH67_34T", "at": [1722, 800], "when": {"34": "R"}},
-    {"c": "TH67_34T", "at": [1865, 730], "rot": -57.26, "when": {"34": "R"}},
+    {"c": "TH67_34T", "at": [1432, 800], "when": {"34": "R"}},
+    {"c": "TH67_34T", "at": [1890, 730], "rot": -57.26, "when": {"34": "R"}},
     {"c": "TH67_35イT", "at": [1981, 660]},
     {"c": "TH67_35イT", "at": [2049, 660], "when": {"35": "N"}},
     {"c": "TH67_35イT", "at": [2022, 626], "rot": -57.24, "when": {"35": "R"}},

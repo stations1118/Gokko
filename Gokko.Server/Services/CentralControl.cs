@@ -424,6 +424,12 @@ public sealed class CentralControl(GameClock clock)
     /// <summary>信号制御盤が鎖錠している進路（信号が停止のもの・接近鎖錠の時素の間・列車が通り終わるまでを含む）。RelayPanels が入れる。</summary>
     public Func<IReadOnlyList<(string Interlock, string Route)>> PanelSetRoutes { get; set; } = () => Array.Empty<(string, string)>();
 
+    /// <summary>
+    /// 信号制御盤の誘導てこで、着点の番線の在線を無視して開通させ、ゲームに送っている入換の進路（RelayPanels が入れる）。
+    /// 参加者のゲームでは、この信号機を番線の在線で停止にしない。番線にいる列車のゲームには送らない
+    /// </summary>
+    public Func<IReadOnlySet<(string Interlock, string Route)>> PanelCallOnRoutes { get; set; } = () => new HashSet<(string, string)>();
+
     /// <summary>信号制御盤の方向てこで、駅扱いにしている単線区間の向き（区間 → 向き）。盤が入れ、RouteEngine が区間方向に使う。</summary>
     public Func<IReadOnlyDictionary<(string, string), Dir>> PanelSectionDirs { get; set; } = () => new Dictionary<(string, string), Dir>();
 
@@ -454,10 +460,28 @@ public sealed class CentralControl(GameClock clock)
     /// </summary>
     public bool IsPanelControlled(string station)
     {
-        lock (_lock) return _localStations.Contains(station) && _panelKeys.Contains(station)
-                            || _graduateApplied.Contains(station) && GraduateAllowedLocked(station)
-                            || _releaseHolds.Contains(station);
+        lock (_lock) return PanelOperatedLocked(station) || _releaseHolds.Contains(station);
     }
+
+    /// <summary>
+    /// 信号制御盤か人間卒業モードの画面で、いま人が進路を扱える駅か。駅扱いの開放を申請中なだけの駅と、人間卒業モードへ切替中の駅は含まない
+    /// （まだ人が扱えないので、途中の列車は自動が最後まで進める）。盤のロックを取るので、自分のロックの外で切替中かを見る
+    /// </summary>
+    public bool IsPanelOperated(string station)
+    {
+        lock (_lock)
+        {
+            if (!PanelOperatedLocked(station)) return false;
+            if (_localStations.Contains(station) && _panelKeys.Contains(station)) return true;
+        }
+        return !GraduateSwitching(station);
+    }
+
+    /// <summary>人間卒業モードの切替中（自動の進路がなくなるのを待っている）か。RelayPanels が入れる。</summary>
+    public Func<string, bool> GraduateSwitching { get; set; } = _ => false;
+
+    private bool PanelOperatedLocked(string station) =>
+        _localStations.Contains(station) && _panelKeys.Contains(station) || _graduateApplied.Contains(station) && GraduateAllowedLocked(station);
 
     /// <summary>
     /// 盤で扱っている駅なら、その訳（手動進路構成で断るときの文）。扱っていなければ null。

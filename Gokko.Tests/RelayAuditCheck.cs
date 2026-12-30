@@ -52,7 +52,7 @@ public static partial class RelayCheck
             static bool Together(RelayStationData d, RelayRoute a, RelayRoute b) =>
                 !d.Directions.Any(x => x.Out.Contains(a.Name) && x.In.Contains(b.Name) || x.In.Contains(a.Name) && x.Out.Contains(b.Name))
                 && a.Points.All(p => b.Points.GetValueOrDefault(p.Key, p.Value) == p.Value)
-                && !a.Circuits.Intersect(b.Circuits).Except(a.Overrun).Except(b.Overrun).Any() && !a.Stops.Contains(b.Name) && !b.Stops.Contains(a.Name);
+                && !a.Circuits.Intersect(b.Circuits).Except(a.Overrun).Except(b.Overrun).Any() && !a.Stops.Contains(b.Game) && !b.Stops.Contains(a.Game);
 
             yield return ($"{id}: 進路の全部の組で、競合する組は同時に取れず、競合しない組は両方取れる", () =>
             {
@@ -60,8 +60,9 @@ public static partial class RelayCheck
                 var data = Open().Data;
                 var must = MustConflict.GetValueOrDefault(id, "").Split(' ', StringSplitOptions.RemoveEmptyEntries).SelectMany(x => { var p = x.Split('-'); return new[] { (p[0], p[1]), (p[1], p[0]) }; }).ToHashSet();
                 foreach (var n in must.Select(m => m.Item1)) if (data.Routes.All(r => r.Name != n)) bad.Add($"{n} という進路がない");
-                foreach (var r1 in data.Routes)
-                foreach (var r2 in data.Routes.Where(r => r.Lever != r1.Lever))
+                // 増結車がいるときだけ開く誘導の進路は、在線がないと取れないので、CallOnCheck.cs で見る（ほかの機械的な点検も同じ）
+                foreach (var r1 in data.Routes.Where(r => !r.CoupleOnly))
+                foreach (var r2 in data.Routes.Where(r => r.Lever != r1.Lever && !r.CoupleOnly))
                 {
                     Count("進路の組");
                     var b = Open();
@@ -91,7 +92,7 @@ public static partial class RelayCheck
                 foreach (var dest in data.DestButtons.Select(x => (string?)x.Id).Prepend(null))
                 {
                     Count("てこと着点の組み合わせ");
-                    var want = data.Routes.Where(r => r.Lever == l.N && r.Side == side && (r.ByLever || dest != null && r.HasDest(dest))).ToList();
+                    var want = data.Routes.Where(r => r.Lever == l.N && r.Side == side && !r.CoupleOnly && (r.ByLever || dest != null && r.HasDest(dest))).ToList();
                     if (want.Count > 1) throw new InvalidOperationException($"{l.N}{side}・着点 {dest} に進路が {want.Count} つある");
                     var through = dest == null ? [] : data.Routes.Where(r => r.Lever == l.N && r.Side == side).SelectMany(r => r.Through.Where(t => t.Key == dest).SelectMany(t => new[] { r.Name, t.Value })).ToList();
                     var names = want.Select(r => r.Name).Concat(want.Count == 0 ? through : []).OrderBy(x => x).ToList();
@@ -110,7 +111,7 @@ public static partial class RelayCheck
             yield return ($"{id}: てこを戻した進路の途中に列車が止まっていても、前方の転てつ器は時素で解けない", () =>
             {
                 var bad = new List<string>();
-                foreach (var r in Open().Data.Routes)
+                foreach (var r in Open().Data.Routes.Where(r => !r.CoupleOnly))
                 {
                     var path = r.Circuits.Except(r.Overrun).ToList();
                     for (var i = 0; i < path.Count - 1; i++)   // 着点に入った列車は数えない（着点の区分は時素で解けてよい）
@@ -144,7 +145,7 @@ public static partial class RelayCheck
             yield return ($"{id}: 接近鎖錠は、接近区間の条件がそろっているときだけかかる", () =>
             {
                 var bad = new List<string>();
-                foreach (var r in Open().Data.Routes)
+                foreach (var r in Open().Data.Routes.Where(r => !r.CoupleOnly))
                 {
                     // 条件のない回路は、いつでもかかる
                     foreach (var c in r.Approach.Where(c => !r.ApproachIf.Any(a => a.Circuits.Contains(c))))
@@ -349,6 +350,7 @@ public static partial class RelayCheck
             var b = AuditBoard(root, id, screen);
             var data = b.Data;
             var routes = data.Routes.ToDictionary(r => r.Name);
+            var plain = data.Routes.Where(r => !r.CallOn).ToList();   // 誘導の進路は在線があっても開くので、乱数の操作には入れない（CallOnCheck.cs）
             var trains = new List<(List<string> Path, int At, int Stay)>();   // At: 先頭のいる回路。最後尾は1つ手前
             var points = data.Points.ToDictionary(p => p.N, p => b.Point(p.N));
             var log = new Queue<string>();
@@ -403,7 +405,7 @@ public static partial class RelayCheck
                 {
                     case < 4:
                     {
-                        var r = data.Routes[rnd.Next(data.Routes.Count)];
+                        var r = plain[rnd.Next(plain.Count)];
                         if (rnd.Next(3) == 0) b.Directions(r);
                         if (b.Sig(r.Lever) == "N") b.Lever(r.Lever, r.Side);
                         if (r.Dest != null) b.Dest(rnd.Next(8) == 0 ? data.DestButtons[rnd.Next(data.DestButtons.Count)].Id : r.Dest);
@@ -452,7 +454,7 @@ public static partial class RelayCheck
             foreach (var n in b.Set.Where(n => data.Routes.Any(q => q.Through.ContainsValue(n))).ToList()) { b.Lever(routes[n].Lever, routes[n].Side); b.Lever(routes[n].Lever, "N"); }   // 総括制御で保っている進路は、そのてこを扱って戻す
             b.Wait(65); Say("全部戻す"); Check();
             b.Need(b.Set.Count == 0 && b.LitCount == 0 && data.SignalLevers.All(l => b.Request(l.N) == ""), $"全部戻しても {string.Join("・", b.Set)} が残る{Where()}");
-            foreach (var r in data.Routes)
+            foreach (var r in plain)
             {
                 b.Directions(r); b.Take(r); b.Lever(r.Lever, "N"); b.Wait(1);
                 b.Need(b.Set.Count == 0, $"{r.Name} を取り直して戻しても残る{Where()}");
