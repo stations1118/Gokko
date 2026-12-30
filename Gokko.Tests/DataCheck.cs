@@ -332,7 +332,9 @@ public static class DataCheck
                     foreach (var p in ps.EnumerateObject().Where(p => !points.Contains(p.Name)))
                         Err("盤の部品", id, name, $"進路の転てつ器 {p.Name} が、盤の転てつ器にありません");
 
-                if (!have.TryGetValue(name, out var ir)) { Err("進路の名前", id, name, $"盤（{file}）の進路が、進路のデータ（Interlockings.json）にありません"); continue; }
+                // 誘導の進路は、gameName の入換の進路を開ける。接近の回路は、誘導で入る列車が来る側に合わせてあるので比べない
+                var callOn = Str(r, "gameName") is { Length: > 0 };
+                if (!have.TryGetValue(callOn ? Str(r, "gameName") : name, out var ir)) { Err("進路の名前", id, name, $"盤（{file}）の進路が、進路のデータ（Interlockings.json）にありません"); continue; }
                 // 通る回路。盤の進路は、過走防護の回路（overrun）も circuits に入れている（鎖錠のため。ラインライトは点けない）ので、除いて比べる。
                 // 進路のデータ（自動進路構成・自動運転列車が使う）は、行き先の回路までにして、その先の過走防護の回路を入れない決まり。
                 // ゲームの進路のデータどおりに残すと決めた進路は、data-known.txt に理由と一緒に書いてある
@@ -354,7 +356,7 @@ public static class DataCheck
                         if (!circuits.Contains(c)) Err("回路の名前", id, name, $"盤の進路の条件つきの接近の回路 {c} が、回路の一覧にありません");
                     }
                 var ia = ir.Approach.ToHashSet();
-                if (!pa.SetEquals(ia))
+                if (!callOn && !pa.SetEquals(ia))
                     Diff("接近の回路", id, name, $"盤だけ: {Join(pa.Except(ia))}　進路のデータだけ: {Join(ia.Except(pa))}");
             }
             foreach (var n in have.Keys.Where(n => !panelRoutes.Contains(n)))

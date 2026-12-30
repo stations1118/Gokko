@@ -52,7 +52,7 @@ public static partial class RelayCheck
             static bool Together(RelayStationData d, RelayRoute a, RelayRoute b) =>
                 !d.Directions.Any(x => x.Out.Contains(a.Name) && x.In.Contains(b.Name) || x.In.Contains(a.Name) && x.Out.Contains(b.Name))
                 && a.Points.All(p => b.Points.GetValueOrDefault(p.Key, p.Value) == p.Value)
-                && !a.Circuits.Intersect(b.Circuits).Except(a.Overrun).Except(b.Overrun).Any() && !a.Stops.Contains(b.Name) && !b.Stops.Contains(a.Name);
+                && !a.Circuits.Intersect(b.Circuits).Except(a.Overrun).Except(b.Overrun).Any() && !a.Stops.Contains(b.Game) && !b.Stops.Contains(a.Game);
 
             yield return ($"{id}: 進路の全部の組で、競合する組は同時に取れず、競合しない組は両方取れる", () =>
             {
@@ -349,6 +349,7 @@ public static partial class RelayCheck
             var b = AuditBoard(root, id, screen);
             var data = b.Data;
             var routes = data.Routes.ToDictionary(r => r.Name);
+            var plain = data.Routes.Where(r => !r.CallOn).ToList();   // 誘導の進路は在線があっても開くので、乱数の操作には入れない（CallOnCheck.cs）
             var trains = new List<(List<string> Path, int At, int Stay)>();   // At: 先頭のいる回路。最後尾は1つ手前
             var points = data.Points.ToDictionary(p => p.N, p => b.Point(p.N));
             var log = new Queue<string>();
@@ -403,7 +404,7 @@ public static partial class RelayCheck
                 {
                     case < 4:
                     {
-                        var r = data.Routes[rnd.Next(data.Routes.Count)];
+                        var r = plain[rnd.Next(plain.Count)];
                         if (rnd.Next(3) == 0) b.Directions(r);
                         if (b.Sig(r.Lever) == "N") b.Lever(r.Lever, r.Side);
                         if (r.Dest != null) b.Dest(rnd.Next(8) == 0 ? data.DestButtons[rnd.Next(data.DestButtons.Count)].Id : r.Dest);
@@ -452,7 +453,7 @@ public static partial class RelayCheck
             foreach (var n in b.Set.Where(n => data.Routes.Any(q => q.Through.ContainsValue(n))).ToList()) { b.Lever(routes[n].Lever, routes[n].Side); b.Lever(routes[n].Lever, "N"); }   // 総括制御で保っている進路は、そのてこを扱って戻す
             b.Wait(65); Say("全部戻す"); Check();
             b.Need(b.Set.Count == 0 && b.LitCount == 0 && data.SignalLevers.All(l => b.Request(l.N) == ""), $"全部戻しても {string.Join("・", b.Set)} が残る{Where()}");
-            foreach (var r in data.Routes)
+            foreach (var r in plain)
             {
                 b.Directions(r); b.Take(r); b.Lever(r.Lever, "N"); b.Wait(1);
                 b.Need(b.Set.Count == 0, $"{r.Name} を取り直して戻しても残る{Where()}");

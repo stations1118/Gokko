@@ -70,7 +70,7 @@ public static partial class RelayCheck
                 yield return ($"{id} ラインライト全進路（{mode}）", () =>
                 {
                     var bad = new List<string>();
-                    foreach (var r in new Board(root, id, false, "relaypanel").Data.Routes)
+                    foreach (var r in new Board(root, id, false, "relaypanel").Data.Routes.Where(r => !(r.CallOn && mode[0] == '集')))
                     {
                         var path = TrainPath(r, links);
                         if (path == null) { bad.Add($"{r.Name} の通り道が決まらない"); continue; }
@@ -117,7 +117,7 @@ public static partial class RelayCheck
 
             yield return ($"{id} ラインライト全進路（取り消した進路が、だれかのゲームに残っている）", () =>
             {
-                foreach (var r in new Board(root, id, false, "relaypanel").Data.Routes)
+                foreach (var r in new Board(root, id, false, "relaypanel").Data.Routes.Where(r => !r.CallOn))
                 {
                     // 自動の進路をサーバーが取り消した。ゲームの一覧には残っている。集中のまま・駅扱いに切り替えたあと
                     var b = new Board(root, id, false, "relaypanel", key: false);

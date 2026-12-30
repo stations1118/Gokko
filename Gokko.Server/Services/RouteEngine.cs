@@ -898,6 +898,8 @@ public sealed partial class RouteEngine
         /// <summary>連結: 番線の手前の回路（大道寺 44T・45T、新野崎 34T）。列車がここに入って止まってから、番線へ入る入換信号機を開ける。</summary>
         public string? CoupleStopAt { get; set; }
         public bool CoupleSecondRequested { get; set; }
+        /// <summary>連結: 信号制御盤の誘導てこで、番線へ入る入換信号機が開いた（人が取ったので Requests には入らない）。</summary>
+        public bool CoupleByPanel { get; set; }
         /// <summary>連結: 駅扱いの「誘導開通」。止まるのを待たずに、番線の場内も開ける。</summary>
         public bool CoupleGuide { get; set; }
         /// <summary>連結: 列車が止まった時刻（番線の場内の手前・番線の中）。完全に止まったことを確かめるのに使う。</summary>
@@ -1969,6 +1971,10 @@ public sealed partial class RouteEngine
         !r.Released && r.CancelledUtc == null && !r.Entered
         && _data.ClearTimes.TryGetValue($"{r.Def.Interlock}/{r.Def.Name}", out var sec)
         && (r.SeenUtc is not { } seen || (now - seen).TotalSeconds * _clock.Speed < sec);
+
+    /// <summary>信号制御盤の誘導てこで開けた入換信号機（番線の在線で停止にしない）。</summary>
+    public HashSet<string> CallOnSignals() =>
+        _central.PanelCallOnRoutes().Select(k => _data.Routes.GetValueOrDefault(k)?.Signal ?? "").Where(s => s.Length > 0).ToHashSet();
 
     public List<string> LeverStopSignals()
     {
@@ -4059,6 +4065,9 @@ public sealed partial class RouteEngine
             ? _runs.Values.FirstOrDefault(r => r != run && r.Train == "連" + run.Train && r.Player.TrackCircuits.Contains(tc))
             : null;
 
+    /// <summary>連結で番線へ入る進路を、人が信号制御盤（人間卒業モードの画面）で開ける駅か。自動では開けない。</summary>
+    private bool CoupleByHand(TrainRun run, StationRun st) => PanelControlled(run, st) && _central.IsPanelOperated(st.St.Id);
+
     private void UpdateCoupling(TrainRun run, StationRun st, Dictionary<string, TrainRun> occupied, DateTime now)
     {
         st.CouplePartner = null;
@@ -4075,7 +4084,7 @@ public sealed partial class RouteEngine
             if (partners.Count > 0 && !run.Player.TrackCircuits.Contains(tc)) st.CoupleWaiting = partners[0].Train;
             // 場内を取ったあと増結車がいなくなった（消えた）: 番線がもう空いていれば、ふつうに番線へ入る進路を開ける
             // （番線にまだ何かいるうちは開けない）
-            if (partners.Count == 0 && (st.CoupleSecond != null || st.CoupleNoShunt) && !st.CoupleSecondRequested && FirstStageRequested(st)
+            if (partners.Count == 0 && (st.CoupleSecond != null || st.CoupleNoShunt) && !st.CoupleSecondRequested && !CoupleByHand(run, st) && FirstStageRequested(st)
                 && !occupied.ContainsKey(tc)
                 && (st.IsStart ? st.CoupleSecond : st.ArrivePath.Count > 0 ? st.ArrivePath[^1] : null) is { } rest)
             {
@@ -4087,15 +4096,28 @@ public sealed partial class RouteEngine
         }
         st.CouplePartner = partner;
 
+        // 盤で扱う駅: 番線へ入る入換信号機は、誘導てこを倒すまで開けない。盤で開いたことは、連結したかを決めるのに使う
+        if (!st.CoupleByPanel && _central.PanelCallOnRoutes().Any(k => _data.Routes.TryGetValue(k, out var d) && d.StationId == st.St.Id && d.Circuits.LastOrDefault() == tc))
+        {
+            st.CoupleByPanel = true;
+            _log.Note($"連結: {run.Train} {st.St.Name} 信号制御盤の誘導てこで、番線へ入る進路が開きました（増結車 {partner.Train}）");
+        }
+        if (!st.CoupleSecondRequested && CoupleByHand(run, st) && !st.CoupleByPanel)
+        {
+            if (FirstStageRequested(st)) st.ArriveWait = PanelWait;
+            return;
+        }
+
         // 入換信号機のない番線: 番線へ入る進路は開けない
-        if (st.CoupleNoShunt && !st.CoupleSecondRequested)
+        if (st.CoupleNoShunt && !st.CoupleSecondRequested && !st.CoupleByPanel)
         {
             if (FirstStageRequested(st)) st.ArriveWait = "連結: この番線へ入る入換信号機がないので、番線へは入れません";
             return;
         }
 
         // 番線へ入る入換信号機: 先の進路を取ったあと、列車が番線の手前の回路に入って完全に止まってから開ける（駅扱いの誘導開通なら、止まるのを待たない）
-        if (st.CoupleSecond is { } second && !st.CoupleSecondRequested)
+        // 誘導てこで番線に入ったあと盤扱いをやめたときは、もう開ける進路がないので、連結が終わるのを見る
+        if (st.CoupleSecond is { } second && !st.CoupleSecondRequested && !CoupleByHand(run, st) && !(st.CoupleByPanel && run.Player.TrackCircuits.Contains(tc)))
         {
             if (!FirstStageRequested(st)) return;
             if (!st.CoupleGuide)
@@ -4120,7 +4142,7 @@ public sealed partial class RouteEngine
         }
 
         // ユーザーの列車: 番線に入りきって、しばらく止まっていたら連結したとする（自動運転列車は AiTrains が決める）
-        if (st.CoupleSecondRequested && !PlayerRegistry.IsVirtual(run.ConnId)
+        if ((st.CoupleSecondRequested || st.CoupleByPanel) && !PlayerRegistry.IsVirtual(run.ConnId)
             && run.Player.TrackCircuits.Count > 0 && run.Player.TrackCircuits.All(c => c == tc))
         {
             if (run.Player.Speed < StopSpeedKmh) st.CoupleStoppedUtc ??= now;
@@ -5241,7 +5263,7 @@ public sealed partial class RouteEngine
                 } : m.Route).ToList();
 
             // 信号制御盤で開通させている進路も、全員のゲームに写す（盤の信号が進行の間だけ。列車が進路に入ったら一覧から外れ、クライアントが取り消す）
-            foreach (var p in _central.PanelRoutes())
+            foreach (var p in PanelRoutesFor(run.Player.TrackCircuits))
             {
                 if (mine.Contains((p.Interlocking, p.RouteName)) || list.Any(r => r.Interlocking == p.Interlocking && r.RouteName == p.RouteName)) continue;
                 list.Add(p.UseTrainType ? new RouteCommand
@@ -5257,6 +5279,19 @@ public sealed partial class RouteEngine
             _mirroredTo[connId] = sent;
             return list;
         }
+    }
+
+    /// <summary>
+    /// 盤で開通させている進路のうち、circuits にいる列車のゲームに写すもの。誘導てこの進路は、番線にいる列車（増結車など）のゲームには写さない
+    /// （自分のいる回路の進路は、ゲームの連動が断って取り消せなくなる）。読む間に盤が進路を開けても漏らさないように、誘導の一覧は前後で2回読む
+    /// </summary>
+    private List<RouteCommand> PanelRoutesFor(IReadOnlyCollection<string> circuits)
+    {
+        var before = _central.PanelCallOnRoutes();
+        var routes = _central.PanelRoutes().ToList();
+        var after = _central.PanelCallOnRoutes();
+        return routes.Where(p => (p.Interlocking, p.RouteName) is var k
+            && !((before.Contains(k) || after.Contains(k)) && _data.Routes.TryGetValue(k, out var d) && d.Circuits.Any(circuits.Contains))).ToList();
     }
 
     /// <summary>
@@ -5277,7 +5312,7 @@ public sealed partial class RouteEngine
         lock (_lock)
         {
             foreach (var m in _mirror.Where(m => Near(m.Zone))) Add(m.Route, _runs.GetValueOrDefault(m.Conn));
-            foreach (var p in _central.PanelRoutes().Where(p => interlocks.Contains(p.Interlocking))) Add(p, RunByTrain(p.TrainNumber));
+            foreach (var p in PanelRoutesFor(circuits).Where(p => interlocks.Contains(p.Interlocking))) Add(p, RunByTrain(p.TrainNumber));
         }
 
         var open = routes.Select(r => (r.Interlocking, r.RouteName)).ToHashSet();

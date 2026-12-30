@@ -15,6 +15,8 @@ namespace Gokko.Server.Services;
 //  ・接近区間に列車がいるときに戻すと、時素（進路の approachTime 秒）が過ぎてから解ける。時素の間に列車が進路に入ったら進路区分鎖錠に移る
 //  ・進路区分鎖錠: 列車が進路に入ってから戻すと、列車が通り終わった区分から解ける。列車がいる区分と、その先の区分は鎖錠したまま
 //    列車が入ったあとに戻したてこ（着点ボタン式）を倒し直しても、前の進路は生き返らない。着点ボタンを押した次の進路が、要る回路と転てつ器が解けしだい開通する
+//  ・誘導てこ（進路の callOn）: 倒すと（dest のある進路は、続けて着点ボタンを押すと）、入換信号機（進路の gameName）をゲームに開通させる。着点の番線の在線だけを
+//    無視し、転てつ器の向き・競合する進路・ほかの回路の在線は、ふつうの進路と同じに確かめる。はじめはキャップをかぶせておく
 //  ・保留鎖錠は入れない
 //  ・一斉停止: 全部の信号が停止になる。進路は残る
 
@@ -72,7 +74,7 @@ public sealed class RelayPoint
     public List<string> Circuits { get; set; } = new();
     public IEnumerable<string> All => Circuits.Count > 0 ? Circuits : new[] { Circuit };
 }
-public sealed class RelayLever { public string N { get; set; } = ""; public string Side { get; set; } = "R"; public string? Area { get; set; } }
+public sealed class RelayLever { public string N { get; set; } = ""; public string Kind { get; set; } = ""; public string Side { get; set; } = "R"; public string? Area { get; set; } }
 public sealed class RelayDest { public string Id { get; set; } = ""; public string? Area { get; set; } }
 /// <summary>接近ボタン。circuits に列車が入ると鳴る。when は「ほかの駅の進路（"連動装置/進路"）がゲームで開通しているときだけ見る回路」
 /// （例: 江ノ原信号場で大道寺へ向かう進路が出ているときだけ、江ノ原の回路で鳴らす。車庫へ入る列車では鳴らさない）。</summary>
@@ -113,14 +115,21 @@ public sealed class RelayApproachIf
     public Dictionary<string, string> OtherPoints { get; set; } = new();
 }
 
-/// <summary>盤に渡す列車1本の在線: いまいる回路と、少し前（60秒以内）からいままでに踏んだ回路。</summary>
-public sealed record RelayTrain(HashSet<string> Occ, HashSet<string> Touched);
+/// <summary>盤に渡す列車1本の在線: いまいる回路と、少し前（60秒以内）からいままでに踏んだ回路。Id は接続ID、Number は列番（誘導の進路が、番線にいた列車と入ってきた列車を見分ける）。</summary>
+public sealed record RelayTrain(HashSet<string> Occ, HashSet<string> Touched, string Id = "", string Number = "");
 
 public sealed class RelayRoute
 {
     public string Name { get; set; } = "";
     public string Lever { get; set; } = "";
     public string Side { get; set; } = "R";
+    /// <summary>ゲームの進路の名前（Interlockings.json）。書かなければ name と同じ。誘導の進路だけに書く（11LZ は入換 27L を開通させる）。</summary>
+    public string? GameName { get; set; }
+    [JsonIgnore] public string Game => GameName ?? Name;
+    /// <summary>誘導の進路: 着点の番線に列車がいても開通する。</summary>
+    public bool CallOn { get; set; }
+    /// <summary>誘導の進路が在線を無視する回路（着点の番線）。誘導でない進路は null。</summary>
+    [JsonIgnore] public string? CallOnTrack => CallOn ? Circuits.LastOrDefault(c => !Overrun.Contains(c)) : null;
     /// <summary>着点ボタン。書かない進路は進路てこ式で、てこを倒すだけで構成する。</summary>
     public string? Dest { get; set; }
     [JsonIgnore] public bool ByLever => string.IsNullOrEmpty(Dest);
@@ -243,6 +252,8 @@ public sealed class RelayStation
         public long[] OccSince = [];   // 区分に列車が入った時刻（時間解錠に使う。0 = まだ）
         public bool Spent;             // 列車が入ったあとにてこを戻した進路（進路てこ式は、解けた区分があるとき）。てこを倒し直しても生き返らず、通り終わった区分から解けるのを待つだけ
         public bool Hold;              // 総括制御で開通させた進路: てこが定位でも、列車が入るまで保つ
+        public HashSet<string> Before = [];   // 誘導の進路: 開通させたときに着点の番線にいた列車（接続ID と列番）。この列車の在線では、進路に入ったとみなさない
+        public bool BeforeUnknown;            // 同じく、どの列車のものか分からない在線があった
     }
 
     // 接近ボタンの直接の回路（circuits）。単線区間の回路なら、当駅へ向かう向きの列車のときだけ数える。
@@ -331,7 +342,11 @@ public sealed class RelayStation
             .Concat(data.ApproachBells.SelectMany(b => b.Circuits.Concat(b.When.SelectMany(w => w.Circuits.Concat(w.Keep)))))
             // ラインライトだけある回路（館浜の上り6T など、進路にも接近区間にも入らない駅の外の回路）も、在線を赤く点けるので受け取る
             .Concat(data.TrackLamps.Select(l => l.C)).ToHashSet();
-        foreach (var l in data.SignalLevers) _sig[l.N] = "N";
+        foreach (var l in data.SignalLevers)
+        {
+            _sig[l.N] = "N";
+            if (l.Kind == "callOn") _caps.Add("s:" + l.N);   // 誘導てこは、誤操作防止のキャップをかぶせた状態から始める
+        }
         foreach (var p in data.Points) { _ptLever[p.N] = "A"; _point[p.N] = "N"; }
         foreach (var a in data.Areas) _area[a.Id] = "N";
         foreach (var d in data.Directions) _dir[d.N] = _dirSet[d.N] = d.InSide;   // 初めは受ける向き
@@ -420,9 +435,12 @@ public sealed class RelayStation
     /// 盤で取っていない進路が開通しているか（白い灯・信号表示灯）。サーバーが持っている進路のうち、開通を確かめたもの（在線位置の画面の緑と同じ一覧）。
     /// だれかのゲームの一覧に載っているだけでは点けない: 取り消した進路も、列車が接近区間にいる参加者のゲームには残ることがあり、灯が消えなくなる
     /// </summary>
-    private bool AutoOpen(RelayRoute r) => _autoOpen?.Contains(r.Name) ?? InGame(r);
+    private bool AutoOpen(RelayRoute r) => !r.CallOn && !ByCallOn(r) && (_autoOpen?.Contains(r.Name) ?? InGame(r));
 
-    private bool InGame(RelayRoute r) => Data.Interlock.Length > 0 && _otherRoutes.Contains($"{Data.Interlock}/{r.Name}");
+    /// <summary>この入換の進路を、盤の誘導てこが開通させている（ゲームの一覧にあっても、自動の進路ではない）。</summary>
+    private bool ByCallOn(RelayRoute r) => !r.CallOn && _set.Keys.Any(n => _routes[n].CallOn && _routes[n].Game == r.Name);
+
+    private bool InGame(RelayRoute r) => Data.Interlock.Length > 0 && _otherRoutes.Contains($"{Data.Interlock}/{r.Game}");
 
     /// <summary>自動の進路の、列車がどこまで進んだか（Update のたびに）。ゲームの一覧から消えたら忘れる。</summary>
     private HashSet<string> _enteredBefore = new(); // 前の Update で、列車が入っていた盤の進路
@@ -510,13 +528,55 @@ public sealed class RelayStation
     private bool UsedByOther(string c, RelayRoute self) =>
         _set.Any(kv => kv.Key != self.Name && LiveCircuits(_routes[kv.Key], kv.Value).Contains(c));
 
-    private bool StoppedBy(RelayRoute r) => _set.Keys.Any(n => _routes[n].Stops.Contains(r.Name)) || _opposing(r.Name).Any(_autoOwned.Contains);
+    private bool StoppedBy(RelayRoute r) => _set.Any(kv => _routes[kv.Key].Stops.Contains(r.Game) && !LeadsTo(kv.Key, kv.Value, r)) || _opposing(r.Game).Any(_autoOwned.Contains);
+
+    /// <summary>
+    /// 誘導の進路 r へこれから進む列車が、いま使っている手前の進路か（大道寺の 27L に対する 13LC）。競合する進路だが、列車がもう入っていて、
+    /// その列車のために r を開けるので、鎖錠しない。列車が入る前の手前の進路と、ほかから来る進路は、ふつうに鎖錠する
+    /// </summary>
+    private bool LeadsTo(string name, SetRoute s, RelayRoute r)
+    {
+        var o = _routes[name];
+        return r.CallOn && s.Entered && o.Side == r.Side && o.Circuits.LastOrDefault(c => !o.Overrun.Contains(c)) is { } end && r.Approach.Contains(end) && o.Circuits.Any(_occ.Contains);
+    }
+
+    /// <summary>誘導の進路が開通している間、それと競合する手前の進路は、列車が通り抜けて元に戻っても進行にしない（続く列車を番線の手前へ入れない）。</summary>
+    private bool StoppedByCallOn(RelayRoute r) => _set.Keys.Any(n => n != r.Name && _routes[n].CallOn && _routes[n].Stops.Contains(r.Game));
+
+    // ---- 誘導の進路の在線 ----
+
+    /// <summary>進路を開通させない在線。誘導の進路は、着点の番線の在線を見ない。</summary>
+    private bool Blocked(RelayRoute r, string c) => _occ.Contains(c) && c != r.CallOnTrack;
+
+    /// <summary>着点の番線の在線のうち、どの列車のものか分からないもの（試験の在線など）があるか。</summary>
+    private bool UnknownOcc(string track) => _occ.Contains(track) && (_testOcc.Contains(track) || !_trains.Any(t => t.Occ.Contains(track)));
+
+    /// <summary>この回路に、進路に入った列車がいるか。誘導の進路の着点の番線は、開通させたあとに入ってきた列車だけを数える。</summary>
+    private bool EnteredOcc(RelayRoute r, SetRoute s, string c) => c != r.CallOnTrack ? _occ.Contains(c)
+        : _trains.Any(t => t.Occ.Contains(c) && !s.Before.Contains(t.Id) && !s.Before.Contains(t.Number)) || !s.BeforeUnknown && UnknownOcc(c);
+
+    private SetRoute NewSet(RelayRoute r, long now, bool hold = false)
+    {
+        var n = r.Groups.Count;
+        var s = new SetRoute { WasOcc = new bool[n], Passed = new bool[n], OccSince = new long[n], GoAfter = now + (r.ClearTime ?? 0) * 1000L, Hold = hold };
+        if (r.CallOnTrack is { } track)
+        {
+            foreach (var t in _trains.Where(t => t.Occ.Contains(track))) { s.Before.Add(t.Id); s.Before.Add(t.Number); }
+            s.Before.Remove("");
+            s.BeforeUnknown = UnknownOcc(track);
+        }
+        return s;
+    }
 
     /// <summary>同じ番線から反対向きに出る進路。盤で扱う前に自動・司令員が取った進路が残っている間も、反対向きは開通させない（RailData.OpposingRoutes）。</summary>
     private readonly Func<string, IReadOnlySet<string>> _opposing;
 
     /// <summary>この盤が鎖錠している進路。</summary>
-    public IReadOnlyList<string> SetRoutes { get { lock (_lock) return _set.Keys.ToList(); } }
+    public IReadOnlyList<string> SetRoutes { get { lock (_lock) return _set.Keys.Select(n => _routes[n].Game).Distinct().ToList(); } }
+
+    /// <summary>ゲームに送っている誘導の進路（ゲームの進路の名前）。</summary>
+    public IReadOnlyList<string> CallOnRoutes { get { lock (_lock) return _callOn; } }
+    private List<string> _callOn = new();
 
     /// <summary>てこを戻していて、列車が着点の区分に入り、その手前の区分を全部通り終わった。</summary>
     private bool OnlyDestLeft(RelayRoute r, SetRoute s) => s.Entered && Back(r) && s.OccSince[^1] > 0 && s.Passed.SkipLast(1).All(x => x);
@@ -609,13 +669,13 @@ public sealed class RelayStation
         if (!DirectionOk(r) || !SectionOk(r)) return false;
         if (_set.ContainsKey(r.Name)) return false;   // 同じ進路の前の列車がまだ通り終わっていない（Spent）
         foreach (var (p, need) in r.Points) if (_point[p] != need || _moving.ContainsKey(p)) return false;
-        if (r.Circuits.Any(c => _occ.Contains(c) || !r.Overrun.Contains(c) && UsedByOther(c, r))) return false;
+        if (r.Circuits.Any(c => Blocked(r, c) || !r.Overrun.Contains(c) && UsedByOther(c, r))) return false;
         return !StoppedBy(r);
     }
 
     private bool Feasible(RelayRoute r, Dictionary<string, string> claims)
     {
-        if (r.Circuits.Any(c => _occ.Contains(c) || !r.Overrun.Contains(c) && UsedByOther(c, r)) || StoppedBy(r) || !SectionOk(r)) return false;
+        if (r.Circuits.Any(c => Blocked(r, c) || !r.Overrun.Contains(c) && UsedByOther(c, r)) || StoppedBy(r) || !SectionOk(r)) return false;
         foreach (var (p, need) in r.Points)
         {
             var lev = _ptLever[p];
@@ -658,9 +718,10 @@ public sealed class RelayStation
                 if (!_gameIds.TryGetValue(key, out var gid)) _gameIds[key] = gid = Interlocked.Increment(ref _gameIdSeq);
                 list.Add(new RouteCommand { Id = gid, Interlocking = Data.Interlock, RouteName = gw, Indicator = _indicatorOf(gw), StopType = "停車" });
             }
-            list.Add(new RouteCommand { Id = id, Interlocking = Data.Interlock, RouteName = r.Name, Indicator = r.Departure ? "" : _indicatorOf(r.Name), UseTrainType = r.Departure, StopType = "停車" });
+            list.Add(new RouteCommand { Id = id, Interlocking = Data.Interlock, RouteName = r.Game, Indicator = r.Departure ? "" : _indicatorOf(r.Game), UseTrainType = r.Departure, StopType = "停車" });
         }
         _gameRoutes = list;
+        _callOn = Data.Routes.Where(r => r.CallOn && _gameIds.ContainsKey(r.Name)).Select(r => r.Game).ToList();
     }
 
     private void ForgetGameIds(RelayRoute r)
@@ -676,8 +737,8 @@ public sealed class RelayStation
     // 信号を停止に押さえる（HeldRoutes → RouteEngine.ClearTimeStopSignals。自動の進路の clearTimes と同じ仕組み）。
     // 時素がたってから送ると、ゲームでは進路が入った瞬間に信号が進行になり、踏切の警報時分が取れない
     private bool Ready(RelayRoute r) =>
-        _set.TryGetValue(r.Name, out var s) && !Back(r) && !s.Entered && s.ReleaseUntil == null && _allStop == "N" && !r.Circuits.Any(_occ.Contains)
-        && !Opposed(r);
+        _set.TryGetValue(r.Name, out var s) && !Back(r) && !s.Entered && s.ReleaseUntil == null && _allStop == "N" && !r.Circuits.Any(c => Blocked(r, c))
+        && !Opposed(r) && !StoppedByCallOn(r);
 
     /// <summary>
     /// 単線区間へ出る出発進路で、反対側の駅で自動・司令員が、向かい合う出発進路を取っている。開通させるとき（SectionOk）だけでなく、進行にする間も見る:
@@ -823,7 +884,7 @@ public sealed class RelayStation
         foreach (var (name, s) in _set.ToList())
         {
             var r = _routes[name];
-            var occG = r.Groups.Select(g => g.Any(_occ.Contains)).ToArray();
+            var occG = r.Groups.Select(g => g.Any(c => EnteredOcc(r, s, c))).ToArray();
             if (!s.Entered && occG.Any(o => o))
             {
                 // 接近鎖錠の時素の間に入った（てこを倒し直していても、取り直していない）進路は、てこを戻したのと同じ
@@ -851,7 +912,8 @@ public sealed class RelayStation
                 }
                 // てこを倒したまま列車が進路を全部通り抜けたら、最初に進路を作ったときと同じ状態に戻り、信号はまた進行になる
                 // （てこが進行の指示を出し続けているのと同じ。2026-11-16 ユーザーの決まり）
-                if (s.Entered && !occG.Any(o => o))
+                // 誘導の進路は戻さない。続けて使うときは、てこを戻してから倒し直す（次の列車を、在線のある番線へ黙って入れない）
+                if (s.Entered && !r.CallOn && !occG.Any(o => o))
                 {
                     s.Entered = false;
                     Array.Clear(s.WasOcc);
@@ -898,8 +960,7 @@ public sealed class RelayStation
             if (LeverHasRoute(lever)) { _request.Remove(lever); continue; }
             if (CanSet(r) && ClaimSections(r))
             {
-                var n = r.Groups.Count;
-                _set[name] = new SetRoute { WasOcc = new bool[n], Passed = new bool[n], OccSince = new long[n], GoAfter = now + (r.ClearTime ?? 0) * 1000L };
+                _set[name] = NewSet(r, now);
                 _request.Remove(lever);
                 Event("route", name);
                 continue;
@@ -915,8 +976,7 @@ public sealed class RelayStation
             if (!local || _sig[fromLever] == "N" || LeverHasRoute(r.Lever)) { _through.Remove(name); continue; }
             if (CanSet(r) && ClaimSections(r))
             {
-                var n = r.Groups.Count;
-                _set[name] = new SetRoute { WasOcc = new bool[n], Passed = new bool[n], OccSince = new long[n], GoAfter = now + (r.ClearTime ?? 0) * 1000L, Hold = true };
+                _set[name] = NewSet(r, now, hold: true);
                 _through.Remove(name);
                 Event("route", name);
                 continue;
@@ -973,7 +1033,7 @@ public sealed class RelayStation
         {
             if (r.ClearTime is not > 0 || !Ready(r)) continue;
             var s = _set[r.Name];
-            if (s.Seen || !_otherRoutes.Contains($"{Data.Interlock}/{r.Name}")) continue;
+            if (s.Seen || !_otherRoutes.Contains($"{Data.Interlock}/{r.Game}")) continue;
             s.Seen = true;
             s.GoAfter = Math.Max(s.GoAfter, now + r.ClearTime.Value * 1000L);
         }
@@ -981,7 +1041,7 @@ public sealed class RelayStation
         TrackAutoRoutes();
         UpdateGameRoutes();
         TrackNotInGame(now);
-        _held = Data.Interlock.Length == 0 ? new() : Data.Routes.Where(Held).Select(r => r.Name).ToList();
+        _held = Data.Interlock.Length == 0 ? new() : Data.Routes.Where(Held).Select(r => r.Game).ToList();
         Publish();
     }
 
@@ -1003,7 +1063,7 @@ public sealed class RelayStation
             }).ToList();
             foreach (var name in _request.Values.Concat(_through.Keys).Distinct().Where(n => !_set.ContainsKey(n) && _routes.ContainsKey(n)).OrderBy(n => n))
                 items.Add((_routes[name], false, false, _routes[name].Lamps.Select(x => x.Circuit).ToList()));
-            var info = _routes.Keys.ToDictionary(n => n, n => infoOf(Data.Interlock, n));
+            var info = _routes.Values.ToDictionary(r => r.Name, r => infoOf(Data.Interlock, r.Game));
             bool Leads(string from, string to) => info[from].To.Length > 0 && !info[from].To.EndsWith('方') && info[to].From == info[from].To;
             // 続けて取っている進路の回路。まだ取っていなければ、この進路の行き先から出る進路すべてに入っている回路
             // （大道寺の 13LD は 44T まで。44T から出るのは 12L・28L で、どちらも 4番線の 12LT を通る。13LD で 5番・6番へは入らない）
@@ -1016,7 +1076,7 @@ public sealed class RelayStation
             }
             return items.Select(x => (object)new
             {
-                route = x.r.Name,
+                route = x.r.Game,
                 open = x.open,
                 // 列車がこの進路に入っている。盤の進路には列車の名前がないので、在線位置の画面は、これで在線をこの進路の枝に塗る
                 entered = x.entered,
@@ -1275,7 +1335,7 @@ public sealed class RelayStation
             var best = new Dictionary<string, (int Score, string? Pos)>(); // 転てつ器 → いちばん多く踏んだ進路の数と向き（食い違えば null）
             foreach (var r in Data.Routes)
             {
-                if (r.Points.Count == 0) continue;
+                if (r.Points.Count == 0 || r.CallOn) continue;   // 誘導の進路は、同じ所へ入る入換の進路で見る
                 var seq = r.Approach.Concat(r.Circuits).ToList();
                 if (r.Through.Count == 1 && _routes.TryGetValue(r.Through.Values.First(), out var next)) seq.AddRange(next.Circuits);
                 var idx = Enumerable.Range(0, seq.Count).Where(i => t.Touched.Contains(seq[i])).ToList();
@@ -1604,6 +1664,8 @@ public sealed class RelayPanels : IDisposable
         central.RelayRoutes = () => _stations.Values.SelectMany(st => st.GameRoutes).ToList();
         central.PanelHeldRoutes = () => _stations.Values.SelectMany(st => st.HeldRoutes.Select(r => (st.Data.Interlock, r))).ToList();
         central.PanelSetRoutes = () => _stations.Values.SelectMany(st => st.SetRoutes.Select(r => (st.Data.Interlock, r))).ToList();
+        central.GraduateSwitching = id => _stations.TryGetValue(id, out var st) && st.GraduateSwitching;
+        central.PanelCallOnRoutes = () => _stations.Values.SelectMany(st => st.CallOnRoutes.Select(r => (st.Data.Interlock, r))).ToHashSet();
         central.PanelSectionDirs = () => AgreedDirs(_stations.Values.SelectMany(st => st.PanelSectionDirs().ToList()).ToList(), central.SectionDir);
         _timer = new Timer(_ => Tick(), null, 200, 200);
     }
@@ -1649,7 +1711,7 @@ public sealed class RelayPanels : IDisposable
                 if (!_seen.TryGetValue(p.ConnectionId, out var seen)) _seen[p.ConnectionId] = seen = new();
                 foreach (var c in p.TrackCircuits) seen[c] = now;
                 foreach (var c in seen.Where(kv => now - kv.Value > 60_000).Select(kv => kv.Key).ToList()) seen.Remove(c);
-                trains.Add(new RelayTrain(p.TrackCircuits.ToHashSet(), seen.Keys.ToHashSet()));
+                trains.Add(new RelayTrain(p.TrackCircuits.ToHashSet(), seen.Keys.ToHashSet(), p.ConnectionId, RailData.NormalizeTrain(p.CountedTrainNumber)));
             }
             foreach (var id in _seen.Keys.Where(id => players.All(p => p.ConnectionId != id)).ToList()) _seen.Remove(id);
             var auto = _central.AutoRouteRequests(); // ロックの外で（RouteEngine のロックの中から盤を読むので、盤のロックの中では呼ばない）

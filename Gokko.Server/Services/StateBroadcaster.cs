@@ -206,6 +206,7 @@ public sealed class StateBroadcaster : BackgroundService
         var gameTime = _clock.NowText;
         var shared = players.Where(p => p.Mode == ShareMode.Shared && p.InGame).ToList();
         var occupancy = Occupancy.Of(shared.Where(p => !PlayerRegistry.NotYetOnTrack(p)).ToList()); // 在線共有の列車がいる回路（1人ごとに全員の回路を集め直さないように、1回だけ数える）
+        var callOnSignals = _routes.CallOnSignals(); // 信号制御盤の誘導てこで開けた入換信号機
         var leverStops = _routes.LeverStopSignals().Concat(_routes.ClearTimeStopSignals()).ToList(); // 方向てこの向きと、現示時素（踏切）で停止にする信号機
         var forced = _blocks.Forced(); // 強制進行にした閉塞信号機
         var sweep = _blocks.SweepActive(DateTime.UtcNow); // 10秒ごとに、停止にしていない閉塞信号機へ None を送り直す（赤の固定を解く）
@@ -285,6 +286,9 @@ public sealed class StateBroadcaster : BackgroundService
                 // 連結する列車には、番線で待っている増結車の在線を見せない（止まってから入換信号機で、増結車のいる番線へ入るため）
                 others.ExceptWith(_routes.CouplingIgnored(p.ConnectionId));
                 state.Signals = _signals.Calculate(others, p.GameRoutes);
+                // 信号制御盤の誘導てこで開けた入換信号機は、番線の在線で停止にしない。自動運転列車には連結の相手の在線だけを見せないので（上）、
+                // 連結しない自動運転列車は、この信号機の手前で止まる（番線にいる列車に重ならない）
+                if (!ai && callOnSignals.Count > 0) state.Signals.RemoveAll(s => callOnSignals.Contains(s.Name));
 
                 // 単線区間の閉塞信号機は、方向てこと逆向きなら停止に固定する。
                 // 取り消した進路の信号機は、ゲームから進路が消えるのを待たずに、すぐ停止にする
@@ -413,6 +417,7 @@ public sealed class StateBroadcaster : BackgroundService
             var signalStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             var (routes, stops) = _routes.StationRoutes(_staffs.StationCircuits(id));
             var signals = _signals.Calculate(occupancy.All, routes.Select(r => (r.Interlocking, r.RouteName)).ToHashSet());
+            signals.RemoveAll(s => callOnSignals.Contains(s.Name)); // 誘導てこで開けた入換信号機は、運転士のゲームと同じく、番線の在線で停止にしない
             foreach (var name in leverStops.Concat(stops))
             {
                 signals.RemoveAll(s => s.Name == name);

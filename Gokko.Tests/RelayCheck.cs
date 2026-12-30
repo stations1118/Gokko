@@ -17,7 +17,7 @@ public static partial class RelayCheck
         var bad = new List<string>();
         var count = 0;
         // 場面はそれぞれ自分の盤を作るので、並べて走らせてよい（全駅・全進路のラインライトを見るため）
-        foreach (var error in Cases(root).Concat(LampCases(root)).Concat(AuditCases(root)).AsParallel().AsOrdered().Select(x =>
+        foreach (var error in Cases(root).Concat(CallOnCases(root)).Concat(LampCases(root)).Concat(AuditCases(root)).AsParallel().AsOrdered().Select(x =>
         {
             try { x.Item2(); return null; }
             catch (Exception e) { return $"{x.Item1}: {e.Message}"; }
@@ -568,7 +568,7 @@ public static partial class RelayCheck
         private JsonElement _state => _read ??= JsonDocument.Parse(_s.Read(long.MaxValue).Json).RootElement.GetProperty("state");
         public RelayStationData Data => _s.Data;
 
-        public Board(string root, string station, bool graduate, string screen, bool key = true, SectionClaims? claims = null)
+        public Board(string root, string station, bool graduate, string screen, bool key = true, SectionClaims? claims = null, bool caps = false)
         {
             var text = File.ReadAllText(Path.Combine(root, "Gokko.Server", "wwwroot", screen, "stations", station + ".json"));
             var data = JsonSerializer.Deserialize<RelayStationData>(text, new JsonSerializerOptions
@@ -577,6 +577,7 @@ public static partial class RelayCheck
             ReadLamps(text);
             if (graduate) Op("graduate", "on");
             else if (key) { Op("key", "insert"); Op("key", "turn", "R"); }
+            if (!caps) foreach (var l in data.SignalLevers.Where(l => l.Kind == "callOn")) Op("cap", "s:" + l.N);   // 誘導てこのキャップは、キャップの場面のほかでは外しておく
             Wait(0.2);
         }
 
@@ -596,12 +597,20 @@ public static partial class RelayCheck
             Wait(0.2);
         }
 
-        public void Occ(string circuits) { _occ = circuits.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(); Tick(); }
+        /// <summary>列番の分かる在線（"列番 回路 回路 …" を列車ごとに）。</summary>
+        public void Trains(params string[] trains)
+        {
+            _trains = trains.Select(t => t.Split(' ')).Select(p => new RelayTrain(p[1..].ToHashSet(), p[1..].ToHashSet(), "id-" + p[0], p[0])).ToList();
+            _occ = _trains.SelectMany(t => t.Occ).ToHashSet();
+            Tick();
+        }
+        private List<RelayTrain>? _trains;
+        public void Occ(string circuits) { _trains = null; _occ = circuits.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(); Tick(); }
         private void Tick()
         {
             var game = (NoGame ? [] : _s.GameRoutes).Select(r => $"{r.Interlocking}/{r.RouteName}").ToHashSet();
             if (_game != null) game.UnionWith(_game);
-            _s.Tick(_occ, game, autoOpen: _open?.Select(r => (Data.Interlock, r)), neighborOpen: Neighbor, neighborPoints: NeighborPoints);
+            _s.Tick(_occ, game, _trains, autoOpen: _open?.Select(r => (Data.Interlock, r)), neighborOpen: Neighbor, neighborPoints: NeighborPoints);
             Read();
         }
         public void Wait(double sec) { for (var i = 0; i < Math.Round(sec * 5); i++) { _now += 200; Tick(); OnTick?.Invoke(); } }
@@ -642,7 +651,7 @@ public static partial class RelayCheck
         {
             if (r1.Name != r2.Name) Need(!Go(r1.Name) && !Game.Contains(r1.Name), $"{what}: {r1.Name} が生き返った");
             if (!Go(r2.Name)) return;
-            Need(!r2.Circuits.Any(_occ.Contains), $"{what}: 列車のいる回路に {r2.Name} ができた");
+            Need(!r2.Circuits.Any(c => _occ.Contains(c) && c != r2.CallOnTrack), $"{what}: 列車のいる回路に {r2.Name} ができた");
             Need(r2.Points.All(p => Point(p.Key) == p.Value), $"{what}: 転てつ器の向きが違うのに {r2.Name} ができた");
             var at = r1.Groups.FindIndex(g => g.Any(_occ.Contains));
             Need(at < 0 || r1.Name == r2.Name || !r1.Groups.Skip(at + 1).SelectMany(g => g).Any(r2.Circuits.Contains), $"{what}: 列車がこれから通る回路に {r2.Name} ができた");
