@@ -18,8 +18,8 @@ public static class YardShuntCheck
     {
         var bad = new ConcurrentQueue<string>();
         void Need(bool ok, string what) { if (!ok) bad.Enqueue(what); }
-        Parallel.ForEach(new Action<string, Action<bool, string>>[] { Moves, AddToYard, AddRefused, AddToEnohara, OutAndBack, OutAndBackFree, OutAndAway, Refused, Fax },
-            new ParallelOptions { MaxDegreeOfParallelism = 9 }, check =>
+        Parallel.ForEach(new Action<string, Action<bool, string>>[] { Moves, AddToYard, AddRefused, AddToEnohara, OutAndBack, OutAndBackFree, OutAndAway, Refused, Fax, LongOnEline, ShortOnEline },
+            new ParallelOptions { MaxDegreeOfParallelism = 11 }, check =>
             {
                 try { check(root, Need); }
                 catch (Exception e) { bad.Enqueue($"{check.Method.Name}: {e}"); }
@@ -62,6 +62,56 @@ public static class YardShuntCheck
 
     private static TokuhatsuRinji.Request Shunt(string? train, string station, string number, string key, string time, string? after = null) =>
         new(train, station, number, "回送", null, null, null, [new(station, "停", null, time, null)], false, After: after, Shunt: key);
+
+    /// <summary>684CX を大道寺に出し、信号制御盤で扱うように、番線から出る引上げの進路（extra があれば、その先の進路も）だけを返して動かす。</summary>
+    private static bool Pull(RunOnCheck.World w, string label, Func<bool> done, double seconds = 60)
+    {
+        var from = w.Rail.BaseDia["684CX"].Stops[^1].Track;
+        var st = w.Rail.Stations[Daidoji];
+        var o = st.Routes.Values.SelectMany(r => r.ShuntOuts).First(x => x.From == from && x.Label == label);
+        var routes = o.Routes.Select(r => new RouteCommand { Interlocking = r.Interlock, RouteName = r.Name }).ToList();
+        w.Ai.StartAsync(default).Wait();
+        var ok = false;
+        for (var until = DateTime.UtcNow.AddSeconds(seconds); !ok && DateTime.UtcNow < until; Thread.Sleep(50))
+        {
+            foreach (var p in w.Trains(PlayerRegistry.AiPrefix)) w.Ai.Receive(p.ConnectionId, new ClientState { Routes = routes }, null);
+            ok = done();
+        }
+        w.Ai.StopAsync(default).Wait();
+        return ok;
+    }
+
+    private static bool Stopped(RunOnCheck.World w, string circuit) => w.Trains(PlayerRegistry.AiPrefix).Any(p => p.Speed == 0 && p.TrackCircuits.Contains(circuit));
+    private static string On(RunOnCheck.World w) => string.Join("+", w.Trains(PlayerRegistry.AiPrefix).Single().TrackCircuits.Order());
+
+    /// <summary>E線に収まらない6両は、E線までの進路だけでは折り返さずに待ち、Y線への進路が開いたらY線で折り返す。</summary>
+    private static void LongOnEline(string root, Action<bool, string> need)
+    {
+        var (w, _) = Start(root, "07:06:00");
+        using var _w = w;
+        var (ok, message) = w.Ai.Add("684CX", 6, "大道寺");
+        need(ok, $"前提: 684CX を大道寺に出す（{message}）");
+        Go(w, "07:06:00");
+        need(Pull(w, "E線", () => Stopped(w, "TH65_ET")), $"E線まで引き上げる（{State(w)}）");
+        var before = On(w);
+        need(before.Contains("TH65_ET") && before.Contains("TH65_48T"), $"前提: 手前の回路にはみ出す（{before}）");
+        Pull(w, "E線", () => false, 5);
+        need(w.Ai.List() is [{ Train: "684CX" } t] && t.Status.Contains("進路待ち") && On(w) == before, $"折り返さず、列番も在線も変えずに待つ（{State(w)}）");
+        need(Pull(w, "入換Y線", () => At(w, "785C", Yard)), $"Y線まで進んで 785C になる（{State(w)}）");
+        need(w.Errors.Lines.IsEmpty, $"周期で例外が出た（{string.Join(" ", w.Errors.Lines.Take(1))}）");
+    }
+
+    /// <summary>2両はE線で折り返す。</summary>
+    private static void ShortOnEline(string root, Action<bool, string> need)
+    {
+        var (w, _) = Start(root, "07:06:00");
+        using var _w = w;
+        var (ok, message) = w.Ai.Add("684CX", 2, "大道寺");
+        need(ok, $"前提: 684CX を大道寺に出す（{message}）");
+        Go(w, "07:06:00");
+        need(Pull(w, "E線", () => At(w, "785C", "TH65_ET")), $"2両はE線で 785C になる（{State(w)}）");
+        need(w.Errors.Lines.IsEmpty, $"周期で例外が出た（{string.Join(" ", w.Errors.Lines.Take(1))}）");
+    }
 
     private static void Moves(string root, Action<bool, string> need)
     {

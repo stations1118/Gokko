@@ -1730,6 +1730,15 @@ public sealed partial class AiTrains : BackgroundService
             t.Status = $"{here.Name} で入換（引上げ）の進路待ち";
             return;
         }
+        // 止まった回路に収まらず、その回路を通ってさらに先へ行く引上げがある（大道寺のE線は2両まで。長い列車はY線まで行く）:
+        // はみ出したまま折り返さず、先の進路を待つ。先へ行けない回路は、はみ出していてもそこで折り返す（江ノ原信号場13番線）
+        if (!inPlace && !t.StableTurned && t.Length > LengthOf(headCircuit) && _rail.Stations.TryGetValue(here.StationId, out var lst)
+            && lst.Routes[t.Dir].ShuntOuts.Any(o => o.Routes.LastOrDefault()?.Circuits.LastOrDefault() != headCircuit
+                                                    && o.Routes.Any(r => r.Circuits.Contains(headCircuit))))
+        {
+            t.Status = $"{here.Name} で入換（引上げ）の進路待ち";
+            return;
+        }
 
         if (turn?.Number is { Length: > 0 } tn && _routes.DirOfTrain(tn) is { } tdir && _rail.Stations.TryGetValue(here.StationId, out var tst)
             && WrongTrack(tst, tdir, headCircuit) is { } wrong)
