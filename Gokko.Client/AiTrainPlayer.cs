@@ -1,4 +1,4 @@
-﻿using Gokko.Common;
+using Gokko.Common;
 
 namespace Gokko.Client;
 
@@ -71,20 +71,29 @@ public sealed class AiTrainPlayer
         if (_motion is { } before)
         {
             if (m.Seq <= before.Seq && now - _receivedMs < SenderGapMs) return;
-            if (now - _rateMs >= RateSpanMs)
+            if (m.TrainNumber != before.TrainNumber && _atStation)
             {
-                _rate = (_rateSpeed - m.Speed) / ((now - _rateMs) / 1000.0);
-                (_rateMs, _rateSpeed) = (now, m.Speed);
+                // 止まったあとに折り返して列番が変わった: 新しい列番の停車として、今の扉から続ける
+                StopConductor();
+                (_atStation, _midJoin) = (false, true);
+            }
+
+            // 移動と減速は、届いた時刻でなくサーバーの時計の差で見る（通信が揺れても残りの跳びと取り違えない）
+            if (m.ServerMs - _rateMs >= RateSpanMs)
+            {
+                _rate = (_rateSpeed - m.Speed) / ((m.ServerMs - _rateMs) / 1000.0);
+                (_rateMs, _rateSpeed) = (m.ServerMs, m.Speed);
             }
 
             if (_mode == Mode.Coast) (_v, _r) = (m.Speed, m.TargetRemaining);
             else if (m.TargetRemaining is not { } remaining) _r = null;
             else if (before.TargetRemaining is not { } was) _r = remaining;
-            else
+            else if (m.TrainNumber == before.TrainNumber)
             {
-                // 停車のブレーキ中は自分の値で走り、残りが跳んだときだけ合わせ直す。サーバーが先に止まったあとの 0 は跳びではない
-                var moved = (before.Speed + m.Speed) / 2 / 3.6 * (now - _receivedMs) / 1000.0;
-                if (Math.Abs(remaining - Math.Max(0, was - moved)) >= 5 && !(m.Speed < 0.1 && remaining < 1)) _r = remaining;
+                // 停車のブレーキ中は自分の値で走り、残りが跳んだときだけ、その分を足し引きする。サーバーが先に止まったあとの 0 は跳びではない
+                var moved = (before.Speed + m.Speed) / 2 / 3.6 * (m.ServerMs - before.ServerMs) / 1000.0;
+                var jump = remaining - Math.Max(0, was - moved);
+                if (Math.Abs(jump) >= 5 && !(m.Speed < 0.1 && remaining < 1)) _r = (_r ?? remaining - jump) + jump;
             }
         }
         else Begin(m, now);
@@ -99,7 +108,7 @@ public sealed class AiTrainPlayer
     {
         StopConductor();
         (_v, _r, _a, _notch, _rate) = (m.Speed, m.TargetRemaining, 0, 0, 0);
-        (_rateMs, _rateSpeed, _stepMs) = (now, m.Speed, now);
+        (_rateMs, _rateSpeed, _stepMs) = (m.ServerMs, m.Speed, now);
         (_atStation, _skipDoors, _departedMs, _readyMs) = (false, false, 0, 0);
         _midJoin = m.Dwelling && m.Speed < 0.1;
         _mode = m.Speed < 0.1 ? Mode.Stopped : Mode.Coast;

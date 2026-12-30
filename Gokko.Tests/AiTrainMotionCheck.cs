@@ -1,4 +1,4 @@
-﻿using System.Collections;
+using System.Collections;
 using System.Reflection;
 using Gokko.Client;
 using Gokko.Common;
@@ -18,7 +18,7 @@ public static class AiTrainMotionCheck
     {
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
-        foreach (var check in new Action<Action<bool, string>>[] { Brakes, OnTime, Late, NoDoors, Emergency, JoinStopped, SignalStop, Stale, n => Server(root, n) })
+        foreach (var check in new Action<Action<bool, string>>[] { Brakes, Turnback, OnTime, Late, NoDoors, Emergency, JoinStopped, SignalStop, Stale, n => Server(root, n) })
         {
             try { check(Need); }
             catch (Exception e) { bad.Add($"{check.Method.Name}: {e}"); }
@@ -34,13 +34,16 @@ public static class AiTrainMotionCheck
     /// </summary>
     private sealed class World
     {
-        private const double Decel = 2.52;
+        public double Decel = 2.52;
         public readonly AiTrainPlayer Player;
         public readonly List<(long Ms, string Button)> Pressed = [];
         public readonly List<int> Notches = [];  // 段が変わるごと
         public long Now = 100_000;
         public double Speed, Room, Dwelled;
         public double Cruise;
+        public string Number = "1", TurnTo = ""; // TurnTo: 着いた次の周期に変わる列番
+        public int JitterMs;                       // 届くのが揺れる幅
+        private readonly Queue<(long At, AiTrainMotion Motion)> _late = new();
         public bool Dwelling, TargetIsStop = true, Passenger = true, Terminal, Emergency, SignalClear = true, Departed, Silent;
         public double DepartIn = 60;
         public bool AllClose => _allClose;
@@ -92,13 +95,15 @@ public static class AiTrainMotionCheck
                     }
                 }
 
+                if (Dwelling && TurnTo.Length > 0 && Now % 200 == 0) (Number, TurnTo) = (TurnTo, "");
                 if (!Silent && Now % 500 == 0)
-                    Player.Receive(new AiTrainMotion
+                    _late.Enqueue((Now + (JitterMs > 0 && _seq % 3 == 0 ? JitterMs : 0), new AiTrainMotion
                     {
-                        TrainNumber = "1", Seq = ++_seq, Speed = Speed, TargetRemaining = Room, TargetIsStop = TargetIsStop, Station = "甲",
+                        TrainNumber = Number, Seq = ++_seq, ServerMs = Now + 5_000_000, Speed = Speed, TargetRemaining = Room, TargetIsStop = TargetIsStop, Station = "甲",
                         Passenger = Passenger, Terminal = Terminal, Dwelling = Dwelling, DepartInSec = Dwelling ? DepartIn : null,
                         SignalClear = SignalClear, Emergency = Emergency
-                    }, Now);
+                    }));
+                while (_late.TryPeek(out var next) && next.At <= Now) Player.Receive(_late.Dequeue().Motion, Now);
 
                 if (_doorMs > 0 && Now >= _doorMs)
                 {
@@ -127,7 +132,7 @@ public static class AiTrainMotionCheck
                      (90.0, 800.0, "90km/h", false), (25.0, 300.0, "25km/h の徐行", false), (48.6, 90.0, "残りが足りない", (bool?)true), (12.0, 40.0, "低速の途中から", false)
                  })
         {
-            var w = new World(speed, room) { DepartIn = 300 };
+            var w = new World(speed, room) { DepartIn = 300, Decel = strong == true ? 3.7 : 2.52 };
             w.Run(120);
             var seq = string.Join(" ", w.Notches);
             Console.WriteLine($"  {name}: 段 {seq}　残り {w.StoppedAt:0.00}m");
@@ -142,6 +147,22 @@ public static class AiTrainMotionCheck
             need(strong != true || w.Notches.Any(n => n >= 6), $"{name}: 6・7 を使わない（{seq}）");
             need(strong != false || !w.Notches.Any(n => n >= 6), $"{name}: 6・7 を使う（{seq}）");
         }
+    }
+
+    /// <summary>サーバーの列車が先に着いて折り返しの列番に変わっても、段を続けて 2 で止まり、扉を開けて閉める。通信が揺れても段は同じ。</summary>
+    private static void Turnback(Action<bool, string> need)
+    {
+        var w = new World(48.6, 130) { DepartIn = 60, TurnTo = "2" };
+        w.Run(100);
+        need(w.Notches.Take(4).SequenceEqual([5, 3, 2, 5]) && w.Opened && w.ClosedMs > 0 && w.ReleasedMs > w.ClosedMs, $"折り返し（{string.Join(" ", w.Notches)}）");
+        var turned = new World(48.6, 130) { DepartIn = 60 };
+        turned.Run(40);
+        turned.Number = "2";
+        turned.Run(50);
+        need(turned.Pressed.Count(p => p.Button == "DoorOpnLeft") == 1 && turned.ClosedMs > 0 && turned.ReleasedMs > turned.ClosedMs, "止まったあとに列番が変わっても、扉は開いたまま続けて閉める");
+        var late = new World(48.6, 130) { DepartIn = 60, JitterMs = 450 };
+        late.Run(30);
+        need(late.Notches.SequenceEqual([5, 3, 2, 5]), $"通信が揺れる（{string.Join(" ", late.Notches)}）");
     }
 
     private static void OnTime(Action<bool, string> need)

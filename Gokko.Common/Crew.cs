@@ -241,8 +241,14 @@ public sealed class AiTrainMotion
 {
     public string TrainNumber { get; set; } = "";
 
+    /// <summary>この駅で折り返して列番が変わる前の列番（続きの列車として扱う）。なければ ""。</summary>
+    public string Previous { get; set; } = "";
+
     /// <summary>送った順の番号（古いものが後から届いたら捨てる）。</summary>
     public long Seq { get; set; }
+
+    /// <summary>この状態のときのサーバーの時計（ミリ秒。差だけを使う）。</summary>
+    public long ServerMs { get; set; }
 
     /// <summary>速度（km/h）。</summary>
     public double Speed { get; set; }

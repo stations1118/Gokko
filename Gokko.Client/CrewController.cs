@@ -307,7 +307,9 @@ public sealed partial class CrewController
         if (_role == CrewRole.StationStaff && train != _staffTrain)
         {
             _staffTrain = train;
-            StopAiTrain();
+            // 折り返して列番が変わっただけなら続きなので、次の列番の1通目が届くまで残す（AiTrainBrake）
+            if (train.Length == 0) StopAiTrain();
+            else _aiKeepUntilMs = Environment.TickCount64 + 2000;
             _latestInput = null;
             Interlocked.Exchange(ref _latestInputMs, 0);
             Interlocked.Exchange(ref _lastSeq, -1);
@@ -504,6 +506,8 @@ public sealed partial class CrewController
 
     private readonly ConcurrentQueue<AiTrainMotion> _aiMotions = new();
     private AiTrainPlayer? _aiPlayer;
+    private string _aiTrain = "";   // _aiPlayer が扱っている列番
+    private long _aiKeepUntilMs;    // 映す列車が替わったあと、前の列番の動きを残す期限
 
     private void OnAiTrainMotion(AiTrainMotion motion) => _aiMotions.Enqueue(motion); // SignalR のスレッドから呼ばれる
 
@@ -520,9 +524,16 @@ public sealed partial class CrewController
         while (_aiMotions.TryDequeue(out var m))
         {
             if (m.TrainNumber != _staffTrain) continue;
+            if (_aiPlayer != null && m.TrainNumber != _aiTrain && m.Previous != _aiTrain)
+            {
+                _aiPlayer.Stop();
+                _aiPlayer = null;
+            }
+            _aiTrain = m.TrainNumber;
             _aiPlayer ??= new AiTrainPlayer(a => RiderDoor(a, Environment.TickCount64), (name, on) => _tci.SetButton(name, on));
             _aiPlayer.Receive(m, now);
         }
+        if (_aiPlayer != null && _aiTrain != _staffTrain && now > _aiKeepUntilMs) StopAiTrain();
 
         // 運転士の操作が届いていれば（ユーザーが引き継いだ）、そちらを映す
         if (_latestInput != null && now - Interlocked.Read(ref _latestInputMs) < StaleMs)

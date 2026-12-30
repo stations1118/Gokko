@@ -1,4 +1,4 @@
-﻿using Gokko.Common;
+using Gokko.Common;
 
 namespace Gokko.Server.Services;
 
@@ -33,6 +33,7 @@ public sealed partial class AiTrains
         public required PlanStop Stop { get; init; }
         public string Track { get; set; } = "";
         public double X { get; set; }
+        public string Previous { get; set; } = ""; // この駅で折り返す前の列番
         public bool Stopped { get; set; }   // この駅に着いた
         public bool Past { get; set; }      // MotionPassedBeyond より先へ出た（次の駅へ）
 
@@ -82,8 +83,15 @@ public sealed partial class AiTrains
             var numbers = new HashSet<string>();
             foreach (var t in _trains.Values.OrderBy(t => t.Seq))
             {
-                if (!present) t.Spot = null;
-                else if (MotionOf(t, utcNow) is { } item && numbers.Add(item.Train)) list.Add(item);
+                if (!present) { t.Spot = null; continue; }
+                try
+                {
+                    if (MotionOf(t, utcNow) is { } item && numbers.Add(item.Train)) list.Add(item);
+                }
+                catch (Exception ex)
+                {
+                    LogCycleError(ex, utcNow); // その列車だけ出さない
+                }
             }
         }
 
@@ -113,9 +121,11 @@ public sealed partial class AiTrains
         var motion = new AiTrainMotion
         {
             TrainNumber = t.Number,
+            Previous = spot.Previous,
+            ServerMs = Environment.TickCount64,
             // 実時間での速さ（時計が止まっていれば列車も止まっている）
             Speed = _clock.IsRunning ? t.Speed * 3.6 * _clock.Speed : 0,
-            TargetRemaining = t.MotionTarget is { } x ? Math.Max(0, x - t.Head) : null,
+            TargetRemaining = dwelling ? 0 : t.MotionTarget is { } x ? Math.Max(0, x - t.Head) : null,
             TargetIsStop = dwelling || t.MotionTargetIsStop,
             Station = next?.Name ?? spot.Stop.Name,
             Passenger = passenger,
@@ -140,12 +150,14 @@ public sealed partial class AiTrains
             var stop = t.Plan[t.DwellIndex];
             if (spot == null || spot.Past || spot.Stop.StationId != stop.StationId)
             {
+                var before = t.Spot is { Past: false } b && b.Number != t.Number && b.Stop.StationId == stop.StationId ? b.Number : "";
                 // 途中から作るとき、停止位置が分からなければ停目に止まっているとする
                 spot = NewSpot(t, stop) ?? new MotionSpot
                 {
                     Number = t.Number, Dir = t.Dir, Stop = stop, Track = TrackLabelOf(t, stop),
                     X = t.Head + MarkerOffset(t, stop.Name, t.Dir, TrackOf(t, stop).Track, t.Plan[^1].StationId == stop.StationId)
                 };
+                spot.Previous = before;
             }
             spot.Stopped = true;
             return t.Spot = spot;
