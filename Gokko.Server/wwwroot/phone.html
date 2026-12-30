@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>電話機</title>
+<!-- 番号帳の電話機を選んで開く（乗務メニューの［電話機］）。選択肢は /api/extension/phones、電話機そのものは extension/extphone.js -->
+<style>
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; background: #f6f7f9; color: #1f2937; font-family: "Yu Gothic UI", "Hiragino Sans", "Meiryo", sans-serif; }
+  body { padding: 12px; }
+  a { color: #0d9488; }
+  header { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 40px; font-size: 14px; }
+  main { width: min(440px, 100%); margin: 12px auto 0; }
+  #pick { display: grid; gap: 14px; }
+  label { display: grid; gap: 4px; font-size: 13px; }
+  select, button { font: inherit; font-size: 16px; padding: 10px; border: 1px solid #9ca3af; border-radius: 6px; background: #fff; color: inherit; width: 100%; }
+  button { cursor: pointer; touch-action: manipulation; }
+  button:disabled { opacity: .5; cursor: default; }
+  #open { background: #0d9488; border-color: #0d9488; color: #fff; font-weight: bold; }
+  #change { width: auto; font-size: 14px; padding: 6px 12px; }
+  #desk { display: flex; justify-content: center; }
+  .msg { min-height: 1.4em; font-size: 13px; color: #b91c1c; margin: 8px 0 0; }
+</style>
+<script src="common.js"></script>
+<script src="crewsession.js"></script>
+<script src="extension/extphone.js"></script>
+</head>
+<body>
+<header><a href="menu.html">‹ メニュー</a><button type="button" id="change" hidden>電話機を変える</button></header>
+<main>
+  <p id="login" class="msg" hidden><a href="menu.html">乗務メニュー</a>でログインしてから開いてください</p>
+  <form id="pick" hidden>
+    <label>場所<select id="place"></select></label>
+    <label>電話機<select id="phone"></select></label>
+    <button id="open" title="マイクを使います">電話機を開く</button>
+  </form>
+  <div id="desk"></div>
+  <p class="msg" id="msg" role="status"></p>
+</main>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const KEY = "gokkoPhonePick"; // 前に選んだ電話機 { place, phone, number }
+  let phones = [], device = null, wake = null;
+  const say = (text) => { $("msg").textContent = text || ""; };
+  const needLogin = () => { close(); $("pick").hidden = true; $("login").hidden = false; };
+
+  function last() { try { return JSON.parse(localStorage.getItem(KEY) || "null") || {}; } catch (e) { return {}; } }
+
+  function drawPhones(want) {
+    const list = phones.filter((p) => p.place === $("place").value);
+    $("phone").replaceChildren(...list.map((p) => new Option(`${p.phone}（${p.number}）`, p.number)));
+    const pick = list.find((p) => p.phone === want.phone && p.number === want.number) || list.find((p) => p.phone === want.phone);
+    if (pick) $("phone").value = pick.number;
+  }
+
+  // 選択肢は開くたびに取り直す（番号帳が差し替わっているかもしれない）
+  async function choose() {
+    if (!GokkoCrew.token()) { needLogin(); return; }
+    try { phones = await Gokko.api("/api/extension/phones", { headers: { "X-Crew-Token": GokkoCrew.token() } }); }
+    catch (e) { if (e.status === 401) needLogin(); else { $("pick").hidden = false; $("open").disabled = true; say(e.message); } return; }
+    const places = [...new Set(phones.map((p) => p.place))], want = last();
+    $("place").replaceChildren(...places.map((p) => new Option(p, p)));
+    if (places.includes(want.place)) $("place").value = want.place;
+    drawPhones(want);
+    $("open").disabled = !phones.length;
+    $("pick").hidden = false;
+    if (!phones.length) say("番号帳に電話機がありません");
+  }
+
+  async function keepAwake() { // 画面が消えると着信を受けられない
+    try { if (device && !document.hidden && navigator.wakeLock) wake = await navigator.wakeLock.request("screen"); } catch (e) {}
+  }
+  document.addEventListener("visibilitychange", keepAwake);
+
+  function close() {
+    if (device) { const d = device; device = null; d.stop(); }
+    if (wake) { wake.release().catch(() => {}); wake = null; }
+    $("desk").replaceChildren();
+    $("change").hidden = true;
+  }
+
+  $("place").onchange = () => drawPhones(last());
+  $("pick").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const p = phones.find((x) => x.number === $("phone").value);
+    if (!p || device) return;
+    say("");
+    try { localStorage.setItem(KEY, JSON.stringify(p)); } catch (e) {}
+    const el = document.createElement("div");
+    $("desk").replaceChildren(el);
+    $("pick").hidden = true;
+    const mine = device = GokkoExtPhone.create({
+      el, skin: innerWidth < 600 ? "keitai" : "desk", kind: "phone", station: p.number, token: GokkoCrew.token, onNeedLogin: needLogin
+    });
+    try {
+      await mine.start();
+      if (device !== mine) { mine.stop(); return; } // 開いている途中でログインが切れた
+      $("change").hidden = false;
+      keepAwake();
+    }
+    catch (e) {
+      if (device !== mine) return; 
+      close();
+      $("pick").hidden = false;
+      say(e && e.name === "NotAllowedError" ? "マイクの使用が許可されませんでした" : "開けませんでした: " + (e && e.message || e));
+    }
+  };
+  $("change").onclick = () => {
+    if (device && device.inCall && !confirm("通話を切って、電話機を変えますか？")) return;
+    close();
+    say("");
+    choose();
+  };
+
+  choose();
+})();
+</script>
+</body>
+</html>

@@ -223,12 +223,12 @@ do_add() {
   mkdir -p "$dir" && cp -r "$src" "$dir/app.new" && mkdir -p "$dir/app.new/Data" || fail "写せませんでした"
   if [ -d "$dir/app" ]; then
     # サンドボックスで作ったもの（残す）
-    for f in Crew.db Crew.db-wal Crew.db-shm DiaChanges.db DiaChanges.db-wal DiaChanges.db-shm TempTrains.json CarDays.json Extensions.json DutySelection.txt BrakeProfiles.json; do
+    for f in Crew.db Crew.db-wal Crew.db-shm DiaChanges.db DiaChanges.db-wal DiaChanges.db-shm TempTrains.json CarDays.json Extensions.json PhoneBook.csv DutySelection.txt BrakeProfiles.json; do
       if [ -e "$dir/app/Data/$f" ]; then cp -p "$dir/app/Data/$f" "$dir/app.new/Data/" || fail "$f を写せませんでした"; fi
     done
   else
     # はじめて: 個人の情報が入らないものだけ本番から写す
-    for f in Extensions.json DutySelection.txt BrakeProfiles.json; do
+    for f in Extensions.json PhoneBook.csv DutySelection.txt BrakeProfiles.json; do
       if [ -e "$MAIN_DIR/Data/$f" ]; then cp "$MAIN_DIR/Data/$f" "$dir/app.new/Data/" || fail "$f を写せませんでした"; fi
     done
   fi

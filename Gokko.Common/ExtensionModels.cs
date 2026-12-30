@@ -43,9 +43,9 @@ public static class ExtensionProtocol
     public const string HubPath = "/extension";
 
     /// <summary>
-    /// ブラウザ → サーバー: 参加する。引数 string（ログインの合い札）・string（"station" か "handset"）・string（駅ID。station のときだけ）、
+    /// ブラウザ → サーバー: 参加する。引数 string（ログインの合い札）・string（"station"・"phone"・"handset"）・string（station は駅ID、phone は内線番号）、
     /// 戻り値 <see cref="ExtensionResult"/>。
-    /// station: その駅の電話機になる（「信号扱い」の役職が要る）。handset: 同じ社員番号で PC から参加している本人の受話器になる。
+    /// station: その駅の信号扱所の電話機になる（盤の電話）。phone: 番号帳のその番号の電話機になる（司令は除く）。handset: 同じ社員番号で PC から参加している本人の受話器になる。
     /// ほかの操作は PC と同じ名前のメソッド。
     /// </summary>
     public const string Join = "ExtJoin";
@@ -150,7 +150,7 @@ public sealed class ExtensionState
     /// <summary>自分が関わる通話（着信・呼出・通話・保留）。</summary>
     public List<ExtensionCall> Calls { get; set; } = new();
 
-    /// <summary>電話帳（ワンタッチのボタン。司令と駅だけ）。</summary>
+    /// <summary>電話帳（番号帳で電話帳に出すと決めた電話機。ワンタッチのボタンは初めの32件）。</summary>
     public List<ExtensionEntry> Directory { get; set; } = new();
 
     /// <summary>乗務員の一覧（いま参加している運転士・車掌。番号は社員番号。列番の順）。ワンタッチには載せない。</summary>

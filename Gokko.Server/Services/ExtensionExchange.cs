@@ -4,21 +4,22 @@ namespace Gokko.Server.Services;
 
 /// <summary>
 /// 内線電話の交換機（列車無線とは別の回線。同時に通話してよい）。
-/// ・回線: 司令（司令員みんなで1つ）・駅（盤のある駅ごと。信号制御盤の電話機を開いた人みんなで1つ）・乗務員（運転士・車掌の携帯。1人ずつ）
-/// ・番号: 司令と駅は管理画面で決める（<see cref="ExtensionBook"/>）。乗務員は社員番号（8けた）。列番は変わるので番号にしない
-///   電話帳のワンタッチは司令と駅だけ。乗務員は「乗務員」の一覧（列番と社員番号）から選ぶか、社員番号を押してかける
+/// ・回線: 司令（"D"。司令員みんなで1つ）・番号帳の電話機（"N:番号"。その番号を開いた人みんなで1つ）・乗務員（"C:社員番号"。運転士・車掌の携帯。1人ずつ）
+///   信号制御盤・電子連動装置の電話は、その駅の信号扱所の番号になる。ほかの電話機は、電話機のページ（phone.html）で選んで開く
+/// ・番号: 番号帳で決める（<see cref="ExtensionBook"/>）。乗務員は社員番号（8けた）。列番は変わるので番号にしない
+///   電話帳のワンタッチは番号帳の電話機だけ。乗務員は「乗務員」の一覧（列番と社員番号）から選ぶか、社員番号を押してかける
 /// ・かけると、相手の回線の電話機がみな鳴り、誰か1人が出たら通話になる（45秒で取り消し）
 /// ・保留: 保留にした人の声は送らず、相手の声も届かない（相手には保留音）。保留のあいだ、ほかの電話をかけたり受けたりできる
 ///   別の通話に出る・かける・保留から戻ると、いまの通話は自動で保留になる（同時に話せるのは1件だけ）
 /// ・転送: 相手を別の番号へ回し、自分は抜ける（相手には呼出音）
-/// ・一斉呼出: 司令員から全駅を呼ぶ。出た駅から順に入り、出ている人みんなで話せる。司令員が切ると終わる
+/// ・一斉呼出: 司令員から全駅の信号扱所を呼ぶ。出た駅から順に入り、出ている人みんなで話せる。司令員が切ると終わる
 /// ・運転士は停車中（0km/h）だけ使える。走り出したら、話している通話は自動で保留になる。車掌はいつでも
 /// ・音声は列車無線と同じ形式（Opus 40ms）。サーバーは中継するだけで、記録しない
 /// ・列車無線とはまったく別のもの（互いに邪魔しない。無線で話しながら電話も使える）
 /// ・スマホを受話器にした人（handset）は、PC の接続がしたものとして扱う（音声はスマホへ届ける）
 /// </summary>
 public sealed class ExtensionExchange(
-    PlayerRegistry players, CrewRelay relay, TrainRadio radio, RelayPanels panels, ExtensionBook book, RailData rail, GameData data, TimeProvider clock)
+    PlayerRegistry players, CrewRelay relay, TrainRadio radio, RelayPanels panels, ExtensionBook book, TimeProvider clock)
 {
     private static readonly TimeSpan RingLife = TimeSpan.FromSeconds(45);
     private const double StoppedKmh = 0.5;
@@ -26,7 +27,7 @@ public sealed class ExtensionExchange(
 
     public const string KindDispatcher = "dispatcher", KindStation = "station", KindDriver = "driver", KindConductor = "conductor";
 
-    /// <summary>電話機1台（PC の接続、または信号制御盤のブラウザ）。</summary>
+    /// <summary>電話機1台（PC の接続、または信号制御盤・電話機のページのブラウザ）。</summary>
     private sealed record Terminal(string Id, string Line, string Label, string Kind, bool CanUse, string Reason, string CrewId, DateTime JoinedUtc);
 
     private sealed class Budget(DateTimeOffset now)
@@ -54,8 +55,19 @@ public sealed class ExtensionExchange(
         public readonly Dictionary<string, Budget> Budgets = new();
     }
 
+    /// <summary>ブラウザの卓上電話機。盤の電話は駅で覚え（Station）、選んで開いた電話は番号帳の行で覚える（Entry。番号帳を差し替えたら、同じ電話機の新しい行に替える）。</summary>
+    private sealed class Desk(string? station, PhoneEntry? entry, string label, string crewId)
+    {
+        public readonly string? Station = station;
+        public PhoneEntry? Entry = entry;
+        public string Label = label;
+        public readonly string CrewId = crewId;
+        public readonly DateTime At = DateTime.UtcNow;
+    }
+
     private readonly object _gate = new();
-    private readonly Dictionary<string, (string Station, string CrewId, DateTime At)> _stations = new(); // 盤の電話機の接続ID → 駅
+    private PhoneBook _book = book.Current; // 1回の操作の間は同じ番号帳を使う（Terminals で取り直す）
+    private readonly Dictionary<string, Desk> _desks = new(); // 盤・電話機のページの接続ID → 電話機
     private readonly Dictionary<string, string> _handsets = new(); // スマホの接続ID → 社員番号
     private readonly Dictionary<string, string> _currentHandset = new(); // 社員番号 → いま使うスマホ
     private readonly Dictionary<long, Call> _calls = new();
@@ -73,11 +85,25 @@ public sealed class ExtensionExchange(
         if (station.Id == null) return $"駅 {stationId} の盤はありません";
         lock (_gate)
         {
-            _stations[connectionId] = (station.Id, crewId, DateTime.UtcNow);
+            var label = station.Name.EndsWith("信号場") ? station.Name : station.Name + "駅";
+            _desks[connectionId] = new Desk(station.Id, null, label, crewId);
             _revision++;
         }
 
         return null;
+    }
+
+    /// <summary>番号帳から選んだ電話機として参加する（電話機のページ）。司令の電話は選べない。</summary>
+    public string? AddPhone(string connectionId, string number, string crewId)
+    {
+        lock (_gate)
+        {
+            if (book.Current.ByNumber(number) is not { } entry) return $"番号 {number} は番号帳にありません。選び直してください";
+            if (entry.IsDispatcher) return "司令の電話は開けません";
+            _desks[connectionId] = new Desk(null, entry, entry.Label, crewId);
+            _revision++;
+            return null;
+        }
     }
 
     /// <summary>スマホの受話器として参加する。同じ社員番号の前のスマホがあれば、その接続ID を返す。</summary>
@@ -95,7 +121,7 @@ public sealed class ExtensionExchange(
 
     public bool IsBrowser(string connectionId)
     {
-        lock (_gate) return _stations.ContainsKey(connectionId) || _handsets.ContainsKey(connectionId);
+        lock (_gate) return _desks.ContainsKey(connectionId) || _handsets.ContainsKey(connectionId);
     }
 
     public bool IsHandset(string connectionId)
@@ -113,7 +139,7 @@ public sealed class ExtensionExchange(
     {
         lock (_gate)
         {
-            if (_stations.Remove(connectionId)) _revision++;
+            if (_desks.Remove(connectionId)) _revision++;
             if (_handsets.Remove(connectionId, out var crewId))
             {
                 if (_currentHandset.GetValueOrDefault(crewId) == connectionId) _currentHandset.Remove(crewId);
@@ -127,6 +153,7 @@ public sealed class ExtensionExchange(
     /// <summary>いまの電話機（接続ID → 電話機）。</summary>
     private Dictionary<string, Terminal> Terminals()
     {
+        UseCurrentBook();
         var list = new Dictionary<string, Terminal>();
         foreach (var (id, crewId) in radio.Dispatchers())
             list[id] = new Terminal(id, "D", "司令", KindDispatcher, true, "", crewId, DateTime.MinValue);
@@ -141,9 +168,44 @@ public sealed class ExtensionExchange(
         foreach (var c in relay.Conductors())
             list[c.ConnectionId] = CrewTerminal(c.ConnectionId, c.CrewId, c.TrainNumber, KindConductor, "", c.JoinedUtc);
 
-        foreach (var (id, s) in _stations)
-            list[id] = new Terminal(id, "S:" + s.Station, StationLabel(s.Station), KindStation, true, "", s.CrewId, s.At);
+        foreach (var (id, d) in _desks)
+        {
+            var entry = d.Station != null ? _book.Panel(d.Station) : _book.Find(d.Entry!);
+            if (entry != null)
+            {
+                if (d.Station == null) d.Entry = entry;
+                d.Label = entry.Label;
+            }
+
+            list[id] = entry != null
+                ? new Terminal(id, "N:" + entry.Number, d.Label, KindStation, true, "", d.CrewId, d.At)
+                : new Terminal(id, "", d.Label, KindStation, false, "この電話機は番号帳にありません", d.CrewId, d.At);
+        }
+
         return list;
+    }
+
+    /// <summary>
+    /// 番号帳が差し替わっていたら、新しいものに替える。話している通話はそのまま続ける。
+    /// 鳴っている番号が別の電話機のものになった・なくなったときは、違う電話機を鳴らさないように、その呼出をやめる。
+    /// </summary>
+    private void UseCurrentBook()
+    {
+        var old = _book;
+        var now = book.Current;
+        if (ReferenceEquals(old, now)) return;
+        _book = now;
+        _revision++;
+        foreach (var call in _calls.Values.ToList())
+        {
+            foreach (var leg in call.Legs.Where(l => l.Terminal == null && l.Line.StartsWith("N:")).ToList())
+            {
+                if (old.ByNumber(leg.Line[2..]) is { } entry && now.Find(entry) is { } same) leg.Line = "N:" + same.Number;
+                else RemoveLeg(call, leg);
+            }
+
+            EndIfDone(call);
+        }
     }
 
     /// <summary>
@@ -161,54 +223,27 @@ public sealed class ExtensionExchange(
             : new Terminal(id, "C:" + crewId, label, kind, busyReason.Length == 0, busyReason, crewId, joinedUtc);
     }
 
-    /// <summary>線区の中の駅か（赤山町 TH58 〜 館浜 TH76。三郷など線区の外の盤は電話帳に載せない）。</summary>
-    private static bool InLine(string stationId) =>
-        int.TryParse(new string(stationId.Where(char.IsAsciiDigit).ToArray()), out var n) && n is >= 58 and <= 76;
-
-    /// <summary>
-    /// 番号を持つ駅（連動装置のある駅をみな。盤のデータがまだない駅も入れる）。路線の順（赤山町 → 館浜）。
-    /// 信号制御盤の駅を選ぶ画面（/api/relay/stations）と同じ並び。
-    /// </summary>
-    public List<(string Id, string Name)> NumberedStations()
-    {
-        var built = panels.StationList();
-        var ids = rail.Routes.Values.Select(r => r.StationId).Where(s => s != "").ToHashSet(StringComparer.OrdinalIgnoreCase);
-        ids.UnionWith(built.Select(s => s.Id));
-        var order = data.Line.StationIds.Where(ids.Contains).ToList();
-        order.AddRange(ids.Except(order, StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal));
-        return order.Select(id => (id, built.FirstOrDefault(s => string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase)).Name ?? data.Line.StationName(id))).ToList();
-    }
-
-    private string StationLabel(string stationId)
-    {
-        var name = panels.StationList().FirstOrDefault(s => s.Id == stationId).Name ?? data.Line.StationName(stationId);
-        return name.EndsWith("信号場") ? name : name + "駅";
-    }
-
     private string LineLabel(string line, Dictionary<string, Terminal> terms) => line switch
     {
         "D" => "司令",
-        _ when line.StartsWith("S:") => StationLabel(line[2..]),
+        _ when line.StartsWith("N:") => _book.ByNumber(line[2..])?.Label ?? $"番号 {line[2..]}",
         _ when line.StartsWith("C:") => terms.Values.Where(t => t.Line == line).OrderByDescending(t => t.JoinedUtc).FirstOrDefault()?.Label ?? $"社員番号 {line[2..]}",
         _ => line
     };
 
     private string LineNumber(string line) => line switch
     {
-        "D" => book.Dispatcher,
-        _ when line.StartsWith("S:") => book.Station(line[2..]),
-        _ when line.StartsWith("C:") => line[2..],
+        "D" => _book.Dispatcher,
+        _ when line.StartsWith("N:") || line.StartsWith("C:") => line[2..],
         _ => ""
     };
 
-    /// <summary>番号から回線を探す（司令・駅の番号が先。なければ社員番号）。</summary>
+    /// <summary>番号から回線を探す（番号帳が先。なければ社員番号）。</summary>
     private string? Resolve(string? number, Dictionary<string, Terminal> terms)
     {
         number = (number ?? "").Trim();
         if (number.Length == 0) return null;
-        if (number == book.Dispatcher) return "D";
-        foreach (var (id, _) in NumberedStations())
-            if (book.Station(id) == number) return "S:" + id;
+        if (_book.ByNumber(number) is { } entry) return entry.IsDispatcher ? "D" : "N:" + number;
         var crew = "C:" + number;
         return terms.Values.Any(t => t.Line == crew) ? crew : null;
     }
@@ -264,8 +299,10 @@ public sealed class ExtensionExchange(
                         continue;
                     }
 
-                    // 運転士が走り出したら、話している通話は保留にする
-                    if (!t.CanUse && !leg.Held)
+                    if (t.Line.Length > 0) leg.Line = t.Line; // 番号帳の差し替えで番号が変わった
+
+                    // 運転士が走り出したら、話している通話は保留にする（番号帳からなくなった電話機は、切るまで話せる）
+                    if (!t.CanUse && !leg.Held && t.Kind != KindStation)
                     {
                         leg.Held = true;
                         _revision++;
@@ -356,7 +393,7 @@ public sealed class ExtensionExchange(
             var terms = Snapshot();
             if (!terms.TryGetValue(id, out var me) || me.Kind != KindDispatcher) return Result(false, "一斉呼出は司令員だけができます");
             if (_calls.Values.Any(c => c.Page && c.Legs.Any(l => l.Owner && l.Terminal == id))) return Result(false, "一斉呼出中です");
-            var stations = panels.StationList().Select(s => "S:" + s.Id).Where(l => Present(terms, l, id)).ToList();
+            var stations = _book.Entries.Where(e => e.IsSignal).Select(e => "N:" + e.Number).Where(l => Present(terms, l, id)).ToList();
             if (stations.Count == 0) return Result(false, "電話機を開いている駅がありません");
 
             HoldOthers(id, null);
@@ -418,7 +455,7 @@ public sealed class ExtensionExchange(
             if (leg.Held == on) return Result(true, on ? "保留中です" : "通話中です");
             if (!on)
             {
-                if (terms.TryGetValue(id, out var me) && !me.CanUse) return Result(false, me.Reason);
+                if (terms.TryGetValue(id, out var me) && !me.CanUse && me.Kind != KindStation) return Result(false, me.Reason);
                 HoldOthers(id, call);
             }
 
@@ -475,7 +512,7 @@ public sealed class ExtensionExchange(
 
     // ---- 配信 ----
 
-    /// <summary>電話機ごとの状態（接続ID → 状態）。PC の接続と、盤のブラウザ。</summary>
+    /// <summary>電話機ごとの状態（接続ID → 状態）。PC の接続と、盤・電話機のページのブラウザ。</summary>
     public Dictionary<string, ExtensionState> Views()
     {
         lock (_gate)
@@ -484,14 +521,15 @@ public sealed class ExtensionExchange(
             var links = HandsetLinks(terms);
             var now = clock.GetUtcNow();
 
-            // 電話帳（ワンタッチのボタン）: 司令所と、線区の中の盤のある駅（館浜→赤山町の順）。誰もいなくても初めから並べる。
-            // 乗務員は載せない（ワンタッチは駅で固定。乗務員は下の一覧から選ぶか、社員番号を押す）
-            var directory = new List<ExtensionEntry>
+            // 電話帳: 番号帳で電話帳が ○ の電話機（番号帳の並び）。誰もいなくても初めから並べる。ワンタッチは初めの32件だけ、携帯の電話帳はみな。
+            // 乗務員は載せない（下の一覧から選ぶか、社員番号を押す）
+            var directory = _book.Entries.Where(e => e.Listed).Select(e => new ExtensionEntry
             {
-                new() { Number = book.Dispatcher, Label = "司令所", Kind = KindDispatcher, Present = Present(terms, "D") }
-            };
-            foreach (var (sid, _) in Enumerable.Reverse(NumberedStations()).Where(s => InLine(s.Id)))
-                directory.Add(new ExtensionEntry { Number = book.Station(sid), Label = StationLabel(sid), Kind = KindStation, Present = Present(terms, "S:" + sid) });
+                Number = e.Number,
+                Label = e.Label,
+                Kind = e.IsDispatcher ? KindDispatcher : KindStation,
+                Present = Present(terms, e.IsDispatcher ? "D" : "N:" + e.Number)
+            }).ToList();
 
             // 乗務員の一覧: いま参加している運転士・車掌（列番の順。列番のない人は後ろ）。番号は社員番号
             var crew = terms.Values.Where(t => t.Line.StartsWith("C:"))

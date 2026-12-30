@@ -181,9 +181,13 @@
 
   <section>
     <h2>内線番号</h2>
-    <div class="muted" style="font-size:13px">数字1〜7けた。運転士・車掌は社員番号がそのまま番号になります。</div>
-    <div id="extNumbers" style="margin-top:6px"></div>
-    <div class="row" style="margin-top:6px"><button id="extSave">番号を保存</button> <span id="extMsg" class="muted"></span></div>
+    <div class="row" style="margin-top:6px">
+      <button id="extImport" title="1行目は「番号,場所,電話機,電話帳,備考」。電話帳が ○ の行だけ、電話帳とワンタッチに出ます">番号帳（CSV）を読み込む</button>
+      <button id="extExport">番号帳（CSV）を書き出す</button>
+      <span id="extCount" class="muted"></span>
+      <input type="file" id="extFile" accept=".csv,text/csv" hidden>
+    </div>
+    <div id="extMsg" role="status" style="margin-top:6px;white-space:pre-line"></div>
   </section>
 
   <section>
@@ -543,29 +547,44 @@
 })();
 </script>
 <script>
-// 内線番号（/api/admin/extension）。司令と、盤のある駅ごと
+// 内線の番号帳（/api/admin/extension）
 (() => {
   const $ = (id) => document.getElementById(id);
-  const esc = Gokko.esc;
-  const key = () => $("key").value;
-  async function call(method, body) {
-    return Gokko.api("/api/admin/extension", { method, headers: { "X-Admin-Key": key() }, body });
-  }
-  function show(v) {
-    $("extNumbers").innerHTML = `<table><tbody>
-      <tr><td>司令</td><td><input data-ext="dispatcher" value="${esc(v.dispatcher)}" size="8" inputmode="numeric"></td></tr>
-      ${v.stations.map((s) => `<tr><td>${esc(s.name)}駅 <span class="muted">${esc(s.id)}</span></td><td><input data-ext="${esc(s.id)}" value="${esc(s.number)}" size="8" inputmode="numeric"></td></tr>`).join("")}
-      </tbody></table>`;
-  }
+  const headers = () => ({ "X-Admin-Key": $("key").value });
+  const say = (lines) => { $("extMsg").textContent = lines.join("\n"); };
+  function show(v) { $("extCount").textContent = `電話機 ${v.count}件`; }
   async function load() {
-    if (!key()) return;
-    try { show(await call("GET")); $("extMsg").textContent = ""; } catch (e) { $("extMsg").textContent = e.message; }
+    if (!$("key").value) return;
+    try {
+      const v = await Gokko.api("/api/admin/extension", { headers: headers() });
+      show(v);
+      say(v.errors.length ? ["起動したときに番号帳を読めなかったので、前の番号で動いています", ...v.errors] : v.notices);
+    } catch (e) { say([e.message]); }
   }
-  $("extSave").onclick = async () => {
-    const stations = {};
-    let dispatcher = "";
-    document.querySelectorAll("[data-ext]").forEach((i) => { if (i.dataset.ext === "dispatcher") dispatcher = i.value.trim(); else stations[i.dataset.ext] = i.value.trim(); });
-    try { show(await call("POST", { dispatcher, stations })); $("extMsg").textContent = "保存しました"; } catch (e) { $("extMsg").textContent = e.message; }
+  $("extImport").onclick = () => $("extFile").click();
+  $("extFile").onchange = async () => {
+    const file = $("extFile").files[0];
+    $("extFile").value = ""; // 直した同じファイルを、もう一度選べるように
+    if (!file) return;
+    say(["読み込んでいます…"]);
+    try {
+      const res = await fetch("/api/admin/extension/csv", { method: "POST", headers: { ...headers(), "Content-Type": "text/csv" }, body: await file.arrayBuffer() });
+      const v = await res.json().catch(() => ({}));
+      if (!res.ok) { say(["読み込めませんでした（前の番号帳のままです）", v.message || `HTTP ${res.status}`]); return; }
+      show(v);
+      say(["読み込みました", ...v.notices]);
+    } catch (e) { say(["読み込めませんでした: " + e.message]); }
+  };
+  $("extExport").onclick = async () => {
+    try {
+      const res = await fetch("/api/admin/extension/csv", { headers: headers(), cache: "no-store" });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).message || `HTTP ${res.status}`);
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(await res.blob());
+      a.download = "PhoneBook.csv";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    } catch (e) { say(["書き出せませんでした: " + e.message]); }
   };
   $("saveKey").addEventListener("click", load);
   load();

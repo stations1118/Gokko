@@ -6,7 +6,8 @@ namespace Gokko.Server.Hubs;
 
 /// <summary>
 /// ブラウザの内線電話の接続口（/extension）。
-/// ・station: 信号制御盤（relaypanel.html）の電話機。ログインした人なら誰でも（役職は問わない）。その駅の回線に出る
+/// ・station: 信号制御盤（relaypanel.html）の電話機。ログインした人なら誰でも（役職は問わない）。必ずその駅の信号扱所の番号になる
+/// ・phone: 電話機のページ（phone.html）の電話機。番号帳から選んだ番号の電話になる（司令の電話は除く）
 /// ・handset: スマホ（radio.html）の携帯電話。同じ社員番号で PC から参加している本人の受話器になり、PC の接続がしたものとして扱う
 /// </summary>
 public sealed class ExtensionHub(ExtensionExchange exchange, ExtensionPublisher publisher, CrewRoster crew, ILogger<ExtensionHub> logger) : Hub
@@ -24,6 +25,11 @@ public sealed class ExtensionHub(ExtensionExchange exchange, ExtensionPublisher 
             if (exchange.AddStation(Context.ConnectionId, (station ?? "").Trim(), me.Id) is { } error) return new ExtensionResult { Message = error };
             logger.LogInformation("内線: 駅の電話機 {ConnectionId} {Station} ID:{CrewId}", Context.ConnectionId, station, me.Id);
         }
+        else if (kind == "phone")
+        {
+            if (exchange.AddPhone(Context.ConnectionId, (station ?? "").Trim(), me.Id) is { } error) return new ExtensionResult { Message = error };
+            logger.LogInformation("内線: 電話機 {ConnectionId} {Number} ID:{CrewId}", Context.ConnectionId, station, me.Id);
+        }
         else if (kind == "handset")
         {
             exchange.AddHandset(Context.ConnectionId, me.Id);
@@ -35,7 +41,7 @@ public sealed class ExtensionHub(ExtensionExchange exchange, ExtensionPublisher 
         return new ExtensionResult { Ok = true, Message = me.Name };
     }
 
-    /// <summary>この接続が操作する電話機（盤ならこの接続、スマホなら結んでいる PC の接続）。</summary>
+    /// <summary>この接続が操作する電話機（盤・電話機のページならこの接続、スマホなら結んでいる PC の接続）。</summary>
     private string? Self()
     {
         if (!exchange.IsBrowser(Context.ConnectionId)) return null;
