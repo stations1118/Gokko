@@ -158,9 +158,41 @@ public static partial class RelayCheck
                 w.Need(!w.Go(lever) && w.Point("34") == wrong, "列車のいる転てつ器が転換した（または違う向きのまま開いた）");
             });
 
+        foreach (var (lever, dest, name, game, track, wrongTrack, inner) in new[]
+                 {
+                     ("29LZ", "2", "29LBZ", "29LB", "TH65_3RT", "TH65_2RT", "TH65_45T"),
+                     ("31LZ", "1", "31LAZ", "31LA", "TH65_2RT", "TH65_3RT", "TH65_49T"), ("31LZ", "2", "31LBZ", "31LB", "TH65_3RT", "TH65_2RT", "TH65_45T"),
+                     ("32LZ", "1", "32LAZ", "32LA", "TH65_2RT", "TH65_3RT", "TH65_49T"), ("32LZ", "2", "32LBZ", "32LB", "TH65_3RT", "TH65_2RT", "TH65_45T"),
+                 })
+        {
+            yield return ($"大道寺 誘導てこ {lever} と着点 {dest}: 増結車のいる番線へ {game} が開く。着点を押すまでと、増結車でない在線・番線の手前の在線では開かない", () =>
+            {
+                Board Try(params string[] trains) { var b = Open("TH65"); b.Trains(trains); b.Lever(lever, "L"); b.Wait(1); b.Need(b.Set.Count == 0 && b.Game.Count == 0, "着点を押す前に開いた"); b.Dest(dest); b.Wait(26); return b; }
+                var ok = Try($"連777 {track}");
+                ok.Need(ok.Go(name) && ok.Game.SequenceEqual([game]), $"開かない（{string.Join("・", ok.Set)}）");
+                ok.Trains($"連777 {track}", $"777 {inner} {track}"); ok.Wait(1);
+                ok.Need(!ok.Go(name) && ok.Game.Count == 0, "列車が入っても、信号が停止にならない");
+                foreach (var trains in new[] { new[] { $"連777 {wrongTrack}" }, [$"875C {track}"], [$"連777 {track}", $"875C {inner}"] })
+                {
+                    var b = Try(trains);
+                    b.Need(!b.Go(name) && b.Game.Count == 0, $"{string.Join("・", trains)} で開いた");
+                }
+            });
+            yield return ($"大道寺 誘導てこ {lever} と着点 {dest}: 競合する進路が出ていれば開かない", () =>
+            {
+                foreach (var n in Open("TH65").Data.Routes.First(r => r.Name == name).Stops)
+                {
+                    var b = Open("TH65"); var r = b.Data.Routes.First(q => q.Name == n);
+                    b.SecDir = null; b.Directions(r); b.Take(r);
+                    b.Trains($"連777 {track}"); b.Lever(lever, "L"); b.Dest(dest); b.Wait(26);
+                    b.Need(!b.Go(name) && !b.Set.Contains(name), $"{n} が出ているのに開いた");
+                }
+            });
+        }
+
         yield return ("大道寺 使えない誘導てこは、キャップを外して倒しても、どの進路も開かない", () =>
         {
-            foreach (var n in new[] { "2RZ", "3RZ", "29LZ", "31LZ", "32LZ" })
+            foreach (var n in new[] { "2RZ", "3RZ" })
             {
                 var b = Open("TH65"); b.Trains("連777 TH65_2RT", "連778 TH65_3RT"); b.Lever(n, b.Data.SignalLevers.First(l => l.N == n).Side); b.Wait(8);
                 b.Need(b.Set.Count == 0 && b.Game.Count == 0, $"{n} で {string.Join("・", b.Set)} が開いた");

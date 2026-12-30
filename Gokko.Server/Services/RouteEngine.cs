@@ -4109,14 +4109,15 @@ public sealed partial class RouteEngine
         }
 
         // 入換信号機のない番線: 番線へ入る進路は開けない
-        if (st.CoupleNoShunt && !st.CoupleSecondRequested)
+        if (st.CoupleNoShunt && !st.CoupleSecondRequested && !st.CoupleByPanel)
         {
             if (FirstStageRequested(st)) st.ArriveWait = "連結: この番線へ入る入換信号機がないので、番線へは入れません";
             return;
         }
 
         // 番線へ入る入換信号機: 先の進路を取ったあと、列車が番線の手前の回路に入って完全に止まってから開ける（駅扱いの誘導開通なら、止まるのを待たない）
-        if (st.CoupleSecond is { } second && !st.CoupleSecondRequested && !CoupleByHand(run, st))
+        // 誘導てこで番線に入ったあと盤扱いをやめたときは、もう開ける進路がないので、連結が終わるのを見る
+        if (st.CoupleSecond is { } second && !st.CoupleSecondRequested && !CoupleByHand(run, st) && !(st.CoupleByPanel && run.Player.TrackCircuits.Contains(tc)))
         {
             if (!FirstStageRequested(st)) return;
             if (!st.CoupleGuide)
@@ -5262,11 +5263,8 @@ public sealed partial class RouteEngine
                 } : m.Route).ToList();
 
             // 信号制御盤で開通させている進路も、全員のゲームに写す（盤の信号が進行の間だけ。列車が進路に入ったら一覧から外れ、クライアントが取り消す）
-            var callOn = _central.PanelCallOnRoutes();
-            foreach (var p in _central.PanelRoutes())
+            foreach (var p in PanelRoutesFor(run.Player.TrackCircuits))
             {
-                // 誘導てこの進路は、番線にいる列車（増結車など）のゲームには写さない（自分のいる回路の進路は、ゲームの連動が断って取り消せなくなる）
-                if (callOn.Contains((p.Interlocking, p.RouteName)) && _data.Routes.TryGetValue((p.Interlocking, p.RouteName), out var cd) && cd.Circuits.Any(run.Player.TrackCircuits.Contains)) continue;
                 if (mine.Contains((p.Interlocking, p.RouteName)) || list.Any(r => r.Interlocking == p.Interlocking && r.RouteName == p.RouteName)) continue;
                 list.Add(p.UseTrainType ? new RouteCommand
                 {
@@ -5281,6 +5279,19 @@ public sealed partial class RouteEngine
             _mirroredTo[connId] = sent;
             return list;
         }
+    }
+
+    /// <summary>
+    /// 盤で開通させている進路のうち、circuits にいる列車のゲームに写すもの。誘導てこの進路は、番線にいる列車（増結車など）のゲームには写さない
+    /// （自分のいる回路の進路は、ゲームの連動が断って取り消せなくなる）。読む間に盤が進路を開けても漏らさないように、誘導の一覧は前後で2回読む
+    /// </summary>
+    private List<RouteCommand> PanelRoutesFor(IReadOnlyCollection<string> circuits)
+    {
+        var before = _central.PanelCallOnRoutes();
+        var routes = _central.PanelRoutes().ToList();
+        var after = _central.PanelCallOnRoutes();
+        return routes.Where(p => (p.Interlocking, p.RouteName) is var k
+            && !((before.Contains(k) || after.Contains(k)) && _data.Routes.TryGetValue(k, out var d) && d.Circuits.Any(circuits.Contains))).ToList();
     }
 
     /// <summary>
@@ -5301,7 +5312,7 @@ public sealed partial class RouteEngine
         lock (_lock)
         {
             foreach (var m in _mirror.Where(m => Near(m.Zone))) Add(m.Route, _runs.GetValueOrDefault(m.Conn));
-            foreach (var p in _central.PanelRoutes().Where(p => interlocks.Contains(p.Interlocking))) Add(p, RunByTrain(p.TrainNumber));
+            foreach (var p in PanelRoutesFor(circuits).Where(p => interlocks.Contains(p.Interlocking))) Add(p, RunByTrain(p.TrainNumber));
         }
 
         var open = routes.Select(r => (r.Interlocking, r.RouteName)).ToHashSet();

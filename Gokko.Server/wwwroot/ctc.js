@@ -63,8 +63,10 @@
     .rb.combo { width: ${COMBOW}px; font-size: 10px; }
     .rb.main  { --edge: #d62828; --fill: #fff3f3; --ink: #b3191f; }
     .rb.shunt { --edge: #8b93a1; --fill: #ffffff; --ink: #303846; }
+    .rb.callon { --edge: #d9759b; --fill: #fff0f6; --ink: #a83264; }
     .rb.main.set  { --fill: #d62828; --ink: #fff; }
     .rb.shunt.set { --edge: #111827; --fill: #e5e8ee; --ink: #111827; }
+    .rb.callon.set { --fill: #d9759b; --ink: #fff; }
     .rb.go::after { content: ""; position: absolute; left: 1.5px; right: 1.5px; bottom: 1.5px; height: 2px; background: #2fd05a; }
     .rb.dim { opacity: .45; }
     .rb.autoleft { opacity: 1; --edge: #2b5cb0; --ink: #1f4fb0; }   /* 切替中に残っている自動の進路（縁は clip-path で切れるので、縁の色で見せる） */
@@ -233,7 +235,7 @@
   function kindOf(st, id) {
     if (id.includes("+")) return "main";
     const r = routeOf(st, id), l = r && data[st].signalLevers.find((x) => x.n === r.lever);
-    return l && l.kind === "shunt" ? "shunt" : "main";
+    return l && l.kind === "callOn" ? "callon" : l && l.kind === "shunt" ? "shunt" : "main";
   }
 
   // 進路の向き（ボタンを尖らせる側）。R のてこは右（三郷方）へ、L のてこは左（館浜方）へ。まとめたボタンは先の進路の向き
@@ -261,10 +263,15 @@
   const buttons = (X, Y, layout) => place.buttons(X, Y, layout);
   const labelAt = (...a) => place.labelAt(...a);
 
-  const titleOf = (id) => id.includes("+") ? id.replace("+", " と ") + " をいっしょに取る（総括制御）" : id;
+  // 誘導の進路は、盤の誘導てこの番号で「誘11」と出す
+  const nameOf = (st, id) => {
+    const r = routeOf(st, id);
+    return r && r.callOn ? "誘" + data[st].signalLevers.find((l) => l.n === r.lever).label : id;
+  };
+  const titleOf = (st, id) => id.includes("+") ? id.replace("+", " と ") + " をいっしょに取る（総括制御）" : nameOf(st, id);
 
   // ボタンの名前は1行（"31LC" を折り返さない）
-  const lab = (id) => `<span>${esc(id)}</span>`;
+  const lab = (st, id) => `<span>${esc(nameOf(st, id))}</span>`;
 
   let placed = [];
   function draw({ X, Y, layout, map }) {
@@ -283,7 +290,7 @@
       last.key = key;
       placed = buttons(X, Y, layout);
       overlay.innerHTML = placed.map((b, i) => `<button class="rb ${kindOf(b.st, b.id)} ${dirOf(b.st, b.id)}${b.id.includes("+") ? " combo" : ""}" data-i="${i}"
-        style="left:${b.left}px;top:${b.top}px" title="${esc(titleOf(b.id))}">${lab(b.id)}</button>`).join("");
+        style="left:${b.left}px;top:${b.top}px" title="${esc(titleOf(b.st, b.id))}">${lab(b.st, b.id)}</button>`).join("");
     }
     paint();
   }
@@ -301,11 +308,11 @@
       const left = !lock && g.switching && (g.left || []).some((n) => b.id.split("+").includes(n));
       const cls = `rb ${kindOf(b.st, b.id)} ${dirOf(b.st, b.id)}${b.id.includes("+") ? " combo" : ""} ${s.cls}${lock ? " lock" : dim ? " dim" : ""}${left ? " autoleft" : ""}`;
       const tip = lock ? `${(data[b.st] && data[b.st].name) || b.st}は信号制御盤で扱っています（駅扱い）`
-        : g.switching ? `${(data[b.st] && data[b.st].name) || b.st}は切替中です。自動進路構成が取った進路（${(g.left || []).join("・") || "なし"}）を列車が通り終わると押せます` : titleOf(b.id);
+        : g.switching ? `${(data[b.st] && data[b.st].name) || b.st}は切替中です。自動進路構成が取った進路（${(g.left || []).join("・") || "なし"}）を列車が通り終わると押せます` : titleOf(b.st, b.id);
       if (el.title !== tip) el.title = tip;
       if (el.className !== cls) el.className = cls;
       // 接近鎖錠の時素で解ける途中は、名前の代わりに残りの秒を出す（ボタンが小さいので。どの進路かは点滅で分かる）
-      const html = s.sec != null ? `<span>${s.sec}秒</span>` : lab(b.id);
+      const html = s.sec != null ? `<span>${s.sec}秒</span>` : lab(b.st, b.id);
       if (el.innerHTML !== html) el.innerHTML = html;
     });
   }
@@ -324,7 +331,7 @@
       return;
     }
     const s = statusOf(b.st, b.id);
-    if (s.cls.includes("set") && !s.cls.includes("rel") || s.cls.includes("wait")) { toast(`${b.id} は取ってあります。取り消すときは「取消」を押してから`); return; }
+    if (s.cls.includes("set") && !s.cls.includes("rel") || s.cls.includes("wait")) { toast(`${nameOf(b.st, b.id)} は取ってあります。取り消すときは「取消」を押してから`); return; }
     await send(b.st, "take", b.id);
   }
 

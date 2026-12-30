@@ -417,6 +417,7 @@ public sealed class StateBroadcaster : BackgroundService
             var signalStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             var (routes, stops) = _routes.StationRoutes(_staffs.StationCircuits(id));
             var signals = _signals.Calculate(occupancy.All, routes.Select(r => (r.Interlocking, r.RouteName)).ToHashSet());
+            signals.RemoveAll(s => callOnSignals.Contains(s.Name)); // 誘導てこで開けた入換信号機は、運転士のゲームと同じく、番線の在線で停止にしない
             foreach (var name in leverStops.Concat(stops))
             {
                 signals.RemoveAll(s => s.Name == name);

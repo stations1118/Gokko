@@ -393,6 +393,7 @@
   function groupSignals(st) {
     const d = data[st], m = {}, routes = [];
     for (const r of d.routes) {
+      if (r.callOn) continue;   // 誘導の進路は、信号制御盤と人間卒業モードの画面だけで扱う
       const s = sigOf(r);
       if (!m[s]) { m[s] = []; routes.push({ ...r, name: s, through: {} }); }
       if (!m[s].includes(r.name)) m[s].push(r.name);

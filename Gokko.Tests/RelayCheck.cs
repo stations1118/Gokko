@@ -506,8 +506,8 @@ public static partial class RelayCheck
             yield return ($"{screen} {id}: 同じてこで続けて取る全部の組み合わせ", () =>
             {
                 var routes = Open(id, screen: screen).Data.Routes;
-                foreach (var r1 in routes.Where(r => !r.ByLever))
-                foreach (var r2 in routes.Where(r => !r.ByLever && r.Lever == r1.Lever && r.Side == r1.Side))
+                foreach (var r1 in routes.Where(r => !r.ByLever && !r.CoupleOnly))
+                foreach (var r2 in routes.Where(r => !r.ByLever && !r.CoupleOnly && r.Lever == r1.Lever && r.Side == r1.Side))
                 {
                     var b = Open(id, screen: screen);
                     var what = $"{r1.Name} → {r2.Name}";

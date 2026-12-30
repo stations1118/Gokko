@@ -48,6 +48,8 @@ public static class CallOnCoupleCheck
                 need(new SignalCalculator(w.Rail).Calculate(new HashSet<string> { Track }).Any(s => s.Name == signal), "前提: 番線の在線だけなら、28L の信号機は停止になる");
                 need(w.Routes.OtherRoutes("777").Any(r => r.RouteName == "28L"), "777 のゲームに 28L が写らない");
                 need(w.Routes.OtherRoutes("連777").All(r => r.RouteName != "28L"), "番線にいる増結車のゲームに 28L が写る");
+                need(w.Routes.StationRoutes([Track]).Routes.All(r => r.RouteName != "28L"), "自分の列車が4番線にいる駅係員のゲームに 28L が写る");
+                need(w.Routes.StationRoutes(["TH65_2RT"]).Routes.Any(r => r.RouteName == "28L"), "ほかの番線にいる駅係員のゲームに 28L が写らない");
                 w.At("777", Before, Track); w.Run(1.5);
                 need(!w.Panel(Daidoji, "28L") && w.Routes.CallOnSignals().Count == 0, "列車が入っても 28L が停止にならない");
                 need(!w.Joined("連777"), "777 が番線に入ったのに、増結車の在線が残る");
@@ -60,6 +62,26 @@ public static class CallOnCoupleCheck
                 need(w.Routes.TakeCoupled().Count == 0, "30秒たたないのに連結した");
                 w.Run(13);
                 need(w.Routes.TakeCoupled().Any(c => c.Train == "777" && c.Partner == "連777"), "番線に止まって30秒たっても連結が完了しない");
+            }),
+            ("番線に入ったあと盤扱いをやめても、30秒止まったら連結が完了する", morning, (w, need) =>
+            {
+                Arrive(w, need, PlayerRegistry.AiPrefix + "連777");
+                w.At("777", Before, Track); w.Run(1);
+                w.At("777", Track); w.Run(2);
+                w.Op("TH65", "key", "turn", "N"); w.Run(32);
+                need(w.Routes.TakeCoupled().Any(c => c.Train == "777"), "連結が完了しない");
+            }),
+            ("人間卒業モード: 誘導のボタンを押すまで 28L は開かず、押せば開いて連結する", morning, (w, need) =>
+            {
+                w.At("連777", Track); w.At("777", "DF1T");
+                w.Graduate("TH65", "13LD"); w.Run(9);
+                need(w.Panel(Daidoji, "13LD"), "前提: 13LD が開通する");
+                w.At("777", "TH65_48T", Before); w.Run(1); w.At("777", Before); w.Run(6);
+                need(!w.Panel(Daidoji, "28L") && !w.Auto(Daidoji, "28L"), "ボタンを押さないのに 28L が開いた");
+                w.Operate("TH65", "take", "12LZ"); w.Run(1.5);
+                need(w.Panel(Daidoji, "28L"), "誘導のボタンを押しても 28L が開かない");
+                w.At("777", Before, Track); w.Run(1.5);
+                need(!w.Joined("連777"), "777 が番線に入ったのに、増結車の在線が残る");
             }),
             ("盤扱いの間に増結車がいなくなっても、自動では 28L を開けない", morning, (w, need) =>
             {
