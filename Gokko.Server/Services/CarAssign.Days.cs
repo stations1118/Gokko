@@ -802,6 +802,10 @@ public sealed partial class CarAssign
         return _tables.Rules.TryGetValue(a.Table, out var list) && list.Any(o => o.Name == first && o.Weight == 0);
     }
 
+    /// <summary>その運行の車両を人が決めたか（手で決めた・車両部の計画・特発臨や差し替え。次の日へつないだものも）。</summary>
+    private bool ByHand(string u) => _manual.ContainsKey(u)
+        || _byUnyo.GetValueOrDefault(u)?.Outcome is { } o && (o == FromPlan || o.EndsWith("決めた") || o.EndsWith("で交換"));
+
     private string TableOf(string u) => _tables.Unyo.FirstOrDefault(x => Matches(x.Pattern, u)).Table ?? "臨時";
 
     /// <summary>

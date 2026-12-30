@@ -30,7 +30,7 @@ public static class CarInspectCheck
         var only = Environment.GetEnvironmentVariable("GOKKO_CAR_ONLY") ?? "";
         var names = only.TrimStart('-').Split(',', StringSplitOptions.RemoveEmptyEntries);
         foreach (var (name, check) in new (string, Action<string, Action<bool, string>>)[]
-            { ("前の記録", OldRecord), ("周期", Periods), ("走行キロ", Km), ("週予定と実際", Forecast), ("休車", Resting), ("休車の切り上げ", RestCut), ("試運転の取りやめ", TrialOff), ("所属", Depots), ("検査明けの承認", Approve), ("修繕明けの試運転", RepairTrial), ("後運用の差し替え", TurnSwap), ("検査の回送", Ferry), ("途中で折り返す回送", FerryViaTurn), ("試運転の予約", Booking), ("送り込み・返却の予約", FerryBooking), ("通知の号", NoticeNo), ("分類の違う運行への手の充当", Cross), ("車両部の権限", Authority), ("司令の特発臨の編成", RinjiCarsByDispatcher), ("長野車", Nagano), ("0時を越えたあとの次の日", Midnight) }.Where(x => names.Length == 0 || names.Contains(x.Item1) != only.StartsWith('-')))
+            { ("前の記録", OldRecord), ("周期", Periods), ("走行キロ", Km), ("週予定と実際", Forecast), ("両数の不足", ShortFormation), ("休車", Resting), ("休車の切り上げ", RestCut), ("試運転の取りやめ", TrialOff), ("所属", Depots), ("検査明けの承認", Approve), ("修繕明けの試運転", RepairTrial), ("後運用の差し替え", TurnSwap), ("検査の回送", Ferry), ("途中で折り返す回送", FerryViaTurn), ("試運転の予約", Booking), ("送り込み・返却の予約", FerryBooking), ("通知の号", NoticeNo), ("分類の違う運行への手の充当", Cross), ("車両部の権限", Authority), ("司令の特発臨の編成", RinjiCarsByDispatcher), ("長野車", Nagano), ("0時を越えたあとの次の日", Midnight) }.Where(x => names.Length == 0 || names.Contains(x.Item1) != only.StartsWith('-')))
         {
             try { check(Path.Combine(root, "Gokko.Server", "Data"), (ok, what) => Need(ok, $"{name}: {what}")); }
             catch (Exception e) { bad.Add($"{name}: {e}"); }
@@ -88,7 +88,7 @@ public static class CarInspectCheck
         Parallel.For(0, seeds.Length, new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount }, i => runs[i] = RunPeriod(dir, seeds[i]));
         if (range != null)
         {
-            foreach (var r in runs) Console.WriteLine($"種{r.Seed}: 超過 のべ{r.Overs.Count}件・最大{r.MaxOver}日、車両不足 {r.Shorts.Count}件 {string.Join("、", r.Overs)}");
+            foreach (var r in runs) Console.WriteLine($"種{r.Seed}: 超過 のべ{r.Overs.Count}件・最大{r.MaxOver}日、車両不足 {r.Shorts.Count}件・両数不足 {r.Partial.Count}件 {string.Join("、", r.Overs)}");
             return;
         }
         // 予備が本当に足りない日は、今の決まりでも1〜2日の超過が残る（120種のうち6種）。12種の合計が、抽選の当たり外れでは出ない多さになったら不合格にする。
@@ -96,19 +96,23 @@ public static class CarInspectCheck
         var late = runs.Where(r => r.Overs.Count > 0).ToList();
         need(late.Count <= 3, $"周期を過ぎた編成が出る種が多い（{PeriodSeeds}種のうち{late.Count}種: {string.Join("、", late.Select(r => r.Overs[0]))}）");
         need(runs.Max(r => r.MaxOver) <= 3, $"周期を大きく過ぎた編成がある（{string.Join("、", runs.MaxBy(r => r.MaxOver)!.Overs)}）");
+        // 上限は、両数の足りない編成を入れずに空けるようにしたあとの60種の分布から、12種を選び直したときの99%の値
         var shorts = runs.SelectMany(r => r.Shorts).ToList();
-        need(shorts.Count <= 41, $"車両が足りない運行が多い（{PeriodSeeds}種の合計 {shorts.Count}件: {string.Join("・", shorts.Take(20))}）");
+        need(shorts.Count <= 308, $"車両が足りない運行が多い（{PeriodSeeds}種の合計 {shorts.Count}件: {string.Join("・", shorts.Take(20))}）");
+        var partial = runs.SelectMany(r => r.Partial).ToList();
+        need(partial.Count == 0, $"両数の足りない編成が入った運行がある（{partial.Count}件: {string.Join("・", partial.Take(10))}）");
         need(runs.All(r => r.Kinds == 3), $"行われない検査がある（種 {string.Join("・", runs.Where(r => r.Kinds < 3).Select(r => r.Seed))}）");
     }
 
-    private sealed record PeriodRun(int Seed, List<string> Overs, int MaxOver, List<string> Shorts, int Kinds);
+    private sealed record PeriodRun(int Seed, List<string> Overs, int MaxOver, List<string> Shorts, int Kinds, List<string> Partial);
 
     /// <summary>1つの種で100日送り、周期を過ぎた編成・車両が足りない運行・行われた検査を集める。</summary>
     private static PeriodRun RunPeriod(string dir, int seed)
     {
         using var w = new World(dir, seed);
         var kinds = new HashSet<string>();
-        var (overs, shorts, max) = (new List<string>(), new List<string>(), 0);
+        var (overs, shorts, partial, max) = (new List<string>(), new List<string>(), new List<string>(), 0);
+        var full = w.Cars.Week().Unyos.Where(u => u.Need != null).ToDictionary(u => u.Unyo, u => u.Need!.Value);
         for (var i = 0; i < 100; i++)
         {
             w.Cars.NextDay();
@@ -120,9 +124,10 @@ public static class CarInspectCheck
                 overs.Add($"種{seed}の{day}日目 {s.Set}（列 {s.DailyIn}・月 {s.MonthlyIn}・大 {s.MajorIn}）");
                 max = Math.Max(max, -Math.Min(s.DailyIn, Math.Min(s.MonthlyIn, s.MajorIn)));
             }
+            foreach (var a in w.Cars.All().List.Where(a => a.Parts.Count > 0 && a.Cars < full.GetValueOrDefault(a.Unyo))) partial.Add($"種{seed}の{day}日目の運行{a.Unyo}（{a.Sets}）");
             foreach (var a in w.Cars.All().List.Where(a => a.Outcome == "車両が足りません")) shorts.Add($"種{seed}の{day}日目の運行{a.Unyo}");
         }
-        return new(seed, overs, max, shorts, new[] { "月検査", "重要部検査", "全般検査" }.Count(kinds.Contains));
+        return new(seed, overs, max, shorts, new[] { "月検査", "重要部検査", "全般検査" }.Count(kinds.Contains), partial);
     }
 
     /// <summary>週予定・車両運用報に出した明日の運行と入場・出場が、次の日にそのとおりになる（休車・修繕をはさんでも）。</summary>
@@ -151,6 +156,110 @@ public static class CarInspectCheck
             if (!lack) foreach (var (was, row) in week.Rows.Zip(now.Rows).Where(x => x.First.Cells[1].Unyo.Length > 0 || x.First.Cells[1].Out))
                 need(was.Cells[1].Text == row.Cells[0].Text, $"{i + 1}日後: {row.Set} が予定（{was.Cells[1].Text}）と違う（{row.Cells[0].Text}）");
             w.Duty();
+        }
+    }
+
+    /// <summary>編成が足りないとき、運行に両数の足りない編成を入れない（組成の表から組み直すか、空ける）。</summary>
+    private static void ShortFormation(string dir, Action<bool, string> need)
+    {
+        static string Pool(World w, string id) => w.Set(id)!.Pool;
+        static string First(World w, string pool) => w.Cars.Days().Sets.First(s => s.Pool == pool && !s.Out && s.Where == "江ノ原検車区" && s is { MajorIn: > 30, MonthlyIn: > 8 }).Set;
+        // 週予定（明日から）と、今日の割り当てに、両数の足りない運行がない。空いた運行は注意に出る
+        void Full(World w, string when, params string[] skip)
+        {
+            var (week, links) = (w.Cars.Week(), w.Cars.Days().Links);
+            foreach (var u in week.Unyos.Where(u => u.Need != null && !skip.Contains(u.Unyo)))
+                for (var d = 1; d <= 6; d++)
+                {
+                    var sets = week.Rows.Where(r => r.Cells[d].Unyo == u.Unyo).ToList();
+                    if (sets.Count > 0) need(sets.Sum(r => r.Cars) >= u.Need, $"{when}: {d}日後の運行{u.Unyo} が {string.Join("+", sets.Select(r => r.Set))} だけ（{u.Need}両）");
+                    else if (links.TryGetValue(u.Unyo, out var l) && l.Next.Length > 0) need(week.Warnings.Any(x => x.StartsWith(week.Days[d]) && x.Contains($"運行{u.Unyo} ")), $"{when}: {d}日後の運行{u.Unyo} が空いているのに注意が出ない");
+                }
+        }
+        // 車庫にいる編成と、今夜 交換点で車庫に戻る編成を修繕にして、明日の 82（前の日の 80 が交換点）に江原4連を回せなくする
+        void Drain(World w, params string[] pools)
+        {
+            var links = w.Cars.Days().Links;
+            foreach (var s in w.Cars.Days().Sets.Where(s => pools.Contains(s.Pool) && (s.Out || w.RunOf(s.Set) is not { } u || links.TryGetValue(u, out var l) && l.Exchange)).ToList())
+                w.Cars.SetRepair(s.Set, 30);
+        }
+        World Base()
+        {
+            var w = new World(dir, 1);
+            // 80 を 2+4 にする（ほかの 2+4 の運行と入れ替える）
+            var from = new[] { "80", "82", "84", "86", "98" }.First(u => w.Cars.Of(u)!.Parts.Select(p => Pool(w, p.Set!)).Order().SequenceEqual(new[] { "江原2連", "江原4連" }.Order()));
+            w.Edit(st =>
+            {
+                var today = st["Today"]!;
+                var (a, b) = (today["80"]!.DeepClone(), today[from]!.DeepClone());
+                (today["80"], today[from], st["WeekPlan"]) = (b, a, new JsonObject());
+            });
+            return w;
+        }
+
+        using (var w = Base())
+        {
+            Drain(w, "江原4連");
+            Full(w, "江原4連がない");
+            var held = First(w, "江原2連"); // 予備に回した編成は、組み直しにも使わない
+            need(w.Cars.SetWeek(1, held, "", false, CarAssign.ByRollingStock) is null, $"{held} を予備に回せない");
+            var plan = w.Cars.Week().Rows.Where(r => r.Cells[1].Unyo == "82").Select(r => r.Set).ToList();
+            need(plan.Count > 0 && plan.All(id => Pool(w, id) != "江原4連"), $"明日の運行82 を、代わりの組成で埋めない（{string.Join("+", plan)}）");
+            w.Cars.NextDay();
+            need(w.Cars.Of("82") is { Cars: 6 } a && a.Parts.Select(p => p.Set!).Order().SequenceEqual(plan.Order()), $"運行82 が予定（{string.Join("+", plan)}）と違う（{w.Cars.Of("82")?.Sets}）");
+            need(w.RunOf(held) == null, $"予備に回した {held} が運行{w.RunOf(held)} に入る");
+            Full(w, "江原4連がない日の次の日");
+        }
+        // どの組成でも組めなければ、2連だけを入れずに空けて注意に出す
+        using (var w = Base())
+        {
+            Drain(w, "江原4連", "江原3連", "3020形");
+            var spare = w.Cars.Days().Sets.Where(s => s.Pool == "江原2連" && !s.Out && w.RunOf(s.Set) == null).Select(s => s.Set).ToList();
+            foreach (var id in spare.Skip(1)) w.Cars.SetRepair(id, 30);
+            var week = w.Cars.Week();
+            need(week.Rows.All(r => r.Cells[1].Unyo != "82") && week.Warnings.Any(x => x.StartsWith(week.Days[1]) && x.Contains("運行82 は、車庫に同じ表の編成が足りません")), "組めない運行82 が空かないか、注意が出ない");
+            Full(w, "どの組成でも組めない");
+            w.Cars.NextDay();
+            need(w.Cars.Of("82") is null or { Cars: 0 or 6 }, $"運行82 に両数の足りない編成が入る（{w.Cars.Of("82")?.Sets}）");
+        }
+        // もう両数の足りない編成で走っている運行: 車庫の外で夜を越す間はそのまま、車庫に戻ったら組み直す（前に決めた表に残っていても）
+        using (var w = new World(dir, 1))
+        {
+            var id = First(w, "江原2連");
+            w.Edit(st =>
+            {
+                st["Today"]!["82"] = new JsonObject { ["Parts"] = new JsonArray(id), ["Outcome"] = "", ["From"] = "江ノ原検車区から" };
+                var day = (int)st["Day"]!;
+                st["WeekPlan"] = new JsonObject(new[] { "84", "86", "98", "80" }.Select((u, i) => KeyValuePair.Create($"{day + 1 + i}", (JsonNode?)new JsonObject { [id] = u })));
+            });
+            Full(w, "2両だけで走っている", "82", "84");
+            w.Cars.NextDay();
+            need(w.Cars.Of("84")?.Sets == id, $"車庫の外で夜を越した編成が変わる（{w.Cars.Of("84")?.Sets}）");
+            w.Cars.NextDay();
+            need(w.Cars.Of("86")?.Cars == 6, $"車庫に戻っても組み直さない（{w.Cars.Of("86")?.Sets}）");
+            Full(w, "組み直したあと");
+        }
+        // 手で決めた編成・車両部の計画の編成は、両数が足りなくても、車庫で夜を越して続きの運行に残る
+        using (var w = new World(dir, 1))
+        {
+            var id = First(w, "江原2連");
+            need(w.Cars.SetManual("84", id, CarAssign.ByRollingStock) is null, $"運行84 に {id} を手で入れられない");
+            foreach (var u in new[] { "86", "98" })
+            {
+                need(w.Cars.Week().Rows.First(r => r.Set == id).Cells[1].Unyo == u, $"手で決めた {id} が、週予定で運行{u} に続かない");
+                w.Cars.NextDay();
+                need(w.Cars.Of(u)?.Sets == id, $"手で決めた {id} が運行{u} に続かない（{w.Cars.Of(u)?.Sets}）");
+            }
+        }
+        using (var w = new World(dir, 1))
+        {
+            var id = First(w, "江原2連");
+            need(w.Cars.SetPlan("86", id) is null, $"運行86 に {id} を計画できない");
+            foreach (var u in new[] { "86", "98" })
+            {
+                w.Cars.NextDay();
+                need(w.Cars.Of(u)?.Sets == id, $"計画した {id} が運行{u} に続かない（{w.Cars.Of(u)?.Sets}）");
+            }
         }
     }
 
