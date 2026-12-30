@@ -18,7 +18,7 @@ public static class AiTrainMotionCheck
     {
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
-        foreach (var check in new Action<Action<bool, string>>[] { Brakes, Turnback, OnTime, Late, NoDoors, Emergency, JoinStopped, SignalStop, Stale, n => Server(root, n) })
+        foreach (var check in new Action<Action<bool, string>>[] { Brakes, Turnback, MirrorHold, OnTime, Late, NoDoors, Emergency, JoinStopped, SignalStop, Stale, n => Server(root, n) })
         {
             try { check(Need); }
             catch (Exception e) { bad.Add($"{check.Method.Name}: {e}"); }
@@ -346,6 +346,34 @@ public static class AiTrainMotionCheck
         {
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             try { temp.Delete(true); } catch (IOException) { /* 使用中なら残す */ }
+        }
+    }
+
+    /// <summary>自動で映しているとき、扉が開いた列車は、あとから隣の番線に列車が入っても、扉が閉まるまで映し続ける。</summary>
+    private static void MirrorHold(Action<bool, string> need)
+    {
+        var t0 = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        foreach (var ai in new[] { false, true })
+        {
+            var who = ai ? "自動運転列車" : "ユーザーの列車";
+            StationStaffs.TrainAt At(string train, int since, bool open) => new(train, ai ? "" : train, "1", 0, 120, true, true, open, open, t0.AddSeconds(since), ai);
+            var hold = default(StationStaffs.MirrorHold);
+            string? Mirror(double sec, string choice, params StationStaffs.TrainAt[] trains)
+            {
+                (var m, hold) = StationStaffs.MirrorOf(trains, choice, hold, t0.AddSeconds(sec));
+                return m?.Train;
+            }
+
+            need(Mirror(20, "", At("A", 0, false), At("B", 10, false)) == "B", $"{who}: 扉が閉まっている間は、あとから来た列車を映す");
+            need(Mirror(30, "", At("A", 0, true)) == "A" && Mirror(40, "", At("A", 0, true), At("C", 35, false)) == "A", $"{who}: 扉が開いている間は、通過列車が来ても映し続ける");
+            need(Mirror(41, "", At("A", 0, true), At("C", 35, true)) == "A", $"{who}: 隣の列車の扉が開いても、先に映していた列車を続ける");
+            need(Mirror(42, "C", At("A", 0, true), At("C", 35, false)) == "C", $"{who}: 選んだ列車を優先する");
+            hold = default;
+            Mirror(50, "", At("A", 0, true));
+            need(Mirror(51, "", At("A", 0, false), At("C", 35, false)) == (ai ? "A" : "C"), $"{who}: 扉が閉まった直後");
+            need(Mirror(58, "", At("A", 0, false), At("C", 35, false)) == "C", $"{who}: 扉が閉まったあとは、あとから来た列車に戻る");
+            Mirror(60, "", At("A", 0, true));
+            need(Mirror(61, "", At("C", 35, false)) == "C" && Mirror(62, "") == null, $"{who}: 映していた列車がいなくなったら、ほかの列車に替わる");
         }
     }
 

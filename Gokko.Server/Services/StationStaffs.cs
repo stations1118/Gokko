@@ -211,6 +211,7 @@ public sealed class StationStaffs(PlayerRegistry players, StationPlatforms platf
         public int Target { get; set; }
         public bool Broadcasting { get; set; }
         public string MirrorChoice { get; set; } = "";
+        public MirrorHold Hold { get; set; }
     }
 
     /// <summary>ホームの範囲にいる列車1本。DriverId は在線の報告をしている接続（運転士か、自動運転の車掌）。Ai は自動運転列車（DriverId は ""）。</summary>
@@ -270,6 +271,7 @@ public sealed class StationStaffs(PlayerRegistry players, StationPlatforms platf
             if (platforms.Find(s.PlatformId)?.Station != pf?.Station) s.Target = 0;
             s.PlatformId = platformId;
             s.MirrorChoice = "";
+            s.Hold = default;
             if (platformId.Length == 0) s.Broadcasting = false;
             logger.LogInformation("駅係員 ID:{CrewId} {Platform}", s.CrewId, platformId.Length > 0 ? platformId : "（ホームを離れた）");
         }
@@ -520,6 +522,24 @@ public sealed class StationStaffs(PlayerRegistry players, StationPlatforms platf
     public static TrainAt? MirrorOf(IReadOnlyList<TrainAt> trains) =>
         trains.OrderBy(t => t.Train.Contains('解') ? 1 : 0).ThenByDescending(t => t.Since).ThenBy(t => t.Train, StringComparer.Ordinal).FirstOrDefault();
 
+    /// <summary>扉が開いたので映し続ける列車と、扉が閉まったあとも映しておく期限。</summary>
+    public readonly record struct MirrorHold(string? Train, DateTime Until);
+
+    /// <summary>自動運転列車の扉が閉まる見込みから、駅係員のゲームで閉まりきるまで（映しはサーバーの列車より数秒遅れる）。</summary>
+    private static readonly TimeSpan AiDoorClosing = TimeSpan.FromSeconds(7);
+
+    /// <summary>
+    /// 映す列車。選んだ列車（choice）がなければ自動: 映している列車の扉が開いたら、閉まるまでその列車を続け、それ以外は <see cref="MirrorOf"/>。
+    /// </summary>
+    public static (TrainAt? Mirror, MirrorHold Hold) MirrorOf(IReadOnlyList<TrainAt> trains, string choice, MirrorHold hold, DateTime now)
+    {
+        var mirror = (choice.Length > 0 ? trains.FirstOrDefault(t => t.Train == choice) : null)
+                     ?? trains.FirstOrDefault(t => t.Train == hold.Train && (t.DoorsOpen || now < hold.Until))
+                     ?? MirrorOf(trains);
+        if (mirror is { DoorsOpen: true }) return (mirror, new MirrorHold(mirror.Train, mirror.Ai ? now + AiDoorClosing : now));
+        return (mirror, mirror?.Train == hold.Train ? hold : default);
+    }
+
     /// <summary>駅係員から見た状態（駅係員でなければ null）。</summary>
     public StationStaffState? ViewOf(string staffId)
     {
@@ -532,7 +552,7 @@ public sealed class StationStaffs(PlayerRegistry players, StationPlatforms platf
             var standing = pf != null ? zones.GetValueOrDefault(pf.Id) ?? [] : [];
             // 選んだ列車が担当ホームの範囲を出たら、自動に戻す
             if (s.MirrorChoice.Length > 0 && standing.All(t => t.Train != s.MirrorChoice)) s.MirrorChoice = "";
-            var mirror = s.MirrorChoice.Length > 0 ? standing.First(t => t.Train == s.MirrorChoice) : MirrorOf(standing);
+            (var mirror, s.Hold) = MirrorOf(standing, s.MirrorChoice, s.Hold, DateTime.UtcNow);
             var all = st != null ? TrainsOn(zones, st.Platforms).ToList() : new List<TrainAt>();
             var others = st == null ? 0 : _staff.Values.Count(o => o.Id != staffId && platforms.Find(o.PlatformId)?.Station == st.Name);
             return new StationStaffState
