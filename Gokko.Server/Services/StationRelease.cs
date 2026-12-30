@@ -11,6 +11,8 @@ namespace Gokko.Server.Services;
 ///   自動で開放した駅は、司令員が出勤しても取り上げない
 /// ・返す: 信号扱いの退勤・人間卒業モードの申請の取り下げで、すぐ元の扱いに戻し、自動の進路に戻す（通告は出さない）。
 ///   自動で開放した駅の信号扱い・申請した人が RelayIdleLimit（30分）操作しなければ、退勤・取り下げにする（司令員の自動退勤と同じ決まり）
+/// ・人間卒業モードの区間に出勤した信号扱いも、申請の有無によらず RelayIdleLimit 操作しなければ自動で退勤にする（SectionLeavers）。
+///   対象は自動で開放した区間と、司令員が不在でまだ開放していない区間。司令員が許可した区間と、司令員の出勤中でまだ開放していない区間は対象外
 /// ・司令員が開放した駅の扱いを変えた（駅の扱いを変えた・区間の許可を取り消した）ら、そちらに従い、自動で開放したことは忘れる
 /// 覚えるのはメモリだけ（再起動で忘れる。出勤は残るので、起動のあとにまた申請として扱う）。
 /// </summary>
@@ -67,6 +69,32 @@ public sealed class StationRelease : BackgroundService
             .Where(p => p.Station.Length > 0 && _panels.Get(p.Station) is { CtcOnly: false })
             .GroupBy(p => p.Station).ToDictionary(g => g.Key, g => g.Select(p => p.Id).ToList());
 
+    /// <summary>
+    /// 人間卒業モードの区間に出勤していて、自動で退勤にする人（_lock の中で、この Tick の申請の取り下げより前に呼ぶ）。
+    /// 区間は重なる（館浜〜三郷と、その半分の2区間）ので、出勤した区間と駅が重なる区間の開放も見る。
+    /// 自動で開放した区間に複数人いるときは、全員が放置の場合だけ退勤にする。
+    /// </summary>
+    private List<string> SectionLeavers(bool auto, DateTime now)
+    {
+        var people = _crew.RoleAttendees().First(r => r.Role == CrewRoster.RelayKeyRole).People
+            .Select(p => (p.Id, Section: GraduateSections.Get(p.Station))).Where(p => p.Section != null)
+            .Select(p => (p.Id, Section: p.Section!)).ToList();
+        if (people.Count == 0) return new List<string>();
+        var allowed = GraduateSections.All.Where(s => _central.GraduateSectionAllowed(s.Id)).ToList();
+        var leavers = new List<string>();
+        foreach (var (id, sec) in people)
+        {
+            var open = allowed.Where(s => Overlaps(s, sec)).ToList();
+            if (open.Any(s => !_grantedSections.Contains(s.Id))) continue;   // 司令員が許可した
+            if (open.Count == 0 && !auto) continue;                          // 司令員が出勤中で、まだ開放していない
+            var together = people.Where(p => p.Section.Id == sec.Id || open.Any(s => Overlaps(s, p.Section)));
+            if (together.All(p => Idle(_crew.RoleLastAction(CrewRoster.RelayKeyRole, p.Id), now))) leavers.Add(id);
+        }
+        return leavers;
+    }
+
+    private static bool Overlaps(GraduateSection a, GraduateSection b) => a.Stations.Any(b.Stations.Contains);
+
     private static bool Idle(DateTime? last, DateTime now) => last is { } t && now - t >= CrewRoster.RelayIdleLimit;
 
     public void Tick(DateTime now)
@@ -118,6 +146,7 @@ public sealed class StationRelease : BackgroundService
             }
 
             // ---- 人間卒業モード（区間の駅が全部申請になったら申請） ----
+            leave.AddRange(SectionLeavers(auto, now));
             foreach (var id in _grantedSections.ToList())
             {
                 var sec = GraduateSections.Get(id)!;
