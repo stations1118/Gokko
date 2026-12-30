@@ -274,6 +274,10 @@ public static class OudiaCheck
         var qs = q.Stops.First(s => s.Stop == "停");
         qs.Stop = "運停";
         need(Applied(q, "所定にない運転停車")?.Stops.First(s => s.StationId == qs.St).Stop == "停", "所定で停車の駅が運転停車になる");
+        // 臨時列車には運転停車がない（停車になる）
+        var extra = Base(mid);
+        (extra.Base, extra.Number, extra.Unyo, extra.Type) = (false, "臨" + Regex.Replace(mid.Number, @"\D", ""), "99", "普通");
+        need(Applied(extra, "臨時列車の運転停車") is { } x0 && x0.Stops.All(s => s.Stop is "停" or "通") && x0.Stops.First(s => s.StationId == ps.St).Stop == "停", "臨時列車に運転停車が残る");
 
         // OuDiaSecond からの変換でも残る
         foreach (var d in new[] { first, mid }.Distinct())
@@ -288,6 +292,11 @@ public static class OudiaCheck
             need(got != null && Listed(d).Where(Is).All(s => got.Stops.First(x => x.St == s.StationId).Kind == "運停"), $"{d.Number}: 変換で運転停車が残らない");
             need(r.Items.All(i => i.Guess.Length == 0), $"{d.Number}: 変換の一覧に注意が残る");
         }
+        // OuDiaSecond で通過に変えた運転停車は、通過になる
+        w.Text = Oud2Export.Write(w.Dia);
+        var pos = w.Pos(TrainNo.IsDown(mid.Number), w.Dia.Station(ps.St).Name);
+        w.Set(mid.Number, "EkiJikoku", Cells(w, mid.Number, (i, c) => i == pos ? "2" + c[1..] : c));
+        need(Of(w.Ok(need), mid.Number)?.Stops.First(s => s.St == ps.St).Kind == "通", "変換で運転停車を通過に変えられない");
     }
 
     private static void Cancels(World w, Action<bool, string> need)

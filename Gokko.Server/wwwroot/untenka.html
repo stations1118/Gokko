@@ -1103,7 +1103,7 @@
         <td>${esc(st.name)}</td>
         <td>${trackSel}</td>
         <td><input type="checkbox" data-k="stop" data-i="${i}" ${halts(s) ? "checked" : ""} ${first || last ? "disabled" : dis}>${s.stop === "運停" ? " 運停" : ""}</td>
-        <td>${halts(s) && (!first || s.arr) ? `<input class="t-in" data-k="arr" data-i="${i}" value="${esc(short(s.arr))}" ${dis}>` : ""}</td>
+        <td>${halts(s) && (!first || t.base && s.arr) ? `<input class="t-in" data-k="arr" data-i="${i}" value="${esc(short(s.arr))}" ${dis}>` : ""}</td>
         <td>${!last ? `<input class="t-in" data-k="dep" data-i="${i}" value="${esc(short(s.dep))}" ${dis}>` : ""}</td>
         <td style="white-space:normal">${first ? "" : runCell(t, i, segs[i], dis)}</td></tr>`;
     }).join("") || `<tr><td colspan="6" class="muted">発駅・終点を選んで［駅を並べる］を押します。</td></tr>`;
