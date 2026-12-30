@@ -506,8 +506,8 @@ public static partial class RelayCheck
             yield return ($"{screen} {id}: 同じてこで続けて取る全部の組み合わせ", () =>
             {
                 var routes = Open(id, screen: screen).Data.Routes;
-                foreach (var r1 in routes.Where(r => !r.ByLever && !r.CoupleOnly))
-                foreach (var r2 in routes.Where(r => !r.ByLever && !r.CoupleOnly && r.Lever == r1.Lever && r.Side == r1.Side))
+                foreach (var r1 in routes.Where(r => !r.ByLever))
+                foreach (var r2 in routes.Where(r => !r.ByLever && r.Lever == r1.Lever && r.Side == r1.Side))
                 {
                     var b = Open(id, screen: screen);
                     var what = $"{r1.Name} → {r2.Name}";
@@ -651,7 +651,7 @@ public static partial class RelayCheck
         {
             if (r1.Name != r2.Name) Need(!Go(r1.Name) && !Game.Contains(r1.Name), $"{what}: {r1.Name} が生き返った");
             if (!Go(r2.Name)) return;
-            Need(!r2.Circuits.Any(_occ.Contains), $"{what}: 列車のいる回路に {r2.Name} ができた");
+            Need(!r2.Circuits.Any(c => _occ.Contains(c) && c != r2.CallOnTrack), $"{what}: 列車のいる回路に {r2.Name} ができた");
             Need(r2.Points.All(p => Point(p.Key) == p.Value), $"{what}: 転てつ器の向きが違うのに {r2.Name} ができた");
             var at = r1.Groups.FindIndex(g => g.Any(_occ.Contains));
             Need(at < 0 || r1.Name == r2.Name || !r1.Groups.Skip(at + 1).SelectMany(g => g).Any(r2.Circuits.Contains), $"{what}: 列車がこれから通る回路に {r2.Name} ができた");

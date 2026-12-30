@@ -60,9 +60,8 @@ public static partial class RelayCheck
                 var data = Open().Data;
                 var must = MustConflict.GetValueOrDefault(id, "").Split(' ', StringSplitOptions.RemoveEmptyEntries).SelectMany(x => { var p = x.Split('-'); return new[] { (p[0], p[1]), (p[1], p[0]) }; }).ToHashSet();
                 foreach (var n in must.Select(m => m.Item1)) if (data.Routes.All(r => r.Name != n)) bad.Add($"{n} という進路がない");
-                // 増結車がいるときだけ開く誘導の進路は、在線がないと取れないので、CallOnCheck.cs で見る（ほかの機械的な点検も同じ）
-                foreach (var r1 in data.Routes.Where(r => !r.CoupleOnly))
-                foreach (var r2 in data.Routes.Where(r => r.Lever != r1.Lever && !r.CoupleOnly))
+                foreach (var r1 in data.Routes)
+                foreach (var r2 in data.Routes.Where(r => r.Lever != r1.Lever))
                 {
                     Count("進路の組");
                     var b = Open();
@@ -92,7 +91,7 @@ public static partial class RelayCheck
                 foreach (var dest in data.DestButtons.Select(x => (string?)x.Id).Prepend(null))
                 {
                     Count("てこと着点の組み合わせ");
-                    var want = data.Routes.Where(r => r.Lever == l.N && r.Side == side && !r.CoupleOnly && (r.ByLever || dest != null && r.HasDest(dest))).ToList();
+                    var want = data.Routes.Where(r => r.Lever == l.N && r.Side == side && (r.ByLever || dest != null && r.HasDest(dest))).ToList();
                     if (want.Count > 1) throw new InvalidOperationException($"{l.N}{side}・着点 {dest} に進路が {want.Count} つある");
                     var through = dest == null ? [] : data.Routes.Where(r => r.Lever == l.N && r.Side == side).SelectMany(r => r.Through.Where(t => t.Key == dest).SelectMany(t => new[] { r.Name, t.Value })).ToList();
                     var names = want.Select(r => r.Name).Concat(want.Count == 0 ? through : []).OrderBy(x => x).ToList();
@@ -111,7 +110,7 @@ public static partial class RelayCheck
             yield return ($"{id}: てこを戻した進路の途中に列車が止まっていても、前方の転てつ器は時素で解けない", () =>
             {
                 var bad = new List<string>();
-                foreach (var r in Open().Data.Routes.Where(r => !r.CoupleOnly))
+                foreach (var r in Open().Data.Routes)
                 {
                     var path = r.Circuits.Except(r.Overrun).ToList();
                     for (var i = 0; i < path.Count - 1; i++)   // 着点に入った列車は数えない（着点の区分は時素で解けてよい）
@@ -145,7 +144,7 @@ public static partial class RelayCheck
             yield return ($"{id}: 接近鎖錠は、接近区間の条件がそろっているときだけかかる", () =>
             {
                 var bad = new List<string>();
-                foreach (var r in Open().Data.Routes.Where(r => !r.CoupleOnly))
+                foreach (var r in Open().Data.Routes)
                 {
                     // 条件のない回路は、いつでもかかる
                     foreach (var c in r.Approach.Where(c => !r.ApproachIf.Any(a => a.Circuits.Contains(c))))

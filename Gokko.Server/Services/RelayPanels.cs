@@ -128,8 +128,6 @@ public sealed class RelayRoute
     [JsonIgnore] public string Game => GameName ?? Name;
     /// <summary>誘導の進路: 着点の番線に列車がいても開通する。</summary>
     public bool CallOn { get; set; }
-    /// <summary>誘導の進路のうち、着点の番線にいるのが増結車（列番が「連」で始まる列車）だけのときに限って開通するもの。</summary>
-    public bool CoupleOnly { get; set; }
     /// <summary>誘導の進路が在線を無視する回路（着点の番線）。誘導でない進路は null。</summary>
     [JsonIgnore] public string? CallOnTrack => CallOn ? Circuits.LastOrDefault(c => !Overrun.Contains(c)) : null;
     /// <summary>着点ボタン。書かない進路は進路てこ式で、てこを倒すだけで構成する。</summary>
@@ -553,15 +551,6 @@ public sealed class RelayStation
     /// <summary>着点の番線の在線のうち、どの列車のものか分からないもの（試験の在線など）があるか。</summary>
     private bool UnknownOcc(string track) => _occ.Contains(track) && (_testOcc.Contains(track) || !_trains.Any(t => t.Occ.Contains(track)));
 
-    /// <summary>増結車だけに使う誘導の進路: 着点の番線に、列番が「連」で始まる列車だけがいる。</summary>
-    private bool CoupleOk(RelayRoute r)
-    {
-        if (!r.CoupleOnly || r.CallOnTrack is not { } track) return true;
-        if (UnknownOcc(track)) return false;
-        var there = _trains.Where(t => t.Occ.Contains(track)).ToList();
-        return there.Count > 0 && there.All(t => t.Number.StartsWith('連'));
-    }
-
     /// <summary>この回路に、進路に入った列車がいるか。誘導の進路の着点の番線は、開通させたあとに入ってきた列車だけを数える。</summary>
     private bool EnteredOcc(RelayRoute r, SetRoute s, string c) => c != r.CallOnTrack ? _occ.Contains(c)
         : _trains.Any(t => t.Occ.Contains(c) && !s.Before.Contains(t.Id) && !s.Before.Contains(t.Number)) || !s.BeforeUnknown && UnknownOcc(c);
@@ -681,12 +670,12 @@ public sealed class RelayStation
         if (_set.ContainsKey(r.Name)) return false;   // 同じ進路の前の列車がまだ通り終わっていない（Spent）
         foreach (var (p, need) in r.Points) if (_point[p] != need || _moving.ContainsKey(p)) return false;
         if (r.Circuits.Any(c => Blocked(r, c) || !r.Overrun.Contains(c) && UsedByOther(c, r))) return false;
-        return CoupleOk(r) && !StoppedBy(r);
+        return !StoppedBy(r);
     }
 
     private bool Feasible(RelayRoute r, Dictionary<string, string> claims)
     {
-        if (r.Circuits.Any(c => Blocked(r, c) || !r.Overrun.Contains(c) && UsedByOther(c, r)) || !CoupleOk(r) || StoppedBy(r) || !SectionOk(r)) return false;
+        if (r.Circuits.Any(c => Blocked(r, c) || !r.Overrun.Contains(c) && UsedByOther(c, r)) || StoppedBy(r) || !SectionOk(r)) return false;
         foreach (var (p, need) in r.Points)
         {
             var lev = _ptLever[p];

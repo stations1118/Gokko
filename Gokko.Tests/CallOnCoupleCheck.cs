@@ -83,6 +83,16 @@ public static class CallOnCoupleCheck
                 w.At("777", Before, Track); w.Run(1.5);
                 need(!w.Joined("連777"), "777 が番線に入ったのに、増結車の在線が残る");
             }),
+            ("連結の組でない列車がいる番線へ入れても、どちらの在線も消えず、連結もしない", morning, (w, need) =>
+            {
+                Arrive(w, need, "875C");
+                w.At("777", Before, Track); w.Run(1.5);
+                need(!w.Panel(Daidoji, "28L"), "列車が入っても 28L が停止にならない");
+                w.At("777", Track); w.Run(33);
+                need(w.Joined("875C") && w.Joined("777") && w.Routes.TakeCoupled().Count == 0, "連結の組でないのに、在線が消えた（または連結した）");
+                w.Op("TH65", "signal", "12LZ", "N"); w.Run(1);
+                need(!w.Holds("TH65", "28L"), "てこを戻しても進路が解けない");
+            }),
             ("盤扱いの間に増結車がいなくなっても、自動では 28L を開けない", morning, (w, need) =>
             {
                 Arrive(w, need, "連777");

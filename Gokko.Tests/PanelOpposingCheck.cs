@@ -182,6 +182,7 @@ public static class PanelOpposingCheck
             if (_panels.Get(station)!.Operate(op, id, to, true, null) is { } e) throw new InvalidOperationException($"{station} {op} {id}: {e}");
         }
 
+        public bool Holds(string station, string route) => _panels.Get(station)!.SetRoutes.Contains(route);
         public void Leave(string train) { _at.Remove(train); _players.Remove(train); }
         public bool Joined(string train) => _players.Snapshot().Any(p => p.ConnectionId == train && p.TrackCircuits.Count > 0);
 

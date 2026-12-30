@@ -4,7 +4,7 @@ namespace Gokko.Tests;
 
 /// <summary>
 /// 信号制御盤の誘導てこ。番線に列車がいても、てこを倒せば入換信号機（誘導信号機に見立てたもの）が開くこと、無視するのは着点の番線の在線だけで、
-/// 転てつ器の向き・競合する進路・ほかの回路の在線は今までどおり確かめること。大道寺は番線に増結車（列番「連」）がいるときだけ、新野崎は列車を問わない。
+/// 転てつ器の向き・競合する進路・ほかの回路の在線は今までどおり確かめること。番線にいる列車は問わない。
 /// </summary>
 public static partial class RelayCheck
 {
@@ -127,16 +127,15 @@ public static partial class RelayCheck
             });
         }
 
-        foreach (var (lever, track, other) in new[] { ("11LZ", "TH65_11LT", "TH65_12LT"), ("12LZ", "TH65_12LT", "TH65_11LT") })
-            yield return ($"大道寺 誘導てこ {lever}: 番線にいるのが増結車でなければ開かない", () =>
+        foreach (var (lever, track) in new[] { ("11LZ", "TH65_11LT"), ("12LZ", "TH65_12LT") })
+            yield return ($"大道寺 誘導てこ {lever}: 番線の列車を問わず開く（在線なし・列番の分からない在線でも）", () =>
             {
-                foreach (var trains in new[] { new[] { $"連777 {other}" }, [$"875C {track}"], [$"回730 {track}"], [$"連777 {track}", $"875C {track}"], [$"777 {other}"] })
+                foreach (var trains in new[] { new[] { $"連777 {track}" }, [$"875C {track}"], [$"連777 {track}", $"875C {track}"], [] })
                 {
-                    var b = Open("TH65"); b.Trains(trains); b.Lever(lever, "L"); b.Wait(8);
-                    b.Need(!b.Go(lever) && b.Game.Count == 0, $"{string.Join("・", trains)} で開いた");
+                    var b = Open("TH65"); b.Trains(trains); b.Lever(lever, "L"); b.Until(lever, 6);
                 }
-                var c = Open("TH65"); c.Occ(track); c.Lever(lever, "L"); c.Wait(8);
-                c.Need(!c.Go(lever), "列番の分からない在線で開いた");
+                var c = Open("TH65"); c.Occ(track); c.Lever(lever, "L"); c.Until(lever, 6); c.Wait(40);
+                c.Need(c.Go(lever), "列番の分からない在線で、進入したことになった");
             });
 
         foreach (var (lever, track, wrong) in new[] { ("4LZ", "TH67_4LT", "R"), ("5LZ", "TH67_5LT", "N") })
@@ -158,25 +157,23 @@ public static partial class RelayCheck
                 w.Need(!w.Go(lever) && w.Point("34") == wrong, "列車のいる転てつ器が転換した（または違う向きのまま開いた）");
             });
 
-        foreach (var (lever, dest, name, game, track, wrongTrack, inner) in new[]
+        foreach (var (lever, dest, name, game, track, inner) in new[]
                  {
-                     ("29LZ", "2", "29LBZ", "29LB", "TH65_3RT", "TH65_2RT", "TH65_45T"),
-                     ("31LZ", "1", "31LAZ", "31LA", "TH65_2RT", "TH65_3RT", "TH65_49T"), ("31LZ", "2", "31LBZ", "31LB", "TH65_3RT", "TH65_2RT", "TH65_45T"),
-                     ("32LZ", "1", "32LAZ", "32LA", "TH65_2RT", "TH65_3RT", "TH65_49T"), ("32LZ", "2", "32LBZ", "32LB", "TH65_3RT", "TH65_2RT", "TH65_45T"),
+                     ("29LZ", "2", "29LBZ", "29LB", "TH65_3RT", "TH65_45T"),
+                     ("31LZ", "1", "31LAZ", "31LA", "TH65_2RT", "TH65_49T"), ("31LZ", "2", "31LBZ", "31LB", "TH65_3RT", "TH65_45T"),
+                     ("32LZ", "1", "32LAZ", "32LA", "TH65_2RT", "TH65_49T"), ("32LZ", "2", "32LBZ", "32LB", "TH65_3RT", "TH65_45T"),
                  })
         {
-            yield return ($"大道寺 誘導てこ {lever} と着点 {dest}: 増結車のいる番線へ {game} が開く。着点を押すまでと、増結車でない在線・番線の手前の在線では開かない", () =>
+            yield return ($"大道寺 誘導てこ {lever} と着点 {dest}: 番線の列車を問わず {game} が開く。着点を押すまでと、番線の手前に在線があるときは開かない", () =>
             {
                 Board Try(params string[] trains) { var b = Open("TH65"); b.Trains(trains); b.Lever(lever, "L"); b.Wait(1); b.Need(b.Set.Count == 0 && b.Game.Count == 0, "着点を押す前に開いた"); b.Dest(dest); b.Wait(26); return b; }
                 var ok = Try($"連777 {track}");
                 ok.Need(ok.Go(name) && ok.Game.SequenceEqual([game]), $"開かない（{string.Join("・", ok.Set)}）");
                 ok.Trains($"連777 {track}", $"777 {inner} {track}"); ok.Wait(1);
                 ok.Need(!ok.Go(name) && ok.Game.Count == 0, "列車が入っても、信号が停止にならない");
-                foreach (var trains in new[] { new[] { $"連777 {wrongTrack}" }, [$"875C {track}"], [$"連777 {track}", $"875C {inner}"] })
-                {
-                    var b = Try(trains);
-                    b.Need(!b.Go(name) && b.Game.Count == 0, $"{string.Join("・", trains)} で開いた");
-                }
+                foreach (var trains in new[] { new[] { $"875C {track}" }, [] }) { var b = Try(trains); b.Need(b.Go(name), $"「{string.Join("・", trains)}」で開かない"); }
+                var no = Try($"連777 {track}", $"875C {inner}");
+                no.Need(!no.Go(name) && no.Game.Count == 0, "番線の手前に在線があるのに開いた");
             });
             yield return ($"大道寺 誘導てこ {lever} と着点 {dest}: 競合する進路が出ていれば開かない", () =>
             {

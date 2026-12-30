@@ -70,7 +70,7 @@ public static partial class RelayCheck
                 yield return ($"{id} ラインライト全進路（{mode}）", () =>
                 {
                     var bad = new List<string>();
-                    foreach (var r in new Board(root, id, false, "relaypanel").Data.Routes.Where(r => !r.CoupleOnly && !(r.CallOn && mode[0] == '集')))
+                    foreach (var r in new Board(root, id, false, "relaypanel").Data.Routes.Where(r => !(r.CallOn && mode[0] == '集')))
                     {
                         var path = TrainPath(r, links);
                         if (path == null) { bad.Add($"{r.Name} の通り道が決まらない"); continue; }
