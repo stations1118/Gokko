@@ -77,6 +77,7 @@ public static class PhoneBookCheck
             ("100,司令所,司令,○,\n101,司令所,司令,○,", "3行目: 電話機「司令」"),
             ("100,司令所,司令,○,\n5,館浜駅,信号扱所,○,\n6,館浜,信号扱所,○,", "4行目: 館浜 の「信号扱所」"),
             ("5,館浜駅,改札,○,", "「司令」の行がありません"),
+            ("100,司令所,司令,○,\n5,館浜駅,改札,○,\"メモ\n6,駒野駅,改札,○,\n", "3行目: 「\"」が閉じていません"),
         })
             need(w.Import(Head + rows).Any(e => e.Contains(want)), $"誤り「{want}」を知らせない");
         need(w.Import("").Count > 0 && w.Import("番号,場所\n1,a").Any(e => e.Contains("電話機")), "空・列の足りない CSV を断らない");
@@ -98,7 +99,7 @@ public static class PhoneBookCheck
         w.Phone("詰所", "9001");
         need(w.View("盤") is { Number: "201", Label: "館浜駅" } && w.View("改札1") is { Number: "202", Label: "館浜駅 改札" }, "同じ駅の信号扱所と改札が、別の番号にならない");
         need(w.View("盤").Directory.Select(d => d.Number).SequenceEqual(["100", "202", "301"]), "電話帳が ○ の行だけ（自分は除く）にならない");
-        need(w.X.AddPhone("x", "100", "10000001") != null && w.X.AddPhone("x", "999", "10000001") != null, "司令・番号帳にない番号で開けてしまう");
+        need(w.X.AddPhone("x", w.Book.Current.ByNumber("100")!, "10000001") != null && w.X.AddPhone("x", new PhoneEntry("202", "駒野駅", "改札", false, ""), "10000001") != null, "司令・番号帳にない番号で開けてしまう");
 
         // 201 → 202: 2台とも鳴り、先に出た方につながる
         need(w.X.Dial("盤", "202").Ok && w.Status("改札1") == "incoming" && w.Status("改札2") == "incoming", "改札の電話機が全部は鳴らない");
@@ -159,6 +160,20 @@ public static class PhoneBookCheck
         w.Phone("別", "202");
         need(w.Status("別") == "" && w.Status("大道寺") == "", "呼出中の番号が別の電話機に替わると、違う電話機が鳴る");
 
+        // なくなった電話機は、行を戻すと使える。同じ名前の電話機がいくつもあるときは、番号が変わっても別の番号に移らない
+        w.Import(Base + "9002,大道寺列車区,乗務員詰所,,\n");
+        need(w.View("詰所") is { Number: "9001", CanUse: true } && w.View("改札") is { Number: "202", CanUse: true }, "行を戻しても、電話機が使えない");
+        w.Import(Base.Replace("9001,", "9003,") + "9002,大道寺列車区,乗務員詰所,,\n");
+        need(!w.View("詰所").CanUse, "同じ名前の別の電話機に移ってしまう");
+        w.Import(Base);
+
+        // 一斉呼出の途中
+        w.Radio.AddDispatcher("司令", "10000003");
+        w.X.Page("司令");
+        w.Import(Base.Replace("201,", "211,").Replace("301,大道寺駅,信号扱所,○,\r\n", ""));
+        need(w.Status("盤") == "incoming" && w.Status("大道寺") == "" && w.X.Answer("盤", w.Id("盤")).Ok && w.Status("司令") == "talking", "一斉呼出の途中で差し替えると、呼出が壊れる");
+        w.X.Hangup("司令", w.Id("司令"));
+
         // 信号扱所の行がない駅の盤
         w.Import(Base.Replace("201,館浜駅,信号扱所,○,\r\n", ""));
         need(w.View("盤") is { CanUse: false, Reason.Length: > 0 }, "信号扱所の行がない駅の盤で、電話が使えてしまう");
@@ -202,7 +217,7 @@ public static class PhoneBookCheck
 
         public void Phone(string id, string number, string crew = "10000001")
         {
-            if (X.AddPhone(id, number, crew) is { } e) throw new InvalidOperationException(e);
+            if (X.AddPhone(id, Book.Current.ByNumber(number)!, crew) is { } e) throw new InvalidOperationException(e);
         }
 
         public ExtensionState View(string id) => X.Views()[id];

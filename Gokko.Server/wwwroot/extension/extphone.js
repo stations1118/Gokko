@@ -3,7 +3,7 @@
 // ・音声は列車無線と同じ形式（Opus 16kHz・モノラル・40ms・24kbps）。libopus-wasm で圧縮・展開する
 // ・呼出音・呼出中の音（リングバック）・保留音・キャッチホンの音・ボタンの音（DTMF）は、ここで作る（音のファイルは使わない）
 // ・受けた声と、回線の向こうから聞こえる音（呼出中の音・保留音など）は、電話の帯域に絞って鳴らす（voicefx.js）。電話機のベルはそのまま
-// 使い方: const phone = GokkoExtPhone.create({ el, skin: "desk" | "keitai", kind: "station" | "phone" | "handset", station（駅ID。phone なら内線番号）, token: () => "…",
+// 使い方: const phone = GokkoExtPhone.create({ el, skin: "desk" | "keitai", kind: "station" | "phone" | "handset", station（駅ID。phone なら 番号・場所・電話機 を改行で区切ったもの）, token: () => "…",
 //          host: 列車無線の音を共有するとき { ctx, out, opus, tap(fn) }（省くと自分でマイクを開く）, onNeedLogin })
 //        await phone.start()（ボタンを押したときに呼ぶ。音とマイクを開く）、phone.stop()
 (() => {
@@ -454,11 +454,7 @@
       conn = new signalR.HubConnectionBuilder().withUrl("/extension")
         .withAutomaticReconnect({ nextRetryDelayInMilliseconds: (c) => closed ? null : Math.min(10000, [0, 1000, 2000, 5000][c.previousRetryCount] ?? 10000) })
         .build();
-      conn.on("ReceiveExtensionState", (s) => {
-        state = s;
-        if (opts.kind === "phone" && s.number) opts.station = s.number; // 番号帳の差し替えで番号が変わったら、つなぎ直すときも新しい番号で
-        onState();
-      });
+      conn.on("ReceiveExtensionState", (s) => { state = s; onState(); });
       conn.on("ReceiveExtensionAudio", receive);
       conn.onreconnecting(() => say("つなぎ直しています…", 60000));
       conn.onreconnected(() => { say(""); join(); });

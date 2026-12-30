@@ -43,7 +43,7 @@ public static class ExtensionProtocol
     public const string HubPath = "/extension";
 
     /// <summary>
-    /// ブラウザ → サーバー: 参加する。引数 string（ログインの合い札）・string（"station"・"phone"・"handset"）・string（station は駅ID、phone は内線番号）、
+    /// ブラウザ → サーバー: 参加する。引数 string（ログインの合い札）・string（"station"・"phone"・"handset"）・string（station は駅ID、phone は 番号・場所・電話機 を改行で区切ったもの）、
     /// 戻り値 <see cref="ExtensionResult"/>。
     /// station: その駅の信号扱所の電話機になる（盤の電話）。phone: 番号帳のその番号の電話機になる（司令は除く）。handset: 同じ社員番号で PC から参加している本人の受話器になる。
     /// ほかの操作は PC と同じ名前のメソッド。

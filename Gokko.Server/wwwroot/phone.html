@@ -93,7 +93,7 @@
     $("desk").replaceChildren(el);
     $("pick").hidden = true;
     const mine = device = GokkoExtPhone.create({
-      el, skin: innerWidth < 600 ? "keitai" : "desk", kind: "phone", station: p.number, token: GokkoCrew.token, onNeedLogin: needLogin
+      el, skin: innerWidth < 600 ? "keitai" : "desk", kind: "phone", station: [p.number, p.place, p.phone].join("\n"), token: GokkoCrew.token, onNeedLogin: needLogin
     });
     try {
       await mine.start();

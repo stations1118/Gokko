@@ -94,11 +94,11 @@ public sealed class ExtensionExchange(
     }
 
     /// <summary>番号帳から選んだ電話機として参加する（電話機のページ）。司令の電話は選べない。</summary>
-    public string? AddPhone(string connectionId, string number, string crewId)
+    public string? AddPhone(string connectionId, PhoneEntry want, string crewId)
     {
         lock (_gate)
         {
-            if (book.Current.ByNumber(number) is not { } entry) return $"番号 {number} は番号帳にありません。選び直してください";
+            if (book.Current.Find(want) is not { } entry) return "この電話機は番号帳にありません。選び直してください";
             if (entry.IsDispatcher) return "司令の電話は開けません";
             _desks[connectionId] = new Desk(null, entry, entry.Label, crewId);
             _revision++;

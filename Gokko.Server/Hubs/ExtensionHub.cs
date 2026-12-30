@@ -27,8 +27,10 @@ public sealed class ExtensionHub(ExtensionExchange exchange, ExtensionPublisher 
         }
         else if (kind == "phone")
         {
-            if (exchange.AddPhone(Context.ConnectionId, (station ?? "").Trim(), me.Id) is { } error) return new ExtensionResult { Message = error };
-            logger.LogInformation("内線: 電話機 {ConnectionId} {Number} ID:{CrewId}", Context.ConnectionId, station, me.Id);
+            // 場所と電話機の名前も受け取る（つなぎ直すまでに番号帳が替わっていても、違う電話機にならないように）
+            if ((station ?? "").Split('\n') is not [var number, var place, var phone]) return new ExtensionResult { Message = "電話機を選び直してください" };
+            if (exchange.AddPhone(Context.ConnectionId, new PhoneEntry(number, place, phone, false, ""), me.Id) is { } error) return new ExtensionResult { Message = error };
+            logger.LogInformation("内線: 電話機 {ConnectionId} {Number} ID:{CrewId}", Context.ConnectionId, number, me.Id);
         }
         else if (kind == "handset")
         {

@@ -52,9 +52,13 @@ public sealed class PhoneBook
     /// <summary>その駅の信号制御盤・電子連動装置の電話（信号扱所の行がなければ null）。</summary>
     public PhoneEntry? Panel(string stationId) => _panels.GetValueOrDefault(stationId);
 
-    /// <summary>前の番号帳で選んだ電話機を、この番号帳で探す。番号だけ変わっていれば新しい番号の行、なくなっていれば null。</summary>
-    public PhoneEntry? Find(PhoneEntry old) =>
-        ByNumber(old.Number) is { } same && same.SamePhone(old) ? same : Entries.FirstOrDefault(e => e.SamePhone(old));
+    /// <summary>前の番号帳で選んだ電話機を、この番号帳で探す。番号だけ変わっていれば新しい番号の行、なくなっていれば（同じ名前の行がいくつもあって決められないときも）null。</summary>
+    public PhoneEntry? Find(PhoneEntry old)
+    {
+        if (ByNumber(old.Number) is { } same && same.SamePhone(old)) return same;
+        var named = Entries.Where(e => e.SamePhone(old)).Take(2).ToList();
+        return named.Count == 1 ? named[0] : null;
+    }
 }
 
 /// <summary>
@@ -215,7 +219,11 @@ public sealed class ExtensionBook
         var entries = new List<(int Line, PhoneEntry Entry)>();
         int[]? columns = null;
         var next = 1;
-        foreach (var row in UnyoCars.ParseCsv(Decode(csv)))
+        var text = Decode(csv);
+        var rows = UnyoCars.ParseCsv(text);
+        if (text.Count(c => c == '"') % 2 != 0) // 閉じていない引用符があると、後ろの行がみな1つの欄になって消える
+            return (null, [$"{1 + rows.SkipLast(1).Sum(r => 1 + r.Sum(c => c.Count(ch => ch == '\n')))}行目: 「\"」が閉じていません"]);
+        foreach (var row in rows)
         {
             var line = next;
             next += 1 + row.Sum(c => c.Count(ch => ch == '\n')); // 引用符の中の改行の分
