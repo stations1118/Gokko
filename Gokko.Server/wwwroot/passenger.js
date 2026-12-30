@@ -145,7 +145,7 @@ async function readTrain(t, position) {
     if (!current()) return;
     showTrainSummary(t, data.dest || t.destination, position);
     const cars = data.cars || [];
-    const formation = cars.length ? cars.length + "両編成　" + cars.map(c => c || "形式不明").join("・") : "編成情報未取得";
+    const formation = cars.length ? cars.length + "両編成　" + data.formation : "編成情報未取得";
     const table = node("table","");
     const head = table.createTHead().insertRow();
     for (const title of (data.nonPassenger ? ["駅","定刻","見込み"] : ["停車駅","定刻着","到着見込み"])) head.append(node("th","",title));
