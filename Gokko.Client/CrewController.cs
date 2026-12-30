@@ -110,6 +110,7 @@ public sealed partial class CrewController
         _tci = new TciLink(config.Joukou);
         _held = new HeldKeys(PhoneHold);
         _crew.DriverInputReceived += OnDriverInput;
+        _crew.AiTrainMotionReceived += OnAiTrainMotion;
         _crew.ConductorInputReceived += i => _fromConductor.Enqueue(i);
         _crew.PhoneInputReceived += i => _fromPhone.Enqueue(i);
         _timer.Tick += (_, _) => Tick();
@@ -193,6 +194,7 @@ public sealed partial class CrewController
     {
         ReleaseAllHeld(); // 周期の処理を止めると期限切れも効かなくなるので、先に離す
         _timer.Stop();
+        StopAiTrain();
         if (_role == CrewRole.Driver) StopConductor(); // 自動車掌が鳴らしている乗降促進・ブザーを止める
         if (_heldPanelButtons.Remove("JoukouSokusin")) _tci.SetButton("JoukouSokusin", false); // 運転士から届いた分（添乗・車掌）
         await _tci.FlushJoukouAsync();
@@ -305,6 +307,9 @@ public sealed partial class CrewController
         if (_role == CrewRole.StationStaff && train != _staffTrain)
         {
             _staffTrain = train;
+            // 折り返して列番が変わっただけなら続きなので、次の列番の1通目が届くまで残す（AiTrainBrake）
+            if (train.Length == 0) StopAiTrain();
+            else _aiKeepUntilMs = Environment.TickCount64 + 2000;
             _latestInput = null;
             Interlocked.Exchange(ref _latestInputMs, 0);
             Interlocked.Exchange(ref _lastSeq, -1);
@@ -351,6 +356,7 @@ public sealed partial class CrewController
     {
         ReleaseAllHeld();
         _timer.Stop();
+        StopAiTrain();
         _keyHook?.Dispose();
         _keyHook = null;
         if (_role != _baseRole) SwitchRole(_baseRole);
@@ -495,6 +501,56 @@ public sealed partial class CrewController
     }
 
     // =====================================================================================
+
+    // ---- 駅係員: 自動運転列車のブレーキと扉（AiTrainPlayer） ----
+
+    private readonly ConcurrentQueue<AiTrainMotion> _aiMotions = new();
+    private AiTrainPlayer? _aiPlayer;
+    private string _aiTrain = "";   // _aiPlayer が扱っている列番
+    private long _aiKeepUntilMs;    // 映す列車が替わったあと、前の列番の動きを残す期限
+
+    private void OnAiTrainMotion(AiTrainMotion motion) => _aiMotions.Enqueue(motion); // SignalR のスレッドから呼ばれる
+
+    /// <summary>映している列車が自動運転列車なら、そのブレーキの段（扉も扱う）。そうでなければ null。</summary>
+    private int? AiTrainBrake(TciState s, long now)
+    {
+        // 交代待ちで一時的に駅係員になっている人には使わない
+        if (_role != CrewRole.StationStaff || _baseRole != CrewRole.StationStaff)
+        {
+            StopAiTrain();
+            return null;
+        }
+
+        while (_aiMotions.TryDequeue(out var m))
+        {
+            if (m.TrainNumber != _staffTrain) continue;
+            if (_aiPlayer != null && m.TrainNumber != _aiTrain && m.Previous != _aiTrain)
+            {
+                _aiPlayer.Stop();
+                _aiPlayer = null;
+            }
+            _aiTrain = m.TrainNumber;
+            _aiPlayer ??= new AiTrainPlayer(a => RiderDoor(a, Environment.TickCount64), (name, on) => _tci.SetButton(name, on));
+            _aiPlayer.Receive(m, now);
+        }
+        if (_aiPlayer != null && _aiTrain != _staffTrain && now > _aiKeepUntilMs) StopAiTrain();
+
+        // 運転士の操作が届いていれば（ユーザーが引き継いだ）、そちらを映す
+        if (_latestInput != null && now - Interlocked.Read(ref _latestInputMs) < StaleMs)
+        {
+            StopAiTrain();
+            return null;
+        }
+
+        return _aiPlayer?.Step(true, s.AllClose, s.DoorSide, now);
+    }
+
+    private void StopAiTrain()
+    {
+        _aiPlayer?.Stop();
+        _aiPlayer = null;
+        _aiMotions.Clear();
+    }
 
     private void OnDriverInput(DriverInput input)
     {
@@ -1224,6 +1280,7 @@ public sealed partial class CrewController
         {
             _speedCheckTold = false;
             _ownAllClose = null;
+            StopAiTrain();
             if (!Following) ForgetDriverShift(); // 追従中は、一瞬読めなかっただけで基準を失うと急に加減速するので残す
             CloseLog();
             _fromConductor.Clear(); // 運転画面の外で届いた車掌のドアの操作は、あとで押さない
@@ -1349,7 +1406,8 @@ public sealed partial class CrewController
 
         if (_role == CrewRole.StationStaff)
         {
-            StaffNotch(input, age, s, now);
+            if (AiTrainBrake(s, now) is { } aiBrake) StaffNotch(new DriverInput { Brake = aiBrake }, 0, s, now);
+            else StaffNotch(input, age, s, now);
             return;
         }
 

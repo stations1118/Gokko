@@ -80,6 +80,11 @@ public sealed class AutoConductor
         _occ == null || now - _occChangedMs >= QuietMs + SettleMs || now - closeAtMs >= SettleLimitMs;
 
     public ConductorPersona Persona { get; set; } = ConductorPersona.Basic;
+    /// <summary>最短の開いている時間（秒）の上書き。null なら性格の値。</summary>
+    public double? MinOpenSeconds { get; set; }
+    /// <summary>この駅の扱いが終わった（閉めて発車の合図をした・扉を開けない停車）。</summary>
+    public bool Finished => _phase == Phase.Done;
+    private double MinOpen => MinOpenSeconds ?? Times.MinOpen;
     /// <summary>発車合図（全閉のあと）と、停車予告（止まる駅の <see cref="NoticeDistance"/> m 手前）のブザー。</summary>
     public ConductorBuzzer DepartBuzzer { get; set; } = ConductorBuzzer.Long;
     public ConductorBuzzer StopBuzzer { get; set; } = ConductorBuzzer.ShortShort;
@@ -270,7 +275,7 @@ public sealed class AutoConductor
                 {
                     // シナリオの始めにドアが開いているのは所定。開いているものとして扱う（発車時刻だけで閉める）
                     _side = s.DoorSide is "Left" or "Right" ? s.DoorSide : "";
-                    _openedAt = s.NowTime - TimeSpan.FromSeconds(Times.MinOpen);
+                    _openedAt = s.NowTime - TimeSpan.FromSeconds(MinOpen);
                     _sentMs = now - DoorOpenMs; // 開ききっている
                     _openedMs = now;
                     _phase = s.Terminal ? Phase.Terminal : Phase.Open;
@@ -358,7 +363,7 @@ public sealed class AutoConductor
     {
         var t = Times;
         var opened = s.NowTime;
-        var minDep = _openedAt + TimeSpan.FromSeconds(t.MinOpen);
+        var minDep = _openedAt + TimeSpan.FromSeconds(MinOpen);
         var dep = s.DepTime is { } d && Seconds(d - minDep) > 0 ? d : minDep; // みなす発車時刻
         var left = Seconds(dep - opened);
 

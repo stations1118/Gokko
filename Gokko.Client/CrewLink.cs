@@ -23,6 +23,9 @@ public sealed class CrewLink
     public event Action<DriverInput>? DriverInputReceived;
     public event Action<ConductorInput>? ConductorInputReceived;
 
+    /// <summary>駅係員へ: 映している自動運転列車の動き。</summary>
+    public event Action<AiTrainMotion>? AiTrainMotionReceived;
+
     /// <summary>運転士へ: 車掌の乗務の申し込みが届いた。</summary>
     public event Action<ConductorRequest>? ConductorRequested;
 
@@ -183,6 +186,7 @@ public sealed class CrewLink
             {
                 conn.On<DriverInput>(CrewProtocol.ReceiveDriverInput, i => DriverInputReceived?.Invoke(i));
                 conn.On<ConductorInput>(CrewProtocol.ReceiveConductorInput, i => ConductorInputReceived?.Invoke(i));
+                conn.On<AiTrainMotion>(CrewProtocol.ReceiveAiTrainMotion, m => AiTrainMotionReceived?.Invoke(m));
                 conn.On<CrewStatus>(CrewProtocol.ReceiveStatus, s => Status = s);
                 conn.On<ConductorRequest>(CrewProtocol.ReceiveConductorRequest, r => ConductorRequested?.Invoke(r));
                 conn.On<string>(CrewProtocol.ReceiveRequestCancelled, id => RequestCancelled?.Invoke(id));

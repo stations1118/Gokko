@@ -544,6 +544,15 @@ public sealed class CrewRelay(IHubContext<CrewHub> hub, ILogger<CrewRelay> logge
             .SendAsync(CrewProtocol.ReceiveDriverInput, input);
     }
 
+    /// <summary>中継に駅係員として入っている接続と、映している列番。</summary>
+    public List<(string Train, string ConnectionId)> StationStaffMembers() =>
+        _members.Values.Where(x => x.Role == CrewRole.StationStaff && x.TrainNumber.Length > 0)
+            .Select(x => (x.TrainNumber, x.ConnectionId)).ToList();
+
+    /// <summary>自動運転列車の動きを、その列番を映している駅係員にだけ送る。</summary>
+    public Task SendAiMotionAsync(string train, AiTrainMotion motion) =>
+        TrySendAsync(() => hub.Clients.Group(Group(train, CrewRole.StationStaff)).SendAsync(CrewProtocol.ReceiveAiTrainMotion, motion));
+
     /// <summary>車掌の操作を、同じ列番の運転士へ送る（許可されていなければ送らない）。</summary>
     public Task FromConductorAsync(string connectionId, ConductorInput input)
     {
