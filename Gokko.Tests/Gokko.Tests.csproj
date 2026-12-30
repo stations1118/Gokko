@@ -26,6 +26,8 @@
     <Compile Include="..\Gokko.Client\StationDeviceSize.cs" Link="Client\StationDeviceSize.cs" />
     <Compile Include="..\Gokko.Client\OpenDoorSides.cs" Link="Client\OpenDoorSides.cs" />
     <Compile Include="..\Gokko.Client\CrewSpeedCap.cs" Link="Client\CrewSpeedCap.cs" />
+    <!-- 運転課ダイヤ変換（Gokko.Oudia）の画面以外のコード -->
+    <Compile Include="..\Gokko.Oudia\Core\*.cs" Link="Oudia\%(Filename).cs" />
     <EmbeddedResource Include="..\Gokko.Client\Data\Pantograph.csv" LogicalName="Pantograph.csv" />
     <Reference Include="TrainCrewInput">
       <HintPath>..\Gokko.Client\lib\TrainCrewInput.dll</HintPath>

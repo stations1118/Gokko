@@ -23,7 +23,7 @@ public static class UntenkaEndpoints
             if (crew.UserOfToken(token) is null)
                 return CrewAuth.LoginExpired(token);
             return await next(ctx);
-        });
+        }).WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(4 * 1024 * 1024));
 
         static string Me(HttpContext ctx, CrewRoster crew) => crew.CrewIdOf(ctx.Request)!;
 
@@ -94,6 +94,7 @@ public static class UntenkaEndpoints
             {
                 me = new { id, name = crew.InfoOf(id)?.Name ?? "", approver = crew.HasRole(id, CrewRoster.PlanningRole) },
                 downIncreasing = downInc,
+                baseHash = rail.BaseDiaHash, // 読み込むファイル（変換ツールの JSON）の元になった所定ダイヤと比べる
                 stations, types, runTimes,
                 unyoUsed = rail.BaseDia.Values.Select(d => d.Unyo).Where(u => u != null).Distinct().Order(Gokko.Common.Unyo.Comparer)
             });
@@ -132,11 +133,16 @@ public static class UntenkaEndpoints
         g.MapGet("/groups", (TempTrains temp) => Results.Ok(new { groups = temp.Groups().OrderBy(x => x.Id.Length).ThenBy(x => x.Id) }));
 
         // 運休になる列車の一覧（運行番号でつながって運休になる列車も）。画面の運休の欄・ダイヤグラムに出す
-        g.MapPost("/cancels", (CheckRequest req, TempTrains temp) => Results.Ok(new { cancels = CancelsView(temp, req.Trains?.Select(Copy).ToList() ?? new()) }));
+        g.MapPost("/cancels", (CheckRequest req, TempTrains temp) =>
+        {
+            var trains = Copy(req.Trains);
+            return TempTrains.TooBig(trains) is { } big ? TooBig(big) : Results.Ok(new { cancels = CancelsView(temp, trains) });
+        });
 
         g.MapPost("/check", (CheckRequest req, TempTrains temp) =>
         {
-            var trains = req.Trains?.Select(Copy).ToList() ?? new();
+            var trains = Copy(req.Trains);
+            if (TempTrains.TooBig(trains) is { } big) return TooBig(big);
             var (errors, warnings) = temp.Check(trains, req.Id, req.Overnight);
             if (req.Purpose == TempTrains.FerryPurpose) temp.CheckFerry(trains, errors, warnings);
             return Results.Ok(new { errors, warnings, cancels = CancelsView(temp, trains) });
@@ -145,7 +151,7 @@ public static class UntenkaEndpoints
         g.MapPost("/groups", (SaveRequest req, HttpContext ctx, CrewRoster crew, TempTrains temp) =>
         {
             var me = Me(ctx, crew);
-            var (id, error, warnings) = temp.Save(req.Id, req.Name ?? "", req.Trains?.Select(Copy).ToList() ?? new(), me, crew.InfoOf(me)?.Name ?? "", req.Overnight, req.Purpose ?? "");
+            var (id, error, warnings) = temp.Save(req.Id, req.Name ?? "", Copy(req.Trains), me, crew.InfoOf(me)?.Name ?? "", req.Overnight, req.Purpose ?? "");
             return error != null ? Results.BadRequest(new { ok = false, message = error, warnings }) : Results.Ok(new { ok = true, id, warnings });
         });
 
@@ -223,12 +229,16 @@ public static class UntenkaEndpoints
         }).ToList();
     }
 
+    private static IResult TooBig(string message) => Results.BadRequest(new { ok = false, message });
+
+    private static List<TempTrains.TrainSpec> Copy(List<TempTrains.TrainSpec>? trains) => trains?.Where(t => t != null).Select(Copy).ToList() ?? new();
+
     // 受け取った列車をそのまま持たない（保存するのは自分で作った物だけ）
     private static TempTrains.TrainSpec Copy(TempTrains.TrainSpec t) => new()
     {
         Unyo = t.Unyo ?? "", Number = t.Number ?? "", Type = t.Type ?? "", Label = t.Label ?? "", Dest = t.Dest ?? "",
         TurnHow = t.TurnHow ?? "", TurnNext = t.TurnNext ?? "", TurnTime = t.TurnTime, TurnVia = t.TurnVia ?? "", Cars = t.Cars, From = t.From ?? "", Base = t.Base,
         Cancel = t.Cancel ?? "", CancelAt = t.CancelAt ?? "", SwapFrom = t.SwapFrom ?? "",
-        Stops = (t.Stops ?? new()).Take(80).Select(s => new TempTrains.StopSpec { St = s.St ?? "", Stop = s.Stop ?? "通", Arr = s.Arr, Dep = s.Dep, Track = s.Track }).ToList()
+        Stops = (t.Stops ?? new()).Where(s => s != null).Take(80).Select(s => new TempTrains.StopSpec { St = s.St ?? "", Stop = s.Stop ?? "通", Arr = s.Arr, Dep = s.Dep, Track = s.Track }).ToList()
     };
 }

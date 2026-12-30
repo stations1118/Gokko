@@ -120,7 +120,9 @@
       </div>
       <fieldset><legend>グループ</legend>
         <div class="list" id="groups">－</div>
-        <div class="row"><button id="newGroup">新しいグループ</button></div>
+        <div class="row"><button id="newGroup">新しいグループ</button>
+          <button id="importGroup" title="OuDiaSecond で編集したダイヤを、運転課ダイヤ変換（GokkoOudia.exe）で変換したファイルから、新しいグループを作ります">ファイルから作る</button>
+          <input id="importFile" type="file" accept=".json,application/json" hidden></div>
       </fieldset>
     </div>
     <div id="editor" hidden>
@@ -206,7 +208,7 @@
           両数: <input id="tCars" type="text" size="2" inputmode="numeric" placeholder="6" title="空なら運行番号ごとの既定（ふつう6両）">
           種別: <select id="tType"></select>
           種別表記: <select id="tLabel"></select>
-          行先: <input id="tDest" type="text" size="8" placeholder="終点">
+          行先: <input id="tDest" type="text" size="8" maxlength="40" placeholder="終点">
           <span class="muted" id="tHint"></span>
         </div>
         <div class="row">
@@ -363,6 +365,50 @@
     openGroup(null);
     $("gName").focus();
   };
+
+  // ---- ファイルから作る: 変換ツール（Gokko.Oudia）の JSON を、保存していない新しいグループとして開く。内容はサーバーが［確認］と保存のときにチェックする ----
+  $("importGroup").onclick = () => {
+    if (!base) { login.show(""); return; }
+    if (draftPending()) return;
+    if (dirty && !confirm("保存していない変更があります。捨てて新しく作りますか？")) return;
+    $("importFile").value = "";
+    $("importFile").click();
+  };
+  $("importFile").onchange = async () => {
+    const file = $("importFile").files[0];
+    if (!file) return;
+    try {
+      if (file.size > 4 * 1024 * 1024) throw new Error("ファイルが大きすぎます");
+      const g = importedGroup(await file.text());
+      if (g.base !== base.baseHash && !confirm("このファイルの元になった所定ダイヤは、現在の所定ダイヤとバージョンが違います。ダイヤ改正による差分も変更に含まれている可能性があります。読み込みますか？")) return;
+      delete g.base;
+      openGroup(g);
+      for (const t of cur.trains) manual.add(t);
+      dirty = true;
+      resetHistory(null); // サーバーに未保存の内容
+      syncDraft();
+      $("check").onclick();
+    } catch (e) { alert(`${file.name}: ${e.message}`); }
+  };
+  // 決まった項目だけを、決まった型で取り出す（そのほかの項目は捨てる）
+  function importedGroup(text) {
+    let j;
+    try { j = JSON.parse(text.replace(/^\uFEFF/, "")); } catch (e) { throw new Error("運転課ダイヤ変換のファイルではありません"); }
+    if (!j || j.format !== "gokko-untenka" || !Array.isArray(j.trains)) throw new Error("運転課ダイヤ変換のファイルではありません");
+    if (j.version !== 1) throw new Error("このファイルの形式には対応していません。最新の運転課ダイヤ変換で変換し直してください");
+    if (j.trains.length > 200) throw new Error("1つのグループの列車は200本までです");
+    const str = (v) => (typeof v === "string" ? v.slice(0, 40) : ""), orNull = (v) => str(v) || null;
+    const obj = (v) => v && typeof v === "object";
+    const trains = j.trains.filter(obj).map((t) => ({
+      number: str(t.number), unyo: str(t.unyo), type: str(t.type), label: str(t.label), dest: str(t.dest), cars: Number.isInteger(t.cars) ? t.cars : 0,
+      base: t.base === true, from: str(t.from), turnHow: str(t.turnHow), turnNext: str(t.turnNext), turnTime: orNull(t.turnTime), turnVia: str(t.turnVia),
+      cancel: str(t.cancel), cancelAt: str(t.cancelAt), swapFrom: str(t.swapFrom),
+      stops: (Array.isArray(t.stops) ? t.stops : []).filter((s) => obj(s) && stById[s.st]).slice(0, 80)
+        .map((s) => ({ st: s.st, stop: s.stop === "停" ? "停" : "通", arr: orNull(s.arr), dep: orNull(s.dep), track: Number.isInteger(s.track) ? s.track : null }))
+    }));
+    return { id: null, name: str(j.name).slice(0, 30), status: "下書き", owner: base.me.id, ownerName: base.me.name, applied: false, comment: "", purpose: "",
+      overnight: j.overnight === true, trains, base: str(j.base) };
+  }
 
   // =========================================================================================
   // グループの内容
@@ -2390,7 +2436,7 @@
     for (const i of saved.manual || []) if (cur.trains[i]) manual.add(cur.trains[i]);
     (saved.runs || []).forEach((p, i) => { if (p && cur.trains[i]) runPick.set(cur.trains[i], p); });
     dirty = true;
-    resetHistory(null); // 下書きは、まだサーバーにない中身
+    resetHistory(null); // 下書きは、サーバーに未保存の内容
     draftReady = true;
     drawGroups();
     drawEditor();

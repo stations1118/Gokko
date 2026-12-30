@@ -266,6 +266,21 @@ public sealed class TempTrains
 
     private static Group Clone(Group g) => JsonSerializer.Deserialize<Group>(JsonSerializer.Serialize(g, Json), Json)!;
 
+    /// <summary>1つのグループの列車の上限。</summary>
+    public const int MaxTrains = 200;
+
+    /// <summary>送られてきた列車が多すぎる・文字が長すぎるなら、その理由（チェックの前に拒否する。ファイルから読み込んだグループもあるため）。</summary>
+    public static string? TooBig(List<TrainSpec>? trains)
+    {
+        if (trains == null) return null;
+        if (trains.Count > MaxTrains) return $"1つのグループの列車は{MaxTrains}本までにしてください";
+        foreach (var t in trains)
+            if (new[] { t.Unyo, t.Number, t.Type, t.Label, t.Dest, t.TurnHow, t.TurnNext, t.TurnTime, t.TurnVia, t.From, t.Cancel, t.CancelAt, t.SwapFrom }
+                .Concat(t.Stops.SelectMany(s => new[] { s.St, s.Stop, s.Arr, s.Dep })).Any(x => x?.Length > 40))
+                return "列番・行先などの文字が長すぎます（40文字まで）";
+        return null;
+    }
+
     private static bool Editable(Group g) => g.Status is Draft or Rejected;
 
     /// <summary>グループを作る・直す（下書き・差戻しのものだけ、作った人が）。うまくいけば (id, 注意) を返す。</summary>
@@ -274,7 +289,7 @@ public sealed class TempTrains
         name = (name ?? "").Trim();
         if (name.Length == 0) return (null, "グループの名前を入れてください", new());
         if (name.Length > 30) return (null, "グループの名前は30文字までにしてください", new());
-        if ((trains?.Count ?? 0) > 200) return (null, "1つのグループの列車は200本までにしてください", new());
+        if (TooBig(trains) is { } big) return (null, big, new());
         trains = Normalize(trains ?? new());
         var (errors, warnings) = Check(trains, id, overnight);
         purpose = purpose == FerryPurpose ? FerryPurpose : "";

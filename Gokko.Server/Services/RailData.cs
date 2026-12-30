@@ -452,6 +452,9 @@ public sealed class RailData
     /// <summary>所定のダイヤ（臨時列車を足していないもの）。</summary>
     public IReadOnlyDictionary<string, DiaTrain> BaseDia => _baseDia;
 
+    /// <summary>所定ダイヤのバージョン（<see cref="Gokko.Common.TimetableHash"/>）。運転課の画面が、読み込むファイルの元になった所定ダイヤと比べる。</summary>
+    public string BaseDiaHash { get; private set; } = "";
+
     // 所定のダイヤに重ねる列車（出どころ → 列車。催物用の臨時列車・特発臨など）
     private readonly Dictionary<string, List<DiaTrain>> _extra = new();
     // 所定の列車の差し替え（出どころ → 列車。終夜運転で、留置になる所定の列車の「終点のあと」を臨時列車につなぐなど）
@@ -1036,6 +1039,7 @@ public sealed class RailData
         // st は LineData.json の駅ID（路線にない場所は null）。書かれていない欄は null
         if (File.Exists(Path.Combine(dir, "Timetable.json")))
         {
+            data.BaseDiaHash = Gokko.Common.TimetableHash.Of(File.ReadAllText(Path.Combine(dir, "Timetable.json"), Encoding.UTF8));
             using var doc = Doc("Timetable.json");
             foreach (var t in doc.RootElement.GetProperty("trains").EnumerateArray())
             {
