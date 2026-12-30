@@ -43,6 +43,13 @@
   .menu-link { color: inherit; text-decoration: none; border: 1px solid currentColor; border-radius: 4px; padding: 1px 8px; opacity: .8; }
   .menu-link:hover { opacity: 1; }
   .chipg.focus rect { stroke: #ffc400; stroke-width: 3; }
+  /* 全線を16:9の1画面に収める（?full=1） */
+  :root.full, :root.full body { height: 100%; overflow: hidden; }
+  :root.full body { display: flex; align-items: center; justify-content: center; }
+  :root.full #stage { width: min(100vw, 177.778vh); height: min(56.25vw, 100vh); display: flex; flex-direction: column; overflow: hidden; }
+  :root.full header { flex: none; padding: 4px 16px; }
+  :root.full #scroll { flex: 1; min-height: 0; padding: 0; overflow: hidden; }
+  :root.full #map { height: 100%; display: flex; flex-direction: column; justify-content: space-evenly; align-items: flex-start; padding-left: 8px; }
 </style>
 <script src="common.js"></script>
 <script src="menulink.js"></script>
@@ -53,6 +60,7 @@
 <script src="manualmap.js"></script>
 </head>
 <body>
+<div id="stage">
 <header>
   <a href="menu.html" data-menu-link class="menu-link">‹ メニュー</a>
   <h1>在線位置</h1>
@@ -68,6 +76,7 @@
 
 <div id="scroll"><div id="map"></div></div>
 <div id="outside" class="muted"></div>
+</div>
 <div id="tt" hidden></div>
 
 <script>
@@ -79,6 +88,13 @@
   // embed: 管理画面・ダイヤグラムの設定画面に埋め込む用。見出しを出さず、図の高さを親の画面へ知らせる
   const params = new URLSearchParams(location.search);
   const NAMES = params.get("names") === "1", EMBED = params.get("embed") === "1", REPLAY = params.get("replay") === "1";
+  // full: 全線を何段かに折り返し、16:9の1画面に収める（映像・画像に撮る用）。到着・出発・走行順の表は出さず、線路と列車を大きくする
+  const FULL = params.get("full") === "1" && !NAMES && !EMBED && !REPLAY && !params.has("ctc");
+  if (FULL) {
+    document.documentElement.classList.add("full");
+    document.querySelector("[data-menu-link]").hidden = true;
+    $("outside").hidden = true;
+  }
   // 軌道回路名の画面は、色の注意書き（列車がいる・開通している進路…）を出さない（見る人は分かっているため）
   if (NAMES) { document.documentElement.classList.add("dark"); $("legend").hidden = true; }
   // 軌道回路名の画面の列番の札は、ドットの字（DotGothic16。漢字も出る）。読み込めなければ普段の字
@@ -783,6 +799,59 @@
     return out.join("");
   }
 
+  // ---- 全線を16:9に収める（?full=1） ----
+  // 折り返す所は、駅名・ホームなどにかからない所から選ぶ。段の数は、図がいちばん大きくなるものにする
+  let fold = null; // { key, rows: [{ x, y, w, h }], scale }
+  function foldRows(w) {
+    const box = $("scroll").getBoundingClientRect(), key = `${Math.round(box.width)}x${Math.round(box.height)}`;
+    if (fold && fold.key === key) return fold;
+    const items = []; // 途中で切ってはいけないもの（画面の座標）
+    const item = (x0, x1, y0, y1) => items.push({ x0, x1, y0, y1 });
+    for (const b of layout.sections) item(X(b.leverX) - 45, X(b.leverX) + 45, Y(b.leverY) - 14, Y(b.leverY) + 4);
+    for (const t of layout.stations) item(X(t.x) - t.name.length * 8 - 8, X(t.x) + t.name.length * 8 + 8, Y(t.y) - 16, Y(t.y) + 6);
+    for (const t of layout.stops) item(X(t.x) - t.name.length * 6 - 8, X(t.x) + t.name.length * 6 + 8, Y(t.y) - 14, Y(t.y) + 6);
+    for (const f of layout.platforms) item(X(f.x) - 8, X(f.x + f.w) + 8, Y(f.y) - 8, Y(f.y) + 8);
+    for (const t of layout.stations) item(X(t.x0), X(t.x1), Y(t.y), Y(t.y)); // 駅の構内
+    const free = [];
+    for (let x = 10; x < w; x += 5) if (!items.some((i) => x > i.x0 && x < i.x1)) free.push(x);
+    const lines = Object.values(layout.circuits).flat();
+    const rowOf = (x0, x1) => {
+      const ys = items.filter((i) => i.x1 > x0 && i.x0 < x1).flatMap((i) => [i.y0, i.y1]);
+      for (const l of lines) for (let i = 0; i + 1 < l.length; i++)
+        if (Math.max(X(l[i][0]), X(l[i + 1][0])) > x0 && Math.min(X(l[i][0]), X(l[i + 1][0])) < x1) ys.push(Y(l[i][1]) - 14, Y(l[i][1]) + 14, Y(l[i + 1][1]) - 14, Y(l[i + 1][1]) + 14);
+      const y = Math.min(...ys), y1 = Math.max(...ys);
+      return { x: x0, y, w: x1 - x0, h: y1 - y };
+    };
+    // 1段の幅の上限を決めて、左から詰められるだけ詰める
+    const pack = (limit) => {
+      const rows = [];
+      let x = 0;
+      while (w - x > limit) {
+        const next = free.filter((f) => f > x + 50 && f - x <= limit).pop();
+        if (!next) return null;
+        rows.push(rowOf(x, next));
+        x = next;
+      }
+      rows.push(rowOf(x, w));
+      return rows;
+    };
+    let best = null;
+    const only = [3, 4, 5].find((n) => String(n) === params.get("rows")); // rows=4: 段の数を決める
+    for (let limit = 400; limit <= w + 10; limit += 10) {
+      const rows = pack(limit);
+      if (!rows || (only && rows.length !== only)) continue;
+      const scale = Math.min((box.width - 16) / Math.max(...rows.map((r) => r.w)), (box.height - 8) / rows.reduce((a, r) => a + r.h + 10, 0));
+      if (!best || scale > best.scale + 1e-6) best = { key, rows, scale };
+    }
+    return (fold = best);
+  }
+
+  // 段の境目にいる列車の札が切れないように、札の中心をその段の内側に寄せる
+  function insideRow(x, w, delay) {
+    const r = foldRows(w).rows.find((r) => x <= r.x + r.w);
+    return r ? Math.max(r.x + CHIP.w / 2 + 2, Math.min(r.x + r.w - CHIP.w / 2 - (delay ? 28 : 2), x)) : x;
+  }
+
   function render(s) {
     if (window.GokkoCtc && GokkoCtc.on) s = GokkoCtc.fake(s); // 人間卒業モードの仮の在線（&demo=1。見た目を確かめるだけ）
     const maxX = Math.max(...Object.values(layout.circuits).flat(2).map((p) => p[0]),
@@ -907,9 +976,10 @@
         p.push(at ? trainText(at[0], at[1], t.train, t.delay) : trainText(X(a[0]), Y(a[1]) - 20, t.train, t.delay));
         continue;
       }
-      p.push(chip(X(a[0]) - CHIP.w / 2, Y(a[1]) - CHIP.h / 2, t.train));
+      const ax = FULL ? insideRow(X(a[0]), w, t.delay) : X(a[0]);
+      p.push(chip(ax - CHIP.w / 2, Y(a[1]) - CHIP.h / 2, t.train));
       // 遅れ（1分以上）: 札の右に「+3」
-      if (t.delay) p.push(`<text x="${X(a[0]) + CHIP.w / 2 + 3}" y="${Y(a[1]) + 4}" class="delay">+${t.delay}</text>`);
+      if (t.delay) p.push(`<text x="${ax + CHIP.w / 2 + 3}" y="${Y(a[1]) + 4}" class="delay">+${t.delay}</text>`);
     }
 
     // 駅の到着・出発の順序（上り・下り）
@@ -924,13 +994,17 @@
       p.push(`<text x="${X(sec.leverX)}" y="${Y(sec.leverY)}" class="lever${locked ? " on" : ""}">${text}</text>`);
     }
     // 単線区間: 上下まとめた走行順
-    for (const sec of layout.sections) {
+    for (const sec of FULL ? [] : layout.sections) {
       const o = s.sections.find((x) => (x.a === sec.a && x.b === sec.b) || (x.a === sec.b && x.b === sec.a));
       p.push(sectionBox(sec.x, sec.y, `${stationName(sec.a)}～${stationName(sec.b)}`, o ? o.trains : []));
     }
 
     p.push(`</svg>`);
-    const html = p.join("");
+    let html = p.join("");
+    if (FULL) {
+      const inner = html.slice(html.indexOf(">") + 1), f = foldRows(w); // inner は </svg> まで
+      html = f.rows.map((r) => `<svg width="${r.w * f.scale}" height="${r.h * f.scale}" viewBox="${r.x} ${r.y} ${r.w} ${r.h}" style="display:block;flex:none">${inner}`).join("");
+    }
     if ($("map").dataset.html !== html) { $("map").innerHTML = html; $("map").dataset.html = html; }
     if (window.GokkoCtc && GokkoCtc.on) GokkoCtc.draw({ X, Y, layout, map: $("map") }); // 人間卒業モード: 線路の上に進路のボタンを重ねる
     // 埋め込みのとき: 親の画面に、図の高さ（横スクロールの帯を含む）を知らせる
@@ -993,7 +1067,7 @@
       if (!layout) {
         let raw = await (await fetch("tid-layout.json", { cache: "no-store" })).json();
         if (window.GokkoCtc && GokkoCtc.on) raw = await GokkoCtc.prepare(raw); // 人間卒業モード: 区間の駅だけにして大きく描く
-        layout = expand(raw); buildGraphs(); buildCuts();
+        layout = expand(raw); if (FULL) layout.boxes = []; buildGraphs(); buildCuts();
         try { paths = (await (await fetch("tid-paths.json", { cache: "no-store" })).json()).paths || []; } catch (e) { paths = []; }
         buildNear();
       }
@@ -1049,6 +1123,7 @@
 
   let polling = false; const poll = async () => { if (polling) return; polling = true; try { await refresh(); } finally { polling = false; } }; // 前の読み込みが終わっていなければ重ねて投げない（サーバーが遅いとき、要求が積み重なって配信まで詰まるため）
   poll();
+  if (FULL) addEventListener("resize", poll);
   // タブが裏にある間は、止めずに5回に1回だけ読む（別の窓の後ろに置いて映す使い方でも止まらないように）。
   // アドレスに ?always=1 を付けると、裏でもいつもの間隔で読む
   let hiddenTicks = 0;
