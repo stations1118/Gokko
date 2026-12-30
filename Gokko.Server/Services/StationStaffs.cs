@@ -525,8 +525,8 @@ public sealed class StationStaffs(PlayerRegistry players, StationPlatforms platf
     /// <summary>扉が開いたので映し続ける列車と、扉が閉まったあとも映しておく期限。</summary>
     public readonly record struct MirrorHold(string? Train, DateTime Until);
 
-    /// <summary>自動運転列車の扉が閉まる見込みから、駅係員のゲームで閉まりきるまで（映しはサーバーの列車より数秒遅れる）。</summary>
-    private static readonly TimeSpan AiDoorClosing = TimeSpan.FromSeconds(7);
+    /// <summary>自動運転列車の扉が閉まる見込みから、駅係員のゲームで扉が閉まりきり、発車でブレーキが緩むまで（ゲームでは、遅れて出る列車の扉が閉まりきるまで約 6 秒）。</summary>
+    private static readonly TimeSpan AiDoorClosing = TimeSpan.FromSeconds(10);
 
     /// <summary>
     /// 映す列車。選んだ列車（choice）がなければ自動: 映している列車の扉が開いたら、閉まるまでその列車を続け、それ以外は <see cref="MirrorOf"/>。

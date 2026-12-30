@@ -371,9 +371,10 @@ public static class AiTrainMotionCheck
             hold = default;
             Mirror(50, "", At("A", 0, true));
             need(Mirror(51, "", At("A", 0, false), At("C", 35, false)) == (ai ? "A" : "C"), $"{who}: 扉が閉まった直後");
-            need(Mirror(58, "", At("A", 0, false), At("C", 35, false)) == "C", $"{who}: 扉が閉まったあとは、あとから来た列車に戻る");
-            Mirror(60, "", At("A", 0, true));
-            need(Mirror(61, "", At("C", 35, false)) == "C" && Mirror(62, "") == null, $"{who}: 映していた列車がいなくなったら、ほかの列車に替わる");
+            need(Mirror(59, "", At("A", 0, false), At("C", 35, false)) == (ai ? "A" : "C"), $"{who}: 扉が閉まりきってブレーキが緩むまで");
+            need(Mirror(61, "", At("A", 0, false), At("C", 35, false)) == "C", $"{who}: 扉が閉まったあとは、あとから来た列車に戻る");
+            Mirror(62, "", At("A", 0, true));
+            need(Mirror(63, "", At("C", 35, false)) == "C" && Mirror(64, "") == null, $"{who}: 映していた列車がいなくなったら、ほかの列車に替わる");
         }
     }
 
