@@ -409,6 +409,24 @@ public static partial class RelayCheck
             }
         });
 
+        yield return ("館浜 5L: 一斉停止の間に構成して、一度も進行にならずに戻した進路は、接近に列車がいてもすぐ解ける。一斉停止は N に戻せる", () =>
+        {
+            var b = Open("TH76");
+            b.Op("allStop", "", "R"); b.Lever("5", "L"); b.Dest("B"); b.Wait(10); b.Occ(near); b.Wait(1);
+            b.Need(b.Set.Contains("5LB") && !b.Go("5LB"), "前提: 構成したが停止のまま");
+            b.Lever("5", "N"); b.Need(!b.Set.Contains("5LB"), "すぐ解けない");
+            b.Occ(""); b.Op("allStop", "", "N"); b.Lever("5", "L"); b.Dest("B"); b.Until("5LB", 10);
+        });
+        yield return ("館浜 5LC: 列車が通り抜けて、また進行になった進路を、接近に列車がいるときに戻すと時素がかかる", () =>
+        {
+            var b = Open("TH76");
+            b.Lever("5", "L"); b.Dest("C"); b.Until("5LC", 10);
+            b.Run("TH76_27T", 2, "TH76_24T", 2, "TH76_21ロT", 2, "TH76_21イT", 2, "TH76_5LCT", 60);
+            b.Occ(""); b.Until("5LC", 1);
+            b.Occ(near); b.Wait(1); b.Lever("5", "N");
+            b.Need(b.Set.Contains("5LC") && b.Timer("5LC"), "時素がかからない");
+        });
+
         // ---- 変えていない決まり ----
         yield return ("館浜: てこを倒したまま列車が全部通り抜けたら、信号はまた進行になる", () =>
         {
@@ -631,6 +649,8 @@ public static partial class RelayCheck
         public HashSet<string>? Neighbor;   // 隣の駅の開通している進路（null は分からない）
         public Dictionary<string, string>? NeighborPoints;   // 隣の駅の転てつ器の向き（駅ID_番号）
         public Action? OnTick;   // 待っている間の、1回ごとの検査
+        /// <summary>番線の在線を無視してゲームに送る進路。</summary>
+        public IReadOnlyList<string> CallOnRoutes => _s.CallOnRoutes;
         public bool AdminLocal = true;   // 管理画面でこの駅が「駅扱い」になっているか（人間卒業モードの盤では、いつも false）
         /// <summary>解放の鍵（刺さっているか・位置）と、駅扱いになっているか。</summary>
         public (bool Inserted, string Pos, bool Local) Key => (_state.GetProperty("key").GetProperty("inserted").GetBoolean(),

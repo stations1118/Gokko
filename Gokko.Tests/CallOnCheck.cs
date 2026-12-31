@@ -184,6 +184,7 @@ public static partial class RelayCheck
                 Board Try(params string[] trains) { var b = Open("TH65"); b.Trains(trains); b.Lever(lever, "L"); b.Wait(1); b.Need(b.Set.Count == 0 && b.Game.Count == 0, "着点を押す前に開いた"); b.Dest(dest); b.Wait(26); return b; }
                 var ok = Try(platform ? [$"連777 {track}"] : []);
                 ok.Need(ok.Go(name) && ok.Game.SequenceEqual([game]), $"開かない（{string.Join("・", ok.Set)}）");
+                ok.Need(ok.CallOnRoutes.Contains(game) == platform, "番線の在線を無視する進路の一覧が違う");
                 ok.Trains(platform ? [$"連777 {track}", $"777 {inner} {track}"] : [$"777 {inner}"]); ok.Wait(1);
                 ok.Need(!ok.Go(name) && ok.Game.Count == 0, "列車が入っても、信号が停止にならない");
                 if (platform)
