@@ -750,7 +750,7 @@ public sealed class RelayStation
     // 時素がたってから送ると、ゲームでは進路が入った瞬間に信号が進行になり、踏切の警報時分が取れない
     private bool Ready(RelayRoute r) =>
         _set.TryGetValue(r.Name, out var s) && !Back(r) && !s.Entered && s.ReleaseUntil == null && _allStop == "N" && !r.Circuits.Any(c => Blocked(r, c))
-        && !Opposed(r) && !StoppedByCallOn(r);
+        && !Opposed(r) && !StoppedByCallOn(r) && !_paired(r.Game).Any(_pairHeld.Contains);   // 組の進路が、開通させるのと同時に自動・司令員に取られていたら進行にしない
 
     /// <summary>
     /// 単線区間へ出る出発進路で、反対側の駅で自動・司令員が、向かい合う出発進路を取っている。開通させるとき（SectionOk）だけでなく、進行にする間も見る:

@@ -16,7 +16,7 @@ public static class OpposingRouteCheck
     {
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
-        foreach (var check in new Action<string, Action<bool, string>>[] { FollowerWaits, BerthTaken, TurnbackCancels, Leftover, LeftoverInUse, DispatchCancelled, AllPairs, ManualRoute, LoopWaits, LoopReleases, LoopBlocked })
+        foreach (var check in new Action<string, Action<bool, string>>[] { FollowerWaits, BerthTaken, TurnbackCancels, Leftover, LeftoverInUse, ManualPair, DispatchCancelled, AllPairs, ManualRoute, LoopWaits, LoopReleases, LoopBlocked })
             try { check(root, Need); }
             catch (Exception e) { bad.Add($"{check.Method.Name}: {e}"); }
         Console.WriteLine($"反対向きの進路の鎖錠・待避: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
@@ -125,6 +125,18 @@ public static class OpposingRouteCheck
         need(!w.Routes.GetOutput(User)!.Deletes.Any(d => d.RouteName == "1R"), "1698C が進入している 1R を消した");
         Put(w, Other, "1698C", ["TH70_1RAT"], 0, "1R");
         need(w.Routes.GetOutput(User)!.Deletes.Any(d => d.RouteName == "1R"), "列車が番線に収まっても、残っている 1R を消さない");
+    }
+
+    /// <summary>1698C が 1R を取っている間は、手動進路でも 4R を開通させない。</summary>
+    private static void ManualPair(string root, Action<bool, string> need)
+    {
+        using var w = Start(root, "16:16:30");
+        w.Central.SetHold("1698C", "TH70", true, InstructionSource.Dispatcher, HoldKind.Depart);
+        Put(w, Other, "1698C", ["上り92T"], 40);
+        need(Open(w, Other).Contains("1R") && !Open(w, Other).Contains("3R"), $"前提: 1698C が 1R だけを取る（{string.Join(" ", Open(w, Other))}）");
+        Put(w, User, "回9696", ["TH70_5LBT"]);
+        var reply = w.Routes.ManualRoute("回9696", Hamazono, "4R", true);
+        need(reply.Contains("開通させません") && !Open(w, User).Contains("4R"), $"1R が開通しているのに、手動進路で 4R を取れた（{reply}）");
     }
 
     /// <summary>司令員が 4R を取り消しても、ゲームに残っている間は 2L を取れない。</summary>
