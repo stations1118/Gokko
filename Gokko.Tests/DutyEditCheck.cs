@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Gokko.Common;
 using Gokko.Server;
 using Gokko.Server.Services;
 
@@ -75,23 +76,34 @@ public static class DutyEditCheck
                 var clock = new GameClock();
                 var central = new CentralControl(clock);
                 var log = new IncidentManager(data, clock, new RandomOptions(), Microsoft.Extensions.Logging.Abstractions.NullLogger<IncidentManager>.Instance);
-                var routes = new RouteEngine(rail, new RunTimeModel(rail), central, new PlayerRegistry(data, central), log, clock, new ConnectionTable(rail), new CrewRoster(temp.FullName), new EventStops());
+                var players = new PlayerRegistry(data, central);
+                var crew = new CrewRoster(temp.FullName);
+                var routes = new RouteEngine(rail, new RunTimeModel(rail), central, players, log, clock, new ConnectionTable(rail), crew, new EventStops());
                 var d = new Duty("試券", [new(1, "便乗", "1894B", "江ノ原", "大道寺", ""), new(2, "乗務", "1970", "大道寺", "赤山町", ""), new(3, "休憩", "", "赤山町", null, "32分"),
                     new(4, "乗務", "1977B", "赤山町", null, ""), new(5, "乗務", "2276", null, null, "")]);
-                string Remaining(int h, int m, params string[] driving)
+                string Remaining(int h, int m)
                 {
                     clock.Set(new TimeSpan(h, m, 0), false);
-                    return string.Join("・", routes.RemainingTrainsOf(d, driving.ToHashSet()));
+                    return string.Join("・", routes.RemainingTrainsOf(d));
                 }
                 foreach (var (got, want, what) in new[]
                          {
-                             (Remaining(19, 52), "1977B・2276", "19:52・運転していない"),
-                             (Remaining(18, 0), "1894B・1970・1977B・2276", "18:00・運転していない"),
-                             (Remaining(19, 52, "1970"), "1970・1977B・2276", "19:52・遅れて 1970 を運転中"),
-                             (Remaining(18, 0, "1977B"), "1977B・2276", "時刻より先に 1977B を運転中"),
-                             (Remaining(19, 52, "1007A"), "1977B・2276", "19:52・行路にない列車を運転中")
+                             (Remaining(19, 52), "1977B・2276", "19:52"),
+                             (Remaining(18, 0), "1894B・1970・1977B・2276", "18:00")
                          })
                     need(got == want, $"通告券を届ける行路の列車（{what}）が {got}（{want} のはず）");
+
+                // 運転している間は、タブレットに別の列車を出していても、運転している列車だけ
+                var tickets = new DiaTickets(new DiaChangeLog(temp.FullName, rail, clock), clock, rail, routes, new DutyRosters(temp.FullName, rail), crew, players);
+                players.Add("p1", ShareMode.Shared, "試験1");
+                void Report(string train, bool inGame) => players.ApplyReport("p1", new ClientReport
+                {
+                    TrainNumber = train, TrainNumberTyped = true, TrainCrewConnected = true, InGame = inGame, TrackCircuits = inGame ? ["TH58_1LT"] : []
+                });
+                Report("1977B", true);
+                need(string.Join("・", tickets.TrainsOf("試験1", "1970")) == "1977B", $"1977B を運転中の通告券の列車が {string.Join("・", tickets.TrainsOf("試験1", "1970"))}（1977B だけのはず）");
+                need(tickets.TrainsOf("試験1", "1970", all: true).IsSupersetOf(["1970", "1977B"]), "受領の確認で、運転中の列車と画面に出している列車の両方が通らない");
+                need(tickets.TrainsOf("試験2", "2276").Contains("2276"), "運転していない人に、タブレットに出している列車の通告券が届かない");
             }
 
             // 休憩の行の備考の読み方: 記号と分数だけを間の種類にし、手で書いた備考は休憩のまま

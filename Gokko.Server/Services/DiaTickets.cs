@@ -3,8 +3,8 @@ namespace Gokko.Server.Services;
 /// <summary>
 /// 運転通告券をタブレットに届ける（D4）。発行した通告（DiaNotices）のうち列車あて（kind "train"）を、乗務員の列車で引いて返し、
 /// ［受領］を DiaChanges.db に残す（だれが・いつ）。司令用管理画面は <see cref="ReceiptView"/> で受領を確かめる。
-/// 乗務員の列車は、取りこぼさないように広めに取る（<see cref="TrainsOf"/>）:
-/// タブレットに出している列車・ゲームで運転している列車（特発臨・入換の在線も）・担当している行路のこれからの列車・直接折返や途中折返しで続けて走る列車。
+/// 列車を運転している乗務員には、その列車あての券だけを出す。運転していなければ、次の列車を対象にする（<see cref="TrainsOf"/>）:
+/// タブレットに出している列車・担当している行路のこれからの列車・直接折返や途中折返しで続けて走る列車。
 /// 運転課で組んだダイヤは D3 が通告にしないので、ここでは出てきた通告をそのまま出す。
 /// その運転日の通告はメモリに覚え、発行のたび（<see cref="OnIssued"/>）に読み直す（タブレットは数秒ごとに読むので、DB を毎回読まない）。
 /// 自動運転列車（人の乗務員がいない列車）あての券は、サーバーが受領にする（<see cref="ReceiveForAiTrains"/>。2秒ごとの見回りと発行したとき）。
@@ -124,8 +124,8 @@ public sealed class DiaTickets : BackgroundService
 
     /// <summary>
     /// その人（社員番号。ログインしていなければ null）と、タブレットに出している列車（なければ null）から、運転通告券を届ける列車。
-    /// 折返しで列番が変わっても取りこぼさないよう、行路のこれからの列車と、直接折返・途中折返しで続けて走る列車も入れる。
-    /// all は、受け持ちの終わった行路の列車も入れる（［受領］の確認用。画面に出したまま列車が替わった券も受領できるようにする）。
+    /// 列車を運転していれば、その列車だけ。運転していなければ、タブレットに出している列車・行路のこれからの列車と、直接折返・途中折返しで続けて走る列車。
+    /// all は、運転している列車のほかに、行路の全列車も入れる（［受領］の確認用。画面に出したまま列車が替わった券も受領できるようにする）。
     /// </summary>
     public HashSet<string> TrainsOf(string? crewId, string? shown, bool all = false)
     {
@@ -135,15 +135,19 @@ public sealed class DiaTickets : BackgroundService
             var no = RailData.NormalizeTrain(t);
             if (no.Length > 0) set.Add(no);
         }
+        if (crewId != null)
+        {
+            var driving = _players.CrewTrains().Where(x => x.CrewId == crewId).Select(x => x.Train).ToList();
+            foreach (var t in all ? driving : driving.Take(1)) Add(t); // 参加中の列車が、残した在線より前に並ぶ
+            if (!all && set.Count > 0) return set;
+        }
         Add(shown);
         if (crewId != null)
         {
-            var driving = _players.CrewTrains().Where(x => x.CrewId == crewId).Select(x => RailData.NormalizeTrain(x.Train)).ToHashSet(StringComparer.Ordinal);
-            foreach (var t in driving) Add(t);
             var roster = _rosters.Current;
             var duties = _crew.DutiesOf(crewId).Select(roster.DutyById).OfType<Duty>().ToList();
             foreach (var d in duties)
-                foreach (var t in all ? d.Items.Select(i => i.Train) : _engine.RemainingTrainsOf(d, driving))
+                foreach (var t in all ? d.Items.Select(i => i.Train) : _engine.RemainingTrainsOf(d))
                     Add(t);
             // いま乗る列車は、行路の途中で降りた列車が先へ走っている間はその列車になるので、ほかに今の列車が分からないときだけ使う
             if (duties.Count > 0 && (all || set.Count == 0)) Add(_engine.CurrentTrainOf(duties));
