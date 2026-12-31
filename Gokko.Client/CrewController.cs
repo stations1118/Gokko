@@ -923,6 +923,11 @@ public sealed partial class CrewController
 
     private ConductorPersona _serverPersona = ConductorPersona.Basic; // サーバーが行路ごとに決めた性格（届くまでは基本）
 
+    /// <summary>この列車に関係する速度規制（自動運転が従う）。なければ null。</summary>
+    public void SetSpeedRestrictions(IReadOnlyList<SpeedRestrictionView>? list) => _speedRestrictions = list;
+
+    private volatile IReadOnlyList<SpeedRestrictionView>? _speedRestrictions; // 自動運転が従う速度規制
+
     /// <summary>サーバーから届いた自動車掌の性格（行路ごとに固定・ロープレ時刻の再設定で決め直し）。null・知らない値なら今のまま。</summary>
     public void SetConductorPersona(string? persona)
     {
@@ -1739,8 +1744,8 @@ public sealed partial class CrewController
 
     /// <summary>ランカーブを1つ記録する（運転士は人の運転、車掌は自動運転の間だけ）。</summary>
     private void Record(string mode, TciState s, TrainState raw, StopDistanceResult stop, IReadOnlyList<SignalInfo> signals, double gain, double stopOffset, long now,
-        double? kilometer = null, double? position = null) =>
-        _recorder.Step(mode, s, raw, stop, signals, _game.Latest?.TrackCircuits ?? [], _crew.Status?.TrainNumber is { Length: > 0 } t ? t : s.DiaName, gain, stopOffset, now, kilometer, position);
+        double? kilometer = null, double? position = null, (double? Speed, string Reason)? auto = null) =>
+        _recorder.Step(mode, s, raw, stop, signals, _game.Latest?.TrackCircuits ?? [], _crew.Status?.TrainNumber is { Length: > 0 } t ? t : s.DiaName, gain, stopOffset, now, kilometer, position, auto);
 
     /// <summary>自動運転を切る（入っていなければ何もしない）。ノッチは中立・常用最大ブレーキに戻す。</summary>
     private void StopAuto(string message)
@@ -1771,9 +1776,10 @@ public sealed partial class CrewController
         var signals = _tci.Signals();
         var stop = UpdateStop(s, raw, signals);
         _lastAutoStop = stop; // スマホの車掌盤にも出す（同じ周期に2回数えない）
+        _auto.Restrictions = _speedRestrictions;
         var (power, brake) = _auto.Step(s, raw, signals, stop, departSignal, _emergency, now, _stopDistance.RouteLimits(stop, raw.CarStates?.Count ?? 0),
             _diaMode ? _planArrival ??= PlanArrTime : null, _diaMode ? _planDeparture ??= PlanDepTime : null);
-        Record("auto", s, raw, stop, signals, _auto.Gain, _auto.StopOffset, now);
+        Record("auto", s, raw, stop, signals, _auto.Gain, _auto.StopOffset, now, auto: (_auto.TargetSpeed, _auto.TargetReason));
         _tci.SetReverser(1, resend);
         _tci.SetNotch(power, brake, resend);
         _autoPower = power;
