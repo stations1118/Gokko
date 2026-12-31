@@ -33,6 +33,10 @@ public static class ExtensionStations
         return id.EndsWith('S') ? n - 0.5 : n;
     };
 
+    /// <summary>駅のホームの数（駅係員の担当ホームの分け方）。駅の携帯電話の台数を決める。</summary>
+    public static List<PlatformCount> PlatformCounts(StationPlatforms platforms) =>
+        platforms.Stations.Select(s => new PlatformCount(s.Name, s.Platforms.Count)).ToList();
+
     /// <summary>線区の中の駅か（赤山町 TH58 〜 館浜 TH76）。前の形式の番号のとき、三郷など線区の外の盤は電話帳に載せない。</summary>
     private static bool InLine(string stationId) =>
         int.TryParse(new string(stationId.Where(char.IsAsciiDigit).ToArray()), out var n) && n is >= 58 and <= 76;

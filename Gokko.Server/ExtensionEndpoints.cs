@@ -4,7 +4,7 @@ namespace Gokko.Server;
 
 /// <summary>
 /// 内線の番号帳。/api/admin/extension は管理画面 admin.html の「内線番号」（ヘッダー X-Admin-Key に AdminKey を付けて呼ぶ）、
-/// /api/extension/phones は電話機のページ phone.html の選択肢（ログインした人だけ）。
+/// /api/extension/phones は電話機のページ phone.html と駅係員のクライアントの［携帯電話］の選択肢（ログインした人だけ）。
 /// </summary>
 public static class ExtensionEndpoints
 {
@@ -36,11 +36,19 @@ public static class ExtensionEndpoints
             return Results.Ok(View(book));
         });
 
-        app.MapGet("/api/extension/phones", (HttpRequest request, CrewRoster crew, ExtensionBook book) =>
+        app.MapGet("/api/extension/phones", (HttpRequest request, CrewRoster crew, ExtensionBook book, ExtensionExchange exchange) =>
         {
-            if (crew.CrewIdOf(request) is null) return CrewAuth.LoginExpired(request.CrewToken());
+            if (crew.CrewIdOf(request) is not { } crewId) return CrewAuth.LoginExpired(request.CrewToken());
             var current = book.Current;
-            return Results.Ok(current.Entries.Where(e => !current.IsDispatcher(e)).Select(e => new { number = e.Number, place = e.Place, phone = e.Phone }));
+            var states = exchange.MobileStates(crewId);
+            // 固定電話の後ろに、駅の携帯電話
+            return Results.Ok(current.Entries.Where(e => !current.IsDispatcher(e))
+                .Select(e => (object)new { number = e.Number, place = e.Place, phone = e.Phone })
+                .Concat(current.Mobiles.Select(m =>
+                {
+                    var (inUse, mine) = states.GetValueOrDefault(m.Label);
+                    return (object)new { number = m.Number, place = m.Place, phone = m.Phone, mobile = true, inUse, mine };
+                })));
         });
     }
 

@@ -98,7 +98,7 @@
   }
 
   // 電話帳の場所と電話機の名前は、表示名（「場所 電話機」。司令・信号扱所は場所だけ）から分ける
-  const placeOf = (d) => { const i = d.label.indexOf(" "); return i < 0 ? d.label : d.label.slice(0, i); };
+  const placeOf = (d) => { if (d.place) return d.place; const i = d.label.indexOf(" "); return i < 0 ? d.label : d.label.slice(0, i); };
   const phoneOf = (d) => { const i = d.label.indexOf(" "); return i >= 0 ? d.label.slice(i + 1) : d.kind === "dispatcher" ? "司令" : "信号扱所"; };
   const whenText = (at) => {
     const d = new Date(at), today = d.toDateString() === new Date().toDateString();
@@ -647,12 +647,15 @@
     }
 
     // ---- 接続 ----
+    let joinedId = ""; // 電話機として参加した接続の ID
     async function connect() {
+      joinedId = "";
       if (!window.signalR) await loadScript(SIGNALR_URL);
-      conn = new signalR.HubConnectionBuilder().withUrl("/extension")
+      const c = conn = new signalR.HubConnectionBuilder().withUrl("/extension")
         .withAutomaticReconnect({ nextRetryDelayInMilliseconds: (c) => closed ? null : Math.min(10000, [0, 1000, 2000, 5000][c.previousRetryCount] ?? 10000) })
         .build();
-      conn.on("ReceiveExtensionState", (s) => { state = s; onState(); });
+      // 閉じたあとに届いた分は捨てる（返却を送ってから切るまでの間がある）
+      conn.on("ReceiveExtensionState", (s) => { if (c !== conn) return; state = s; onState(); });
       conn.on("ReceiveExtensionAudio", receive);
       conn.onreconnecting(() => say("つなぎ直しています…", 60000));
       conn.onreconnected(() => { say(""); join(); });
@@ -665,8 +668,16 @@
       const token = opts.token ? opts.token() : "";
       seen.clear();
       if (!token) { state = null; say("ログインしてください", 600000); opts.onNeedLogin && opts.onNeedLogin(); return false; }
-      const r = await conn.invoke("ExtJoin", token, opts.kind, opts.station || "");
-      if (!r.ok) { state = null; say(r.message, 600000); if (/ログイン/.test(r.message)) opts.onNeedLogin && opts.onNeedLogin(); return false; }
+      // つなぎ直したときは前の接続ID を付ける（その間に別の画面で開いた携帯電話を取り返さない）
+      const resume = opts.kind === "phone" && joinedId ? "\n" + joinedId : "", id = conn.connectionId;
+      const r = await conn.invoke("ExtJoin", token, opts.kind, (opts.station || "") + resume);
+      if (!r.ok) {
+        state = null; say(r.message, 600000);
+        if (/ログイン/.test(r.message)) opts.onNeedLogin && opts.onNeedLogin();
+        else opts.onRefused && opts.onRefused(r.message);
+        return false;
+      }
+      joinedId = id;
       say("");
       return true;
     }
@@ -747,6 +758,7 @@
         say((e && e.name === "NotAllowedError") ? "マイクの使用が許可されませんでした" : "開けませんでした: " + (e && e.message || e), 600000);
         throw e;
       }
+      if (closed) return; // つなぐ間に閉じた（断られた・ログインが切れた）
       timer = setInterval(() => {
         updateSounds(); autoClose(); render();
         const now = performance.now();
@@ -755,10 +767,23 @@
       document.addEventListener("keydown", onKey);
     }
 
+    // 電話機のページは、返却（ExtReturn）を送ってから切る。送れなくても切る
+    function disconnect() {
+      const c = conn;
+      conn = null;
+      if (!c) return;
+      const end = () => { try { c.stop(); } catch (e) {} };
+      try {
+        if (opts.kind !== "phone" || c.state !== signalR.HubConnectionState.Connected) { end(); return; }
+        setTimeout(end, 3000);
+        c.invoke("ExtReturn").catch(() => {}).then(end);
+      } catch (e) { end(); }
+    }
+
     function stop() {
       closed = true;
-      try { conn && conn.stop(); } catch (e) {}
-      conn = null; state = null;
+      disconnect();
+      state = null;
       for (const k of Object.keys(tones)) loop(k, false);
       if (untap) { untap(); untap = null; }
       try { encoder && encoder.free(); } catch (e) {}

@@ -50,23 +50,30 @@
 
   function last() { try { return JSON.parse(localStorage.getItem(KEY) || "null") || {}; } catch (e) { return {}; } }
 
+  const busy = (p) => !!p.inUse && !p.mine; // ほかの人が持っている携帯電話
+
   function drawPhones(want) {
     const list = phones.filter((p) => p.place === $("place").value);
-    $("phone").replaceChildren(...list.map((p) => new Option(`${p.phone}（${p.number}）`, p.number)));
-    const pick = list.find((p) => p.phone === want.phone && p.number === want.number) || list.find((p) => p.phone === want.phone);
-    if (pick) $("phone").value = pick.number;
+    $("phone").replaceChildren(...list.map((p) => {
+      const o = new Option(`${p.phone}（${p.number}）${busy(p) ? " 使用中" : ""}`, p.number);
+      o.disabled = busy(p);
+      return o;
+    }));
+    const free = list.filter((p) => !busy(p));
+    const pick = free.find((p) => p.phone === want.phone && p.number === want.number) || free.find((p) => p.phone === want.phone) || free[0];
+    if (pick) $("phone").value = pick.number; else $("phone").selectedIndex = -1;
+    $("open").disabled = !pick;
   }
 
   // 選択肢は開くたびに取り直す（番号帳が差し替わっているかもしれない）
-  async function choose() {
+  async function choose(want = last()) {
     if (!GokkoCrew.token()) { needLogin(); return; }
     try { phones = await Gokko.api("/api/extension/phones", { headers: { "X-Crew-Token": GokkoCrew.token() } }); }
     catch (e) { if (e.status === 401) needLogin(); else { $("pick").hidden = false; $("open").disabled = true; say(e.message); } return; }
-    const places = [...new Set(phones.map((p) => p.place))], want = last();
+    const places = [...new Set(phones.map((p) => p.place))];
     $("place").replaceChildren(...places.map((p) => new Option(p, p)));
     if (places.includes(want.place)) $("place").value = want.place;
     drawPhones(want);
-    $("open").disabled = !phones.length;
     $("pick").hidden = false;
     if (!phones.length) say("番号帳に電話機がありません");
   }
@@ -75,6 +82,12 @@
     try { if (device && !document.hidden && navigator.wakeLock) wake = await navigator.wakeLock.request("screen"); } catch (e) {}
   }
   document.addEventListener("visibilitychange", keepAwake);
+  // 選んでいる間にほかのタブから戻ったら、使用中かを取り直す（選んでいたものは保つ）
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden || device || $("pick").hidden) return;
+    const p = phones.find((x) => x.number === $("phone").value);
+    choose(p || last());
+  });
 
   function close() {
     if (device) { const d = device; device = null; d.stop(); }
@@ -94,7 +107,15 @@
     $("desk").replaceChildren(el);
     $("pick").hidden = true;
     const mine = device = GokkoExtPhone.create({
-      el, skin: innerWidth < 600 ? "keitai" : "desk", kind: "phone", station: [p.number, p.place, p.phone].join("\n"), token: GokkoCrew.token, onNeedLogin: needLogin
+      el, skin: p.mobile || innerWidth < 600 ? "keitai" : "desk", kind: "phone", station: [p.number, p.place, p.phone].join("\n"), token: GokkoCrew.token, onNeedLogin: needLogin,
+      // 携帯電話を持ち出せなかった（使用中など）: 選び直す
+      onRefused: async (reason) => {
+        if (!p.mobile || device !== mine) return;
+        close();
+        $("pick").hidden = false;
+        await choose(p);
+        say(reason);
+      }
     });
     try {
       await mine.start();

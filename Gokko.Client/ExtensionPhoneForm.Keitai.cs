@@ -218,14 +218,16 @@ public sealed partial class ExtensionPhoneForm
         {
             var r = Lcd(2, 36 + (i - start) * 20, 135, 20);
             if (i == _index) Fill(r, Blue);
-            Write(RectangleF.Inflate(r, -3, 0), rows[i].Text, 11, i == _index ? Color.White : rows[i].Dim ? Color.FromArgb(140, 152, 172) : Text1);
+            if (i == _index) WriteSelected(RectangleF.Inflate(r, -3, 0), rows[i].Text, 11, Color.White);
+            else Write(RectangleF.Inflate(r, -3, 0), rows[i].Text, 11, rows[i].Dim ? Color.FromArgb(140, 152, 172) : Text1);
             Target("row:" + i, r);
         }
 
         if (Note.Length > 0)
         {
-            Fill(Lcd(2, 184, 135, 32), Color.FromArgb(255, 243, 200));
-            Write(Lcd(5, 186, 129, 30), Note, 10, Text1, wrap: true);
+            var h = Math.Max(30, NoteHeight(Note, 10));
+            Fill(Lcd(2, 214 - h, 135, h + 2), Color.FromArgb(255, 243, 200));
+            Write(Lcd(5, 215 - h, 129, h), Note, 10, Text1, wrap: true);
         }
     }
 
@@ -292,7 +294,12 @@ public sealed partial class ExtensionPhoneForm
             : Intercom is { } ic ? (ic.Answered ? "内線 通話中" : "内線 " + ic.Caller)
             : _audio.Error;
         if (line.Length == 0) return;
-        Fill(Lcd(3, 185, 133, 31), Color.FromArgb(226, 235, 248), 3);
-        Write(Lcd(5, 186, 129, 29), line, 11, Text1, Align.Center, wrap: line.Length > 12);
+        // 文が全部入るように、欄を上に広げる
+        var height = Math.Max(29, NoteHeight(line, 11));
+        Fill(Lcd(3, 214 - height, 133, height + 2), Color.FromArgb(226, 235, 248), 3);
+        Write(Lcd(5, 215 - height, 129, height), line, 11, Text1, Align.Center, wrap: Width1(line, 11 * Zoom) / Zoom > 127);
     }
+
+    /// <summary>知らせの欄の文の高さ（行の端数で最後の行が消えないように、少し足す）。</summary>
+    private float NoteHeight(string text, float size) => Math.Min(170, HeightOf(text, size, 129) + 3);
 }

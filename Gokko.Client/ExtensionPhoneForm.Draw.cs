@@ -13,7 +13,7 @@ public sealed partial class ExtensionPhoneForm
     private enum Align { Left, Center, Right }
 
     private readonly record struct Draw(DrawKind Kind, RectangleF Rect, Color Color, string Text = "", float Size = 0, Align Align = Align.Left,
-        bool Bold = false, bool Wrap = false, bool Vertical = false, float Radius = 0);
+        bool Bold = false, bool Wrap = false, bool Vertical = false, float Radius = 0, float Scroll = 0);
 
     /// <summary>押せる所。同じ id が2か所にあってもよい（キーと、液晶の名前）。</summary>
     private readonly record struct Hit(string Id, RectangleF Rect, bool Round = false, string Tip = "");
@@ -55,6 +55,36 @@ public sealed partial class ExtensionPhoneForm
     private void Write(RectangleF r, string text, float size, Color color, Align align = Align.Left, bool bold = false, bool wrap = false, bool vertical = false)
     {
         if (text.Length > 0) _building.Add(new Draw(DrawKind.Text, r, color, text, size, align, bold, wrap, vertical));
+    }
+
+    // 選んでいる行の文字送り: 選んだ行と、選んだ時刻
+    private string _scrollKey = "";
+    private long _scrollStart;
+
+    /// <summary>一覧で選んでいる行の文字。欄に入らなければ、1秒たってから横に送り、終わりまで見せたら初めに戻る。</summary>
+    private void WriteSelected(RectangleF r, string text, float size, Color color)
+    {
+        var key = $"{_screen} {_place} {_index} {text}";
+        if (key != _scrollKey)
+        {
+            _scrollKey = key;
+            _scrollStart = Environment.TickCount64;
+        }
+
+        const float wait = 1f, hold = 1.5f, speed = 25f; // 秒・秒・画素/秒
+        var over = Width1(text, size * Zoom) / Zoom + 2 - r.Width;
+        var t = (Environment.TickCount64 - _scrollStart) / 1000f;
+        if (over > 0) t %= wait + over / speed + hold;
+        if (over <= 0 || t < wait) Write(r, text, size, color);
+        else _building.Add(new Draw(DrawKind.Text, r, color, text, size, Scroll: Math.Min(over, (t - wait) * speed)));
+    }
+
+    /// <summary>折り返して全部入れるのに要る高さ。</summary>
+    private float HeightOf(string text, float size, float width)
+    {
+        var z = Zoom;
+        using var format = new StringFormat(StringFormat.GenericTypographic);
+        return Measure.MeasureString(text, FontOf(size * z, false), new SizeF(width * z, 10000), format).Height / z;
     }
 
     private void Target(string id, RectangleF r, bool round = false, string tip = "") => _buildingHits.Add(new Hit(id, r, round, tip));
@@ -177,7 +207,15 @@ public sealed partial class ExtensionPhoneForm
                             format.LineAlignment = StringAlignment.Center;
                         }
 
-                        g.DrawString(d.Text, FontOf(d.Size * z, d.Bold), brush, r, format);
+                        if (d.Scroll > 0)
+                        {
+                            var clip = g.Save();
+                            g.IntersectClip(r);
+                            format.Trimming = StringTrimming.None;
+                            g.DrawString(d.Text, FontOf(d.Size * z, d.Bold), brush, new RectangleF(r.X - d.Scroll * z, r.Y, r.Width + 4000, r.Height), format);
+                            g.Restore(clip);
+                        }
+                        else g.DrawString(d.Text, FontOf(d.Size * z, d.Bold), brush, r, format);
                     }
 
                     break;

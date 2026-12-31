@@ -343,6 +343,20 @@
       return b;
     });
 
+    // 選んでいる行の名前が欄に入らなければ、1秒たってから横に送る
+    let scrolled = null;
+    function scrollName(e, key) {
+      if (scrolled && scrolled.e === e && scrolled.key === key) return;
+      if (scrolled) { scrolled.run && scrolled.run.cancel(); scrolled.e.style.textOverflow = ""; }
+      scrolled = e && { e, key, run: null };
+      const over = e ? e.scrollWidth - e.clientWidth : 0;
+      if (over <= 0) return;
+      const move = over / 25 * 1000, total = 1000 + move + 1500, shift = `-${over + 2}px`;
+      e.style.textOverflow = "clip";
+      scrolled.run = e.animate([{ textIndent: "0px" }, { textIndent: "0px", offset: 1000 / total }, { textIndent: shift, offset: (1000 + move) / total }, { textIndent: shift }],
+        { duration: total, iterations: Infinity });
+    }
+
     // 閉じた状態: 本体、サブ液晶、ランプ
     const body = keyButton(shut, "body", t.body, false, "携帯電話を開く", press);
     body.style.borderRadius = "14px";
@@ -391,8 +405,11 @@
           setClass(r.b, "pf-dim", !!item.off);
           setAttr(r.b, "title", item.text);
         });
+        const sel = list.items[list.index];
+        scrollName(sel ? rows[list.index - start].name : null, sel ? `${list.title} ${list.index} ${sel.text}` : "");
         return;
       }
+      scrollName(null, "");
 
       const v = { head: "", big: "", peer: "", info: "", note: "", msg: m.message };
       let blink = false;

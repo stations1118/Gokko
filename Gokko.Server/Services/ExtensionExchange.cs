@@ -20,6 +20,8 @@ namespace Gokko.Server.Services;
 /// ・運転士は停車中（0km/h）だけ使える。走り出したら、話している通話は自動で保留になる。車掌はいつでも
 /// ・音声は列車無線と同じ形式（Opus 40ms）。サーバーは中継するだけで、記録しない
 /// ・列車無線とはまったく別のもの（互いに邪魔しない。無線で話しながら電話も使える）
+/// ・駅の携帯電話は1台を1人が持つ。同じ社員番号なら別の接続で引き取れる（通話は続く）。返却するまで持ったままで、
+///   接続が切れたときは60秒だけ本人のために空けておく。持ち歩くので「同じ場所」には入らない
 /// ・スマホを受話器にした人（handset）は、PC の接続がしたものとして扱う（音声はスマホへ届ける）
 /// </summary>
 public sealed class ExtensionExchange(
@@ -32,6 +34,9 @@ public sealed class ExtensionExchange(
     /// <summary>内線を始めてから、呼び出し音が鳴り終わるまでの間（この間の声は流さない）。</summary>
     private static readonly TimeSpan IntercomLead = TimeSpan.FromSeconds(1.2);
 
+    /// <summary>接続が切れた駅の携帯電話を、持っていた人のために空けておく時間。</summary>
+    private static readonly TimeSpan MobileHold = TimeSpan.FromSeconds(60);
+
     public const string KindDispatcher = "dispatcher", KindStation = "station", KindDriver = "driver", KindConductor = "conductor";
 
     /// <summary>電話機1台（PC の接続、または信号制御盤・電話機のページのブラウザ）。</summary>
@@ -40,7 +45,7 @@ public sealed class ExtensionExchange(
     /// Site は「同じ場所」を見分ける値（null なら、代理応答・内線を使えない）。
     /// </remarks>
     private sealed record Terminal(string Id, string Line, string Label, string Kind, bool CanUse, string Reason, string CrewId, DateTime JoinedUtc,
-        string Place = "", string? Site = null, string Name = "");
+        string Place = "", string? Site = null, string Name = "", PhoneEntry? Mobile = null, bool Replaced = false);
 
     private sealed class Budget(DateTimeOffset now)
     {
@@ -73,8 +78,14 @@ public sealed class ExtensionExchange(
     }
 
     /// <summary>ブラウザの卓上電話機。盤の電話は駅で覚え（Station）、選んで開いた電話は番号帳の行で覚える（Entry。番号帳を差し替えたら、同じ電話機の新しい行に替える）。</summary>
-    private sealed class Desk(string? station, PhoneEntry? entry, string label, string crewId)
+    private sealed class Desk(string? station, PhoneEntry? entry, string label, string crewId, bool inClient = false)
     {
+        /// <summary>PC のクライアント（/hub の接続）で開いた携帯電話。</summary>
+        public readonly bool InClient = inClient;
+
+        /// <summary>この携帯電話を、同じ社員番号の別の接続が引き取った。</summary>
+        public bool Replaced;
+
         public readonly string? Station = station;
         public PhoneEntry? Entry = entry;
         public string Label = label;
@@ -82,7 +93,16 @@ public sealed class ExtensionExchange(
         public readonly DateTime At = DateTime.UtcNow;
     }
 
+    /// <summary>駅の携帯電話を持っている人。</summary>
+    private sealed class Holder
+    {
+        public required string CrewId;
+        public string? ConnectionId; // 接続が切れている間は null
+        public DateTimeOffset LostAt;
+    }
+
     private readonly object _gate = new();
+    private readonly Dictionary<string, Holder> _mobiles = new(); // 携帯電話の名前（「館浜駅 携帯1」） → 持っている人
     private PhoneBook _book = book.Current; // 1回の操作の間は同じ番号帳を使う（Terminals で取り直す）
     private readonly Dictionary<string, Desk> _desks = new(); // 盤・電話機のページの接続ID → 電話機
     private readonly Dictionary<string, string> _handsets = new(); // スマホの接続ID → 社員番号
@@ -110,17 +130,117 @@ public sealed class ExtensionExchange(
         return null;
     }
 
-    /// <summary>番号帳から選んだ電話機として参加する（電話機のページ）。司令の電話は選べない。</summary>
-    public string? AddPhone(string connectionId, PhoneEntry want, string crewId)
+    /// <summary>
+    /// 番号帳から選んだ電話機として参加する（電話機のページ）。司令の電話は選べない。
+    /// inClient: PC のクライアント（駅係員）が開くとき。携帯電話だけ開ける。
+    /// resumeFrom: つなぎ直したときの、前の接続ID（人が選んで開いたときは空）。その間に同じ人が別の画面で開いていたら、取り返さない。
+    /// </summary>
+    public string? AddPhone(string connectionId, PhoneEntry want, string crewId, bool inClient = false, string resumeFrom = "")
     {
         lock (_gate)
         {
             if (book.Current.Find(want) is not { } entry) return "この電話機は番号帳にありません。選び直してください";
             if (book.Current.IsDispatcher(entry)) return "司令の電話は開けません";
-            _desks[connectionId] = new Desk(null, entry, entry.Label, crewId);
+            if (inClient && entry.Mobile == 0) return "駅係員の画面で開けるのは、携帯電話だけです";
+            var holder = entry.Mobile > 0 ? HolderOf(entry.Label) : null;
+            if (holder != null && holder.CrewId != crewId) return $"{entry.Label} は使用中です";
+            if (resumeFrom.Length > 0 && holder?.ConnectionId is { } now && now != resumeFrom && now != connectionId) return "別の画面で、この携帯電話を開きました";
+
+            // 1つの接続が持てる携帯電話は1台。別の電話機を開いたら、前の携帯電話は返却し、その接続の通話は切る
+            var before = _desks.GetValueOrDefault(connectionId);
+            if (before is { Replaced: false } && (before.Entry?.Mobile > 0 || entry.Mobile > 0) && before.Label != entry.Label)
+            {
+                ReleaseMobile(connectionId, before);
+                foreach (var call in _calls.Values.ToList())
+                {
+                    foreach (var leg in call.Legs.Where(l => l.Terminal == connectionId).ToList()) RemoveLeg(call, leg);
+                    EndIfDone(call);
+                }
+            }
+
+            _desks[connectionId] = new Desk(null, entry, entry.Label, crewId, inClient);
+            if (entry.Mobile > 0)
+            {
+                if (holder?.ConnectionId is { } old && old != connectionId) TakeOver(old, connectionId);
+                _mobiles[entry.Label] = new Holder { CrewId = crewId, ConnectionId = connectionId };
+            }
+
             _revision++;
+            Clean(Terminals());
             return null;
         }
+    }
+
+    /// <summary>携帯電話を持っている人。切れて時間がたったものは返却する。</summary>
+    private Holder? HolderOf(string label)
+    {
+        if (!_mobiles.TryGetValue(label, out var holder)) return null;
+        if (!Expired(holder)) return holder;
+        _mobiles.Remove(label);
+        return null;
+    }
+
+    private bool Expired(Holder holder) => holder.ConnectionId == null && clock.GetUtcNow() - holder.LostAt > MobileHold;
+
+    /// <summary>同じ人の別の接続が引き取る。前の接続の通話は新しい接続に移し、前の接続の電話機は使えなくする。</summary>
+    private void TakeOver(string from, string to)
+    {
+        if (_desks.GetValueOrDefault(from) is { } desk) desk.Replaced = true;
+        foreach (var call in _calls.Values)
+        {
+            foreach (var leg in call.Legs.Where(l => l.Terminal == from)) leg.Terminal = to;
+            if (call.Budgets.Remove(from, out var budget)) call.Budgets[to] = budget;
+        }
+    }
+
+    /// <summary>この接続が持っている携帯電話を返却する（引き取られた電話機なら、何もしない）。</summary>
+    private void ReleaseMobile(string connectionId, Desk desk)
+    {
+        if (desk.Entry is { Mobile: > 0 } && _mobiles.GetValueOrDefault(desk.Label)?.ConnectionId == connectionId) _mobiles.Remove(desk.Label);
+    }
+
+    /// <summary>開いている電話機を自分から閉じる。携帯電話はすぐ返却し、通話は切れる。</summary>
+    public void ReturnPhone(string connectionId)
+    {
+        lock (_gate)
+        {
+            if (!_desks.Remove(connectionId, out var desk)) return;
+            ReleaseMobile(connectionId, desk);
+            _revision++;
+            Clean(Terminals());
+        }
+    }
+
+    /// <summary>接続が切れた電話機を外す。携帯電話は、持っていた人のためにしばらく空けておく。</summary>
+    private bool DropDesk(string connectionId)
+    {
+        if (!_desks.Remove(connectionId, out var desk)) return false;
+        if (desk.Entry is { Mobile: > 0 } && _mobiles.GetValueOrDefault(desk.Label) is { } holder && holder.ConnectionId == connectionId)
+        {
+            holder.ConnectionId = null;
+            holder.LostAt = clock.GetUtcNow();
+        }
+
+        _revision++;
+        return true;
+    }
+
+    /// <summary>PC のクライアントの接続が切れた。携帯電話を開いていた接続なら true。</summary>
+    public bool RemoveClient(string connectionId)
+    {
+        lock (_gate)
+        {
+            if (!DropDesk(connectionId)) return false;
+            Clean(Terminals());
+            return true;
+        }
+    }
+
+    /// <summary>携帯電話の名前ごとの、ほかの人が持っているか・自分が持っているか（誰も持っていないものは入らない）。状態は変えない。</summary>
+    public Dictionary<string, (bool InUse, bool Mine)> MobileStates(string crewId)
+    {
+        lock (_gate)
+            return _mobiles.Where(m => !Expired(m.Value)).ToDictionary(m => m.Key, m => (m.Value.CrewId != crewId, m.Value.CrewId == crewId));
     }
 
     /// <summary>スマホの受話器として参加する。同じ社員番号の前のスマホがあれば、その接続ID を返す。</summary>
@@ -138,7 +258,8 @@ public sealed class ExtensionExchange(
 
     public bool IsBrowser(string connectionId)
     {
-        lock (_gate) return _desks.ContainsKey(connectionId) || _handsets.ContainsKey(connectionId);
+        // PC のクライアントで開いた携帯電話は /hub の接続なので、入れない
+        lock (_gate) return _desks.TryGetValue(connectionId, out var desk) && !desk.InClient || _handsets.ContainsKey(connectionId);
     }
 
     public bool IsHandset(string connectionId)
@@ -156,7 +277,7 @@ public sealed class ExtensionExchange(
     {
         lock (_gate)
         {
-            if (_desks.Remove(connectionId)) _revision++;
+            DropDesk(connectionId);
             if (_handsets.Remove(connectionId, out var crewId))
             {
                 if (_currentHandset.GetValueOrDefault(crewId) == connectionId) _currentHandset.Remove(crewId);
@@ -196,12 +317,14 @@ public sealed class ExtensionExchange(
                 d.Label = entry.Label;
             }
 
-            list[id] = entry == null
+            list[id] = d.Replaced
+                ? new Terminal(id, "", d.Label, KindStation, false, "別の画面で、この携帯電話を開きました", d.CrewId, d.At, Replaced: true)
+                : entry == null
                 ? new Terminal(id, "", d.Label, KindStation, false, "この電話機は番号帳にありません", d.CrewId, d.At)
                 : _book.IsDispatcher(entry)
                     ? new Terminal(id, "", d.Label, KindStation, false, "司令の電話は開けません", d.CrewId, d.At)
                     : new Terminal(id, "N:" + entry.Number, d.Label, KindStation, true, "", d.CrewId, d.At,
-                        entry.Place, _book.Site(entry.Place), entry.Phone);
+                        entry.Mobile > 0 ? "" : entry.Place, _book.Site(entry), entry.Phone, entry.Mobile > 0 ? entry : null);
         }
 
         return list;
@@ -265,7 +388,7 @@ public sealed class ExtensionExchange(
     {
         number = (number ?? "").Trim();
         if (number.Length == 0) return null;
-        if (_book.ByNumber(number) is { } entry) return _book.IsDispatcher(entry) ? "D" : "N:" + number;
+        if (_book.Dialed(number) is { } entry) return _book.IsDispatcher(entry) ? "D" : "N:" + entry.Number;
         var crew = "C:" + number;
         return terms.Values.Any(t => t.Line == crew) ? crew : null;
     }
@@ -407,7 +530,7 @@ public sealed class ExtensionExchange(
         : line.StartsWith("N:") ? _book.ByNumber(line[2..])
         : null;
 
-    private string? SiteOf(string line) => EntryOf(line) is { } entry ? _book.Site(entry.Place) : null;
+    private string? SiteOf(string line) => EntryOf(line) is { } entry ? _book.Site(entry) : null;
 
     /// <summary>その回線の着信に出られる電話機がある（回線の電話機か、同じ場所の電話機。except の接続は数えない）。</summary>
     private bool Reachable(Dictionary<string, Terminal> terms, string line, params string?[] except) =>
@@ -650,8 +773,11 @@ public sealed class ExtensionExchange(
             var onLine = terms.Values.Select(t => t.Line).ToHashSet();
             var onSite = terms.Values.Where(t => t.Site != null).GroupBy(t => t.Site!).ToDictionary(g => g.Key, g => g.Count());
             var listed = _book.Entries.Where(e => e.Listed)
-                .Select(e => (Entry: e, Line: _book.IsDispatcher(e) ? "D" : "N:" + e.Number, Site: _book.Site(e.Place)))
+                .Select(e => (Entry: e, Line: _book.IsDispatcher(e) ? "D" : "N:" + e.Number, Site: _book.Site(e)))
                 .ToList();
+
+            // 駅の携帯電話は、持ち出されて接続中のものだけを番号帳の行の後ろに並べる
+            var mobiles = _book.Mobiles.Where(m => onLine.Contains("N:" + m.Number)).ToList();
 
             // 乗務員の一覧: いま参加している運転士・車掌（列番の順。列番のない人は後ろ）。番号は社員番号
             var crew = terms.Values.Where(t => t.Line.StartsWith("C:"))
@@ -763,7 +889,7 @@ public sealed class ExtensionExchange(
                     SelfId = me.Id,
                     Label = me.Label,
                     Number = number,
-                    Kind = me.Kind,
+                    Kind = me.Replaced ? "replaced" : me.Kind,
                     CanUse = me.CanUse,
                     Reason = me.Reason,
                     HandsetLinked = links.ContainsKey(me.Id),
@@ -775,7 +901,10 @@ public sealed class ExtensionExchange(
                         Kind = d.Line == "D" ? KindDispatcher : KindStation,
                         Present = onLine.Contains(d.Line)
                             || d.Site != null && onSite.GetValueOrDefault(d.Site) > (me.Site == d.Site ? 1 : 0)
-                    }).ToList(),
+                    }).Concat(mobiles.Where(m => m.Number != number).Select(m => new ExtensionEntry
+                    {
+                        Number = m.Number, Label = m.Label, Kind = KindStation, Present = true, Place = m.Place
+                    })).ToList(),
                     Crew = crew.Where(d => me.Line != "C:" + d.Number).ToList(),
                     Place = me.Place,
                     CanIntercom = me.Site != null,

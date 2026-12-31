@@ -310,6 +310,7 @@ public sealed partial class StationStaffForm : Form
             {
                 StopTalk();
                 _audio.Suspend();
+                await ReturnMobileAsync();
                 if (!NoGame) await _crewPanel.StopAsync();
                 await _server.StopAsync();
                 // 抜けたら、特発・進路・信号を戻す（他列車の非表示と進路の手動は、画面を閉じるまで続ける）
@@ -338,6 +339,7 @@ public sealed partial class StationStaffForm : Form
         _audio.Synchronize(online ? _server.Onboard : null, online);
 
         UpdateDevices(staff);
+        UpdateMobile();
 
         var now = Environment.TickCount64;
         if (online && _stations.Count == 0 && !_stationsLoading && now - _stationsTriedMs > 5000) _ = LoadStationsAsync();
@@ -660,6 +662,8 @@ public sealed partial class StationStaffForm : Form
             CloseDevices();
             _config.Save();
             _audio.Suspend();
+            await ReturnMobileAsync();
+            _mobileMenu?.Dispose();
             try
             {
                 if (_server.IsJoined) await _server.OnboardCommandAsync(Protocol.SetStationBroadcast, false);

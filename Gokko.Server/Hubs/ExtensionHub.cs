@@ -28,8 +28,9 @@ public sealed class ExtensionHub(ExtensionExchange exchange, ExtensionPublisher 
         else if (kind == "phone")
         {
             // 場所と電話機の名前も受け取る（つなぎ直すまでに番号帳が替わっていても、違う電話機にならないように）
-            if ((station ?? "").Split('\n') is not [var number, var place, var phone]) return new ExtensionResult { Message = "電話機を選び直してください" };
-            if (exchange.AddPhone(Context.ConnectionId, new PhoneEntry(number, place, phone, false, ""), me.Id) is { } error) return new ExtensionResult { Message = error };
+            // つなぎ直したときは、4行目に前の接続ID が付く
+            if ((station ?? "").Split('\n') is not [var number, var place, var phone, .. var rest]) return new ExtensionResult { Message = "電話機を選び直してください" };
+            if (exchange.AddPhone(Context.ConnectionId, new PhoneEntry(number, place, phone, false, ""), me.Id, resumeFrom: rest.FirstOrDefault() ?? "") is { } error) return new ExtensionResult { Message = error };
             logger.LogInformation("内線: 電話機 {ConnectionId} {Number} ID:{CrewId}", Context.ConnectionId, number, me.Id);
         }
         else if (kind == "handset")
@@ -56,6 +57,16 @@ public sealed class ExtensionHub(ExtensionExchange exchange, ExtensionPublisher 
         var result = action(self);
         await publisher.PublishAsync();
         return result;
+    }
+
+    /// <summary>開いている電話機を閉じる（携帯電話は返却する）。スマホの受話器には何もしない。</summary>
+    [HubMethodName(ExtensionProtocol.Return)]
+    public async Task<ExtensionResult> Return()
+    {
+        if (!exchange.IsBrowser(Context.ConnectionId) || exchange.IsHandset(Context.ConnectionId)) return NotJoined;
+        exchange.ReturnPhone(Context.ConnectionId);
+        await publisher.PublishAsync();
+        return new ExtensionResult { Ok = true };
     }
 
     [HubMethodName(ExtensionProtocol.Dial)]
