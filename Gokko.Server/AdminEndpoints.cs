@@ -1634,7 +1634,7 @@ public static class AdminEndpoints
         {
             if (!rail.IsSingleTrack(req.A ?? "", req.B ?? "")) return Results.BadRequest(new { ok = false, message = "単線区間ではありません" });
             // 出現前・乗務前の列車も、表に並ぶので決めた順のまま入れる（RouteEngine.InSectionOrder）
-            var trains = engine.OnlyInSectionOrder(req.Trains?.Where(t => !string.IsNullOrWhiteSpace(t)));
+            var trains = engine.OnlyInSectionOrder(req.A!, req.B!, req.Trains?.Where(t => !string.IsNullOrWhiteSpace(t)));
             // 入れたあとの全体の順で、列車どうしが互いに相手を待つ輪になるなら、確かめるまで入れずに警告を返す（RouteEngine.OrderCheck.cs）
             if (!req.Confirmed && trains is { Count: > 0 } && engine.OrderLoopIfEntered([], [(req.A!, req.B!, trains)]) is { } loop)
                 return Results.BadRequest(new { ok = false, needConfirm = true, message = loop });
@@ -1653,7 +1653,7 @@ public static class AdminEndpoints
         g.MapPost("/route/order", (OrderRequest req, CentralControl central, RailData rail, RouteEngine engine) =>
         {
             if (!rail.Stations.ContainsKey(req.Station)) return Results.BadRequest(new { ok = false, message = "駅IDが違います" });
-            var trains = engine.OnlyRunning(req.Trains?.Where(t => !string.IsNullOrWhiteSpace(t))); // 出現前の列車は入れない
+            var trains = engine.OnlyRunning(req.Station, req.Trains?.Where(t => !string.IsNullOrWhiteSpace(t))); // 出現前の列車は入れない
             Dir? dir = req.Direction switch { "上り" => Dir.Up, "下り" => Dir.Down, _ => null };
             // 入れたあとの全体の順で、列車どうしが互いに相手を待つ輪になるなら、確かめるまで入れずに警告を返す（RouteEngine.OrderCheck.cs）
             if (!req.Confirmed && trains is { Count: > 0 })

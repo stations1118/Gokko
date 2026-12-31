@@ -18,7 +18,7 @@ public static class PendingOrderCheck
     {
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
-        foreach (var check in new[] { Opposing, SameDirection, BothPending, UserStart, Held, Unchanged })
+        foreach (var check in new[] { Opposing, SameDirection, BothPending, UserStart, Held, HeldTail, Unchanged })
             try { With(root, w => check(w, Need)); }
             catch (Exception e) { bad.Add(e.ToString()); }
         try { With(root, w => { w.AsUser("1511A"); Opposing(w, Need); }); }
@@ -124,6 +124,35 @@ public static class PendingOrderCheck
             need(w.Before("TH64", "TH63", "1511A", "1646"), $"{name}も、表の並びは決めた順のまま（{w.Text("TH64", "TH63")}）");
             need(!w.Wait("1646", "TH64").Contains("1511A"), $"{name}の 1511A は待たない（{w.Wait("1646", "TH64")}）");
         }
+    }
+
+    /// <summary>
+    /// 出現前に抑止した列車は、表の末尾に出たまま決定しても固定しない。抑止を外せば自動の順の位置に戻る
+    /// （前は末尾で固定され、ずっと先に走る列車の後ろで待った。2026-12-31 の 1908A と 2152）。上に動かして決定した列車は、その位置で固定する
+    /// </summary>
+    private static void HeldTail(World w, Action<bool, string> need)
+    {
+        w.Spawn("1646", "DF1T");
+        w.Ticks(3);
+        var order = w.Text("TH64", "TH63");
+        need(w.Order("TH64", "TH63").Last() != "1511A", $"前提: 1511A より後に走る列車がいる（{order}）");
+        foreach (var (name, f) in new (string, Func<AiTrains.PendingTrain, AiTrains.PendingTrain>)[] { ("抑止中", p => p with { Held = true }), ("出せていない間", p => p with { Late = true }) })
+        {
+            w.Pend("1511A", f);
+            w.Ticks(1);
+            need(w.Order("TH64", "TH63").Last() == "1511A", $"{name}は表の末尾に出る（{w.Text("TH64", "TH63")}）");
+            need(w.Enter("TH64", "TH63", w.Order("TH64", "TH63")) is null, $"{name}の並びのまま入る");
+            w.Pend("1511A", p => p with { Held = false, Late = false });
+            w.Ticks(1);
+            need(w.Text("TH64", "TH63") == order, $"{name}に決定しても、そのあと自動の順の位置に戻る（{order} ⇒ {w.Text("TH64", "TH63")}）");
+        }
+
+        w.Pend("1511A", p => p with { Held = true });
+        w.Ticks(1);
+        need(w.Enter("TH64", "TH63", w.Order("TH64", "TH63").Where(t => t != "1511A").Prepend("1511A").ToList(), confirmed: true) is null, "抑止中の列車を上に動かした並びが入る");
+        w.Pend("1511A", p => p with { Held = false });
+        w.Ticks(1);
+        need(w.Before("TH64", "TH63", "1511A", "1646"), $"上に動かして決めた列車は、その位置のまま（{w.Text("TH64", "TH63")}）");
     }
 
     /// <summary>並べ替えずに決定しただけなら、待ちは自動の順のときと変わらない。</summary>
@@ -310,7 +339,7 @@ public static class PendingOrderCheck
         /// <summary>司令用管理画面の「この順で決定」（/route/section-order）と同じ処理。入れば null、警告が出れば（入れずに）その文。confirmed は警告を確かめて入れる。</summary>
         public string? Enter(string a, string b, List<string> order, bool confirmed = false)
         {
-            var trains = _routes.OnlyInSectionOrder(order);
+            var trains = _routes.OnlyInSectionOrder(a, b, order);
             if (!confirmed && trains is { Count: > 0 } && _routes.OrderLoopIfEntered([], [(a, b, trains)]) is { } loop) return loop;
             _central.SetSectionOrder(a, b, trains, InstructionSource.Dispatcher);
             return null;

@@ -1786,18 +1786,45 @@ public sealed partial class RouteEngine
     /// <summary>走行順に入れる、出現前・乗務前の列車か（ダイヤ運転中だけ）。</summary>
     private bool IsOrderPending(string train) => DiaMode && OrderPendingTrains().Any(p => p.Number == train);
 
-    /// <summary>司令用管理画面から入れる走行順から、走っていない・これから出る予定もない列車を除く（RouteEngine の外から）。</summary>
-    public List<string>? OnlyInSectionOrder(IEnumerable<string>? trains)
+    /// <summary>
+    /// 司令用管理画面から入れる単線区間 a〜b の走行順から、走っていない・これから出る予定もない列車を除く（RouteEngine の外から）。
+    /// 抑止中・時刻を過ぎても出せていない出現前の列車も、表の末尾に出ているだけなら除く（WithoutIdleTail）
+    /// </summary>
+    public List<string>? OnlyInSectionOrder(string a, string b, IEnumerable<string>? trains)
     {
         if (trains == null) return null;
-        lock (_lock) return InSectionOrder(trains.ToList())?.ToList() ?? [];
+        lock (_lock)
+        {
+            if (InSectionOrder(trains.ToList()) is not { } list) return [];
+            var idle = OrderPendingTrains().Where(p => p.Held || p.Late).Select(p => p.Number).ToHashSet();
+            return WithoutIdleTail(list, t => RunByTrain(t) == null && idle.Contains(t), _central.SectionOrder(a, b));
+        }
     }
 
-    /// <summary>手で決める出発順序から、いま走っていない列車（出現前など）を除く。司令用管理画面から入れるとき（RouteEngine の外から）。</summary>
-    public List<string>? OnlyRunning(IEnumerable<string>? trains)
+    /// <summary>
+    /// 決定する並び trains の末尾に続く、抑止中などで今は待たない列車（idle）を除く。表では自動の順に関係なく末尾に出るので、
+    /// そのまま決めると、抑止を外したあとも、ずっと先に走る列車（留置中の始発列車など）の後ろで待つ（2026-12-31 の 1908A と 2152）。
+    /// 司令員がほかの列車より前に動かした列車と、もう手で決めてある（current にいる）列車は残す。残りが2本に足りなければ、そのまま返す
+    /// </summary>
+    private static List<string> WithoutIdleTail(IReadOnlyList<string> trains, Func<string, bool> idle, IReadOnlyList<string>? current)
+    {
+        var keep = trains.Count;
+        while (keep > 0 && idle(trains[keep - 1])) keep--;
+        return keep < 2 ? trains.ToList() : trains.Where((t, i) => i < keep || current?.Contains(t) == true).ToList();
+    }
+
+    /// <summary>
+    /// 手で決める駅 station の出発順序から、いま走っていない列車（出現前など）を除く。司令用管理画面から入れるとき（RouteEngine の外から）。
+    /// 出発抑止中の列車も、表の末尾に出ているだけなら除く（WithoutIdleTail）
+    /// </summary>
+    public List<string>? OnlyRunning(string station, IEnumerable<string>? trains)
     {
         if (trains == null) return null;
-        lock (_lock) return trains.Where(t => RunByTrain(t) != null).ToList();
+        lock (_lock)
+        {
+            var current = new[] { Dir.Down, Dir.Up }.SelectMany(d => _central.Order(station, d) ?? []).ToList();
+            return WithoutIdleTail(trains.Where(t => RunByTrain(t) != null).ToList(), t => (_central.Hold(t, station) & HoldKind.Depart) != 0, current);
+        }
     }
 
     /// <summary>駅 x と単線区間でつながる隣の駅。</summary>
