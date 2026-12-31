@@ -9,7 +9,10 @@ namespace Gokko.Client;
 /// ・止まる位置: 次の停車駅の停目までの残り（<see cref="StopDistance"/> が出す。入る番線・両数に合った停目。通過駅は使わない）。
 ///   確定（信号機から出した値）か、シナリオどおりの番線なら停目をめがけ、シナリオと違う番線でおおまかなうちは少し手前をめがける
 /// ・発車: ドアが閉まっていて、車掌のブザー（発車の合図）が鳴り始めたら。運転停車（ドアを開けない停車）は発車時刻に出る
-/// ・走り方: 次の停車駅の着時刻に間に合う平均の速さより少し速い速度まで力行して惰行する。遅れていれば制限速度いっぱいまで
+/// ・走り方: いつも制限速度いっぱい（入換は 25km/h）まで力行して惰行する。次の停車駅の着時刻に余裕があるときは、
+///   惰行から力行に戻る速度を下げて長く惰行する（目指す速度は下げない）。遅れている・着時刻が分からないときは少し下がったら力行する。
+///   着時刻は、ダイヤ運転中はサーバーの発車時刻からの見込み（Step の planArrival）、ほかはシナリオの時刻
+/// ・ATS のパターン表示中: 表示の理由がもう速度に入れてある（速度制限の照査・先の制限・停止位置）なら力行する。分からなければ 15km/h を超えて力行しない
 /// ・守るもの: 制限速度・先の制限・ATS の速度と「接近」・前方の停止信号・注意（Y）・警戒（YY）・減速（YG）の信号機を過ぎる速度
 /// ・止まり方: 停目の手前で速度を落とさず、走ってきた速さのまま停止パターン（B5 の目安）に当たったところで入れ始める。
 ///   段を変えたら効ききるまで 2秒保ち、そのあと実際の減速度で止まる位置を見込んで、はっきりずれたときだけ段を変える（B5 → B3 のように下げる）。
@@ -39,7 +42,9 @@ public sealed class AutoDriver
     private const double JumpMeters = 2;       // 停目までの残りが1周期でこれ以上変わったら、すぐ段を合わせ直す（m）
     private const double CoastBand = 8;        // 惰行で、目指す速度よりこれだけ下がったら、また力行する（km/h）
     private const double ScheduleFactor = 1.25; // 間に合う平均の速さに掛ける（加速・減速の分、巡航は平均より速くする）
-    private const double MinCruise = 35;       // 目指す速度の下限（km/h）
+    private const double EarlyResume = 0.75;   // 余裕があるとき、また力行する速度は、目指す速度のこの割合より下げない
+    private const double PatternFreeSpeed = 15; // ATS のパターン表示中も、この速度（km/h）までは力行する
+    private const double PatternRange = 700;   // パターン表示は、先の制限（P）・止まる位置（停P）がこの距離（m）以内なら、それが理由とみなす
     private const double StopBias = 0.4;       // 停目より、これだけ先をめがける（試験で、どの駅も 0.3〜1.0m 手前に止まったため。m）
     private const double YellowSpeed = 45;     // 注意（Y）の信号機を過ぎるときの速度（km/h）
     private const double DoubleYellowSpeed = 25; // 警戒（YY）の信号機を過ぎるときの速度（km/h）
@@ -91,9 +96,11 @@ public sealed class AutoDriver
     /// <summary>
     /// 1周期ぶん。返すのは力行・ブレーキの段（どちらかは 0）。
     /// stop: 停目までの残り（<see cref="StopDistance.Update"/> の結果）。departSignal: 車掌のブザーが今鳴り始めた。emergency: 車掌の非常ブレーキが入っている。
+    /// planArrival: 駅名から着時刻を出す。null ならシナリオの着時刻を使う。渡したときはその値だけを使う（null が返れば着時刻は分からない）。
     /// </summary>
     public (int Power, int Brake) Step(TciState s, TrainState raw, IReadOnlyList<SignalInfo> signals, StopDistanceResult stop, bool departSignal, bool emergency, long now,
-        (List<(double Dist, double Kmh)> Actual, List<(double Dist, double Kmh)> Scenario)? routeLimits = null)
+        (List<(double Dist, double Kmh)> Actual, List<(double Dist, double Kmh)> Scenario)? routeLimits = null,
+        Func<string, TimeSpan?>? planArrival = null)
     {
         var accel = Accel(now, s.Speed); // km/h/s（減速はマイナス）
         // 停車駅の一覧は途中で届かなくなることがあるので、前に届いたものを使い続ける
@@ -288,7 +295,7 @@ public sealed class AutoDriver
         }
         vAllow = Math.Min(vAllow, vSignal);
         var atsWarning = s.AtsBrake || s.AtsState.Contains("接近");
-        // ATS のパターン（P・停P・終端P）が出ている間は力行しない
+        // ATS のパターン（P・停P・終端P）の表示中
         var atsPattern = !atsWarning && s.AtsState.Length > 0 && s.AtsState != "無表示";
 
         // 止まる位置（停目か停止信号の近い方）
@@ -374,22 +381,26 @@ public sealed class AutoDriver
             return (0, _brake);
         }
 
-        // 間に合う平均の速さから、目指す速度を決める
+        // 目指す速度は、いつも出してよい速度いっぱい。着時刻の余裕は、惰行からまた力行する速度だけに使う
         var cruise = vAllow;
+        var vNeed = double.PositiveInfinity; // 着時刻に間に合う速さ（遅れ・分からないときは上限なし）
         if (_shunting) cruise = Math.Min(cruise, ShuntSpeed); // 入換
         var late = "";
         if (target >= 0 && !double.IsInfinity(dStop))
         {
-            var left = Seconds(stations[target].ArvTime - raw.NowTime);
-            if (left > 5)
+            var arrival = planArrival != null ? planArrival(targetName) : stations[target].ArvTime;
+            if (arrival is { } at)
             {
-                var vNeed = dStop / left * 3.6 * ScheduleFactor;
-                cruise = Math.Min(vAllow, Math.Max(MinCruise, vNeed));
-                late = $"着まで {left:0}秒";
-            }
-            else
-            {
-                late = "遅れ";
+                var left = Seconds(at - raw.NowTime);
+                if (left > 5)
+                {
+                    vNeed = dStop / left * 3.6 * ScheduleFactor;
+                    late = $"着まで {left:0}秒";
+                }
+                else
+                {
+                    late = "遅れ";
+                }
             }
         }
 
@@ -407,9 +418,16 @@ public sealed class AutoDriver
             return (0, b);
         }
 
-        if (atsPattern && s.Speed > 15) cruise = Math.Min(cruise, s.Speed - 1); // 止まっているときは、パターンが出ていても発車する
+        if (atsPattern)
+        {
+            // 止まっている・低速のときは、パターンが出ていても発車する
+            if (PatternCap(s, dStop, dSignal, confirmed) is { } cap) cruise = Math.Min(cruise, Math.Max(PatternFreeSpeed, cap));
+            else if (s.Speed > PatternFreeSpeed) cruise = Math.Min(cruise, s.Speed - 1);
+        }
+        // 低速では 目指す速度 × EarlyResume の方が高くなるので、cruise - CoastBand を超えないようにする
+        var resume = Math.Min(cruise - CoastBand, Math.Max(vNeed, cruise * EarlyResume));
         if (_powering && s.Speed >= cruise) _powering = false;
-        else if (!_powering && s.Speed <= cruise - CoastBand) _powering = true;
+        else if (!_powering && s.Speed <= resume) _powering = true;
         else if (!_powering && s.Speed < 3 && cruise > 5) _powering = true; // 発車
 
         if (_powering)
@@ -421,6 +439,20 @@ public sealed class AutoDriver
 
         Note = string.Create(CultureInfo.InvariantCulture, $"惰行（{targetName}　{late}）");
         return (0, 0);
+    }
+
+    /// <summary>
+    /// ATS のパターン表示の理由が、もう速度に入れてあるものなら、力行してよい速度の上限。理由が分からなければ null。
+    /// 実走の記録では「P」は制限の手前から曲線を抜けるまで出るので、表示だけでは力行をやめない。
+    /// </summary>
+    private static double? PatternCap(TciState s, double dStop, double dSignal, bool confirmed)
+    {
+        if (s.AtsState == "P")
+            return s.AtsSpeed is > 0 and < 1000 || (s.NextSpeedLimit >= 0 && s.NextSpeedLimitDistance is >= 0 and <= (float)PatternRange) ? double.PositiveInfinity : null;
+        var dTarget = Math.Min(dStop, dSignal);
+        if (s.AtsState == "停P" && dTarget <= PatternRange && (dSignal < dStop || confirmed))
+            return Math.Sqrt(7.2 * PlanDecel * Math.Max(0, dTarget - PlanMargin));
+        return null;
     }
 
     /// <summary>入る番線の制限の記録（走った距離の位置で）。From・To は、入る番線・シナリオの番線どちらかの記録がある範囲。</summary>

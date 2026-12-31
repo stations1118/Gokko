@@ -991,6 +991,17 @@ public sealed partial class CrewController
     private TimeSpan? PlanDepTime(string station) =>
         (_plan.FirstOrDefault(p => p.Name == station)?.Dep ?? (_diaDeps != null && _diaDeps.TryGetValue(station, out var dd) ? dd : null)) is { } d && TimeSpan.TryParse(d, System.Globalization.CultureInfo.InvariantCulture, out var t) ? t : null;
 
+    private const int DwellSeconds = 30; // 停車時間の見込み（秒）
+    private Func<string, TimeSpan?>? _planArrival; // 自動運転に渡す PlanArrTime（毎周期デリゲートを作らない）
+
+    /// <summary>自動運転の着時刻。サーバーは着時刻を送っていないので、発車時刻から停車時間を引いて見込む。</summary>
+    private TimeSpan? PlanArrTime(string station)
+    {
+        if (PlanDepTime(station) is not { } dep) return null;
+        var arr = dep - TimeSpan.FromSeconds(DwellSeconds);
+        return arr < TimeSpan.Zero ? arr + TimeSpan.FromHours(24) : arr;
+    }
+
     /// <summary>その駅で出発抑止がかかっているか。</summary>
     private bool DepartureHeld(string station) => _plan.FirstOrDefault(p => p.Name == station)?.DepartHeld == true;
 
@@ -1759,7 +1770,8 @@ public sealed partial class CrewController
         var signals = _tci.Signals();
         var stop = UpdateStop(s, raw, signals);
         _lastAutoStop = stop; // スマホの車掌盤にも出す（同じ周期に2回数えない）
-        var (power, brake) = _auto.Step(s, raw, signals, stop, departSignal, _emergency, now, _stopDistance.RouteLimits(stop, raw.CarStates?.Count ?? 0));
+        var (power, brake) = _auto.Step(s, raw, signals, stop, departSignal, _emergency, now, _stopDistance.RouteLimits(stop, raw.CarStates?.Count ?? 0),
+            _diaMode ? _planArrival ??= PlanArrTime : null);
         Record("auto", s, raw, stop, signals, _auto.Gain, _auto.StopOffset, now);
         _tci.SetReverser(1, resend);
         _tci.SetNotch(power, brake, resend);

@@ -14,6 +14,10 @@ namespace Gokko.Tests;
 ///   新野崎の停目（359m）に止まること。新井川を目指して4番線の停目を過ぎない（本番 2026-11-28: 5番線を出た時点で「新井川」を目指していて、
 ///   4番線の停目を 52m 過ぎた）。停車駅の一覧に引上線の停目がある・ない・通過、自動運転を入換の進路が開く前に入れる・開いたあとに入れる、
 ///   の組み合わせで見る
+/// ・駅間の走り（止まっている駅からブザーで発車して、次の駅に止まるまで）
+///   - 速度制限のパターン（P）が制限の手前から曲線を抜けるまで出ていて、停目の手前で「停P」になっても（新野崎→江ノ原の実走記録）、力行と惰行を繰り返さない
+///   - 着時刻に何時間もの余裕がある（ゲームの時計と違う列番のシナリオの時刻）・分からないときも、制限速度いっぱいまで力行する
+///   - 理由の分からない P では力行しない。「停P」では停止信号を越えない。「接近」では B5
 /// </summary>
 public static class ClientCheck
 {
@@ -141,9 +145,127 @@ public static class ClientCheck
                 $"引上線から4番線への入換（一覧の引上線: {siding}、自動運転を入れた: {(startAt == 0 ? "進路が開く前" : "開いたあと")}）: 新野崎の停目 359m に止まる（止まった所 {pos:0.0}m、{note}）");
         }
 
+        // 新野崎→江ノ原（1342m）。65 の制限は 226〜1120m。P は手前の 540m まで（65 の区間では照査速度 70）、そこからは停P
+        {
+            var r = Drive(1342, TimeSpan.FromHours(16), TimeSpan.FromHours(16) + TimeSpan.FromSeconds(100), null, pos =>
+            {
+                var curve = pos >= 226 && pos < 1120;
+                return new Cond(curve ? 65 : 100, pos < 226 ? 65 : -1, pos < 226 ? (float)(226 - pos) : -1,
+                    pos < 1342 - 540 ? "P" : "停P", curve ? 70 : 3000);
+            }, arm: 50, keepUntil: 300);
+            var inCurve = r.Trace.Where(x => x.Pos >= 226 && x.Pos < 1120).Max(x => x.V);
+            var note = $"止まった所 {r.Pos:0.0}m、{r.Seconds:0}秒、最高 {r.Max:0.0}、残り 300m までの最低 {r.MinAfter:0.0}、65 の区間の最高 {inCurve:0.0}";
+            Expect(Math.Abs(r.Pos - 1342) <= 3 && r.Seconds <= 130 && inCurve <= 65 && r.Max > 50 && r.MinAfter >= 40,
+                $"P・停P のある駅間を、力行と惰行を繰り返さずに走る（{note}）");
+        }
+
+        // 5000m・制限 110。シナリオの着時刻（07:00）はゲームの時計（23:20）と何時間も離れている
+        foreach (var (name, plan) in new (string, Func<string, TimeSpan?>?)[]
+        {
+            ("発車時刻から 23:26", _ => new TimeSpan(23, 26, 0)),
+            ("着時刻が分からない", _ => null),
+            ("シナリオの時刻", null)
+        })
+        {
+            var r = Drive(5000, new TimeSpan(23, 20, 0), new TimeSpan(7, 0, 0), plan, _ => new Cond(110, -1, -1, "無表示", -1), arm: 100, keepUntil: 800);
+            var note = $"止まった所 {r.Pos:0.0}m、{r.Seconds:0}秒、最高 {r.Max:0.0}、残り 800m までの最低 {r.MinAfter:0.0}";
+            Expect(Math.Abs(r.Pos - 5000) <= 3 && r.Max >= 100 && r.MinAfter >= 70, $"着時刻の余裕が大きくても速度を下げない（{name}: {note}）");
+        }
+
+        // ATS の表示の守り方
+        {
+            var free = Probe(20, "無表示", -1);
+            var unknown = Probe(20, "P", 3000);
+            Expect(free.Power > 0 && unknown is (0, 0), $"理由の分からない P では 20km/h で惰行（表示なし {free}、P {unknown}）");
+            var far = Probe(20, "P", 3000, 65, 1400);
+            var ahead = Probe(20, "P", 3000, 65, 200);
+            Expect(far is (0, 0) && ahead.Power > 0, $"P の理由とみなすのは近くの先の制限だけ（1400m 先 {far}、200m 先 {ahead}）");
+            var near = Probe(40, "P接近", 3000);
+            Expect(near.Brake == 5, $"P接近は B5（{near}）");
+            var r = Drive(1000, TimeSpan.FromHours(16), TimeSpan.FromHours(16) + TimeSpan.FromSeconds(100), null,
+                _ => new Cond(100, -1, -1, "停P", 3000), arm: 50, keepUntil: 0, signalAt: 150);
+            Expect(r.Pos > 100 && r.Pos < 150, $"停P で 150m 先が停止信号なら、信号を越えずに止まる（止まった所 {r.Pos:0.0}m）");
+        }
+
         Console.WriteLine($"クライアントの自動運転: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
         foreach (var b in bad) Console.WriteLine($"  ✗ {b}");
         return bad.Count == 0 ? 0 : 1;
+    }
+
+    /// <summary>その位置でゲームが出している制限速度と ATS の表示。</summary>
+    private sealed record Cond(float Limit, float NextLimit, float NextDist, string AtsState, float AtsSpeed);
+
+    /// <summary>走らせた結果。MinAfter は arm を超えたあと、残りが keepUntil になるまでの最低速度（超えなければ 0）。</summary>
+    private sealed record DriveResult(double Pos, double Seconds, double Max, double MinAfter, List<(double Pos, double V)> Trace);
+
+    /// <summary>
+    /// 始発の駅（0m）でブザーが鳴り、次の駅（length m）に止まるまで走らせる。arrival はシナリオの着時刻、planArrival は自動運転に渡す着時刻。
+    /// signalAt: その位置に停止信号を置く。
+    /// </summary>
+    private static DriveResult Drive(double length, TimeSpan start, TimeSpan arrival, Func<string, TimeSpan?>? planArrival, Func<double, Cond> at,
+        double arm, double keepUntil, double? signalAt = null)
+    {
+        var list = Stations(length, start, arrival);
+        var auto = new AutoDriver();
+        var sd = new StopDistance(null);
+        double pos = 0, v = 0, t = 0, max = 0; // m・km/h・秒
+        double? min = null;
+        int power = 0, brake = 5;
+        var trace = new List<(double Pos, double V)>();
+        double[] decel = [0, 0.5, 1.0, 1.65, 2.27, 2.8, 3.4, 3.8, 4.5];
+        for (var i = 0; i < 6000; i++)
+        {
+            t = i * 0.1;
+            var signals = new List<SignalInfo>();
+            if (signalAt is { } sig) signals.Add(new() { name = "下り閉塞", phase = "R", distance = (float)(sig - pos) });
+            var (s, raw) = Game(list, pos, v, power, brake, start + TimeSpan.FromSeconds(t), at(pos));
+            var stop = sd.Update(new StopDistanceInput(pos, v, 6, list.Select(x => new GameStop(x.Name, x.StopPosName, true, x.TotalLength)).ToList(),
+                signals.Select(x => new GameSignal(x.name, x.phase, x.distance)).ToList(), []));
+            (power, brake) = auto.Step(s, raw, signals, stop, i == 0, false, i * 100L, planArrival: planArrival);
+
+            // 走り: RunShunt と同じ段ごとの加減速に、惰行・力行は走行抵抗 0.1km/h/s を引く
+            var a = brake > 0 ? -decel[Math.Clamp(brake, 0, 8)] : power * 0.5 - 0.1;
+            v = Math.Max(0, v + a * 0.1);
+            pos += v / 3.6 * 0.1;
+            trace.Add((pos, v));
+            max = Math.Max(max, v);
+            if (length - pos > keepUntil && (min != null || v > arm)) min = Math.Min(min ?? v, v);
+            if (max > 1 && v == 0) break; // 走り出して、止まった
+        }
+        return new DriveResult(pos, t, max, min ?? 0, trace);
+    }
+
+    /// <summary>駅間（2000m の 500m 地点）を走っている1周期だけ動かして、返るノッチを見る。</summary>
+    private static (int Power, int Brake) Probe(float speed, string atsState, float atsSpeed, float nextLimit = -1, float nextDist = -1)
+    {
+        var start = TimeSpan.FromHours(16);
+        var list = Stations(2000, start, start + TimeSpan.FromSeconds(100));
+        var (s, raw) = Game(list, 500, speed, 0, 0, start, new Cond(100, nextLimit, nextDist, atsState, atsSpeed));
+        var stop = new StopDistance(null).Update(new StopDistanceInput(500, speed, 6,
+            list.Select(x => new GameStop(x.Name, x.StopPosName, true, x.TotalLength)).ToList(), [], []));
+        return new AutoDriver().Step(s, raw, [], stop, false, false, 0);
+    }
+
+    private static List<Station> Stations(double length, TimeSpan start, TimeSpan arrival) =>
+    [
+        new() { Name = "新野崎", StopPosName = "新野崎駅下り", stopType = StopType.StopForPassenger, TotalLength = 0, ArvTime = start, DepTime = start },
+        new() { Name = "江ノ原", StopPosName = "江ノ原駅下り", stopType = StopType.StopForPassenger, TotalLength = (float)length, ArvTime = arrival, DepTime = arrival + TimeSpan.FromSeconds(30) }
+    ];
+
+    /// <summary>ゲームの値（中継用と生のもの）。</summary>
+    private static (TciState, TrainState) Game(List<Station> list, double pos, double v, int power, int brake, TimeSpan now, Cond c)
+    {
+        var next = list[1];
+        var nextDist = (float)(next.TotalLength - pos);
+        var raw = new TrainState
+        {
+            Speed = (float)v, AllClose = true, CarStates = Enumerable.Range(0, 6).Select(_ => new CarState { CarModel = "5320", DoorClose = true }).ToList(),
+            NowTime = now, diaName = "581C", TotalLength = (float)pos, stationList = list, nowStaIndex = 0, nextStaName = next.Name, nextStaDistance = nextDist,
+            speedLimit = c.Limit, nextSpeedLimit = c.NextLimit, nextSpeedLimitDistance = c.NextDist,
+            ATS_Speed = c.AtsSpeed < 0 ? "" : c.AtsSpeed.ToString(System.Globalization.CultureInfo.InvariantCulture), ATS_State = c.AtsState
+        };
+        var s = new TciState(true, true, power, brake, 1, (float)v, true, "581C", nextDist, next.Name, false, "", c.Limit, c.NextLimit, c.NextDist, c.AtsSpeed, c.AtsState, false);
+        return (s, raw);
     }
 
     /// <summary>
