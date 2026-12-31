@@ -671,20 +671,52 @@
     if ($("tTo")) $("tTo").focus();
   };
   // ---- 構内入換: 選んでいる列車の終点の番線から、駅の中で番線を移っていく（入換1回が、その駅だけの回送1本） ----
-  let yard = null; // { t: 元の列車, st: 駅, from: 着いた番線, arr: 着いた時刻, steps: [{ track, time }] }
-  // その駅で from 番線から入換で入れる番線（下り・上りの始発の入換）と、その向き
-  function yardMoves(st, from) {
-    const rules = stById[st]?.rules || {}, out = [];
-    for (const d of ["下り", "上り"])
-      for (const sh of (rules[d] ? rules[d].shunts : []))
-        if (sh.from === `${from}番線` && !out.some((o) => o.to === sh.to)) out.push({ to: sh.to, dir: d });
-    return out.sort((a, b) => a.to - b.to);
+  let yard = null; // { t: 元の列車, st: 駅, from: 着いた番線, arr: 着いた時刻, steps: [{ track, key, time }] }
+  // その駅で from 番線から入れる入換（行き先の番線と通る線ごとに1つ）。
+  // dirs は入ったあとの列番の向き、src は元の列番に要る向き（引上げ線を通るものだけ）。prev は元の列番がとれる向き。
+  // turnVia は元の列車の「入換の線」に入れる値。直接の入換は空
+  function yardMoves(st, from, prev, cars) {
+    const rules = stById[st]?.rules || {}, max = stById[st]?.maxCars || {}, out = [];
+    const add = (to, line, turnVia, dir, src) => {
+      if (cars > 0 && line && max[line] != null && cars > max[line]) return;
+      const key = `${to}|${line ? viaKey(line) : ""}`;
+      let m = out.find((o) => o.key === key);
+      if (!m) out.push(m = { key, to, line, turnVia, dirs: [], src: src ? [] : null });
+      if (!m.dirs.includes(dir)) m.dirs.push(dir);
+      if (src && m.src) for (const d of src) if (!m.src.includes(d)) m.src.push(d);
+    };
+    const both = ["下り", "上り"], shunts = (d) => (rules[d] ? rules[d].shunts : []);
+    for (const d of both)
+      for (const sh of shunts(d))
+        if (sh.from === `${from}番線`) add(sh.to, sh.via, sh.via || "", d, null);
+    // 引上げ線へ出てから入る（大道寺 3番線 → X線 → 5番線）。X線・Y線・E線のような名前の線だけ
+    const srcDirs = new Map();
+    for (const d of prev)
+      for (const o of (rules[d] ? rules[d].shuntOuts : []))
+        if (o.from === from && String(viaKey(o.label)).startsWith("via:")) srcDirs.set(o.label, [...(srcDirs.get(o.label) || []), d]);
+    for (const [label, src] of srcDirs)
+      for (const d of both)
+        for (const sh of shunts(d))
+          if (sh.from === label && sh.to !== from) add(sh.to, label, label, d, src);
+    return out.sort((a, b) => (a.src ? 1 : 0) - (b.src ? 1 : 0) || a.to - b.to);
+  }
+  // 入換の段の選び方: 段 i の元の番線・元の列番の向きと、選べる入換
+  function yardAt(i) {
+    let from = yard.from, prev = dirOf(yard.t) ? [dirOf(yard.t)] : ["下り", "上り"], moves = [];
+    for (let k = 0; k <= i; k++) {
+      moves = yardMoves(yard.st, from, prev, yard.t.cars);
+      if (k === i) break;
+      const m = moves.find((x) => x.key === yard.steps[k].key);
+      from = yard.steps[k].track;
+      prev = m ? m.dirs : [];
+    }
+    return { from, moves };
   }
   $("addYard").onclick = () => {
     const t = cur.trains[curTrain], end = t && t.stops[t.stops.length - 1];
     if (!t || !end) { alert("先に、入換する列車（終点の番線まで入れたもの）を選んでください"); return; }
     if (end.track == null) { alert(`${t.number || "この列車"}: 終点の番線を入れてください`); return; }
-    if (!yardMoves(end.st, end.track).length) { alert(`${stById[end.st]?.name || end.st} ${end.track}番線からは、入換で入れる番線がありません`); return; }
+    if (!yardMoves(end.st, end.track, dirOf(t) ? [dirOf(t)] : ["下り", "上り"], t.cars).length) { alert(`${stById[end.st]?.name || end.st} ${end.track}番線からは、入換で入れる番線がありません`); return; }
     yard = { t, st: end.st, from: end.track, arr: sec(end.arr || end.dep) ?? 0, steps: [] };
     yardStep();
     $("yNext").innerHTML = "";
@@ -692,27 +724,29 @@
     $("yardBox").hidden = false;
   };
   function yardStep() {
-    const last = yard.steps[yard.steps.length - 1], from = last ? last.track : yard.from;
-    const moves = yardMoves(yard.st, from);
+    const last = yard.steps[yard.steps.length - 1];
+    const { moves } = yardAt(yard.steps.length);
     if (!moves.length) return false;
     // 前の番線へすぐ戻らないものを先に
     const prev = yard.steps.length >= 2 ? yard.steps[yard.steps.length - 2].track : yard.from;
     const pick = moves.find((m) => m.to !== prev) || moves[0];
-    yard.steps.push({ track: pick.to, time: (last ? last.time : yard.arr) + 300 });
+    yard.steps.push({ track: pick.to, key: pick.key, time: (last ? last.time : yard.arr) + 300 });
     return true;
   }
   function drawYard() {
     const t = yard.t;
     $("yHead").textContent = `${t.number || "（列番なし）"} ${stById[yard.st]?.name || yard.st} ${yard.from}番線（${short(fmt(yard.arr))}着）`;
     $("ySteps").innerHTML = yard.steps.map((s, i) => {
-      const from = i ? yard.steps[i - 1].track : yard.from, moves = yardMoves(yard.st, from);
-      return ` → <select data-y="${i}">${moves.map((m) => `<option value="${m.to}" ${m.to === s.track ? "selected" : ""}>${m.to}番線（${m.dir}の入換）</option>`).join("")}</select>`
+      return ` → <select data-y="${i}">${yardAt(i).moves.map((m) => `<option value="${esc(m.key)}" ${m.key === s.key ? "selected" : ""}>${m.to}番線（${m.line ? `${esc(String(rowLabel(viaKey(m.line))))}経由` : `${m.dirs[0]}の入換`}）</option>`).join("")}</select>`
         + ` <input data-yt="${i}" type="text" size="5" value="${esc(short(fmt(s.time)))}" title="この入換の時刻">`;
     }).join("");
     $("yDel").disabled = yard.steps.length <= 1;
     // 後運用: この駅から出る、このグループの列車（着いたあとに出るもの）
     const lastT = yard.steps[yard.steps.length - 1].time, depAt = (x) => after(yard.arr, sec(x.stops[0].dep)) ?? 0;
-    const cands = cur.trains.filter((x) => x !== t && x.number && x.stops.length >= 2 && x.stops[0].st === yard.st && depAt(x) >= yard.arr)
+    // 最後の入換の向きに合い、最後の番線から出発できる列車だけ
+    const n = yard.steps.length - 1, final = yardAt(n).moves.find((m) => m.key === yard.steps[n].key), rules = stById[yard.st]?.rules || {};
+    const canLeave = (x) => final && final.dirs.includes(dirOf(x)) && (rules[dirOf(x)]?.dep || []).includes(final.to);
+    const cands = cur.trains.filter((x) => x !== t && x.number && x.stops.length >= 2 && x.stops[0].st === yard.st && depAt(x) >= yard.arr && canLeave(x))
       .sort((a, b) => depAt(a) - depAt(b));
     const keep = $("yNext").value;
     $("yNext").innerHTML = `<option value="">（なし。最後の番線で止めておく）</option>` + cands.map((x) =>
@@ -721,14 +755,11 @@
   $("ySteps").onchange = (ev) => {
     const i = ev.target.dataset.y, it = ev.target.dataset.yt;
     if (i != null) {
-      yard.steps[+i].track = +ev.target.value;
-      // 先の入換は、変えた番線から続けて入れるものだけ残す
-      const keep = [];
-      for (const [k, s] of yard.steps.entries()) {
-        if (k > +i && !yardMoves(yard.st, keep[k - 1].track).some((m) => m.to === s.track)) break;
-        keep.push(s);
-      }
-      yard.steps = keep;
+      yard.steps[+i].key = ev.target.value;
+      yard.steps[+i].track = parseInt(ev.target.value, 10);
+      // 先の入換は、変えた入換から続けてできるものだけ残す
+      for (let k = +i + 1; k < yard.steps.length; k++)
+        if (!yardAt(k).moves.some((m) => m.key === yard.steps[k].key)) { yard.steps.length = k; break; }
     }
     if (it != null) {
       const v = sec(ev.target.value.trim());
@@ -749,20 +780,20 @@
     // 後運用を選んだら、最後の入換はその列車の始発の入換（その列車の発車の番線を最後の番線にする）。それ以外の入換は1本ずつ回送を作る
     const make = nx ? yard.steps.slice(0, -1) : yard.steps;
     const used = new Set([...cur.trains.map((x) => x.number), ...basePartners().map((x) => x.number)]);
-    let from = yard.from;
+    const picks = yard.steps.map((s, i) => yardAt(i).moves.find((m) => m.key === s.key));
     const made = [];
-    for (const s of make) {
-      const dir = (yardMoves(yard.st, from).find((m) => m.to === s.track) || {}).dir;
+    for (const [i, s] of make.entries()) {
+      // 入る入換の向きで、次に引上げ線へ出る入換があれば、その向きでも出られるもの
+      const src = picks[i + 1]?.src, dir = picks[i].dirs.find((d) => !src || src.includes(d));
       let number = makeNumber({ unyo: t.unyo, type: "回送", stops: [] }, dir, s.time) || "";
       if (number) { const b = number; for (let k = 2; used.has(number); k++) number = `${b}#${k}`; used.add(number); }
       made.push({ unyo: t.unyo, number, type: "回送", label: "", dest: "", cars: t.cars || 0, turnHow: "なし", turnNext: "", turnVia: "", turnTime: null,
         stops: [{ st: yard.st, stop: "停", arr: fmt(s.time), dep: null, track: s.track }] });
-      from = s.track;
     }
     // つなぐ: 元の列車 → 構内入換の回送 → … → 後運用。入換の時刻は、その入換（次の番線に入る）の時刻
     const chain = [t, ...made, ...(nx ? [nx] : [])];
     for (let i = 0; i + 1 < chain.length; i++)
-      Object.assign(chain[i], { turnHow: "入換", turnNext: chain[i + 1].number, turnVia: "", turnTime: fmt(yard.steps[i].time) });
+      Object.assign(chain[i], { turnHow: "入換", turnNext: chain[i + 1].number, turnVia: picks[i].turnVia, turnTime: fmt(yard.steps[i].time) });
     if (nx) nx.stops[0].track = yard.steps[yard.steps.length - 1].track;
     cur.trains.push(...made);
     if (made.some((x) => !x.number)) alert("運行番号が偶数でないので、構内入換の列番を自動で入れられませんでした。列番を手で入れてください（下りの入換は奇数、上りの入換は偶数）");
@@ -975,6 +1006,16 @@
     return m ? `${m[1]}線入換` : `${label}へ入換`;
   }
   const rowLabel = (k) => (k === "main" ? "本線" : String(k).startsWith("via:") ? `${String(k).slice(4)}線` : `${k}番線`);
+  // 留置線から出る入換（大道寺の5・6番線。引上げの入換がなく、途中で向きを変える入換がある）で、通れる線
+  function stabledVias(t) {
+    const end = t.stops[t.stops.length - 1];
+    if (!end || end.track == null) return [];
+    const rules = stById[end.st]?.rules || {}, max = stById[end.st]?.maxCars || {};
+    if (Object.values(rules).some((r) => r.shuntOuts.some((o) => o.from === end.track))) return [];
+    const nx = cur.trains.find((x) => x !== t && x.number && x.number === t.turnNext), to = nx?.stops[0]?.track;
+    if (!nx || !dirOf(nx) || to == null) return [];
+    return (rules[dirOf(nx)]?.shunts || []).filter((s) => s.from === `${end.track}番線` && s.to === to && s.via && !(t.cars > 0 && t.cars > max[s.via])).map((s) => s.via);
+  }
   // そのまま番線を移る入換の行き先: 着いた番線から、後運用の向きの始発の入換で入れる番線（駒野 1番線 → 4・5・6番線）
   function directMoves(t) {
     const end = t.stops[t.stops.length - 1];
@@ -1006,11 +1047,17 @@
     }).join("") + (cands.some((x) => !x.number) ? `<option value="" disabled>（列番を入れていない列車は選べません）</option>` : "");
     const outs = shuntOutsOf(t);
     // 引上線がなければ、着いた番線から後運用の発車の番線へそのまま移る入換（駒野 1番線 → 5番線など）を選ぶ
-    const moves = outs.length ? [] : directMoves(t);
+    const stabled = outs.length ? [] : stabledVias(t);
+    const moves = outs.length || stabled.length ? [] : directMoves(t);
     const nx = cur.trains.find((x) => x !== t && x.number && x.number === t.turnNext);
     const nxTrack = nx && nx.stops[0] ? nx.stops[0].track : null;
-    $("tTurnVia").innerHTML = outs.length
-      ? `<option value="">既定（${esc(viaName(outs[0]))}）</option>` + outs.map((o) => `<option value="${esc(o)}" ${o === t.turnVia ? "selected" : ""}>${esc(viaName(o))}</option>`).join("")
+    // 両数が収まらない線は出さない。選んだあとで使えなくなった線は、選んだまま見せる
+    const max = stById[t.stops[t.stops.length - 1]?.st]?.maxCars || {};
+    const lines = (outs.length ? outs : stabled).filter((o) => !(t.cars > 0 && t.cars > max[o]));
+    const gone = lines.length && t.turnVia && !lines.includes(t.turnVia) ? t.turnVia : "";
+    $("tTurnVia").innerHTML = lines.length
+      ? `<option value="">既定（${esc(viaName(lines[0]))}）</option>` + lines.map((o) => `<option value="${esc(o)}" ${o === t.turnVia ? "selected" : ""}>${esc(viaName(o))}</option>`).join("")
+        + (gone ? `<option value="${esc(gone)}" selected>${esc(viaName(gone))}（入れません）</option>` : "")
       : moves.length
         ? `<option value="" ${moves.includes(nxTrack) ? "" : "selected"}>（入換先の番線を選ぶ）</option>` + moves.map((n) => `<option value="@${n}" ${n === nxTrack ? "selected" : ""}>${n}番線へ入換</option>`).join("")
         : `<option value="">入換できる線・番線がありません</option>`;
@@ -1711,7 +1758,12 @@
       mineHasPrev.add(nx);
       const a = m.sh.pts[m.sh.pts.length - 1], b = nx.sh.pts[0];
       let shunt = null;
-      if (how === "入換") {
+      const leaves = how === "入換" ? stabledVias(m.t) : [];
+      if (leaves.length) {
+        // 留置線から出る: 入換の時刻までその番線の段にいて、線を通って後運用の番線へ
+        const via = m.t.turnVia || leaves[0];
+        shunt = { t: sec(m.t.turnTime) ?? b.t - 120, track: viaKey(via), label: via, stay: true };
+      } else if (how === "入換") {
         const via = m.t.turnVia || shuntOutsOf(m.t)[0] || "";
         // 引上線がなければ（駒野 1番線 → 5番線など）、後運用の発車の番線へそのまま移る
         shunt = via ? { t: sec(m.t.turnTime) ?? b.t - 120, track: viaKey(via), label: via }
@@ -1879,7 +1931,10 @@
       // 入換先の段（5番線・Y線など）に、入換を始めてから出ていくまで横に引く。入換先から出る列車（そのまま番線を移る入換）は、そこから出る
       const yv = shunt.track != null ? L.y(a.z, shunt.track) : ya;
       const ts = Math.max(a.t, Math.min(b.t, shunt.t)), span = b.t - ts;
-      if (yv === yb) {
+      if (shunt.stay) {
+        const out = Math.max(a.t, Math.min(ts, b.t - 60)), mv = Math.min(30, (b.t - out) / 2);
+        pts = [[a.t, ya], [out, ya], [out + mv, yv], [out + 2 * mv, yb], [b.t, yb]];
+      } else if (yv === yb) {
         const t2 = ts + Math.min(60, span);
         pts = [[a.t, ya], [ts, ya], [t2, yv], [b.t, yb]];
       } else {

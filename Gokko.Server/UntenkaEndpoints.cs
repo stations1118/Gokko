@@ -72,10 +72,16 @@ public static class UntenkaEndpoints
                         through = sd.Routes[d].Through.Count > 0,
                         // 終点で入換するとき: 着いた番線（from）から入れる線（label）。その線から出る向きの入換で入れる番線は shunts
                         shuntOuts = sd.Routes[d].ShuntOuts.Select(o => new { from = o.From, label = o.Label }).Distinct().ToList(),
-                        shunts = sd.Routes[d].Shunts.Select(s => new { from = s.FromLabel, to = s.To }).Distinct().ToList(),
+                        // via は、途中で向きを変える入換（大道寺 5番線 → X線 → 番線）の通る線
+                        shunts = sd.Routes[d].Shunts.Select(s => new { from = s.FromLabel, to = s.To, via = s.ThenRoutes.Count > 0 ? s.Via : null }).Distinct().ToList(),
                         // この向きの列車が、増結車のいる番線へ入って連結できる番線
                         couple = sd.Routes[d].Arrive.Keys.Where(k => RouteEngine.CanCoupleAt(rail, st.Id, d, k)).Order().ToList()
                     })
+                    : null,
+                // 入換の線で、収まる両数（収まらないことがある線だけ。大道寺の E線）
+                maxCars = rail.Stations.TryGetValue(st.Id, out var yd) && yd.RouteControl
+                    ? yd.Routes.Values.SelectMany(r => r.ShuntOuts.Select(o => o.Label).Concat(r.Shunts.Where(s => s.ThenRoutes.Count > 0).Select(s => s.Via)))
+                        .OfType<string>().Distinct().Select(l => (l, max: temp.MaxCarsOfLine(yd, l))).Where(x => x.max != null).ToDictionary(x => x.l, x => x.max!.Value)
                     : null
             }).ToList();
             var types = TempTrains.Types.Select(t => new

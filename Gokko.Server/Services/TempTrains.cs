@@ -1366,7 +1366,9 @@ public sealed class TempTrains
                                 : td2 == Dir.Down ? Dir.Up : Dir.Down;
                             var moves = es.Routes[nd].Shunts.Where(s => s.From == end.Track).Select(s => s.To).Distinct().Order().ToList();
                             var odd = nd == Dir.Down ? Dir.Up : Dir.Down;
-                            if (outs.Count == 0)
+                            var stabling = outs.Count == 0 && end.Track is { } st0 && IsStabling(es, st0);
+                            if (stabling) CheckStabled(t, next, es, endName, end.Track!.Value, nd, errors);
+                            else if (outs.Count == 0)
                             {
                                 if (next.Stops.Count == 1 && next.Stops[0].Track is { } yt && !moves.Contains(yt)
                                     && es.Routes[odd].Shunts.Any(s => s.From == end.Track && s.To == yt))
@@ -1382,12 +1384,39 @@ public sealed class TempTrains
                                 }
                             }
                             else if (t.TurnVia.Length > 0 && !outs.Contains(t.TurnVia)) errors.Add($"{n}: {endName} {end.Track}番線からは「{t.TurnVia}」へ入換できません");
-                            // 入換した線から、後運用の発車の番線へ入れるか（知らせるだけ）
-                            var via = t.TurnVia.Length > 0 ? t.TurnVia : outs.FirstOrDefault();
-                            var nextDir = nd;
-                            var tos = es.Routes[nextDir].Shunts.Where(s => s.FromLabel == via).Select(s => s.To).Distinct().ToList();
-                            if (via != null && tos.Count > 0 && next.Stops[0].Track is { } nt && !tos.Contains(nt))
-                                warnings.Add($"{n}: 「{via}」から {next.Number} の発車の {nt}番線へは入換の進路がありません（{string.Join("・", tos.Select(x => x + "番線"))}へは入れます）");
+                            // 入換した線から、後運用の発車の番線へ入れるか。構内入換（1駅だけ）の後運用は、入れないと止まったままになるのでエラー。
+                            // ほかは知らせるだけ。留置線へ入れる線（大道寺の「5番線」）は、そこで列番を変えるので、今までどおり知らせるだけ
+                            var via = stabling ? null : t.TurnVia.Length > 0 ? t.TurnVia : outs.FirstOrDefault();
+                            var enter = es.Routes[td2].ShuntOuts.FirstOrDefault(o => o.From == end.Track && o.Label == via);
+                            var strict = next.Stops.Count == 1 && enter is { ThenRoutes.Count: 0 };
+                            var line = enter?.Routes.LastOrDefault()?.Circuits.LastOrDefault();
+                            List<int> TosOf(Dir d) => es.Routes[d].Shunts
+                                .Where(s => s.FromLabel == via || strict && line != null && (s.FromCircuit ?? (s.From is { } f ? es.TrackCircuit.GetValueOrDefault(f) : null)) == line)
+                                .Select(s => s.To).Distinct().Order().ToList();
+                            var tos = TosOf(nd);
+                            if (via != null && (strict || tos.Count > 0) && next.Stops[0].Track is { } nt && !tos.Contains(nt))
+                            {
+                                var can = tos.Count > 0 ? $"（{string.Join("・", tos.Select(x => x + "番線"))}へは入れます）" : "";
+                                if (strict && TosOf(odd).Contains(nt))
+                                    errors.Add($"{next.Number}: {endName}の{via}から{nt}番線への入換は{(odd == Dir.Down ? "下り" : "上り")}の入換です。列番の数字の最後を{(odd == Dir.Down ? "奇数" : "偶数")}にしてください");
+                                else (strict ? errors : warnings).Add($"{n}: 「{via}」から {next.Number} の発車の {nt}番線へは入換の進路がありません{can}");
+                            }
+                            // 向きを変える線に収まる両数か（大道寺の E線）。着いた列車と後運用、構内入換の列車なら入換する前の列車も見る（車両は同じ）
+                            if (t.TurnVia.Length > 0 && MaxCarsOfLine(es, t.TurnVia) is { } max)
+                            {
+                                var same = new List<TrainSpec> { t, next };
+                                for (var x = t; x != null && IsYardShunt(x, trains);)
+                                {
+                                    x = trains.FirstOrDefault(p => p.TurnHow == "入換" && p.TurnNext == x!.Number && !same.Contains(p));
+                                    if (x != null) same.Add(x);
+                                }
+                                foreach (var x in same)
+                                    if ((CarsFor?.Invoke(x.Number, x.Unyo, x.Cars) ?? x.Cars) is var cars && cars > max)
+                                    {
+                                        errors.Add($"{n}: {endName}の{t.TurnVia}に入れるのは{max}両までです（{x.Number} は{cars}両）");
+                                        break;
+                                    }
+                            }
                         }
                     }
                 }
@@ -1434,6 +1463,53 @@ public sealed class TempTrains
     }
 
     /// <summary>
+    /// 留置線から出る入換の番線か（大道寺の5・6番線）: 引上げの入換（shuntOut）がなく、番線の軌道回路から出て途中の線で向きを変える入換がある。
+    /// </summary>
+    private static bool IsStabling(StationDef st, int track) =>
+        st.TrackCircuit.TryGetValue(track, out var c) && !st.Routes.Values.Any(r => r.ShuntOuts.Any(o => o.From == track))
+        && st.Routes.Values.Any(r => r.Shunts.Any(s => s.ThenRoutes.Count > 0 && s.FromCircuit == c));
+
+    // 留置線から出る入換: 後運用の向きの入換で、後運用の発車の番線へ、選んだ線を通って入れること
+    private static void CheckStabled(TrainSpec t, TrainSpec next, StationDef st, string endName, int track, Dir dir, List<string> errors)
+    {
+        var circuit = st.TrackCircuit[track];
+        List<ShuntDef> Of(Dir d) => st.Routes[d].Shunts.Where(s => s.ThenRoutes.Count > 0 && s.FromCircuit == circuit).ToList();
+        var moves = Of(dir);
+        var odd = dir == Dir.Down ? Dir.Up : Dir.Down;
+        var to = next.Stops[0].Track;
+        var tracks = string.Join("・", moves.Select(s => s.To).Distinct().Order().Select(x => x + "番線"));
+        if (next.Stops.Count == 1 && to is { } yt && !moves.Any(s => s.To == yt) && Of(odd).Any(s => s.To == yt))
+            errors.Add($"{next.Number}: {endName} {track}番線から{yt}番線への入換は{(odd == Dir.Down ? "下り" : "上り")}の入換です。列番の数字の最後を{(odd == Dir.Down ? "奇数" : "偶数")}にしてください");
+        else if (moves.Count == 0)
+            errors.Add($"{t.Number}: {endName} {track}番線から{(dir == Dir.Down ? "下り" : "上り")}で入換できる番線がありません");
+        else if (to is not { } mt || !moves.Any(s => s.To == mt))
+            errors.Add($"{t.Number}: {endName} {track}番線からは {tracks}へ入換できます。{next.Number} の発車の番線をそのどれかにしてください");
+        else if (t.TurnVia.Length > 0 && !moves.Any(s => s.To == mt && s.Via == t.TurnVia))
+            errors.Add($"{t.Number}: {endName} {track}番線から{mt}番線へは {t.TurnVia}を通って入換できません");
+    }
+
+    /// <summary>ダイヤに重ねる前の列車の両数（列番・運行番号・指定した両数。<see cref="AiTrains.CarsFor"/>）。</summary>
+    public Func<string, string, int, int>? CarsFor { get; set; }
+
+    /// <summary>軌道回路に収まる両数（<see cref="AiTrains.MaxCarsOn"/>）。</summary>
+    public Func<string, int?>? MaxCarsOn { get; set; }
+
+    /// <summary>
+    /// 入換の線（大道寺の E線）で向きを変えるときに、収まる両数。収まらないことがない線（10両が入る・長さが分からない）は null。
+    /// 向きを変えるのは、途中で向きを変える入換の1つ目の進路の先と、その先へ進む引上げもある線の引上げの先（AiTrains.ShuntReverse）。
+    /// </summary>
+    public int? MaxCarsOfLine(StationDef st, string line)
+    {
+        var all = st.Routes.Values;
+        static string? End(List<RouteDef> routes) => routes.LastOrDefault()?.Circuits.LastOrDefault();
+        var turns = all.SelectMany(r => r.Shunts).Where(s => s.ThenRoutes.Count > 0 && s.Via == line).Select(s => End(s.Routes))
+            .Concat(all.SelectMany(r => r.ShuntOuts).Where(o => o.Label == line && o.ThenRoutes.Count == 0).Select(o => End(o.Routes))
+                .Where(c => c != null && all.SelectMany(r => r.ShuntOuts).Any(o => End(o.Routes) != c && o.Routes.Any(x => x.Circuits.Contains(c)))));
+        var max = turns.OfType<string>().Distinct().Min(c => MaxCarsOn?.Invoke(c));
+        return max < 10 ? max : null;
+    }
+
+    /// <summary>
     /// その番線に入れるか（RouteEngine の番線の選び方と同じ）: 場内で入れる（発駅は不要）、かつ出発できる（終点は不要。行き止まりは打ち切りとして可）。
     /// </summary>
     public static bool TrackAllowed(StationDirRoutes r, int track, bool first, bool last) =>
@@ -1464,7 +1540,11 @@ public sealed class TempTrains
         // 構内入換（後運用が1駅だけで発の時刻がない）: 入換の時刻が空なら、後運用の着の時刻（入換で番線に入る時刻）
         var yardArr = dep == null && next.Stops.Count == 1 ? NormTime(next.Stops[0].Arr) : null;
         var time = NormTime(t.TurnTime) ?? yardArr ?? (DaySec(dep) is { } ds ? NormTime(TimeOfDay(ds - 120)) : null);
-        return new DiaTurn("折返", next.Number, time, "入換", t.TurnVia.Length > 0 ? t.TurnVia : null);
+        var via = t.TurnVia.Length > 0 ? t.TurnVia : null;
+        // 留置線から出る入換（大道寺の5・6番線）: 選んだ線は、そこから出るときに通る線（Out）
+        if (via != null && t.Stops.LastOrDefault() is { Track: { } track, St: var sid } && _rail.Stations.TryGetValue(sid, out var st) && IsStabling(st, track))
+            return new DiaTurn("折返", next.Number, time, "入換", Out: via);
+        return new DiaTurn("折返", next.Number, time, "入換", via);
     }
 
     private static string TimeOfDay(double sec)
