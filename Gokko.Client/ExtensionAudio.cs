@@ -7,6 +7,7 @@ namespace Gokko.Client;
 
 /// <summary>
 /// 内線電話の音（列車無線とは別に動く）。話している通話があるあいだだけマイクを開いて送り、相手の声を流す。
+/// 内線を聞くだけのとき（<see cref="ExtensionIntercom.Hear"/>）は、呼出音を1回鳴らして声を流し、マイクは開かない。
 /// 呼出音・呼出中の音（リングバック）・保留音・キャッチホンの音・ボタンの音は <see cref="PhoneTones"/> で作る。
 /// マイクの選び方・エコー除去・感度・ノイズゲートは、列車無線の［音の設定］と同じものを使う。
 /// </summary>
@@ -16,14 +17,19 @@ public sealed class ExtensionAudio : VoiceAudioBase
     private readonly PhoneTones _tones = new();
     private volatile ExtensionCall? _talking;
     private volatile ExtensionState? _state;
+    private volatile ExtensionIntercom? _hearing;
     private volatile float _volume = 1f;
+    private long _chimed = -1; // 呼出音を鳴らした内線
+
+    /// <summary>着信音色の数。</summary>
+    public const int RingTones = 3;
 
     public bool Muted { get; set; }
 
     /// <summary>卓上の電話機で受話器を上げて、まだ番号を押していないとき（内線発信音を鳴らす）。</summary>
     public bool DialTone { get; set; }
 
-    /// <summary>受話と呼出音の音量（0〜2）。</summary>
+    /// <summary>受話音量（0〜2）。着信音量は別（設定の ExtPhoneRingVolume）。</summary>
     public float Volume
     {
         get => _volume;
@@ -37,6 +43,22 @@ public sealed class ExtensionAudio : VoiceAudioBase
 
     /// <summary>ボタンの音（DTMF）。</summary>
     public void Key(char key) => _tones.Key(key);
+
+    /// <summary>着信音色・着信音量を変えたときに、1回鳴らす。</summary>
+    public void Preview(bool keitai)
+    {
+        if (_disposed) return;
+        ApplyRing(keitai);
+        EnsureOutput("受話の音を出せません: ", _tones);
+        _tones.Chime();
+    }
+
+    private void ApplyRing(bool keitai)
+    {
+        _tones.Keitai = keitai;
+        _tones.RingTone = _settings.ExtPhoneRingTone;
+        _tones.RingVolume = Math.Clamp(_settings.ExtPhoneRingVolume, 0, 2);
+    }
 
     /// <summary>電話機の画面から 100ms ごとに呼ぶ。状態に合わせて音とマイクをそろえる。</summary>
     public void Synchronize(ExtensionState? state, bool online, bool keitai)
@@ -52,15 +74,25 @@ public sealed class ExtensionAudio : VoiceAudioBase
         _talking = active is { Status: "talking" } ? active : null;
 
         _tones.Volume = _volume;
-        _tones.Keitai = keitai;
+        ApplyRing(keitai);
         _tones.Ring = incoming != null && active == null && _state?.CanUse == true && _state?.HandsetLinked != true;
         _tones.Waiting = incoming != null && active != null && _state?.HandsetLinked != true;
         _tones.RingBack = active is { Status: "outgoing" } && _state?.HandsetLinked != true;
         _tones.HoldMusic = active is { Status: "talking", PeerHeld: true } && _state?.HandsetLinked != true;
         _tones.Dial = DialTone && active == null && incoming == null && _state?.CanUse == true && _state?.HandsetLinked != true;
 
-        // 話している通話の相手だけ残す
+        // 内線を聞く: 呼出音を1回鳴らしてから、かけた人の声を流す
+        var hearing = _state is { HandsetLinked: false, Intercom: { Hear: true } intercom } ? intercom : null;
+        _hearing = hearing;
+        if (hearing != null && hearing.CallId != _chimed)
+        {
+            _chimed = hearing.CallId;
+            _tones.Chime();
+        }
+
+        // 話している通話の相手と、聞いている内線の声だけ残す
         var parties = _talking?.Parties.Select(p => p.Id).ToHashSet() ?? new HashSet<string>();
+        if (hearing?.Speakers != null) parties.UnionWith(hearing.Speakers);
         lock (_gate)
         {
             foreach (var (id, voice) in _voices.ToList())
@@ -117,9 +149,13 @@ public sealed class ExtensionAudio : VoiceAudioBase
     {
         if (_disposed || !_online) return;
         var call = _talking;
+        var hearing = _hearing;
         var state = _state;
-        if (call == null || state == null || packet.SessionId != call.Id || packet.SenderId == state.SelfId) return;
-        if (packet.Opus is not { Length: > 0 and <= TrainRadioFormat.MaxPacketBytes } || call.Parties.All(p => p.Id != packet.SenderId)) return;
+        if (state == null || packet.SenderId == state.SelfId) return;
+        if (packet.Opus is not { Length: > 0 and <= TrainRadioFormat.MaxPacketBytes }) return;
+        var talk = call != null && packet.SessionId == call.Id && call.Parties.Any(p => p.Id == packet.SenderId);
+        var listen = hearing?.Speakers != null && packet.SessionId == hearing.CallId && hearing.Speakers.Contains(packet.SenderId);
+        if (!talk && !listen) return;
         lock (_gate)
         {
             if (_mixer == null) return;
@@ -154,8 +190,18 @@ internal sealed class PhoneTones : ISampleProvider
     public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(Rate, 1);
 
     public volatile bool Ring, RingBack, HoldMusic, Waiting, Keitai, Dial;
-    public volatile float Volume = 1f;
+    public volatile float Volume = 1f, RingVolume = 1f;
+    public volatile int RingTone;
 
+    /// <summary>呼出音を1回（1秒）鳴らす。</summary>
+    public void Chime()
+    {
+        _chimeT = 0;
+        _chimeLeft = Rate;
+    }
+
+    private volatile int _chimeLeft;
+    private long _chimeT;
     private long _ringT, _backT, _holdT, _waitT, _dialT;
     private double _p1, _p2;
     private volatile int _keyLeft;
@@ -185,17 +231,17 @@ internal sealed class PhoneTones : ISampleProvider
         for (var i = 0; i < count; i++)
         {
             double s = 0, line = 0;
-            if (Ring)
+            var bell = 0.0;
+            if (Ring) bell = Bell(_ringT++ % (Rate * 3) / (double)Rate); // 3秒ごと
+            else
             {
-                var t = _ringT++ % (Rate * 3) / (double)Rate; // 3秒ごと
-                if (Keitai)
+                _ringT = 0;
+                if (_chimeLeft > 0)
                 {
-                    var idx = (int)(t / 0.13);
-                    if (idx < KeitaiNotes.Length && t % 0.13 < 0.11) s += Tone(KeitaiNotes[idx], ref _p1) * 0.16;
+                    _chimeLeft--;
+                    bell = Bell(_chimeT++ / (double)Rate);
                 }
-                else if (t < 1.0) s += Tone(((int)(t * 16) % 2 == 0) ? 1600 : 1300, ref _p1) * 0.16; // 1秒鳴って2秒休む
             }
-            else _ringT = 0;
 
             if (RingBack)
             {
@@ -242,11 +288,32 @@ internal sealed class PhoneTones : ISampleProvider
             }
 
             s += _band.Process((float)line);
-            buffer[offset + i] = (float)(s * Volume);
+            buffer[offset + i] = (float)(s * Volume + bell * RingVolume);
         }
 
         return count;
     }
+
+    /// <summary>着信音（始まりから t 秒の値）。音色0は、固定電話と携帯電話で別の音。</summary>
+    private double Bell(double t)
+    {
+        switch (RingTone)
+        {
+            case 1: // 低めの電子音を2回
+                if (t < 0.4 || (t >= 0.6 && t < 1.0)) return Tone((int)(t * 20) % 2 == 0 ? 880 : 1100, ref _p1) * 0.16;
+                return 0;
+            case 2: // 上がる4つの音
+                var n = (int)(t / 0.25);
+                if (n >= ChimeNotes.Length) return 0;
+                return Tone(ChimeNotes[n], ref _p1) * 0.18 * Math.Exp(-(t - n * 0.25) * 8);
+            default:
+                if (!Keitai) return t < 1.0 ? Tone((int)(t * 16) % 2 == 0 ? 1600 : 1300, ref _p1) * 0.16 : 0; // 1秒鳴って2秒休む
+                var idx = (int)(t / 0.13);
+                return idx < KeitaiNotes.Length && t % 0.13 < 0.11 ? Tone(KeitaiNotes[idx], ref _p1) * 0.16 : 0;
+        }
+    }
+
+    private static readonly double[] ChimeNotes = [1046.5, 1318.5, 1568, 2093];
 
     private static double Tone(double freq, ref double phase)
     {

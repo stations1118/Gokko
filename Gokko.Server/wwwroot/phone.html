@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>電話機</title>
-<!-- 番号帳の電話機を選んで開く（乗務メニューの［電話機］）。選択肢は /api/extension/phones、電話機そのものは extension/extphone.js -->
+<!-- 番号帳の電話機を選んで開く（乗務メニューの［電話機］）。選択肢は /api/extension/phones、電話機そのものは extension/extphone.js と phoneface.js -->
 <style>
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  html, body { margin: 0; background: #f6f7f9; color: #1f2937; font-family: "Yu Gothic UI", "Hiragino Sans", "Meiryo", sans-serif; }
+  html, body { margin: 0; background: #e5e7eb; color: #1f2937; font-family: "Yu Gothic UI", "Hiragino Sans", "Meiryo", sans-serif; }
   body { padding: 12px; }
   a { color: #0d9488; }
   header { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 40px; font-size: 14px; }
@@ -21,6 +21,7 @@
   #open { background: #0d9488; border-color: #0d9488; color: #fff; font-weight: bold; }
   #change { width: auto; font-size: 14px; padding: 6px 12px; }
   #desk { display: flex; justify-content: center; }
+  #desk > div { filter: drop-shadow(0 4px 10px rgba(0,0,0,.28)); }
   .msg { min-height: 1.4em; font-size: 13px; color: #b91c1c; margin: 8px 0 0; }
 </style>
 <script src="common.js"></script>

@@ -71,6 +71,8 @@
     <!-- 駅係員の非常停止ボタンとトランシーバーの絵と音（サーバーが配る station.html と同じファイル） -->
     <EmbeddedResource Include="..\Gokko.Server\wwwroot\station\station_emergency.wav" Link="Audio\station_emergency.wav" LogicalName="Gokko.Client.Audio.station_emergency.wav" />
     <EmbeddedResource Include="..\Gokko.Server\wwwroot\station\*button*.*;..\Gokko.Server\wwwroot\station\station_emergency_o*.png;..\Gokko.Server\wwwroot\station\transceiver_*.png" LogicalName="Gokko.Client.Station.%(Filename)%(Extension)" Link="Station\%(Filename)%(Extension)" />
+    <!-- 内線電話の画像と座標表（サーバーが配るブラウザの電話機と同じファイル） -->
+    <EmbeddedResource Include="..\Gokko.Server\wwwroot\extension\*.png;..\Gokko.Server\wwwroot\extension\phonekeys.json" LogicalName="Gokko.Client.Phone.%(Filename)%(Extension)" Link="Phone\%(Filename)%(Extension)" />
     <!-- 一斉通告の開始チャイム（ピン・ポン・パーン。約3.6秒。作者は共同制作者） -->
     <EmbeddedResource Include="Audio\broadcast_chime.wav" />
     <EmbeddedResource Include="Audio\dispatch_broadcast_chime.wav" />

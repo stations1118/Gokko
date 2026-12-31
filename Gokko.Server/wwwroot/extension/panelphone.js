@@ -1,6 +1,7 @@
 // 信号制御盤（relaypanel.html）・電子連動装置（denshirendo.html）の内線電話機。右上の「電話」で出し入れする。盤の上のどこにでも置ける（上の帯を引っぱる）。
 // ・駅は盤と同じ（?st=…。付けなければ TH71）。ログインは盤の右上と同じ（ログインした人なら誰でも出られる）
-// ・一度開くと、しまっても電話機はつながったまま（着信があると「電話」のボタンが点滅し、電話機が出てくる）
+// ・一度開くと、しまっても電話機はつながったまま（着信があると「電話」のボタンが点滅し、電話機が出てくる。
+//   同じ場所の着信と内線は、ボタンが点灯するだけ）
 // ・大きさは上の帯の ⊖ ⊕ か、右下の角を引っぱって変える（覚えておく。初めは画面の高さに収まる大きさ）
 (() => {
   const params = new URLSearchParams(location.search);
@@ -25,6 +26,7 @@
     #extPhone .gate button { font: inherit; font-size: 15px; padding: 8px 16px; margin-top: 8px; background: #2d6b45; color: #fff; border: 1px solid #8fc7a2; border-radius: 6px; cursor: pointer; }
     #extPhone .gate p { margin: 6px 0 0; color: #ffb7a8; }
     #phoneBtn.ringing { background: #b33a2e !important; animation: extRing .5s steps(2, start) infinite; }
+    #phoneBtn.notice { background: #9a6512 !important; }
     @keyframes extRing { 50% { background: #3a1a17; } }`;
   document.head.appendChild(style);
 
@@ -32,13 +34,13 @@
   box.id = "extPhone";
   box.innerHTML = `<div class="grab"><span>内線電話（${ST}）</span><button class="z" data-z="-1" title="小さくする">⊖</button><button class="z" data-z="1" title="大きくする">⊕</button><button class="hide" title="しまう（つながったまま）">－</button></div>
     <div class="gate">マイクを使います。右上でログインすると使えます。
-      <div><button>電話機を開く</button></div><p></p></div><div class="body"></div><div class="size" title="引っぱって大きさを変える"></div>`;
+      <div><button>電話機を開く</button></div><p></p></div><div class="body" style="display:none"></div><div class="size" title="引っぱって大きさを変える"></div>`;
   document.body.appendChild(box);
   const gate = box.querySelector(".gate"), body = box.querySelector(".body"), gateMsg = gate.querySelector("p");
 
   let pos = null, zoom = 0;
   try { pos = JSON.parse(localStorage.getItem("extPhonePos") || "null"); zoom = Number(localStorage.getItem("extPhoneZoom") || "0"); } catch (e) {}
-  const ZMIN = 0.5, ZMAX = 1.8, BASE_H = 590; // BASE_H: 等倍のときの電話機の高さ（上の帯を含む、おおよそ）
+  const ZMIN = 0.5, ZMAX = 1.8, BASE_H = 590; // BASE_H: 等倍のときの電話機の高さ（上の帯を含む、おおよそ。幅は 440）
   // 大きさ: 電話機の本体と、開く前の案内に zoom をかける（上の帯はそのまま）
   function setZoom(z, save) {
     zoom = Math.round(Math.min(ZMAX, Math.max(ZMIN, z)) * 100) / 100;
@@ -47,7 +49,7 @@
     place();
   }
   function place() {
-    const w = box.offsetWidth || 424, h = box.offsetHeight || 520;
+    const w = box.offsetWidth || 440, h = box.offsetHeight || BASE_H;
     const x = Math.min(Math.max(0, pos ? pos.x : innerWidth - w - 16), Math.max(0, innerWidth - w));
     const y = Math.min(Math.max(0, pos ? pos.y : 48), Math.max(0, innerHeight - 40));
     box.style.left = x + "px"; box.style.top = y + "px";
@@ -70,13 +72,13 @@
     e.preventDefault();
     const sx = e.clientX, sy = e.clientY, z0 = zoom, w0 = box.offsetWidth;
     size.setPointerCapture(e.pointerId);
-    const move = (m) => { const dx = m.clientX - sx, dy = (m.clientY - sy) * 0.68, d = Math.abs(dx) > Math.abs(dy) ? dx : dy; setZoom(z0 * (w0 + d) / w0, false); };
+    const move = (m) => { const dx = m.clientX - sx, dy = (m.clientY - sy) * 0.75, d = Math.abs(dx) > Math.abs(dy) ? dx : dy; setZoom(z0 * (w0 + d) / w0, false); };
     const up = () => { size.removeEventListener("pointermove", move); size.removeEventListener("pointerup", up); setZoom(zoom, true); };
     size.addEventListener("pointermove", move); size.addEventListener("pointerup", up);
   });
   gate.querySelector("button").onclick = async () => {
     gateMsg.textContent = "";
-    try { await phone.start(); gate.style.display = "none"; place(); }
+    try { await phone.start(); gate.style.display = "none"; body.style.display = ""; setZoom(zoom, false); }
     catch (e) { gateMsg.textContent = e && e.message ? e.message : String(e); }
   };
 
@@ -97,6 +99,7 @@
   setInterval(() => {
     const ringing = phone.running && phone.ringing;
     button.classList.toggle("ringing", ringing);
+    button.classList.toggle("notice", !ringing && phone.running && phone.notice);
     if (ringing && !wasRinging) show(true);
     wasRinging = ringing;
     const t = crewToken();

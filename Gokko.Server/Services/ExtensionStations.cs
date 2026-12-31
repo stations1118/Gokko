@@ -22,6 +22,17 @@ public static class ExtensionStations
         }).ToList();
     }
 
+    /// <summary>
+    /// 場所の名前から駅の位置を引く。位置は駅ID の番号（江ノ原信号場など S の付く駅は、番号 − 0.5）。駅でなければ null。
+    /// 盤のない駅の電話機もあるので、路線データの駅の名前すべてから探す。
+    /// </summary>
+    public static Func<string, double?> Positions(LineMap line) => place =>
+    {
+        var id = line.StationIdByName(place) ?? (place.EndsWith('駅') ? line.StationIdByName(place[..^1]) : null);
+        if (id == null || !int.TryParse(new string(id.Where(char.IsAsciiDigit).ToArray()), out var n)) return null;
+        return id.EndsWith('S') ? n - 0.5 : n;
+    };
+
     /// <summary>線区の中の駅か（赤山町 TH58 〜 館浜 TH76）。前の形式の番号のとき、三郷など線区の外の盤は電話帳に載せない。</summary>
     private static bool InLine(string stationId) =>
         int.TryParse(new string(stationId.Where(char.IsAsciiDigit).ToArray()), out var n) && n is >= 58 and <= 76;

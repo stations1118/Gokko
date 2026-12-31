@@ -38,6 +38,12 @@ public sealed partial class GameHub
     [HubMethodName(ExtensionProtocol.Page)]
     public Task<ExtensionResult> ExtPage() => ExtensionAsync(x => x.Page(Context.ConnectionId));
 
+    [HubMethodName(ExtensionProtocol.Pickup)]
+    public Task<ExtensionResult> ExtPickup(long callId) => ExtensionAsync(x => x.Pickup(Context.ConnectionId, callId));
+
+    [HubMethodName(ExtensionProtocol.Intercom)]
+    public Task<ExtensionResult> ExtIntercom() => ExtensionAsync(x => x.Intercom(Context.ConnectionId));
+
     [HubMethodName(ExtensionProtocol.SendAudio)]
     public async Task ExtSendAudio(TrainRadioPacket packet)
     {

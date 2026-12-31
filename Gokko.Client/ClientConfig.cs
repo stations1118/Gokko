@@ -393,6 +393,18 @@ public sealed class RadioSettings
     /// <summary>内線電話（携帯）のウィンドウの大きさ（倍率 0.6〜2）。</summary>
     public float ExtPhoneScaleKeitai { get; set; } = 1f;
 
+    /// <summary>内線電話の着信音色（0〜2）。</summary>
+    public int ExtPhoneRingTone { get; set; }
+
+    /// <summary>内線電話の着信ランプを点ける。</summary>
+    public bool ExtPhoneRingLamp { get; set; } = true;
+
+    /// <summary>内線電話（固定電話）の液晶の明るさ（-2〜2）。</summary>
+    public int ExtPhoneBrightness { get; set; }
+
+    /// <summary>内線電話の着信音量（0〜2。受話音量とは別）。</summary>
+    public float ExtPhoneRingVolume { get; set; } = 1f;
+
     /// <summary>人ごとの音量（社員番号 → 倍率 0〜2）。</summary>
     public Dictionary<string, float> SpeakerVolumes { get; set; } = new();
 
