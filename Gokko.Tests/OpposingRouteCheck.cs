@@ -16,7 +16,7 @@ public static class OpposingRouteCheck
     {
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
-        foreach (var check in new Action<string, Action<bool, string>>[] { FollowerWaits, BerthTaken, TurnbackCancels, Leftover, DispatchCancelled, AllPairs, ManualRoute, LoopWaits, LoopReleases, LoopBlocked })
+        foreach (var check in new Action<string, Action<bool, string>>[] { FollowerWaits, BerthTaken, TurnbackCancels, Leftover, LeftoverInUse, DispatchCancelled, AllPairs, ManualRoute, LoopWaits, LoopReleases, LoopBlocked })
             try { check(root, Need); }
             catch (Exception e) { bad.Add($"{check.Method.Name}: {e}"); }
         Console.WriteLine($"反対向きの進路の鎖錠・待避: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
@@ -109,6 +109,22 @@ public static class OpposingRouteCheck
         need(w.Routes.GetOutput(User)!.Deletes.Any(d => d.RouteName == "2L"), "ゲームに残っている 2L を消さない");
         Put(w, User, "回9696", ["TH70_5LBT"]);
         need(Open(w, User).Contains("4R"), $"残っていた 2L が消えても、4R を取れない（{w.Routes.GetOutput(User)?.Message}）");
+    }
+
+    /// <summary>開通しない 4R をふさいで残っている 1R も、ほかの列車が 1R に進入している間は消さない。番線に収まったら消す。</summary>
+    private static void LeftoverInUse(string root, Action<bool, string> need)
+    {
+        using var w = Start(root, "15:58:30");
+        Put(w, User, "回9696", ["TH70_5LBT"], 0, "1R");
+        w.Routes.RequestDeparture(User);
+        Put(w, User, "回9696", ["TH70_5LBT"], 0, "1R");
+        need(Open(w, User).Contains("4R"), "前提: 回9696 が 4R を取る");
+        Put(w, Other, "1698C", ["上り92T", "TH70_1RAT"], 27, "1R");
+        Thread.Sleep(5500);   // 開通しないとみなす時間
+        Put(w, User, "回9696", ["TH70_5LBT"], 0, "1R");
+        need(!w.Routes.GetOutput(User)!.Deletes.Any(d => d.RouteName == "1R"), "1698C が進入している 1R を消した");
+        Put(w, Other, "1698C", ["TH70_1RAT"], 0, "1R");
+        need(w.Routes.GetOutput(User)!.Deletes.Any(d => d.RouteName == "1R"), "列車が番線に収まっても、残っている 1R を消さない");
     }
 
     /// <summary>司令員が 4R を取り消しても、ゲームに残っている間は 2L を取れない。</summary>
