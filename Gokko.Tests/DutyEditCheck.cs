@@ -70,6 +70,30 @@ public static class DutyEditCheck
             }
             else need(false, "見本の行路表に 例1（入換で始まる行路）がない");
 
+            // 運転通告券を届ける行路の列車: 受け持ちの終わった列車は入れない（1970 は赤山町で降りたあとも先へ走る）
+            {
+                var clock = new GameClock();
+                var central = new CentralControl(clock);
+                var log = new IncidentManager(data, clock, new RandomOptions(), Microsoft.Extensions.Logging.Abstractions.NullLogger<IncidentManager>.Instance);
+                var routes = new RouteEngine(rail, new RunTimeModel(rail), central, new PlayerRegistry(data, central), log, clock, new ConnectionTable(rail), new CrewRoster(temp.FullName), new EventStops());
+                var d = new Duty("試券", [new(1, "便乗", "1894B", "江ノ原", "大道寺", ""), new(2, "乗務", "1970", "大道寺", "赤山町", ""), new(3, "休憩", "", "赤山町", null, "32分"),
+                    new(4, "乗務", "1977B", "赤山町", null, ""), new(5, "乗務", "2276", null, null, "")]);
+                string Remaining(int h, int m, params string[] driving)
+                {
+                    clock.Set(new TimeSpan(h, m, 0), false);
+                    return string.Join("・", routes.RemainingTrainsOf(d, driving.ToHashSet()));
+                }
+                foreach (var (got, want, what) in new[]
+                         {
+                             (Remaining(19, 52), "1977B・2276", "19:52・運転していない"),
+                             (Remaining(18, 0), "1894B・1970・1977B・2276", "18:00・運転していない"),
+                             (Remaining(19, 52, "1970"), "1970・1977B・2276", "19:52・遅れて 1970 を運転中"),
+                             (Remaining(18, 0, "1977B"), "1977B・2276", "時刻より先に 1977B を運転中"),
+                             (Remaining(19, 52, "1007A"), "1977B・2276", "19:52・行路にない列車を運転中")
+                         })
+                    need(got == want, $"通告券を届ける行路の列車（{what}）が {got}（{want} のはず）");
+            }
+
             // 休憩の行の備考の読み方: 記号と分数だけを間の種類にし、手で書いた備考は休憩のまま
             foreach (var (note, want) in new[] { ("27分", "休憩"), ("仮眠", "休憩"), ("待ち合わせ", "休憩"), ("交代休憩", "休憩"), ("待16分", "待"), ("待機16分", "待"),
                          ("交5分", "交"), ("換22分", "換"), ("渡り22分", "換"), ("待", "待"), ("－16分", "－"), ("－", "－") })

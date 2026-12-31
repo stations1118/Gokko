@@ -4,7 +4,7 @@ namespace Gokko.Server.Services;
 /// 運転通告券をタブレットに届ける（D4）。発行した通告（DiaNotices）のうち列車あて（kind "train"）を、乗務員の列車で引いて返し、
 /// ［受領］を DiaChanges.db に残す（だれが・いつ）。司令用管理画面は <see cref="ReceiptView"/> で受領を確かめる。
 /// 乗務員の列車は、取りこぼさないように広めに取る（<see cref="TrainsOf"/>）:
-/// タブレットに出している列車・ゲームで運転している列車（特発臨・入換の在線も）・担当している行路の列車・直接折返や途中折返しで続けて走る列車。
+/// タブレットに出している列車・ゲームで運転している列車（特発臨・入換の在線も）・担当している行路のこれからの列車・直接折返や途中折返しで続けて走る列車。
 /// 運転課で組んだダイヤは D3 が通告にしないので、ここでは出てきた通告をそのまま出す。
 /// その運転日の通告はメモリに覚え、発行のたび（<see cref="OnIssued"/>）に読み直す（タブレットは数秒ごとに読むので、DB を毎回読まない）。
 /// 自動運転列車（人の乗務員がいない列車）あての券は、サーバーが受領にする（<see cref="ReceiveForAiTrains"/>。2秒ごとの見回りと発行したとき）。
@@ -124,9 +124,10 @@ public sealed class DiaTickets : BackgroundService
 
     /// <summary>
     /// その人（社員番号。ログインしていなければ null）と、タブレットに出している列車（なければ null）から、運転通告券を届ける列車。
-    /// 折返しで列番が変わっても取りこぼさないよう、行路の列車を全部と、直接折返・途中折返しで続けて走る列車も入れる。
+    /// 折返しで列番が変わっても取りこぼさないよう、行路のこれからの列車と、直接折返・途中折返しで続けて走る列車も入れる。
+    /// all は、受け持ちの終わった行路の列車も入れる（［受領］の確認用。画面に出したまま列車が替わった券も受領できるようにする）。
     /// </summary>
-    public HashSet<string> TrainsOf(string? crewId, string? shown)
+    public HashSet<string> TrainsOf(string? crewId, string? shown, bool all = false)
     {
         var set = new HashSet<string>(StringComparer.Ordinal);
         void Add(string? t)
@@ -137,14 +138,15 @@ public sealed class DiaTickets : BackgroundService
         Add(shown);
         if (crewId != null)
         {
-            foreach (var (id, train) in _players.CrewTrains())
-                if (id == crewId) Add(train);
+            var driving = _players.CrewTrains().Where(x => x.CrewId == crewId).Select(x => RailData.NormalizeTrain(x.Train)).ToHashSet(StringComparer.Ordinal);
+            foreach (var t in driving) Add(t);
             var roster = _rosters.Current;
             var duties = _crew.DutiesOf(crewId).Select(roster.DutyById).OfType<Duty>().ToList();
             foreach (var d in duties)
-                foreach (var i in d.Items)
-                    Add(i.Train);
-            if (duties.Count > 0) Add(_engine.CurrentTrainOf(duties));
+                foreach (var t in all ? d.Items.Select(i => i.Train) : _engine.RemainingTrainsOf(d, driving))
+                    Add(t);
+            // いま乗る列車は、行路の途中で降りた列車が先へ走っている間はその列車になるので、ほかに今の列車が分からないときだけ使う
+            if (duties.Count > 0 && (all || set.Count == 0)) Add(_engine.CurrentTrainOf(duties));
         }
         // 直接折返・途中折返しで、続けて走る列車（列番が変わる）
         foreach (var t in set.ToList())
@@ -161,7 +163,7 @@ public sealed class DiaTickets : BackgroundService
     {
         var n = _log.Notice(number);
         if (n == null || n.Kind != "train" || n.Train == null) return (null, $"運転通告券 第 {number} 号はありません");
-        if (!TrainsOf(crewId, shown).Contains(n.Train)) return (null, $"第 {number} 号は {n.Train}列車あてです（あなたの列車ではありません）");
+        if (!TrainsOf(crewId, shown, all: true).Contains(n.Train)) return (null, $"第 {number} 号は {n.Train}列車あてです（あなたの列車ではありません）");
         var now = DateTime.UtcNow;
         var name = _crew.InfoOf(crewId)?.Name ?? "";
         var saved = _log.SaveReceipt(new DiaTicketReceipt(n.Number, crewId, name, RailData.NormalizeTrain(shown) is { Length: > 0 } s ? s : n.Train, now, _clock.TextAt(now)));
