@@ -150,9 +150,11 @@ public sealed class PhoneBook
         var listed = Entries.Where(e => e.Listed && e.Number != number).ToList();
         var same = listed.Where(Here);
         var signals = listed.Where(e => e.IsSignal);
+        // 駅順（赤山町側 → 館浜）。位置の分からない場所は、番号帳の並びのまま後ろ
+        IEnumerable<PhoneEntry> InLine(IEnumerable<PhoneEntry> phones) => phones.OrderBy(e => _position?.Invoke(e.Place) ?? double.MaxValue);
         IEnumerable<PhoneEntry> list;
         if (IsDispatcher(me) || me.Place == PhoneEntry.OfficePlace)
-            list = signals.Concat(same).DistinctBy(e => e.Number).Take(ShortcutSlots);
+            list = InLine(signals).Concat(same).DistinctBy(e => e.Number).Take(ShortcutSlots);
         else
         {
             var here = _position?.Invoke(me.Place);
@@ -162,9 +164,10 @@ public sealed class PhoneBook
                 if (here is { } at)
                     others = others.OrderBy(e => _position!(e.Place) is { } p ? Math.Abs(p - at) : double.MaxValue)
                         .ThenByDescending(e => _position!(e.Place) ?? 0); // 同じ距離なら館浜側を先
-                list = same.Concat(others);
+                // 入りきらなければ遠い駅を落とし、残りを駅順に並べる
+                list = same.Concat(InLine(others.Take(Math.Max(0, ShortcutSlots - 1 - same.Count(e => !IsDispatcher(e))))));
             }
-            else list = same.Concat(here is { } at ? NearGates(listed.Where(e => !Here(e)), at) : signals);
+            else list = same.Concat(here is { } at ? NearGates(listed.Where(e => !Here(e)), at) : InLine(signals));
 
             // 最後の1件は司令（入りきらないときも）
             list = list.Where(e => !IsDispatcher(e)).DistinctBy(e => e.Number).Take(ShortcutSlots - 1)
@@ -193,7 +196,7 @@ public sealed class PhoneBook
         return n >= 3 ? n : 0;
     }
 
-    /// <summary>近い順の3駅の改札。改札の電話がない駅は信号扱所以外の電話機、どちらもない駅は飛ばして次の駅にする。</summary>
+    /// <summary>近くの3駅の改札（駅順）。改札の電話がない駅は信号扱所以外の電話機、どちらもない駅は飛ばして次の駅にする。</summary>
     private IEnumerable<PhoneEntry> NearGates(IEnumerable<PhoneEntry> listed, double here) => listed
         .Where(e => !IsDispatcher(e))
         .Select(e => (Entry: e, Position: _position!(e.Place)))
@@ -207,6 +210,7 @@ public sealed class PhoneBook
         .Where(s => s.Phones.Count > 0)
         .OrderBy(s => Math.Abs(s.Position - here)).ThenByDescending(s => s.Position)
         .Take(NearStations)
+        .OrderBy(s => s.Position)
         .SelectMany(s => s.Phones);
 
     /// <summary>その駅の信号制御盤・電子連動装置の電話（信号扱所の行がなければ null）。</summary>
