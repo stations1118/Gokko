@@ -928,6 +928,30 @@
       box.scrollLeft = Math.max(0, L.x(L.now) - (box.clientWidth - L.left) / 4 - L.left);
       autoLeft = box.scrollLeft;
     }
+    // 番線の段がある駅の駅名は、段の途中で画面が切れても読めるように、段の見えている範囲へ寄せる
+    function placeNames() {
+      const axes = box.querySelectorAll("[data-dg-axis]");
+      if (axes.length < 2) return;
+      // 見えている範囲（画面の座標）: 上下に固定した時刻の行の間（下の行は横のスクロールバーより上）で、ウィンドウの中
+      const top = Math.max(0, axes[0].getBoundingClientRect().bottom), bottom = Math.min(window.innerHeight, axes[1].getBoundingClientRect().top);
+      for (const el of box.querySelectorAll("text[data-band]")) {
+        const [from, to, mid] = el.dataset.band.split(" ").map(Number);
+        const svg = el.ownerSVGElement, r = svg.getBoundingClientRect();
+        const k = r.height / (svg.viewBox.baseVal?.height || svg.height.baseVal.value); // 図の座標1あたりの画面の高さ
+        const lo = (top - r.top) / k + 7, hi = (bottom - r.top) / k - 7; // 7: 文字の高さの半分
+        const seen = k > 0 && lo <= hi && to > lo - 7 && from < hi + 7;
+        const y = String(Math.round(((seen ? Math.min(hi, Math.max(lo, mid)) : mid) + 4) * 10) / 10);
+        if (el.getAttribute("y") !== y) el.setAttribute("y", y);
+      }
+    }
+    let namesQueued = false;
+    function queueNames() {
+      if (namesQueued) return;
+      namesQueued = true;
+      requestAnimationFrame(() => { namesQueued = false; placeNames(); });
+    }
+    window.addEventListener("scroll", queueNames, true); // box や外側の欄のスクロールも拾う
+    window.addEventListener("resize", queueNames);
 
     // 上の操作欄: ふだん使うものだけを1行に並べ、残り（上り・下りの絞り込み、px の指定など）は［設定］を押すと下に開く行に置く
     let settingsOpen = false;
@@ -1600,7 +1624,7 @@
           // 駅の構内: 番線の段を囲む薄い帯（駅間と見分けられるように）と、段ごとの線。駅名は段の真ん中の横
           const pad = cur().trackPx / 2;
           parts.push(`<rect x="${L.left}" y="${b.top - pad}" width="${L.w - RIGHT - L.left}" height="${b.bottom - b.top + 2 * pad}" fill="var(--line)" opacity="0.18" pointer-events="none"/>`);
-          labels.push(`<text x="${L.left - 46}" y="${b.y + 4}" text-anchor="end" font-size="11" fill="var(--text)" font-weight="600">${esc(s.name)}</text>`);
+          labels.push(`<text data-band="${b.top - pad} ${b.bottom + pad} ${b.y}" x="${L.left - 46}" y="${b.y + 4}" text-anchor="end" font-size="11" fill="var(--text)" font-weight="600">${esc(s.name)}</text>`);
           labels.push(`<line x1="${L.left - 42}" x2="${L.left - 42}" y1="${b.top - pad + 2}" y2="${b.bottom + pad - 2}" stroke="var(--muted)" stroke-width="1"/>`);
         } else {
           parts.push(`<line x1="${L.left}" x2="${L.w - RIGHT}" y1="${b.y}" y2="${b.y}" stroke="var(--line)" stroke-width="${s.control ? 1.6 : 0.6}"/>`);
@@ -1723,6 +1747,7 @@
       drawTimes(true);
       buildFar(d, L);
       drawFar(true);
+      placeNames();
     }
 
     // 駅間のどこにいるか分からない列車（自動運転の列車など）は、駅間のまん中（奇数のゾーンちょうど）で記録される。

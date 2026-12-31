@@ -215,6 +215,7 @@ public sealed class StationStaffs(PlayerRegistry players, StationPlatforms platf
         public bool Broadcasting { get; set; }
         public string MirrorChoice { get; set; } = "";
         public MirrorHold Hold { get; set; }
+        public DateTime Since { get; init; }
     }
 
     /// <summary>ホームの範囲にいる列車1本。DriverId は在線の報告をしている接続（運転士か、自動運転の車掌）。Ai は自動運転列車（DriverId は ""）。Stopping はこのホームに止まろうとして走っている。Previous は折り返しで列番が変わる前の列番（なければ ""）。</summary>
@@ -244,7 +245,7 @@ public sealed class StationStaffs(PlayerRegistry players, StationPlatforms platf
 
     public void Add(string id, string crewId)
     {
-        lock (_gate) _staff.TryAdd(id, new Staff { Id = id, CrewId = crewId });
+        lock (_gate) _staff.TryAdd(id, new Staff { Id = id, CrewId = crewId, Since = DateTime.UtcNow });
     }
 
     public bool IsStaff(string id)
@@ -260,6 +261,27 @@ public sealed class StationStaffs(PlayerRegistry players, StationPlatforms platf
     public List<string> StaffIds()
     {
         lock (_gate) return _staff.Keys.ToList();
+    }
+
+    /// <summary>出勤簿に出す駅係員。ホームを選んでいなければ Station・Platform は ""。</summary>
+    public sealed record OnDuty(string CrewId, string Station, string Platform, DateTime Since);
+
+    /// <summary>
+    /// 駅係員の一覧（出勤簿）。同じ社員番号の接続は1人にまとめる（ホームを選んでいる接続を優先し、時刻は早いほう）。
+    /// 並びは駅・ホームが表の順、同じホームは時刻順、ホームを選んでいない人は最後。
+    /// </summary>
+    public IReadOnlyList<OnDuty> List()
+    {
+        List<(string CrewId, StationPlatforms.Platform? Place, DateTime Since)> people;
+        lock (_gate)
+            people = _staff.Values.GroupBy(s => s.CrewId.Length > 0 ? s.CrewId : "\n" + s.Id) // 社員番号のない接続はまとめない
+                .Select(g => (g.First().CrewId,
+                    g.OrderBy(s => s.Since).Select(s => platforms.Find(s.PlatformId)).FirstOrDefault(p => p != null),
+                    g.Min(s => s.Since)))
+                .ToList();
+        var order = platforms.Stations.SelectMany(s => s.Platforms).Select((p, i) => (p.Id, i)).ToDictionary(x => x.Id, x => x.i);
+        return people.OrderBy(p => p.Place is { } pf ? order[pf.Id] : int.MaxValue).ThenBy(p => p.Since)
+            .Select(p => new OnDuty(p.CrewId, p.Place?.Station ?? "", p.Place?.Name ?? "", p.Since)).ToList();
     }
 
     /// <summary>担当ホームを選ぶ。駅が変わったら、放送範囲は F1、映す列車は自動に戻す。</summary>

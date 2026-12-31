@@ -41,6 +41,11 @@ public static class OnboardEndpoints
             return Results.Ok(new { ok = result.Ok, message = result.Message, state = EmergencyView(id, staffs, emergency, data) });
         });
 
+        // 出勤簿の駅係員の一覧。ログインした乗務員だけに、名前・担当駅・ホーム・時刻を返す
+        app.MapGet("/api/tid/station-staff", (HttpRequest http, CrewRoster crew, StationStaffs staffs) =>
+            crew.CrewIdOf(http) == null ? CrewAuth.LoginRequired()
+                : Results.Ok(staffs.List().Select(s => new { name = crew.NameOf(s.CrewId) ?? "（名前なし）", station = s.Station, platform = s.Platform, since = s.Since })));
+
         var g = app.MapGroup("/api/tid/onboard");
 
         // 今の状態（乗っていなければ aboard = false）
