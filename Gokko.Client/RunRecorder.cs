@@ -26,6 +26,8 @@ public sealed class RunRecorder
     private double _lastLimit = double.NaN;
     private string? _lastTrack, _lastScenarioTrack, _lastSignal;
     private List<string>? _lastCircuits;
+    private string? _lastWhy, _lastAts;
+    private double? _lastTargetSpeed, _lastAtsSpeed;
     private string _from = "";
     private string _dia = "";
 
@@ -39,10 +41,13 @@ public sealed class RunRecorder
         _from = "";
     }
 
-    /// <summary>1周期ぶん。mode は "auto" か "manual"。gain は自動運転の覚えた効き方、stopOffset は駅ごとの補正（人の運転はどちらも 0）。</summary>
+    /// <summary>
+    /// 1周期ぶん。mode は "auto" か "manual"。gain は自動運転の覚えた効き方、stopOffset は駅ごとの補正（人の運転はどちらも 0）。
+    /// auto は自動運転の目指す速度と理由（人の運転は null で、ATS と合わせて行に書かない）。
+    /// </summary>
     public void Step(string mode, TciState s, TrainState raw, StopDistanceResult stop, IReadOnlyList<SignalInfo> signals,
         IReadOnlyCollection<string> circuits, string train, double gain, double stopOffset, long now,
-        double? kilometer = null, double? position = null)
+        double? kilometer = null, double? position = null, (double? Speed, string Reason)? auto = null)
     {
         if (!s.InGame || s.DiaName != _dia)
         {
@@ -68,6 +73,8 @@ public sealed class RunRecorder
             _lastLimit = double.NaN;
             _lastTrack = _lastScenarioTrack = _lastSignal = null;
             _lastCircuits = null;
+            _lastWhy = _lastAts = null;
+            _lastTargetSpeed = _lastAtsSpeed = null;
         }
 
         var run = _run;
@@ -78,7 +85,11 @@ public sealed class RunRecorder
         var scenario = stop.Kind == StopDistanceKind.None ? "" : stop.ScenarioTrack;
         var signal = stop.Signal ?? "";
         var circuitsChanged = _lastCircuits == null || !_lastCircuits.SequenceEqual(circuits);
-        var changed = s.Power != _lastP || s.Brake != _lastB || s.SpeedLimit != _lastLimit
+        var why = auto?.Reason;
+        var ats = auto == null ? null : s.AtsState;
+        double? target = auto is { } a ? Math.Round(a.Speed ?? -1, 0) : null;
+        double? atsSpeed = auto == null ? null : Math.Round(s.AtsSpeed, 0);
+        var changed = why != _lastWhy || ats != _lastAts || atsSpeed != _lastAtsSpeed || s.Power != _lastP || s.Brake != _lastB || s.SpeedLimit != _lastLimit
                       || track != _lastTrack || scenario != _lastScenarioTrack || signal != _lastSignal || circuitsChanged;
         var step = s.Brake > 0 ? BrakeStepMs : CoastStepMs;
         if (changed || now - _lastPointMs >= step)
@@ -101,8 +112,13 @@ public sealed class RunRecorder
                 ScenarioTrack = scenario != _lastScenarioTrack ? scenario : null,
                 Signal = signal != _lastSignal ? signal : null,
                 SignalDistance = stop.SignalDistance is { } sd ? Math.Round(sd, 2) : null,
-                Circuits = circuitsChanged ? circuits.ToList() : null
+                Circuits = circuitsChanged ? circuits.ToList() : null,
+                Target = target != _lastTargetSpeed ? target : null,
+                Why = why != _lastWhy ? why : null,
+                Ats = ats != _lastAts ? ats : null,
+                AtsSpeed = atsSpeed != _lastAtsSpeed ? atsSpeed : null
             });
+            (_lastWhy, _lastAts, _lastTargetSpeed, _lastAtsSpeed) = (why, ats, target, atsSpeed);
             _lastPointMs = now;
             _lastP = s.Power;
             _lastB = s.Brake;

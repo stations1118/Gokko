@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Gokko.Common;
 
 /// <summary>
@@ -88,4 +90,17 @@ public sealed class RunPoint
     public List<string>? Circuits { get; set; }
     /// <summary>使った信号機までの距離（m。なければ null）。</summary>
     public double? SignalDistance { get; set; }
+
+    // 以下は自動運転だけ。変わったときだけ入る（null は前の行のまま。null は JSON に書かない）
+    /// <summary>自動運転の目指す速度（km/h。1km/h に丸める）。停目・停止信号に向けて止まりにいっている間は -1。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? Target { get; set; }
+    /// <summary>目指す速度を決めたもの（「制限」「先の制限」「信号の現示」「ATS P」など）。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Why { get; set; }
+    /// <summary>ATS の表示（ふだんは「無表示」）と照査速度（km/h。数でなければ -1）。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Ats { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? AtsSpeed { get; set; }
 }
