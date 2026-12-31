@@ -27,6 +27,12 @@ public static class ExtensionProtocol
     /// <summary>司令員: 全駅を一斉に呼び出す。戻り値 <see cref="ExtensionResult"/>。</summary>
     public const string Page = "ExtPage";
 
+    /// <summary>同じ場所のほかの番号への着信を取る（代理応答）。引数 long（通話の番号）、戻り値 <see cref="ExtensionResult"/>。</summary>
+    public const string Pickup = "ExtPickup";
+
+    /// <summary>同じ場所の電話機を一斉に呼び出す。呼び出し中・通話中なら参加する。戻り値 <see cref="ExtensionResult"/>。</summary>
+    public const string Intercom = "ExtIntercom";
+
     /// <summary>音声 40ms 分を送る（応答を待たない）。引数 <see cref="TrainRadioPacket"/>（SessionId は内線の通話の番号）。</summary>
     public const string SendAudio = "ExtSendAudio";
 
@@ -103,6 +109,9 @@ public sealed class ExtensionCall
     /// <summary>一斉呼出（司令から全駅へ）。</summary>
     public bool IsPage { get; set; }
 
+    /// <summary>内線（同じ場所の一斉呼び出し）。保留・転送はできない。</summary>
+    public bool IsIntercom { get; set; }
+
     /// <summary>相手の名前（「津崎駅」「司令」「全駅 一斉」など）。</summary>
     public string Peer { get; set; } = "";
 
@@ -120,6 +129,53 @@ public sealed class ExtensionCall
 
     /// <summary>この状態になってからの秒数（通話時間の表示）。</summary>
     public int Seconds { get; set; }
+}
+
+/// <summary>同じ場所のほかの番号への着信（呼び出し音は鳴らさず、表示だけする）。</summary>
+public sealed class ExtensionNearby
+{
+    public long CallId { get; set; }
+
+    /// <summary>鳴っている番号と、その電話機の名前（「西改札」など。場所は同じなので付けない）。</summary>
+    public string Number { get; set; } = "";
+    public string Label { get; set; } = "";
+
+    /// <summary>かけてきた相手。</summary>
+    public string Peer { get; set; } = "";
+    public string PeerNumber { get; set; } = "";
+
+    public int Seconds { get; set; }
+}
+
+/// <summary>同じ場所で始まっている内線（自分が参加していないもの）。</summary>
+public sealed class ExtensionIntercom
+{
+    public long CallId { get; set; }
+
+    /// <summary>呼び出した電話機の名前（「信号扱所」など）。</summary>
+    public string Caller { get; set; } = "";
+
+    /// <summary>声を流してよい相手の接続 ID。</summary>
+    public List<string> Speakers { get; set; } = new();
+
+    /// <summary>いま、この電話機のスピーカーに声が流れてくる（だれも参加しておらず、自分が通話中でない）。</summary>
+    public bool Hear { get; set; }
+
+    /// <summary>参加した人がいる（会話になっている）。</summary>
+    public bool Answered { get; set; }
+
+    /// <summary>出ている人数（呼び出した人も含む）。</summary>
+    public int Count { get; set; }
+}
+
+/// <summary>固定電話のショートカット1件。出られる人がいるかは <see cref="ExtensionState.Directory"/> の同じ番号を見る。</summary>
+public sealed class ExtensionShortcut
+{
+    public string Number { get; set; } = "";
+    public string Label { get; set; } = "";
+
+    /// <summary>"dispatcher"・"station"。</summary>
+    public string Kind { get; set; } = "";
 }
 
 /// <summary>内線の状態（その電話機から見たもの）。</summary>
@@ -155,4 +211,19 @@ public sealed class ExtensionState
 
     /// <summary>乗務員の一覧（いま参加している運転士・車掌。番号は社員番号。列番の順）。ワンタッチには載せない。</summary>
     public List<ExtensionEntry> Crew { get; set; } = new();
+
+    /// <summary>電話機のある場所（番号帳の「場所」。乗務員の携帯電話は空）。</summary>
+    public string Place { get; set; } = "";
+
+    /// <summary>内線（同じ場所の一斉呼び出し）を使える電話機か。</summary>
+    public bool CanIntercom { get; set; }
+
+    /// <summary>同じ場所のほかの番号への着信（古い順）。</summary>
+    public List<ExtensionNearby> Nearby { get; set; } = new();
+
+    /// <summary>同じ場所で始まっている内線。なければ・自分が参加していれば null。</summary>
+    public ExtensionIntercom? Intercom { get; set; }
+
+    /// <summary>固定電話のショートカット（電話機の番号で決まる。最大23件）。</summary>
+    public List<ExtensionShortcut> Shortcuts { get; set; } = new();
 }

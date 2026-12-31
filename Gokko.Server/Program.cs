@@ -116,7 +116,7 @@ builder.Services.AddSingleton(sp => new PrefectureTemps(sp.GetRequiredService<IL
 builder.Services.AddSingleton(sp => ActivatorUtilities.CreateInstance<CarMonitors>(sp, dataDir)); // 号車ごとの空調の設定と室温（Data/CarMonitor.json。1秒ごとに動いている列車の室温を動かす）
 builder.Services.AddHostedService(sp => sp.GetRequiredService<CarMonitors>());
 builder.Services.AddHostedService<PhoneRadioTicker>();
-builder.Services.AddSingleton(sp => new ExtensionBook(dataDir, ExtensionStations.List(sp.GetRequiredService<RelayPanels>(), rail, data.Line), sp.GetService<ILogger<ExtensionBook>>())); // 内線の番号帳（Data/PhoneBook.csv。管理画面で読み込む）
+builder.Services.AddSingleton(sp => new ExtensionBook(dataDir, ExtensionStations.List(sp.GetRequiredService<RelayPanels>(), rail, data.Line), sp.GetService<ILogger<ExtensionBook>>(), ExtensionStations.Positions(data.Line))); // 内線の番号帳（Data/PhoneBook.csv。管理画面で読み込む）
 builder.Services.AddSingleton<ExtensionExchange>(); // 内線電話（駅・司令・乗務員。列車無線とは別の回線）
 builder.Services.AddSingleton<ExtensionPublisher>();
 builder.Services.AddHostedService<ExtensionTicker>();

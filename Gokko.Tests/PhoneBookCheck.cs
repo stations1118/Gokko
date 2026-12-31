@@ -8,7 +8,7 @@ namespace Gokko.Tests;
 
 /// <summary>
 /// 内線の番号帳（CSV）と、番号ごとの電話。同じ駅の信号扱所と改札が別の電話になること、誤りのある CSV では何も変わらないこと、
-/// 通話中・呼出中に番号帳を差し替えても壊れないこと。番号は架空。--data で見る。
+/// 通話中・呼出中に番号帳を差し替えても壊れないこと。司令の行の選び方、ショートカット、同じ場所の代理応答と内線。番号は架空。--data で見る。
 /// </summary>
 public static class PhoneBookCheck
 {
@@ -19,7 +19,7 @@ public static class PhoneBookCheck
     {
         var bad = new List<string>();
         void Need(bool ok, string what) { if (!ok) bad.Add(what); }
-        foreach (var check in new Action<string, Action<bool, string>>[] { Old, Csv, Calls, Swap })
+        foreach (var check in new Action<string, Action<bool, string>>[] { Old, Csv, Calls, Swap, Office, Shortcuts, Pickup, Intercom })
         {
             try { check(root, Need); }
             catch (Exception e) { bad.Add(e.ToString()); }
@@ -86,7 +86,8 @@ public static class PhoneBookCheck
         // 知らせ
         need(w.Book.Current.Notices.Any(n => n.Contains("「信号扱所」の行がない駅") && n.Contains("駒野駅")), "信号扱所の行がない駅を知らせない");
         var many = Base + string.Concat(Enumerable.Range(1, 30).Select(i => $"{5000 + i},館浜駅,電話{i},○,\n")) + "77,架空駅,信号扱所,,\n";
-        need(w.Import(many).Count == 0 && w.Book.Current.Notices.Any(n => n.Contains("35行目から後の 2件")) && w.Book.Current.Notices.Any(n => n.Contains("37行目: 架空駅")), $"32件を超えた分・盤のない信号扱所を知らせない（{string.Join(" / ", w.Book.Current.Notices)}）");
+        need(w.Import(many).Count == 0 && w.Book.Current.Notices.Any(n => n.Contains("37行目: 架空駅")), $"盤のない信号扱所を知らせない（{string.Join(" / ", w.Book.Current.Notices)}）");
+        need(!w.Book.Current.Notices.Any(n => n.Contains("司令の電話は") || n.Contains("32件")), $"要らない知らせが出る（{string.Join(" / ", w.Book.Current.Notices)}）");
     }
 
     private static void Calls(string root, Action<bool, string> need)
@@ -179,6 +180,202 @@ public static class PhoneBookCheck
         need(w.View("盤") is { CanUse: false, Reason.Length: > 0 }, "信号扱所の行がない駅の盤で、電話が使えてしまう");
     }
 
+    /// <summary>「司令」の行がない番号帳は、場所が「司令所」の初めの行が司令の電話。</summary>
+    private static void Office(string root, Action<bool, string> need)
+    {
+        const string book = Head + "201,館浜駅,信号扱所,○,\n4001,司令所,管区卓,○,\n4002,司令所,別の卓,○,\n";
+        using var w = new World(root);
+        need(w.Import(book).Count == 0 && w.Book.Current.Dispatcher == "4001", "「司令」の行がない番号帳で、司令所の初めの行が司令にならない");
+        need(w.Book.Current.Notices.Contains("司令の電話は 4001（管区卓）です"), $"どれを司令の電話にしたか知らせない（{string.Join(" / ", w.Book.Current.Notices)}）");
+        need(w.Book.Current.ByNumber("4001")!.Label == "司令所 管区卓", "電話機が「司令」でない行の名前が、場所だけになる");
+        need(new ExtensionBook(w.Dir, w.Stations).Current.Dispatcher == "4001", "読み直すと、司令の電話が変わる");
+        w.Radio.AddDispatcher("司令", "10000003");
+        w.Panel("盤", "TH76");
+        need(w.View("司令") is { Number: "4001", Label: "管区卓", Place: "司令所", CanIntercom: true }, "司令の端末の名前・番号が、司令の行にならない");
+        need(w.X.AddPhone("x", w.Book.Current.ByNumber("4001")!, "10000001") != null, "司令の行をページで開けてしまう");
+        w.Phone("別の卓", "4002");
+        need(w.X.Dial("盤", "4001").Ok && w.Status("司令") == "incoming" && w.View("別の卓").Nearby is [{ Number: "4001", Label: "管区卓", Peer: "館浜駅" }], "司令の行の番号にかけて、司令が鳴らない");
+        w.X.Hangup("盤", w.Id("盤"));
+        need(w.View("盤").Shortcuts[^1] is { Number: "4001", Label: "司令", Kind: "dispatcher" }, "ショートカットの最後が「司令」にならない");
+
+        // 開いている番号が、差し替えで司令の行になった
+        need(w.Import(book.Replace("4001,司令所,管区卓,○,\n", "")).Count == 0 && w.Book.Current.Dispatcher == "4002", "差し替えられない");
+        need(w.View("別の卓") is { CanUse: false, Number: "", Reason: "司令の電話は開けません" }, "司令の行になった電話機が、まだ使える");
+        need(!w.Import(Head + "201,館浜駅,信号扱所,○,\n").SequenceEqual([]) && w.Book.Current.Dispatcher == "4002", "司令にできる行がない番号帳を読み込んでしまう");
+    }
+
+    private static void Shortcuts(string root, Action<bool, string> need)
+    {
+        const string book = Head +
+            "100,司令所,司令,○,\n110,司令所,別の卓,○,\n201,館浜駅,信号扱所,○,\n202,館浜,西改札,○,\n203,館浜駅,中央改札,○,\n204,館浜駅,内勤,○,\n205,館浜駅,詰所,,\n" +
+            "301,駒野駅,信号扱所,○,\n302,駒野駅,改札,○,\n303,駒野駅,内勤,○,\n401,河原崎,山側,○,\n402,河原崎,海側,○,\n501,海岸公園,信号扱所,○,\n601,虹ケ浜,改札,○,\n" +
+            "701,津崎駅,改札,○,\n702,津崎駅,信号扱所,○,\n801,架空検車区,事務室,○,\n802,架空検車区,休憩室,○,\n901,沿線電話機,1号,○,\n902,沿線電話機,2号,○,\n";
+        using var w = new World(root);
+        need(w.Import(book).Count == 0, "差し替えられない");
+        string Keys(string number) => string.Join(",", w.Book.Current.Shortcuts(number).Select(s => $"{s.Number}:{s.Label}"));
+        void Want(string number, string want) => need(Keys(number) == want, $"{number} のショートカットが違う: {Keys(number)}");
+
+        Want("201", "202:西改札,203:中央改札,204:内勤,301:駒野駅,501:海岸公園,702:津崎駅,100:司令");
+        Want("202", "201:信号扱所,203:中央改札,204:内勤,302:駒野駅 改札,401:河原崎 山側,402:河原崎 海側,601:虹ケ浜 改札,100:司令");
+        Want("402", "401:山側,302:駒野駅 改札,202:館浜 西改札,203:館浜駅 中央改札,601:虹ケ浜 改札,100:司令"); // 同じ距離は館浜側が先
+        Want("100", "201:館浜駅,301:駒野駅,501:海岸公園,702:津崎駅,110:別の卓");
+        Want("110", "201:館浜駅,301:駒野駅,501:海岸公園,702:津崎駅,100:司令");
+        Want("801", "802:休憩室,201:館浜駅,301:駒野駅,501:海岸公園,702:津崎駅,100:司令");
+        Want("901", "201:館浜駅,301:駒野駅,501:海岸公園,702:津崎駅,100:司令");
+        need(w.Book.Current.Shortcuts("100")[0].Kind == "station" && w.Book.Current.Shortcuts("999").Count == 0, "種類・ない番号のショートカットが違う");
+        need(w.Import(Head + "4001,司令所,管区司令A卓,○,\n4002,司令所,管区司令A卓 長,○,\n4003,司令所,管区司令B卓,○,\n").Count == 0 && Keys("4001") == "4002:A卓 長,4003:B卓", "司令所の名前の、同じ始まりが省かれない: " + Keys("4001"));
+        need(w.Import(book).Count == 0, "番号帳を戻せない");
+        need(ReferenceEquals(w.Book.Current.Shortcuts("201"), w.Book.Current.Shortcuts("201")), "ショートカットを毎回作り直す");
+
+        w.Panel("盤", "TH76");
+        need(w.View("盤").Shortcuts.Count == 7, "盤の状態にショートカットが入らない");
+        w.Players.Add("運転士", ShareMode.Shared, "10000002");
+        need(w.View("運転士") is { Shortcuts.Count: 0, Place: "", CanIntercom: false }, "乗務員の携帯に、場所の機能が付く");
+
+        var many = book + string.Concat(Enumerable.Range(1, 30).Select(i => $"{5000 + i},館浜駅,電話{i},○,\n"));
+        need(w.Import(many).Count == 0 && w.Book.Current.Shortcuts("201") is { Count: 23 } full && full[^1].Label == "司令" && full[0].Label == "西改札", "23件を超えるとき、最後が司令にならない");
+
+        var position = ExtensionStations.Positions(GameData.Load(Path.Combine(root, "Gokko.Server", "Data")).Line);
+        need(position("館浜") == 76 && position("館浜駅") == 76 && position("江ノ原信号場") == 65.5 && position("江ノ原") == 66 && position("架空検車区") == null, "駅の位置が違う");
+    }
+
+    private const string Place = Head +
+        "100,司令所,司令,○,\n201,館浜駅,信号扱所,○,\n202,館浜駅,改札,○,\n203,館浜,内勤,○,\n301,大道寺駅,信号扱所,○,\n302,大道寺駅,改札,○,\n";
+
+    private static void Pickup(string root, Action<bool, string> need)
+    {
+        using var w = new World(root);
+        w.Import(Place);
+        w.Panel("盤", "TH76");
+        w.Panel("大道寺", "TH65");
+        bool Present(string id, string number) => w.View(id).Directory.First(d => d.Number == number).Present;
+
+        need(!Present("盤", "202") && w.X.Dial("盤", "202").Message.Contains("出られる人がいません"), "かけた本人しかいない場所にかけられる");
+        need(Present("大道寺", "202"), "同じ場所の電話機があるのに、出られる人がいないことになる");
+
+        // 改札はだれも開いていないが、同じ場所の盤があるので呼べる
+        need(w.X.Dial("大道寺", "202").Ok && w.View("盤").Calls.Count == 0, "同じ場所の電話機の Calls に出る");
+        need(w.View("盤").Nearby is [{ Number: "202", Label: "改札", Peer: "大道寺駅", PeerNumber: "301" }], "同じ場所の着信が Nearby に出ない");
+        need(w.View("大道寺").Nearby.Count == 0, "かけた本人の Nearby に出る");
+        w.Phone("内勤", "203");
+        w.Phone("大道寺改札", "302");
+        w.Players.Add("運転士", ShareMode.Shared, "10000002");
+        var call = w.Id("大道寺");
+        need(w.View("内勤").Nearby.Count == 1 && w.View("大道寺改札").Nearby.Count == 0 && w.View("運転士").Nearby.Count == 0, "Nearby の出る場所が違う");
+        need(!w.X.Answer("盤", call).Ok && w.Status("大道寺") == "outgoing", "Answer で、ほかの番号の着信を取れる");
+        need(!w.X.Pickup("大道寺改札", call).Ok && !w.X.Pickup("運転士", call).Ok && !w.X.Pickup("大道寺", call).Ok, "別の場所・乗務員・かけた本人が取れる");
+        need(w.X.Pickup("盤", call).Ok && w.Status("盤") == "talking" && w.Status("大道寺") == "talking" && w.View("大道寺").Calls[0].PeerNumber == "201", "代理応答でつながらない");
+        need(w.View("内勤").Nearby.Count == 0 && w.X.Pickup("内勤", call).Message == "この着信には、ほかの人が出ました", "取ったあとも、Nearby に残る・もう一度取れる");
+        need(w.X.Route("盤", w.Voice("盤")).SequenceEqual(["大道寺"]), "取った人の声が届かない");
+
+        // 取ると、ほかの通話は保留
+        w.X.Dial("大道寺改札", "202");
+        need(w.X.Pickup("盤", w.Id("大道寺改札")).Ok && w.View("盤").Calls.Select(c => c.Status).SequenceEqual(["held", "talking"]), "代理応答で、前の通話が保留にならない");
+        w.X.Hangup("大道寺改札", w.Id("大道寺改札"));
+        w.X.Hangup("大道寺", call);
+        need(w.X.Pickup("盤", call).Message == "この着信は切れました", "切れた着信を取れる");
+
+        // 同じ場所の電話機がなくなると、呼び出しをやめる
+        need(w.X.Dial("大道寺", "202").Ok, "呼べない");
+        w.X.RemoveBrowser("内勤");
+        need(w.Status("大道寺") == "outgoing", "同じ場所の電話機が残っているのに、呼び出しが切れる");
+        w.X.RemoveBrowser("盤");
+        need(w.Status("大道寺") == "", "出られる人がいないのに、呼び出しが続く");
+
+        // 転送: 自分しかいない場所には回せない
+        w.Panel("盤", "TH76");
+        w.X.Dial("大道寺", "201");
+        w.X.Answer("盤", w.Id("盤"));
+        need(!w.X.Transfer("盤", w.Id("盤"), "202").Ok && w.Status("大道寺") == "talking", "自分しかいない場所へ転送できる");
+        w.Phone("内勤", "203");
+        need(w.X.Transfer("盤", w.Id("盤"), "202").Ok && w.View("内勤").Nearby.Count == 1 && w.View("盤").Nearby.Count == 1, "同じ場所の番号へ転送できない");
+        w.X.Hangup("大道寺", w.Id("大道寺"));
+
+        // 一斉呼出は、信号扱所を開いている駅だけで、代理応答はできない
+        w.X.RemoveBrowser("盤");
+        w.Radio.AddDispatcher("司令", "10000003");
+        need(w.X.Page("司令").Ok && w.View("内勤") is { Calls.Count: 0, Nearby.Count: 0 }, "信号扱所を開いていない駅が、一斉呼出の対象になる");
+        need(!w.X.Pickup("内勤", w.Id("司令")).Ok, "一斉呼出を代理応答できる");
+    }
+
+    private static void Intercom(string root, Action<bool, string> need)
+    {
+        using var w = new World(root);
+        w.Import(Place);
+        w.Panel("盤", "TH76");
+        w.Panel("大道寺", "TH65");
+        need(w.X.Intercom("大道寺").Message == "同じ場所に、ほかの電話機がありません", "1台だけで内線を始められる");
+        w.Players.Add("運転士", ShareMode.Shared, "10000002");
+        need(w.X.Intercom("運転士").Message == "この電話機では内線の呼び出しを使えません", "乗務員が内線を使える");
+        w.Phone("内勤", "203");
+        w.Phone("改札", "202");
+        w.X.Dial("改札", "301"); // 改札は呼び出し中
+
+        IEnumerable<string> To(string id, long call)
+        {
+            w.Clock.Advance(2);
+            return w.X.Route(id, new TrainRadioPacket { SessionId = call, Opus = [1] }).Order(StringComparer.Ordinal);
+        }
+
+        need(w.X.Intercom("盤").Ok, "内線を始められない");
+        var intercom = w.Id("盤");
+        need(w.View("盤") is { Intercom: null, Calls: [{ IsIntercom: true, Status: "talking", Peer: "呼び出し中" }] }, "かけた人の表示が違う");
+        need(w.View("内勤").Intercom is { Caller: "信号扱所", Hear: true, Answered: false, Count: 1 } i && i.Speakers.SequenceEqual(["盤"]) && w.View("内勤").Calls.Count == 0, "聞く側の表示が違う");
+        need(w.View("改札").Intercom is { Hear: false, Speakers.Count: 0 }, "通話中の電話機に声が行く");
+        need(w.View("大道寺").Intercom == null && w.View("内勤").Nearby.All(n => n.CallId != intercom), "ほかの場所・Nearby に内線が出る");
+        need(w.X.Route("盤", new TrainRadioPacket { SessionId = intercom, Opus = [1] }).Count == 0, "呼び出し音のあいだの声が流れる");
+        need(To("盤", intercom).SequenceEqual(["内勤"]) && !To("内勤", intercom).Any(), "声の宛先が違う（参加前）");
+        need(!w.X.Answer("内勤", intercom).Ok && !w.X.Pickup("内勤", intercom).Ok, "内線を応答・代理応答で取れる");
+
+        need(w.X.Intercom("内勤").Ok && w.View("内勤") is { Intercom: null, Calls: [{ IsIntercom: true, Peer: "信号扱所" }] }, "参加できない");
+        need(w.View("改札").Intercom is { Answered: true, Hear: false, Count: 2 } && To("盤", intercom).SequenceEqual(["内勤"]) && To("内勤", intercom).SequenceEqual(["盤"]), "参加したあとも、ほかへ声が行く");
+        need(w.X.Intercom("改札").Ok && w.View("改札").Calls.Select(c => c.Status).SequenceEqual(["held", "talking"]), "参加しても、前の通話が保留にならない");
+        need(To("盤", intercom).SequenceEqual(new[] { "内勤", "改札" }.Order(StringComparer.Ordinal)) && w.View("盤").Calls[0].Peer.Split('、').Length == 2, "3人の内線にならない");
+        need(w.X.Hold("盤", intercom, true).Message == "内線は保留にできません" && w.X.Transfer("盤", intercom, "301").Message == "内線は転送できません", "内線を保留・転送できる");
+
+        need(w.X.Hangup("盤", intercom).Ok && w.Status("内勤") == "talking" && w.View("盤").Intercom is { Answered: true, Count: 2 }, "始めた人が抜けると、内線が終わる");
+        need(w.X.Intercom("盤").Ok, "抜けたあと参加できない");
+        w.Import(Place);
+        need(w.View("内勤").Calls is [{ IsIntercom: true }], "番号帳の差し替えで、内線が切れる");
+        need(w.X.Dial("盤", "301").Ok && w.View("盤").Calls is [{ IsIntercom: false }], "別の番号にかけても、内線から抜けない");
+        w.X.RemoveBrowser("内勤");
+        need(w.View("改札").Calls.All(c => !c.IsIntercom) && w.View("盤").Intercom == null, "1人になっても内線が終わらない");
+
+        // 着信に出ると抜ける
+        w.X.Hangup("盤", w.Id("盤"));
+        w.X.Hangup("改札", w.Id("改札"));
+        w.Phone("内勤", "203");
+        w.X.Intercom("盤");
+        w.X.Intercom("内勤");
+        w.X.Dial("大道寺", "201");
+        need(w.X.Answer("盤", w.Id("大道寺")).Ok && w.View("盤").Calls is [{ IsIntercom: false }] && w.View("内勤").Calls.Count == 0, "着信に出ても、内線から抜けない");
+        w.X.Hangup("盤", w.Id("盤"));
+
+        // だれも参加しなければ 45秒で終わる
+        w.X.Intercom("盤");
+        w.Clock.Advance(44);
+        need(w.View("盤").Calls.Count == 1, "45秒より前に終わる");
+        w.Clock.Advance(2);
+        need(w.View("盤").Calls.Count == 0 && w.View("内勤").Intercom == null, "45秒たっても終わらない");
+
+        // 始めた人が、だれも参加しないうちに抜けると終わる
+        w.X.Intercom("盤");
+        need(w.X.Hangup("盤", w.Id("盤")).Ok && w.View("内勤").Intercom == null, "取り消しても残る");
+
+        // 同じ番号を開いた別の人も、呼び出す相手
+        w.Phone("改札の2人目", "302");
+        w.Phone("改札の1人目", "302");
+        w.X.RemoveBrowser("大道寺");
+        need(w.X.Intercom("改札の1人目").Ok && w.View("改札の2人目").Intercom is { Caller: "改札", Hear: true }, "同じ番号の電話機を呼べない");
+    }
+
+    private sealed class ManualClock : TimeProvider
+    {
+        private DateTimeOffset _now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => _now;
+        public void Advance(double seconds) => _now += TimeSpan.FromSeconds(seconds);
+    }
+
     private sealed class World : IDisposable
     {
         public readonly string Dir = Directory.CreateTempSubdirectory("gokko-phones-").FullName;
@@ -187,6 +384,7 @@ public static class PhoneBookCheck
         public readonly PlayerRegistry Players;
         public readonly TrainRadio Radio;
         public readonly ExtensionExchange X;
+        public readonly ManualClock Clock = new();
         private readonly RelayPanels _panels;
 
         public World(string root, Action<string>? prepare = null)
@@ -203,8 +401,8 @@ public static class PhoneBookCheck
             var relay = new CrewRelay(null!, NullLogger<CrewRelay>.Instance);
             Radio = new TrainRadio(Players, relay, new CrewRoster(Dir), new RadioPhones(Players, relay), TimeProvider.System);
             Stations = ExtensionStations.List(_panels, rail, data.Line);
-            Book = new ExtensionBook(Dir, Stations);
-            X = new ExtensionExchange(Players, relay, Radio, _panels, Book, TimeProvider.System);
+            Book = new ExtensionBook(Dir, Stations, position: ExtensionStations.Positions(data.Line));
+            X = new ExtensionExchange(Players, relay, Radio, _panels, Book, Clock);
         }
 
         public IReadOnlyList<string> Import(string csv) => Book.Import(Encoding.UTF8.GetBytes(csv));

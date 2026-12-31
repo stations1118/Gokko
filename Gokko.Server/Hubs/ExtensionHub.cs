@@ -76,6 +76,12 @@ public sealed class ExtensionHub(ExtensionExchange exchange, ExtensionPublisher 
     [HubMethodName(ExtensionProtocol.Page)]
     public Task<ExtensionResult> Page() => Do(self => exchange.Page(self));
 
+    [HubMethodName(ExtensionProtocol.Pickup)]
+    public Task<ExtensionResult> Pickup(long callId) => Do(self => exchange.Pickup(self, callId));
+
+    [HubMethodName(ExtensionProtocol.Intercom)]
+    public Task<ExtensionResult> Intercom() => Do(self => exchange.Intercom(self));
+
     [HubMethodName(ExtensionProtocol.SendAudio)]
     public async Task SendAudio(TrainRadioPacket packet)
     {

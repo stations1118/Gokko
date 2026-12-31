@@ -37,9 +37,11 @@ public static class ExtensionEndpoints
         });
 
         app.MapGet("/api/extension/phones", (HttpRequest request, CrewRoster crew, ExtensionBook book) =>
-            crew.CrewIdOf(request) is null
-                ? CrewAuth.LoginExpired(request.CrewToken())
-                : Results.Ok(book.Current.Entries.Where(e => !e.IsDispatcher).Select(e => new { number = e.Number, place = e.Place, phone = e.Phone })));
+        {
+            if (crew.CrewIdOf(request) is null) return CrewAuth.LoginExpired(request.CrewToken());
+            var current = book.Current;
+            return Results.Ok(current.Entries.Where(e => !current.IsDispatcher(e)).Select(e => new { number = e.Number, place = e.Place, phone = e.Phone }));
+        });
     }
 
     private static object View(ExtensionBook book) => new

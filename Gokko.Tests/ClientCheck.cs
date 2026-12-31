@@ -187,6 +187,30 @@ public static class ClientCheck
             Expect(r.Pos > 100 && r.Pos < 150, $"停P で 150m 先が停止信号なら、信号を越えずに止まる（止まった所 {r.Pos:0.0}m）");
         }
 
+        // 内線電話の画像の座標表: 読めて、キーが画面に出る範囲に入って重ならず、数字キーがそろう
+        {
+            using var json = typeof(ClientCheck).Assembly.GetManifestResourceStream(PhoneFaces.Resource)!;
+            var (desk, keitai) = PhoneFaces.Load(json);
+            foreach (var (name, face) in new[] { ("固定電話", desk), ("携帯電話", keitai) })
+            {
+                var keys = face.Keys.Select(k => (k.Key, Rect: k.Value)).ToList();
+                if (face.Lines is { } lines) keys.AddRange(Enumerable.Range(0, lines.Count).Select(i => ($"ショートカット{i + 1}", lines.Key(i))));
+                var outside = keys.Where(k => k.Rect.Width <= 0 || k.Rect.Height <= 0 || !face.View.Contains(k.Rect)).Select(k => k.Key).ToList();
+                Expect(outside.Count == 0, $"{name}の座標表: 画面の範囲に入らないキー（{string.Join("、", outside)}）");
+                // 固定電話の音量のキーは、24個目のショートカットの欄に刷ってある（クライアントは音量を先に調べる）
+                var overlap = (from i in Enumerable.Range(0, keys.Count)
+                               from j in Enumerable.Range(i + 1, keys.Count - i - 1)
+                               where keys[i].Rect.IntersectsWith(keys[j].Rect)
+                                     && !(keys[i].Key.StartsWith("vol") && keys[j].Key == "ショートカット24")
+                               select keys[i].Key + " と " + keys[j].Key).ToList();
+                Expect(overlap.Count == 0, $"{name}の座標表: 重なるキー（{string.Join("、", overlap)}）");
+                var missing = "0123456789*#".Where(c => !face.Keys.ContainsKey(c.ToString())).ToList();
+                Expect(missing.Count == 0, $"{name}の座標表: 足りない数字キー（{string.Join("、", missing)}）");
+            }
+
+            Expect(desk.Lines?.Count == 24 && desk.Soft.Length == 4, "固定電話の座標表: ショートカットは24個、ソフトキーは4個");
+        }
+
         Console.WriteLine($"クライアントの自動運転: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
         foreach (var b in bad) Console.WriteLine($"  ✗ {b}");
         return bad.Count == 0 ? 0 : 1;

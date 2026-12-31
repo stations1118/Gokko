@@ -13,6 +13,10 @@ namespace Gokko.Server.Services;
 ///   別の通話に出る・かける・保留から戻ると、いまの通話は自動で保留になる（同時に話せるのは1件だけ）
 /// ・転送: 相手を別の番号へ回し、自分は抜ける（相手には呼出音）
 /// ・一斉呼出: 司令員から全駅の信号扱所を呼ぶ。出た駅から順に入り、出ている人みんなで話せる。司令員が切ると終わる
+/// ・同じ場所（番号帳の「場所」。沿線電話機と乗務員は除く）の電話機は、鳴っている番号を開いた人がいなくても呼べる。
+///   鳴り続けるのはその番号の電話機だけで、ほかの電話機には表示だけして、代理応答（Pickup）で取れる
+/// ・内線: 同じ場所の電話機を一斉に呼び出す（1つの場所に1件）。だれも参加しないあいだは、通話していない電話機へかけた人の声だけを流し、
+///   参加した人がいれば、参加した人どうしの通話になる。保留・転送はできず、別の通話に出る・かけると抜ける
 /// ・運転士は停車中（0km/h）だけ使える。走り出したら、話している通話は自動で保留になる。車掌はいつでも
 /// ・音声は列車無線と同じ形式（Opus 40ms）。サーバーは中継するだけで、記録しない
 /// ・列車無線とはまったく別のもの（互いに邪魔しない。無線で話しながら電話も使える）
@@ -25,10 +29,18 @@ public sealed class ExtensionExchange(
     private const double StoppedKmh = 0.5;
     private const double BudgetBurst = 4;
 
+    /// <summary>内線を始めてから、呼び出し音が鳴り終わるまでの間（この間の声は流さない）。</summary>
+    private static readonly TimeSpan IntercomLead = TimeSpan.FromSeconds(1.2);
+
     public const string KindDispatcher = "dispatcher", KindStation = "station", KindDriver = "driver", KindConductor = "conductor";
 
     /// <summary>電話機1台（PC の接続、または信号制御盤・電話機のページのブラウザ）。</summary>
-    private sealed record Terminal(string Id, string Line, string Label, string Kind, bool CanUse, string Reason, string CrewId, DateTime JoinedUtc);
+    /// <remarks>
+    /// Place は番号帳の「場所」、Name は電話機の名前（番号帳の電話機と司令だけ）。
+    /// Site は「同じ場所」を見分ける値（null なら、代理応答・内線を使えない）。
+    /// </remarks>
+    private sealed record Terminal(string Id, string Line, string Label, string Kind, bool CanUse, string Reason, string CrewId, DateTime JoinedUtc,
+        string Place = "", string? Site = null, string Name = "");
 
     private sealed class Budget(DateTimeOffset now)
     {
@@ -51,6 +63,11 @@ public sealed class ExtensionExchange(
     {
         public long Id;
         public bool Page;
+        public bool Intercom;
+        public string Site = ""; // 内線: 呼び出した場所
+        public string Caller = ""; // 内線: 呼び出した電話機の名前（抜けたあとも出す）
+        public bool Answered; // 内線: 参加した人がいる
+        public DateTimeOffset Started; // 内線: 呼び出した時刻
         public readonly List<Leg> Legs = new();
         public readonly Dictionary<string, Budget> Budgets = new();
     }
@@ -99,7 +116,7 @@ public sealed class ExtensionExchange(
         lock (_gate)
         {
             if (book.Current.Find(want) is not { } entry) return "この電話機は番号帳にありません。選び直してください";
-            if (entry.IsDispatcher) return "司令の電話は開けません";
+            if (book.Current.IsDispatcher(entry)) return "司令の電話は開けません";
             _desks[connectionId] = new Desk(null, entry, entry.Label, crewId);
             _revision++;
             return null;
@@ -155,8 +172,10 @@ public sealed class ExtensionExchange(
     {
         UseCurrentBook();
         var list = new Dictionary<string, Terminal>();
+        var office = _book.DispatcherEntry;
         foreach (var (id, crewId) in radio.Dispatchers())
-            list[id] = new Terminal(id, "D", "司令", KindDispatcher, true, "", crewId, DateTime.MinValue);
+            list[id] = new Terminal(id, "D", office.Phone, KindDispatcher, true, "", crewId, DateTime.MinValue,
+                office.Place, _book.Site(office.Place), office.Phone);
 
         foreach (var p in players.Snapshot())
         {
@@ -177,9 +196,12 @@ public sealed class ExtensionExchange(
                 d.Label = entry.Label;
             }
 
-            list[id] = entry != null
-                ? new Terminal(id, "N:" + entry.Number, d.Label, KindStation, true, "", d.CrewId, d.At)
-                : new Terminal(id, "", d.Label, KindStation, false, "この電話機は番号帳にありません", d.CrewId, d.At);
+            list[id] = entry == null
+                ? new Terminal(id, "", d.Label, KindStation, false, "この電話機は番号帳にありません", d.CrewId, d.At)
+                : _book.IsDispatcher(entry)
+                    ? new Terminal(id, "", d.Label, KindStation, false, "司令の電話は開けません", d.CrewId, d.At)
+                    : new Terminal(id, "N:" + entry.Number, d.Label, KindStation, true, "", d.CrewId, d.At,
+                        entry.Place, _book.Site(entry.Place), entry.Phone);
         }
 
         return list;
@@ -200,7 +222,7 @@ public sealed class ExtensionExchange(
         {
             foreach (var leg in call.Legs.Where(l => l.Terminal == null && l.Line.StartsWith("N:")).ToList())
             {
-                if (old.ByNumber(leg.Line[2..]) is { } entry && now.Find(entry) is { } same) leg.Line = "N:" + same.Number;
+                if (old.ByNumber(leg.Line[2..]) is { } entry && now.Find(entry) is { } same && !now.IsDispatcher(same)) leg.Line = "N:" + same.Number;
                 else RemoveLeg(call, leg);
             }
 
@@ -225,7 +247,7 @@ public sealed class ExtensionExchange(
 
     private string LineLabel(string line, Dictionary<string, Terminal> terms) => line switch
     {
-        "D" => "司令",
+        "D" => _book.DispatcherEntry.Phone,
         _ when line.StartsWith("N:") => _book.ByNumber(line[2..])?.Label ?? $"番号 {line[2..]}",
         _ when line.StartsWith("C:") => terms.Values.Where(t => t.Line == line).OrderByDescending(t => t.JoinedUtc).FirstOrDefault()?.Label ?? $"社員番号 {line[2..]}",
         _ => line
@@ -243,7 +265,7 @@ public sealed class ExtensionExchange(
     {
         number = (number ?? "").Trim();
         if (number.Length == 0) return null;
-        if (_book.ByNumber(number) is { } entry) return entry.IsDispatcher ? "D" : "N:" + number;
+        if (_book.ByNumber(number) is { } entry) return _book.IsDispatcher(entry) ? "D" : "N:" + number;
         var crew = "C:" + number;
         return terms.Values.Any(t => t.Line == crew) ? crew : null;
     }
@@ -289,6 +311,13 @@ public sealed class ExtensionExchange(
         var now = clock.GetUtcNow();
         foreach (var call in _calls.Values.ToList())
         {
+            if (call.Intercom && !call.Answered && now - call.Started > RingLife)
+            {
+                _calls.Remove(call.Id);
+                _revision++;
+                continue;
+            }
+
             foreach (var leg in call.Legs.ToList())
             {
                 if (leg.Terminal != null)
@@ -308,8 +337,13 @@ public sealed class ExtensionExchange(
                         _revision++;
                     }
                 }
-                else if (now - leg.Since > RingLife || !terms.Values.Any(t => t.Line == leg.Line && !call.Legs.Any(l => l.Terminal == t.Id)))
-                    RemoveLeg(call, leg);
+                else
+                {
+                    var joined = call.Legs.Select(l => l.Terminal).ToArray();
+                    // 一斉呼出は、呼んだ番号を開いた人がいるあいだだけ
+                    var answerable = call.Page ? Present(terms, leg.Line, joined) : Reachable(terms, leg.Line, joined);
+                    if (now - leg.Since > RingLife || !answerable) RemoveLeg(call, leg);
+                }
             }
 
             EndIfDone(call);
@@ -325,9 +359,11 @@ public sealed class ExtensionExchange(
 
     private void EndIfDone(Call call)
     {
-        var done = call.Page
-            ? !call.Legs.Any(l => l.Owner) || call.Legs.Count < 2
-            : call.Legs.Count < 2 || call.Legs.All(l => l.Terminal == null);
+        var done = call.Intercom
+            ? call.Legs.Count < (call.Answered ? 2 : 1)
+            : call.Page
+                ? !call.Legs.Any(l => l.Owner) || call.Legs.Count < 2
+                : call.Legs.Count < 2 || call.Legs.All(l => l.Terminal == null);
         if (!done) return;
         _calls.Remove(call.Id);
         _revision++;
@@ -340,23 +376,42 @@ public sealed class ExtensionExchange(
         return terms;
     }
 
-    /// <summary>この電話機が話している通話を、ほかはみな保留にする（同時に話せるのは1件だけ）。</summary>
+    /// <summary>この電話機が話している通話を、ほかはみな保留にする（同時に話せるのは1件だけ）。内線は保留にせず抜ける。</summary>
     private void HoldOthers(string terminal, Call? except)
     {
-        foreach (var call in _calls.Values)
+        foreach (var call in _calls.Values.ToList())
         {
             if (call == except) continue;
-            foreach (var leg in call.Legs)
-                if (leg.Terminal == terminal && !leg.Held)
+            foreach (var leg in call.Legs.Where(l => l.Terminal == terminal).ToList())
+            {
+                if (call.Intercom) RemoveLeg(call, leg);
+                else if (!leg.Held)
                 {
                     leg.Held = true;
                     _revision++;
                 }
+            }
+
+            if (call.Intercom) EndIfDone(call);
         }
     }
 
+    /// <summary>話している・呼び出している通話がない（保留は数えない）。</summary>
+    private bool Free(string terminal) => !_calls.Values.Any(c => c.Legs.Any(l => l.Terminal == terminal && !l.Held));
+
     private bool Present(Dictionary<string, Terminal> terms, string line, params string?[] except) =>
         terms.Values.Any(t => t.Line == line && !except.Contains(t.Id));
+
+    /// <summary>その回線の番号帳の行（乗務員の回線・番号帳からなくなった番号は null）。</summary>
+    private PhoneEntry? EntryOf(string line) => line == "D" ? _book.DispatcherEntry
+        : line.StartsWith("N:") ? _book.ByNumber(line[2..])
+        : null;
+
+    private string? SiteOf(string line) => EntryOf(line) is { } entry ? _book.Site(entry.Place) : null;
+
+    /// <summary>その回線の着信に出られる電話機がある（回線の電話機か、同じ場所の電話機。except の接続は数えない）。</summary>
+    private bool Reachable(Dictionary<string, Terminal> terms, string line, params string?[] except) =>
+        Present(terms, line, except) || SiteOf(line) is { } site && terms.Values.Any(t => t.Site == site && !except.Contains(t.Id));
 
     // ---- 操作 ----
 
@@ -370,7 +425,7 @@ public sealed class ExtensionExchange(
             var line = Resolve(number, terms);
             if (line == null) return Result(false, $"番号 {number?.Trim()} は、いま使われていません");
             if (line == me.Line) return Result(false, "自分の番号です");
-            if (!Present(terms, line, id)) return Result(false, $"{LineLabel(line, terms)} には、いま出られる人がいません");
+            if (!Reachable(terms, line, id)) return Result(false, $"{LineLabel(line, terms)} には、いま出られる人がいません");
             if (_calls.Values.Any(c => c.Legs.Any(l => l.Terminal == id) && c.Legs.Any(l => l.Line == line && l.Terminal == null)))
                 return Result(false, $"{LineLabel(line, terms)} を呼び出し中です");
 
@@ -393,7 +448,7 @@ public sealed class ExtensionExchange(
             var terms = Snapshot();
             if (!terms.TryGetValue(id, out var me) || me.Kind != KindDispatcher) return Result(false, "一斉呼出は司令員だけができます");
             if (_calls.Values.Any(c => c.Page && c.Legs.Any(l => l.Owner && l.Terminal == id))) return Result(false, "一斉呼出中です");
-            var stations = _book.Entries.Where(e => e.IsSignal).Select(e => "N:" + e.Number).Where(l => Present(terms, l, id)).ToList();
+            var stations = _book.Entries.Where(e => e.IsSignal && !_book.IsDispatcher(e)).Select(e => "N:" + e.Number).Where(l => Present(terms, l, id)).ToList();
             if (stations.Count == 0) return Result(false, "電話機を開いている駅がありません");
 
             HoldOthers(id, null);
@@ -431,6 +486,64 @@ public sealed class ExtensionExchange(
         }
     }
 
+    /// <summary>代理応答: 同じ場所のほかの番号への着信を、自分の電話機で取る。</summary>
+    public ExtensionResult Pickup(string id, long callId)
+    {
+        lock (_gate)
+        {
+            var terms = Snapshot();
+            if (!terms.TryGetValue(id, out var me)) return Result(false, "内線を使えません（参加していません）");
+            if (!me.CanUse) return Result(false, me.Reason);
+            if (!_calls.TryGetValue(callId, out var call)) return Result(false, "この着信は切れました");
+            if (call.Legs.Any(l => l.Terminal == id)) return Result(false, "この通話には出ています");
+            if (call.Page || call.Intercom || me.Site == null) return Result(false, "この着信は取れません");
+            var leg = call.Legs.FirstOrDefault(l => l.Terminal == null);
+            if (leg == null) return Result(false, "この着信には、ほかの人が出ました");
+            if (leg.Line == me.Line || SiteOf(leg.Line) != me.Site) return Result(false, "この着信は取れません");
+
+            HoldOthers(id, call);
+            var now = clock.GetUtcNow();
+            leg.Line = me.Line;
+            leg.Label = me.Label;
+            leg.Terminal = id;
+            leg.Since = now;
+            call.Budgets[id] = new Budget(now);
+            _revision++;
+            return Result(true, "出ました");
+        }
+    }
+
+    /// <summary>内線: 同じ場所の電話機を一斉に呼び出す。その場所で呼び出し中・通話中なら参加する。</summary>
+    public ExtensionResult Intercom(string id)
+    {
+        lock (_gate)
+        {
+            var terms = Snapshot();
+            if (!terms.TryGetValue(id, out var me)) return Result(false, "内線を使えません（参加していません）");
+            if (!me.CanUse) return Result(false, me.Reason);
+            if (me.Site == null) return Result(false, "この電話機では内線の呼び出しを使えません");
+            var call = _calls.Values.FirstOrDefault(c => c.Intercom && c.Site == me.Site);
+            if (call != null && call.Legs.Any(l => l.Terminal == id)) return Result(true, "内線に出ています");
+            if (call == null && !terms.Values.Any(t => t.Site == me.Site && t.Id != id))
+                return Result(false, "同じ場所に、ほかの電話機がありません");
+
+            HoldOthers(id, call);
+            var now = clock.GetUtcNow();
+            var join = call != null;
+            if (call == null)
+            {
+                call = new Call { Id = ++_serial, Intercom = true, Site = me.Site, Caller = me.Name, Started = now };
+                _calls[call.Id] = call;
+            }
+            else call.Answered = true;
+
+            call.Legs.Add(new Leg { Line = me.Line, Label = me.Name, Terminal = id, Since = now });
+            call.Budgets[id] = new Budget(now);
+            _revision++;
+            return Result(true, join ? "内線に参加しました" : "内線で呼び出しています");
+        }
+    }
+
     public ExtensionResult Hangup(string id, long callId)
     {
         lock (_gate)
@@ -452,6 +565,7 @@ public sealed class ExtensionExchange(
             var terms = Snapshot();
             if (!_calls.TryGetValue(callId, out var call) || call.Legs.FirstOrDefault(l => l.Terminal == id) is not { } leg)
                 return Result(false, "この通話には出ていません");
+            if (call.Intercom && on) return Result(false, "内線は保留にできません");
             if (leg.Held == on) return Result(true, on ? "保留中です" : "通話中です");
             if (!on)
             {
@@ -473,12 +587,14 @@ public sealed class ExtensionExchange(
             if (!_calls.TryGetValue(callId, out var call) || call.Legs.FirstOrDefault(l => l.Terminal == id) is not { } mine)
                 return Result(false, "この通話には出ていません");
             if (call.Page) return Result(false, "一斉呼出は転送できません");
+            if (call.Intercom) return Result(false, "内線は転送できません");
             var other = call.Legs.FirstOrDefault(l => l != mine);
             if (other?.Terminal == null) return Result(false, "相手が出てから転送してください");
             var line = Resolve(number, terms);
             if (line == null) return Result(false, $"番号 {number?.Trim()} は、いま使われていません");
             if (line == other.Line) return Result(false, "相手と同じ番号には転送できません");
-            if (!Present(terms, line, other.Terminal)) return Result(false, $"{LineLabel(line, terms)} には、いま出られる人がいません");
+            // 同じ場所の電話機は、自分と相手を除いて数える
+            if (!Present(terms, line, other.Terminal) && !Reachable(terms, line, id, other.Terminal)) return Result(false, $"{LineLabel(line, terms)} には、いま出られる人がいません");
 
             var now = clock.GetUtcNow();
             RemoveLeg(call, mine);
@@ -506,6 +622,13 @@ public sealed class ExtensionExchange(
             if (budget.Credit < 1) return [];
             budget.Credit -= 1;
             packet.SenderId = id; // なりすましを許さない
+            if (call.Intercom && !call.Answered)
+            {
+                // だれも参加していない内線は、同じ場所の通話していない電話機へ流す（呼び出し音のあいだの声は捨てる）
+                if (now - call.Started < IntercomLead) return [];
+                return Terminals().Values.Where(t => t.Site == call.Site && t.Id != id && Free(t.Id)).Select(t => t.Id).ToList();
+            }
+
             return call.Legs.Where(l => l.Terminal != null && l.Terminal != id && !l.Held).Select(l => l.Terminal!).Distinct().ToList();
         }
     }
@@ -521,15 +644,14 @@ public sealed class ExtensionExchange(
             var links = HandsetLinks(terms);
             var now = clock.GetUtcNow();
 
-            // 電話帳: 番号帳で電話帳が ○ の電話機（番号帳の並び）。誰もいなくても初めから並べる。ワンタッチは初めの32件だけ、携帯の電話帳はみな。
+            // 電話帳: 番号帳で電話帳が ○ の電話機（番号帳の並び）。誰もいなくても初めから並べる。
             // 乗務員は載せない（下の一覧から選ぶか、社員番号を押す）
-            var directory = _book.Entries.Where(e => e.Listed).Select(e => new ExtensionEntry
-            {
-                Number = e.Number,
-                Label = e.Label,
-                Kind = e.IsDispatcher ? KindDispatcher : KindStation,
-                Present = Present(terms, e.IsDispatcher ? "D" : "N:" + e.Number)
-            }).ToList();
+            // 出られる人がいるかは見る人ごとに違う（同じ場所の電話機は本人を除く）ので、電話機のある回線と、場所ごとの台数を先に数える
+            var onLine = terms.Values.Select(t => t.Line).ToHashSet();
+            var onSite = terms.Values.Where(t => t.Site != null).GroupBy(t => t.Site!).ToDictionary(g => g.Key, g => g.Count());
+            var listed = _book.Entries.Where(e => e.Listed)
+                .Select(e => (Entry: e, Line: _book.IsDispatcher(e) ? "D" : "N:" + e.Number, Site: _book.Site(e.Place)))
+                .ToList();
 
             // 乗務員の一覧: いま参加している運転士・車掌（列番の順。列番のない人は後ろ）。番号は社員番号
             var crew = terms.Values.Where(t => t.Line.StartsWith("C:"))
@@ -545,6 +667,12 @@ public sealed class ExtensionExchange(
                 foreach (var call in _calls.Values.OrderBy(c => c.Id))
                 {
                     var mine = call.Legs.FirstOrDefault(l => l.Terminal == me.Id);
+                    if (call.Intercom)
+                    {
+                        if (mine != null) calls.Add(IntercomCall(call, mine, now));
+                        continue;
+                    }
+
                     var ringing = mine == null && me.Line.Length > 0 ? call.Legs.FirstOrDefault(l => l.Terminal == null && l.Line == me.Line) : null;
                     if (mine == null && ringing == null) continue;
                     var others = call.Legs.Where(l => l != mine && l != ringing).ToList();
@@ -594,24 +722,86 @@ public sealed class ExtensionExchange(
                     });
                 }
 
+                // 同じ場所のほかの番号への着信（自分がかけた通話は除く）
+                var nearby = new List<ExtensionNearby>();
+                if (me.Site != null)
+                    foreach (var call in _calls.Values.Where(c => !c.Page && !c.Intercom && !c.Legs.Any(l => l.Terminal == me.Id)).OrderBy(c => c.Id))
+                    {
+                        if (call.Legs.FirstOrDefault(l => l.Terminal == null) is not { } ring || ring.Line == me.Line || SiteOf(ring.Line) != me.Site) continue;
+                        var from = call.Legs.FirstOrDefault(l => l != ring);
+                        nearby.Add(new ExtensionNearby
+                        {
+                            CallId = call.Id,
+                            Number = LineNumber(ring.Line),
+                            Label = EntryOf(ring.Line)!.Phone,
+                            Peer = from?.Label ?? "",
+                            PeerNumber = from != null ? LineNumber(from.Line) : "",
+                            Seconds = (int)Math.Max(0, (now - ring.Since).TotalSeconds)
+                        });
+                    }
+
+                // 同じ場所で始まっている内線（自分が参加していないもの）
+                ExtensionIntercom? intercom = null;
+                if (me.Site != null && _calls.Values.FirstOrDefault(c => c.Intercom && c.Site == me.Site && !c.Legs.Any(l => l.Terminal == me.Id)) is { } open)
+                {
+                    var hear = !open.Answered && Free(me.Id);
+                    intercom = new ExtensionIntercom
+                    {
+                        CallId = open.Id,
+                        Caller = open.Caller,
+                        Speakers = hear ? open.Legs.Select(l => l.Terminal!).ToList() : new(),
+                        Hear = hear,
+                        Answered = open.Answered,
+                        Count = open.Legs.Count
+                    };
+                }
+
+                var number = me.Line.Length > 0 ? LineNumber(me.Line) : "";
                 views[me.Id] = new ExtensionState
                 {
                     Revision = _revision,
                     SelfId = me.Id,
                     Label = me.Label,
-                    Number = me.Line.Length > 0 ? LineNumber(me.Line) : "",
+                    Number = number,
                     Kind = me.Kind,
                     CanUse = me.CanUse,
                     Reason = me.Reason,
                     HandsetLinked = links.ContainsKey(me.Id),
                     Calls = calls,
-                    Directory = directory.Where(d => !(me.Line.Length > 0 && LineNumber(me.Line) == d.Number)).ToList(),
-                    Crew = crew.Where(d => me.Line != "C:" + d.Number).ToList()
+                    Directory = listed.Where(d => !(me.Line.Length > 0 && number == d.Entry.Number)).Select(d => new ExtensionEntry
+                    {
+                        Number = d.Entry.Number,
+                        Label = d.Entry.Label,
+                        Kind = d.Line == "D" ? KindDispatcher : KindStation,
+                        Present = onLine.Contains(d.Line)
+                            || d.Site != null && onSite.GetValueOrDefault(d.Site) > (me.Site == d.Site ? 1 : 0)
+                    }).ToList(),
+                    Crew = crew.Where(d => me.Line != "C:" + d.Number).ToList(),
+                    Place = me.Place,
+                    CanIntercom = me.Site != null,
+                    Nearby = nearby,
+                    Intercom = intercom,
+                    Shortcuts = me.Line == "D" || me.Line.StartsWith("N:") ? _book.Shortcuts(number) : new()
                 };
             }
 
             return views;
         }
+    }
+
+    /// <summary>参加している内線の表示。</summary>
+    private static ExtensionCall IntercomCall(Call call, Leg mine, DateTimeOffset now)
+    {
+        var others = call.Legs.Where(l => l != mine).Select(l => l.Label).ToList();
+        return new ExtensionCall
+        {
+            Id = call.Id,
+            Status = "talking",
+            IsIntercom = true,
+            Peer = others.Count > 0 ? string.Join("、", others) : "呼び出し中",
+            Parties = call.Legs.Select(l => new ExtensionParty { Id = l.Terminal!, Label = l.Label }).ToList(),
+            Seconds = (int)Math.Max(0, (now - mine.Since).TotalSeconds)
+        };
     }
 
     /// <summary>スマホの受話器（スマホの接続ID → 結んでいる PC の接続ID か null）。</summary>

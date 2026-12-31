@@ -23,6 +23,9 @@
     <Compile Include="..\Gokko.Client\Pantograph.cs" Link="Client\Pantograph.cs" />
     <Compile Include="..\Gokko.Client\MonitorControl.cs" Link="Client\MonitorControl.cs" />
     <Compile Include="..\Gokko.Client\AspectResize.cs" Link="Client\AspectResize.cs" />
+    <!-- 内線電話の画像の座標表を読む（ClientCheck.cs で、表そのものも確かめる） -->
+    <Compile Include="..\Gokko.Client\PhoneFaces.cs" Link="Client\PhoneFaces.cs" />
+    <EmbeddedResource Include="..\Gokko.Server\wwwroot\extension\phonekeys.json" LogicalName="Gokko.Client.Phone.phonekeys.json" />
     <Compile Include="..\Gokko.Client\StationDeviceSize.cs" Link="Client\StationDeviceSize.cs" />
     <Compile Include="..\Gokko.Client\OpenDoorSides.cs" Link="Client\OpenDoorSides.cs" />
     <Compile Include="..\Gokko.Client\CrewSpeedCap.cs" Link="Client\CrewSpeedCap.cs" />
