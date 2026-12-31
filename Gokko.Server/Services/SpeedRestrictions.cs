@@ -61,6 +61,7 @@ public sealed class SpeedRestrictions
     /// <summary>駅名 → 館浜からのキロ程（Data/StationKm.csv）。</summary>
     private readonly Dictionary<string, double> _km = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(string Type, Dir Dir, int Zone), (double Length, double Speed)> _sections = new();
+    private readonly ConcurrentDictionary<(Dir Dir, int Zone), double> _leads = new();
 
     /// <summary>軌道回路の長さ（m）。起動のときに AiTrains のものを入れる。なければ駅間距離だけで見込む。</summary>
     public Func<string, double>? CircuitLength { get; set; }
@@ -219,7 +220,7 @@ public sealed class SpeedRestrictions
             if (info.Dir == Services.Dir.Up) stations.Reverse();
             (list ??= []).Add(new SpeedRestrictionView
             {
-                Id = r.Id, Label = Label(r.Zone, r.Dir), Stations = stations, Kmh = r.Kmh, Reason = r.Reason, Inside = inside, Lifted = isLifted
+                Id = r.Id, Label = Label(r.Zone, r.Dir), Stations = stations, Kmh = r.Kmh, Reason = r.Reason, Lead = LeadOf(info.Dir, r.Zone), Inside = inside, Lifted = isLifted
             });
         }
         foreach (var r in rules) Add(r, false);
@@ -333,6 +334,17 @@ public sealed class SpeedRestrictions
     private double SectionLength(Dir dir, int zone, double distance) =>
         LineLength(dir, zone) is { } line && Line.CircuitsOfZone(zone).All(c => c.StartsWith("上り") || c.StartsWith("下り"))
             ? line : Math.Max(100, distance - (StationLength(dir, zone - 1) + StationLength(dir, zone + 1)) / 2);
+
+    /// <summary>駅構内の範囲の先頭から停止位置までの見込み（m）。場内の進路のうち一番長いものとし、進路がない駅は本線の軌道回路の長さ。駅間は 0。</summary>
+    private double LeadOf(Dir dir, int zone) => _leads.GetOrAdd((dir, zone), key =>
+    {
+        if (key.Zone % 2 != 0) return 0;
+        double route = 0;
+        if (CircuitLength is { } lengthOf && Line.StationAtZone(key.Zone) is { } id && _rail.Stations.TryGetValue(id, out var station))
+            foreach (var defs in station.Routes[key.Dir].Arrive.Values)
+                route = Math.Max(route, defs.SelectMany(d => d.Circuits).Distinct().Where(c => Line.ZoneOfCircuit(c) == key.Zone).Sum(lengthOf));
+        return Math.Max(route, LineLength(key.Dir, key.Zone) ?? 0) is > 0 and var known ? Math.Max(400, known + 50) : 500; // 長さの分からない回路は短めの決め打ちなので、下限を置く
+    });
 
     private double StationLength(Dir dir, int zone) => LineLength(dir, zone) ?? 300;
 

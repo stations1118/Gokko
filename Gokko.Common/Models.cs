@@ -373,6 +373,9 @@ public sealed class SpeedRestrictionView
     public int Kmh { get; set; }
     public string Reason { get; set; } = "";
 
+    /// <summary>駅構内の範囲の先頭から停止位置までの見込み（m。長めに見る）。駅間は 0。車掌モードの自動運転が減速する位置に使う。</summary>
+    public double Lead { get; set; }
+
     /// <summary>範囲に入っている（false なら、この先）。</summary>
     public bool Inside { get; set; }
 
