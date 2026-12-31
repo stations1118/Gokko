@@ -329,6 +329,86 @@ public static partial class RelayCheck
             b.Need(b.Set.Count == 0 && b.Request("5") == "", "どの進路も残らない");
         });
 
+        // ---- 解放の鍵（電子連動装置の画面の操作: insert → turn R → turn N → remove） ----
+        foreach (var file in Directory.GetFiles(Path.Combine(root, "Gokko.Server", "wwwroot", "denshirendo", "stations"), "*.json").OrderBy(f => f))
+        {
+            var id = Path.GetFileNameWithoutExtension(file);
+            Board Keyed(bool adminLocal)
+            {
+                var b = new Board(root, id, false, "denshirendo", key: false) { AdminLocal = adminLocal };
+                b.Op("key", "insert"); b.Op("key", "turn", "R"); b.Wait(1);
+                b.Need(b.Key == (true, "R", adminLocal), $"鍵を R にした状態が {b.Key}");
+                return b;
+            }
+            void Back(Board b)
+            {
+                b.Op("key", "turn", "N");
+                b.Need(b.Key == (true, "N", false), $"鍵が N に戻らない（{b.Key}）");
+                b.Op("key", "remove");
+                b.Need(b.Key == (false, "N", false), $"鍵が抜けない（{b.Key}）");
+            }
+            yield return ($"電子連動装置 {id}: 駅扱から CTC に戻せる", () => Back(Keyed(true)));
+            yield return ($"電子連動装置 {id}: 許可待ちから CTC に戻せる。許可されたあとも戻せる", () =>
+            {
+                Back(Keyed(false));
+                var b = Keyed(false);
+                b.AdminLocal = true; b.Wait(1);
+                b.Need(b.Key == (true, "R", true), $"許可されたのに駅扱にならない（{b.Key}）");
+                Back(b);
+            });
+            yield return ($"電子連動装置 {id}: 接近の列車がいる間に CTC に戻すと、鍵は抜け、時素のあと進路が解ける", () =>
+            {
+                var b = Keyed(true);
+                bool Plain(RelayRoute r, string c) => !r.Circuits.Contains(c) && !r.ApproachIf.Any(a => a.Circuits.Contains(c));
+                var r = b.Data.Routes.First(r => r.Dest != null && r.Approach.Any(c => Plain(r, c)));
+                b.Directions(r); b.Take(r);
+                b.Occ(r.Approach.First(c => Plain(r, c))); b.Wait(1);
+                Back(b);
+                var sec = r.ApproachTime ?? b.Data.ApproachTime;
+                b.Need(b.Set.Contains(r.Name) && b.Timer(r.Name), $"{r.Name} に時素がかからない");
+                b.Wait(sec + 1);
+                b.Need(!b.Set.Contains(r.Name), $"{sec}秒たっても {r.Name} が解けない");
+            });
+        }
+
+        // ---- 接近鎖錠は、一度でも進行にした進路だけにかける ----
+        yield return ("館浜 5LB: てこを倒したまま列車が着点に入り、一度も進行にならずに戻すと、次の列車が接近にいてもすぐ解ける", () =>
+        {
+            var b = Open("TH76");
+            b.Lever("5", "L"); b.Dest("B"); b.Until("5LB", 10);
+            b.Run("TH76_27T", 3, "TH76_26イT TH76_27T", 3, "TH76_26イT", 2, "TH76_25T TH76_26イT", 3, "TH76_25T", 2,
+                "TH76_23T TH76_25T", 3, "TH76_23T", 2, "TH76_23T TH76_5LBT", 3, "TH76_5LBT", 3);
+            b.Need(b.Sig("5") == "L" && b.Set.Contains("5LB") && !b.Go("5LB"), "前提: てこは L のまま、5LB は残って停止");
+            b.Run("TH76_5LBT 下り9T", 5, "TH76_5LBT 下り7T", 5);
+            b.Lever("5", "N");
+            b.Need(!b.Set.Contains("5LB") && !b.Timer("5LB"), "5LB がすぐ解けない（時素が出る）");
+            b.Occ("TH76_5LBT 下り7T TH76_5LDT");
+            b.Directions(b.Data.Routes.First(r => r.Name == "4R"));
+            b.Lever("4", "R"); b.Dest("S"); b.Until("4R", 6);
+        });
+        yield return ("館浜 5LB: 進行にした進路は、接近に列車がいて戻すと60秒の時素で解ける", () =>
+        {
+            var b = Open("TH76");
+            b.Lever("5", "L"); b.Dest("B"); b.Until("5LB", 10);
+            b.Occ(near); b.Wait(1); b.Lever("5", "N");
+            b.Need(b.Timer("5LB"), "時素がかからない");
+            b.Wait(59); b.Need(b.Set.Contains("5LB"), "59秒で解けた");
+            b.Wait(2); b.Need(!b.Set.Contains("5LB"), "61秒でも解けない");
+        });
+        yield return ("館浜 5LB: 進行にしたあと、一斉停止や着点の在線で停止になってから戻しても、時素がかかる", () =>
+        {
+            foreach (var allStop in new[] { true, false })
+            {
+                var b = Open("TH76");
+                b.Lever("5", "L"); b.Dest("B"); b.Until("5LB", 10);
+                if (allStop) { b.Op("allStop", "", "R"); b.Occ(near); }
+                else b.Occ($"TH76_5LBT {near}");
+                b.Wait(2); b.Need(!b.Go("5LB"), "前提: 停止になる");
+                b.Lever("5", "N");
+                b.Need(b.Set.Contains("5LB") && b.Timer("5LB"), $"{(allStop ? "一斉停止" : "着点の在線")}で停止にしたあと、時素がかからない");
+            }
+        });
+
         // ---- 変えていない決まり ----
         yield return ("館浜: てこを倒したまま列車が全部通り抜けたら、信号はまた進行になる", () =>
         {
@@ -551,6 +631,10 @@ public static partial class RelayCheck
         public HashSet<string>? Neighbor;   // 隣の駅の開通している進路（null は分からない）
         public Dictionary<string, string>? NeighborPoints;   // 隣の駅の転てつ器の向き（駅ID_番号）
         public Action? OnTick;   // 待っている間の、1回ごとの検査
+        public bool AdminLocal = true;   // 管理画面でこの駅が「駅扱い」になっているか（人間卒業モードの盤では、いつも false）
+        /// <summary>解放の鍵（刺さっているか・位置）と、駅扱いになっているか。</summary>
+        public (bool Inserted, string Pos, bool Local) Key => (_state.GetProperty("key").GetProperty("inserted").GetBoolean(),
+            _state.GetProperty("key").GetProperty("pos").GetString()!, _state.GetProperty("local").GetBoolean());
         /// <summary>転換中でない転てつ器（状態を読むより速い）。</summary>
         public Dictionary<string, string> Settled => _s.TidPoints();
         public bool NoGame;   // ゲームの一覧に、盤の進路が載らない
@@ -573,7 +657,7 @@ public static partial class RelayCheck
             var text = File.ReadAllText(Path.Combine(root, "Gokko.Server", "wwwroot", screen, "stations", station + ".json"));
             var data = JsonSerializer.Deserialize<RelayStationData>(text, new JsonSerializerOptions
                 { PropertyNameCaseInsensitive = true, ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true })!;
-            _s = new RelayStation(data, text, () => !graduate, sectionDir: _ => SecDir, claims: claims, graduateAllowed: () => graduate, clock: () => _now);
+            _s = new RelayStation(data, text, () => !graduate && AdminLocal, sectionDir: _ => SecDir, claims: claims, graduateAllowed: () => graduate, clock: () => _now);
             ReadLamps(text);
             if (graduate) Op("graduate", "on");
             else if (key) { Op("key", "insert"); Op("key", "turn", "R"); }

@@ -29,7 +29,9 @@ public static class CallOnCoupleCheck
             w.At("777", Before); w.Run(6);
             need(!w.Panel(Daidoji, "28L") && !w.Auto(Daidoji, "28L"), "てこを倒さないのに、番線へ入る 28L が開いた");
             w.Op("TH65", "cap", "s:12LZ"); w.Op("TH65", "signal", "12LZ", "L"); w.Run(1.5);
-            need(w.Panel(Daidoji, "28L"), "誘導てこを倒しても 28L が開かない");
+            need(!w.Panel(Daidoji, "28L"), "着点を押す前に 28L が開いた");
+            w.Op("TH65", "dest", "4"); w.Run(1.5);
+            need(w.Panel(Daidoji, "28L"), "誘導てこを倒して着点を押しても 28L が開かない");
         }
 
         var cases = new (string Name, TimeSpan Time, Action<PanelOpposingCheck.World, Action<bool, string>> Play)[]
