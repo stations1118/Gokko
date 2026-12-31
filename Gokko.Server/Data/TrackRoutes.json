@@ -167,7 +167,27 @@
           { "fromCircuit": "TH65_XT", "fromLabel": "X線", "to": 3, "routes": ["31LC", "27L"] },
           { "fromCircuit": "TH65_XT", "fromLabel": "X線", "to": 4, "routes": ["31LD", "28L"] },
           { "fromCircuit": "TH65_XT", "fromLabel": "X線", "to": 5, "routes": ["31L5"] },
-          { "fromCircuit": "TH65_XT", "fromLabel": "X線", "to": 6, "routes": ["31L6"] }
+          { "fromCircuit": "TH65_XT", "fromLabel": "X線", "to": 6, "routes": ["31L6"] },
+          // 5・6番線へ: Y線からは E線経由が先。E線からの入換は下りだけに書く（上りに足すと、E線にいる上りの列車の扱いが変わる）
+          { "fromCircuit": "TH65_YT", "fromLabel": "入換Y線", "to": 5, "routes": ["32LE", "29L5"], "requireFree": ["TH65_ET"], "via": "E線" },
+          { "fromCircuit": "TH65_YT", "fromLabel": "入換Y線", "to": 5, "routes": ["32L5"] },
+          { "fromCircuit": "TH65_YT", "fromLabel": "入換Y線", "to": 6, "routes": ["32LE", "29L6"], "requireFree": ["TH65_ET"], "via": "E線" },
+          { "fromCircuit": "TH65_YT", "fromLabel": "入換Y線", "to": 6, "routes": ["32L6"] },
+          { "fromCircuit": "TH65_ET", "fromLabel": "E線", "to": 5, "routes": ["29L5"] },
+          { "fromCircuit": "TH65_ET", "fromLabel": "E線", "to": 6, "routes": ["29L6"] },
+          // 5・6番線（留置線）から: Y線・X線・E線へ出て、向きを変えてから番線へ
+          { "fromCircuit": "TH65_5T", "fromLabel": "5番線", "to": 3, "routes": ["25RY"], "then": ["32LC"], "via": "Y線" },
+          { "fromCircuit": "TH65_5T", "fromLabel": "5番線", "to": 4, "routes": ["25RY"], "then": ["32LD"], "via": "Y線" },
+          { "fromCircuit": "TH65_5T", "fromLabel": "5番線", "to": 3, "routes": ["25RX"], "then": ["31LC", "27L"], "via": "X線" },
+          { "fromCircuit": "TH65_5T", "fromLabel": "5番線", "to": 4, "routes": ["25RX"], "then": ["31LD", "28L"], "via": "X線" },
+          { "fromCircuit": "TH65_5T", "fromLabel": "5番線", "to": 3, "routes": ["25RE"], "then": ["29LC"], "via": "E線" },
+          { "fromCircuit": "TH65_5T", "fromLabel": "5番線", "to": 4, "routes": ["25RE"], "then": ["29LD"], "via": "E線" },
+          { "fromCircuit": "TH65_6T", "fromLabel": "6番線", "to": 3, "routes": ["26RY"], "then": ["32LC"], "via": "Y線" },
+          { "fromCircuit": "TH65_6T", "fromLabel": "6番線", "to": 4, "routes": ["26RY"], "then": ["32LD"], "via": "Y線" },
+          { "fromCircuit": "TH65_6T", "fromLabel": "6番線", "to": 3, "routes": ["26RX"], "then": ["31LC", "27L"], "via": "X線" },
+          { "fromCircuit": "TH65_6T", "fromLabel": "6番線", "to": 4, "routes": ["26RX"], "then": ["31LD", "28L"], "via": "X線" },
+          { "fromCircuit": "TH65_6T", "fromLabel": "6番線", "to": 3, "routes": ["26RE"], "then": ["29LC"], "via": "E線" },
+          { "fromCircuit": "TH65_6T", "fromLabel": "6番線", "to": 4, "routes": ["26RE"], "then": ["29LD"], "via": "E線" }
         ],
         // 大道寺止めの入換: 3・4番線から入換Y線（既定）・E線へ
         // Y線へは、Y線から入換するときと同じく E線経由（番線→E線 2xRE、E線→Y線 30R）を既定にし、E線に列車がいれば直接（2xRY）
@@ -212,7 +232,30 @@
           { "fromCircuit": "TH65_5T", "fromLabel": "5番線", "to": 1, "routes": ["25RY"], "then": ["32LA"], "via": "Y線" },
           { "fromCircuit": "TH65_5T", "fromLabel": "5番線", "to": 2, "routes": ["25RY"], "then": ["32LB"], "via": "Y線" },
           { "fromCircuit": "TH65_5T", "fromLabel": "5番線", "to": 1, "routes": ["25RX"], "then": ["31LA"], "via": "X線" },
-          { "fromCircuit": "TH65_5T", "fromLabel": "5番線", "to": 2, "routes": ["25RX"], "then": ["31LB"], "via": "X線" }
+          { "fromCircuit": "TH65_5T", "fromLabel": "5番線", "to": 2, "routes": ["25RX"], "then": ["31LB"], "via": "X線" },
+          // 5・6番線へ Y線から（E線経由が先）。5・6番線から: Y線・X線・E線へ出て、向きを変えてから番線へ（E線から1番線への進路はない）
+          { "fromCircuit": "TH65_YT", "fromLabel": "入換Y線", "to": 5, "routes": ["32LE", "29L5"], "requireFree": ["TH65_ET"], "via": "E線" },
+          { "fromCircuit": "TH65_YT", "fromLabel": "入換Y線", "to": 5, "routes": ["32L5"] },
+          { "fromCircuit": "TH65_YT", "fromLabel": "入換Y線", "to": 6, "routes": ["32LE", "29L6"], "requireFree": ["TH65_ET"], "via": "E線" },
+          { "fromCircuit": "TH65_YT", "fromLabel": "入換Y線", "to": 6, "routes": ["32L6"] },
+          { "fromCircuit": "TH65_5T", "fromLabel": "5番線", "to": 3, "routes": ["25RY"], "then": ["32LC"], "via": "Y線" },
+          { "fromCircuit": "TH65_5T", "fromLabel": "5番線", "to": 4, "routes": ["25RY"], "then": ["32LD"], "via": "Y線" },
+          { "fromCircuit": "TH65_5T", "fromLabel": "5番線", "to": 3, "routes": ["25RX"], "then": ["31LC", "27L"], "via": "X線" },
+          { "fromCircuit": "TH65_5T", "fromLabel": "5番線", "to": 4, "routes": ["25RX"], "then": ["31LD", "28L"], "via": "X線" },
+          { "fromCircuit": "TH65_5T", "fromLabel": "5番線", "to": 2, "routes": ["25RE"], "then": ["29LB"], "via": "E線" },
+          { "fromCircuit": "TH65_5T", "fromLabel": "5番線", "to": 3, "routes": ["25RE"], "then": ["29LC"], "via": "E線" },
+          { "fromCircuit": "TH65_5T", "fromLabel": "5番線", "to": 4, "routes": ["25RE"], "then": ["29LD"], "via": "E線" },
+          { "fromCircuit": "TH65_6T", "fromLabel": "6番線", "to": 1, "routes": ["26RY"], "then": ["32LA"], "via": "Y線" },
+          { "fromCircuit": "TH65_6T", "fromLabel": "6番線", "to": 2, "routes": ["26RY"], "then": ["32LB"], "via": "Y線" },
+          { "fromCircuit": "TH65_6T", "fromLabel": "6番線", "to": 3, "routes": ["26RY"], "then": ["32LC"], "via": "Y線" },
+          { "fromCircuit": "TH65_6T", "fromLabel": "6番線", "to": 4, "routes": ["26RY"], "then": ["32LD"], "via": "Y線" },
+          { "fromCircuit": "TH65_6T", "fromLabel": "6番線", "to": 1, "routes": ["26RX"], "then": ["31LA"], "via": "X線" },
+          { "fromCircuit": "TH65_6T", "fromLabel": "6番線", "to": 2, "routes": ["26RX"], "then": ["31LB"], "via": "X線" },
+          { "fromCircuit": "TH65_6T", "fromLabel": "6番線", "to": 3, "routes": ["26RX"], "then": ["31LC", "27L"], "via": "X線" },
+          { "fromCircuit": "TH65_6T", "fromLabel": "6番線", "to": 4, "routes": ["26RX"], "then": ["31LD", "28L"], "via": "X線" },
+          { "fromCircuit": "TH65_6T", "fromLabel": "6番線", "to": 2, "routes": ["26RE"], "then": ["29LB"], "via": "E線" },
+          { "fromCircuit": "TH65_6T", "fromLabel": "6番線", "to": 3, "routes": ["26RE"], "then": ["29LC"], "via": "E線" },
+          { "fromCircuit": "TH65_6T", "fromLabel": "6番線", "to": 4, "routes": ["26RE"], "then": ["29LD"], "via": "E線" }
         ],
         // 大道寺止めの入換: 1・2・3番線から入換Y線（既定）・E線へ
         // 2・3番線から Y線へは E線経由（2xRE＋30R）を既定にし、E線に列車がいれば直接（2xRY）。1番線から E線へは進路がないので直接だけ
@@ -229,7 +272,8 @@
       "notes": [
         "場内は上下とも2段（上り 1RA/1RB/1RC＋2R/3R/4R、下り 13LC/13LD＋11L/12L）",
         "上りの4番線発（10R）は、下りで着いた列車の折り返し",
-        "入換Y線とホームの間は、どちら向きも E線経由を既定にする（Y線→E線 32LE→番線 29L*、番線 2xRE→E線→Y線 30R）。E線に列車がいれば直接（32L*／2xRY）"
+        "入換Y線とホームの間は、どちら向きも E線経由を既定にする（Y線→E線 32LE→番線 29L*、番線 2xRE→E線→Y線 30R）。E線に列車がいれば直接（32L*／2xRY）",
+        "5・6番線と番線の間は、X線・Y線・E線のどれかで向きを変えて移る（E線は2両まで）"
       ]
     },
     {

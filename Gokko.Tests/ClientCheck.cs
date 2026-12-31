@@ -18,6 +18,7 @@ namespace Gokko.Tests;
 ///   - 速度制限のパターン（P）が制限の手前から曲線を抜けるまで出ていて、停目の手前で「停P」になっても（新野崎→江ノ原の実走記録）、力行と惰行を繰り返さない
 ///   - 着時刻に何時間もの余裕がある（ゲームの時計と違う列番のシナリオの時刻）・分からないときも、制限速度いっぱいまで力行する
 ///   - 理由の分からない P では力行しない。「停P」では停止信号を越えない。「接近」では B5
+/// ・運転停車の発車: ダイヤ運転中はサーバーの発車時刻（シナリオの時刻は見ない）。時刻がなければブザーでだけ出る。ほかはシナリオの時刻
 /// </summary>
 public static class ClientCheck
 {
@@ -187,6 +188,24 @@ public static class ClientCheck
             Expect(r.Pos > 100 && r.Pos < 150, $"停P で 150m 先が停止信号なら、信号を越えずに止まる（止まった所 {r.Pos:0.0}m）");
         }
 
+        // 運転停車の発車（ゲームの時計は 23:20）
+        {
+            var now = new TimeSpan(23, 20, 0);
+            var past = new TimeSpan(23, 0, 0);
+            var future = new TimeSpan(23, 40, 0);
+            var later = OperationStop(now, past, _ => new TimeSpan(23, 25, 0));
+            Expect(later.Power == 0 && later.Note.Contains("発車まで 300秒"), $"運転停車: サーバーの発車時刻が先なら待つ（力行 {later.Power}、{later.Note}）");
+            var passed = OperationStop(now, future, _ => new TimeSpan(23, 19, 0));
+            Expect(passed.Power > 0, $"運転停車: サーバーの発車時刻を過ぎていれば出る（力行 {passed.Power}、{passed.Note}）");
+            var unknown = OperationStop(now, past, _ => null);
+            Expect(unknown.Power == 0 && unknown.Note == "発車の合図（ブザー）を待っています" && unknown.Buzzed > 0,
+                $"運転停車: サーバーの時刻がなければブザーでだけ出る（力行 {unknown.Power}、{unknown.Note}、ブザーのあと {unknown.Buzzed}）");
+            var gone = OperationStop(now, past, null);
+            var waiting = OperationStop(now, future, null);
+            Expect(gone.Power > 0 && waiting.Power == 0 && waiting.Note.Contains("発車まで 1200秒"),
+                $"運転停車: ダイヤ運転でなければシナリオの時刻（過ぎた {gone.Power}、先 {waiting.Note}）");
+        }
+
         Console.WriteLine($"クライアントの自動運転: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
         foreach (var b in bad) Console.WriteLine($"  ✗ {b}");
         return bad.Count == 0 ? 0 : 1;
@@ -244,6 +263,25 @@ public static class ClientCheck
         var stop = new StopDistance(null).Update(new StopDistanceInput(500, speed, 6,
             list.Select(x => new GameStop(x.Name, x.StopPosName, true, x.TotalLength)).ToList(), [], []));
         return new AutoDriver().Step(s, raw, [], stop, false, false, 0);
+    }
+
+    /// <summary>
+    /// 運転停車の駅（0m）に止まっていて、ドアは閉まっている。1周期目の力行と状態、そのあとブザーを鳴らした周期の力行を返す。
+    /// scenario はシナリオの発車時刻、planDeparture は自動運転に渡す発車時刻。
+    /// </summary>
+    private static (int Power, string Note, int Buzzed) OperationStop(TimeSpan now, TimeSpan scenario, Func<string, TimeSpan?>? planDeparture)
+    {
+        var list = Stations(1000, now, now + TimeSpan.FromSeconds(100));
+        list[0].stopType = StopType.StopForOperation;
+        list[0].DepTime = scenario;
+        var (s, raw) = Game(list, 0, 0, 0, 5, now, new Cond(100, -1, -1, "無表示", -1));
+        var stop = new StopDistance(null).Update(new StopDistanceInput(0, 0, 6,
+            list.Select(x => new GameStop(x.Name, x.StopPosName, true, x.TotalLength)).ToList(), [], []));
+        var auto = new AutoDriver();
+        var (power, _) = auto.Step(s, raw, [], stop, false, false, 0, planDeparture: planDeparture);
+        var note = auto.Note;
+        var (buzzed, _) = auto.Step(s, raw, [], stop, true, false, 100, planDeparture: planDeparture);
+        return (power, note, buzzed);
     }
 
     private static List<Station> Stations(double length, TimeSpan start, TimeSpan arrival) =>

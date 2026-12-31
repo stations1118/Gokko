@@ -12,11 +12,11 @@ namespace Gokko.Server.Services;
 //  ・総括制御: 第一場内のてこを倒して番線の着点を押すと、第二場内もいっしょに開通する（進路の through）。第二場内は、第一場内のてこを戻しても
 //    開通と現示を保つ。列車が入ると、ふつうの進路と同じく通り終わった区分から解ける。第二場内のてこを倒して戻しても解ける
 //  ・進路てこ式（藤江など。着点ボタンがない駅）: 進路の dest を書かない。てこを倒すだけで、その向きの進路を構成する（12 を R で 12R、L で 12L）
-//  ・接近区間に列車がいるときに戻すと、時素（進路の approachTime 秒）が過ぎてから解ける。時素の間に列車が進路に入ったら進路区分鎖錠に移る
+//  ・接近区間に列車がいるときに戻すと、時素（進路の approachTime 秒）が過ぎてから解ける（一度も進行にしていない進路は、すぐ解ける）。時素の間に列車が進路に入ったら進路区分鎖錠に移る
 //  ・進路区分鎖錠: 列車が進路に入ってから戻すと、列車が通り終わった区分から解ける。列車がいる区分と、その先の区分は鎖錠したまま
 //    列車が入ったあとに戻したてこ（着点ボタン式）を倒し直しても、前の進路は生き返らない。着点ボタンを押した次の進路が、要る回路と転てつ器が解けしだい開通する
 //  ・誘導てこ（進路の callOn）: 倒すと（dest のある進路は、続けて着点ボタンを押すと）、入換信号機（進路の gameName）をゲームに開通させる。着点の番線の在線だけを
-//    無視し、転てつ器の向き・競合する進路・ほかの回路の在線は、ふつうの進路と同じに確かめる。はじめはキャップをかぶせておく
+//    無視し（着点が番線でない進路は ignoreTrack を false にして、何も無視しない）、転てつ器の向き・競合する進路・ほかの回路の在線は、ふつうの進路と同じに確かめる。はじめはキャップをかぶせておく
 //  ・保留鎖錠は入れない
 //  ・一斉停止: 全部の信号が停止になる。進路は残る
 
@@ -128,8 +128,10 @@ public sealed class RelayRoute
     [JsonIgnore] public string Game => GameName ?? Name;
     /// <summary>誘導の進路: 着点の番線に列車がいても開通する。</summary>
     public bool CallOn { get; set; }
-    /// <summary>誘導の進路が在線を無視する回路（着点の番線）。誘導でない進路は null。</summary>
-    [JsonIgnore] public string? CallOnTrack => CallOn ? Circuits.LastOrDefault(c => !Overrun.Contains(c)) : null;
+    /// <summary>誘導の進路で、着点の在線を無視するか。着点が番線でない進路（着点 LC・LD は転てつ器の回路）は false。</summary>
+    public bool IgnoreTrack { get; set; } = true;
+    /// <summary>誘導の進路が在線を無視する回路（着点の番線）。誘導でない進路と、着点が番線でない進路は null。</summary>
+    [JsonIgnore] public string? CallOnTrack => CallOn && IgnoreTrack ? Circuits.LastOrDefault(c => !Overrun.Contains(c)) : null;
     /// <summary>着点ボタン。書かない進路は進路てこ式で、てこを倒すだけで構成する。</summary>
     public string? Dest { get; set; }
     [JsonIgnore] public bool ByLever => string.IsNullOrEmpty(Dest);
@@ -243,6 +245,7 @@ public sealed class RelayStation
     private sealed class SetRoute
     {
         public bool Entered;
+        public bool Cleared;           // 進路ができてから（通り抜けて元に戻ってから）、信号を進行にしてよい状態（Ready）に一度でもなった
         public bool[] WasOcc = [];
         public bool[] Passed = [];
         public long? ReleaseUntil;
@@ -574,7 +577,7 @@ public sealed class RelayStation
     /// <summary>この盤が鎖錠している進路。</summary>
     public IReadOnlyList<string> SetRoutes { get { lock (_lock) return _set.Keys.Select(n => _routes[n].Game).Distinct().ToList(); } }
 
-    /// <summary>ゲームに送っている誘導の進路（ゲームの進路の名前）。</summary>
+    /// <summary>ゲームに送っている誘導の進路のうち、番線の在線を無視するもの（ゲームの進路の名前）。</summary>
     public IReadOnlyList<string> CallOnRoutes { get { lock (_lock) return _callOn; } }
     private List<string> _callOn = new();
 
@@ -721,7 +724,8 @@ public sealed class RelayStation
             list.Add(new RouteCommand { Id = id, Interlocking = Data.Interlock, RouteName = r.Game, Indicator = r.Departure ? "" : _indicatorOf(r.Game), UseTrainType = r.Departure, StopType = "停車" });
         }
         _gameRoutes = list;
-        _callOn = Data.Routes.Where(r => r.CallOn && _gameIds.ContainsKey(r.Name)).Select(r => r.Game).ToList();
+        // 着点の在線を無視しない誘導の進路（着点 LC・LD）は、ゲームでも普通の入換の進路と同じに扱う
+        _callOn = Data.Routes.Where(r => r.CallOnTrack != null && _gameIds.ContainsKey(r.Name)).Select(r => r.Game).ToList();
     }
 
     private void ForgetGameIds(RelayRoute r)
@@ -916,6 +920,7 @@ public sealed class RelayStation
                 if (s.Entered && !r.CallOn && !occG.Any(o => o))
                 {
                     s.Entered = false;
+                    s.Cleared = false;
                     Array.Clear(s.WasOcc);
                     Array.Clear(s.Passed);
                     Array.Clear(s.OccSince);
@@ -933,7 +938,8 @@ public sealed class RelayStation
             }
             if (s.ReleaseUntil == null)
             {
-                if (TrainNear(r))
+                // 接近鎖錠: 一度も進行にしていない進路は、接近区間に列車がいても時素なしで解く
+                if (s.Cleared && TrainNear(r))
                 {
                     s.ReleaseSec = r.ApproachTime ?? Data.ApproachTime;
                     s.ReleaseUntil = now + s.ReleaseSec * 1000L;
@@ -984,6 +990,10 @@ public sealed class RelayStation
             if (!Feasible(r, claims)) continue;
             foreach (var (p, need) in r.Points) claims[p] = need;
         }
+
+        // 信号を進行にしてよい状態になった進路（現示時素の間も含む）は、戻すときに接近鎖錠がかかる
+        foreach (var (name, s) in _set)
+            if (!s.Cleared && Ready(_routes[name])) s.Cleared = true;
 
         // 自分の出発進路がなくなった単線区間は放す
         foreach (var d in Data.Directions)
@@ -1410,7 +1420,8 @@ public sealed class RelayStation
         lock (_lock)
         {
             var wasLocal = Local();
-            var d = dir is "L" or "R" ? dir : "R";
+            // 鍵・駅扱いてこ・一斉停止は N（定位）を指定する画面がある（電子連動装置の鍵）ので、N はそのまま通す
+            var d = dir is "L" or "R" || dir == "N" && op is "key" or "area" or "allStop" ? dir : "R";
             var error = OperateCore(op ?? "", id ?? "", d, keyAllowed, crewId);
             // 管理画面の記録: 解放（鍵を R）から自動に復位（鍵を N）するまでの、てこ・ボタンの扱い
             if (error == null && (wasLocal || Local()) && LogText(op ?? "", id ?? "", d) is { } text)

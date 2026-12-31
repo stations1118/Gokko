@@ -993,6 +993,7 @@ public sealed partial class CrewController
 
     private const int DwellSeconds = 30; // 停車時間の見込み（秒）
     private Func<string, TimeSpan?>? _planArrival; // 自動運転に渡す PlanArrTime（毎周期デリゲートを作らない）
+    private Func<string, TimeSpan?>? _planDeparture; // 自動運転に渡す PlanDepTime
 
     /// <summary>自動運転の着時刻。サーバーは着時刻を送っていないので、発車時刻から停車時間を引いて見込む。</summary>
     private TimeSpan? PlanArrTime(string station)
@@ -1771,7 +1772,7 @@ public sealed partial class CrewController
         var stop = UpdateStop(s, raw, signals);
         _lastAutoStop = stop; // スマホの車掌盤にも出す（同じ周期に2回数えない）
         var (power, brake) = _auto.Step(s, raw, signals, stop, departSignal, _emergency, now, _stopDistance.RouteLimits(stop, raw.CarStates?.Count ?? 0),
-            _diaMode ? _planArrival ??= PlanArrTime : null);
+            _diaMode ? _planArrival ??= PlanArrTime : null, _diaMode ? _planDeparture ??= PlanDepTime : null);
         Record("auto", s, raw, stop, signals, _auto.Gain, _auto.StopOffset, now, auto: (_auto.TargetSpeed, _auto.TargetReason));
         _tci.SetReverser(1, resend);
         _tci.SetNotch(power, brake, resend);
