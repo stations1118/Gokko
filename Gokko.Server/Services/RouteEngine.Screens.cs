@@ -1367,14 +1367,12 @@ public sealed partial class RouteEngine
     }
 
     /// <summary>
-    /// 行路の列車のうち、受け持ちがまだ終わっていないもの（行路の順）。行路の列車を運転していれば、その列車から後ろ。
-    /// 運転していなければ、受け持つ区間の終わりの時刻（走っている列車は遅れを足す）を過ぎた列車を除く。
+    /// 行路の列車のうち、受け持ちがまだ終わっていないもの（行路の順）。受け持つ区間の終わりの時刻（走っている列車は遅れを足す）を過ぎた列車を除く。
     /// </summary>
-    public List<string> RemainingTrainsOf(Duty duty, IReadOnlySet<string> driving)
+    public List<string> RemainingTrainsOf(Duty duty)
     {
         lock (_lock)
         {
-            var at = duty.Items.FindIndex(x => x.Kind != "休憩" && driving.Contains(RailData.NormalizeTrain(x.Train)));
             var now = NowSec();
             bool Finished(DutyItem x)
             {
@@ -1382,7 +1380,7 @@ public sealed partial class RouteEngine
                 var end = now >= DiaTime.Day ? NearNow(arr) : arr; // 4時前は、4時過ぎの列車も翌朝のこれからの列車として数える
                 return end + Math.Max(0, RunByTrain(RailData.NormalizeTrain(x.Train))?.Delay ?? 0) < now;
             }
-            return duty.Items.Skip(Math.Max(0, at)).Where(x => x.Kind != "休憩" && (at >= 0 || !Finished(x))).Select(x => x.Train).ToList();
+            return duty.Items.Where(x => x.Kind != "休憩" && !Finished(x)).Select(x => x.Train).ToList();
         }
     }
 
