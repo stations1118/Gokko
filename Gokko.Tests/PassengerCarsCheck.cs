@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Gokko.Server;
 using Gokko.Server.Services;
 
 namespace Gokko.Tests;
@@ -42,8 +43,46 @@ public static class PassengerCarsCheck
         var json = JsonSerializer.Serialize(Of(new CarPart("4003F(R)", "4000R形", 6)));
         Need(!json.Contains("4003F"), $"返事に編成番号が出る: {json}");
 
+        Coupling(data, Need);
+
         Console.WriteLine($"お客様向けの編成: {(bad.Count == 0 ? "合格" : $"不合格 {bad.Count}件")}");
         foreach (var b in bad) Console.WriteLine($"  ✗ {b}");
         return bad.Count == 0 ? 0 : 1;
+    }
+
+    /// <summary>増結車の付く区間と、付いた編成（実データのダイヤ）。</summary>
+    private static void Coupling(string dir, Action<bool, string> need)
+    {
+        var rail = RailData.Load(dir, GameData.Load(dir).Line);
+        void Is(string train, string? expected)
+        {
+            var c = PassengerCars.CouplingOf(rail, train);
+            var got = c == null ? null : $"{c.PartnerTrain}/{c.PartnerUnyo} {c.ParentTrain} {c.AfterStation ?? "-"} {c.BeforeStation ?? "-"}";
+            need(got == expected, $"{train} の連結: {got ?? "なし"}（{expected ?? "なし"} のはず）");
+        }
+        const string Daidoji = "TH65", Up = "連777/30 777 ", Down = "連875C/32 875C ";
+        Is("777", $"{Up}{Daidoji} -");
+        foreach (var t in new[] { "876C", "回1076", "1876", "1977B" }) Is(t, $"{Up}- -");
+        Is("2076C", $"{Up}- {Daidoji}");
+        Is("875C", $"{Down}{Daidoji} -");
+        Is("874", $"{Down}- {Daidoji}");
+        foreach (var t in new[] { "676", "2177", "975", "1074", "連777", "ない列車" }) Is(t, null);
+
+        var own = new CarAssignment("76", "", "", [new("5301F", "5300形", 4)]);
+        var add = new CarAssignment("30", "", "", [new("5501F", "5500形", 2)]);
+        var both = PassengerCars.Of(add, own);
+        need(both.Cars.Length == 6 && both.Formation == "5500形+5300形", $"増結した編成: {both.Formation} {both.Cars.Length}両");
+        need(!JsonSerializer.Serialize(both).Contains("501F"), "増結した編成の返事に編成番号が出る");
+        need(PassengerCars.Of(null, own).Cars.Length == 4, "増結車の割り当てがないときは自分だけ");
+        need(PassengerCars.Of(add, null).Cars.Length == 0, "自分の割り当てがないのに編成が出る");
+
+        var join = PassengerCars.CouplingOf(rail, "777")!;
+        need(!PassengerCars.IsCoupled(join, false, false, false, false), "連結する駅の手前で、付いたことになる");
+        need(!PassengerCars.IsCoupled(join, true, true, false, false), "増結車がまだいるのに、付いたことになる");
+        need(PassengerCars.IsCoupled(join, true, false, false, false), "連結した後に付かない");
+        var split = PassengerCars.CouplingOf(rail, "874")!;
+        need(PassengerCars.IsCoupled(split, false, false, false, false), "解結する駅の手前で付いていない");
+        need(!PassengerCars.IsCoupled(split, false, false, true, false), "解結する駅に着いた後も付いている");
+        need(!PassengerCars.IsCoupled(split, false, false, false, true), "解結した車両がいるのに付いている");
     }
 }

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>出勤簿</title>
 <style>
-  /* 出勤簿: 上から 自分の出勤 → 行路と担当する運転士・車掌 → 各駅の信号扱い → 司令員。一覧はログインなしで見られる（名前だけを出す）
+  /* 出勤簿: 上から 自分の出勤 → 行路と担当する運転士・車掌 → 各駅の信号扱い → 駅係員 → 司令員。一覧はログインなしで見られる（名前だけを出す。駅係員はログインしたときだけ）
      ログインしていれば、空いている行路を選んで運転士か車掌で出勤・退勤できる
      色は乗務タブレット・乗務メニューにそろえる */
   :root {
@@ -100,13 +100,21 @@
   </table></div>
 </section>
 
+<section id="staffSec" hidden>
+  <h2>駅係員</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>駅</th><th>ホーム</th><th>出勤者</th></tr></thead>
+    <tbody id="staff"></tbody>
+  </table></div>
+</section>
+
 <section>
   <h2>司令員</h2>
   <div id="dispatch" style="margin-top:6px"><span class="none">読み込み中…</span></div>
 </section>
 
 <script>
-  // 行路の一覧（/api/tid/duties）と、司令員・信号扱いの出勤（/api/tid/crew/role-attendance）を5秒ごとに読む
+  // 行路の一覧（/api/tid/duties）と、司令員・信号扱いの出勤（/api/tid/crew/role-attendance）、駅係員（/api/tid/station-staff。ログインしたときだけ）を5秒ごとに読む
   // 運転士: 行路の担当者（臨変も）。乗務の［出勤］をしていれば「出勤」、していなければ「未出勤」。いまその行路の列車を運転していれば緑の点
   // 車掌: 車掌として出勤した人（「出勤」。いま車掌として乗っていれば緑の点）と、その行路のいま乗る列車に車掌として乗っている人
   // ログインしていて運転士でも車掌でもなく、車掌の枠が空いていれば［車掌で出勤］を出す（運転士の有無は問わない。列車の車掌の操作には、今までどおり運転士の許可が要る）
@@ -155,9 +163,30 @@
       ? j.waiting.map((p) => `<span class="who"><span class="n">${esc(p.name)}</span>${tm(p.since)}</span>`).join("") : `<span class="none">いません</span>`}`);
   }
 
+  const who = (p) => `<span class="who"><span class="n">${esc(p.name)}</span>${tm(p.since)}</span>`;
+
+  // 駅係員: 同じ駅・ホームは1行にまとめる（サーバーが駅・ホーム順に並べて返す）
+  function drawStaff(list) {
+    const rows = new Map();
+    for (const p of list) {
+      const key = `${p.station}\n${p.platform}`;
+      if (!rows.has(key)) rows.set(key, []);
+      rows.get(key).push(p);
+    }
+    setHtml($("staff"), list.length ? [...rows.values()].map((ps) => `<tr><td class="st">${esc(ps[0].station || "ホーム未選択")}</td><td>${esc(ps[0].platform)}</td><td>${ps.map(who).join("")}</td></tr>`).join("")
+      : `<tr><td colspan="3" class="none">いません</td></tr>`);
+  }
+  async function loadStaff() {
+    if (!me) { $("staffSec").hidden = true; return; }
+    const res = await fetch("/api/tid/station-staff", { headers: { "X-Crew-Token": token() }, cache: "no-store" });
+    if (res.status === 401) { $("staffSec").hidden = true; return; }
+    $("staffSec").hidden = false;
+    if (!res.ok) throw new Error(res.status);
+    drawStaff(await res.json());
+  }
+
   function drawRoles(j) {
     const relay = j.roles.find((r) => r.stations) || { stations: [] };
-    const who = (p) => `<span class="who"><span class="n">${esc(p.name)}</span>${tm(p.since)}</span>`;
     setHtml($("relay"), (relay.stations.length
       ? relay.stations.map((s) => `<tr><td class="st">${esc(s.name)}</td><td>${s.people.length ? s.people.map(who).join("") : FREE}</td></tr>`).join("")
       : `<tr><td colspan="2" class="none">信号制御盤のある駅がありません</td></tr>`)
@@ -220,6 +249,7 @@
     drawMe();
     try { drawDuties(await (await fetch("/api/tid/duties", { cache: "no-store" })).json()); } catch (e) { failed.push("行路の一覧"); }
     try { drawRoles(await (await fetch("/api/tid/crew/role-attendance", { cache: "no-store" })).json()); } catch (e) { failed.push("出勤者"); }
+    try { await loadStaff(); } catch (e) { failed.push("駅係員"); }
     $("err").textContent = failed.length ? failed.join("と") + "を読めませんでした" : "";
   }
   document.addEventListener("change", (ev) => {
