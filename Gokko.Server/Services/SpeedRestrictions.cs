@@ -43,6 +43,9 @@ public sealed class SpeedRestrictions
     /// <summary>解除を知らせ続ける時間。</summary>
     public static readonly TimeSpan LiftedWindow = TimeSpan.FromSeconds(20);
 
+    /// <summary>解除の通告券を出せる間。通告券を受けた乗務員が切断していても、戻れば出す。</summary>
+    private static readonly TimeSpan LiftedTicketWindow = TimeSpan.FromMinutes(10);
+
     /// <summary>通告券を出した列番を覚えておく時間。</summary>
     public static readonly TimeSpan NotifiedKeep = TimeSpan.FromHours(6);
 
@@ -84,8 +87,11 @@ public sealed class SpeedRestrictions
 
     public bool HasAny => _rules.Length > 0;
 
-    /// <summary>通告券の処理が要るか（規制か、解除を知らせている途中のものがある）。</summary>
+    /// <summary>配信するものがあるか（規制か、解除の直後）。</summary>
     public bool Active => _rules.Length > 0 || _lifted.Any(x => UtcNow() - x.At < LiftedWindow);
+
+    /// <summary>通告券の処理が要るか（規制か、解除の通告券を出せる間）。</summary>
+    public bool HasTickets => _rules.Length > 0 || _lifted.Any(x => UtcNow() - x.At < LiftedTicketWindow);
 
     public IReadOnlyList<SpeedRestriction> List() => _rules;
 
@@ -157,7 +163,7 @@ public sealed class SpeedRestrictions
             if (rule == null) return false;
             rule.IssuedBy = issuedBy;
             var now = UtcNow();
-            _lifted = [.. _lifted.Where(x => now - x.At < LiftedWindow), (rule, now)];
+            _lifted = [.. _lifted.Where(x => now - x.At < LiftedTicketWindow), (rule, now)];
             _rules = _rules.Where(r => r != rule).ToArray();
             Save();
         }
@@ -202,6 +208,7 @@ public sealed class SpeedRestrictions
         var rules = _rules;
         var lifted = _lifted;
         if (rules.Length == 0 && lifted.Length == 0) return null;
+        trainNumber = RailData.NormalizeTrain(trainNumber); // 車掌の列番は入力のまま届く（全角の数字など）
         if (zones.Count == 0 || trainNumber.Length == 0 || RouteEngine.TrainInfo(trainNumber) is not { } info) return null;
         var terminal = TerminalZone(trainNumber);
         List<SpeedRestrictionView>? list = null;
@@ -235,6 +242,15 @@ public sealed class SpeedRestrictions
         {
             var now = UtcNow();
             var changed = false;
+            // 解除を先に出す（解除のあとで同じ場所に出し直した規制の券が、あとに届くように）
+            foreach (var (rule, at) in _lifted)
+            {
+                if (now - at >= LiftedTicketWindow) continue;
+                foreach (var train in rule.Notified.Keys)
+                    if (trains.TryGetValue(train, out var zones) && zones.Count > 0 && RouteEngine.TrainInfo(train) is { } info
+                        && Relates(rule, info.Dir, zones, TerminalZone(train)) != null)
+                        due.Add((rule, Ticket(rule, train, true)));
+            }
             foreach (var rule in _rules)
             {
                 // 期限切れと、範囲を過ぎた列車を忘れる（接続が切れただけでは忘れない）
@@ -249,14 +265,6 @@ public sealed class SpeedRestrictions
                     if (rule.Notified.ContainsKey(train) || zones.Count == 0 || RouteEngine.TrainInfo(train) is not { } info) continue;
                     if (Relates(rule, info.Dir, zones, TerminalZone(train)) != null) due.Add((rule, Ticket(rule, train, false)));
                 }
-            }
-            foreach (var (rule, at) in _lifted)
-            {
-                if (now - at >= LiftedWindow) continue;
-                foreach (var train in rule.Notified.Keys)
-                    if (trains.TryGetValue(train, out var zones) && zones.Count > 0 && RouteEngine.TrainInfo(train) is { } info
-                        && Relates(rule, info.Dir, zones, TerminalZone(train)) != null)
-                        due.Add((rule, Ticket(rule, train, true)));
             }
             if (changed) Save();
         }

@@ -24,7 +24,7 @@ public static class SpeedRestrictionCheck
             foreach (var check in new Action[]
                      {
                          () => Views(rail, Need), () => Saving(rail, temp.FullName, Need), () => Loss(data, rail, temp.FullName, Need),
-                         () => Tickets(rail, temp.FullName, Need), () => Motion(data, rail, dir, temp.FullName, Need)
+                         () => Notifier(Need), () => Tickets(rail, temp.FullName, Need), () => Motion(data, rail, dir, temp.FullName, Need)
                      })
             {
                 try { check(); }
@@ -55,6 +55,7 @@ public static class SpeedRestrictionCheck
         need(One("9001", 10) == null, "抜けたあとは入れない");
         need(One("9002", 13) == null && One("9002", 9) == null, "逆向きは入れない");
         need(One("9001", []) == null && One("", 9) == null && One("回", 9) == null, "位置・列番が分からなければ null");
+        need(One("９００１", 9) is { Inside: true }, "全角の列番（車掌の入力）");
         need(One("9001", 9)!.Label.EndsWith("（下り）") && One("9001", 9)!.Stations.Count == 2, "駅間の名前と駅名");
 
         // 終着より先は入れない
@@ -154,6 +155,16 @@ public static class SpeedRestrictionCheck
         need(before != null && after > before, $"{dia.Number} {next.Name}: 見込みが遅くなる（{before} → {after}）");
     }
 
+    private static void Notifier(Action<bool, string> need)
+    {
+        SpeedRestrictionView V(long id, bool inside, bool lifted) => new() { Id = id, Label = "甲〜乙（下り）", Kmh = 45, Reason = "点検", Inside = inside, Lifted = lifted };
+        var n = new Gokko.Client.SpeedRestrictionNotifier();
+        need(n.Update("9001", [V(1, false, false)]) == "速度規制: 甲〜乙（下り） 45km/h以下（点検）" && n.Update("9001", [V(1, true, false)]) == null, "新しい規制は1回だけ");
+        need(n.Update("9001", null) == null && n.Update("9003", [V(1, false, false)]) != null, "列番が変わったら知らせ直す");
+        need(n.Update("9003", [V(1, true, true)]) == "速度規制 解除: 甲〜乙（下り）" && n.Update("9003", [V(1, true, true)]) == null, "解除も1回だけ");
+        need(Gokko.Client.SpeedRestrictionText.Line([V(1, false, false), V(2, true, false)]) == "　◆速度規制 45km/h 甲〜乙（下り）　◆この先 速度規制 45km/h 甲〜乙（下り）", "範囲内を先に出す");
+    }
+
     private static void Tickets(RailData rail, string temp, Action<bool, string> need)
     {
         var dir = Directory.CreateDirectory(Path.Combine(temp, "tickets")).FullName;
@@ -231,7 +242,10 @@ public static class SpeedRestrictionCheck
                 new ProtectionRadio(data, players, relay, log), null!, markers);
             if (rule is { } r)
             {
-                ai.Speeds = new SpeedRestrictions(rail, null);
+                // キロ程も本番と同じものを使う（規制は保存されるので、実データのフォルダは渡さない）
+                var own = Directory.CreateTempSubdirectory("gokko-speed-").FullName;
+                File.Copy(Path.Combine(dir, "StationKm.csv"), Path.Combine(own, "StationKm.csv"));
+                ai.Speeds = new SpeedRestrictions(rail, own);
                 ai.Speeds.CircuitLength = ai.LengthOf;
                 ai.Speeds.Add(zone, r, kmh, "試験");
             }

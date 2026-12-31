@@ -18,7 +18,7 @@ public sealed class SpeedRestrictionNotices(SpeedRestrictions speeds, PlayerRegi
 
     public void Tick()
     {
-        if (!speeds.Active) return;
+        if (!speeds.HasTickets) return;
         var trains = new Dictionary<string, IReadOnlyCollection<int>>(StringComparer.Ordinal);
         void Add(string number, IReadOnlyCollection<int> zones)
         {

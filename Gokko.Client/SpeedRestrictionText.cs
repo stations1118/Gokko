@@ -26,7 +26,7 @@ public static class SpeedRestrictionText
         list.OrderBy(r => r.Lifted ? 2 : r.Inside ? 0 : 1).ThenBy(r => r.Kmh);
 }
 
-/// <summary>新しく届いた速度規制・解除を、1回だけ知らせるために覚えておく。</summary>
+/// <summary>新しく届いた速度規制・解除を、1回だけ知らせる。</summary>
 public sealed class SpeedRestrictionNotifier
 {
     private readonly HashSet<(long Id, bool Lifted)> _seen = [];
