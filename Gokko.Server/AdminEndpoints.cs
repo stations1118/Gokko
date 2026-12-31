@@ -1320,6 +1320,7 @@ public static class AdminEndpoints
     {
         TokuhatsuRinjiEndpoints.MapTokuhatsuRinji(g); // 特発臨（運転整理のために、その場で立てる臨時列車）
         g.MapEventStops(); // 催物用臨停設定（EventStopEndpoints.cs）
+        g.MapSpeedRestrictions(); // 速度規制（SpeedRestrictionEndpoints.cs）
         g.MapDiaChanges(); // 運転整理の記録（DiaChangeEndpoints.cs）
         g.MapDiaTicketReceipts(); // 運転通告券の受領（DiaTicketEndpoints.cs）
         g.MapRouteRetake(); // 進路の取り直し（RouteRetakeEndpoints.cs）

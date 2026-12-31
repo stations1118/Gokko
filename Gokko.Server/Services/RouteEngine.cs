@@ -52,6 +52,13 @@ public sealed partial class RouteEngine
     /// <summary>催物用臨停設定（司令用管理画面）。自動運転の列車・スタフ・ダイヤグラムも、これを見る。</summary>
     public EventStops EventStops { get; }
 
+    /// <summary>速度規制。起動のあとで入れる。表示の見込みにだけ足す（順序の判断には使わない）。</summary>
+    public SpeedRestrictions? Speeds { get; set; }
+
+    /// <summary>fromZone から toZone までに速度規制で余計にかかる秒数。</summary>
+    private double Loss(TrainRun run, int fromZone, int toZone) =>
+        Speeds?.LossSeconds(RunType(run), run.Dir, fromZone, run.Fraction, toZone) ?? 0;
+
     public RouteEngine(RailData data, RunTimeModel model, CentralControl central, PlayerRegistry players, IncidentManager log, GameClock clock, ConnectionTable connections,
         CrewRoster crew, EventStops eventStops)
     {
