@@ -334,6 +334,9 @@ public sealed record CancelInfo(string Kind, string? StationId, string? By, stri
 /// <summary>時刻表の1駅（StationId は路線の外の駅なら null。Stop は 停・通・運停）。</summary>
 public sealed record DiaStop(string Name, string? StationId, string Stop, string? Arr, string? Dep, int? Track = null, string? Note = null);
 
+/// <summary>同時に開通させない場内と出発の組。場内の鎖錠は、列車が番線に収まってから ReleaseSeconds 秒で解ける。</summary>
+public sealed record RoutePair(string Interlock, string Arrive, string Depart, int ReleaseSeconds);
+
 /// <summary>標準運転時分の1区間。</summary>
 public sealed record RunTimeRow(string Type, Dir Dir, string From, string To, bool FromStops, bool ToStops, int Seconds);
 
@@ -360,6 +363,13 @@ public sealed class RailData
         _opposing.TryGetValue((interlock, route), out var set) ? set : EmptyRoutes;
 
     private static readonly HashSet<string> EmptyRoutes = new();
+
+    /// <summary>回路が重ならなくても、同時に開通させない場内と出発の組（RouteRules.json の routePairs）。</summary>
+    public List<RoutePair> RoutePairs { get; } = new();
+
+    /// <summary>この進路と組になっていて、同時に開通させない進路（同じ連動装置の中の進路名）。</summary>
+    public IEnumerable<string> PairedRoutes(string interlock, string route) =>
+        RoutePairs.Where(p => p.Interlock == interlock && (p.Arrive == route || p.Depart == route)).Select(p => p.Arrive == route ? p.Depart : p.Arrive);
 
     /// <summary>進路の向き（進路名のてこの番号のあとの L・R）。分からなければ null。</summary>
     private static char? SideOf(string route)
@@ -954,6 +964,15 @@ public sealed class RailData
             if (root.TryGetProperty("minLoopDwellSeconds", out var ml)) data.MinLoopDwellSeconds = ml.GetInt32();
             if (root.TryGetProperty("clearTimes", out var ct) && ct.ValueKind == JsonValueKind.Object)
                 foreach (var x in ct.EnumerateObject()) data.ClearTimes[x.Name] = x.Value.GetInt32();
+            if (root.TryGetProperty("routePairs", out var rps))
+                foreach (var x in rps.EnumerateArray())
+                {
+                    var rp = new RoutePair(Str(x, "interlock"), Str(x, "arrive"), Str(x, "depart"), x.GetProperty("releaseSeconds").GetInt32());
+                    // 名前の間違いは、鎖錠が黙って効かなくなるので、読み込みで止める
+                    if (!data.Routes.ContainsKey((rp.Interlock, rp.Arrive)) || !data.Routes.ContainsKey((rp.Interlock, rp.Depart)))
+                        throw new InvalidDataException($"RouteRules.json の routePairs の進路がありません: {rp.Interlock} {rp.Arrive}・{rp.Depart}");
+                    data.RoutePairs.Add(rp);
+                }
             if (root.TryGetProperty("afterStopSeconds", out var ms)) data.AfterStopSeconds = ms.GetInt32();
             if (root.TryGetProperty("departBeforeArrive", out var dba) && dba.ValueKind == JsonValueKind.Array)
                 foreach (var x in dba.EnumerateArray()) if (x.GetString() is { Length: > 0 } sid) data.DepartBeforeArrive.Add(sid);

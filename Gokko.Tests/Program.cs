@@ -42,6 +42,7 @@ public static class Program
         // クライアントの自動運転の決まり（ClientCheck.cs）・信号制御盤の鎖錠の決まり（RelayCheck.cs）・残した在線の進路（GhostCheck.cs）・進路に入る向き（RouteEntryCheck.cs）・接近案内の並び（ArrivalsCheck.cs）・
         // 車両モニターの端末の登録（MonitorDevicesCheck.cs）・端末の操作（MonitorControlCheck.cs）・ドアが開いている側（OpenDoorSidesCheck.cs）・車掌の守る速度（CrewSpeedCapCheck.cs）・号車ごとの空調と行先表示（CarMonitorsCheck.cs）・車両の検査と休車（CarInspectCheck.cs）・お客様向けの編成（PassengerCarsCheck.cs）・ウィンドウの縦横比（AspectResizeCheck.cs）・駅係員のウィンドウの大きさ（StationDeviceSizeCheck.cs）も一緒に見る（数秒）
         if (args.Contains("--relay")) return Math.Max(RelayCheck.Run(FindRoot()), Math.Max(GhostCheck.Run(FindRoot()), RouteEntryCheck.Run(FindRoot())));   // 信号制御盤と、盤の進路へ入る列車だけ（盤を直している間に使う）
+        if (args.Contains("--opposing")) return Math.Max(PanelOpposingCheck.Run(FindRoot()), OpposingRouteCheck.Run(FindRoot())); // 向かい合う出発・競合する進路だけ
         if (args.Contains("--far")) return FarTrainCheck.Run(FindRoot()); // 先の列車への指示だけ
         if (args.Contains("--runon")) return RunOnCheck.Run(FindRoot()); // 赤山町に着いた列車の引き継ぎだけ
         if (args.Contains("--takeover")) return TakeoverCheck.Run(FindRoot()); // 自動運転の列車とユーザーの引き継ぎだけ

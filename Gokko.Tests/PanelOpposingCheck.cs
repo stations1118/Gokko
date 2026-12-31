@@ -56,7 +56,7 @@ public static class PanelOpposingCheck
                 w.At("回1598S", "TH57_12RT"); w.Run(9);
                 need(w.Panel("三郷連動装置", "12L"), "対向列車が1番線に着いたのに、三郷 12L が開通しない");
             }),
-            ("人間卒業モードの高見沢 13L が出ていれば司令員は水越 15R を取れず、13L を取り消した時素の間に取ったら、13L を取り直しても進行にならない", (w, need) =>
+            ("人間卒業モードの高見沢 13L が出ていれば司令員は水越 15R を取れず、13L を取り消した時素の間も取れない", (w, need) =>
             {
                 w.At("1541", "TH62_15LT");   // 13L の接近区間（2番線）にいる。取り消しても時素の間は進路が残る
                 w.Graduate("TH62", "13L");
@@ -65,13 +65,10 @@ public static class PanelOpposingCheck
                 need(!w.Dispatch("水越連動装置", "15R"), "高見沢 13L が出ているのに、司令員が水越 15R を取れた");
                 w.Operate("TH62", "cancel", "13L");
                 w.Run(1.5);
-                need(w.Dispatch("水越連動装置", "15R"), "前提: 13L を取り消したら、司令員が水越 15R を取れる");
+                need(!w.Dispatch("水越連動装置", "15R"), "高見沢 13L が接近鎖錠で残っているのに、司令員が水越 15R を取れた");
                 w.Operate("TH62", "take", "13L");
                 w.Run(2);
-                need(!w.Panel("高見沢連動装置", "13L"), "水越 15R が出ているのに、取り直した高見沢 13L が進行になった");
-                w.Dispatch("水越連動装置", "15R", false);
-                w.Run(2);
-                need(w.Panel("高見沢連動装置", "13L"), "水越 15R を取り消したのに、高見沢 13L が進行にならない");
+                need(w.Panel("高見沢連動装置", "13L"), "取り直した高見沢 13L が進行にならない");
             }),
             ("盤で先に高見沢 13L を取ったら、自動は水越 15R を取らない", (w, need) =>
             {
@@ -94,6 +91,120 @@ public static class PanelOpposingCheck
                 w.At("回9696", "TH70_21イT", "TH70_21ロT"); w.Run(1);
                 w.At("回9696", "上り108T"); w.Run(6);
                 need(w.Panel("浜園連動装置", "2L"), "列車が出たのに、盤で 2L が開通しない");
+            }),
+            ("盤で藤江 15R を倒したままでも、上りが出発信号機を越えてから駅間に入るまで、水越 13L は取れない。通り抜けて、てこを戻したら取れる", (w, need) =>
+            {
+                StartFujie(w);
+                w.Local("TH64", "98");   // 事故のときと同じく、水越方の駅扱いてこ 99 は集中のまま
+                w.Op("TH64", "signal", "15", "R");
+                w.Run(5);
+                w.At("1541", "TH63_15LT");
+                w.Run(3);
+                need(w.Panel("藤江連動装置", "15R"), "前提: 盤で藤江 15R が開通する");
+                need(!w.Auto("水越連動装置", "13L"), "藤江 15R が出ているのに、水越 13L を取った");
+                foreach (var on in new[] { new[] { "TH64_15LT", "TH64_15RT" }, ["TH64_15RT"], ["TH64_15RT", "TH64_22T"], ["FMT"] })
+                {
+                    w.At("1604A", on); w.Run(1.5);
+                    need(!w.Auto("水越連動装置", "13L"), $"上りが {string.Join("・", on)} にいるのに、水越 13L を取った");
+                    need(!w.Dispatch("水越連動装置", "13L"), $"上りが {string.Join("・", on)} にいるのに、司令員が水越 13L を取れた");
+                }
+                w.Op("TH64", "signal", "15", "L");
+                w.At("1604A", "TH63_12RT"); w.Run(3);
+                need(w.Auto("水越連動装置", "13L"), "上りが水越1番線に着いたのに、水越 13L を取らない");
+            }),
+            ("盤で藤江 15R を取り消しても、接近鎖錠の間は水越 13L を取れない", (w, need) =>
+            {
+                StartFujie(w);
+                w.Local("TH64", "98");
+                w.Op("TH64", "signal", "15", "R");
+                w.Run(5);
+                w.At("1541", "TH63_15LT");
+                w.Run(3);
+                w.Op("TH64", "signal", "15", "L");
+                w.Run(2);
+                need(w.Holds("TH64", "15R") && !w.Panel("藤江連動装置", "15R"), "前提: 15R は接近鎖錠で残っている");
+                need(!w.Auto("水越連動装置", "13L") && !w.Dispatch("水越連動装置", "13L"), "15R の接近鎖錠の間に、水越 13L を取った");
+            }),
+            ("進路の記録がなくても、上りが藤江 15R の内方にいれば、水越 13L は自動でも盤でも取れない。下りの最後尾が残っているだけなら上りの出発は取れる", (w, need) =>
+            {
+                w.Local("TH64", "98");   // 盤で扱うので、自動は 15R を取らない（記録は残らない）
+                w.At("1604A", "TH64_15LT", "TH64_15RT");
+                w.At("1541", "TH63_15LT");
+                w.Central.SetTrack("1541", "TH64", 1, InstructionSource.Dispatcher);
+                w.Central.SetSectionOrder("TH64", "TH63", ["1541", "1604A"], InstructionSource.Dispatcher);
+                w.Run(3);
+                need(!w.Auto("水越連動装置", "13L"), "上りが 15RT にいるのに、自動で水越 13L を取った");
+                w.At("1604A", "TH64_15RT"); w.Run(1);
+                need(!w.Auto("水越連動装置", "13L") && !w.Dispatch("水越連動装置", "13L"), "上りが 15RT だけにいるのに、水越 13L を取った");
+                w.Local("TH63", "99");
+                w.Op("TH63", "signal", "13", "L");
+                w.Run(8);
+                need(!w.Holds("TH63", "13L"), "上りが 15RT にいるのに、盤で水越 13L が開通した");
+                w.Leave("1604A");
+                w.At("1541", "TH64_15LT", "TH64_15RT");
+                w.Op("TH63", "signal", "13", "R");
+                w.Run(2);
+                w.Central.SetMode("TH64", "central");
+                w.Run(2);
+                need(w.Dispatch("藤江連動装置", "14R"), "下りの最後尾が 15RT に残っているだけなのに、藤江 14R を取れない");
+            }),
+            ("浜園 1R に着く列車がいる間は、自動でも司令員でも 4R を取れない。番線に収まって30秒で取れ、3R は取れる", (w, need) =>
+            {
+                w.Central.SetHold("1698C", "TH70", true, InstructionSource.Dispatcher, HoldKind.Depart);
+                w.At("1698C", "上り92T"); w.Run(3);
+                need(w.Auto("浜園連動装置", "1R") && !w.Auto("浜園連動装置", "3R"), "前提: 1698C が 1R だけを取る");
+                w.At("回9696", "TH70_5LBT"); w.Run(3);
+                need(!w.Auto("浜園連動装置", "4R") && !w.Dispatch("浜園連動装置", "4R"), "1R が開通しているのに 4R を取った");
+                w.At("1698C", "上り92T", "TH70_1RAT"); w.Run(3);
+                need(!w.Auto("浜園連動装置", "4R") && !w.Dispatch("浜園連動装置", "4R"), "1R に進入した直後に 4R を取った");
+                w.At("1698C", "TH70_1RAT"); w.Run(1);
+                need(w.Dispatch("浜園連動装置", "3R"), "1R に着いた列車がいるだけで、3R を取れない");
+                w.Dispatch("浜園連動装置", "3R", false);
+                w.Run(28);
+                need(!w.Auto("浜園連動装置", "4R") && !w.Dispatch("浜園連動装置", "4R"), "番線に収まって29秒で 4R を取った");
+                w.Run(3);
+                need(w.Auto("浜園連動装置", "4R"), "番線に収まって30秒たっても 4R を取らない");
+            }),
+            ("浜園 4R が先なら 1R は取れず、列車が出たら取れる", (w, need) =>
+            {
+                w.At("回9696", "TH70_5LBT"); w.Run(3);
+                need(w.Auto("浜園連動装置", "4R"), "前提: 自動で浜園 4R を取る");
+                w.Central.SetHold("1698C", "TH70", true, InstructionSource.Dispatcher, HoldKind.Depart);
+                w.At("1698C", "上り92T"); w.Run(3);
+                need(!w.Auto("浜園連動装置", "1R") && !w.Dispatch("浜園連動装置", "1R"), "4R が開通しているのに 1R を取った");
+                w.At("回9696", "TH70_21イT", "TH70_21ロT"); w.Run(1);
+                need(!w.Auto("浜園連動装置", "1R"), "4R の列車が通り終わる前に 1R を取った");
+                w.At("回9696", "上り108T"); w.Run(3);
+                need(w.Auto("浜園連動装置", "1R"), "4R の列車が出たのに 1R を取らない");
+            }),
+            ("盤で浜園 1R を取ったら 4R は開通しない。鎖錠は列車が番線に収まってから30秒で解ける", (w, need) =>
+            {
+                PanelHamazono(w, need);
+                w.At("1698C", "TH70_1RAT"); w.Run(29);
+                need(!w.Holds("TH70", "4R"), "番線に収まって29秒で 4R が開通した");
+                w.Run(8);   // 転てつ器の転換を含む
+                need(w.Holds("TH70", "4R"), "番線に収まって30秒たっても 4R が開通しない");
+                need(!w.Holds("TH70", "1R"), "1R の鎖錠が残っている");
+            }),
+            ("盤の浜園 1R に進入してから30秒を過ぎても、列車が番線に収まるまでは 4R は開通しない", (w, need) =>
+            {
+                PanelHamazono(w, need);
+                w.Run(36);
+                need(!w.Holds("TH70", "4R"), "列車が番線に収まる前に 4R が開通した");
+            }),
+            ("盤で浜園 4R を取ったら、1R は盤でも開通しない。1R の列車がいなくなったら鎖錠は残らない", (w, need) =>
+            {
+                w.Central.SetHold("1698C", "TH70", true, InstructionSource.Dispatcher, HoldKind.Depart);
+                w.At("1698C", "上り92T", "TH70_1RAT"); w.Run(2);
+                w.Local("TH70");
+                w.Op("TH70", "signal", "4", "R"); w.Op("TH70", "dest", "S");
+                w.Run(6);
+                need(!w.Holds("TH70", "4R"), "進路の記録がない列車が 1R に進入しているのに、盤で 4R が開通した");
+                w.Leave("1698C"); w.Run(6);
+                need(w.Holds("TH70", "4R"), "1R の列車がいなくなったのに、4R が開通しない");
+                w.Op("TH70", "signal", "1", "R"); w.Op("TH70", "dest", "A");
+                w.Run(4);
+                need(!w.Holds("TH70", "1R"), "4R が開通しているのに、盤で 1R が開通した");
             })
         };
         Parallel.ForEach(cases, c =>
@@ -110,6 +221,28 @@ public static class PanelOpposingCheck
         Console.WriteLine($"単線の片方だけを盤で扱うときの出発: {(bad.IsEmpty ? "合格" : $"不合格 {bad.Count}件")}");
         foreach (var b in bad) Console.WriteLine($"  ✗ {b}");
         return bad.IsEmpty ? 0 : 1;
+    }
+
+    /// <summary>藤江2番線に上り 1604A。あとから来る下り 1541 は藤江1番線に入り、藤江〜水越の走行順は 1541 が先。</summary>
+    private static void StartFujie(World w)
+    {
+        w.Central.SetTrack("1541", "TH64", 1, InstructionSource.Dispatcher);
+        w.Central.SetSectionOrder("TH64", "TH63", ["1541", "1604A"], InstructionSource.Dispatcher);
+        w.At("1604A", "TH64_15LT");
+    }
+
+    /// <summary>盤で浜園 1R を取って列車が進入し、1R のてこを戻す。4R のてこは倒してある。</summary>
+    private static void PanelHamazono(World w, Action<bool, string> need)
+    {
+        w.Local("TH70");
+        w.Op("TH70", "signal", "1", "R"); w.Op("TH70", "dest", "A");
+        w.At("1698C", "上り92T"); w.Run(5);
+        need(w.Holds("TH70", "1R"), "前提: 盤で 1R が開通する");
+        w.Op("TH70", "signal", "4", "R"); w.Op("TH70", "dest", "S");
+        w.Run(5);
+        need(!w.Holds("TH70", "4R"), "1R が開通しているのに 4R が開通した");
+        w.At("1698C", "上り92T", "TH70_1RAT"); w.Run(1);
+        w.Op("TH70", "signal", "1", "L");
     }
 
     internal sealed class Env(string www) : IWebHostEnvironment
@@ -131,6 +264,7 @@ public static class PanelOpposingCheck
         private readonly Dictionary<string, string[]> _at = new();
 
         public RouteEngine Routes => _routes;
+        public CentralControl Central => _central;
         public RailData Rail { get; }
 
         public World(string root, string temp, TimeSpan? time = null)
@@ -167,23 +301,24 @@ public static class PanelOpposingCheck
             if (s.Data.Routes.First(r => r.Lever == lever && r.Side == side).Dest is { } d) Op("dest", d);
         }
 
-        /// <summary>駅を盤で扱う（鍵を差して、取り扱う範囲を全部受け取る）。</summary>
-        public RelayStation Local(string station)
+        /// <summary>駅を盤で扱う（鍵を差して、取り扱う範囲を受け取る。areas を渡さなければ全部）。</summary>
+        public RelayStation Local(string station, params string[] areas)
         {
             _central.SetMode(station, "local");
             var s = _panels.Get(station)!;
             Op(station, "key", "insert"); Op(station, "key", "turn", "R");
-            foreach (var a in s.Data.Areas) Op(station, "area", a.Id, "R");
+            foreach (var a in s.Data.Areas.Where(a => areas.Length == 0 || areas.Contains(a.Id))) Op(station, "area", a.Id, "R");
             return s;
         }
 
+        /// <summary>盤の操作。信号てこを定位に戻すときは、倒した向きと反対の向きを渡す。</summary>
         public void Op(string station, string op, string id, string? to = null)
         {
             if (_panels.Get(station)!.Operate(op, id, to, true, null) is { } e) throw new InvalidOperationException($"{station} {op} {id}: {e}");
         }
 
         public bool Holds(string station, string route) => _panels.Get(station)!.SetRoutes.Contains(route);
-        public void Leave(string train) { _at.Remove(train); _players.Remove(train); }
+        public void Leave(string train) { _at.Remove(train); _players.Remove(train, leaveGhost: false); }
         public bool Joined(string train) => _players.Snapshot().Any(p => p.ConnectionId == train && p.TrackCircuits.Count > 0);
 
         /// <summary>駅を人間卒業モードで扱い、進路を取る。</summary>
