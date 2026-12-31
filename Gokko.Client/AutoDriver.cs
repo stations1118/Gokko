@@ -8,7 +8,8 @@ namespace Gokko.Client;
 /// 自動運転（車掌モードの［自動運転］。運転士がいない列車で、自分のゲームのノッチを決める）。サーバーには何も聞かない。
 /// ・止まる位置: 次の停車駅の停目までの残り（<see cref="StopDistance"/> が出す。入る番線・両数に合った停目。通過駅は使わない）。
 ///   確定（信号機から出した値）か、シナリオどおりの番線なら停目をめがけ、シナリオと違う番線でおおまかなうちは少し手前をめがける
-/// ・発車: ドアが閉まっていて、車掌のブザー（発車の合図）が鳴り始めたら。運転停車（ドアを開けない停車）は発車時刻に出る
+/// ・発車: ドアが閉まっていて、車掌のブザー（発車の合図）が鳴り始めたら。運転停車（ドアを開けない停車）は発車時刻に出る。
+///   発車時刻は、ダイヤ運転中はサーバーの時刻（Step の planDeparture。時刻がなければブザーでだけ出る）、ほかはシナリオの時刻
 /// ・走り方: いつも制限速度いっぱい（入換は 25km/h）まで力行して惰行する。次の停車駅の着時刻に余裕があるときは、
 ///   惰行から力行に戻る速度を下げて長く惰行する（目指す速度は下げない）。遅れている・着時刻が分からないときは少し下がったら力行する。
 ///   着時刻は、ダイヤ運転中はサーバーの発車時刻からの見込み（Step の planArrival）、ほかはシナリオの時刻
@@ -97,10 +98,11 @@ public sealed class AutoDriver
     /// 1周期ぶん。返すのは力行・ブレーキの段（どちらかは 0）。
     /// stop: 停目までの残り（<see cref="StopDistance.Update"/> の結果）。departSignal: 車掌のブザーが今鳴り始めた。emergency: 車掌の非常ブレーキが入っている。
     /// planArrival: 駅名から着時刻を出す。null ならシナリオの着時刻を使う。渡したときはその値だけを使う（null が返れば着時刻は分からない）。
+    /// planDeparture: 駅名から発車時刻を出す。扱いは planArrival と同じで、null が返れば発車時刻は分からない（ブザーでだけ出る）。
     /// </summary>
     public (int Power, int Brake) Step(TciState s, TrainState raw, IReadOnlyList<SignalInfo> signals, StopDistanceResult stop, bool departSignal, bool emergency, long now,
         (List<(double Dist, double Kmh)> Actual, List<(double Dist, double Kmh)> Scenario)? routeLimits = null,
-        Func<string, TimeSpan?>? planArrival = null)
+        Func<string, TimeSpan?>? planArrival = null, Func<string, TimeSpan?>? planDeparture = null)
     {
         var accel = Accel(now, s.Speed); // km/h/s（減速はマイナス）
         // 停車駅の一覧は途中で届かなくなることがあるので、前に届いたものを使い続ける
@@ -230,13 +232,14 @@ public sealed class AutoDriver
             if (_lastStopIndex >= 0 && !_departOk)
             {
                 var here = stations[_lastStopIndex];
+                var depTime = planDeparture != null ? planDeparture(here.Name ?? "") : here.DepTime;
+                double? wait = depTime is { } at ? Seconds(at - raw.NowTime) : null; // 発車時刻まで（秒）。分からなければ null
                 if (departSignal && s.AllClose) _departOk = true;
-                else if (here.stopType == StopType.StopForOperation && s.AllClose && Seconds(here.DepTime - raw.NowTime) <= 0) _departOk = true;
+                else if (here.stopType == StopType.StopForOperation && s.AllClose && wait <= 0) _departOk = true;
                 if (!_departOk)
                 {
-                    var wait = Seconds(here.DepTime - raw.NowTime);
-                    var dep = wait > 0 ? $"発車まで {wait:0}秒" : "発車時刻を過ぎています";
-                    return Hold(!s.AllClose ? $"ドアが開いています（{dep}）" : $"発車の合図（ブザー）を待っています（{dep}）", HoldBrake);
+                    var dep = wait is not { } w ? "" : w > 0 ? $"（発車まで {w:0}秒）" : "（発車時刻を過ぎています）";
+                    return Hold((!s.AllClose ? "ドアが開いています" : "発車の合図（ブザー）を待っています") + dep, HoldBrake);
                 }
             }
         }
