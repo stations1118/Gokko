@@ -307,7 +307,7 @@ public sealed class ClientState
     /// <summary>自列車の、この先の駅ごとの番線と状態。</summary>
     public List<StationPlanView> Plan { get; set; } = new();
 
-    /// <summary>ダイヤ運転中の、自列車のダイヤの停車駅ごとの発車時刻（駅名 → "HH:mm:ss"。時刻変更を入れた値）。ほかは null。</summary>
+    /// <summary>ダイヤ運転中の、自列車のダイヤの停車駅（運転停車を含む）ごとの発車時刻（駅名 → "HH:mm:ss"。時刻変更を入れた値）。ほかは null。</summary>
     public Dictionary<string, string>? DiaDeps { get; set; }
 
     /// <summary>ダイヤ運転中の、自列車のダイヤの駅ごとの停車・通過と終着（臨時停車・臨時通過・打ち切りを入れたもの。進路を扱わない駅も入る）。ほかは null。</summary>

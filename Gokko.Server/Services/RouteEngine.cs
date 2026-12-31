@@ -5165,9 +5165,9 @@ public sealed partial class RouteEngine
                 Dep = DiaDaySec(run, s.St.Id, depart: true) is { } dep ? TimeSpan.FromSeconds(DiaTime.Mod(Math.Floor(dep))).ToString(@"hh\:mm\:ss") : null,
                 DepartHeld = (_central.Hold(run.Train, s.St.Id) & HoldKind.Depart) != 0
             }).ToList();
-            // ダイヤの全停車駅の発車時刻（駅名 → "HH:mm:ss"）。予定（plan）は進路を扱う駅だけなので、自動ツーマンの車掌のために別に送る
+            // ダイヤの全停車駅（運転停車も）の発車時刻（駅名 → "HH:mm:ss"）。予定（plan）は進路を扱う駅だけなので、自動車掌と自動運転のために別に送る
             var diaStops = DiaMode && run.Dia != null && !run.ConnId.StartsWith(PlayerRegistry.AiPrefix) ? DiaStopViews(run.Train, run.Dia) : null;
-            var stopping = diaStops?.Where(x => x.StopType == "停車").Select(x => x.Name).ToHashSet();
+            var stopping = diaStops?.Where(x => x.StopType is "停車" or "運転停車").Select(x => x.Name).ToHashSet();
             var diaDeps = stopping != null
                 ? run.Dia!.Stops.Where(x => x.StationId != null && stopping.Contains(x.Name))
                     .Select(x => (x.Name, Sec: DiaDaySec(run, x.StationId!, depart: true)))
