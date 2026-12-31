@@ -853,13 +853,24 @@ public sealed partial class RouteEngine
     /// <summary>
     /// 列車走行位置（passenger.html）で列車を押したとき: 行き先・編成（車両運用の割り当て。PassengerCars）と、お客様が乗り降りする駅の定刻着・到着見込み。
     /// 信号場は出さない。打ち切りの駅で終える。在線していない列車は null。
+    /// 増結車の付く列車は、coupling の区間にいれば編成を coupled（増結車を含む）にする。
     /// </summary>
-    public object? PassengerTrain(string train, PassengerCars cars)
+    public object? PassengerTrain(string train, PassengerCars cars, PassengerCars? coupled = null, Coupling? coupling = null)
     {
         lock (_lock)
         {
             var run = _runs.Values.FirstOrDefault(r => VisibleOnPassengerMap(r) && r.Train == train);
             if (run == null) return null;
+            if (coupled != null && coupling != null)
+            {
+                // その駅に着いたか、通り過ぎたか
+                bool Reached(string? id) => id != null && (run.ActualArr.ContainsKey(id) || run.ActualDep.ContainsKey(id)
+                    || _data.Line.ZoneOfStation(id) is var zone && zone >= 0 && (run.Rear - zone) * run.Dir.Step() > 0);
+                var partners = CouplingPartnerNumbers(coupling.ParentTrain);
+                if (PassengerCars.IsCoupled(coupling, Reached(coupling.AfterStation), _runs.Values.Any(r => partners.Contains(r.Train)),
+                        Reached(coupling.BeforeStation), _runs.Values.Any(r => r.Train == "解" + run.Train)))
+                    cars = coupled;
+            }
             var nonPassenger = NonPassengerService(run);
             var rows = new List<object>();
             var dest = "";

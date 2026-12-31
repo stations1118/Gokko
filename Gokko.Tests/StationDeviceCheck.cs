@@ -46,6 +46,7 @@ public static class StationDeviceCheck
 
             Emergency(dir, data, players, platforms, staffs, log, Need);
             Transceiver(data, players, staffs, central, temp.FullName, Need);
+            StaffList(players, platforms, Need);
         }
         finally
         {
@@ -55,6 +56,38 @@ public static class StationDeviceCheck
 
         Console.WriteLine(failed.Count == 0 ? "非常停止ボタンとトランシーバー: 合格" : "非常停止ボタンとトランシーバー: 不合格 " + string.Join(" / ", failed));
         return failed.Count == 0 ? 0 : 1;
+    }
+
+    /// <summary>出勤簿の駅係員の一覧: 同じ人のまとめ・駅とホームの順・ホーム未選択は最後・退出で消える。</summary>
+    private static void StaffList(PlayerRegistry players, StationPlatforms platforms, Action<bool, string> need)
+    {
+        var staffs = new StationStaffs(players, platforms, NullLogger<StationStaffs>.Instance);
+        var first = platforms.Stations[0].Platforms[0];
+        var later = platforms.Stations[1].Platforms[0];
+        void Join(string id, string crewId, string platform = "")
+        {
+            staffs.Add(id, crewId);
+            staffs.SetPlatform(id, platform);
+            Thread.Sleep(20); // 参加した時刻に差を付ける
+        }
+        string List() => string.Join(" ", staffs.List().Select(s => $"{s.CrewId}:{s.Station}/{s.Platform}"));
+        string At(string crewId, StationPlatforms.Platform p) => $"{crewId}:{p.Station}/{p.Name}";
+
+        Join("none", "9");
+        Join("b", "2", later.Id);
+        Join("a1", "1");
+        Join("c", "3", first.Id);
+        Join("a2", "1", first.Id); // 同じ人の2つ目の接続（ホームを選んでいる）
+        Join("x", "");
+        Join("y", "");
+        // 同じホームは時刻順（1 は1つ目の接続の時刻なので、3 より先）
+        var expected = string.Join(" ", At("1", first), At("3", first), At("2", later), "9:/", ":/", ":/");
+        need(List() == expected, $"駅係員の一覧: {List()}（{expected} のはず）");
+
+        foreach (var id in new[] { "a2", "b", "c", "x", "y", "none" }) staffs.Remove(id);
+        need(List() == "1:/", $"退出したあとの駅係員の一覧: {List()}");
+        staffs.Remove("a1");
+        need(staffs.List().Count == 0, "全員が退出しても駅係員の一覧に残る");
     }
 
     private static void Emergency(string dir, GameData data, PlayerRegistry players, StationPlatforms platforms, StationStaffs staffs, IncidentManager log, Action<bool, string> need)

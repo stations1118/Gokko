@@ -498,8 +498,12 @@ public static class AdminEndpoints
         app.MapGet("/api/passenger/train", (string train, RouteEngine engine, RailData rail, CarAssign assign) =>
         {
             // CarAssign は RouteEngine のロックの外で読む
-            var cars = PassengerCars.Of(assign.OfTrain(train, rail.DiaOf(train)?.Unyo ?? Gokko.Common.Unyo.FromTrain(train)));
-            return engine.PassengerTrain(train, cars) is { } info ? Results.Ok(info) : Results.NotFound();
+            var own = assign.OfTrain(train, rail.DiaOf(train)?.Unyo ?? Gokko.Common.Unyo.FromTrain(train));
+            // 増結車が付く列車は、付いた編成も作る。どちらを出すかは、列車の今の位置で RouteEngine が決める
+            var coupling = PassengerCars.CouplingOf(rail, train);
+            if (coupling != null && assign.DifferentCars(train, coupling.ParentTrain)) coupling = null; // 特発臨で編成が入れ替わった列車
+            var coupled = coupling == null ? null : PassengerCars.Of(assign.OfTrain(coupling.PartnerTrain, coupling.PartnerUnyo), own);
+            return engine.PassengerTrain(train, PassengerCars.Of(own), coupled, coupling) is { } info ? Results.Ok(info) : Results.NotFound();
         });
         app.MapGet("/api/passenger/positions", (RouteEngine engine, ResponseCache cache) =>
             cache.Get("passenger-positions", TimeSpan.FromSeconds(4), engine.PassengerPositions));
