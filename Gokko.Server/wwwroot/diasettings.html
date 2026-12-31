@@ -283,6 +283,17 @@
   <section id="rinjiSection" data-fit="740" data-group="運行" data-title="特発臨">
     <div id="rinji"></div>
   </section>
+  <section id="speedSection" data-fit="720" data-group="運行" data-title="速度規制">
+    <h2>速度規制</h2>
+    <div class="row fix pin">
+      <label>場所 <select id="srPlace" style="width:200px"></select></label>
+      <select id="srDir" title="規制する向き"><option value="両方">両方</option><option value="上り">上り</option><option value="下り">下り</option></select>
+      <label>速度 <input id="srKmh" type="number" min="5" max="110" step="5" style="width:64px"> km/h</label>
+      <label>理由 <input id="srReason" type="text" maxlength="30" size="16"></label>
+      <button id="srAdd" class="primary">開始</button>
+    </div>
+    <div id="srList"></div>
+  </section>
   <section id="eventStopSection" data-fit="720" data-group="運行" data-title="催物用臨停設定">
     <h2>催物用臨停設定</h2>
     <div class="row fix pin">
@@ -1353,6 +1364,70 @@
   $("saveKey").addEventListener("click", () => load());
   load();
   setInterval(load, 5000); // ほかの司令員が変えた設定も出す
+})();
+</script>
+<script>
+// ---- 速度規制: 駅構内か駅間に、向きと速度を決めて出す（/api/dia/speed-restrictions） ----
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const esc = Gokko.esc;
+  const crewToken = GokkoCrew.token();
+  const savedKey = () => { try { return localStorage.getItem("gokkoDiaKey") || ""; } catch (e) { return ""; } };
+  async function api(method, path, body) {
+    const { res, json } = await Gokko.request("/api/dia" + path, {
+      method, headers: { "X-Dia-Key": savedKey(), ...(crewToken ? { "X-Crew-Token": crewToken } : {}) }, body,
+    });
+    if (res.status === 401 && window.gokkoDiaLoginError) throw window.gokkoDiaLoginError(json);
+    if (!res.ok) throw new Error(Gokko.errorText(json, res));
+    return json;
+  }
+
+  let filled = false;
+  const isStation = () => !$("srPlace").value.includes("-"); // 駅構内は向きを選ばない
+  const setDir = () => { if (isStation()) $("srDir").value = "両方"; $("srDir").disabled = isStation(); };
+  async function load() {
+    if (!savedKey() && !crewToken) return;
+    let d;
+    try { d = await api("GET", "/speed-restrictions"); } catch (e) { return; } // 読めないときは、上の接続の表示に任せる
+    if (!filled) {
+      const group = (label, section) => `<optgroup label="${label}">${d.places.filter((p) => p.section === section)
+        .map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("")}</optgroup>`;
+      $("srPlace").innerHTML = group("駅間", true) + group("駅構内", false);
+      setDir();
+      filled = true;
+    }
+    const html = d.rules.length === 0
+      ? `<div class="muted">速度規制はありません</div>`
+      : `<table class="ft act">${GokkoDia.cols(190, 50, 80, 0, 64)}<tr class="muted"><td>場所</td><td>向き</td><td>速度</td><td>理由</td><td></td></tr>${d.rules.map((r) => `
+          <tr data-k="${r.id}"><td><b>${esc(r.label)}</b></td>
+            <td>${esc(r.dir)}</td>
+            <td>${esc(r.kmh)}km/h</td>
+            <td>${esc(r.reason)}</td>
+            <td><button data-sr-remove="${r.id}" data-sr-label="${esc(`${r.label} ${r.dir} ${r.kmh}km/h`)}">解除</button></td></tr>`).join("")}</table>`;
+    GokkoDia.patch($("srList"), html);
+  }
+
+  async function act(path, body, done) {
+    gokkoDiaMsg.clear();
+    try { await api("POST", path, body); gokkoDiaMsg.ok(done); }
+    catch (e) { gokkoDiaMsg.error(e.message); }
+    await load();
+  }
+
+  $("srPlace").onchange = setDir;
+  $("srAdd").onclick = async () => {
+    await act("/speed-restrictions/add", { place: $("srPlace").value, dir: $("srDir").value, kmh: Number($("srKmh").value) || 0, reason: $("srReason").value },
+      `速度規制を開始しました（${$("srPlace").selectedOptions[0]?.text || ""}）`);
+  };
+  $("srList").addEventListener("click", async (ev) => {
+    const b = ev.target.closest("button[data-sr-remove]");
+    if (!b) return;
+    if (!(await GokkoDia.ask(`速度規制「${b.dataset.srLabel}」を解除しますか？`, ""))) return;
+    await act("/speed-restrictions/remove", { id: Number(b.dataset.srRemove) }, `速度規制「${b.dataset.srLabel}」を解除しました`);
+  });
+  $("saveKey").addEventListener("click", () => load());
+  load();
+  setInterval(load, 5000);
 })();
 </script>
 <script>
