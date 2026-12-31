@@ -1997,6 +1997,7 @@ public sealed partial class RouteEngine
     /// <summary>
     /// 折返が「入換」でも、着いた番線から引上げの入換（shuntOut）がなく、次の列番の始発の入換がその番線から出るなら、
     /// 着いた番線でそのまま列番を変える（江ノ原信号場の10番線に下りで着いて、次の列番が 10→13 の入換で出区する列車など）。
+    /// 途中の線で向きを変える入換（大道寺 5番線 → X線 → 番線）は、番線の軌道回路から出る形で書いてある。
     /// 入換は、次の列番の始発の入換として、入換時刻に合わせて開ける。
     /// </summary>
     public bool TurnsInPlace(DiaTrain dia)
@@ -2007,7 +2008,9 @@ public sealed partial class RouteEngine
         if (nd.Stops.FirstOrDefault() is not { } first || first.StationId != sid) return false;
         if (TrainInfo(dia.Number)?.Dir is not { } dir || TrainInfo(nd.Number)?.Dir is not { } nextDir) return false;
         if (st.Routes[dir].ShuntOuts.Any(o => o.From == track)) return false;
-        return st.Routes[nextDir].Shunts.Any(s => s.From == track && (first.Track is not { } to || s.To == to));
+        var circuit = st.TrackCircuit.GetValueOrDefault(track);
+        return st.Routes[nextDir].Shunts.Any(s => (s.From == track || s.ThenRoutes.Count > 0 && circuit != null && s.FromCircuit == circuit)
+                                                  && (first.Track is not { } to || s.To == to));
     }
 
     /// <summary>

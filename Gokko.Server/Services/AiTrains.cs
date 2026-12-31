@@ -1903,9 +1903,15 @@ public sealed partial class AiTrains : BackgroundService
         if (t.MidTurned || t.ShuntOrigin is not { } origin || t.PathEnd - t.Head > SignalMargin + 3) return false;
         if (!_rail.Stations.TryGetValue(p.StationId, out var st)) return false;
         var here = t.Path.SelectMany(s => s.Circuits).LastOrDefault(c => c.Start < t.Head)?.Name;
-        if (here == null || !st.Routes[t.Dir].Shunts.Any(s => s.ThenRoutes.Count > 0 && s.FromCircuit == origin && s.Routes.LastOrDefault()?.Circuits.LastOrDefault() == here))
-            return false;
+        if (here == null) return false;
+        var via = st.Routes[t.Dir].Shunts.Where(s => s.ThenRoutes.Count > 0 && s.FromCircuit == origin && s.Routes.LastOrDefault()?.Circuits.LastOrDefault() == here).ToList();
+        if (via.Count == 0) return false;
+        // 向きを変える前に、2つ目の進路がもう開いていることがある（止まった直後に進路の判断が開ける）。消すと、進路の判断は
+        // ゲームから消えた進路を使い終わりとして、二度と開けない
+        var then = via.SelectMany(s => s.ThenRoutes).Select(r => (r.Interlock, r.Name)).ToHashSet();
+        var opened = t.Info.GameRoutes.Where(then.Contains).ToList();
         Reverse(t);
+        t.Info.GameRoutes.UnionWith(opened);
         t.MidTurned = true;
         t.ShuntMoved = false;
         t.Status = $"{st.Name} の入換の途中で向きを変えました。番線への入換待ち";
@@ -3155,7 +3161,8 @@ public sealed partial class AiTrains : BackgroundService
         var ends = st.Routes[dir].ShuntOuts.Where(o => EndOf(o) is { } c && info.TrackCircuits.Contains(c)).ToList();
         if (ends.Select(EndOf).Distinct().ToList() is not [{ } circuit]) return null;
         var to = _central.TrackOverride(RailData.NormalizeTrain(next), st.Id) ?? start.Track;
-        if (!st.Routes[nextDir].Shunts.Any(s => (s.FromCircuit ?? (s.From is { } f ? st.TrackCircuit.GetValueOrDefault(f) : null)) == circuit && (to == null || s.To == to))) return null;
+        if (!st.Routes[nextDir].Shunts.Any(s => (s.FromCircuit ?? (s.From is { } f ? st.TrackCircuit.GetValueOrDefault(f) : null)) == circuit && (to == null || s.To == to)
+                                                   && (_rail.DiaOf(next)!.Stops.Count == 1 || st.Routes[nextDir].Depart.ContainsKey(s.To)))) return null; // 5・6番線（留置線）からは発車できない
 
         lock (_lock)
         {
@@ -3662,6 +3669,12 @@ public sealed partial class AiTrains : BackgroundService
     /// </summary>
     private int CarsOf(string number) =>
         _rail.DiaOf(number) is { Cars: { } dc } ? dc : _unyoCars.Of(number, _rail.DiaOf(number)?.Unyo);
+
+    /// <summary>ダイヤに重ねる前の臨時列車の両数（<see cref="CarsOf"/> と同じ決め方。cars は指定した両数。0 は未指定）。</summary>
+    public int CarsFor(string number, string unyo, int cars) => cars > 0 ? cars : _unyoCars.Of(number, unyo);
+
+    /// <summary>その軌道回路に収まる両数。長さの表（AiTrains.json の circuitLengths）にない回路は null。</summary>
+    public int? MaxCarsOn(string circuit) => _circuitLengths.TryGetValue(circuit, out var l) ? (int)(l / CarLength) : null;
 
     /// <summary>両数の表を読んだときのおかしな所（管理画面に出す）。</summary>
     public IReadOnlyList<string> CarsProblems => _unyoCars.Problems;
