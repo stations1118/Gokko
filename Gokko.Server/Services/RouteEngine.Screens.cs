@@ -504,7 +504,7 @@ public sealed partial class RouteEngine
         {
             if (terminalZone >= 0 && (z - terminalZone) * step > 0) break; // 終着より先（入換で終着の先の分岐まで出ていても、線は延ばさない）
             if (_model.SecondsTo(type, r.Dir, r.Front, r.Fraction, sid) is not { } sec) { if (z == terminalZone) break; continue; }
-            var arr = now.AddSeconds(sec + extra);
+            var arr = now.AddSeconds(sec + Loss(r, r.Front, z) + extra);
             arrAt[z] = arr;
             points.Add(new { t = arr, y = (double)z });
             if (z == terminalZone) break;
@@ -550,6 +550,7 @@ public sealed partial class RouteEngine
 
         // 遅れ
         double shift = 0;
+        var lossZone = r.Front; // 速度規制の分を、ここまで足した
         var atStation = r.Front % 2 == 0 && _data.Line.StationAtZone(r.Front) is { } curSid && r.Dia.Stops.Any(s => s.StationId == curSid);
         if (atStation)
         {
@@ -560,7 +561,11 @@ public sealed partial class RouteEngine
             for (var z = r.Front + step; _data.Line.StationAtZone(z) is { } sid || z % 2 != 0; z += step)
             {
                 if (_data.Line.StationAtZone(z) is not { } s2 || Arr(s2) is not { } a) continue;
-                if (_model.SecondsTo(RunType(r), r.Dir, r.Front, r.Fraction, s2) is { } sec) shift = Math.Max(0, nowSec + sec - a);
+                if (_model.SecondsTo(RunType(r), r.Dir, r.Front, r.Fraction, s2) is { } sec)
+                {
+                    shift = Math.Max(0, nowSec + sec + Loss(r, r.Front, z) - a);
+                    lossZone = z;
+                }
                 break;
             }
         }
@@ -574,6 +579,11 @@ public sealed partial class RouteEngine
             if ((z - terminalZone) * step > 0) break; // 終着より先
             if (Arr(sid) is not { } a || Dep(sid) is not { } d) { if (z == terminalZone) break; continue; }
             var here = z == r.Front && atStation;
+            if ((z - lossZone) * step > 0)
+            {
+                shift += Loss(r, lossZone, z);
+                lossZone = z;
+            }
             var arr = here ? now : Utc(a + shift);
             if (arr < now) arr = now;
             // 先の列車に詰まる（駅間で追いつく・同じ番線がまだふさがっている）なら、その分だけ遅く着く（線の傾きが寝る）。延びた分は、この先の駅にも足す
@@ -900,7 +910,7 @@ public sealed partial class RouteEngine
                         // 到着見込み: 遅れがあれば定刻に足す。なければ、次の駅だけ走行時間から見込む
                         var scheduledSeconds = NearSec(scheduled);
                         double? expectedSeconds = !passed && !arrived && run.Delay is { } delay && scheduledSeconds is { } sec
-                            ? sec + Math.Max(0, delay) : null;
+                            ? sec + Math.Max(0, delay) + (s.StationId != null ? RestrictionExtra(run, s.StationId) : 0) : null;
                         if (expectedSeconds == null && !passed && !arrived && scheduled != null
                             && _clock.Now is { } now && s.StationId is { } nextId
                             && (_data.Line.ZoneOfStation(nextId) - run.Front) * run.Dir.Step() > 0
@@ -909,7 +919,7 @@ public sealed partial class RouteEngine
                         {
                             // 4時前は、時刻表と同じく前の日の24時以降として数える（定刻の 24:35 と比べられるように）
                             var nowSeconds = DiaTime.DaySec(now.TotalSeconds);
-                            expectedSeconds = nowSeconds + remaining;
+                            expectedSeconds = nowSeconds + remaining + Loss(run, run.Front, _data.Line.ZoneOfStation(nextId));
                         }
                         var expected = expectedSeconds is { } eta ? DiaTime.Format(eta) : null;
                         // 到着見込みが定刻より後の分（画面で赤く出す）
@@ -924,6 +934,50 @@ public sealed partial class RouteEngine
             }
             return new { train, dest, nonPassenger, cars = cars.Cars, formation = cars.Formation, averageOccupancy = run.Player.AverageOccupancy, stops = rows };
         }
+    }
+
+    /// <summary>
+    /// ダイヤの時刻＋今の遅れ の見込みに足す、速度規制の分（秒）。駅にいれば、そこからの分。駅間なら、次の駅に着く見込みが
+    /// 定刻＋遅れ より延びる分と、その先の分。
+    /// </summary>
+    private double RestrictionExtra(TrainRun run, string stationId)
+    {
+        if (Speeds is not { HasAny: true } speeds || !run.HasPosition) return 0;
+        var step = run.Dir.Step();
+        var target = _data.Line.ZoneOfStation(stationId);
+        if (target < 0 || (target - run.Front) * step <= 0) return 0;
+        var delay = Math.Max(0, run.Delay ?? 0);
+        // 遅れ（Delay）は連動駅の出発でしか変わらないので、そのあとに規制を通っていれば、今の位置から遅れを出す
+        var passed = PassedRestriction(run, speeds);
+        if (run.Front % 2 == 0)
+        {
+            var late = passed && _data.Line.StationAtZone(run.Front) is { } here && !run.ActualDep.ContainsKey(here) && DiaSec(run, here, depart: true) is { } dep
+                ? Math.Max(0, NowSec() - dep - delay) : 0;
+            return late + Loss(run, run.Front, target);
+        }
+
+        // 次のダイヤの駅
+        var next = run.Front + step;
+        while (next != target && _data.Line.StationAtZone(next) is { } sid && DiaSec(run, sid, depart: false) == null) next += 2 * step;
+        var toNext = Loss(run, run.Front, next);
+        double extra = 0;
+        if ((toNext > 0 || passed)
+            && _data.Line.StationAtZone(next) is { } nextId && DiaSec(run, nextId, depart: false) is { } due
+            && _model.SecondsTo(RunType(run), run.Dir, run.Front, run.Fraction, nextId) is { } sec)
+            extra = Math.Max(0, NowSec() + sec + toNext - due - delay);
+        else extra = toNext; // ダイヤの時刻がない
+        return extra + speeds.LossSeconds(RunType(run), run.Dir, next, 0, target);
+    }
+
+    /// <summary>最後に出発の実績がついた駅から今の位置までに、速度規制の範囲があるか。</summary>
+    private bool PassedRestriction(TrainRun run, SpeedRestrictions speeds)
+    {
+        for (var (z, n) = (run.Front, 0); n < 12; z -= run.Dir.Step(), n++)
+        {
+            if (z != run.Front && _data.Line.StationAtZone(z) is { } sid && run.ActualDep.ContainsKey(sid)) return false;
+            if (speeds.MaxKmh(z, run.Dir) != null) return true;
+        }
+        return false;
     }
 
     /// <summary>発車案内の1本。EventDia があれば、時刻表では通過の駅（その時刻表の EventIndex 番目）: 催物用臨停設定で臨時停車になるときだけ出す。</summary>
@@ -1801,7 +1855,8 @@ public sealed partial class RouteEngine
                     }
 
                 var delay = Math.Max(0, run?.Delay ?? 0);
-                string? Shift(string? t) => run != null && DiaTime.Sec(t) is { } v ? DiaTime.Format(v + delay) : null;
+                string? Shift(string? t, string? sid) => run != null && DiaTime.Sec(t) is { } v
+                    ? DiaTime.Format(v + delay + (sid != null ? RestrictionExtra(run, sid) : 0)) : null;
                 // 番線: 所定（ダイヤ）と、今決まっている番線（走っている列車はその駅で決めた番線、なければ集中扱いの番線変更）
                 int? PlanTrack(int i) => dia.Stops[i].Track ?? (dia.Stops[i].StationId is { } psid && dia.Stations.TryGetValue(psid, out var pds) ? pds.Track : null);
                 int? NowTrack(string? sid)
@@ -1816,8 +1871,8 @@ public sealed partial class RouteEngine
                     var nowTrack = NowTrack(r.Sid);
                     var arrDone = i <= lastPassed || r.Sid != null && run != null && run.ActualArr.ContainsKey(r.Sid);
                     var depDone = i <= lastPassed || r.Sid != null && run != null && run.ActualDep.ContainsKey(r.Sid);
-                    var actArr = r.Sid != null && run != null && run.ActualArr.TryGetValue(r.Sid, out var aa) ? DiaTime.Format(aa) : Shift(r.Arr);
-                    var actDep = r.Sid != null && run != null && run.ActualDep.TryGetValue(r.Sid, out var ad) ? DiaTime.Format(ad) : Shift(r.Dep);
+                    var actArr = r.Sid != null && run != null && run.ActualArr.TryGetValue(r.Sid, out var aa) ? DiaTime.Format(aa) : Shift(r.Arr, r.Sid);
+                    var actDep = r.Sid != null && run != null && run.ActualDep.TryGetValue(r.Sid, out var ad) ? DiaTime.Format(ad) : Shift(r.Dep, r.Sid);
                     return (object)new
                     {
                         name = r.Name, control = Control(r.Sid), stop = r.Stop,

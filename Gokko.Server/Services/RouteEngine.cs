@@ -52,6 +52,13 @@ public sealed partial class RouteEngine
     /// <summary>催物用臨停設定（司令用管理画面）。自動運転の列車・スタフ・ダイヤグラムも、これを見る。</summary>
     public EventStops EventStops { get; }
 
+    /// <summary>速度規制。起動のあとで入れる。表示の見込みにだけ足す（順序の判断には使わない）。</summary>
+    public SpeedRestrictions? Speeds { get; set; }
+
+    /// <summary>fromZone から toZone までに速度規制で余計にかかる秒数。</summary>
+    private double Loss(TrainRun run, int fromZone, int toZone) =>
+        Speeds?.LossSeconds(RunType(run), run.Dir, fromZone, run.Fraction, toZone) ?? 0;
+
     public RouteEngine(RailData data, RunTimeModel model, CentralControl central, PlayerRegistry players, IncidentManager log, GameClock clock, ConnectionTable connections,
         CrewRoster crew, EventStops eventStops)
     {
@@ -5165,9 +5172,9 @@ public sealed partial class RouteEngine
                 Dep = DiaDaySec(run, s.St.Id, depart: true) is { } dep ? TimeSpan.FromSeconds(DiaTime.Mod(Math.Floor(dep))).ToString(@"hh\:mm\:ss") : null,
                 DepartHeld = (_central.Hold(run.Train, s.St.Id) & HoldKind.Depart) != 0
             }).ToList();
-            // ダイヤの全停車駅の発車時刻（駅名 → "HH:mm:ss"）。予定（plan）は進路を扱う駅だけなので、自動ツーマンの車掌のために別に送る
+            // ダイヤの全停車駅（運転停車も）の発車時刻（駅名 → "HH:mm:ss"）。予定（plan）は進路を扱う駅だけなので、自動車掌と自動運転のために別に送る
             var diaStops = DiaMode && run.Dia != null && !run.ConnId.StartsWith(PlayerRegistry.AiPrefix) ? DiaStopViews(run.Train, run.Dia) : null;
-            var stopping = diaStops?.Where(x => x.StopType == "停車").Select(x => x.Name).ToHashSet();
+            var stopping = diaStops?.Where(x => x.StopType is "停車" or "運転停車").Select(x => x.Name).ToHashSet();
             var diaDeps = stopping != null
                 ? run.Dia!.Stops.Where(x => x.StationId != null && stopping.Contains(x.Name))
                     .Select(x => (x.Name, Sec: DiaDaySec(run, x.StationId!, depart: true)))

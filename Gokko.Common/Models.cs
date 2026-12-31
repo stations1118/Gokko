@@ -307,7 +307,7 @@ public sealed class ClientState
     /// <summary>自列車の、この先の駅ごとの番線と状態。</summary>
     public List<StationPlanView> Plan { get; set; } = new();
 
-    /// <summary>ダイヤ運転中の、自列車のダイヤの停車駅ごとの発車時刻（駅名 → "HH:mm:ss"。時刻変更を入れた値）。ほかは null。</summary>
+    /// <summary>ダイヤ運転中の、自列車のダイヤの停車駅（運転停車を含む）ごとの発車時刻（駅名 → "HH:mm:ss"。時刻変更を入れた値）。ほかは null。</summary>
     public Dictionary<string, string>? DiaDeps { get; set; }
 
     /// <summary>ダイヤ運転中の、自列車のダイヤの駅ごとの停車・通過と終着（臨時停車・臨時通過・打ち切りを入れたもの。進路を扱わない駅も入る）。ほかは null。</summary>
@@ -349,11 +349,35 @@ public sealed class ClientState
     /// <summary>列車番号確認の、時刻表の折返の列番（ポップのボタンに出す）。分からなければ null。</summary>
     public string? NumberCheckNext { get; set; }
 
+    /// <summary>運転士・車掌・添乗へ: 自分の列車に関係する速度規制。なければ null。</summary>
+    public List<SpeedRestrictionView>? SpeedRestrictions { get; set; }
+
     /// <summary>
     /// 浅い複製（サーバーが、運転士への配信を車掌・添乗へ回すときに使う）。一覧は複製元と同じものを指すので、
     /// 中身を書き換えず、プロパティごと差し替えること。項目が増えても、そのまま複製される。
     /// </summary>
     public ClientState Clone() => (ClientState)MemberwiseClone();
+}
+
+/// <summary>列車に関係する速度規制の1件。</summary>
+public sealed class SpeedRestrictionView
+{
+    public long Id { get; set; }
+
+    /// <summary>「津崎〜浜園（下り）」「大道寺駅構内」。両方向なら向きなし。</summary>
+    public string Label { get; set; } = "";
+
+    /// <summary>駅名（駅構内は1つ、駅間は2つを進む向きの順で）。</summary>
+    public List<string> Stations { get; set; } = new();
+
+    public int Kmh { get; set; }
+    public string Reason { get; set; } = "";
+
+    /// <summary>範囲に入っている（false なら、この先）。</summary>
+    public bool Inside { get; set; }
+
+    /// <summary>解除された（しばらくの間だけ届く）。</summary>
+    public bool Lifted { get; set; }
 }
 
 /// <summary>理由つきの特発の情報。</summary>
