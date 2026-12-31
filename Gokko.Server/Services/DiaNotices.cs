@@ -333,6 +333,32 @@ public sealed class DiaNotices : BackgroundService
     }
 
     /// <summary>
+    /// 速度規制の通告（kind "train"。運転通告券だけで、運転通告書はない）を発行する。取消・訂正の対象にしない。保存できなければ null。
+    /// </summary>
+    public DiaNotice? IssueSpeed(string train, DiaNoticeLine bodyLine, DateTime now, string? issuedBy = null)
+    {
+        DiaNotice notice;
+        lock (_lock)
+        {
+            var day = DiaChangeLog.DayOf(now);
+            var seq = (_last is { } l && l.Day == day ? l.Seq : _log.LastNoticeSeq(day)) + 1;
+            var game = _clock.TextAt(now);
+            notice = new DiaNotice(NumberOf(day, seq), day, seq, now, game, IssuedText(day, game), "train", train, $"{train}列車",
+                0, Array.Empty<long>(), [bodyLine], Array.Empty<string>(), new Dictionary<string, string>(), Array.Empty<string>(),
+                Array.Empty<DiaNoticeState>(), IssuedBy: string.IsNullOrWhiteSpace(issuedBy) ? null : issuedBy.Trim());
+            if (!_log.SaveNotice(notice))
+            {
+                _last = null;
+                return null;
+            }
+            _last = (day, seq);
+        }
+        _logger?.LogInformation("速度規制の通告 {Number}（{Label}）: {Line}", notice.Number, notice.Label, bodyLine.Ticket);
+        Issued?.Invoke(notice);
+        return notice;
+    }
+
+    /// <summary>
     /// 列車の通告の中身を組み立てる（_lock の中で）。前に通告した変更を変えたら、その通告を取り消して、効いている中身を全部載せ直す。
     /// 取り消す通告にあった、訂正の対象でない変更（抑止）のうち、まだ外していないものも載せ直す。
     /// 返すのは、この通告で効いている変更（次の取消・訂正のため）・この通告でかけていて効いている抑止（載せ直したものを含む）・

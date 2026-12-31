@@ -71,6 +71,7 @@ public sealed partial class MainForm : Form
     private readonly Label _gameLabel = new();
     private readonly Label _infoLabel = new();
     private string? _shownPosition; // _infoLabel に出している現在地
+    private readonly SpeedRestrictionNotifier _speedNotified = new();
     private readonly Label _incidentLabel = new();
     private readonly Button _restoreButton = new MonitorKey { Text = "復帰" };
     private readonly Label _messageLabel = new();
@@ -1464,11 +1465,20 @@ public sealed partial class MainForm : Form
         SetLamp(_gameLamp, _gameLabel);
         var sending = state?.ProtectionRadioSending == true;
         _crewPanel?.SetConductorPersona(state?.ConductorPersona); // 自動車掌の性格（サーバーが行路ごとに決めたもの）
-        var info =$"現在地　{state?.Position ?? "不明"}" + (_crewPanel?.Summary ?? "") + (sending ? "　◆防護無線 発報中（F5 で解除）" : "");
+        var restrictions = state?.SpeedRestrictions;
+        var info =$"現在地　{state?.Position ?? "不明"}" + (_crewPanel?.Summary ?? "") + (sending ? "　◆防護無線 発報中（F5 で解除）" : "")
+                  + SpeedRestrictionText.Line(restrictions);
         _shownPosition = state?.Position;
         SetText(_infoLabel, info);
-        _infoLabel.ForeColor = sending ? Mon.Red : Mon.Text;
-        if (_tips.GetToolTip(_infoLabel) != info) _tips.SetToolTip(_infoLabel, info);
+        _infoLabel.ForeColor = sending ? Mon.Red : SpeedRestrictionText.Inside(restrictions) ? Mon.Orange : Mon.Text;
+        var tip = info + SpeedRestrictionText.Reasons(restrictions);
+        if (_tips.GetToolTip(_infoLabel) != tip) _tips.SetToolTip(_infoLabel, tip);
+        if (state == null) _speedNotified.Clear();
+        else if (_speedNotified.Update(train, restrictions) is { } speedMessage)
+        {
+            KeyBeep.Notice();
+            ShowMessage(speedMessage);
+        }
 
         // 接続したら、進路（在線共有）か特発の画面に切り替える
         if (_server.IsJoined && !_wasJoined) ShowPage(_mode != ShareMode.Shared ? _trainPage : _role == CrewRole.Driver ? _routePage : _conductorPage);

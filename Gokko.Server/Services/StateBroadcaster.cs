@@ -45,13 +45,14 @@ public sealed class StateBroadcaster : BackgroundService
     private readonly AiTrains _ai;
     private readonly ServerLoad _load;
     private readonly ConductorPersonas _personas;
+    private readonly SpeedRestrictions _speeds;
     private readonly CarMonitors _monitors;
     private readonly HandoverDesk _handover;
 
     public StateBroadcaster(IHubContext<GameHub> hub, PlayerRegistry players, IncidentManager incidents, GameClock clock,
         GameData data, RouteEngine routes, SignalCalculator signals, ServerOptions options, CentralControl central, ProtectionRadio radio,
         CrewRelay crew, TrainRadio trainRadio, DispatcherProtection dispatcherProtection, BlockSignals blocks, OccupancyLog occupancy, OnboardAudio onboard,
-        AiTrains ai, ServerLoad load, StationStaffs staffs, ConductorPersonas personas, CarMonitors monitors, HandoverDesk handover, StationEmergency stationEmergency, StationTransceiver transceiver, ILogger<StateBroadcaster> logger)
+        AiTrains ai, ServerLoad load, StationStaffs staffs, ConductorPersonas personas, CarMonitors monitors, HandoverDesk handover, StationEmergency stationEmergency, StationTransceiver transceiver, SpeedRestrictions speeds, ILogger<StateBroadcaster> logger)
     {
         _personas = personas;
         _monitors = monitors;
@@ -59,6 +60,7 @@ public sealed class StateBroadcaster : BackgroundService
         _staffs = staffs;
         _stationEmergency = stationEmergency;
         _transceiver = transceiver;
+        _speeds = speeds;
         _ai = ai;
         _load = load;
         _onboard = onboard;
@@ -347,6 +349,7 @@ public sealed class StateBroadcaster : BackgroundService
                 state.CrewPeers = PeersOf(p.ConnectionId, p.TrainNumber);
                 if (!monitorByTrain.TryGetValue(p.TrainNumber, out var monitor)) monitorByTrain[p.TrainNumber] = monitor = _monitors.ViewOf(p.TrainNumber);
                 state.Monitor = monitor;
+                state.SpeedRestrictions = _speeds.ViewsFor(p.TrainNumber, p.Zones);
                 if (p.Mode == ShareMode.Shared && driverStates.TryAdd(p.TrainNumber, state))
                     conductorDeletes[p.TrainNumber] = _routes.GetOutput(p.ConnectionId)?.ConductorDeletes ?? new List<RouteKey>();
             }
@@ -376,6 +379,7 @@ public sealed class StateBroadcaster : BackgroundService
                     RouteMessage = c.TrainNumber.Length == 0 ? "列車番号を入れてください" : $"列番 {c.TrainNumber} の運転士がいません",
                     StationEmergencyKeys = emergencySound.GetValueOrDefault(c.ConnectionId) // 運転士がいれば運転士と同じ音、いなければ車掌自身の位置で決める
                 };
+                if (_speeds.Active) state.SpeedRestrictions = _speeds.ViewsFor(c.TrainNumber, _data.Line.ZonesOf(c.TrackCircuits));
             }
 
             if (!rider)

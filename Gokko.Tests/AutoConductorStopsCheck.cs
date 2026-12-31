@@ -564,6 +564,22 @@ public static class AutoConductorStopsCheck
                 need(view?.StopType == sent && view.Terminal == (kind == "打ち切り"), $"{express} の河原崎を{kind}にすると、{sent}で送る（{view?.StopType}）");
             }
 
+            // 運転停車の駅も、進路を扱わない駅の分まで発車時刻を送る
+            foreach (var station in new[] { "名田", "下吉沢", "上吉沢", "三石" })
+            {
+                var dia = rail.BaseDia.Values.FirstOrDefault(d => d.Stops.Any(s => s.Name == station && s.Stop == "運停"));
+                need(dia != null, $"前提: {station} に運転停車するダイヤがある");
+                if (dia == null) continue;
+                var stop = dia.Stops.First(s => s.Name == station);
+                o = Out(dia.Number);
+                var dep = o?.DiaDeps?.GetValueOrDefault(station);
+                need(Kind(o, station) == "運転停車" && dep != null && TimeSpan.Parse(dep) == TimeSpan.Parse(stop.Dep ?? stop.Arr!),
+                    $"{dia.Number} の{station}の運転停車は、発車時刻を送る（{Kind(o, station) ?? "なし"}・{dep ?? "なし"}・ダイヤ {stop.Dep ?? stop.Arr}）");
+            }
+            central.SetStop(local, data.Line.StationIds.First(id => data.Line.StationName(id) == "河原崎"), "運転停車", InstructionSource.Dispatcher);
+            o = Out(local);
+            need(Kind(o, "河原崎") == "運転停車" && o!.DiaDeps!.ContainsKey("河原崎"), $"{local} の河原崎を臨時の運転停車にしても、発車時刻を送る");
+
             central.SetDiaMode(false);
             need(Out(express) is { DiaStops: null }, "ダイヤ運転でなければ送らない");
         }

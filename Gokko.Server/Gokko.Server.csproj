@@ -19,6 +19,8 @@
   <!-- データファイルは exe の隣の Data フォルダに置く（サーバー上で書き換えて再起動すれば反映される） -->
   <ItemGroup>
     <Content Update="Data\**\*.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- 出ている速度規制。サーバーが作るので、手元のものを反映先に上書きしない -->
+    <Content Remove="Data\SpeedRestrictions.json*" />
     <!-- 踏切の閉塞。特発の復帰を、列車のいる閉塞で判定する -->
     <Content Include="Data\CrossingBlocks.csv" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- 自動運転列車が踏切の特発を見て止まる所（踏切の手前の信号機と、そこから踏切までの距離） -->

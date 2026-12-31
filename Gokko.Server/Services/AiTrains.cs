@@ -125,6 +125,9 @@ public sealed partial class AiTrains : BackgroundService
 
     /// <summary>駅の非常停止ボタン。ホームの表がこのクラスから作る停目の表を使うので、起動のあとで入れる。</summary>
     public StationEmergency? StationEmergency { get; set; }
+
+    /// <summary>速度規制。起動のあとで入れる。</summary>
+    public SpeedRestrictions? Speeds { get; set; }
     private readonly ILogger<AiTrains>? _logger;
 
     private readonly Dictionary<string, HashSet<string>> _adj;
@@ -395,6 +398,7 @@ public sealed partial class AiTrains : BackgroundService
                       || stopped && (_central.IsHeld(t.Number, at.StationId)
                                      || why.Contains("抑止") || why.Contains("集中扱い") || why.Contains("盤") || why.Contains("時刻"));
         if (excused) t.ExcusedSeconds += gameDt;
+        else t.ExcusedSeconds += gameDt * t.RestrictionSlow; // 速度規制で遅くなった分
         t.ExcusedSeconds = Math.Min(t.ExcusedSeconds, Math.Max(0, raw));
         return raw - t.ExcusedSeconds;
     }
@@ -1290,6 +1294,7 @@ public sealed partial class AiTrains : BackgroundService
         // 進路の判断（RouteEngine）は毎周期読み直しているので、こちらだけ古い「終点のあと」で折り返さないようにする
         if (_rail.Dia.TryGetValue(t.Dia.Number, out var curDia) && !ReferenceEquals(curDia, t.Dia)) t.Dia = curDia;
         t.TurnHolding = false;
+        t.RestrictionSlow = 0;
         // 駅係員の画面に映すための控え（AiTrains.Motion.cs）。走りには使わない
         (t.MotionTarget, t.MotionTargetIsStop, t.MotionEmergency) = (null, false, protectedStop || t.VoiceHold);
         Extend(t);
@@ -1615,6 +1620,8 @@ public sealed partial class AiTrains : BackgroundService
 
         // 線路の制限速度（走ったときの記録がある所だけ）
         cruise = Math.Min(cruise, LimitCap(t));
+        var unrestricted = t.Shunting ? Math.Min(cruise, ShuntSpeed) : cruise;
+        cruise = Math.Min(cruise, SpeedCap(t, dt));
         if (t.Shunting) cruise = Math.Min(cruise, ShuntSpeed);
 
         var room = Math.Max(0, target - t.Head);
@@ -1633,6 +1640,8 @@ public sealed partial class AiTrains : BackgroundService
         var move = Math.Min(v * dt, room);
         t.Head += move;
         t.Speed = room - move < 0.05 && v < 1 ? 0 : v;
+        // 速度規制が効いている間（止まる所の手前で抑えられているときは除く）
+        if (cruise < unrestricted && cruise < allowed && t.Speed > 0) t.RestrictionSlow = 1 - cruise / unrestricted;
 
         // 入換（引上げ）: 引上線の奥で止まったら、折り返しの列番になる
         if (t.Shunting && t.Speed == 0 && t.Head - t.ShuntStartHead > 20 && t.PathEnd - t.Head < SignalMargin + 3)
@@ -1903,9 +1912,15 @@ public sealed partial class AiTrains : BackgroundService
         if (t.MidTurned || t.ShuntOrigin is not { } origin || t.PathEnd - t.Head > SignalMargin + 3) return false;
         if (!_rail.Stations.TryGetValue(p.StationId, out var st)) return false;
         var here = t.Path.SelectMany(s => s.Circuits).LastOrDefault(c => c.Start < t.Head)?.Name;
-        if (here == null || !st.Routes[t.Dir].Shunts.Any(s => s.ThenRoutes.Count > 0 && s.FromCircuit == origin && s.Routes.LastOrDefault()?.Circuits.LastOrDefault() == here))
-            return false;
+        if (here == null) return false;
+        var via = st.Routes[t.Dir].Shunts.Where(s => s.ThenRoutes.Count > 0 && s.FromCircuit == origin && s.Routes.LastOrDefault()?.Circuits.LastOrDefault() == here).ToList();
+        if (via.Count == 0) return false;
+        // 向きを変える前に、2つ目の進路がもう開いていることがある（止まった直後に進路の判断が開ける）。消すと、進路の判断は
+        // ゲームから消えた進路を使い終わりとして、二度と開けない
+        var then = via.SelectMany(s => s.ThenRoutes).Select(r => (r.Interlock, r.Name)).ToHashSet();
+        var opened = t.Info.GameRoutes.Where(then.Contains).ToList();
         Reverse(t);
+        t.Info.GameRoutes.UnionWith(opened);
         t.MidTurned = true;
         t.ShuntMoved = false;
         t.Status = $"{st.Name} の入換の途中で向きを変えました。番線への入換待ち";
@@ -2725,6 +2740,23 @@ public sealed partial class AiTrains : BackgroundService
         return cap;
     }
 
+    /// <summary>
+    /// 速度規制の上限（m/s）。編成が規制の回路にかかっている間は規制の速度、手前では先頭が入るまでに落ちるように減速する。規制がなければ上限なし。
+    /// </summary>
+    private double SpeedCap(Train t, double dt)
+    {
+        var cap = double.PositiveInfinity;
+        if (Speeds is not { HasAny: true } speeds) return cap;
+        foreach (var s in t.Path)
+            foreach (var c in s.Circuits)
+            {
+                if (c.End <= t.Head - t.Length || _rail.Line.ZoneOfCircuit(c.Name) is not { } zone || speeds.MaxKmh(zone, t.Dir) is not { } kmh) continue;
+                var v = kmh / 3.6;
+                cap = Math.Min(cap, t.Head > c.Start ? v : Math.Sqrt(v * v + 2 * Decel * Math.Max(0, c.Start - t.Head - 5 - t.Speed * dt)));
+            }
+        return cap;
+    }
+
     /// <summary>区間の最高速度（m/s）。新野崎（TH67）から館浜方は 110km/h、それより赤山町方は 100km/h。</summary>
     private double SectionMax(Train t)
     {
@@ -3155,7 +3187,8 @@ public sealed partial class AiTrains : BackgroundService
         var ends = st.Routes[dir].ShuntOuts.Where(o => EndOf(o) is { } c && info.TrackCircuits.Contains(c)).ToList();
         if (ends.Select(EndOf).Distinct().ToList() is not [{ } circuit]) return null;
         var to = _central.TrackOverride(RailData.NormalizeTrain(next), st.Id) ?? start.Track;
-        if (!st.Routes[nextDir].Shunts.Any(s => (s.FromCircuit ?? (s.From is { } f ? st.TrackCircuit.GetValueOrDefault(f) : null)) == circuit && (to == null || s.To == to))) return null;
+        if (!st.Routes[nextDir].Shunts.Any(s => (s.FromCircuit ?? (s.From is { } f ? st.TrackCircuit.GetValueOrDefault(f) : null)) == circuit && (to == null || s.To == to)
+                                                   && (_rail.DiaOf(next)!.Stops.Count == 1 || st.Routes[nextDir].Depart.ContainsKey(s.To)))) return null; // 5・6番線（留置線）からは発車できない
 
         lock (_lock)
         {
@@ -3663,10 +3696,17 @@ public sealed partial class AiTrains : BackgroundService
     private int CarsOf(string number) =>
         _rail.DiaOf(number) is { Cars: { } dc } ? dc : _unyoCars.Of(number, _rail.DiaOf(number)?.Unyo);
 
+    /// <summary>ダイヤに重ねる前の臨時列車の両数（<see cref="CarsOf"/> と同じ決め方。cars は指定した両数。0 は未指定）。</summary>
+    public int CarsFor(string number, string unyo, int cars) => cars > 0 ? cars : _unyoCars.Of(number, unyo);
+
+    /// <summary>その軌道回路に収まる両数。長さの表（AiTrains.json の circuitLengths）にない回路は null。</summary>
+    public int? MaxCarsOn(string circuit) => _circuitLengths.TryGetValue(circuit, out var l) ? (int)(l / CarLength) : null;
+
     /// <summary>両数の表を読んだときのおかしな所（管理画面に出す）。</summary>
     public IReadOnlyList<string> CarsProblems => _unyoCars.Problems;
 
-    private double LengthOf(string circuit) =>
+    /// <summary>軌道回路の長さ（m）。表になければ決め打ち。</summary>
+    public double LengthOf(string circuit) =>
         _circuitLengths.TryGetValue(circuit, out var l) ? l : circuit.StartsWith("TH") ? DefaultStationCircuit : DefaultLineCircuit;
 
     /// <summary>信号機 a から b までの距離（同じ走りの記録に両方あれば）。</summary>
@@ -4071,6 +4111,8 @@ public sealed partial class AiTrains : BackgroundService
         public double ExcusedSeconds { get; set; }
         /// <summary>ダイヤからの遅れ（ロープレ時刻の秒。人が止めている分は引いたもの）。分からなければ null。周期ごとに RemoveIfLate が決める。</summary>
         public double? LateSeconds { get; set; }
+        /// <summary>この周期に速度規制で下がった速さの割合（0〜1）。遅れから引く分に使う。</summary>
+        public double RestrictionSlow { get; set; }
         /// <summary>遅れが10分を超えたが、司令員の出勤中なので消していない（運休の候補。司令用管理画面に出す）。</summary>
         public bool CancelCandidate { get; set; }
         public string Status { get; set; } = "";

@@ -66,7 +66,7 @@ window.GokkoLayout = (() => {
   const rank = (g) => { const i = GROUP_ORDER.indexOf(g.name); return i < 0 ? 99 : i; };
   groups.sort((a, b) => rank(a) - rank(b));
   // グループの中の並び（ここにない欄は、画面に書いた順で後ろに）
-  const ITEM_ORDER = ["diagramSec", "tidSec", "trainSec", "orderSec", "connSection", "rinjiSection", "eventStopSection", "noticeSection", "incidentSec",
+  const ITEM_ORDER = ["diagramSec", "tidSec", "trainSec", "orderSec", "connSection", "rinjiSection", "speedSection", "eventStopSection", "noticeSection", "incidentSec",
     "manualSec", "blockSec", "stationModeSec", "loadSec", "queueSec", "occLogSec", "tokuLogSec", "suggestSection", "continueSec",
     "clockSec", "randomSec", "triggerSec", "tempTrainSection", "passingSec", "aiTrainSec"];
   const irank = (s) => { const i = ITEM_ORDER.indexOf(s.id); return i < 0 ? 99 : i; };

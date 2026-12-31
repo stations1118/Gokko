@@ -58,6 +58,9 @@ builder.Services.AddSingleton<EventStops>(); // 催物用臨停設定（司令�
 builder.Services.AddSingleton(sp => new TempStopRetime(dataDir, rail, sp.GetRequiredService<CentralControl>(), sp.GetRequiredService<EventStops>(), sp.GetService<ILogger<TempStopRetime>>())); // 浜園の特急の臨時停車の時刻（Data/TempStopRetime.json）
 builder.Services.AddSingleton<ConnectionTable>(); // 接続待ちの組（ダイヤの「(接)」から）
 builder.Services.AddSingleton<RouteEngine>();
+builder.Services.AddSingleton(sp => new SpeedRestrictions(rail, dataDir, sp.GetService<ILogger<SpeedRestrictions>>())); // 速度規制（Data/SpeedRestrictions.json）
+builder.Services.AddSingleton(sp => ActivatorUtilities.CreateInstance<SpeedRestrictionNotices>(sp, data.Line));
+builder.Services.AddHostedService(sp => sp.GetRequiredService<SpeedRestrictionNotices>());
 builder.Services.AddSingleton<ProtectionRadio>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<RadioPhones>(); // スマホの列車無線（受話器）
@@ -200,9 +203,18 @@ retime.Changed += message => incidentLog.Note(message);
 central.StopsChanged += retime.Refresh;
 app.Services.GetRequiredService<EventStops>().Changed += _ => retime.Refresh();
 app.Services.GetRequiredService<PlayerRegistry>().Changed += message => incidentLog.Note(message);
+// 速度規制: 記録に残し、自動運転列車と見込みに渡す
+var speeds = app.Services.GetRequiredService<SpeedRestrictions>();
+speeds.Changed += message => incidentLog.Note(message);
+speeds.CircuitLength = app.Services.GetRequiredService<AiTrains>().LengthOf;
+app.Services.GetRequiredService<AiTrains>().Speeds = speeds;
+app.Services.GetRequiredService<RouteEngine>().Speeds = speeds;
 // 催物用の臨時列車: 起動したときに、適用していたものを重ね直す。取り消したら、走っている自動運転の列車も消す
 var aiTrains = app.Services.GetRequiredService<AiTrains>();
 app.Services.GetRequiredService<TempTrains>().Removed += numbers => aiTrains.RemoveNumbers(numbers);
+// 入換で向きを変える線（大道寺の E線）に収まる両数かを、保存するときに確かめる
+app.Services.GetRequiredService<TempTrains>().CarsFor = aiTrains.CarsFor;
+app.Services.GetRequiredService<TempTrains>().MaxCarsOn = aiTrains.MaxCarsOn;
 // 前運用の列車の着く番線は、司令用管理画面で変えた番線も見る
 app.Services.GetRequiredService<TempTrains>().TrackOverride = (train, station) => app.Services.GetRequiredService<CentralControl>().TrackOverride(train, station);
 // 臨時列車のグループの運休を適用・取消したら、運転整理の記録に列車ごとに残す
