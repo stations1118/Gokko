@@ -1466,6 +1466,7 @@ public sealed partial class MainForm : Form
         var sending = state?.ProtectionRadioSending == true;
         _crewPanel?.SetConductorPersona(state?.ConductorPersona); // 自動車掌の性格（サーバーが行路ごとに決めたもの）
         var restrictions = state?.SpeedRestrictions;
+        if (state != null) _crewPanel?.SetSpeedRestrictions(restrictions); // 接続が切れている間は、最後に届いた規制を守る
         var info =$"現在地　{state?.Position ?? "不明"}" + (_crewPanel?.Summary ?? "") + (sending ? "　◆防護無線 発報中（F5 で解除）" : "")
                   + SpeedRestrictionText.Line(restrictions);
         _shownPosition = state?.Position;

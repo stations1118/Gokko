@@ -1,4 +1,5 @@
 using Gokko.Client;
+using Gokko.Common;
 using TrainCrew;
 
 namespace Gokko.Tests;
@@ -173,6 +174,34 @@ public static class ClientCheck
             Expect(Math.Abs(r.Pos - 5000) <= 3 && r.Max >= 100 && r.MinAfter >= 70, $"着時刻の余裕が大きくても速度を下げない（{name}: {note}）");
         }
 
+        // 速度規制（2500m の駅間、6両 120m）。範囲に入っているかは、サーバーと同じく軌道回路の範囲（from〜to）に編成がかかっているかで決める
+        {
+            DriveResult Run(double from, double to, int kmh, bool station, bool lifted = false, bool known = true) =>
+                Drive(2500, TimeSpan.FromHours(16), TimeSpan.FromHours(16) + TimeSpan.FromSeconds(100), null, _ => new Cond(100, -1, -1, "無表示", -1), arm: 100, keepUntil: 0,
+                    rule: pos => pos - 120 > to ? null : new SpeedRestrictionView
+                    {
+                        Id = 1, Kmh = kmh, Stations = !known ? ["知らない駅"] : station ? ["江ノ原"] : ["新野崎", "江ノ原"], Lead = station ? 700 : 0, Lifted = lifted, Inside = pos >= from
+                    });
+            double Max(DriveResult r, double from, double to) => r.Trace.Where(x => x.Pos >= from && x.Pos < to).Max(x => x.V);
+
+            var free = Run(200, 1400, 25, false, lifted: true);
+            var section = Run(200, 1400, 25, false);
+            Expect(Max(free, 200, 1500) > 80 && Max(section, 0, 1520) <= 25 && Max(section, 1520, 2500) > 50 && Math.Abs(section.Pos - 2500) <= 3 && section.Reasons.Contains("速度規制"),
+                $"駅間の規制: 最後尾が抜けるまで守り、抜けたら加速する（範囲 {Max(section, 0, 1520):0.0}、抜けたあと {Max(section, 1520, 2500):0.0}、止まった所 {section.Pos:0.0}m）");
+            var inStation = Run(1900, 2700, 25, true);
+            Expect(Max(inStation, 0, 1400) > 80 && Max(inStation, 1900, 2500) <= 25 && Math.Abs(inStation.Pos - 2500) <= 3 && inStation.Reasons.Contains("先の速度規制"),
+                $"駅構内の規制: 範囲の先頭までに減速する（手前 {Max(inStation, 0, 1400):0.0}、範囲 {Max(inStation, 1900, 2500):0.0}、止まった所 {inStation.Pos:0.0}m）");
+            var slowest = Run(200, 1400, 5, false);
+            Expect(slowest.Pos > 1000 && Max(slowest, 0, 1000) is > 3 and < 7, $"5km/h の規制でも発車して走る（最高 {Max(slowest, 0, 1000):0.0}、{slowest.Pos:0}m）");
+            // 範囲の先頭の見込み（上りの並び・ダイヤの駅名の違い・古いサーバー）
+            List<Station> up = [.. new[] { ("江ノ原", 0f), ("江原信", 900f), ("大道寺", 3000f) }.Select(x => new Station { Name = x.Item1, TotalLength = x.Item2 })];
+            double? Start(double lead, params string[] names) => AutoDriver.RestrictionStart(new SpeedRestrictionView { Stations = [.. names], Lead = lead }, up);
+            Expect(Start(0, "江ノ原信号場", "大道寺") == 900 && Start(0, "水越", "大道寺") == 900 && Start(400, "江ノ原信号場") == 500 && Start(1200, "江ノ原信号場") == 0
+                   && Start(0, "大道寺") == 2500 && Start(400, "水越") == null, "範囲の先頭の見込み");
+            var unknown = Run(200, 1400, 25, false, known: false);
+            Expect(Max(unknown, 600, 1520) <= 26, $"駅が一覧にないときも、範囲に入ったら守る（{Max(unknown, 600, 1520):0.0}）");
+        }
+
         // ATS の表示の守り方
         {
             var free = Probe(20, "無表示", -1);
@@ -215,14 +244,14 @@ public static class ClientCheck
     private sealed record Cond(float Limit, float NextLimit, float NextDist, string AtsState, float AtsSpeed);
 
     /// <summary>走らせた結果。MinAfter は arm を超えたあと、残りが keepUntil になるまでの最低速度（超えなければ 0）。</summary>
-    private sealed record DriveResult(double Pos, double Seconds, double Max, double MinAfter, List<(double Pos, double V)> Trace);
+    private sealed record DriveResult(double Pos, double Seconds, double Max, double MinAfter, List<(double Pos, double V)> Trace, HashSet<string> Reasons);
 
     /// <summary>
     /// 始発の駅（0m）でブザーが鳴り、次の駅（length m）に止まるまで走らせる。arrival はシナリオの着時刻、planArrival は自動運転に渡す着時刻。
     /// signalAt: その位置に停止信号を置く。
     /// </summary>
     private static DriveResult Drive(double length, TimeSpan start, TimeSpan arrival, Func<string, TimeSpan?>? planArrival, Func<double, Cond> at,
-        double arm, double keepUntil, double? signalAt = null)
+        double arm, double keepUntil, double? signalAt = null, Func<double, SpeedRestrictionView?>? rule = null)
     {
         var list = Stations(length, start, arrival);
         var auto = new AutoDriver();
@@ -231,8 +260,9 @@ public static class ClientCheck
         double? min = null;
         int power = 0, brake = 5;
         var trace = new List<(double Pos, double V)>();
+        var reasons = new HashSet<string>();
         double[] decel = [0, 0.5, 1.0, 1.65, 2.27, 2.8, 3.4, 3.8, 4.5];
-        for (var i = 0; i < 6000; i++)
+        for (var i = 0; i < 12000; i++)
         {
             t = i * 0.1;
             var signals = new List<SignalInfo>();
@@ -240,7 +270,9 @@ public static class ClientCheck
             var (s, raw) = Game(list, pos, v, power, brake, start + TimeSpan.FromSeconds(t), at(pos));
             var stop = sd.Update(new StopDistanceInput(pos, v, 6, list.Select(x => new GameStop(x.Name, x.StopPosName, true, x.TotalLength)).ToList(),
                 signals.Select(x => new GameSignal(x.name, x.phase, x.distance)).ToList(), []));
+            auto.Restrictions = rule?.Invoke(pos) is { } view ? [view] : null;
             (power, brake) = auto.Step(s, raw, signals, stop, i == 0, false, i * 100L, planArrival: planArrival);
+            if (rule != null) reasons.Add(auto.TargetReason);
 
             // 走り: RunShunt と同じ段ごとの加減速に、惰行・力行は走行抵抗 0.1km/h/s を引く
             var a = brake > 0 ? -decel[Math.Clamp(brake, 0, 8)] : power * 0.5 - 0.1;
@@ -251,7 +283,7 @@ public static class ClientCheck
             if (length - pos > keepUntil && (min != null || v > arm)) min = Math.Min(min ?? v, v);
             if (max > 1 && v == 0) break; // 走り出して、止まった
         }
-        return new DriveResult(pos, t, max, min ?? 0, trace);
+        return new DriveResult(pos, t, max, min ?? 0, trace, reasons);
     }
 
     /// <summary>駅間（2000m の 500m 地点）を走っている1周期だけ動かして、返るノッチを見る。</summary>

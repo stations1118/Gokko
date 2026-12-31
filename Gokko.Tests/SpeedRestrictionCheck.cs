@@ -57,6 +57,7 @@ public static class SpeedRestrictionCheck
         need(One("9001", []) == null && One("", 9) == null && One("回", 9) == null, "位置・列番が分からなければ null");
         need(One("９００１", 9) is { Inside: true }, "全角の列番（車掌の入力）");
         need(One("9001", 9)!.Label.EndsWith("（下り）") && One("9001", 9)!.Stations.Count == 2, "駅間の名前と駅名");
+        need(One("9001", 9)!.Lead == 0, "駅間は Lead なし");
 
         // 終着より先は入れない
         var dia = rail.Dia.Values.OrderBy(d => d.Number, StringComparer.Ordinal).First(d => d.TerminalId is { } t
@@ -248,6 +249,22 @@ public static class SpeedRestrictionCheck
                 ai.Speeds = new SpeedRestrictions(rail, own);
                 ai.Speeds.CircuitLength = ai.LengthOf;
                 ai.Speeds.Add(zone, r, kmh, "試験");
+            }
+            else if (late == 30)
+            {
+                // 駅構内の範囲の先頭から停止位置までの見込み（車掌モードの自動運転が使う）
+                var leads = new SpeedRestrictions(rail, null) { CircuitLength = ai.LengthOf };
+                var values = new List<string>();
+                foreach (var (d, train9) in new[] { (Dir.Down, "9001"), (Dir.Up, "9002") })
+                    for (var z = 0; z <= (rail.Line.StationIds.Count - 1) * 2; z += 2)
+                    {
+                        var id = leads.Add(z, null, 45, "試験").Rule!.Id;
+                        var lead = leads.ViewsFor(train9, [z])!.Single(v => v.Id == id).Lead;
+                        leads.Remove(id);
+                        values.Add($"{rail.Line.StationName(rail.Line.StationAtZone(z)!)}{d.Label()[..1]}{lead:0}");
+                        need(lead is >= 400 and <= 2000, $"駅構内の先頭から停止位置までの見込み（{values[^1]}m）");
+                    }
+                Console.WriteLine($"  先頭から停止位置まで: {string.Join(" ", values)}");
             }
             clock.Set(TimeSpan.Parse(start.Dep!) - TimeSpan.FromSeconds(5), false);
             var (ok, message) = ai.Add(dia.Number, 4, "駒野");

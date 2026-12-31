@@ -27,6 +27,8 @@ public sealed class AutoDriver
     private const int MaxPower = 5;            // 力行の一番強い段の見込み
     private const double ShuntSpeed = 25;      // 入換で動くときの速度の上限（km/h）
     private const double LimitMargin = 2;      // 制限速度・ATS の速度より、これだけ下を上限にする（km/h）
+    private const double MinRestricted = 5.1;  // 速度規制で目指す速度の下限（発車の条件が 5km/h 超なので、それより少し上。km/h）
+    private const double DefaultLead = 500;    // 駅構内の速度規制で、先頭から停止位置までの長さが届かないとき（古いサーバー）の見込み（m）
     private const double PlanDecel = 2.0;      // 先の制限・停止信号まで減速しきれるかを見るときの減速度（km/h/s）
     private const double PlanMargin = 20;      // 同じく、減速しきるのに要る距離に足す余裕（m）
     private const int PatternNotch = 5;        // この段の目安の減速度（2.8km/h/s）が要るようになったら入れ始める（停目からの距離で決まるので両数によらない。4両停目なら 80m 手前 40km/h、6両停目なら 120m 手前 50km/h 前後）。
@@ -90,6 +92,9 @@ public sealed class AutoDriver
     private string? _profileModel; // 効き方を選んだ形式（まだ選んでいなければ null）
     private double BrakeLag => _profile is { LagSec: > 0 } p ? Math.Clamp(p.LagSec, 0.3, 2.0) : DefaultLag;
     private long HoldMs => _profile is { LagSec: > 0 } p ? (long)Math.Clamp(p.LagSec * 1000 + 1200, 1500, 3000) : DefaultHoldMs;
+
+    /// <summary>サーバーから届いた、この列車に関係する速度規制（なければ null）。</summary>
+    public IReadOnlyList<SpeedRestrictionView>? Restrictions { get; set; }
 
     /// <summary>今していること（操作盤に出す）。</summary>
     public string Note { get; private set; } = "";
@@ -314,6 +319,15 @@ public sealed class AutoDriver
             Lower(ref vAllow, Math.Sqrt(vn * vn + 7.2 * PlanDecel * Math.Max(0, s.NextSpeedLimitDistance - PlanMargin)), "先の制限");
         }
         Lower(ref vAllow, vSignal, "信号の現示");
+        // 司令員の速度規制。範囲に入っているか（最後尾が抜けるまで）はサーバーが軌道回路で見る。先のものは範囲の先頭までに減速する
+        foreach (var r in Restrictions ?? [])
+        {
+            if (r.Lifted) continue;
+            var vr = Math.Max(MinRestricted, r.Kmh - LimitMargin);
+            if (r.Inside) Lower(ref vAllow, vr, "速度規制");
+            else if (RestrictionStart(r, stations) is { } start)
+                Lower(ref vAllow, Math.Sqrt(vr * vr + 7.2 * PlanDecel * Math.Max(0, start - pos - PlanMargin)), "先の速度規制");
+        }
         var atsWarning = s.AtsBrake || s.AtsState.Contains("接近");
         // ATS のパターン（P・停P・終端P）の表示中
         var atsPattern = !atsWarning && s.AtsState.Length > 0 && s.AtsState != "無表示";
@@ -437,7 +451,7 @@ public sealed class AutoDriver
             var over = s.Speed - vAllow;
             var b = atsWarning ? 5 : over > 15 ? 7 : over > 8 ? 6 : over > 5 ? 5 : over > 2.5 ? 3 : 2;
             (TargetSpeed, TargetReason) = (vAllow, atsWarning ? $"ATS {(s.AtsBrake ? "ブレーキ" : s.AtsState)}" : allowReason);
-            Note = atsWarning ? "ATS で減速" : "制限速度で減速";
+            Note = atsWarning ? "ATS で減速" : allowReason.Contains("速度規制") ? "速度規制で減速" : "制限速度で減速";
             return (0, b);
         }
 
@@ -477,6 +491,25 @@ public sealed class AutoDriver
         if (s.AtsState == "停P" && dTarget <= PatternRange && (dSignal < dStop || confirmed))
             return Math.Sqrt(7.2 * PlanDecel * Math.Max(0, dTarget - PlanMargin));
         return null;
+    }
+
+    /// <summary>
+    /// 速度規制の範囲の先頭（走った距離の位置）。軌道回路の境目は分からないので、早めに減速する側で見込む:
+    /// 駅間は手前の駅の停止位置、駅構内はその駅の停止位置から Lead だけ手前（ひとつ前の駅の停止位置よりは手前にしない）。駅が見つからなければ null。
+    /// </summary>
+    internal static double? RestrictionStart(SpeedRestrictionView r, List<Station> stations)
+    {
+        int Find(string name) => stations.FindIndex(x => x.Name == name || (name == "江ノ原信号場" && x.Name is ("江原信" or "江原検"))); // ダイヤの駅名は、サーバーの駅名と違う所がある
+        if (r.Stations.Count == 0) return null;
+        var i = Find(r.Stations[0]);
+        if (r.Stations.Count > 1)
+        {
+            if (i < 0) i = Find(r.Stations[1]) - 1; // 手前の駅が一覧になければ、一覧でその前にある駅
+            return i < 0 ? null : stations[i].TotalLength;
+        }
+        if (i < 0) return null;
+        double at = stations[i].TotalLength - (r.Lead > 0 ? r.Lead : DefaultLead);
+        return i == 0 ? at : Math.Max(stations[i - 1].TotalLength, at);
     }
 
     /// <summary>入る番線の制限の記録（走った距離の位置で）。From・To は、入る番線・シナリオの番線どちらかの記録がある範囲。</summary>
