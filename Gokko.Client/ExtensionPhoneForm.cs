@@ -103,8 +103,8 @@ public sealed partial class ExtensionPhoneForm : Form
 
     // ---- 電話帳と履歴 ----
 
-    /// <summary>電話帳の場所。表示名は「場所 電話機」。場所だけのものは、司令か信号扱所の電話機。</summary>
-    private static string PlaceOf(ExtensionEntry d) => d.Label.Split(' ', 2)[0];
+    /// <summary>電話帳の場所。表示名は「場所 電話機」。場所だけのものは、司令か信号扱所の電話機。駅の携帯電話は Place。</summary>
+    private static string PlaceOf(ExtensionEntry d) => d.Place ?? d.Label.Split(' ', 2)[0];
 
     private static string PhoneOf(ExtensionEntry d)
     {
@@ -386,7 +386,7 @@ public sealed partial class ExtensionPhoneForm : Form
     private void Say(string text, int ms = 3500)
     {
         _message = text;
-        _messageUntil = DateTime.Now.AddMilliseconds(ms);
+        _messageUntil = DateTime.Now.AddMilliseconds(Math.Max(ms, text.Length * 150)); // 長い文は読み終わるまで出す
         Rebuild();
     }
 

@@ -5,8 +5,8 @@ using Gokko.Common;
 
 namespace Gokko.Server.Services;
 
-/// <summary>番号帳の1行（電話機1つ）。Listed: 電話帳・ショートカットに出す。</summary>
-public sealed record PhoneEntry(string Number, string Place, string Phone, bool Listed, string Note)
+/// <summary>番号帳の1行（電話機1つ）。Listed: 電話帳・ショートカットに出す。Mobile: 駅の携帯電話の何台目か（0 = 固定電話）。</summary>
+public sealed record PhoneEntry(string Number, string Place, string Phone, bool Listed, string Note, int Mobile = 0)
 {
     public const string DispatcherPhone = "司令", SignalPhone = "信号扱所", GatePhone = "改札";
 
@@ -18,8 +18,9 @@ public sealed record PhoneEntry(string Number, string Place, string Phone, bool 
 
     public bool IsSignal => Phone == SignalPhone;
 
-    /// <summary>電話帳・液晶に出す名前。電話機が「司令」「信号扱所」の行は場所だけにする（「司令所」「津崎駅」「津崎駅 改札」）。</summary>
-    public string Label => Phone == DispatcherPhone || IsSignal ? Place : $"{Place} {Phone}";
+    /// <summary>電話帳・液晶に出す名前。電話機が「司令」「信号扱所」の行は場所だけにする（「司令所」「津崎駅」「津崎駅 改札」）。携帯電話は「館浜駅 携帯1」。</summary>
+    public string Label => Mobile > 0 ? $"{(Place.EndsWith('駅') || Place.EndsWith("信号場") ? Place : Place + "駅")} {Phone}"
+        : Phone == DispatcherPhone || IsSignal ? Place : $"{Place} {Phone}";
 
     /// <summary>場所と電話機の名前が同じか（番号が変わっても同じ電話機とみなす）。</summary>
     public bool SamePhone(PhoneEntry other) => Place == other.Place && Phone == other.Phone;
@@ -27,6 +28,9 @@ public sealed record PhoneEntry(string Number, string Place, string Phone, bool 
 
 /// <summary>内線番号を持てる駅（連動装置のある駅）。Label は「津崎駅」「江ノ原信号場」、Names は番号帳の「場所」と対応させる名前。</summary>
 public sealed record PhoneStation(string Id, string Label, bool InLine, IReadOnlyList<string> Names);
+
+/// <summary>駅のホームの数（駅の携帯電話の台数を決める）。Station は駅係員のホームの表の駅名。</summary>
+public sealed record PlatformCount(string Station, int Platforms);
 
 /// <summary>読み込んだ番号帳。読み込んだあとは変わらない（差し替えるときは、丸ごと入れ替える）。</summary>
 public sealed class PhoneBook
@@ -38,6 +42,9 @@ public sealed class PhoneBook
     private const int NearStations = 3;
 
     public IReadOnlyList<PhoneEntry> Entries { get; }
+
+    /// <summary>駅の携帯電話（番号帳の駅の並び、1台目から）。CSV にも <see cref="Entries"/> にも入れない。</summary>
+    public IReadOnlyList<PhoneEntry> Mobiles { get; }
 
     /// <summary>誤りではないが、読み込んだ人に知らせること。</summary>
     public IReadOnlyList<string> Notices { get; }
@@ -56,8 +63,9 @@ public sealed class PhoneBook
     private readonly ConcurrentDictionary<string, List<ExtensionShortcut>> _shortcuts = new();
 
     /// <param name="position">場所の名前から駅の位置（<see cref="ExtensionStations.Positions"/>）。なければ、どの場所も駅でない扱い。</param>
+    /// <param name="platforms">駅のホームの数（<see cref="ExtensionStations.PlatformCounts"/>）。なければ携帯電話を作らない。</param>
     public PhoneBook(IReadOnlyList<PhoneEntry> entries, IReadOnlyList<PhoneStation> stations, IReadOnlyList<string>? notices = null,
-        Func<string, double?>? position = null)
+        Func<string, double?>? position = null, IReadOnlyList<PlatformCount>? platforms = null)
     {
         _stations = stations;
         _position = position;
@@ -66,6 +74,8 @@ public sealed class PhoneBook
         DispatcherEntry = FindDispatcher(entries)!;
         Dispatcher = DispatcherEntry.Number;
         foreach (var e in entries) _byNumber.TryAdd(e.Number, e);
+        Mobiles = BuildMobiles(entries, position, platforms).Select(m => m.Mobile).ToList();
+        foreach (var m in Mobiles) _byNumber.TryAdd(m.Number, m);
         foreach (var s in stations)
             if (entries.FirstOrDefault(e => e.IsSignal && s.Names.Contains(e.Place)) is { } e) _panels[s.Id] = e;
     }
@@ -73,6 +83,35 @@ public sealed class PhoneBook
     /// <summary>司令の電話にする行。どちらの決め方にも当たらなければ null。</summary>
     internal static PhoneEntry? FindDispatcher(IEnumerable<PhoneEntry> entries) =>
         entries.FirstOrDefault(e => e.Phone == PhoneEntry.DispatcherPhone) ?? entries.FirstOrDefault(e => e.Place == PhoneEntry.OfficePlace);
+
+    /// <summary>
+    /// 駅の携帯電話を作る。駅は位置が同じ行をまとめ（「館浜」と「館浜駅」）、台数はホームの数＋1（ホームの表にない駅は1台）。
+    /// 番号は、何台目（2桁）＋ 駅の代表の行の番号（4桁に0埋め）の6桁。社員番号は0で始まらない8桁なので、重ならない。
+    /// Source は代表の行（駅長 → 改札 → 名前に「改札」が入る行 → 海側 → 初めの行。5桁以上の番号と司令の行は除く）。
+    /// </summary>
+    internal static List<(PhoneEntry Mobile, PhoneEntry Source)> BuildMobiles(IReadOnlyList<PhoneEntry> entries,
+        Func<string, double?>? position, IReadOnlyList<PlatformCount>? platforms)
+    {
+        var list = new List<(PhoneEntry, PhoneEntry)>();
+        if (position == null || platforms == null) return list;
+        var dispatcher = FindDispatcher(entries);
+        foreach (var station in entries.Where(e => e != dispatcher && e.Number.Length <= 4)
+                     .Select(e => (Entry: e, Position: position(e.Place)))
+                     .Where(x => x.Position != null)
+                     .GroupBy(x => x.Position!.Value, x => x.Entry))
+        {
+            var source = station.FirstOrDefault(e => e.Phone == "駅長")
+                         ?? station.FirstOrDefault(e => e.Phone == PhoneEntry.GatePhone)
+                         ?? station.FirstOrDefault(e => e.Phone.Contains(PhoneEntry.GatePhone))
+                         ?? station.FirstOrDefault(e => e.Phone == "海側")
+                         ?? station.First();
+            var count = (platforms.FirstOrDefault(p => position(p.Station) == station.Key)?.Platforms ?? 0) + 1;
+            for (var i = 1; i <= count; i++)
+                list.Add((new PhoneEntry($"{i:00}{source.Number.PadLeft(4, '0')}", source.Place, $"携帯{i}", true, "", i), source));
+        }
+
+        return list;
+    }
 
     public bool IsDispatcher(PhoneEntry entry) => entry == DispatcherEntry;
 
@@ -84,11 +123,24 @@ public sealed class PhoneBook
         ? null
         : _stations.FirstOrDefault(s => s.Names.Contains(place))?.Label ?? place;
 
+    /// <summary>その行の電話機の「同じ場所」。携帯電話は持ち歩くので null。</summary>
+    public string? Site(PhoneEntry entry) => entry.Mobile > 0 ? null : Site(entry.Place);
+
     public PhoneEntry? ByNumber(string number) => _byNumber.GetValueOrDefault(number);
+
+    /// <summary>かけた番号の行。番号帳になく「00」＋4桁なら、番号を4桁に0埋めすると一致する固定電話。</summary>
+    public PhoneEntry? Dialed(string number)
+    {
+        if (ByNumber(number) is { } entry) return entry;
+        if (number.Length != 6 || !number.StartsWith("00", StringComparison.Ordinal)) return null;
+        var tail = number[2..];
+        var found = Entries.Where(e => e.Number.Length <= 4 && e.Number.PadLeft(4, '0') == tail).Take(2).ToList();
+        return found.Count == 1 ? found[0] : null;
+    }
 
     /// <summary>その番号の固定電話のショートカット（初めて求めたときに作り、あとは同じものを返す）。</summary>
     public List<ExtensionShortcut> Shortcuts(string number) =>
-        ByNumber(number) is null ? [] : _shortcuts.GetOrAdd(number, BuildShortcuts);
+        ByNumber(number) is { Mobile: 0 } ? _shortcuts.GetOrAdd(number, BuildShortcuts) : [];
 
     private List<ExtensionShortcut> BuildShortcuts(string number)
     {
@@ -163,8 +215,17 @@ public sealed class PhoneBook
     /// <summary>前の番号帳で選んだ電話機を、この番号帳で探す。番号だけ変わっていれば新しい番号の行、なくなっていれば（同じ名前の行がいくつもあって決められないときも）null。</summary>
     public PhoneEntry? Find(PhoneEntry old)
     {
-        if (ByNumber(old.Number) is { } same && same.SamePhone(old)) return same;
+        if (ByNumber(old.Number) is { } same && same.SamePhone(old) && (old.Mobile == 0 || same.Mobile > 0)) return same;
+        // 携帯電話は名前（「館浜駅 携帯1」）で同じものとみなす
+        if (old.Mobile > 0) return Mobiles.FirstOrDefault(m => m.Label == old.Label);
         var named = Entries.Where(e => e.SamePhone(old)).Take(2).ToList();
+        if (named.Count == 0)
+        {
+            // 画面から届いた行には Mobile が付いていない。場所の書き方（「館浜」「館浜駅」）が変わっても、携帯電話の名前で探す
+            var label = (old with { Mobile = 1 }).Label;
+            named = Mobiles.Where(m => m.Label == label).Take(2).ToList();
+        }
+
         return named.Count == 1 ? named[0] : null;
     }
 }
@@ -196,14 +257,17 @@ public sealed class ExtensionBook
     private readonly IReadOnlyList<PhoneStation> _stations;
     private readonly ILogger<ExtensionBook>? _logger;
     private readonly Func<string, double?>? _position;
+    private readonly IReadOnlyList<PlatformCount>? _platforms;
     private volatile PhoneBook _current;
 
     /// <param name="stations">連動装置のある駅（路線の順。赤山町 → 館浜）。</param>
     /// <param name="position">場所の名前から駅の位置（ショートカットの並びに使う）。</param>
+    /// <param name="platforms">駅のホームの数（駅の携帯電話の台数）。なければ携帯電話を作らない。</param>
     public ExtensionBook(string dataDir, IReadOnlyList<PhoneStation> stations, ILogger<ExtensionBook>? logger = null,
-        Func<string, double?>? position = null)
+        Func<string, double?>? position = null, IReadOnlyList<PlatformCount>? platforms = null)
     {
         _position = position;
+        _platforms = platforms;
         _path = Path.Combine(dataDir, FileName);
         _stations = stations;
         _logger = logger;
@@ -211,7 +275,7 @@ public sealed class ExtensionBook
         {
             if (File.Exists(_path))
             {
-                var (book, errors) = Parse(File.ReadAllBytes(_path), stations, position);
+                var (book, errors) = Parse(File.ReadAllBytes(_path), stations, position, platforms);
                 if (book != null)
                 {
                     _current = book;
@@ -263,7 +327,7 @@ public sealed class ExtensionBook
             entries.Add(new PhoneEntry(number, s.Label, PhoneEntry.SignalPhone, s.InLine, ""));
         }
 
-        return new PhoneBook(entries, _stations, position: _position);
+        return new PhoneBook(entries, _stations, position: _position, platforms: _platforms);
     }
 
     private static string DefaultStation(string stationId)
@@ -275,7 +339,7 @@ public sealed class ExtensionBook
     /// <summary>番号帳を CSV で差し替える。誤りがあれば、そのわけ（行番号つき）を返し、何も変えない。</summary>
     public IReadOnlyList<string> Import(byte[] csv)
     {
-        var (book, errors) = Parse(csv, _stations, _position);
+        var (book, errors) = Parse(csv, _stations, _position, _platforms);
         if (book == null) return errors;
         lock (_lock)
         {
@@ -326,7 +390,7 @@ public sealed class ExtensionBook
 
     /// <summary>CSV を読む。誤りがあれば Book は null で、Errors にわけ（行番号つき）。</summary>
     public static (PhoneBook? Book, IReadOnlyList<string> Errors) Parse(byte[] csv, IReadOnlyList<PhoneStation> stations,
-        Func<string, double?>? position = null)
+        Func<string, double?>? position = null, IReadOnlyList<PlatformCount>? platforms = null)
     {
         var errors = new List<string>();
         var entries = new List<(int Line, PhoneEntry Entry)>();
@@ -372,6 +436,8 @@ public sealed class ExtensionBook
         if (columns == null) errors.Add("番号帳が空です");
         var dispatcher = PhoneBook.FindDispatcher(entries.Select(e => e.Entry));
         if (columns != null && errors.Count == 0 && dispatcher == null) errors.Add("電話機「司令」の行がありません（場所が「司令所」の行もありません）");
+        var mobiles = errors.Count == 0 ? PhoneBook.BuildMobiles(entries.Select(e => e.Entry).ToList(), position, platforms) : [];
+        if (errors.Count == 0) CheckNumbers(entries, mobiles, errors);
         if (errors.Count > MaxErrors) errors = [.. errors.Take(MaxErrors), $"ほか {errors.Count - MaxErrors}件"];
         if (errors.Count > 0) return (null, errors);
 
@@ -381,6 +447,36 @@ public sealed class ExtensionBook
         var noPanel = stations.Where(s => !entries.Any(e => e.Entry.IsSignal && s.Names.Contains(e.Entry.Place))).Select(s => s.Label).ToList();
         if (noPanel.Count > 0) notices.Add($"「信号扱所」の行がない駅の信号制御盤では、電話を使えません: {string.Join("、", noPanel)}");
         if (dispatcher!.Phone != PhoneEntry.DispatcherPhone) notices.Add($"司令の電話は {dispatcher.Number}（{dispatcher.Phone}）です");
-        return (new PhoneBook(entries.Select(e => e.Entry).ToList(), stations, notices, position), []);
+        if (position != null && platforms != null)
+        {
+            var noRow = platforms.Where(p => position(p.Station) is { } at && !entries.Any(e => position(e.Entry.Place) == at))
+                .Select(p => p.Station + "駅").ToList();
+            if (noRow.Count > 0) notices.Add($"番号帳に行がない駅には、携帯電話がありません: {string.Join("、", noRow)}");
+        }
+
+        return (new PhoneBook(entries.Select(e => e.Entry).ToList(), stations, notices, position, platforms), []);
+    }
+
+    /// <summary>携帯電話の番号どうし・携帯電話の番号と番号帳の行・「00」＋4桁の発信と番号帳の別の行が、重なっていないか。</summary>
+    private static void CheckNumbers(List<(int Line, PhoneEntry Entry)> entries, List<(PhoneEntry Mobile, PhoneEntry Source)> mobiles, List<string> errors)
+    {
+        var rows = entries.ToDictionary(e => e.Entry.Number, e => e.Line);
+        var used = new Dictionary<string, PhoneEntry>();
+        foreach (var (mobile, source) in mobiles)
+        {
+            if (rows.TryGetValue(mobile.Number, out var line))
+                errors.Add($"{line}行目: 番号 {mobile.Number} は {mobile.Label} の番号と重複しています");
+            else if (!used.TryAdd(mobile.Number, mobile))
+                errors.Add($"{rows[source.Number]}行目: {mobile.Label} の番号 {mobile.Number} が {used[mobile.Number].Label} の番号と重複しています");
+        }
+
+        foreach (var (line, e) in entries.Where(e => e.Entry.Number.Length <= 4))
+        {
+            var alias = "00" + e.Number.PadLeft(4, '0');
+            if (alias != e.Number && rows.TryGetValue(alias, out var other))
+                errors.Add($"{other}行目: 番号 {alias} は、{line}行目の番号 {e.Number} にかかる番号（00＋4桁）と重複しています");
+        }
+
+        if (errors.Count > MaxErrors) errors.RemoveRange(MaxErrors, errors.Count - MaxErrors);
     }
 }

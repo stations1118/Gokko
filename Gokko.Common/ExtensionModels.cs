@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Gokko.Common;
 
 /// <summary>
@@ -32,6 +34,12 @@ public static class ExtensionProtocol
 
     /// <summary>同じ場所の電話機を一斉に呼び出す。呼び出し中・通話中なら参加する。戻り値 <see cref="ExtensionResult"/>。</summary>
     public const string Intercom = "ExtIntercom";
+
+    /// <summary>駅係員: 駅の携帯電話を持ち出す。引数 string（番号）・string（場所）・string（電話機）、戻り値 <see cref="ExtensionResult"/>。</summary>
+    public const string TakeMobile = "ExtTakeMobile";
+
+    /// <summary>開いている電話機を閉じる（携帯電話は返却する）。戻り値 <see cref="ExtensionResult"/>。ブラウザ（/extension）も同じ名前。</summary>
+    public const string Return = "ExtReturn";
 
     /// <summary>音声 40ms 分を送る（応答を待たない）。引数 <see cref="TrainRadioPacket"/>（SessionId は内線の通話の番号）。</summary>
     public const string SendAudio = "ExtSendAudio";
@@ -78,6 +86,10 @@ public sealed class ExtensionEntry
 
     /// <summary>出られる人がいるか（いなければかけられない）。</summary>
     public bool Present { get; set; }
+
+    /// <summary>駅の携帯電話のときだけ、番号帳の「場所」（電話帳はこの場所に分ける）。ほかは null（<see cref="Label"/> から分ける）。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Place { get; set; }
 
     public override string ToString() => $"{Number}  {Label}";
 }

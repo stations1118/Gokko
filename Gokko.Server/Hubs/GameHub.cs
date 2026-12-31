@@ -26,6 +26,8 @@ public sealed partial class GameHub(
     CrewRoster crew,
     HandoverDesk handover,
     RunCurves runCurves,
+    ExtensionExchange extensions,
+    ExtensionPublisher extensionPublisher,
     ILogger<GameHub> logger) : Hub
 {
     [HubMethodName(Protocol.Join)]
@@ -327,6 +329,7 @@ public sealed partial class GameHub(
         stationEmergency.Remove(Context.ConnectionId);
         transceiver.Remove(Context.ConnectionId);
         staffs.Remove(Context.ConnectionId);
+        if (extensions.RemoveClient(Context.ConnectionId)) _ = extensionPublisher.PublishAsync(); // 駅の携帯電話を持っていた接続が切れた
         if (players.IsJoined(Context.ConnectionId))
         {
             players.Remove(Context.ConnectionId);

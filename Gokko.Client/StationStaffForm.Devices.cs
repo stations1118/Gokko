@@ -46,8 +46,9 @@ public sealed partial class StationStaffForm
         _radioOpenButton.Click += (_, _) => { _config.StationRadioOpen = true; _config.Save(); _radioForm.Open(activate: true); };
         _keyButton.FlatAppearance.BorderColor = Muted;
         _keyButton.Click += (_, _) => EditStationKeys();
-        var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 8, 0, 0) };
-        row.Controls.AddRange([_emergencyOpenButton, _radioOpenButton, _keyButton]);
+        var row = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(0, 8, 0, 0) };
+        row.Controls.AddRange([_emergencyOpenButton, _radioOpenButton, BuildMobile(), _keyButton]);
+        row.SetFlowBreak(_radioOpenButton, true); // 盤の幅に入るように2段にする
 
         _pinBox.Checked = TopMost = _config.StationTopMost;
         _pinBox.CheckedChanged += (_, _) =>

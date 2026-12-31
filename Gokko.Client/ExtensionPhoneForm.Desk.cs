@@ -226,7 +226,8 @@ public sealed partial class ExtensionPhoneForm
             var r = at(4, 23 + (i - start) * 24, 315, 23);
             if (i == _index) Fill(r, Ink, 2);
             var color = i == _index ? Color.FromArgb(214, 222, 212) : rows[i].Dim ? Color.FromArgb(70, 76, 70) : Ink;
-            Write(RectangleF.Inflate(r, -4, 0), rows[i].Text, 16, color);
+            if (i == _index) WriteSelected(RectangleF.Inflate(r, -4, 0), rows[i].Text, 16, color);
+            else Write(RectangleF.Inflate(r, -4, 0), rows[i].Text, 16, color);
             Target("row:" + i, r);
         }
     }
@@ -281,6 +282,12 @@ public sealed partial class ExtensionPhoneForm
         {
             // 長いわけは、3・4行目を使って出す
             Write(at(6, 53, 311, 41), Note.Length > 0 ? Note : reason, 16, Ink, wrap: true);
+            return;
+        }
+
+        if (Note.Length > 0 && Width1(Note, 15) > 305)
+        {
+            Write(at(6, 53, 311, 41), Note, 15, Ink, wrap: true); // 長い知らせも、3・4行目を使って出す
             return;
         }
 
