@@ -89,6 +89,11 @@
     choose(p || last());
   });
 
+  // 固定電話の表示幅（440）が入らない狭い画面では、縮めて全体を出す
+  let isDesk = false;
+  const fit = () => { $("desk").style.zoom = isDesk ? Math.min(1, document.documentElement.clientWidth / 464) : 1; };
+  addEventListener("resize", fit);
+
   function close() {
     if (device) { const d = device; device = null; d.stop(); }
     if (wake) { wake.release().catch(() => {}); wake = null; }
@@ -105,9 +110,11 @@
     try { localStorage.setItem(KEY, JSON.stringify(p)); } catch (e) {}
     const el = document.createElement("div");
     $("desk").replaceChildren(el);
+    isDesk = !p.mobile;
+    fit();
     $("pick").hidden = true;
     const mine = device = GokkoExtPhone.create({
-      el, skin: p.mobile || innerWidth < 600 ? "keitai" : "desk", kind: "phone", station: [p.number, p.place, p.phone].join("\n"), token: GokkoCrew.token, onNeedLogin: needLogin,
+      el, skin: p.mobile ? "keitai" : "desk", kind: "phone", station: [p.number, p.place, p.phone].join("\n"), token: GokkoCrew.token, onNeedLogin: needLogin,
       // 携帯電話を持ち出せなかった（使用中など）: 選び直す
       onRefused: async (reason) => {
         if (!p.mobile || device !== mine) return;
