@@ -209,6 +209,10 @@ public static class ClientCheck
                 Expect(missing.Count == 0, $"{name}の座標表: 足りない数字キー（{string.Join("、", missing)}）");
             }
 
+            string[] deskKeys = ["up", "down", "right", "center", "menu", "book", "redial", "mute", "flash", "intercom", "transfer", "speaker", "hold", "volup", "voldown"];
+            string[] keitaiKeys = ["up", "down", "left", "right", "center", "menu", "book", "history", "hold", "call", "clear", "end", "f1", "f2", "f3"];
+            var lost = deskKeys.Where(k => !desk.Keys.ContainsKey(k)).Concat(keitaiKeys.Where(k => !keitai.Keys.ContainsKey(k))).ToList();
+            Expect(lost.Count == 0, $"電話機の座標表: 足りないキー（{string.Join("、", lost)}）");
             Expect(desk.Lines?.Count == 24 && desk.Soft.Length == 4, "固定電話の座標表: ショートカットは24個、ソフトキーは4個");
         }
 

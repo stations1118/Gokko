@@ -46,6 +46,9 @@ public sealed partial class ExtensionPhoneForm : Form
     private DateTime _lastOperation = DateTime.Now, _endedAt, _endedUntil;
     private string _endedText = "";
 
+    // しまってあるウィンドウを出すかを決めるための、前回の同じ場所の着信・内線
+    private long _lastNearby = -1, _lastIntercom = -1;
+
     public ExtensionPhoneForm(ServerLink server, RadioSettings settings, bool keitai)
     {
         _server = server;
@@ -296,8 +299,15 @@ public sealed partial class ExtensionPhoneForm : Form
         _audio.Synchronize(_state, _online, _keitai);
         _micLive = _audio.MicOpen;
 
+        // 自分への着信、同じ場所の着信・内線の呼び出しが新しく始まったら、しまってあるウィンドウを出す
         var inc = Incoming;
-        if (inc != null && inc.Id != _lastIncoming && !_shuttingDown)
+        var near = Nearby.Count > 0 ? Nearby[^1].CallId : -1;
+        var call = Intercom is { Hear: true } open ? open.CallId : -1;
+        var news = (inc != null && inc.Id != _lastIncoming) || (near >= 0 && near > _lastNearby) || (call >= 0 && call != _lastIntercom);
+        _lastNearby = Math.Max(_lastNearby, near);
+        _lastIntercom = call;
+        if (_state == null) _lastNearby = -1; // サーバーが更新されると、通話の番号は初めからになる
+        if (news && !_shuttingDown)
         {
             if (!Visible) Show();
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;

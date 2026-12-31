@@ -264,6 +264,7 @@ public sealed partial class ExtensionPhoneForm
         else if (act != null) status = (act.IsIntercom ? "内線　" : act.IsPage ? "一斉　" : "通話中　") + act.Peer + (act.PeerHeld ? "（相手が保留中）" : "");
         else if (_state.CanUse != true) reason = _state.Reason;
         else if (held.Count > 0) status = "保留中　" + held[0].Peer;
+        else if (Nearby.Count > 0) status = Nearby[0].Peer;
         else if (OffHook && _buffer.Length == 0) status = "番号を押してください";
 
         // 4行目: 知らせ → 同じ場所の着信 → 内線 → 着信・保留 → 自分の名前と番号

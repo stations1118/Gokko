@@ -285,7 +285,10 @@ public sealed partial class ExtensionPhoneForm
     protected override void OnResizeEnd(EventArgs e)
     {
         base.OnResizeEnd(e);
-        if (_face == null || ClientSize == _resizeFrom || WindowState != FormWindowState.Normal) return; // 動かしただけのときは覚えない
+        if (_face == null || ClientSize == _resizeFrom || WindowState != FormWindowState.Normal) return; // 動かしただけのときは保存しない
+        // 文字の大きさはウィンドウの大きさで変わるので、途中の大きさのフォントを捨てる
+        foreach (var f in _fonts.Values) f.Dispose();
+        _fonts.Clear();
         var scale = ClientSize.Width / (_face.View.Width * BaseZoom);
         if (_keitai) _settings.ExtPhoneScaleKeitai = scale;
         else _settings.ExtPhoneScaleDesk = scale;

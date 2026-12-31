@@ -355,7 +355,7 @@
       const { state, act, inc, held, nearby, intercom, list } = m;
       // 上にあるもの（ページの帯など）を除いた、画面の高さに収める
       const top = Math.min(120, Math.max(0, el.getBoundingClientRect().top + scrollY));
-      f.setScale(Math.min(2, Math.max(1.15, (innerHeight - top - 24) / t.view[3])));
+      f.setScale(Math.min(2, Math.max(1.05, (innerHeight - top - 40) / t.view[3])));
       f.setOpen(m.open);
       setClass(opened, "pf-off", !m.open);
       setClass(shut, "pf-off", m.open);
