@@ -16,6 +16,7 @@
     <Compile Include="..\Gokko.Client\StopPositions.cs" Link="Client\StopPositions.cs" />
     <Compile Include="..\Gokko.Client\StopPlan.cs" Link="Client\StopPlan.cs" />
     <Compile Include="..\Gokko.Client\AutoDriver.cs" Link="Client\AutoDriver.cs" />
+    <Compile Include="..\Gokko.Client\RunRecorder.cs" Link="Client\RunRecorder.cs" />
     <Compile Include="..\Gokko.Client\AutoConductor.cs" Link="Client\AutoConductor.cs" />
     <Compile Include="..\Gokko.Client\JoukouPush.cs" Link="Client\JoukouPush.cs" />
     <Compile Include="..\Gokko.Client\AiTrainPlayer.cs" Link="Client\AiTrainPlayer.cs" />
