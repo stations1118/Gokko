@@ -111,6 +111,10 @@ public static class CallOnCoupleCheck
                 need(new SignalCalculator(w.Rail).Calculate(new HashSet<string> { "TH67_4LT" }).Any(s => s.Name == w.Rail.Routes[(Shinnozaki, "21L")].Signal), "番線の在線で 21L の信号機が停止にならない");
             }),
         };
+        // 場面はスレッドを止めて待つので、コアの少ない CI ではスレッドプールが埋まり、盤の 0.2 秒ごとの処理が1秒以上遅れる。
+        // 盤が番線の列車を知る前にてこを倒すことになるので、場面の数だけスレッドを足しておく
+        ThreadPool.GetMinThreads(out var workers, out var io);
+        ThreadPool.SetMinThreads(Math.Max(workers, cases.Length + 8), io);
         Parallel.ForEach(cases, c =>
         {
             var temp = Directory.CreateTempSubdirectory("gokko-callon-");
