@@ -144,8 +144,7 @@ public sealed partial class RouteEngine
                 return true;
         }
         var section = _data.SingleTrackSections.FirstOrDefault(s => s.Item1 == st.St.Id && s.Item2 == next || s.Item2 == st.St.Id && s.Item1 == next);
-        if (_levers.TryGetValue(section, out var lever) && lever.Locked && lever.Dir != run.Dir) return true;
-        if (OpposingDeparture(section, run.Dir) != null) return true;
+        if (_sections.Refusal(section, run.Dir, run.ConnId) != null) return true;
         if (NextTrackBlocker(run, next) != null) return true;
         return EffectiveSectionOrder(st.St.Id, next) is { } order && order.Contains(run.Train)
             && order.TakeWhile(t => t != run.Train).Any(t => RunByTrain(t) is { } p && SectionOrderWaitsFor(run, st, next, p));

@@ -84,17 +84,8 @@ public sealed partial class RouteEngine
 
             if (OpposingHold(null, added) is { } opposing) return (false, $"{routeName} は取れません（{opposing}）");
 
-            if (DepartSection(def, Dir.Up) is { } ds)
-            {
-                var secName = $"{_data.Line.StationName(ds.Section.Item1)}〜{_data.Line.StationName(ds.Section.Item2)}";
-                if (_levers.TryGetValue(ds.Section, out var lv) && lv.Locked && lv.Dir != ds.Dir)
-                    return (false, $"{routeName} は取れません（方向てこが{lv.Dir.Label()}向きに鎖錠中: {secName}）");
-                if (OpposingDeparture(ds.Section, ds.Dir) is { } facing) return (false, $"{routeName} は取れません（{facing}）");
-                var (za, zb) = (_data.Line.ZoneOfStation(ds.Section.Item1), _data.Line.ZoneOfStation(ds.Section.Item2));
-                if (_runs.Values.FirstOrDefault(o => o.Dir != ds.Dir && InSection(o, Math.Min(za, zb), Math.Max(za, zb))) is { } inSec)
-                    return (false, $"{routeName} は取れません（単線区間 {secName} に {inSec.Train} がいます）");
-                _levers[ds.Section] = (ds.Dir, true); // すぐに倒す（次の周期を待たずに、対向の出発を止める）
-            }
+            HoldSections(); // 前の周期のあとで取り消した進路の鎖錠を外す
+            if (TakeSections([def], Dir.Up) is { } section) return (false, $"{routeName} は取れません（{section}）");
 
             foreach (var d in added)
                 _dispatch.Add(new DispatchRouteItem
