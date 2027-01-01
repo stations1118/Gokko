@@ -35,6 +35,7 @@ public sealed partial class RouteEngine
     private readonly Dictionary<string, (string From, string To)> _renumber = new();
 
     /// <summary>単線区間の方向てこ（区間 → 向き・鎖錠されているか）。</summary>
+    private readonly PointLocks _points; // 転てつ器の鎖錠（RouteEngine.RouteLocks.cs）
     private readonly SectionDirections _sections; // 単線区間の方向（RouteEngine.Sections.cs）
 
     private readonly RailData _data;
@@ -99,7 +100,7 @@ public sealed partial class RouteEngine
                     .Where(q => !q.Released && q.CancelledUtc == null && q.Seen).Select(q => (q.Def.Interlock, q.Def.Name))
                     .Concat(_dispatch.Where(d => d.Seen).Select(d => d.Def).Concat(_dispatchEntered).Select(d => (d.Interlock, d.Name))).Distinct().ToList();
         };
-        central.PairRoutesHeld = PairRoutesHeld;
+        _points = central.Points;
         central.AutoHeldRoutes = () =>
         {
             var now = DateTime.UtcNow;
@@ -268,7 +269,7 @@ public sealed partial class RouteEngine
         var inMid = p.TrackCircuits.Count > 0 && p.TrackCircuits.All(c => c == at) && p.Speed < StopSpeedKmh;
         var wait = !inMid ? "途中の線に入って止まるまで"
             : PanelControlled(run, st) ? PanelWait
-            : InterlockConflict(run, path, occupied);
+            : InterlockConflict(run, path, occupied) ?? TakePoints(run, path);
         if (wait != null)
         {
             if (inMid) ShuntWaitLog(now, run, st, "入換（向きを変えて）", st.ShuntThenWait, wait);
@@ -664,7 +665,7 @@ public sealed partial class RouteEngine
         if (outer.Count == 0 || outer.Count == st.ArrivePath.Count) return;
         var live = run.Requests.Where(r => r.Station == st && !r.Released && r.CancelledUtc == null).Select(r => r.Def).ToHashSet();
         if (outer.All(live.Contains)) return;
-        if (Conflict(run, st, outer, occupied, departure: false) != null) return;
+        if (Conflict(run, st, outer, occupied, departure: false) != null || TakePoints(run, outer) != null) return;
         foreach (var r in Enumerable.Reverse(outer).Where(r => !live.Contains(r)))
             run.Requests.Add(new RouteReq { Def = r, Id = ++_seq, Station = st, Departure = false, RequestedUtc = now });
         RouteLog(now, run, st, "第1場内", outer);
@@ -687,7 +688,7 @@ public sealed partial class RouteEngine
         var circuits = Circuits(outer).ToHashSet();
         var from = $"{track}番線";
         if (_data.Routes.Values.Any(r => r.Interlock == st.St.Interlock && r.From == from && r.Circuits.Any(circuits.Contains))) return;
-        if (Conflict(run, st, outer, occupied, departure: false, outerHome: true) != null) return;
+        if (Conflict(run, st, outer, occupied, departure: false, outerHome: true) != null || TakePoints(run, outer) != null) return;
         foreach (var r in Enumerable.Reverse(outer).Where(r => !live.Contains(r)))
             run.Requests.Add(new RouteReq { Def = r, Id = ++_seq, Station = st, Departure = false, RequestedUtc = now });
         RouteLog(now, run, st, "第1場内", outer);
@@ -788,6 +789,9 @@ public sealed partial class RouteEngine
 
         /// <summary>列車がこの進路の軌道回路に入ったことがある。</summary>
         public bool Entered { get; set; }
+
+        /// <summary>進入したあとの転てつ器の鎖錠を、_passages に移した。</summary>
+        public bool PointsPassed { get; set; }
 
         /// <summary>番線の変更などで取り消した。ゲームにあれば取り消しを指示し、なくなったら解除済みにする。</summary>
         public DateTime? CancelledUtc { get; set; }
@@ -1409,7 +1413,8 @@ public sealed partial class RouteEngine
                 .OrderBy(x => x.St.IsStart ? x.St.HereUtc ?? now : x.St.TriggeredUtc)
                 .ToList();
             UpdateDispatch(occupied); // 司令員の進路: 列車が入ったら外す（RouteEngine.Dispatch.cs）
-            UpdateArrivalLocks(now); // 列車が進入した場内の鎖錠（RouteEngine.RouteLocks.cs）
+            _pointPlayers = snapshot.Where(p => p.CountsAsOnTrack).ToDictionary(p => p.ConnectionId);
+            HoldPoints(now); // 転てつ器の鎖錠（RouteEngine.RouteLocks.cs）
             UpdateSections(snapshot, readAt); // 単線区間の在線・鎖錠・方向（RouteEngine.Sections.cs）
             foreach (var (run, st) in pending) Process(run, st, occupied, now);
             UpdateJams(now); // 待ちの輪（詰まり）をさがす。次の周期の待ちの判断で使う（RouteEngine.Jams.cs）
@@ -1581,6 +1586,9 @@ public sealed partial class RouteEngine
         for (var i = 0; i < _splitsAfterLeave.Count; i++)
             if (_splitsAfterLeave[i].Conn == from) _splitsAfterLeave[i] = _splitsAfterLeave[i] with { Conn = to };
         if (_mirroredTo.Remove(from, out var sent)) _mirroredTo[to] = sent;
+        foreach (var key in _passages.Keys.Where(k => k.Conn == from).ToList())
+            if (_passages.Remove(key, out var passage)) _passages[(to, key.Def)] = passage;
+        if (_pointPlayers.Remove(from, out var seen)) _pointPlayers.TryAdd(to, seen);
         Rekey(_holdLogged, x => x.Conn == from, x => x with { Conn = to });
         Rekey(_handOverLogged, x => x.Conn == from, x => x with { Conn = to });
         Rekey(_orphanLogged, x => x.Conn == from, x => x with { Conn = to });
@@ -3252,9 +3260,11 @@ public sealed partial class RouteEngine
                 if (_central.PanelControlReason(def.StationId) is { } why)
                     return $"{train}: {routeName} は開通させません（{_data.Line.StationName(def.StationId)}は{why}）";
                 // 同じ番線から反対向きに出る進路は、ゲームの連動では断られないことがあるので、ここで確かめる
+                HoldPoints(now);
                 if (OpposingHold(run, [def]) is { } opposing) return $"{train}: {routeName} は開通させません（{opposing}）";
                 HoldSections(); // 前の周期のあとで取り消した進路の鎖錠を外す
                 if (TakeSections([def], run.Dir, run.ConnId) is { } section) return $"{train}: {routeName} は開通させません（{section}）";
+                if (TakePoints(run, [def]) is { } point) return $"{train}: {routeName} は開通させません（{point}）";
 
                 foreach (var old in run.Requests.Where(o => !o.Released && o.CancelledUtc != null && o.Def == def)) old.Released = true;
                 run.Requests.Add(new RouteReq { Def = def, Id = ++_seq, Station = st, Departure = def.IsDepartureSignal, RequestedUtc = now, Manual = true });
@@ -3690,6 +3700,7 @@ public sealed partial class RouteEngine
                     : (run.Dia?.ShuntsOut == true ? DiaShuntHold(run, st) : null) ?? SplitOrderHold(run, st) ?? DepartFirstHold(run, st, outPath.Concat(outDef.ThenRoutes)) ?? Conflict(run, st, outPath, occupied, departure: true)
                       // 留置線へ入れる引上げ（X線で向きを変えて 5番線へ）は、留置線までの進路の範囲も空いてから引き上げる（X線で止まったままにしない）
                       ?? (outDef.ThenRoutes.Count > 0 ? InterlockConflict(run, outDef.ThenRoutes, occupied) : null);
+                outWait ??= TakePoints(run, outPath);
                 if (outWait != null)
                 {
                     ShuntWaitLog(now, run, st, "引上げ", st.ShuntOutWait, outWait);
@@ -3717,7 +3728,7 @@ public sealed partial class RouteEngine
         if (st.ManualShuntFrom is { } msf)
         {
             if (!OnShuntSource(run, st, msf) || st.IsStart && st.Depart == GroupState.Requested) st.ManualShuntFrom = null;
-            else if (InterlockConflict(run, msf.Routes, occupied) is { } msfWait)
+            else if ((InterlockConflict(run, msf.Routes, occupied) ?? TakePoints(run, msf.Routes)) is { } msfWait)
             {
                 ShuntWaitLog(now, run, st, "入換（駅扱い）", st.ManualShuntFromWait, msfWait);
                 st.ManualShuntFromWait = msfWait;
@@ -3809,6 +3820,7 @@ public sealed partial class RouteEngine
                   ?? DepartFirstHold(run, st, path.Concat(choice.ThenRoutes))
                   ?? (st.CoupleWaiting is { } cw ? $"増結車（{cw}）が番線に入るまで" : null)
                   ?? (st.CouplePartner is { } cpart ? InterlockConflict(run, path, occupied, cpart) : Conflict(run, st, path, occupied, departure: false));
+            wait ??= TakePoints(run, path, st.CouplePartner);
             if (wait != null)
             {
                 ShuntWaitLog(now, run, st, "入換", st.ShuntWait, wait);
@@ -3875,6 +3887,7 @@ public sealed partial class RouteEngine
                       ?? DiaStartFirstHold(run, st)
                       ?? (conflict = Conflict(run, st, CoupleArrivePath(st), occupied, departure: false));
             if (arriveWait == null && !st.ForceArrive && st.CoupleWaiting is { } cw) arriveWait = $"増結車（{cw}）が番線に入るまで";
+            arriveWait ??= TakePoints(run, CoupleArrivePath(st), st.CouplePartner);
             st.ArriveBlocked = arriveWait != null && ReferenceEquals(arriveWait, conflict);
             // 第2場内の取り始め待ちだけなら、第1場内を先に開ける駅では第1場内だけ開ける
             if (approachWait != null && ReferenceEquals(arriveWait, approachWait)) RequestFirstHome(run, st, occupied, DiaStartFirstHold(run, st), now);
@@ -3917,7 +3930,8 @@ public sealed partial class RouteEngine
                         ?? SplitOrderHold(run, st)
                         ?? (conflict = Conflict(run, st, st.DepartPath, occupied, departure: true));
             st.DepartBlocked = wait != null && ReferenceEquals(wait, conflict);
-            wait ??= TakeSections(st.DepartPath, run.Dir, run.ConnId); // 単線区間へ出るなら、ここで方向を転換して鎖錠する
+            wait ??= TakeSections(st.DepartPath, run.Dir, run.ConnId) // 単線区間へ出るなら、ここで方向を転換して鎖錠する
+                ?? TakePoints(run, st.DepartPath);
 
             if (wait == null)
             {
@@ -4074,7 +4088,8 @@ public sealed partial class RouteEngine
             // （番線にまだ何かいるうちは開けない）
             if (partners.Count == 0 && (st.CoupleSecond != null || st.CoupleNoShunt) && !st.CoupleSecondRequested && !CoupleByHand(run, st) && FirstStageRequested(st)
                 && !occupied.ContainsKey(tc)
-                && (st.IsStart ? st.CoupleSecond : st.ArrivePath.Count > 0 ? st.ArrivePath[^1] : null) is { } rest)
+                && (st.IsStart ? st.CoupleSecond : st.ArrivePath.Count > 0 ? st.ArrivePath[^1] : null) is { } rest
+                && TakePoints(run, [rest]) == null)
             {
                 run.Requests.Add(new RouteReq { Def = rest, Id = ++_seq, Station = st, Departure = false, RequestedUtc = now });
                 st.CoupleSecondRequested = true;
@@ -4116,7 +4131,7 @@ public sealed partial class RouteEngine
                 else st.CoupleStoppedUtc = null;
                 if (st.CoupleStoppedUtc is not { } stopped || now - stopped < CoupleStopCheck) return;
             }
-            if (InterlockConflict(run, [second], occupied, partner) is { } why)
+            if ((InterlockConflict(run, [second], occupied, partner) ?? TakePoints(run, [second], partner)) is { } why)
             {
                 st.ArriveWait = Wrapped($"連結の入換信号機待ち（{why}）", why);
                 return;
@@ -4317,16 +4332,16 @@ public sealed partial class RouteEngine
         foreach (var other in _runs.Values.Where(o => o != run && o != ignore))
             if (other.Requests.Any(r => StillHeld(other, r) && LiveCircuits(other, r).Any(circuits.Contains)))
                 return $"進路が重なる（{other.Train}）";
-        return OpposingHold(run, path);
+        return OpposingHold(run, path, ignore);
     }
 
     /// <summary>
     /// 同じ番線から反対向きに出る進路（RailData.OpposingRoutes）が、ほかの列車・司令員・信号制御盤・自分の折り返す前の列番のものとして
-    /// 残っていれば、待つ理由。path の進路と回路が重ならなくても、互いに鎖錠する。同時に開通させない場内と出発の組（PairHold）もここで見る。run が null なら、どの列車の進路も「ほか」とみなす。
+    /// 残っていれば、待つ理由。path の進路と回路が重ならなくても、互いに鎖錠する。転てつ器の鎖錠（PointHoldOf）もここで見る。run が null なら、どの列車の進路も「ほか」とみなす。
     /// </summary>
-    private string? OpposingHold(TrainRun? run, List<RouteDef> path)
+    private string? OpposingHold(TrainRun? run, List<RouteDef> path, TrainRun? ignore = null)
     {
-        if (PairHold(run, path) is { } pair) return pair;
+        if (PointHoldOf(run, path, ignore) is { } point) return point;
         var opposing = path.SelectMany(r => _data.OpposingRoutes(r.Interlock, r.Name).Select(n => (r.Interlock, Name: n))).ToHashSet();
         if (opposing.Count == 0) return null;
         foreach (var other in _runs.Values)
@@ -5128,6 +5143,7 @@ public sealed partial class RouteEngine
                 if (_central.PanelRoutes().Any(p => p.Interlocking == g.Interlock && p.RouteName == g.Route)) continue; // 信号制御盤の進路も消さない
                 // ほかの列車が中を進んでいる進路も消さない（消すと、この列車のゲームでだけ、競合する進路が開通する）
                 if (def != null && InUseByOther(run, def)) continue;
+                if (_points.HoldsRoute(g.Interlock, g.Route)) continue; // 転てつ器を鎖錠している間も消さない
                 deletes.Add(new RouteKey { Interlocking = g.Interlock, RouteName = g.Route });
                 if (_orphanLogged.Add((run.ConnId, g.Interlock, g.Route)))
                     _log.Note($"残っていた進路を取消: {run.Train} {g.Interlock} {g.Route}（要求していない進路が、新しい進路の開通をふさいでいたため）");
