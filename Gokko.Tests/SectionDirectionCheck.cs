@@ -57,7 +57,7 @@ public static class SectionDirectionCheck
         Throw(w, second, "TH63", "11", "13", "L");
         need(!Until(w, 6, () => Take(w, second, "1541", "TH63", Mizukoshi, "13L")), "藤江 15R が出ているのに、水越 13L が開通した");
         var stops = w.Routes.LeverStopSignals();
-        need(stops.Contains("水越下り出発13L") && !stops.Contains("藤江上り出発15R"), "出発信号機の停止の固定が、区間の方向と合っていない");
+        need(stops.Contains("水越下り出発13L") && stops.Contains("水越下り出発13L中継") && !stops.Contains("藤江上り出発15R中継") && !stops.Contains("藤江上り出発15R"), "出発信号機の停止の固定が、区間の方向と合っていない");
         foreach (var on in new[] { new[] { "TH64_15LT", "TH64_15RT" }, ["TH64_15RT"], ["TH64_15RT", "TH64_22T"], ["FMT"] })
         {
             w.At("1604A", on);
@@ -187,6 +187,14 @@ public static class SectionDirectionCheck
         need(a.DirOf(key) == null && !Take(a, Dir.Up) && !Take(a, Dir.Down), "向きの分からない列車だけがいる区間で取れた");
         put([("u", Dir.Up, 30, ["M1"]), ("d", Dir.Down, 30, ["M2"])]);
         need(a.DirOf(key) == null && !Take(a, Dir.Up) && !Take(a, Dir.Down), "向かい合う列車がいる区間で取れた");
+
+        // 着いた列車の最後尾が残っていても、駅間にいる列車の向きで始まる
+        (a, put) = New();
+        put([("u", Dir.Up, 0, ["At", "Ai"]), ("d", Dir.Down, 30, ["M1"])]);
+        need(a.DirOf(key) == Dir.Down, "着いた上りの最後尾があると、駅間の下り列車の向きにならない");
+        (a, put) = New();
+        put([("u", Dir.Up, 0, ["At", "Ai"])]);
+        need(a.DirOf(key) == Dir.Up, "着いた列車だけがいるとき、その列車の向きにならない");
 
         // 続行の最後尾: B に着いた長い下りが番線に止まっている間も、次の下りは取れる。動き出したら（上り方への出発かもしれない）取れない
         (a, put) = New();

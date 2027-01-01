@@ -3,10 +3,10 @@ using Gokko.Common;
 namespace Gokko.Server.Services;
 
 /// <summary>在線共有の列車がいる回路。Standing は止まっている。</summary>
-public sealed record SectionTrain(string Conn, string Train, IReadOnlyCollection<string> Circuits, bool Standing);
+public sealed record SectionTrain(string Conn, IReadOnlyCollection<string> Circuits, bool Standing);
 
-/// <summary>単線区間へ出る進路を取れない理由。Facing: 区間がその向きになっている。Train: 区間に向かい合う列車がいる。どちらも null なら、向きが決まっていない。</summary>
-public sealed record SectionRefusal(Dir? Facing, string? Train);
+/// <summary>単線区間へ出る進路を取れない理由。Facing: 区間がその向きになっている。Conn: 区間にいて、ふさいでいる列車の接続ID。どちらも null なら、向きが決まっていない。</summary>
+public sealed record SectionRefusal(Dir? Facing, string? Conn);
 
 /// <summary>
 /// 単線区間の方向。区間ごとに1つだけ持ち、転換の条件がそろったときにだけ変わる。単線区間へ出る出発進路は、
@@ -66,11 +66,11 @@ public sealed class SectionDirections
         }
     }
 
-    /// <summary>在線。at は在線を読む直前の Environment.TickCount64 で、前に届いたものより古ければ使わない。</summary>
+    /// <summary>在線（ほかの列車から見えない、出現待ちの列車は除く）。at は在線を読む直前の Environment.TickCount64 で、前に届いたものより古ければ使わない。</summary>
     public void Observe(IEnumerable<PlayerInfo> players, long at)
     {
-        var trains = players.Where(p => p.CountsAsOnTrack && p.TrackCircuits.Count > 0)
-            .Select(p => new SectionTrain(p.ConnectionId, p.TrainNumber, p.TrackCircuits.ToHashSet(), p.Speed < 1)).ToList();
+        var trains = players.Where(p => p.CountsAsOnTrack && p.TrackCircuits.Count > 0 && !PlayerRegistry.NotYetOnTrack(p))
+            .Select(p => new SectionTrain(p.ConnectionId, p.TrackCircuits.ToHashSet(), p.Speed < 1)).ToList();
         lock (_lock)
         {
             if (at < _seenAt) return;
@@ -181,8 +181,9 @@ public sealed class SectionDirections
         if (s.Lever is { } lever && lever != dir) return new SectionRefusal(lever, null);
         if (s.Now == dir)
             return HeldTo(s, Opposite(dir)) ? new SectionRefusal(Opposite(dir), null)
-                : Blocking(s, dir, self).FirstOrDefault(t => Direction(t) != dir) is { } facing ? new SectionRefusal(null, facing.Train) : null;
-        return Turnable(s, dir, self) ? null : new SectionRefusal(s.Now, null);
+                : Blocking(s, dir, self).FirstOrDefault(t => Direction(t) != dir) is { } facing ? new SectionRefusal(null, facing.Conn) : null;
+        if (HeldTo(s, Opposite(dir))) return new SectionRefusal(s.Now, null);
+        return Blocking(s, dir, self).FirstOrDefault() is { } blocker ? new SectionRefusal(s.Now, blocker.Conn) : null;
     }
 
     private bool Turnable(Section s, Dir dir, string? self) => !HeldTo(s, Opposite(dir)) && !Blocking(s, dir, self).Any();
@@ -201,16 +202,13 @@ public sealed class SectionDirections
             else if (Counted(t).Any(s.Inner[far].Contains) && !(t.Standing && Direction(t) == dir && t.Circuits.Any(s.Tracks[far].Contains))) yield return t;
     }
 
-    /// <summary>区間の中にいる列車: 駅間の回路か、自分の向きの出発信号機の内方にいる。まだ向きの決まっていない区間では、着いた列車の最後尾も数える。</summary>
+    /// <summary>区間の中にいる列車: 駅間の回路か、自分の向きの出発信号機の内方にいる。1本もいなくて、まだ向きの決まっていない区間では、着いた列車の最後尾を見る。</summary>
     private List<(SectionTrain Train, Dir? Dir)> Running(Section s)
     {
-        var list = new List<(SectionTrain, Dir?)>();
-        foreach (var t in _trains)
-        {
-            var dir = Direction(t);
-            if (Counted(t).Any(c => s.Between.Contains(c) || (dir is { } d && s.Now != null ? s.Inner[d].Contains(c) : s.Inner.Values.Any(x => x.Contains(c)))))
-                list.Add((t, dir));
-        }
-        return list;
+        List<(SectionTrain, Dir?)> At(Func<Dir?, string, bool> inside) =>
+            _trains.Select(t => (Train: t, Dir: Direction(t))).Where(t => Counted(t.Train).Any(c => inside(t.Dir, c))).ToList();
+        bool Inner(string c) => s.Inner.Values.Any(x => x.Contains(c));
+        var list = At((dir, c) => s.Between.Contains(c) || (dir is { } d ? s.Inner[d].Contains(c) : Inner(c)));
+        return list.Count > 0 || s.Now != null ? list : At((_, c) => Inner(c));
     }
 }

@@ -67,7 +67,6 @@ public static class Program
         if (args.Contains("--through")) return ThroughWithDepartCheck.Run(FindRoot()); // 大道寺の下り出発と江ノ原信号場の通過だけ
         if (args.Contains("--oudia")) return OudiaCheck.Run(FindRoot(), args.SkipWhile(a => a != "--oudia").Skip(1).ToArray()); // OuDiaSecond との変換だけ（.oud2 を渡すと、そのファイルの違いを出す）
         if (args.Contains("--callon")) return CallOnCoupleCheck.Run(FindRoot()); // 誘導てこと連結だけ
-        if (args.Contains("--section-direction")) return SectionDirectionCheck.Run(FindRoot()); // 単線区間の方向だけ
         if (args.Contains("--opposing")) return PanelOpposingCheck.Run(FindRoot()); // 単線の片方だけを盤で扱うときの出発だけ
         if (args.Contains("--station-release")) return StationReleaseCheck.Run(FindRoot()); // 人間卒業モードの区間の自動退勤だけ
         if (args.Contains("--cache")) return ResponseCacheCheck.Run(); // API の応答のキャッシュだけ

@@ -66,15 +66,26 @@ public sealed partial class RouteEngine
             ? SectionWait(no, _data.Line.StationName(departures[0].Section.Item1), _data.Line.StationName(departures[0].Section.Item2)) : null;
     }
 
-    private static string SectionWait(SectionRefusal no, string from, string to) =>
-        no.Train is { } train ? $"単線区間 {from}〜{to} に対向列車（{train}）"
-        : no.Facing is { } dir ? $"方向てこが{dir.Label()}向き（{from}〜{to}）"
-        : $"方向てこの向きが決まっていません（{from}〜{to}）";
+    /// <summary>待つ理由の文。区間をふさいでいる列車が分かれば、詰まりの検知が待ちの相手をたどれるように印を付ける。</summary>
+    private string SectionWait(SectionRefusal no, string from, string to)
+    {
+        var blocker = no.Conn is { } conn && _runs.TryGetValue(conn, out var run) ? run.Train : null;
+        var why = no.Facing is { } dir ? $"方向てこが{dir.Label()}向き（{from}〜{to}）"
+            : no.Conn != null ? $"単線区間 {from}〜{to} に対向列車{(blocker != null ? $"（{blocker}）" : "")}"
+            : $"方向てこの向きが決まっていません（{from}〜{to}）";
+        return blocker != null ? Tagged(why, WaitKind.Opposing, blocker) : why;
+    }
 
     private List<((string A, string B) Section, Dir Dir, string Name)>? _departSignals;
 
-    /// <summary>単線区間へ出る出発信号機。</summary>
-    private List<((string A, string B) Section, Dir Dir, string Name)> DepartSignals() =>
-        _departSignals ??= _data.Routes.Values.Where(r => r.Signal.Length > 0).Select(r => (r.Signal, To: DepartSection(r, Dir.Up)))
-            .Where(x => x.To != null).Select(x => (x.To!.Value.Section, x.To.Value.Dir, x.Signal)).ToList();
+    /// <summary>単線区間へ出る出発信号機と、その中継信号機。</summary>
+    private List<((string A, string B) Section, Dir Dir, string Name)> DepartSignals()
+    {
+        if (_departSignals != null) return _departSignals;
+        var list = _data.Routes.Values.Where(r => r.Signal.Length > 0).Select(r => (r.Signal, To: DepartSection(r, Dir.Up)))
+            .Where(x => x.To != null).Select(x => (x.To!.Value.Section, x.To.Value.Dir, Name: x.Signal)).ToList();
+        foreach (var rep in _data.Signals.Values.Where(s => s.IsRepeater && s.Next.Count > 0))
+            if (list.Where(x => rep.Next.Contains(x.Name)).ToList() is { Count: > 0 } mains && mains.Count == rep.Next.Count) list.Add((mains[0].Section, mains[0].Dir, rep.Name));
+        return _departSignals = list.Select(x => ((x.Section.Item1, x.Section.Item2), x.Dir, x.Name)).ToList();
+    }
 }
