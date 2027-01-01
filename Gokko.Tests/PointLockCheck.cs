@@ -79,6 +79,12 @@ internal static class PointLockCheck
             w.At(train, a.Circuits[^2], a.Circuits[^1]); w.Run(1);
             need(!Take(), "先の列車が番線に収まる前に取れた");
         }
+        // 番線の手前で止まっても、列車が載っている転てつ器は解けない
+        if (points.SelectMany(p => p.Circuits).FirstOrDefault(c => c != a.Circuits[^1]) is { } under)
+        {
+            w.At(train, under, a.Circuits[^1]); w.Run(6.5);
+            need(!Take(), "転てつ器の上で止まっているのに取れた");
+        }
         // 行き先が転てつ器の回路の進路は、列車がそこを出るまで鎖錠が残る
         w.At(train, points.Any(p => p.Circuits.Contains(a.Circuits[^1])) ? from : a.Circuits[^1]); w.Run(1);
         var seconds = points.Max(p => p.ReleaseSeconds);

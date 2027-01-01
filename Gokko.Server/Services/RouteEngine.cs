@@ -790,8 +790,8 @@ public sealed partial class RouteEngine
         /// <summary>列車がこの進路の軌道回路に入ったことがある。</summary>
         public bool Entered { get; set; }
 
-        /// <summary>進入したあとの、転てつ器の鎖錠の進みぐあい。</summary>
-        public Passage Passage { get; } = new();
+        /// <summary>進入したあとの転てつ器の鎖錠を、_passages に移した。</summary>
+        public bool PointsPassed { get; set; }
 
         /// <summary>番線の変更などで取り消した。ゲームにあれば取り消しを指示し、なくなったら解除済みにする。</summary>
         public DateTime? CancelledUtc { get; set; }
@@ -1413,6 +1413,7 @@ public sealed partial class RouteEngine
                 .OrderBy(x => x.St.IsStart ? x.St.HereUtc ?? now : x.St.TriggeredUtc)
                 .ToList();
             UpdateDispatch(occupied); // 司令員の進路: 列車が入ったら外す（RouteEngine.Dispatch.cs）
+            _pointPlayers = snapshot.Where(p => p.CountsAsOnTrack).ToDictionary(p => p.ConnectionId);
             HoldPoints(now); // 転てつ器の鎖錠（RouteEngine.RouteLocks.cs）
             UpdateSections(snapshot, readAt); // 単線区間の在線・鎖錠・方向（RouteEngine.Sections.cs）
             foreach (var (run, st) in pending) Process(run, st, occupied, now);
@@ -1585,6 +1586,9 @@ public sealed partial class RouteEngine
         for (var i = 0; i < _splitsAfterLeave.Count; i++)
             if (_splitsAfterLeave[i].Conn == from) _splitsAfterLeave[i] = _splitsAfterLeave[i] with { Conn = to };
         if (_mirroredTo.Remove(from, out var sent)) _mirroredTo[to] = sent;
+        foreach (var key in _passages.Keys.Where(k => k.Conn == from).ToList())
+            if (_passages.Remove(key, out var passage)) _passages[(to, key.Def)] = passage;
+        if (_pointPlayers.Remove(from, out var seen)) _pointPlayers.TryAdd(to, seen);
         Rekey(_holdLogged, x => x.Conn == from, x => x with { Conn = to });
         Rekey(_handOverLogged, x => x.Conn == from, x => x with { Conn = to });
         Rekey(_orphanLogged, x => x.Conn == from, x => x with { Conn = to });

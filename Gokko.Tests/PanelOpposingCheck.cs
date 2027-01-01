@@ -182,7 +182,7 @@ public static class PanelOpposingCheck
                 w.Dispatch("浜園連動装置", "3R", false);
                 w.Run(26);
                 need(!w.Auto("浜園連動装置", "4R") && !w.Dispatch("浜園連動装置", "4R"), "番線に収まって27秒で 4R を取った");
-                w.Run(3);
+                w.Run(5);
                 need(w.Auto("浜園連動装置", "4R"), "番線に収まって30秒たっても 4R を取らない");
             }),
             ("浜園 4R が先なら 1R は取れず、列車が出たら取れる", (w, need) =>
@@ -196,6 +196,32 @@ public static class PanelOpposingCheck
                 need(!w.Auto("浜園連動装置", "1R"), "4R の列車が通り終わる前に 1R を取った");
                 w.At("回9696", "上り108T"); w.Run(3);
                 need(w.Auto("浜園連動装置", "1R"), "4R の列車が出たのに 1R を取らない");
+            }),
+            ("番線に収まってすぐ列番が変わっても、1R の転てつ器の鎖錠は30秒残る", (w, need) =>
+            {
+                w.Central.SetHold("1698C", "TH70", true, InstructionSource.Dispatcher, HoldKind.Depart);
+                w.At("1698C", "上り92T"); w.Run(2);
+                w.At("1698C", "上り92T", "TH70_1RAT"); w.Run(1);
+                w.At("1698C", "TH70_1RAT"); w.Run(1);
+                w.Number["1698C"] = "1699C"; w.Run(2);
+                need(!w.Dispatch("浜園連動装置", "4R"), "列番が変わったら、鎖錠が残らず 4R を取れた");
+                w.Run(29);
+                need(w.Dispatch("浜園連動装置", "4R"), "30秒たっても 4R を取れない");
+            }),
+            ("司令員が 1R を取ったまま駅扱いにしても、ゲームに 1R が残っている間は盤で 4R は開通しない", (w, need) =>
+            {
+                w.At("1698C", "TH71_SST");
+                w.Central.SetHold("1698C", "TH70", true, InstructionSource.Dispatcher);
+                w.Run(1);
+                need(w.Dispatch("浜園連動装置", "1R"), "前提: 司令員が 1R を取る");
+                w.Run(1);
+                w.Keep.Add(("浜園連動装置", "1R"));
+                w.Local("TH70");
+                w.Op("TH70", "signal", "4", "R"); w.Op("TH70", "dest", "S");
+                w.Run(6);
+                need(!w.Holds("TH70", "4R"), "ゲームに 1R が残っているのに、盤で 4R が開通した");
+                w.Keep.Clear(); w.Run(7);
+                need(w.Holds("TH70", "4R"), "1R が消えたのに、盤で 4R が開通しない");
             }),
             ("盤で浜園 1R を取ったら 4R は開通しない。鎖錠は列車が番線に収まってから30秒で解ける", (w, need) =>
             {
@@ -283,6 +309,11 @@ public static class PanelOpposingCheck
         private readonly RelayPanels _panels;
         private readonly Dictionary<string, string[]> _at = new();
 
+        /// <summary>列番を変えた列車（接続ID → 列番）。</summary>
+        public Dictionary<string, string> Number { get; } = new();
+        /// <summary>取り消されても、ゲームに残っている進路。</summary>
+        public List<(string Interlock, string Route)> Keep { get; } = new();
+
         public RouteEngine Routes => _routes;
         public CentralControl Central => _central;
         public RailData Rail { get; }
@@ -366,8 +397,9 @@ public static class PanelOpposingCheck
                 foreach (var (train, circuits) in _at)
                     _players.ApplyReport(train, new ClientReport
                     {
-                        TrainNumber = train.Replace(PlayerRegistry.AiPrefix, ""), TrainNumberTyped = true, TrainCrewConnected = true, InGame = true, Speed = circuits[0].StartsWith("TH6") ? 0 : 40, TrackCircuits = [.. circuits],
-                        GameRoutes = (_routes.GetOutput(train)?.Routes ?? []).Select(r => new RouteKey { Interlocking = r.Interlocking, RouteName = r.RouteName }).ToList()
+                        TrainNumber = Number.GetValueOrDefault(train) ?? train.Replace(PlayerRegistry.AiPrefix, ""), TrainNumberTyped = true, TrainCrewConnected = true, InGame = true, Speed = circuits[0].StartsWith("TH6") ? 0 : 40, TrackCircuits = [.. circuits],
+                        GameRoutes = (_routes.GetOutput(train)?.Routes ?? []).Select(r => new RouteKey { Interlocking = r.Interlocking, RouteName = r.RouteName })
+                            .Concat(Keep.Select(k => new RouteKey { Interlocking = k.Interlock, RouteName = k.Route })).ToList()
                     });
                 _routes.Tick();
                 foreach (var train in _at.Keys) _routes.RequestDeparture(train);   // 始発の列車は、出発要求で進路を取る

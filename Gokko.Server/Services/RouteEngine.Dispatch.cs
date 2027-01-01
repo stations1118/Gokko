@@ -146,6 +146,7 @@ public sealed partial class RouteEngine
             else if (_central.PanelControlReason(d.Def.StationId) is { } why)
             {
                 _dispatch.Remove(d);
+                if (d.Seen) _dispatchCancelled.Add(d.Def);   // ゲームから消えるまでは鎖錠している（手で取り消したときと同じ）
                 changed = true;
                 _log.Note($"司令員の進路 {stName} {d.Def.Name} を取消（{stName}は{why}）");
             }

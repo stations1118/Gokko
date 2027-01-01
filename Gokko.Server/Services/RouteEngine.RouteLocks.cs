@@ -14,12 +14,11 @@ public sealed partial class RouteEngine
         public DateTime? SettledUtc;
         /// <summary>行き先の回路に入って止まった時刻。</summary>
         public DateTime? StoppedUtc;
-        /// <summary>列車が進路から出た。</summary>
-        public bool Left;
     }
 
-    // サーバーの要求ではない進路・記録のない進路（司令員・盤・サーバーの再起動・引き継ぎ）で進入した列車。在線で決める
+    // 列車が進入した進路。列番や進路の要求の記録が変わっても残るように、接続IDで持つ。列車が進路から出たら消す
     private readonly Dictionary<(string Conn, RouteDef Def), Passage> _passages = new();
+    private Dictionary<string, PlayerInfo> _pointPlayers = new();   // 在線を数える列車（出現待ちで _runs にいない列車も）
 
     private List<PointHold> PointsOf(RouteDef def, string? conn, string holder) =>
         _data.PointsOf(def.Interlock, def.Name).Select(p => new PointHold(def.Interlock, p.Point, p.Position, def.Name, conn, holder)).ToList();
@@ -34,31 +33,36 @@ public sealed partial class RouteEngine
                 {
                     if (StillHeld(run, r)) holds.AddRange(PointsOf(r.Def, run.ConnId, run.Train));
                 }
-                else holds.AddRange(PassageHolds(run, r.Def, r.Passage, now));
+                else if (!r.PointsPassed)
+                {
+                    r.PointsPassed = true;
+                    _passages[(run.ConnId, r.Def)] = new Passage();
+                }
 
         foreach (var def in _dispatch.Select(d => d.Def).Concat(_dispatchCancelled)) holds.AddRange(PointsOf(def, null, InstructionSource.Dispatcher.Label));
 
         FindPassages(now);
-        foreach (var ((conn, def), passage) in _passages) holds.AddRange(PassageHolds(_runs[conn], def, passage, now));
+        foreach (var ((conn, def), passage) in _passages) holds.AddRange(PassageHolds(_pointPlayers[conn], def, passage, now));
         _points.SetHolds(PointOwner, holds);
     }
 
     /// <summary>記録のない進路に進入している列車をさがす: 番線の回路とその手前にまたがっている列車と、司令員・盤の進路で番線に入った列車。</summary>
     private void FindPassages(DateTime now)
     {
-        foreach (var key in _passages.Where(x => x.Value.Left || !_runs.ContainsKey(x.Key.Conn)).Select(x => x.Key).ToList()) _passages.Remove(key);
+        foreach (var key in _passages.Keys.Where(k => !_pointPlayers.TryGetValue(k.Conn, out var p) || p.TrackCircuits.Count > 0 && !k.Def.Circuits.Any(p.TrackCircuits.Contains)).ToList())
+            _passages.Remove(key);
         var panel = _central.PanelSetRoutes().ToHashSet();
         foreach (var run in _runs.Values)
         {
-            if (run.Player.TrackCircuits.Count == 0) continue;
+            if (run.Player.TrackCircuits.Count == 0 || !_pointPlayers.ContainsKey(run.ConnId)) continue;
             foreach (var def in _dispatchEntered.Where(d => d.Circuits.Any(run.Player.TrackCircuits.Contains))) _passages.TryAdd((run.ConnId, def), new Passage());
             foreach (var (def, dir, dest) in OverrunArrivals())
             {
                 if (run.Dir != dir || !run.Player.TrackCircuits.Contains(dest) || _passages.ContainsKey((run.ConnId, def))) continue;
                 // この番線へ入る進路の記録があれば、そちらで見る
-                if (run.Requests.Any(r => r.Entered && !r.Passage.Left && PassageDest(r.Def) == dest)) continue;
+                if (_passages.Keys.Any(k => k.Conn == run.ConnId && PassageDest(k.Def) == dest)) continue;
                 // またがっているところを見ないまま番線に現れた列車は、盤の進路で入ったときだけ今から数える（始発の列車は鎖錠しない）
-                if (Straddles(run, def, dest) || panel.Contains((def.Interlock, def.Name))) _passages[(run.ConnId, def)] = new Passage();
+                if (Straddles(run.Player, def, dest) || panel.Contains((def.Interlock, def.Name))) _passages[(run.ConnId, def)] = new Passage();
             }
         }
     }
@@ -81,27 +85,25 @@ public sealed partial class RouteEngine
     /// 列車が進入した進路が、まだ鎖錠している転てつ器。進路の中の転てつ器は、列車がその回路を抜けるまで。
     /// 進路の外の転てつ器は、列車が行き先の回路に収まってから決まった秒数がたつまで。信号やゲームの進路が先に消えても残る
     /// </summary>
-    private IEnumerable<PointHold> PassageHolds(TrainRun run, RouteDef def, Passage p, DateTime now)
+    private IEnumerable<PointHold> PassageHolds(PlayerInfo player, RouteDef def, Passage p, DateTime now)
     {
-        var on = run.Player.TrackCircuits;
-        if (p.Left || on.Count == 0) return [];
-        if (!def.Circuits.Any(on.Contains)) { p.Left = true; return []; }
-
+        var on = player.TrackCircuits;
         var dest = PassageDest(def);
-        if (on.Contains(dest) && run.Player.Speed < StopSpeedKmh) p.StoppedUtc ??= now;
+        if (on.Contains(dest) && player.Speed < StopSpeedKmh) p.StoppedUtc ??= now;
         else p.StoppedUtc = null;
         // 番線に入りきらない列車は、番線に入って止まれば収まったとみなす
-        if (on.Contains(dest) && (!Straddles(run, def, dest) || p.StoppedUtc is { } s && now - s >= ShuntDoneStop)) p.SettledUtc ??= now;
+        if (on.Contains(dest) && (!Straddles(player, def, dest) || p.StoppedUtc is { } s && now - s >= ShuntDoneStop)) p.SettledUtc ??= now;
 
-        var live = p.SettledUtc != null ? [dest] : def.Circuits.SkipWhile(c => !on.Contains(c)).ToList();
+        // 先頭が行き先の回路に入っていれば、使うのは列車のいる回路だけ（回路の並びが、列車の通る順になっていない進路がある）
+        var live = on.Contains(dest) ? def.Circuits.Where(on.Contains).ToList() : def.Circuits.SkipWhile(c => on.Count > 0 && !on.Contains(c)).ToList();
         var points = _data.PointsOf(def.Interlock, def.Name)
             .Where(x => x.Circuits.Count > 0 ? x.Circuits.Any(live.Contains) : p.SettledUtc is not { } at || now < at.AddSeconds(x.ReleaseSeconds)).Select(x => x.Point).ToHashSet();
-        return PointsOf(def, run.ConnId, run.Train).Where(h => points.Contains(h.Point));
+        return PointsOf(def, player.ConnectionId, _runs.TryGetValue(player.ConnectionId, out var run) ? run.Train : player.TrainNumber).Where(h => points.Contains(h.Point));
     }
 
     /// <summary>列車が、進路の行き先の回路 track と、その手前（接近の区間・進路のほかの回路）にまたがっているか。</summary>
-    private static bool Straddles(TrainRun r, RouteDef def, string track) =>
-        r.Player.TrackCircuits.Contains(track) && r.Player.TrackCircuits.Any(c => c != track && (def.Approach.Contains(c) || def.Circuits.Contains(c)));
+    private static bool Straddles(PlayerInfo p, RouteDef def, string track) =>
+        p.TrackCircuits.Contains(track) && p.TrackCircuits.Any(c => c != track && (def.Approach.Contains(c) || def.Circuits.Contains(c)));
 
     /// <summary>path の転てつ器が逆の向きに鎖錠されていれば、待つ理由。ignore は見ない列車（連結で、番線で待っている増結車）。</summary>
     private string? PointHoldOf(TrainRun? run, List<RouteDef> path, TrainRun? ignore = null) =>
@@ -127,6 +129,6 @@ public sealed partial class RouteEngine
         var dest = PassageDest(def);
         return _runs.Values.Any(o => o != run && o.Player.GameRoutes.Contains((def.Interlock, def.Name))
             && !o.Stations.Any(s => s.St.Id == def.StationId && s.Overhang)
-            && (Straddles(o, def, dest) || o.Player.TrackCircuits.Any(c => c != dest && def.Circuits.Contains(c))));
+            && (Straddles(o.Player, def, dest) || o.Player.TrackCircuits.Any(c => c != dest && def.Circuits.Contains(c))));
     }
 }
