@@ -167,8 +167,8 @@ public static partial class RelayCheck
             {
                 foreach (var misatoFirst in new[] { false, true })
                 {
-                    var claims = new SectionClaims();
-                    var a = new Board(root, "TH58", !panel, "relaypanel", claims: claims); var m = new Board(root, "TH57", true, "ctc", claims: claims);
+                    var sections = new SectionDirections();
+                    var a = new Board(root, "TH58", !panel, "relaypanel", sections: sections); var m = new Board(root, "TH57", true, "ctc", sections: sections);
                     void Both(int sec) { for (var i = 0; i < sec; i++) { a.Wait(1); m.Wait(1); } }
                     void Akayama()
                     {
@@ -672,12 +672,12 @@ public static partial class RelayCheck
         private JsonElement _state => _read ??= JsonDocument.Parse(_s.Read(long.MaxValue).Json).RootElement.GetProperty("state");
         public RelayStationData Data => _s.Data;
 
-        public Board(string root, string station, bool graduate, string screen, bool key = true, SectionClaims? claims = null, bool caps = false)
+        public Board(string root, string station, bool graduate, string screen, bool key = true, SectionDirections? sections = null, bool caps = false)
         {
             var text = File.ReadAllText(Path.Combine(root, "Gokko.Server", "wwwroot", screen, "stations", station + ".json"));
             var data = JsonSerializer.Deserialize<RelayStationData>(text, new JsonSerializerOptions
                 { PropertyNameCaseInsensitive = true, ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true })!;
-            _s = new RelayStation(data, text, () => !graduate && AdminLocal, sectionDir: _ => SecDir, claims: claims, graduateAllowed: () => graduate, clock: () => _now);
+            _s = new RelayStation(data, text, () => !graduate && AdminLocal, sectionDir: _ => SecDir, sections: sections, graduateAllowed: () => graduate, clock: () => _now);
             ReadLamps(text);
             if (graduate) Op("graduate", "on");
             else if (key) { Op("key", "insert"); Op("key", "turn", "R"); }

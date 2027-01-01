@@ -436,20 +436,11 @@ public sealed class CentralControl(GameClock clock)
     /// <summary>信号制御盤の方向てこで、駅扱いにしている単線区間の向き（区間 → 向き）。盤が入れ、RouteEngine が区間方向に使う。</summary>
     public Func<IReadOnlyDictionary<(string, string), Dir>> PanelSectionDirs { get; set; } = () => new Dictionary<(string, string), Dir>();
 
-    private readonly Dictionary<(string, string), Dir> _sectionDirs = new();
+    /// <summary>単線区間の方向。出発進路は、どの扱い方でもこれを通して取る。</summary>
+    public SectionDirections Sections { get; } = new();
 
-    /// <summary>いまの単線区間の向き（TID の区間方向と同じ）。RouteEngine が毎周期入れる。</summary>
-    public void SetSectionDir((string, string) section, Dir dir)
-    {
-        lock (_lock) _sectionDirs[section] = dir;
-    }
-
-    public Dir? SectionDir((string, string) section)
-    {
-        lock (_lock)
-            return _sectionDirs.TryGetValue(section, out var d) ? d
-                : _sectionDirs.TryGetValue((section.Item2, section.Item1), out var e) ? e : null;
-    }
+    /// <summary>いまの単線区間の向き（TID の区間方向と同じ）。</summary>
+    public Dir? SectionDir((string, string) section) => Sections.DirOf(section);
 
     /// <summary>信号制御盤の解放の鍵が R になっているか（盤から知らせる）。</summary>
     public void SetPanelKey(string station, bool turned)

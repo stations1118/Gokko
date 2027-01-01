@@ -199,42 +199,6 @@ public sealed class RelayRoute
     }
 }
 
-/// <summary>
-/// 単線区間の出発の取り合い（盤どうし）。区間へ出る出発進路を盤で開通させるとき、その区間をその向きで押さえる。
-/// 先に押さえた盤がある間は、反対向きの出発進路は開通しない（両方の駅を盤で扱い、方向てこを自動のままにしても、単線区間で向かい合わない）。
-/// 自分の出発進路がなくなったら放す。駅どうしのロックをまたがないよう、これだけで1つのロックを持つ。
-/// </summary>
-public sealed class SectionClaims
-{
-    private readonly object _lock = new();
-    private readonly Dictionary<(string, string), (Dir Dir, string Owner)> _claims = new();
-
-    public static (string, string) Norm((string, string) k) => string.CompareOrdinal(k.Item1, k.Item2) <= 0 ? k : (k.Item2, k.Item1);
-
-    /// <summary>ほかの盤が反対向きで押さえていないか。</summary>
-    public bool Free((string, string) key, Dir dir, string owner)
-    {
-        lock (_lock) return !_claims.TryGetValue(Norm(key), out var c) || c.Owner == owner || c.Dir == dir;
-    }
-
-    /// <summary>押さえる。ほかの盤が反対向きで押さえていれば false。</summary>
-    public bool TryClaim((string, string) key, Dir dir, string owner)
-    {
-        lock (_lock)
-        {
-            var k = Norm(key);
-            if (_claims.TryGetValue(k, out var c) && c.Owner != owner && c.Dir != dir) return false;
-            if (!_claims.ContainsKey(k) || c.Owner == owner) _claims[k] = (dir, owner);
-            return true;
-        }
-    }
-
-    public void Release((string, string) key, string owner)
-    {
-        lock (_lock) { var k = Norm(key); if (_claims.TryGetValue(k, out var c) && c.Owner == owner) _claims.Remove(k); }
-    }
-}
-
 /// <summary>1駅の盤。操作と時間の経過で状態が変わったら <see cref="Changed"/> を起こす。</summary>
 public sealed class RelayStation
 {
@@ -316,9 +280,9 @@ public sealed class RelayStation
     private readonly Action<string> _note;
 
     /// <param name="adminLocal">管理画面でこの駅が「駅扱い」になっているか</param>
-    private readonly SectionClaims _claims;
+    private readonly SectionDirections _sections;
 
-    public RelayStation(RelayStationData data, string dataJson, Func<bool> adminLocal, Action<bool>? keyChanged = null, Func<(string, string), Dir?>? sectionDir = null, Action<string>? note = null, SectionClaims? claims = null,
+    public RelayStation(RelayStationData data, string dataJson, Func<bool> adminLocal, Action<bool>? keyChanged = null, Func<(string, string), Dir?>? sectionDir = null, Action<string>? note = null, SectionDirections? sections = null,
         Func<string, string>? indicatorOf = null, Func<bool>? graduateAllowed = null, Action<bool>? graduateChanged = null, Func<long>? clock = null,
         Func<string, IReadOnlySet<string>>? opposing = null, Func<string, IEnumerable<string>>? paired = null)
     {
@@ -328,7 +292,7 @@ public sealed class RelayStation
         _indicatorOf = indicatorOf ?? (_ => "");
         _graduateAllowed = graduateAllowed ?? (() => false);
         _graduateChanged = graduateChanged ?? (_ => { });
-        _claims = claims ?? new SectionClaims();
+        _sections = sections ?? new SectionDirections();
         _note = note ?? (_ => { });
         _adminLocal = adminLocal;
         _sectionDir = sectionDir ?? (_ => null);
@@ -647,32 +611,15 @@ public sealed class RelayStation
         }
     }
 
-    /// <summary>盤でない側（自動進路構成・司令員）が取っている、単線区間へ出る出発進路の区間（SectionClaims.Norm）と向き。</summary>
-    private HashSet<((string, string) Section, Dir Dir)> _autoDepart = new();
+    /// <summary>この進路が単線区間へ出る出発進路なら、その区間と向き。</summary>
+    private List<((string, string) Section, Dir Dir)> Departures(RelayRoute r) =>
+        Data.Directions.Where(d => d.Section.Count == 2 && d.Out.Contains(r.Name)).Select(d => (d.Key, d.DirOf(d.OutSide))).ToList();
 
-    /// <summary>盤でない側が、この区間へ、当駅へ向かう向きの出発進路を取っているか。</summary>
-    private bool AutoComing(RelayDirection d) => d.Section.Count == 2 && _autoDepart.Contains((SectionClaims.Norm(d.Key), d.DirOf(d.InSide)));
+    // 単線区間へ出る出発進路: 区間の方向がその向きか、転換できる（駅扱い・集中のどちらでも）
+    private bool SectionOk(RelayRoute r) => Departures(r).All(d => _sections.Refusal(d.Section, d.Dir) == null);
 
-    // 単線区間へ出る出発進路: ほかの盤も自動も、反対向きの出発で区間を押さえていない。区間に列車がいれば、その列車と同じ向きのときだけ
-    private bool SectionOk(RelayRoute r)
-    {
-        foreach (var d in Data.Directions)
-        {
-            if (!d.Out.Contains(r.Name) || d.Section.Count != 2) continue;
-            var dir = d.DirOf(d.OutSide);
-            if (!_claims.Free(d.Key, dir, Data.Id) || AutoComing(d)) return false;
-            if (d.Circuits.Any(_occ.Contains) && _sectionDir(d.Key) != dir) return false;
-        }
-        return true;
-    }
-
-    // 開通させるときに区間を押さえる（取り合いに負けたら開通させない）
-    private bool ClaimSections(RelayRoute r)
-    {
-        foreach (var d in Data.Directions)
-            if (d.Out.Contains(r.Name) && d.Section.Count == 2 && !_claims.TryClaim(d.Key, d.DirOf(d.OutSide), Data.Id)) return false;
-        return true;
-    }
+    // 開通させるときに、区間の方向を転換して鎖錠する（ほかの駅・自動に先を越されていたら開通させない）
+    private bool TakeSections(RelayRoute r) => Departures(r) is not { Count: > 0 } d || _sections.Take(d, Data.Id) == null;
 
     private bool CanSet(RelayRoute r)
     {
@@ -749,13 +696,7 @@ public sealed class RelayStation
     // 時素がたってから送ると、ゲームでは進路が入った瞬間に信号が進行になり、踏切の警報時分が取れない
     private bool Ready(RelayRoute r) =>
         _set.TryGetValue(r.Name, out var s) && !Back(r) && !s.Entered && s.ReleaseUntil == null && _allStop == "N" && !r.Circuits.Any(c => Blocked(r, c))
-        && !Opposed(r) && !StoppedByCallOn(r) && !_paired(r.Game).Any(_pairHeld.Contains);   // 組の進路が、開通させるのと同時に自動・司令員に取られていたら進行にしない
-
-    /// <summary>
-    /// 単線区間へ出る出発進路で、反対側の駅で自動・司令員が、向かい合う出発進路を取っている。開通させるとき（SectionOk）だけでなく、進行にする間も見る:
-    /// 取り消したあとの時素の間や一斉停止の間は、自動の側からこの進路が見えず、向かい合う進路が取れる。そのあと取り直しても進行にしない
-    /// </summary>
-    private bool Opposed(RelayRoute r) => Data.Directions.Any(d => d.Out.Contains(r.Name) && AutoComing(d));
+        && !StoppedByCallOn(r) && !_paired(r.Game).Any(_pairHeld.Contains);   // 組の進路が、開通させるのと同時に自動・司令員に取られていたら進行にしない
 
     /// <summary>
     /// 2つの進路をゲームへ組で送る進路（gameWith。新野崎の 25LD と 22L）は、列車が進路に入っても、着点の区分に入りきるまでは送り続ける。
@@ -843,10 +784,10 @@ public sealed class RelayStation
         var local = Local();
 
         // 方向てこ: てこの向きに変えるのは、駅間に列車がいなくて、今の向きの進路（選んで待っているものも）がないときだけ。
-        // 隣の駅で自動が当駅へ向かう出発進路を取っている間も、出す向きには変えない（変えると、出てくる列車と区間の向きが逆になる）
+        // 区間の方向が転換できない間（反対向きの出発進路が鎖錠されている・列車がいる）も変えない
         // 新しい向きを待っている進路は数えない（数えると、進路は向きを、向きは進路を待って、てこを戻すまで動かなくなる）
         foreach (var d in Data.Directions)
-            if (_dirSet[d.N] != _dir[d.N] && (!local || !d.Circuits.Any(_occ.Contains) && !(_dir[d.N] == d.OutSide && AutoComing(d))
+            if (_dirSet[d.N] != _dir[d.N] && (!local || !d.Circuits.Any(_occ.Contains) && (d.Section.Count != 2 || _sections.CanTurn(d.Key, d.DirOf(_dir[d.N])))
                     && !_set.Keys.Any(n => d.Out.Contains(n) || d.In.Contains(n))
                     && !_request.Values.Any(n => (_dirSet[d.N] == d.OutSide ? d.Out : d.In).Contains(n))))
                 _dirSet[d.N] = _dir[d.N];
@@ -971,7 +912,7 @@ public sealed class RelayStation
         {
             var r = _routes[name];
             if (LeverHasRoute(lever)) { _request.Remove(lever); continue; }
-            if (CanSet(r) && ClaimSections(r))
+            if (CanSet(r) && TakeSections(r))
             {
                 _set[name] = NewSet(r, now);
                 _request.Remove(lever);
@@ -987,7 +928,7 @@ public sealed class RelayStation
         {
             var r = _routes[name];
             if (!local || _sig[fromLever] == "N" || LeverHasRoute(r.Lever)) { _through.Remove(name); continue; }
-            if (CanSet(r) && ClaimSections(r))
+            if (CanSet(r) && TakeSections(r))
             {
                 _set[name] = NewSet(r, now, hold: true);
                 _through.Remove(name);
@@ -1002,9 +943,8 @@ public sealed class RelayStation
         foreach (var (name, s) in _set)
             if (!s.Cleared && Ready(_routes[name])) s.Cleared = true;
 
-        // 自分の出発進路がなくなった単線区間は放す
-        foreach (var d in Data.Directions)
-            if (d.Section.Count == 2 && !_set.Keys.Any(d.Out.Contains)) _claims.Release(d.Key, Data.Id);
+        // 単線区間の鎖錠: 出発進路が残っている間（列車が通り終わるまで・接近鎖錠の時素の間）だけ
+        _sections.SetHolds(Data.Id, _set.Keys.SelectMany(n => Departures(_routes[n])));
 
         foreach (var p in _point.Keys.ToList())
         {
@@ -1384,13 +1324,12 @@ public sealed class RelayStation
     public void Tick(HashSet<string> gameOcc, HashSet<string>? gameRoutes = null, IReadOnlyList<RelayTrain>? trains = null,
         IEnumerable<(string Interlock, string Route)>? autoRequests = null, IEnumerable<(string Interlock, string Route)>? autoHeld = null,
         IEnumerable<(string Interlock, string Route)>? autoOwned = null, IEnumerable<(string Interlock, string Route)>? autoOpen = null,
-        HashSet<string>? neighborOpen = null, IReadOnlyDictionary<string, string>? neighborPoints = null, HashSet<((string, string) Section, Dir Dir)>? autoDepart = null,
+        HashSet<string>? neighborOpen = null, IReadOnlyDictionary<string, string>? neighborPoints = null,
         IEnumerable<(string Interlock, string Route)>? pairHeld = null)
     {
         lock (_lock)
         {
             _pairHeld = (pairHeld ?? []).Where(a => a.Interlock == Data.Interlock).Select(a => a.Route).ToHashSet();
-            _autoDepart = autoDepart ?? new();
             _otherRoutes = gameRoutes ?? new();
             _neighborOpen = neighborOpen;
             _neighborPoints = neighborPoints;
@@ -1622,7 +1561,6 @@ public sealed class RelayStation
 public sealed class RelayPanels : IDisposable
 {
     private readonly Dictionary<string, RelayStation> _stations = new(StringComparer.OrdinalIgnoreCase);
-    private readonly SectionClaims _sectionClaims = new();   // 単線区間の出発の取り合い（盤どうし）
     private readonly PlayerRegistry _players;
     private readonly CentralControl _central;
     private readonly Timer _timer;
@@ -1670,7 +1608,7 @@ public sealed class RelayPanels : IDisposable
                     if (dir.EndsWith("stations") && dir.Contains("relaypanel"))
                         _routePoints[id] = data.Routes.GroupBy(r => r.Name).ToDictionary(g => g.Key, g => g.First().Points);
                     var interlock = data.Interlock;
-                    _stations[id] = new RelayStation(data, text, () => central.IsLocal(id), turned => central.SetPanelKey(id, turned), central.SectionDir, incidents.Note, _sectionClaims,
+                    _stations[id] = new RelayStation(data, text, () => central.IsLocal(id), turned => central.SetPanelKey(id, turned), central.SectionDir, incidents.Note, central.Sections,
                         route => rail.Routes.TryGetValue((interlock, route), out var def) ? def.Indicator : "",
                         () => central.GraduateAllowed(id), on => central.SetGraduateApplied(id, on), opposing: route => rail.OpposingRoutes(interlock, route),
                         paired: route => rail.PairedRoutes(interlock, route));
@@ -1720,6 +1658,7 @@ public sealed class RelayPanels : IDisposable
             var now = Environment.TickCount64;
             var trains = new List<RelayTrain>();
             var players = _players.Snapshot();
+            _central.Sections.Observe(players, now);
             foreach (var p in players)
             {
                 // 盤に出す在線・進路は、在線位置の画面・進路を決めるサーバーと同じ人（PlayerInfo.CountsAsOnTrack）だけ。共有していない人、
@@ -1743,16 +1682,11 @@ public sealed class RelayPanels : IDisposable
             var anyOpen = routes.Concat(open.Select(o => $"{o.Interlock}/{o.Route}"))
                 .Concat(_stations.Values.SelectMany(st => st.GameRoutes).Select(r => $"{r.Interlocking}/{r.RouteName}")).ToHashSet();
             var points = _stations.SelectMany(kv => kv.Value.TidPoints().Select(p => (Key: $"{kv.Key}_{p.Key}", p.Value))).ToDictionary(p => p.Key, p => p.Value);
-            // 自動・司令員が取っている、単線区間へ出る出発進路の区間と向き（盤の出発と向かい合わせないため）。
-            // 列車が駅間に入ったあとは、在線と区間の向きで止める（SectionOk）
-            var byAuto = auto.Concat(owned).Concat(open).Concat(_central.DispatchRoutes().Select(r => (Interlock: r.Interlocking, Route: r.RouteName))).ToHashSet();
-            var departing = _stations.Values.SelectMany(s => s.Data.Directions.Where(d => d.Section.Count == 2 && d.Out.Any(n => byAuto.Contains((s.Data.Interlock, n))))
-                .Select(d => (SectionClaims.Norm(d.Key), d.DirOf(d.OutSide)))).ToHashSet();
             var pairHeld = _central.PairRoutesHeld();
             // 1駅が例外を出しても、ほかの駅は続ける（後ろに並ぶ駅が毎回飛ばされないように）
             foreach (var (id, s) in _stations)
             {
-                try { s.Tick(occ, routes, trains, auto, held, owned, open, anyOpen, points, departing, pairHeld); }
+                try { s.Tick(occ, routes, trains, auto, held, owned, open, anyOpen, points, pairHeld); }
                 catch (Exception e) { LogError(id, e); }
             }
         }

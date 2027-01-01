@@ -35,7 +35,7 @@ public sealed partial class RouteEngine
     private readonly Dictionary<string, (string From, string To)> _renumber = new();
 
     /// <summary>単線区間の方向てこ（区間 → 向き・鎖錠されているか）。</summary>
-    private readonly Dictionary<(string A, string B), (Dir Dir, bool Locked)> _levers = new();
+    private readonly SectionDirections _sections; // 単線区間の方向（RouteEngine.Sections.cs）
 
     private readonly RailData _data;
     private readonly RunTimeModel _model;
@@ -71,6 +71,8 @@ public sealed partial class RouteEngine
         _players = players;
         _log = log;
         _approach = new ApproachTrigger(data);
+        _sections = central.Sections;
+        DefineSections();
         data.NotesErrorLog = log.Note; // ダイヤの記事を作り直せなかったら記録に出す
         central.ResetOthers = ResetConnections; // ロープレ時刻の設定で、切った接続も戻す（RouteEngine.Connections.cs）
         central.Changed += _ => Interlocked.Increment(ref _centralVersion); // 運転順序を作り直す目安（RouteEngine.OrderPlan.cs）
@@ -1203,6 +1205,7 @@ public sealed partial class RouteEngine
     public void Tick()
     {
         var now = DateTime.UtcNow;
+        var readAt = Environment.TickCount64;
         var all = _players.Snapshot();
         var snapshot = all
             .Where(p => p.CountsAsOnTrack)
@@ -1407,6 +1410,7 @@ public sealed partial class RouteEngine
                 .ToList();
             UpdateDispatch(occupied); // 司令員の進路: 列車が入ったら外す（RouteEngine.Dispatch.cs）
             UpdateArrivalLocks(now); // 列車が進入した場内の鎖錠（RouteEngine.RouteLocks.cs）
+            UpdateSections(snapshot, readAt); // 単線区間の在線・鎖錠・方向（RouteEngine.Sections.cs）
             foreach (var (run, st) in pending) Process(run, st, occupied, now);
             UpdateJams(now); // 待ちの輪（詰まり）をさがす。次の周期の待ちの判断で使う（RouteEngine.Jams.cs）
             NoteConnections(); // 接続の遅れ見込み・待つ上限を記録に出す（司令用管理画面を開いていなくても）
@@ -1419,18 +1423,12 @@ public sealed partial class RouteEngine
                 })
                 .Where(q => q.State == GroupState.Waiting)
                 .Select(q => (object)new { train = q.Run.Train, station = q.St.St.Name, kind = q.Kind, wait = q.Wait, jam = JamOf(q.Run.Train, now) }).ToList();
-            UpdateLevers();
 
             BuildOutputs(now);
         }
         FlushRouteFile();
     }
 
-    /// <summary>
-    /// 単線区間の方向てこ（区間ごとの向き）。その区間に列車がいる、または区間へ出る出発進路を要求している列車がいれば、
-    /// その列車の向きに鎖錠する（Locked）。誰も使っていなければ、最後の向きのまま、鎖錠なし。
-    /// 鎖錠されている間、反対向きの出発は開通させない（SingleTrackHold が、区間の対向列車・相手の駅の対向の出発進路で待たせる）。
-    /// </summary>
     /// <summary>
     /// 出発信号の進路が出ていく単線区間（SingleTrackSections の組）と、その向き。単線区間へ出ない進路・出発信号でない進路なら null。
     /// 向きは進路の種別（下り出発・上り出発）から決める。手動進路構成で出した出発信号も、これで方向てこ・対向の判断に入る
@@ -1449,47 +1447,6 @@ public sealed partial class RouteEngine
         }
 
         return null;
-    }
-
-    private void UpdateLevers()
-    {
-        var panel = _central.PanelSectionDirs();
-        var panelRoutes = _central.PanelRoutes();
-        foreach (var (a, b) in _data.SingleTrackSections)
-        {
-            var (za, zb) = (_data.Line.ZoneOfStation(a), _data.Line.ZoneOfStation(b));
-            var (lo, hi) = (Math.Min(za, zb), Math.Max(za, zb));
-            Dir? use = null;
-            // 信号制御盤の方向てこで駅扱いにしている区間: 区間に列車がいなければ、てこの向きにする（区間方向が変わる。両端とも駅扱いなら、てこがそろうまで変わらない: RelayPanels.AgreedDirs）。
-            // 列車がいる間はその列車の向きのまま。出発進路の要求では向きを変えない（反対向きの出発は方向てこが止める）
-            Dir? fixedDir = panel.TryGetValue((a, b), out var pd) || panel.TryGetValue((b, a), out pd) ? pd : null;
-            // 区間の中にいる列車を先に見る。出発を要求している列車（向かいの駅で待っている列車など）より先に決めないと、
-            // 列車を見る順番しだいで、区間を走っている列車と逆向きに倒れ、その列車が閉塞信号機の停止で動けなくなる
-            var inSection = _runs.Values.FirstOrDefault(r => r.HasPosition && InSection(r, lo, hi));
-            if (inSection != null) use = inSection.Dir;
-            else if (fixedDir == null)
-                foreach (var run in _runs.Values.Where(r => r.HasPosition))
-                {
-                    // 区間へ出る出発進路を要求している（自動・駅扱い・手動進路構成のどれでも）
-                    var leaving = run.Requests.Where(r => !r.Released && r.CancelledUtc == null)
-                        .Select(r => DepartSection(r.Def, run.Dir)).FirstOrDefault(ds => ds is { } d && d.Section == (a, b));
-                    if (leaving is not { } go) continue;
-                    use = go.Dir;
-                    break;
-                }
-
-            // 信号制御盤で取った出発進路（集中のまま盤で取ったもの）も、自動の出発と同じく区間の向きを倒す。
-            // そうしないと、区間の向きが逆のままで、ゲームの出発信号が方向てこで停止に押さえられる
-            if (use == null && fixedDir == null)
-                foreach (var rc in panelRoutes)
-                    if (_data.Routes.TryGetValue((rc.Interlocking, rc.RouteName), out var pdef) && DepartSection(pdef, Dir.Up) is { } pds && pds.Section == (a, b))
-                    { use = pds.Dir; break; }
-
-            if (use is { } dir) _levers[(a, b)] = (dir, true);
-            else if (fixedDir is { } f) _levers[(a, b)] = (f, true);
-            else if (_levers.TryGetValue((a, b), out var cur)) _levers[(a, b)] = (cur.Dir, false);
-            if (_levers.TryGetValue((a, b), out var lvNow)) _central.SetSectionDir((a, b), lvNow.Dir);
-        }
     }
 
     private List<object> _queue = new();
@@ -1974,8 +1931,8 @@ public sealed partial class RouteEngine
     }
 
     /// <summary>
-    /// 方向てこによって停止に固定する閉塞信号機。単線区間の閉塞信号機は、方向てこがその信号機の向きのときだけ現示を出す。
-    /// 逆向きのとき・まだ一度も向きが決まっていないときは、停止にする（ゲームの閉塞信号機は方向てこを見ないので、
+    /// 方向てこによって停止に固定する、単線区間の閉塞信号機と、単線区間へ出る出発信号機。方向てこがその信号機の向きのときだけ現示を出す。
+    /// 逆向きのとき・まだ一度も向きが決まっていないときは、停止にする（ゲームの信号機は方向てこを見ないので、
     /// 固定しないと、対向列車が区間にいるのに進行を出してしまう）。全員のゲームに同じものを送る。
     /// </summary>
     /// <summary>
@@ -2015,7 +1972,7 @@ public sealed partial class RouteEngine
     public List<string> LeverStopSignals()
     {
         lock (_lock)
-            return LeverSignals().Where(x => !_levers.TryGetValue(x.Section, out var lv) || lv.Dir != x.Dir).Select(x => x.Name).ToList();
+            return LeverSignals().Concat(DepartSignals()).Where(x => _sections.DirOf(x.Section) != x.Dir).Select(x => x.Name).ToList();
     }
 
     /// <summary>走っている列車の遅れ（秒）。走っていない・まだ分からなければ null。</summary>
@@ -3296,17 +3253,8 @@ public sealed partial class RouteEngine
                     return $"{train}: {routeName} は開通させません（{_data.Line.StationName(def.StationId)}は{why}）";
                 // 同じ番線から反対向きに出る進路は、ゲームの連動では断られないことがあるので、ここで確かめる
                 if (OpposingHold(run, [def]) is { } opposing) return $"{train}: {routeName} は開通させません（{opposing}）";
-                if (DepartSection(def, run.Dir) is { } ds)
-                {
-                    var secName = $"{_data.Line.StationName(ds.Section.Item1)}〜{_data.Line.StationName(ds.Section.Item2)}";
-                    if (_levers.TryGetValue(ds.Section, out var lv) && lv.Locked && lv.Dir != ds.Dir)
-                        return $"{train}: {routeName} は開通させません（方向てこが{lv.Dir.Label()}向きに鎖錠中: {secName}）";
-                    var (za, zb) = (_data.Line.ZoneOfStation(ds.Section.Item1), _data.Line.ZoneOfStation(ds.Section.Item2));
-                    // 同じ向きの列車がいても続行できる（逆向きの列車がいるときだけ断る）
-                    if (_runs.Values.FirstOrDefault(o => o != run && o.Dir != ds.Dir && InSection(o, Math.Min(za, zb), Math.Max(za, zb))) is { } inSec)
-                        return $"{train}: {routeName} は開通させません（単線区間 {secName} に {inSec.Train} がいます）";
-                    _levers[ds.Section] = (ds.Dir, true); // すぐに倒す（次の周期を待たずに、対向の出発を止める）
-                }
+                HoldSections(); // 前の周期のあとで取り消した進路の鎖錠を外す
+                if (TakeSections([def], run.Dir, run.ConnId) is { } section) return $"{train}: {routeName} は開通させません（{section}）";
 
                 foreach (var old in run.Requests.Where(o => !o.Released && o.CancelledUtc != null && o.Def == def)) old.Released = true;
                 run.Requests.Add(new RouteReq { Def = def, Id = ++_seq, Station = st, Departure = def.IsDepartureSignal, RequestedUtc = now, Manual = true });
@@ -3969,6 +3917,7 @@ public sealed partial class RouteEngine
                         ?? SplitOrderHold(run, st)
                         ?? (conflict = Conflict(run, st, st.DepartPath, occupied, departure: true));
             st.DepartBlocked = wait != null && ReferenceEquals(wait, conflict);
+            wait ??= TakeSections(st.DepartPath, run.Dir, run.ConnId); // 単線区間へ出るなら、ここで方向を転換して鎖錠する
 
             if (wait == null)
             {
@@ -4687,8 +4636,7 @@ public sealed partial class RouteEngine
                 return Tagged($"対向列車（{other.Train}）の出発進路が{st.St.Name}〜{nextName}へ出ています", WaitKind.Opposing, other.Train);
 
         // ---- 方向てこ: 区間が逆向きに鎖錠されている間は、こちら向きの出発を開通させない ----
-        if (_levers.TryGetValue(section, out var lever) && lever.Locked && lever.Dir != run.Dir)
-            return $"方向てこが{lever.Dir.Label()}向き（{st.St.Name}〜{nextName}）";
+        if (_sections.Refusal(section, run.Dir, run.ConnId) is { } no) return SectionWait(no, st.St.Name, nextName);
 
         // ---- 相手の駅の番線: 自分が入る番線を対向列車がふさいでいる・ふさぎに来るなら待つ（走行順で先でも） ----
         // 対向列車は、この区間を通らないとその番線から出られない。入っていくと、お互いに動けなくなる

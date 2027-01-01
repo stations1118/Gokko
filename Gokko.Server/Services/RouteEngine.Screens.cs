@@ -1241,8 +1241,8 @@ public sealed partial class RouteEngine
                 {
                     a = s.Item1,
                     b = s.Item2,
-                    direction = _levers.TryGetValue(s, out var lv) ? lv.Dir.Label() : null,
-                    locked = _levers.TryGetValue(s, out var lk) && lk.Locked
+                    direction = _sections.DirOf(s)?.Label(),
+                    locked = _sections.Locked(s)
                 }).ToList()
             };
         }

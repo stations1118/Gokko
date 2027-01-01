@@ -92,6 +92,26 @@ public static class PanelOpposingCheck
                 w.At("回9696", "上り108T"); w.Run(6);
                 need(w.Panel("浜園連動装置", "2L"), "列車が出たのに、盤で 2L が開通しない");
             }),
+            ("自動運転列車どうし: 盤で取った藤江 15R の列車が出発信号機を越えた直後に、自動で水越 13L は開通しない", (w, need) =>
+            {
+                var (up, down) = (PlayerRegistry.AiPrefix + "1604A", PlayerRegistry.AiPrefix + "1541");
+                w.Central.SetTrack("1541", "TH64", 1, InstructionSource.Dispatcher);
+                w.Central.SetSectionOrder("TH64", "TH63", ["1541", "1604A"], InstructionSource.Dispatcher);
+                w.At(up, "TH64_15LT");
+                w.Local("TH64", "98");   // 水越方の駅扱いてこ 99 は集中のまま
+                w.Op("TH64", "signal", "15", "R");
+                w.Run(5);
+                w.At(down, "TH63_15LT"); w.Run(3);
+                need(w.Panel("藤江連動装置", "15R") && !w.Auto("水越連動装置", "13L"), "前提: 藤江 15R だけが開通している");
+                foreach (var on in new[] { new[] { "TH64_15LT", "TH64_15RT" }, ["TH64_15RT", "TH64_22T"], ["FMT"] })
+                {
+                    w.At(up, on); w.Run(1.5);
+                    need(!w.Auto("水越連動装置", "13L"), $"上りが {string.Join("・", on)} にいるのに、水越 13L を取った");
+                }
+                w.Op("TH64", "signal", "15", "L");
+                w.At(up, "TH63_12RT"); w.Run(3);
+                need(w.Auto("水越連動装置", "13L"), "上りが水越1番線に着いたのに、水越 13L を取らない");
+            }),
             ("盤で藤江 15R を倒したままでも、上りが出発信号機を越えてから駅間に入るまで、水越 13L は取れない。通り抜けて、てこを戻したら取れる", (w, need) =>
             {
                 StartFujie(w);
