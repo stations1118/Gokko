@@ -180,8 +180,8 @@ public static class PanelOpposingCheck
                 w.At("1698C", "TH70_1RAT"); w.Run(1);
                 need(w.Dispatch("浜園連動装置", "3R"), "1R に着いた列車がいるだけで、3R を取れない");
                 w.Dispatch("浜園連動装置", "3R", false);
-                w.Run(28);
-                need(!w.Auto("浜園連動装置", "4R") && !w.Dispatch("浜園連動装置", "4R"), "番線に収まって29秒で 4R を取った");
+                w.Run(26);
+                need(!w.Auto("浜園連動装置", "4R") && !w.Dispatch("浜園連動装置", "4R"), "番線に収まって27秒で 4R を取った");
                 w.Run(3);
                 need(w.Auto("浜園連動装置", "4R"), "番線に収まって30秒たっても 4R を取らない");
             }),

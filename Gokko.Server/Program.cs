@@ -21,6 +21,8 @@ var dataDir = Path.IsPathRooted(options.DataDirectory)
 // データファイルの誤りは、起動時に止めて知らせる
 var data = GameData.Load(dataDir);
 var rail = RailData.Load(dataDir, data.Line);
+if (rail.RoutesWithoutPoints is { Count: > 0 } noPoints)
+    Console.Error.WriteLine($"転てつ器の鎖錠が効かない進路があります（信号制御盤の駅データにありません）: {string.Join("・", noPoints.Select(r => $"{r.Interlock} {r.Route}"))}");
 // 踏切の特発を戻せる軌道回路（上下別の閉塞で）
 var crossingNotes = new List<string>();
 data.SetCrossingCircuits(CrossingBlocks.Load(Path.Combine(dataDir, "CrossingBlocks.csv"), data.Line, rail, data, crossingNotes));

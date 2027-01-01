@@ -2,91 +2,120 @@ using Gokko.Common;
 
 namespace Gokko.Server.Services;
 
-// 進路の回路の重なりだけでは分からない鎖錠: 同時に開通させない場内と出発の組（RouteRules.json の routePairs）
+// 自動・自動運転列車・手動進路・司令員の進路の、転てつ器の鎖錠（PointLocks）。進路を取るところは、どれも TakePoints を通す
 public sealed partial class RouteEngine
 {
-    // =========================================================================================
-    // 同時に開通させない場内と出発の組
-    // =========================================================================================
+    private const string PointOwner = "進路構成"; // 鎖錠の持ち主（盤は駅ID）
 
-    /// <summary>列車が進入した場内の鎖錠。SettledUtc は番線の回路だけになった時刻（まだなら null）。</summary>
-    private sealed record ArrivalLock(string Train, DateTime? SettledUtc);
-
-    // 組の場内 → 番線にいる列車の鎖錠。番線に列車がいなくなったら消す。鎖錠が解けても、列車がいる間は残す（もう一度数え始めないように）
-    private readonly Dictionary<(string Interlock, string Route), ArrivalLock> _arrivalLocks = new();
-
-    /// <summary>
-    /// 毎周期（進路の要求を処理する前）: 組の場内に列車が進入しているか、番線に収まって何秒たったかを見る。
-    /// 列車の在線で決めるので、盤・司令員が取った場内でも、サーバーの再起動や引き継ぎで記録が消えても効く
-    /// </summary>
-    private void UpdateArrivalLocks(DateTime now)
+    /// <summary>列車が進入した進路の、鎖錠の進みぐあい。</summary>
+    private sealed class Passage
     {
-        foreach (var pair in _data.RoutePairs)
-        {
-            var key = (pair.Interlock, pair.Arrive);
-            var def = _data.Routes[key];
-            var track = def.Circuits[^1];
-            var on = _runs.Values.Where(r => r.Player.TrackCircuits.Contains(track)).ToList();
-            if (on.Count == 0) { _arrivalLocks.Remove(key); continue; }
+        /// <summary>行き先の回路に収まった時刻。</summary>
+        public DateTime? SettledUtc;
+        /// <summary>行き先の回路に入って止まった時刻。</summary>
+        public DateTime? StoppedUtc;
+        /// <summary>列車が進路から出た。</summary>
+        public bool Left;
+    }
 
-            if (on.FirstOrDefault(r => Straddles(r, def, track)) is { } entering)
-                _arrivalLocks[key] = new ArrivalLock(entering.Train, null);
-            else if (_arrivalLocks.TryGetValue(key, out var cur))
+    // サーバーの要求ではない進路・記録のない進路（司令員・盤・サーバーの再起動・引き継ぎ）で進入した列車。在線で決める
+    private readonly Dictionary<(string Conn, RouteDef Def), Passage> _passages = new();
+
+    private List<PointHold> PointsOf(RouteDef def, string? conn, string holder) =>
+        _data.PointsOf(def.Interlock, def.Name).Select(p => new PointHold(def.Interlock, p.Point, p.Position, def.Name, conn, holder)).ToList();
+
+    /// <summary>毎周期（進路の要求を処理する前）と、画面から進路を取る前: 自動・手動進路・司令員の進路が鎖錠している転てつ器を渡し直す。</summary>
+    private void HoldPoints(DateTime now)
+    {
+        var holds = new List<PointHold>();
+        foreach (var run in _runs.Values)
+            foreach (var r in run.Requests)
+                if (!r.Entered)
+                {
+                    if (StillHeld(run, r)) holds.AddRange(PointsOf(r.Def, run.ConnId, run.Train));
+                }
+                else holds.AddRange(PassageHolds(run, r.Def, r.Passage, now));
+
+        foreach (var def in _dispatch.Select(d => d.Def).Concat(_dispatchCancelled)) holds.AddRange(PointsOf(def, null, InstructionSource.Dispatcher.Label));
+
+        FindPassages(now);
+        foreach (var ((conn, def), passage) in _passages) holds.AddRange(PassageHolds(_runs[conn], def, passage, now));
+        _points.SetHolds(PointOwner, holds);
+    }
+
+    /// <summary>記録のない進路に進入している列車をさがす: 番線の回路とその手前にまたがっている列車と、司令員・盤の進路で番線に入った列車。</summary>
+    private void FindPassages(DateTime now)
+    {
+        foreach (var key in _passages.Where(x => x.Value.Left || !_runs.ContainsKey(x.Key.Conn)).Select(x => x.Key).ToList()) _passages.Remove(key);
+        var panel = _central.PanelSetRoutes().ToHashSet();
+        foreach (var run in _runs.Values)
+        {
+            if (run.Player.TrackCircuits.Count == 0) continue;
+            foreach (var def in _dispatchEntered.Where(d => d.Circuits.Any(run.Player.TrackCircuits.Contains))) _passages.TryAdd((run.ConnId, def), new Passage());
+            foreach (var (def, dir, dest) in OverrunArrivals())
             {
-                if (cur.SettledUtc == null) _arrivalLocks[key] = cur with { SettledUtc = now };
-            }
-            else
-            {
-                // 手前の回路にかかっているところを見ないまま番線に現れた: この場内で入ったのなら今から数える。始発など、場内を通っていない列車は鎖錠しない
-                var viaRoute = on.Any(r => r.Requests.Any(q => q.Def == def && q.Entered && !q.Released))
-                               || _dispatchEntered.Contains(def) || _central.PanelSetRoutes().Contains(key);
-                _arrivalLocks[key] = new ArrivalLock(on[0].Train, viaRoute ? now : DateTime.MinValue);
+                if (run.Dir != dir || !run.Player.TrackCircuits.Contains(dest) || _passages.ContainsKey((run.ConnId, def))) continue;
+                // この番線へ入る進路の記録があれば、そちらで見る
+                if (run.Requests.Any(r => r.Entered && !r.Passage.Left && PassageDest(r.Def) == dest)) continue;
+                // またがっているところを見ないまま番線に現れた列車は、盤の進路で入ったときだけ今から数える（始発の列車は鎖錠しない）
+                if (Straddles(run, def, dest) || panel.Contains((def.Interlock, def.Name))) _passages[(run.ConnId, def)] = new Passage();
             }
         }
+    }
+
+    private List<(RouteDef Def, Dir Dir, string Dest)>? _overrunArrivals;
+
+    /// <summary>進路の外（過走余裕など）の転てつ器を鎖錠する、番線に入る進路。</summary>
+    private List<(RouteDef Def, Dir Dir, string Dest)> OverrunArrivals() => _overrunArrivals ??=
+        (from st in _data.Stations.Values
+         from routes in st.Routes
+         from def in routes.Value.Arrive.Values.SelectMany(p => p).Distinct()
+         where _data.PointsOf(def.Interlock, def.Name).Any(p => p.Circuits.Count == 0)
+         select (def, routes.Key, PassageDest(def))).ToList();
+
+    /// <summary>進路の行き先の回路: 番線の回路か、行き先の名前の回路。どちらでもなければ最後の回路。</summary>
+    private string PassageDest(RouteDef def) =>
+        (_data.Stations.TryGetValue(def.StationId, out var st) ? def.Circuits.FirstOrDefault(c => st.TrackCircuit.ContainsValue(c)) : null) ?? DestCircuitOf(def) ?? def.Circuits[^1];
+
+    /// <summary>
+    /// 列車が進入した進路が、まだ鎖錠している転てつ器。進路の中の転てつ器は、列車がその回路を抜けるまで。
+    /// 進路の外の転てつ器は、列車が行き先の回路に収まってから決まった秒数がたつまで。信号やゲームの進路が先に消えても残る
+    /// </summary>
+    private IEnumerable<PointHold> PassageHolds(TrainRun run, RouteDef def, Passage p, DateTime now)
+    {
+        var on = run.Player.TrackCircuits;
+        if (p.Left || on.Count == 0) return [];
+        if (!def.Circuits.Any(on.Contains)) { p.Left = true; return []; }
+
+        var dest = PassageDest(def);
+        if (on.Contains(dest) && run.Player.Speed < StopSpeedKmh) p.StoppedUtc ??= now;
+        else p.StoppedUtc = null;
+        // 番線に入りきらない列車は、番線に入って止まれば収まったとみなす
+        if (on.Contains(dest) && (!Straddles(run, def, dest) || p.StoppedUtc is { } s && now - s >= ShuntDoneStop)) p.SettledUtc ??= now;
+
+        var live = p.SettledUtc != null ? [dest] : def.Circuits.SkipWhile(c => !on.Contains(c)).ToList();
+        var points = _data.PointsOf(def.Interlock, def.Name)
+            .Where(x => x.Circuits.Count > 0 ? x.Circuits.Any(live.Contains) : p.SettledUtc is not { } at || now < at.AddSeconds(x.ReleaseSeconds)).Select(x => x.Point).ToHashSet();
+        return PointsOf(def, run.ConnId, run.Train).Where(h => points.Contains(h.Point));
     }
 
     /// <summary>列車が、進路の行き先の回路 track と、その手前（接近の区間・進路のほかの回路）にまたがっているか。</summary>
     private static bool Straddles(TrainRun r, RouteDef def, string track) =>
         r.Player.TrackCircuits.Contains(track) && r.Player.TrackCircuits.Any(c => c != track && (def.Approach.Contains(c) || def.Circuits.Contains(c)));
 
-    /// <summary>組の進路 key を、列車か司令員が取っている（列車が進入した場内は、まだ鎖錠している）なら、その列車と待つ理由。信号制御盤の進路は見ない。</summary>
-    private (TrainRun? Run, string Why)? PairRouteHeld((string Interlock, string Route) key, DateTime now)
-    {
-        var arrival = _data.RoutePairs.FirstOrDefault(p => (p.Interlock, p.Arrive) == key);
-        foreach (var other in _runs.Values)
-            if (other.Requests.Any(r => (r.Def.Interlock, r.Def.Name) == key && StillHeld(other, r) && !(arrival != null && r.Entered)))
-                return (other, $"進路が重なる（{other.Train}）");
-        if (arrival != null && _arrivalLocks.TryGetValue(key, out var l) && (l.SettledUtc is not { } at || now < at.AddSeconds(arrival.ReleaseSeconds)))
-            return (null, $"進路 {key.Route} の鎖錠中（{l.Train}）");
-        // 列車が入った場内は、上の在線で見る
-        if (_dispatch.Select(d => d.Def).Concat(_dispatchCancelled).Concat(arrival == null ? _dispatchEntered : []).Any(d => (d.Interlock, d.Name) == key))
-            return (null, $"司令員の進路（{key.Route}）");
-        return null;
-    }
+    /// <summary>path の転てつ器が逆の向きに鎖錠されていれば、待つ理由。ignore は見ない列車（連結で、番線で待っている増結車）。</summary>
+    private string? PointHoldOf(TrainRun? run, List<RouteDef> path, TrainRun? ignore = null) =>
+        PointWait(run, _points.Refusal(path.SelectMany(d => PointsOf(d, run?.ConnId, "")).ToList(), ignore: ignore?.ConnId));
 
-    /// <summary>path の進路と組になっている進路が取られていれば、待つ理由。</summary>
-    private string? PairHold(TrainRun? run, List<RouteDef> path)
-    {
-        if (_data.RoutePairs.Count == 0) return null;
-        var now = DateTime.UtcNow;
-        foreach (var key in path.SelectMany(r => _data.PairedRoutes(r.Interlock, r.Name).Select(n => (r.Interlock, n))))
-        {
-            if (PairRouteHeld(key, now) is { } held) return held.Run != null && held.Run == run ? $"進路 {key.n} の取消待ち" : held.Why;
-            if (_central.PanelSetRoutes().Contains(key)) return $"信号制御盤の進路（{key.n}）";
-        }
-        return null;
-    }
+    /// <summary>進路を要求する直前に、転てつ器を鎖錠する。判定のあとで信号制御盤に先を越されていたら、待つ理由。</summary>
+    private string? TakePoints(TrainRun? run, List<RouteDef> path, TrainRun? ignore = null) =>
+        PointWait(run, _points.Take(path.SelectMany(d => PointsOf(d, run?.ConnId, run?.Train ?? InstructionSource.Dispatcher.Label)).ToList(), PointOwner, ignore: ignore?.ConnId));
 
-    /// <summary>組の進路のうち、列車か司令員が取っているもの・鎖錠が残っているもの。信号制御盤が、組のもう一方を開通させないために使う。</summary>
-    private List<(string Interlock, string Route)> PairRoutesHeld()
-    {
-        lock (_lock)
-        {
-            var now = DateTime.UtcNow;
-            return _data.RoutePairs.SelectMany(p => new[] { (p.Interlock, p.Arrive), (p.Interlock, p.Depart) })
-                .Where(k => PairRouteHeld(k, now) != null).Distinct().ToList();
-        }
-    }
+    private static string? PointWait(TrainRun? run, PointHold? no) =>
+        no == null ? null
+        : run != null && no.Conn == run.ConnId ? $"進路 {no.Route} の鎖錠中"
+        : no.Conn != null ? $"進路 {no.Route} の鎖錠中（{no.Holder}）"
+        : $"{no.Holder}の進路（{no.Route}）";
 
     /// <summary>
     /// ほかの列車が、進路 def の中を進んでいるか（その列車のゲームで開通していて、行き先の回路に収まっていない）。
@@ -95,8 +124,7 @@ public sealed partial class RouteEngine
     private bool InUseByOther(TrainRun run, RouteDef def)
     {
         if (def.Circuits.Count == 0) return false;
-        var tracks = _data.Stations.TryGetValue(def.StationId, out var st) ? st.TrackCircuit.Values.ToHashSet() : [];
-        var dest = def.Circuits.FirstOrDefault(tracks.Contains) ?? DestCircuitOf(def) ?? def.Circuits[^1];
+        var dest = PassageDest(def);
         return _runs.Values.Any(o => o != run && o.Player.GameRoutes.Contains((def.Interlock, def.Name))
             && !o.Stations.Any(s => s.St.Id == def.StationId && s.Overhang)
             && (Straddles(o, def, dest) || o.Player.TrackCircuits.Any(c => c != dest && def.Circuits.Contains(c))));

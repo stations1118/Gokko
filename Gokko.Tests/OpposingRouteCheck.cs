@@ -111,7 +111,7 @@ public static class OpposingRouteCheck
         need(Open(w, User).Contains("4R"), $"残っていた 2L が消えても、4R を取れない（{w.Routes.GetOutput(User)?.Message}）");
     }
 
-    /// <summary>開通しない 4R をふさいで残っている 1R も、ほかの列車が 1R に進入している間は消さない。番線に収まったら消す。</summary>
+    /// <summary>開通しない 4R をふさいで残っている 1R も、ほかの列車が 1R に進入している間と、転てつ器の鎖錠が残っている30秒は消さない。</summary>
     private static void LeftoverInUse(string root, Action<bool, string> need)
     {
         using var w = Start(root, "15:58:30");
@@ -124,7 +124,10 @@ public static class OpposingRouteCheck
         Put(w, User, "回9696", ["TH70_5LBT"], 0, "1R");
         need(!w.Routes.GetOutput(User)!.Deletes.Any(d => d.RouteName == "1R"), "1698C が進入している 1R を消した");
         Put(w, Other, "1698C", ["TH70_1RAT"], 0, "1R");
-        need(w.Routes.GetOutput(User)!.Deletes.Any(d => d.RouteName == "1R"), "列車が番線に収まっても、残っている 1R を消さない");
+        need(!w.Routes.GetOutput(User)!.Deletes.Any(d => d.RouteName == "1R"), "転てつ器の鎖錠が残っているのに 1R を消した");
+        Thread.Sleep(30_500);
+        Put(w, Other, "1698C", ["TH70_1RAT"], 0, "1R");
+        need(w.Routes.GetOutput(User)!.Deletes.Any(d => d.RouteName == "1R"), "転てつ器の鎖錠が解けても、残っている 1R を消さない");
     }
 
     /// <summary>1698C が 1R を取っている間は、手動進路でも 4R を開通させない。</summary>

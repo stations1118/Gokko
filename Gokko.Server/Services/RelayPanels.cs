@@ -281,12 +281,13 @@ public sealed class RelayStation
 
     /// <param name="adminLocal">管理画面でこの駅が「駅扱い」になっているか</param>
     private readonly SectionDirections _sections;
+    private readonly PointLocks _points;
 
     public RelayStation(RelayStationData data, string dataJson, Func<bool> adminLocal, Action<bool>? keyChanged = null, Func<(string, string), Dir?>? sectionDir = null, Action<string>? note = null, SectionDirections? sections = null,
         Func<string, string>? indicatorOf = null, Func<bool>? graduateAllowed = null, Action<bool>? graduateChanged = null, Func<long>? clock = null,
-        Func<string, IReadOnlySet<string>>? opposing = null, Func<string, IEnumerable<string>>? paired = null)
+        Func<string, IReadOnlySet<string>>? opposing = null, PointLocks? points = null)
     {
-        _paired = paired ?? (_ => []);
+        _points = points ?? new PointLocks();
         _opposing = opposing ?? (_ => new HashSet<string>());
         _clock = clock ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         _indicatorOf = indicatorOf ?? (_ => "");
@@ -496,7 +497,7 @@ public sealed class RelayStation
     private bool UsedByOther(string c, RelayRoute self) =>
         _set.Any(kv => kv.Key != self.Name && LiveCircuits(_routes[kv.Key], kv.Value).Contains(c));
 
-    private bool StoppedBy(RelayRoute r) => _set.Any(kv => _routes[kv.Key].Stops.Contains(r.Game) && !LeadsTo(kv.Key, kv.Value, r)) || _opposing(r.Game).Any(_autoOwned.Contains) || StoppedByPair(r);
+    private bool StoppedBy(RelayRoute r) => _set.Any(kv => _routes[kv.Key].Stops.Contains(r.Game) && !LeadsTo(kv.Key, kv.Value, r)) || _opposing(r.Game).Any(_autoOwned.Contains) || !PointsOpen(r);
 
     /// <summary>
     /// 誘導の進路 r へこれから進む列車が、いま使っている手前の進路か（大道寺の 27L に対する 13LC）。競合する進路だが、列車がもう入っていて、
@@ -539,11 +540,15 @@ public sealed class RelayStation
     /// <summary>同じ番線から反対向きに出る進路。盤で扱う前に自動・司令員が取った進路が残っている間も、反対向きは開通させない（RailData.OpposingRoutes）。</summary>
     private readonly Func<string, IReadOnlySet<string>> _opposing;
 
-    /// <summary>回路が重ならなくても、同時に開通させない進路（RailData.RoutePairs）。</summary>
-    private readonly Func<string, IEnumerable<string>> _paired;
-    private HashSet<string> _pairHeld = new();   // 組の進路のうち、自動・司令員が取っているもの・列車が進入して鎖錠が残っているもの（この駅の分）
+    /// <summary>進路 r の転てつ器の鎖錠（全駅で共通の記録 PointLocks に渡すもの）。</summary>
+    private List<PointHold> PointHolds(RelayRoute r, IEnumerable<string>? points = null) =>
+        (points ?? r.Points.Keys).Select(p => new PointHold(Data.Interlock, p, r.Points[p], r.Game, null, "信号制御盤")).ToList();
 
-    private bool StoppedByPair(RelayRoute r) => _paired(r.Game).Any(n => _pairHeld.Contains(n) || _set.Keys.Any(k => _routes[k].Game == n));
+    /// <summary>自動・司令員の進路と、列車が進入して鎖錠が残っている進路が、r の転てつ器を逆の向きに鎖錠していないか。この盤の進路どうしは PointLocked で見る。</summary>
+    private bool PointsOpen(RelayRoute r) => _points.Refusal(PointHolds(r), except: Data.Id) == null;
+
+    /// <summary>進路を開通させるときに、単線区間の方向と転てつ器を鎖錠する（ほかの駅・自動に先を越されていたら開通させない）。</summary>
+    private bool TakeLocks(RelayRoute r) => TakeSections(r) && _points.Take(PointHolds(r), Data.Id, except: Data.Id) == null;
 
     /// <summary>この盤が鎖錠している進路。</summary>
     public IReadOnlyList<string> SetRoutes { get { lock (_lock) return _set.Keys.Select(n => _routes[n].Game).Distinct().ToList(); } }
@@ -559,19 +564,21 @@ public sealed class RelayStation
     {
         var circuits = _pointCircuit[p];
         if (circuits.Any(_occ.Contains)) return true;
-        foreach (var (name, s) in _set)
-        {
-            var r = _routes[name];
-            if (!r.Points.ContainsKey(p)) continue;
-            foreach (var circuit in circuits)
-            {
-                var gi = r.Groups.FindIndex(g => g.Contains(circuit));
-                if (gi >= 0 && GroupLive(r, s, gi)) return true;
-            }
-            if (!circuits.Any(c => r.Groups.Any(g => g.Contains(c))) && !(r.BehindPoints.Contains(p) && OnlyDestLeft(r, s))) return true;   // 進路の回路にない転てつ器（過走余裕など）は、進路があるあいだ鎖錠
+        return _set.Any(kv => HoldsPoint(_routes[kv.Key], kv.Value, p));
+    }
 
+    /// <summary>取ってある進路 r が、まだ転てつ器 p を鎖錠しているか。</summary>
+    private bool HoldsPoint(RelayRoute r, SetRoute s, string p)
+    {
+        if (!r.Points.ContainsKey(p)) return false;
+        var circuits = _pointCircuit[p];
+        foreach (var circuit in circuits)
+        {
+            var gi = r.Groups.FindIndex(g => g.Contains(circuit));
+            if (gi >= 0 && GroupLive(r, s, gi)) return true;
         }
-        return false;
+        // 進路の回路にない転てつ器（過走余裕など）は、進路があるあいだ鎖錠
+        return !circuits.Any(c => r.Groups.Any(g => g.Contains(c))) && !(r.BehindPoints.Contains(p) && OnlyDestLeft(r, s));
     }
 
     /// <summary>
@@ -696,7 +703,7 @@ public sealed class RelayStation
     // 時素がたってから送ると、ゲームでは進路が入った瞬間に信号が進行になり、踏切の警報時分が取れない
     private bool Ready(RelayRoute r) =>
         _set.TryGetValue(r.Name, out var s) && !Back(r) && !s.Entered && s.ReleaseUntil == null && _allStop == "N" && !r.Circuits.Any(c => Blocked(r, c))
-        && !StoppedByCallOn(r) && !_paired(r.Game).Any(_pairHeld.Contains);   // 組の進路が、開通させるのと同時に自動・司令員に取られていたら進行にしない
+        && !StoppedByCallOn(r) && PointsOpen(r);   // 記録のない列車が進入して、転てつ器を逆の向きに鎖錠したら停止にする
 
     /// <summary>
     /// 2つの進路をゲームへ組で送る進路（gameWith。新野崎の 25LD と 22L）は、列車が進路に入っても、着点の区分に入りきるまでは送り続ける。
@@ -912,7 +919,7 @@ public sealed class RelayStation
         {
             var r = _routes[name];
             if (LeverHasRoute(lever)) { _request.Remove(lever); continue; }
-            if (CanSet(r) && TakeSections(r))
+            if (CanSet(r) && TakeLocks(r))
             {
                 _set[name] = NewSet(r, now);
                 _request.Remove(lever);
@@ -928,7 +935,7 @@ public sealed class RelayStation
         {
             var r = _routes[name];
             if (!local || _sig[fromLever] == "N" || LeverHasRoute(r.Lever)) { _through.Remove(name); continue; }
-            if (CanSet(r) && TakeSections(r))
+            if (CanSet(r) && TakeLocks(r))
             {
                 _set[name] = NewSet(r, now, hold: true);
                 _through.Remove(name);
@@ -945,13 +952,15 @@ public sealed class RelayStation
 
         // 単線区間の鎖錠: 出発進路が残っている間（列車が通り終わるまで・接近鎖錠の時素の間）だけ
         _sections.SetHolds(Data.Id, _set.Keys.SelectMany(n => Departures(_routes[n])));
+        _points.SetHolds(Data.Id, _set.SelectMany(kv => PointHolds(_routes[kv.Key], _routes[kv.Key].Points.Keys.Where(p => HoldsPoint(_routes[kv.Key], kv.Value, p)))));
 
         foreach (var p in _point.Keys.ToList())
         {
             var lev = _ptLever[p];
             // 自動（A）: 選んで待っている進路が求める向きへだけ動かす。求める進路がなければ今の向きのまま（R・N で転換した向きを保つ）
             var target = lev == "A" ? claims.GetValueOrDefault(p, _point[p]) : lev;
-            if (local && _point[p] != target && !_moving.ContainsKey(p) && !PointLocked(p))
+            if (local && _point[p] != target && !_moving.ContainsKey(p) && !PointLocked(p)
+                && _points.Refusal([new PointHold(Data.Interlock, p, target, "", null, "")], except: Data.Id) == null)
             {
                 _moving[p] = (target, now + PointTimeMs);
                 Event("pointStart", p);
@@ -1324,12 +1333,10 @@ public sealed class RelayStation
     public void Tick(HashSet<string> gameOcc, HashSet<string>? gameRoutes = null, IReadOnlyList<RelayTrain>? trains = null,
         IEnumerable<(string Interlock, string Route)>? autoRequests = null, IEnumerable<(string Interlock, string Route)>? autoHeld = null,
         IEnumerable<(string Interlock, string Route)>? autoOwned = null, IEnumerable<(string Interlock, string Route)>? autoOpen = null,
-        HashSet<string>? neighborOpen = null, IReadOnlyDictionary<string, string>? neighborPoints = null,
-        IEnumerable<(string Interlock, string Route)>? pairHeld = null)
+        HashSet<string>? neighborOpen = null, IReadOnlyDictionary<string, string>? neighborPoints = null)
     {
         lock (_lock)
         {
-            _pairHeld = (pairHeld ?? []).Where(a => a.Interlock == Data.Interlock).Select(a => a.Route).ToHashSet();
             _otherRoutes = gameRoutes ?? new();
             _neighborOpen = neighborOpen;
             _neighborPoints = neighborPoints;
@@ -1610,8 +1617,7 @@ public sealed class RelayPanels : IDisposable
                     var interlock = data.Interlock;
                     _stations[id] = new RelayStation(data, text, () => central.IsLocal(id), turned => central.SetPanelKey(id, turned), central.SectionDir, incidents.Note, central.Sections,
                         route => rail.Routes.TryGetValue((interlock, route), out var def) ? def.Indicator : "",
-                        () => central.GraduateAllowed(id), on => central.SetGraduateApplied(id, on), opposing: route => rail.OpposingRoutes(interlock, route),
-                        paired: route => rail.PairedRoutes(interlock, route));
+                        () => central.GraduateAllowed(id), on => central.SetGraduateApplied(id, on), opposing: route => rail.OpposingRoutes(interlock, route), points: central.Points);
                 }
                 catch (Exception e)
                 {
@@ -1682,11 +1688,10 @@ public sealed class RelayPanels : IDisposable
             var anyOpen = routes.Concat(open.Select(o => $"{o.Interlock}/{o.Route}"))
                 .Concat(_stations.Values.SelectMany(st => st.GameRoutes).Select(r => $"{r.Interlocking}/{r.RouteName}")).ToHashSet();
             var points = _stations.SelectMany(kv => kv.Value.TidPoints().Select(p => (Key: $"{kv.Key}_{p.Key}", p.Value))).ToDictionary(p => p.Key, p => p.Value);
-            var pairHeld = _central.PairRoutesHeld();
             // 1駅が例外を出しても、ほかの駅は続ける（後ろに並ぶ駅が毎回飛ばされないように）
             foreach (var (id, s) in _stations)
             {
-                try { s.Tick(occ, routes, trains, auto, held, owned, open, anyOpen, points, pairHeld); }
+                try { s.Tick(occ, routes, trains, auto, held, owned, open, anyOpen, points); }
                 catch (Exception e) { LogError(id, e); }
             }
         }

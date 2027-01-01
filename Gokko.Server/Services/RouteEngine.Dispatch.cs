@@ -82,10 +82,12 @@ public sealed partial class RouteEngine
                 if (_data.Routes.TryGetValue((p.Interlocking, p.RouteName), out var pd) && pd.Circuits.Any(circuits.Contains))
                     return (false, $"{routeName} は取れません（取ってある進路 {pd.Name} と重なります）");
 
+            HoldPoints(DateTime.UtcNow);
             if (OpposingHold(null, added) is { } opposing) return (false, $"{routeName} は取れません（{opposing}）");
 
             HoldSections(); // 前の周期のあとで取り消した進路の鎖錠を外す
             if (TakeSections([def], Dir.Up) is { } section) return (false, $"{routeName} は取れません（{section}）");
+            if (TakePoints(null, added) is { } point) return (false, $"{routeName} は取れません（{point}）");
 
             foreach (var d in added)
                 _dispatch.Add(new DispatchRouteItem
