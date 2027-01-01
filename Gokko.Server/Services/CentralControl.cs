@@ -424,9 +424,6 @@ public sealed class CentralControl(GameClock clock)
     /// <summary>信号制御盤が鎖錠している進路（信号が停止のもの・接近鎖錠の時素の間・列車が通り終わるまでを含む）。RelayPanels が入れる。</summary>
     public Func<IReadOnlyList<(string Interlock, string Route)>> PanelSetRoutes { get; set; } = () => Array.Empty<(string, string)>();
 
-    /// <summary>単線区間へ出る出発進路の内方に列車がいる区間と、その列車の向き。RouteEngine が入れ、信号制御盤が向かい合う出発を止めるのに使う。</summary>
-    public Func<IReadOnlyList<((string, string) Section, Dir Dir)>> LeavingSections { get; set; } = () => Array.Empty<((string, string), Dir)>();
-
     /// <summary>同時に開通させない組の進路（RailData.RoutePairs）のうち、自動・司令員が取っているもの・列車が進入して鎖錠が残っているもの。RouteEngine が入れる。</summary>
     public Func<IReadOnlyList<(string Interlock, string Route)>> PairRoutesHeld { get; set; } = () => Array.Empty<(string, string)>();
 

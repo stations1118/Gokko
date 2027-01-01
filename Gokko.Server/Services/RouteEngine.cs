@@ -97,7 +97,6 @@ public sealed partial class RouteEngine
                     .Where(q => !q.Released && q.CancelledUtc == null && q.Seen).Select(q => (q.Def.Interlock, q.Def.Name))
                     .Concat(_dispatch.Where(d => d.Seen).Select(d => d.Def).Concat(_dispatchEntered).Select(d => (d.Interlock, d.Name))).Distinct().ToList();
         };
-        central.LeavingSections = LeavingSections;
         central.PairRoutesHeld = PairRoutesHeld;
         central.AutoHeldRoutes = () =>
         {
@@ -1455,7 +1454,7 @@ public sealed partial class RouteEngine
     private void UpdateLevers()
     {
         var panel = _central.PanelSectionDirs();
-        var held = HeldDepartures();
+        var panelRoutes = _central.PanelRoutes();
         foreach (var (a, b) in _data.SingleTrackSections)
         {
             var (za, zb) = (_data.Line.ZoneOfStation(a), _data.Line.ZoneOfStation(b));
@@ -1466,9 +1465,7 @@ public sealed partial class RouteEngine
             Dir? fixedDir = panel.TryGetValue((a, b), out var pd) || panel.TryGetValue((b, a), out pd) ? pd : null;
             // 区間の中にいる列車を先に見る。出発を要求している列車（向かいの駅で待っている列車など）より先に決めないと、
             // 列車を見る順番しだいで、区間を走っている列車と逆向きに倒れ、その列車が閉塞信号機の停止で動けなくなる
-            // 駅間にいる列車を先に、次に出発信号機を越えて駅間に入るまでの列車を見る
-            var inSection = _runs.Values.FirstOrDefault(r => r.HasPosition && InSectionZones(r, lo, hi))
-                            ?? _runs.Values.FirstOrDefault(r => r.HasPosition && LeavingInto(r, lo, hi));
+            var inSection = _runs.Values.FirstOrDefault(r => r.HasPosition && InSection(r, lo, hi));
             if (inSection != null) use = inSection.Dir;
             else if (fixedDir == null)
                 foreach (var run in _runs.Values.Where(r => r.HasPosition))
@@ -1481,12 +1478,12 @@ public sealed partial class RouteEngine
                     break;
                 }
 
-            // 信号制御盤・司令員が取った出発進路（集中のまま盤で取ったもの）も、自動の出発と同じく区間の向きを倒す。盤の進路は、信号が進行の間だけでなく、
-            // 鎖錠している間（列車が通り終わるまで）見る: 列車が入ると進行の一覧からは外れるが、駅間に入るまでの間に向かいの出発を取らせない。
+            // 信号制御盤で取った出発進路（集中のまま盤で取ったもの）も、自動の出発と同じく区間の向きを倒す。
             // そうしないと、区間の向きが逆のままで、ゲームの出発信号が方向てこで停止に押さえられる
             if (use == null && fixedDir == null)
-                foreach (var h in held)
-                    if (h.Section == (a, b)) { use = h.Dir; break; }
+                foreach (var rc in panelRoutes)
+                    if (_data.Routes.TryGetValue((rc.Interlocking, rc.RouteName), out var pdef) && DepartSection(pdef, Dir.Up) is { } pds && pds.Section == (a, b))
+                    { use = pds.Dir; break; }
 
             if (use is { } dir) _levers[(a, b)] = (dir, true);
             else if (fixedDir is { } f) _levers[(a, b)] = (f, true);
@@ -3304,7 +3301,6 @@ public sealed partial class RouteEngine
                     var secName = $"{_data.Line.StationName(ds.Section.Item1)}〜{_data.Line.StationName(ds.Section.Item2)}";
                     if (_levers.TryGetValue(ds.Section, out var lv) && lv.Locked && lv.Dir != ds.Dir)
                         return $"{train}: {routeName} は開通させません（方向てこが{lv.Dir.Label()}向きに鎖錠中: {secName}）";
-                    if (OpposingDeparture(ds.Section, ds.Dir) is { } facing) return $"{train}: {routeName} は開通させません（{facing}）";
                     var (za, zb) = (_data.Line.ZoneOfStation(ds.Section.Item1), _data.Line.ZoneOfStation(ds.Section.Item2));
                     // 同じ向きの列車がいても続行できる（逆向きの列車がいるときだけ断る）
                     if (_runs.Values.FirstOrDefault(o => o != run && o.Dir != ds.Dir && InSection(o, Math.Min(za, zb), Math.Max(za, zb))) is { } inSec)
@@ -4693,7 +4689,6 @@ public sealed partial class RouteEngine
         // ---- 方向てこ: 区間が逆向きに鎖錠されている間は、こちら向きの出発を開通させない ----
         if (_levers.TryGetValue(section, out var lever) && lever.Locked && lever.Dir != run.Dir)
             return $"方向てこが{lever.Dir.Label()}向き（{st.St.Name}〜{nextName}）";
-        if (OpposingDeparture(section, run.Dir) is { } facing) return facing;
 
         // ---- 相手の駅の番線: 自分が入る番線を対向列車がふさいでいる・ふさぎに来るなら待つ（走行順で先でも） ----
         // 対向列車は、この区間を通らないとその番線から出られない。入っていくと、お互いに動けなくなる
@@ -4965,16 +4960,11 @@ public sealed partial class RouteEngine
     private static bool EnteredSection(TrainRun p, StationRun st) => p.HasPosition && (p.Front - st.Zone) * p.Dir.Step() > 0;
 
     /// <summary>
-    /// 列車が単線区間（両端の駅のゾーンが lo・hi）にいるか。出発信号機を越えて、まだ駅間に入っていない列車も数える（LeavingInto）。
-    /// </summary>
-    private bool InSection(TrainRun p, int lo, int hi) => InSectionZones(p, lo, hi) || LeavingInto(p, lo, hi);
-
-    /// <summary>
-    /// 列車が単線区間の駅間（ゾーン lo〜hi の間）にいるか。大道寺の Y線・E線へ出入りする入換（側線の回路を通る入換の進路）で、
+    /// 列車が単線区間（ゾーン lo〜hi の間の駅間）にいるか。大道寺の Y線・E線へ出入りする入換（側線の回路を通る入換の進路）で、
     /// 駅間に入れてある分岐の回路（44T・47T など）を踏んでいるだけなら、区間にはいない（駅構内の入換）。
     /// Y線・E線への入換が、藤江〜大道寺の走行順・対向列車・方向てこに入っていた（2026-11-29）
     /// </summary>
-    private bool InSectionZones(TrainRun p, int lo, int hi)
+    private bool InSection(TrainRun p, int lo, int hi)
     {
         var zones = p.Player.Zones.Where(z => z > lo && z < hi).ToList();
         if (zones.Count == 0) return false;

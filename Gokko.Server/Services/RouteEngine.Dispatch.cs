@@ -89,7 +89,6 @@ public sealed partial class RouteEngine
                 var secName = $"{_data.Line.StationName(ds.Section.Item1)}〜{_data.Line.StationName(ds.Section.Item2)}";
                 if (_levers.TryGetValue(ds.Section, out var lv) && lv.Locked && lv.Dir != ds.Dir)
                     return (false, $"{routeName} は取れません（方向てこが{lv.Dir.Label()}向きに鎖錠中: {secName}）");
-                if (OpposingDeparture(ds.Section, ds.Dir) is { } facing) return (false, $"{routeName} は取れません（{facing}）");
                 var (za, zb) = (_data.Line.ZoneOfStation(ds.Section.Item1), _data.Line.ZoneOfStation(ds.Section.Item2));
                 if (_runs.Values.FirstOrDefault(o => o.Dir != ds.Dir && InSection(o, Math.Min(za, zb), Math.Max(za, zb))) is { } inSec)
                     return (false, $"{routeName} は取れません（単線区間 {secName} に {inSec.Train} がいます）");

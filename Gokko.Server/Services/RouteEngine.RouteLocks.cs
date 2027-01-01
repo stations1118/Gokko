@@ -2,90 +2,9 @@ using Gokko.Common;
 
 namespace Gokko.Server.Services;
 
-// 進路の回路の重なりだけでは分からない鎖錠。
-// ・単線区間へ出る出発進路: 列車が出発信号機を越えてから駅間に入るまでと、信号制御盤が鎖錠している間も、区間の向きを押さえる
-// ・同時に開通させない場内と出発の組（RouteRules.json の routePairs）
+// 進路の回路の重なりだけでは分からない鎖錠: 同時に開通させない場内と出発の組（RouteRules.json の routePairs）
 public sealed partial class RouteEngine
 {
-    // =========================================================================================
-    // 単線区間へ出る出発
-    // =========================================================================================
-
-    private Dictionary<(int Lo, int Hi, Dir Dir), HashSet<string>>? _departCircuits;
-
-    /// <summary>単線区間（両端の駅のゾーン lo・hi）へ dir 向きに出る出発進路の回路（番線の回路を除く）。</summary>
-    private IReadOnlySet<string> DepartCircuits(int lo, int hi, Dir dir)
-    {
-        if (_departCircuits == null)
-        {
-            var map = new Dictionary<(int, int, Dir), HashSet<string>>();
-            foreach (var def in _data.Routes.Values)
-            {
-                if (DepartSection(def, Dir.Up) is not { } ds) continue;
-                var (za, zb) = (_data.Line.ZoneOfStation(ds.Section.Item1), _data.Line.ZoneOfStation(ds.Section.Item2));
-                var key = (Math.Min(za, zb), Math.Max(za, zb), ds.Dir);
-                if (!map.TryGetValue(key, out var set)) map[key] = set = new();
-                var tracks = _data.Stations.TryGetValue(def.StationId, out var st) ? st.TrackCircuit.Values.ToHashSet() : [];
-                set.UnionWith(def.Circuits.Where(c => !tracks.Contains(c)));
-            }
-            _departCircuits = map;
-        }
-        return _departCircuits.TryGetValue((lo, hi, dir), out var found) ? found : _noCircuits;
-    }
-
-    private static readonly HashSet<string> _noCircuits = new();
-
-    /// <summary>
-    /// 列車が、単線区間へ出る出発進路の内方（番線より先の回路）にいるか。進路の記録は見ない（盤で取った進路・引き継ぎ・列番の変更では、列車の記録に残らない）。
-    /// 列車の向きの出発進路だけを見るので、反対向きに着いた列車の最後尾は数えない。側線（Y線・E線）への入換も数えない
-    /// </summary>
-    private bool LeavingInto(TrainRun p, int lo, int hi)
-    {
-        var circuits = DepartCircuits(lo, hi, p.Dir);
-        if (!p.Player.TrackCircuits.Any(circuits.Contains)) return false;
-        var siding = SidingShuntCircuits(p);
-        return p.Player.TrackCircuits.Any(c => circuits.Contains(c) && !siding.Contains(c));
-    }
-
-    /// <summary>信号制御盤が鎖錠している進路（列車が通り終わるまで・接近鎖錠の時素の間を含む）と、司令員の進路のうち、単線区間へ出る出発進路。</summary>
-    private List<(RouteDef Def, (string, string) Section, Dir Dir, bool Panel)> HeldDepartures()
-    {
-        var list = new List<(RouteDef, (string, string), Dir, bool)>();
-        void Add(RouteDef def, bool panel) { if (DepartSection(def, Dir.Up) is { } ds) list.Add((def, ds.Section, ds.Dir, panel)); }
-        foreach (var k in _central.PanelSetRoutes())
-            if (_data.Routes.TryGetValue(k, out var def)) Add(def, true);
-        foreach (var d in _dispatch) Add(d.Def, false);
-        return list;
-    }
-
-    /// <summary>
-    /// 単線区間 section へ、dir と反対向きに出る進路を、信号制御盤か司令員が取っていれば、その理由。
-    /// 方向てこ（_levers）は周期の終わりに決めるので、その前に取られた進路と、向かいの駅の方向てこで向きが決まっている区間は、ここで見る
-    /// </summary>
-    private string? OpposingDeparture((string, string) section, Dir dir)
-    {
-        foreach (var h in HeldDepartures())
-            if (h.Section == section && h.Dir != dir)
-                return $"{(h.Panel ? "信号制御盤" : "司令員")}の進路（{_data.Line.StationName(h.Def.StationId)} {h.Def.Name}）";
-        return null;
-    }
-
-    /// <summary>単線区間へ出る出発進路の内方に列車がいる区間と、その列車の向き。信号制御盤が、向かい合う出発を止めるのに使う。</summary>
-    private List<((string, string) Section, Dir Dir)> LeavingSections()
-    {
-        lock (_lock)
-        {
-            var list = new List<((string, string), Dir)>();
-            foreach (var s in _data.SingleTrackSections)
-            {
-                var (za, zb) = (_data.Line.ZoneOfStation(s.Item1), _data.Line.ZoneOfStation(s.Item2));
-                foreach (var r in _runs.Values)
-                    if (r.HasPosition && LeavingInto(r, Math.Min(za, zb), Math.Max(za, zb))) list.Add((s, r.Dir));
-            }
-            return list;
-        }
-    }
-
     // =========================================================================================
     // 同時に開通させない場内と出発の組
     // =========================================================================================

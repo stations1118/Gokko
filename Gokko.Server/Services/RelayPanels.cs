@@ -647,8 +647,7 @@ public sealed class RelayStation
         }
     }
 
-    /// <summary>盤でない側（自動進路構成・司令員）が取っている、単線区間へ出る出発進路の区間（SectionClaims.Norm）と向き。
-    /// 進路の記録がなくても、列車が出発進路の内方にいれば入る（CentralControl.LeavingSections）。</summary>
+    /// <summary>盤でない側（自動進路構成・司令員）が取っている、単線区間へ出る出発進路の区間（SectionClaims.Norm）と向き。</summary>
     private HashSet<((string, string) Section, Dir Dir)> _autoDepart = new();
 
     /// <summary>盤でない側が、この区間へ、当駅へ向かう向きの出発進路を取っているか。</summary>
@@ -1749,8 +1748,6 @@ public sealed class RelayPanels : IDisposable
             var byAuto = auto.Concat(owned).Concat(open).Concat(_central.DispatchRoutes().Select(r => (Interlock: r.Interlocking, Route: r.RouteName))).ToHashSet();
             var departing = _stations.Values.SelectMany(s => s.Data.Directions.Where(d => d.Section.Count == 2 && d.Out.Any(n => byAuto.Contains((s.Data.Interlock, n))))
                 .Select(d => (SectionClaims.Norm(d.Key), d.DirOf(d.OutSide)))).ToHashSet();
-            // 進路の記録がなくても、出発進路の内方に列車がいる区間（引き継ぎ・列番の変更などで記録が消えた列車）
-            departing.UnionWith(_central.LeavingSections().Select(s => (SectionClaims.Norm(s.Section), s.Dir)));
             var pairHeld = _central.PairRoutesHeld();
             // 1駅が例外を出しても、ほかの駅は続ける（後ろに並ぶ駅が毎回飛ばされないように）
             foreach (var (id, s) in _stations)
