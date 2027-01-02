@@ -10,6 +10,8 @@ namespace Gokko.Tests;
 /// <summary>
 /// 自動運転列車が番線に入るとき、出発信号機が開く前でも後でも、両数に合った同じ停止位置に止まること。
 /// 全駅・両方向・全番線について、場内と入換の進路で実際に1周期ずつ走らせ、出発を「先に・番線に入ったとき・止まる直前・止まったあと」に開ける。
+/// 番線に入ったときに開けて止まる直前に取り消す場面と、止まったあとに開けて取り消し、開け直す場面も見る。
+/// 進路は、自動進路構成・信号制御盤・司令員の手動介入のそれぞれの受け取り方で渡す（盤と司令員では、ダイヤと違う番線に入れる）。
 /// サーバーは起動しない。--data・--platform-stop で見る（--list を付けると、全部の結果と、停止位置の表にない番線を出す）。
 ///
 /// 本番で、新野崎の引上線から4番線へ入換で入った4両の列車が、止まる直前に出発が開いて停止位置が約48m手前へ変わり、
@@ -18,7 +20,8 @@ namespace Gokko.Tests;
 public static class PlatformStopCheck
 {
     private const BindingFlags Any = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
-    private enum Open { Before, Entering, Stopping, After }
+    private enum Open { Before, Entering, Stopping, After, Cancelled }
+    private enum By { Auto, Panel, Dispatcher }
 
     public static int Run(string root, bool list = false)
     {
@@ -61,6 +64,8 @@ public static class PlatformStopCheck
         clock.Set(new TimeSpan(11, 50, 0), true);
         var t = new Probe(ai, rail);
         var adj = TrackAdjacency.Load(Path.Combine(dir, "TrackCircuits.json"));
+        var byHand = new List<RouteCommand>();
+        t.ByHand = byHand;
         var stops = ai.StopSignals().ToList();
         var names = rail.BaseDia.Values.SelectMany(d => d.Stops).Where(s => s.StationId != null).GroupBy(s => s.StationId!).ToDictionary(g => g.Key, g => g.Select(s => s.Name).Distinct().ToList());
         var count = 0;
@@ -85,16 +90,22 @@ public static class PlatformStopCheck
             if (list && spec.Signal == null) Console.WriteLine($"  表にない: {name} {d.Label()} {track}番線（出発 {string.Join("・", departs.Select(x => x.Name))}、入る進路 {entries.Count}）");
 
             foreach (var e in entries.DistinctBy(e => (e.Shunt, e.From, string.Join(",", e.Routes.Select(x => x.Name)))))
-            foreach (var cars in new[] { 2, 3, 4, 5, 6 })
+            foreach (var by in Enum.GetValues<By>())
+            foreach (var cars in by == By.Auto ? new[] { 2, 3, 4, 5, 6 } : [4, 6])
             {
+                t.By = by;
+                central.RelayRoutes = () => by == By.Panel ? byHand.ToList() : [];
+                central.DispatchRoutes = () => by == By.Dispatcher ? byHand.ToList() : [];
+                // 盤・司令員は、ダイヤと違う番線に入れる
+                var planned = by == By.Auto ? track : st.TrackCircuit.Keys.Where(k => k != track).DefaultIfEmpty(track).First();
                 var results = new List<(Open When, double Before, bool Dwelled, bool Left, string Detail)>();
                 foreach (var when in Enum.GetValues<Open>())
                 {
                     if (departs.Count == 0 && when != Open.After) continue;
                     count++;
-                    results.Add(Drive(t, clock, st, d, name, track, platform, cars, e, departs, when));
+                    results.Add(Drive(t, clock, st, d, name, track, platform, cars, e, departs, when, planned));
                 }
-                var what = $"{name} {d.Label()} {track}番線 {cars}両 {e.What}";
+                var what = $"{name} {d.Label()} {track}番線 {cars}両 {e.What}（{by}）";
                 var offset = markers.Choose(d, name, track.ToString(), cars)?.Offset ?? 0;
                 var text = string.Join("、", results.Select(x => $"{x.When} {(x.Dwelled ? "" : "着かず ")}{x.Before:0.0}{(x.Left ? "" : " 発車せず")} {(x.Dwelled && x.Left ? "" : x.Detail)}"));
                 if (list) Console.WriteLine($"  {what} 表 {(spec.Signal == null ? "なし" : spec.After is { } af ? $"+{af}" : $"{spec.Before + offset:0.0}")}: {text}");
@@ -109,6 +120,7 @@ public static class PlatformStopCheck
         }
         need(count > 1500, $"前提: 番線と進路のデータを読めている（{count}）");
         var yard = rail.Stations["TH67"];
+        t.By = By.Auto;
         Overshoot(t, yard, need);
         LateRule(t, yard, rail.Stations["TH65"], need);
         return count;
@@ -138,10 +150,19 @@ public static class PlatformStopCheck
             need(t.Get<bool>("Dwelling"), $"停止位置を {over}m 過ぎて番線の中に止まったら、着いたことになる（{t.Get<string>("Status")}）");
         }
         // 番線を移って向きを変えた直後（駒野の5番線から1番線へ移る前など）: 番線の回路にいるが、出発する番線ではない
-        t.Start(st, Dir.Down, "新野崎", 4, st.TrackCircuit[5], 4, true);
+        PlaceInFour(t, st, 38.8);
         t.Set("PlatformShifted", true);
+        t.Set("ShuntMoved", false);
         t.Step(0.2);
         need(!t.Get<bool>("Dwelling"), "番線を移る途中で入換を待つ列車は、着いたことにしない");
+        // 出発が開いていて、番線の先まで出て止まった
+        PlaceInFour(t, st, 0);
+        t.Add([("新野崎連動装置", "3L")]);
+        t.Step(0);
+        t.Set("Dwelling", false);
+        t.Set("Head", t.Platform(st.TrackCircuit[4]).End + 30);
+        t.Step(0);
+        need(t.Circuits.Contains("TH67_31T") && !t.Get<bool>("Dwelling"), $"番線を出た所に止まった列車は、着いたことにしない（{t.Get<string>("Status")} {string.Join(" ", t.Circuits)}）");
         PlaceInFour(t, st, -150);
         t.Step(0.2);
         need(!t.Get<bool>("Dwelling"), "番線の停止位置より手前にいる列車は、着いたことにしない");
@@ -157,6 +178,9 @@ public static class PlatformStopCheck
         need(t.Kept(), "入換の進路が開いただけの列車は、遅れても消さない");
         PlaceInFour(t, st, -150);
         need(t.Kept(), "番線の手前で止まっている入換の途中の列車は、遅れても消さない");
+        PlaceInFour(t, st, 0);
+        t.Set("Head", t.Platform(st.TrackCircuit[4]).Start + 20);
+        need(t.Kept(), "最後尾が番線に入っておらず、停止位置にも着いていない列車は、遅れても消さない");
         PlaceInFour(t, st, 38.8);
         need(!t.Kept(), "番線に入って止まった列車は、着いたことになっていなくても、遅れたら消す決まりに入る");
         t.Set("Speed", 5.0);
@@ -169,12 +193,16 @@ public static class PlatformStopCheck
         t.Add([("大道寺連動装置", "25RX")]);
         for (var i = 0; i < 2000 && !t.Get<bool>("MidTurned"); i++) t.Step(0.2);
         need(t.Get<bool>("MidTurned") && t.Kept(), $"途中の線（X線）で向きを変えて番線への入換を待つ列車は、遅れても消さない（{t.Get<string>("Status")}）");
+        t.Add([("大道寺連動装置", "31LB")]);
+        for (var i = 0; i < 2000 && !t.Get<bool>("Dwelling"); i++) t.Step(0.2);
+        need(t.Get<bool>("Dwelling") && !t.Kept() && Math.Abs(t.ToEnd(daidoji.TrackCircuit[2]) - 8) < 0.6, $"X線で向きを変えたあと、2番線の停止位置に着く（{t.Get<string>("Status")}）");
     }
 
     private static (Open, double, bool, bool, string) Drive(Probe t, GameClock clock, StationDef st, Dir dir, string name, int track, string platform, int cars,
-        (string What, string From, List<RouteDef> Routes, bool Shunt) e, List<RouteDef> departs, Open when)
+        (string What, string From, List<RouteDef> Routes, bool Shunt) e, List<RouteDef> departs, Open when, int planned)
     {
-        t.Start(st, dir, name, track, e.From, cars, e.Shunt);
+        t.Start(st, dir, name, planned, e.From, cars, e.Shunt);
+        t.Red = departs.Select(d => d.Signal).ToList();
         var open = e.Routes.Select(r => (r.Interlock, r.Name)).ToList();
         var depart = departs.Take(1).Select(r => (r.Interlock, r.Name)).ToList();
         var opened = false;
@@ -184,24 +212,38 @@ public static class PlatformStopCheck
         double? before = null;
         var moved = false;
         var still = 0;
+        var entered = false;
         for (var i = 0; i < 3000; i++)
         {
             t.Step(0.2);
             if (t.Get<double>("Speed") > 0) moved = true;
             var (start, end) = t.Platform(platform);
-            if (when == Open.Entering && t.Head > start + 20) Depart();
+            if (!entered && t.Head > start + 20) { entered = true; t.Entered(open); }
+            if (when is Open.Entering or Open.Cancelled && !opened && t.Head > start + 20) Depart();
             // 止まる直前: 今めがけている位置の 10m 手前
-            if (when == Open.Stopping && moved && t.Get<double?>("MotionTarget") is { } target && t.Head > start && target - t.Head < 10) Depart();
+            if (moved && t.Get<double?>("MotionTarget") is { } target && t.Head > start && target - t.Head < 10)
+            {
+                if (when == Open.Stopping) Depart();
+                if (when == Open.Cancelled) t.Remove(depart);
+            }
             if (t.Get<bool>("Dwelling")) { before = end - t.Head; break; }
             if (moved && t.Get<double>("Speed") == 0 && i > 50 && ++still > 100) break;
             if (t.Get<double>("Speed") > 0) still = 0;
         }
         var status = $"[{t.Get<string>("Status")} {string.Join(" ", t.Circuits)}]";
         if (before == null) return (when, t.Platform(platform).End - t.Head, false, false, status);
-        Depart();
+        // 止まったあとに、発車できるようになる前に開けて取り消す: 動かない
+        var at = t.ToEnd(platform);
+        if (when is Open.After or Open.Cancelled)
+            foreach (var open2 in new[] { true, false, true, false })
+            {
+                if (open2) t.Add(depart); else t.Remove(depart);
+                for (var i = 0; i < 5; i++) t.Step(0.2);
+                if (!t.Get<bool>("Dwelling") || Math.Abs(t.ToEnd(platform) - at) > 0.01) return (when, before.Value, true, false, $"[止まったあとの開け直しで動いた {t.Get<string>("Status")}]");
+            }
+        t.Add(depart);
         t.Set("ArrivedUtc", DateTime.UtcNow.AddMinutes(-5));
         var left = false;
-        var at = t.Head;
         for (var i = 0; i < 100 && !left; i++) { t.Step(0.2); left = !t.Get<bool>("Dwelling") && t.Get<double>("Speed") > 0; }
         return (when, before.Value, true, left, left ? "" : $"[{t.Get<string>("Status")} {string.Join(" ", t.Circuits)}]");
     }
@@ -210,6 +252,7 @@ public static class PlatformStopCheck
     private sealed class Probe
     {
         private readonly AiTrains _ai;
+        private readonly RailData _rail;
         private readonly object _train;
         private readonly IList _path, _plan;
         private readonly PlayerInfo _info;
@@ -219,7 +262,7 @@ public static class PlatformStopCheck
 
         public Probe(AiTrains ai, RailData rail)
         {
-            _ai = ai;
+            (_ai, _rail) = (ai, rail);
             _train = ((IDictionary)typeof(AiTrains).GetField("_trains", Any)!.GetValue(ai)!).Values.Cast<object>().Single();
             _path = Get<IList>("Path");
             _plan = Get<IList>("Plan");
@@ -240,7 +283,31 @@ public static class PlatformStopCheck
         public (double Start, double End) Platform(string circuit) =>
             All().Where(c => c.Name == circuit && c.End > c.Start).Select(c => (c.Start, c.End)).DefaultIfEmpty((double.MaxValue, double.MaxValue)).Last();
 
-        public void Add(IEnumerable<(string, string)> routes) => _info.GameRoutes.UnionWith(routes);
+        /// <summary>進路の渡し方。盤・司令員は ByHand（CentralControl の人が取った進路の一覧）、自動は配信の Routes・DeleteRoutes。</summary>
+        public By By { get; set; }
+        public List<RouteCommand> ByHand { get; set; } = [];
+        private readonly HashSet<(string Interlock, string Route)> _open = new();
+        /// <summary>開いていない間は停止現示を送る信号機。</summary>
+        public List<string> Red { get; set; } = [];
+
+        public void Add(IEnumerable<(string, string)> routes) => Deliver(() => _open.UnionWith(routes), []);
+        public void Remove(IEnumerable<(string, string)> routes) { var gone = routes.ToList(); Deliver(() => _open.ExceptWith(gone), gone); }
+
+        /// <summary>列車が入った進路は、盤・司令員の一覧から外れる（道筋には残る）。</summary>
+        public void Entered(List<(string, string)> routes) { if (By != By.Auto) Deliver(() => _open.ExceptWith(routes), []); }
+
+        private void Deliver(Action change, List<(string Interlock, string Route)> gone)
+        {
+            change();
+            List<RouteCommand> Commands(IEnumerable<(string Interlock, string Route)> keys) => keys.Select(k => new RouteCommand { Interlocking = k.Interlock, RouteName = k.Route }).ToList();
+            ByHand.Clear();
+            if (By != By.Auto) ByHand.AddRange(Commands(_open));
+            var signals = Red.Where(s => !_open.Any(o => _rail.Routes[o].Signal == s)).Select(s => new SignalCommand { Name = s, Phase = "R" }).ToList();
+            _ai.Receive((string)P("Id").GetValue(_train)!, new ClientState { Routes = By == By.Auto ? Commands(_open) : [], DeleteRoutes = By == By.Auto ? gone.Select(k => new RouteKey { Interlocking = k.Interlock, RouteName = k.Route }).ToList() : [], Signals = signals }, null);
+        }
+
+        /// <summary>先頭から番線の回路の終わりまで。</summary>
+        public double ToEnd(string circuit) => Platform(circuit).End - Head;
 
         /// <summary>from の回路の端に止まっていて、番線 track へ入るところにする（shunt は引上線などから折り返したあとの入換）。</summary>
         public void Start(StationDef st, Dir dir, string name, int track, string from, int cars, bool shunt)
@@ -252,6 +319,10 @@ public static class PlatformStopCheck
             _path.Clear();
             _path.Add(Activator.CreateInstance(typeof(AiTrains).GetNestedType("Seg", Any)!, null, null, 0.0, Length, list));
             _info.GameRoutes.Clear();
+            _open.Clear();
+            Red = [];
+            Get<HashSet<(string, string)>>("PanelRoutes").Clear();
+            Get<HashSet<string>>("RedSignals").Clear();
             Get<HashSet<(string, string)>>("PassedRoutes").Clear();
             _plan.Clear();
             _plan.Add(Activator.CreateInstance(PlanType, name, st.Id, true, track, null, (TimeSpan?)new TimeSpan(11, 45, 0), null, null, false, false));
