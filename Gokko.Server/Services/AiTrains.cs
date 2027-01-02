@@ -408,14 +408,15 @@ public sealed partial class AiTrains : BackgroundService
     /// ・ユーザーに引き継ぐ列車: 赤山町の代わりの列車（赤山町でユーザーが始める・待っている列番）、列番がユーザーの列車のもの（継続乗務の在線を引き継いだ列車で、
     ///   次の乗務員がユーザーのもの など）。連結を待つ増結車（列番が「連」。相手が来ない決まり <see cref="WaitLimits.GiveUp"/> が別にある）
     /// ・次の列番（続けて走る・折り返す列番）がユーザーの列車になる列車（消すと、ユーザーの列車の前の運用が途切れる）
-    /// ・入換の途中の列車（引上げ中・引上線で折り返して番線へ入る前・途中の線で向きを変えた。消すと入換の進路の途中に穴があく）
+    /// ・入換の途中の列車（引上げ中・引上線で折り返して番線へ入る前・途中の線で向きを変えた。消すと入換の進路の途中に穴があく）。
+    ///   番線に入って止まった列車は、途中で向きを変えた列車も含めて、入換の途中とはみなさない
     /// ・特発臨に変わる元の列車（特発臨は自動では出さないので、消すと特発臨が走らない）
     /// ・終わりの印が付いた列車（もうすぐ消える）
     /// </summary>
     private bool KeepFromLateRule(Train t, IReadOnlyDictionary<string, string> standIn)
     {
         if (t.FinishedUtc != null) return true;
-        if (t.Shunting || t.FromShunt && !t.Dwelling || t.MidTurned || t.StableTurned || t.Dia.IsShuntOnly) return true;
+        if (t.Shunting || t.FromShunt && !t.Dwelling && !StoppedAfterShunt(t) || t.StableTurned || t.Dia.IsShuntOnly) return true;
         if (t.Number.StartsWith("連")) return true;
         if (IsUserTrain(t.Number) || _standInExpected.Contains(t.Number) || standIn.ContainsKey(t.Number)) return true;
         var nextNo = t.Dia.Next?.Number ?? (_rail.Turns.TurnOf(t.Dia) is { Kind: "折返", Number: { Length: > 0 } tn } ? tn : null);
@@ -1658,7 +1659,9 @@ public sealed partial class AiTrains : BackgroundService
         // 停止位置を少し過ぎて止まったときも、着いたとする
         // （大道寺の引上線から番線へ入った 1881C: 入換が遅れ、止まりかけた所で出発の 6L が開いて道筋が延び、停止位置を 1.3m 過ぎて止まった。
         //  先へは進めず、着いたことにもならず、出発の進路を開けたまま止まり続けて、後ろの列車が詰まった）
-        if (next != null && (stopX is { } at && t.Speed == 0 && (Math.Abs(t.Head - at) < 0.5 || t.Head > at && t.Head - at < OvershootMax) || atEnd)
+        // 番線の中で止まっていれば、どれだけ行き過ぎていても着いたとする（先へ進めるのは着いてからなので、着いたことにしないと動けない）
+        var inPlatform = next != null && TrackOf(t, next).Platform is { } pf && t.Head > pf.Start;
+        if (next != null && (stopX is { } at && t.Speed == 0 && (Math.Abs(t.Head - at) < 0.5 || t.Head > at && (t.Head - at < OvershootMax || inPlatform)) || atEnd)
             && !(t.PlatformShifted && !t.ShuntMoved)) // 番線を移っただけ。ここは出発する番線ではない（着いたことにすると、出発する番線に戻っても発車待ちにならない）
         {
             // 番線への入換で番線に入って止まり、出発の進路が入換で来た道を戻る（江ノ原信号場の 13番線 → 12番線 → 4L）:
@@ -1952,7 +1955,7 @@ public sealed partial class AiTrains : BackgroundService
         var here = t.Path.SelectMany(s => s.Circuits).LastOrDefault(c => c.Start < t.Head)?.Name;
         if (here == null || st.TrackCircuit.FirstOrDefault(kv => kv.Value == here) is not { Value: not null } hit) return false;
         var track = hit.Key;
-        if (StopOf(p.Name, t.Dir, track) is { } spec && BoundaryOf(t, spec.Signal) != null) return false;
+        if (StopOf(p.Name, t.Dir, track) is { } spec && StopBoundary(t, p, spec, TrackOf(t, p).Platform) != null) return false;
 
         var before = ((FindStop(p.Name, t.Dir, track) ?? FindStop(st.Name, t.Dir, track))?.Before ?? 20)
                      + MarkerOffset(t, p.Name, t.Dir, track, t.Plan.Count > 0 && t.Plan[^1].StationId == p.StationId);
@@ -2467,7 +2470,7 @@ public sealed partial class AiTrains : BackgroundService
         var (track, platform) = TrackOf(t, p);
         var spec = SpecOf(t, p, track);
         const double Margin = 5;
-        if (spec != null && BoundaryOf(t, spec.Signal) is { } b)
+        if (spec != null && StopBoundary(t, p, spec, platform) is { } b)
         {
             // 連結: 番線に増結車がいれば、停B（停止位置目標のない駅は連結位置の4m手前）、そのあと連結位置（増結車の後ろ）
             if (CouplePartnerAt(t, p) != null && CouplePos(t, p) is { } cp)
@@ -2477,8 +2480,9 @@ public sealed partial class AiTrains : BackgroundService
                     - MarkerOffset(t, p.Name, t.Dir, spec.Track, t.Plan.Count > 0 && t.Plan[^1].StationId == p.StationId);
             // 表の位置だと最後尾が番線の回路の手前（分岐の回路）に残るなら、番線の回路に収まるところまで前へ出す（番線の回路の終わりは越えない）。
             // 残したままだと、分岐を通るほかの進路（日野森で 2番線に着いた上りの最後尾が 22T に残り、3番線の下りの 4L が出られなかった）をふさぐ
-            if (platform != null && x < platform.End && x - t.Length < platform.Start + Margin)
-                x = Math.Min(platform.Start + t.Length + Margin, platform.End - 1);
+            // 前へ出すのは、出発が停止でも止まれる所（信号機の手前）まで。越えると、出発が開くまで着いたことにならない（江ノ原信号場13番線の6両）
+            if (platform != null && x < platform.End && x - t.Length < platform.Start + 0.5)
+                x = Math.Max(x, Math.Min(platform.Start + t.Length + Margin, platform.End - SignalMargin));
             return x;
         }
 
@@ -2586,6 +2590,37 @@ public sealed partial class AiTrains : BackgroundService
         if (goesOn && _rail.Stations.TryGetValue(p.StationId, out var sd) && sd.TrackCircuit.TryGetValue(split.Item4, out var circuit))
             _splitsAfterLeave.Add((split, t.Id, circuit));
         else _pendingSplits.Add(split);
+    }
+
+    /// <summary>
+    /// 停止位置の表の信号機の位置（道筋の上）。入換の進路には「次の信号機」がないので、番線への入換では、出発が開くまで出発信号機が
+    /// 道筋に出てこない。出発信号機は番線の回路の終わりに建つ（開いたときも、番線の回路の終わりから道筋を延ばす）ので、番線の回路の終わりとする。
+    /// こうしないと、出発が開いたときに停止位置が手前へ変わり、止まる直前なら行き過ぎて動けなくなる（新野崎4番線の4両）。
+    /// 番線に入ってから向きを変えて出る入換（<see cref="ReverseInPlatform"/>）では、出発信号機は反対の端にあるので null。
+    /// </summary>
+    private double? StopBoundary(Train t, PlanStop p, StopSpec spec, SegCircuit? platform)
+    {
+        if (BoundaryOf(t, spec.Signal) is { } b) return b;
+        if (platform == null || spec.After != null || !_rail.Stations.TryGetValue(p.StationId, out var st)) return null;
+        if (!st.Routes[t.Dir].Depart.TryGetValue(spec.Track, out var depart) || !depart.Any(d => SamePlace(d.Signal, spec.Signal))) return null;
+        return DepartPassesPath(t, platform.Name, depart) ? null : platform.End;
+    }
+
+    /// <summary>出発の進路が、番線 platform まで来た道筋の回路を通るか（＝入ってきた側へ出る）。</summary>
+    private static bool DepartPassesPath(Train t, string platform, List<RouteDef> depart)
+    {
+        var came = t.Path.SelectMany(s => s.Circuits).Select(c => c.Name).TakeWhile(c => c != platform).ToHashSet();
+        return depart.SelectMany(r => r.Circuits).Any(came.Contains);
+    }
+
+    /// <summary>番線への入換を終えて、その駅の出発する番線に止まっているか（最後尾まで番線に入っているか、停止位置まで来ている）。引上線・途中の線にいる間は false。</summary>
+    private bool StoppedAfterShunt(Train t)
+    {
+        if (!t.FromShunt || !t.ShuntMoved || t.Speed > 0 || t.PlanIndex != 0 || t.Plan.Count == 0) return false;
+        var p = t.Plan[0];
+        if (!_rail.Stations.TryGetValue(p.StationId, out var st) || TrackOf(t, p) is not ({ } track, { } platform)) return false;
+        if (!st.Routes[t.Dir].Depart.ContainsKey(track) || t.Head <= platform.Start) return false;
+        return t.Head - t.Length >= platform.Start || StopX(t, p) is { } at && t.Head >= at - 0.5;
     }
 
     private double? BoundaryOf(Train t, string signal)

@@ -205,8 +205,9 @@ public sealed partial class AiTrains
         double x;
         if (StopX(t, p) is { } stopX)
         {
-            var spec = SpecOf(t, p, TrackOf(t, p).Track);
-            x = stopX + (spec != null && BoundaryOf(t, spec.Signal) != null ? MarkerOffset(t, p.Name, t.Dir, spec.Track, terminal) : 0);
+            var (track, platform) = TrackOf(t, p);
+            var spec = SpecOf(t, p, track);
+            x = stopX + (spec != null && StopBoundary(t, p, spec, platform) != null ? MarkerOffset(t, p.Name, t.Dir, spec.Track, terminal) : 0);
         }
         else if (EstimateDistance(t, p) is { } distance
                  && (FindStop(p.Name, t.Dir, p.Track ?? 0) ?? StopOf(p.Name, t.Dir)) is { } spec)
